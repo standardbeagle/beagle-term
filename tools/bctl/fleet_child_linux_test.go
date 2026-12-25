@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
 	"strings"
 	"syscall"
@@ -101,5 +102,15 @@ func TestALeaseChild_EndsWhenBctlIsKilled(t *testing.T) {
 	if !waitGone(child, 5*time.Second) {
 		_ = syscall.Kill(child, syscall.SIGKILL)
 		t.Fatalf("child %d outlived a killed bctl", child)
+	}
+}
+
+func TestALeasedChildHearsCtrlC_AndItsEndIsReportedAsAShellDoes(t *testing.T) {
+	if signal.Ignored(os.Interrupt) {
+		t.Skip("this test run was started with SIGINT ignored")
+	}
+	assertChildHearsCtrlC(t, func(argv []string) error { runFleetChild(argv, nil); return nil })
+	if code := runFleetChild([]string{"sh", "-c", "kill -INT $$"}, nil); code != 130 {
+		t.Fatalf("code %d", code)
 	}
 }

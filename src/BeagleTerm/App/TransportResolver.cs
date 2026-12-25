@@ -129,6 +129,18 @@ internal sealed class TransportResolver : ITransportResolver
         }
     }
 
+    public IReadOnlyDictionary<string, BeagleTerm.Utilities.EarlyBuildMark> EarlyBuilds
+    {
+        get
+        {
+            var all = new Dictionary<string, BeagleTerm.Utilities.EarlyBuildMark>(StringComparer.Ordinal);
+            foreach (var manager in _managers)
+                foreach (var (key, mark) in manager.EarlyBuilds)
+                    all[key] = mark;
+            return all;
+        }
+    }
+
     public bool ConnectAgain(string connectionKey)
     {
         foreach (var manager in _managers)

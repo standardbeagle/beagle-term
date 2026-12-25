@@ -1,0 +1,145 @@
+// A terminal reserves room on another machine (FleetRpcHandler.ForwardFromHereAsync). Its daemon asks a window, the window asks
+// the daemon that owns the reservations (hub), and the answer comes back the same way (DaemonDesktopBackend.PerformFleetForwardAsync).
+// The terminal can exit, the window can lose its link to the terminal's daemon, and the window's app can end, at any point of
+// that; hub can grant what the terminal was already told had failed. A reservation has no TTL of its own, so one that is left
+// behind keeps the machine's room until hub's daemon ends.
+//
+// Safety: a terminal that is gone holds nothing on hub once a window can carry its give-back (`its-exit-ends-it`), and a
+// grant that nobody was told of is given back by the window that learns of it (`nobody-was-told`).
+// The protection: the daemon records the request before it asks and keeps a give-back until a window has carried it; the window
+// goes on waiting for hub, and gives back what it cannot hand over; hub takes back what it grants to a window that is gone.
+//
+// Not modelled: a terminal that runs again under its id and reserves again, and one that a live upgrade moves on
+// (FleetRpcHandlerTests); a window that hub's own daemon cannot be reached from (the
+// give-back is asked again, FleetRpcHandlerTests); a window that ran out of time with its link up (DaemonDesktopLiveTests); an app
+// that ends between hub's grant and its give-back, for a terminal that is gone too.
+model "reservation-forward-race"
+fixture "a-terminal-that-reserves-on-hub"
+
+actor "daemon" role="daemon"
+
+machine "Terminal" {
+    state "Live" initial=#true observe="t1 is in the process index"
+    state "Leaving" observe="t1 left the index; ProcessGone has not run"
+    state "Gone" terminal=#true observe="ProcessGone ran for t1"
+    instance "t1"
+
+    action "leave" environment=#true description="t1 exits: it leaves the process index" {
+        move from="Live" to="Leaving"
+        roles "daemon"
+    }
+    action "notified" environment=#true description="ProcessGone: a window carries the give-back of whatever t1 asked for" {
+        move from="Leaving" to="Gone"
+        roles "daemon"
+        requires "(w1 is Open or w2 is There)" bound=#true
+        effect instance="r1" from="Held" to="Ended"
+    }
+    action "notifiedAlone" environment=#true description="ProcessGone with no window attached: the give-back is owed" {
+        move from="Leaving" to="Gone"
+        roles "daemon"
+        requires "not (w1 is Open) and w2 is Away" bound=#true
+    }
+}
+
+machine "Window" {
+    state "Open" initial=#true terminal=#true observe="w1 is linked to t1's daemon and to hub"
+    state "Cut" terminal=#true observe="w1 lost its link to t1's daemon; its app runs on"
+    state "Dead" terminal=#true observe="w1's app has ended"
+    instance "w1"
+
+    action "cut" environment=#true description="w1's link to t1's daemon ends: a request it has is answered window-gone" {
+        move from="Open" to="Cut"
+        roles "daemon"
+        requires "t1 is Live or not (q1 is Sent)" bound=#true
+        effect instance="q1" from="Sent" to="Failed"
+    }
+    action "cutGone" environment=#true description="the same when t1 has left, and w2 is there: it carries the give-back" {
+        move from="Open" to="Cut"
+        roles "daemon"
+        requires "not (t1 is Live) and q1 is Sent and w2 is There" bound=#true
+        effect instance="q1" from="Sent" to="Failed"
+        effect instance="r1" from="Held" to="Ended"
+    }
+    action "cutAlone" environment=#true description="the same with no other window: the give-back is owed" {
+        move from="Open" to="Cut"
+        roles "daemon"
+        requires "not (t1 is Live) and q1 is Sent and w2 is Away" bound=#true
+        effect instance="q1" from="Sent" to="Failed"
+    }
+    action "die" environment=#true description="w1's app ends, and with it its link to hub" {
+        move from="Cut" to="Dead"
+        roles "daemon"
+        requires "t1 is Live or not (r1 is Held)" bound=#true
+    }
+}
+
+machine "Another" {
+    state "Away" initial=#true terminal=#true observe="t1's daemon has no second window"
+    state "There" terminal=#true observe="w2 is linked to t1's daemon and to hub"
+    instance "w2"
+
+    action "arrive" environment=#true description="w2 attaches" {
+        move from="Away" to="There"
+        roles "daemon"
+        requires "t1 is Live" bound=#true
+    }
+    action "arriveOwed" environment=#true description="w2 attaches, and carries what t1's daemon still owes" {
+        move from="Away" to="There"
+        roles "daemon"
+        requires "t1 is Gone" bound=#true
+        effect instance="r1" from="Held" to="Ended"
+    }
+}
+
+machine "Reservation" {
+    state "Absent" initial=#true terminal=#true observe="hub has none of t1's, and ended none"
+    state "Held" terminal=#true observe="hub lists it"
+    state "Ended" terminal=#true observe="hub no longer lists it"
+    instance "r1"
+
+    action "grant" environment=#true description="hub starts the hold; its answer is on the way to w1" {
+        move from="Absent" to="Held"
+        roles "daemon"
+        requires "q1 in (Sent, Failed) and not (w1 is Dead)" bound=#true
+    }
+    action "grantToNobody" environment=#true description="hub starts the hold for a window that is gone, and takes it back" {
+        move from="Absent" to="Ended"
+        roles "daemon"
+        requires "q1 is Failed and w1 is Dead" bound=#true
+    }
+}
+
+machine "Request" {
+    state "Unsent" initial=#true terminal=#true observe="t1 has not asked"
+    state "Sent" observe="w1 has it, and has not answered"
+    state "Answered" terminal=#true observe="answered with the reservation"
+    state "Failed" terminal=#true observe="answered window-gone"
+    state "Late" terminal=#true observe="answered window-gone, and w1 has hub's answer"
+    instance "q1"
+
+    action "send" environment=#true description="fleet.reserve {machine: hub} from t1" {
+        move from="Unsent" to="Sent"
+        roles "daemon"
+        requires "t1 is Live and w1 is Open" bound=#true
+    }
+    action "answer" environment=#true description="hub's answer reaches t1, which has its reservation" {
+        move from="Sent" to="Answered"
+        roles "daemon"
+        requires "t1 is Live and r1 is Held" bound=#true
+    }
+    action "answerGone" environment=#true description="hub's answer comes back and t1 has left: the reservation is given back" {
+        move from="Sent" to="Answered"
+        roles "daemon"
+        requires "not (t1 is Live) and not (r1 is Absent)" bound=#true
+        effect instance="r1" from="Held" to="Ended"
+    }
+    action "late" environment=#true description="hub's answer reaches w1, which cannot pass it on: it gives the reservation back" {
+        move from="Failed" to="Late"
+        roles "daemon"
+        requires "w1 is Cut and not (r1 is Absent)" bound=#true
+        effect instance="r1" from="Held" to="Ended"
+    }
+}
+
+invariant "its-exit-ends-it" "(t1 is Gone and (w1 is Open or w2 is There) and r1 is Held) => (q1 is Sent or (q1 is Failed and w1 is Cut))"
+invariant "nobody-was-told" "q1 is Late => r1 is Ended"

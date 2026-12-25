@@ -100,7 +100,30 @@ public sealed class ProcessHandlerDeadBridgeTests : IDisposable
 
         Assert.Equal("process:error", type);
         Assert.False(payload.TryGetProperty("processId", out _));
+        // The write went out and nobody answered: the program may have it, so it is never "not sent".
+        Assert.Equal("delivery-uncertain", payload.GetProperty("code").GetString());
         AssertAllowlisted(payload, "process.input");
+    }
+
+    /// <summary>The page sends it again under its number: "delivery-uncertain" would ask the user about every key a lost link cut off.</summary>
+    [Fact]
+    public async Task ANumberedKeyNobodyAnswered_IsNoUncertainWrite()
+    {
+        var (type, payload) = await DispatchAndReadSingle("process:input",
+            """{ "processId": "p1", "data": "bA==", "typist": "page-1", "typed": { "run": 1, "seq": 1 } }""");
+
+        Assert.Equal("process:error", type);
+        Assert.Equal("unreachable", payload.GetProperty("code").GetString());
+    }
+
+    /// <summary>A session server that is handing over did nothing with the key: it goes again, as after a lost link. No other refusal does.</summary>
+    [Theory]
+    [InlineData("""{"reason":"upgrading"}""", true)]
+    [InlineData("""{"reason":"something-new"}""", false)]
+    public void OnlyAnUpgradesRefusal_IsSentAgain(string data, bool again)
+    {
+        var error = new JsonRpcError(-32602, "no", JsonDocument.Parse(data).RootElement);
+        Assert.Equal(again, BridgeRefusals.IsUpgrading(error));
     }
 
     // -- Stubs ----------------------------------------------------------------

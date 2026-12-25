@@ -60,13 +60,16 @@ sealed class ResumableDaemon : IDisposable
             Posts.Delivery.OwnerGone(pid);
             posts.PosterGone(pid);
         }
-        Follow.LetGo = PosterGone;
+        Follow.LetGo = pid =>
+        {
+            Posts.Delivery.LetGo(pid);
+            posts.PosterGone(pid);
+        };
         Follow.OnSettled = () => { foreach (var pid in posts.GonePosters()) PosterGone(pid); };
         _records.ResumeRecorded = Follow.Seen;
         Questions = new ProgramQuestionService(Posts, time, () => _settled)
         {
             AgentAsking = (_, pid) => pids?.TryGetValue(pid, out var agent) == true && agent ? pid : null,
-            KnowsConversation = Follow.Knows,
             ProcessStart = pid => pids?.ContainsKey(pid) == true ? 1 : null,
         };
         Processes.ProcessGone = pid =>
@@ -126,8 +129,8 @@ sealed class ResumableDaemon : IDisposable
     {
         Posts.Store.Reload();
         Messages.OnProcessesAdopted();
+        Follow.OnProcessesAdopted([.. _terminals.Keys], id => ProgramResumeStore.LoadAsync(_records, id, CancellationToken.None).GetAwaiter().GetResult());
         _settled = true;
-        Follow.OnProcessesAdopted();
         await Follow.Schedule();
         Questions.Sweep();
     }
@@ -215,9 +218,12 @@ sealed class ResumableDaemon : IDisposable
         return JsonDocument.Parse((await Questions.HandleLineAsync(new PqConnection(), line, CancellationToken.None))!).RootElement.Clone();
     }
 
-    public Task<JsonElement> AnswerAsync(string post) => Rpc.CallAsync(Posts, Window, "post.answer", Posts.Store.Get(post)?.Round is null
+    public Task<JsonElement> AnswerAsync(string post) => Rpc.CallAsync(Posts, Window, "post.answer", AnswerTo(post));
+
+    /// <summary>A valid answer to the post, whether a notice or a round.</summary>
+    public JsonObject AnswerTo(string post) => Posts.Store.Get(post)?.Round is null
         ? AnswerOf(post)
-        : new JsonObject { ["id"] = post, ["answers"] = new JsonObject { ["answer"] = new JsonObject { ["choices"] = new JsonArray("yes") } } });
+        : new JsonObject { ["id"] = post, ["answers"] = new JsonObject { ["answer"] = new JsonObject { ["choices"] = new JsonArray("yes") } } };
 
     public static JsonObject AnswerOf(string post) => new() { ["id"] = post, ["choices"] = new JsonArray("yes") };
 
@@ -235,12 +241,26 @@ sealed class ResumableDaemon : IDisposable
     /// <summary>It stops serving: nothing it does after this reaches the files.</summary>
     public void Stop() => Follow.Freeze();
 
+    /// <summary>The resume records are on disk, where the next daemon reads them.</summary>
+    public Task FlushRecordsAsync() => _records.FlushAsync();
+
+    /// <summary>Leaves the files as a daemon that kept no record of conversations does.</summary>
+    public void ForgetConversations()
+    {
+        using var db = Posts.Store.OpenFile!();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "DELETE FROM agent_conversations";
+        cmd.ExecuteNonQuery();
+    }
+
     /// <summary>For the end of the scenario only: ending a terminal here revokes its token, which outlives a daemon that dies.</summary>
     public void Dispose()
     {
         Processes.ProcessGone = null;
         Questions.Dispose();
         Follow.Dispose();
+        // Its timers run on the machine's clock: left on, they keep every scenario's daemon in memory until the driver ends.
+        Processes.DisposeChatQueue();
         foreach (var (process, _) in _terminals.Values)
             try { process.Dispose(); } catch (Exception) { }
         try { _records.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(10)); } catch (Exception) { }

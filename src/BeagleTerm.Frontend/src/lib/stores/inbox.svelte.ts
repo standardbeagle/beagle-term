@@ -19,6 +19,7 @@ import { interruptions, type Interruption } from './interruptions.svelte';
 import { processStore } from './process.svelte';
 import { authPromptStore } from './auth-prompts.svelte';
 import { serverReplacePromptStore } from './server-replace-prompt.svelte';
+import { secretConsentStore } from './secret-consent.svelte';
 import { replaceFlows } from './replace-flows.svelte';
 import { shutdownAlerts } from './shutdown-alerts.svelte';
 import { railClock, railGraph } from './rail.svelte';
@@ -149,12 +150,15 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
     nodesOf: (id) => graph.nodesOf(id),
     unplaced: waitingUnplaced(),
     askOf: (id) => processActivity.attentionOf(id)?.ask ?? null,
+    whyWaits: (id) => processActivity.telemetryCell(id)?.evidence,
     isIgnored: (id) => processActivity.attentionOf(id)?.ignored ?? false,
     isCleared: (key) => clearedAsks.has(key),
     credentials: authPromptStore.credentials,
     credentialDialogOpen: !!authPromptStore.credential,
     replaces: serverReplacePromptStore.pending,
     replaceDialogOpen: serverReplacePromptStore.dialogOpen && !authPromptStore.credential,
+    secrets: secretConsentStore.waiting,
+    secretDialogs: secretConsentStore.pending.filter((q) => q.kind === 'lend').map((q) => q.connectionKey),
     hosts,
     unowned,
     daemonStops,
@@ -181,7 +185,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
       };
     }),
     // A surface its terminal waits on is a post too, but its row is the review above (it opens the live card).
-    projectNotices: notices.unread.filter((n) => n.surface === null).map((n) => ({
+    projectNotices: notices.inInbox.filter((n) => n.surface === null).map((n) => ({
       id: n.id,
       windowKey: n.windowKey,
       projectName: n.projectName,

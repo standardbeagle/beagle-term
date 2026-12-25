@@ -22,7 +22,8 @@ const noticeUsage = `bctl notice — post status updates, answers and "action ne
 
   bctl notice post [--project <ref>] [--kind update|answer|action] [--severity info|warning|error]
                         [--category tool.kind] [--key k] [--title T] [--summary S]
-                        [--scope project|host] [--demand ambient|outcome|decide|blocked]
+                        [--scope project|host] [--demand ambient|outcome|decide|blocked] [--owner NAME]
+                        [--terminal <%N|id|name>]
                         [--body <markdown> | --file <path|-> | --html <file>]
                         [--action id=label:effect]... [--json]
                         [--option id=label[:detail]]... [--recommend id]... [--multiple] [--no-free-text] [--ask]
@@ -38,22 +39,42 @@ const noticeUsage = `bctl notice — post status updates, answers and "action ne
                                     --scope host files it under the host (its server, its disk), not a
                                     project. --demand says what it asks of the user: ambient (only in
                                     the queue), outcome (To review), decide or blocked (Needs you).
-  bctl notice list [--project <ref>] [--all] [--unread] [--limit N] [--json]
-                                    This project's notices (--all: every project on this host)
+                                    --terminal names the terminal it is about when that is not this one:
+                                    "Go to terminal" goes there. One that does not run is an error.
+                                    --owner is for a program that runs again as a new process (a timer): a
+                                    later run with the same --owner may replace or withdraw the notice. The
+                                    name proves nothing; its secret does, kept in this user's state folder.
+  bctl notice list [--project <ref>] [--all] [--unread] [--closed] [--limit N] [--json]
+                                    This project's notices (--all: every project on this host).
+                                    --closed: the questions that have ended instead, and how: answered,
+                                    dismissed, withdrawn, or poster-gone (the terminal that asked ended)
   bctl notice withdraw (--id ID | --key K) [--project <ref> | --scope project|host]
-                                    Take back notices you posted. --key looks in this project and the
-                                    host's queue; --project or --scope narrows it to one of them
+                        [--owner NAME] [--if-any]
+                                    Take back notices you posted, or an earlier run did with --owner. --key looks in this project and the
+                                    host's queue; --project or --scope narrows it to one of them. Exit 0
+                                    when something was withdrawn, 3 when nothing was, with why on stderr
+                                    (--json: "reason", one of none, not-yours, already-closed, surface).
+                                    --if-any: exit 0 either way
   bctl notice wait <id> [--timeout 10m] [--free-text]
                                     Wait for the user to answer the notice or press one of its actions. Prints
                                     the action id for a press; for an answer, the chosen option ids (comma
                                     separated). Words sent alone come after an empty first line; words beside
                                     an option go to stderr, so a script can compare the ids, or with
                                     --free-text on the lines after them. --json prints the whole reply.
-                                    Exit 0 answered, 124 timed out.
+                                    Exit 0 answered, 124 timed out, 3 when it ended without an answer to
+                                    you (dismissed, withdrawn, replaced under its key, or answered to another
+                                    terminal): stop waiting. Why is on stderr.
+  bctl notice takeover <question-id>
+                                    You go on with the work of an agent that ended: the user is asked, on a
+                                    card that names you both, whether you get its open questions, the answers
+                                    it has not read and its messages. Any one of its questions names it
+                                    (notice list). Nothing is yours before they say yes; a message in your
+                                    mailbox says how it ended. Exit 0 when the user was asked
 
 --action is id=label:effect, split at the first "=" and then at the first ":" after it, so a label
 cannot contain ":" and an effect may. Effects: event (the default when ":effect" is left out; the press
-comes back to you through "notice wait"), open-panel:<id>, open-file:<path>[:<line>], command:<command line>.
+comes back to you through "notice wait"), open-panel:<id>, open-file:<path>[:<line>],
+open-terminal:<%N|id|name>, command:<command line>.
 The project is the one your working directory is in unless --project names one (key, name or path).
 Every command takes --host.`
 
@@ -76,12 +97,18 @@ const (
 	noticeMaxPreview = 16 * 1024
 )
 
+// noticeExitEnded is "notice wait"'s exit code when there is nothing more to wait for.
+const noticeExitEnded = 3
+
+// noticeEndReasons are the refusals of notice.waitAction that say the notice ended without an answer to the one who waits.
+var noticeEndReasons = []string{"dismissed", "withdrawn", "replaced", "over-cap", "poster-gone", "expired", "answered", "pressed"}
+
 var (
 	noticeKinds       = []string{"update", "answer", "action"}
 	noticeSeverities  = []string{"info", "warning", "error"}
 	noticeActionIDRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 	noticeCategoryRe  = regexp.MustCompile(`^[a-z0-9_-]+(\.[a-z0-9_-]+)*$`)
-	noticeEffectHeads = []string{"open-panel:", "open-file:", "command:"}
+	noticeEffectHeads = []string{"open-panel:", "open-file:", "open-terminal:", "command:"}
 )
 
 // noticeAction is one button on a notice.
@@ -127,8 +154,12 @@ type noticePost struct {
 	// Scope: "host" files the notice in the host's own queue (a server, a disk), not a project's.
 	// Demand: what it asks of the user - ambient | outcome | decide | blocked (default: from kind).
 	Scope, Demand string
-	Actions       []noticeAction
-	Question      *noticeQuestion
+	// Terminal: the terminal it is about, when that is not the poster's (%N, process id or name). The daemon checks it.
+	Terminal string
+	// Owner: the name a later run proves this notice is its own by (notice_owner.go).
+	Owner    string
+	Actions  []noticeAction
+	Question *noticeQuestion
 }
 
 // printNoticeAnswer prints an answer for a script: the chosen ids on the first line, empty when none. Every question takes
@@ -235,7 +266,7 @@ func validateNoticeAction(a noticeAction) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("action %q: effect %q must be event, open-panel:<id>, open-file:<path>[:<line>] or command:<command line>", a.ID, a.Effect)
+	return fmt.Errorf("action %q: effect %q must be event, open-panel:<id>, open-file:<path>[:<line>], open-terminal:<%%N|id|name> or command:<command line>", a.ID, a.Effect)
 }
 
 // params validates the post and builds notice.post's params. cwd is always sent: the daemon finds the
@@ -313,7 +344,7 @@ func (p noticePost) params(cwd string) (map[string]any, error) {
 	}
 	for k, v := range map[string]string{"project": p.Project, "kind": p.Kind, "severity": p.Severity,
 		"category": p.Category, "key": p.Key, "title": p.Title, "summary": p.Summary, "body": p.Body, "html": p.HTML,
-		"scope": p.Scope, "demand": p.Demand} {
+		"scope": p.Scope, "demand": p.Demand, "terminal": p.Terminal} {
 		if v != "" {
 			params[k] = v
 		}
@@ -325,6 +356,17 @@ func (p noticePost) params(cwd string) (map[string]any, error) {
 }
 
 // noticeRefusalText words a refusal of notice.*: data.reason, and the candidates of an ambiguous project.
+// noticeRefusalReason is the reason a refused call gives, or "".
+func noticeRefusalReason(err error) string {
+	var d struct {
+		Reason string `json:"reason"`
+	}
+	if rpc := (*RPCError)(nil); errors.As(err, &rpc) {
+		_ = json.Unmarshal(rpc.Data, &d)
+	}
+	return d.Reason
+}
+
 func noticeRefusalText(err error) string {
 	var rpc *RPCError
 	if !errors.As(err, &rpc) {
@@ -373,6 +415,8 @@ type noticeWire struct {
 	CreatedAt string `json:"createdAt"`
 	UpdatedAt string `json:"updatedAt"`
 	ReadAt    string `json:"readAt"`
+	// Ended is how a closed question ended (notice.list {closed}); empty for any other notice.
+	Ended string `json:"ended"`
 }
 
 func (n noticeWire) headline(now time.Time) string {
@@ -430,6 +474,9 @@ func printNoticeTable(out io.Writer, notices []noticeWire, now time.Time) {
 		if n.ReadAt != "" {
 			read = "read"
 		}
+		if n.Ended != "" {
+			read = n.Ended
+		}
 		project := n.ProjectName
 		if project == "" {
 			project = n.ProjectKey
@@ -456,7 +503,7 @@ func parseNoticeTimeout(v string) (time.Duration, error) {
 }
 
 func init() {
-	declareTargets("notice", map[string]int{"wait": 1}, "--id", "--project")
+	declareTargets("notice", map[string]int{"wait": 1, "takeover": 1}, "--id", "--project")
 }
 
 func cmdNotice(args []string) {
@@ -475,8 +522,10 @@ func cmdNotice(args []string) {
 		fatal(err.Error())
 	}
 	defer c.Close()
-	env := noticeEnv{stdin: readStdin, readFile: os.ReadFile, getwd: os.Getwd, now: time.Now, getenv: os.Getenv}
-	os.Exit(runNotice(c, args[0], rest, asJSON, env, os.Stdout, os.Stderr))
+	env := noticeEnv{stdin: readStdin, readFile: os.ReadFile, getwd: os.Getwd, now: time.Now, getenv: os.Getenv, ownersDir: noticeOwnersDir}
+	f := followReplace(c, func() (*Client, error) { return connectForOp(host) })
+	defer f.Close()
+	os.Exit(runNotice(f, args[0], rest, asJSON, env, os.Stdout, os.Stderr))
 }
 
 // noticeEnv is what runNotice reads from outside the connection; the tests replace it.
@@ -487,12 +536,43 @@ type noticeEnv struct {
 	now      func() time.Time
 	// getenv finds the Program Question endpoint; nil (tests of the daemon path) never uses it.
 	getenv func(string) string
+	// ownersDir is where owner secrets are kept.
+	ownersDir func() string
+}
+
+// noticeExitNothing: a withdraw that took nothing back. A script that took a 0 for done left the notice with the user.
+const noticeExitNothing = 3
+
+const noticeOwnerTooOld = "hint: this session server is too old for --owner; the notice is posted without one, and only this process can withdraw it"
+
+// namesFlag: name is given, as `name value` or `name=value`, with whatever value.
+func namesFlag(args []string, name string) bool {
+	for _, a := range args {
+		if a == name || strings.HasPrefix(a, name+"=") {
+			return true
+		}
+	}
+	return false
+}
+
+// notWithdrawnText says why a withdraw took nothing back; an older server names no reason.
+func notWithdrawnText(reason string) string {
+	switch reason {
+	case "none":
+		return "nothing withdrawn: there is no such notice (the user may have cleared it)"
+	case "not-yours":
+		return "nothing withdrawn: another process posted it, and only that one can take it back, or a run with the same --owner"
+	case "already-closed":
+		return "nothing withdrawn: it is closed already"
+	case "surface":
+		return "nothing withdrawn: it belongs to a surface; close that instead (bctl surface close)"
+	}
+	return "nothing withdrawn"
 }
 
 func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	cwd, _ := env.getwd()
 	call := func(method string, params map[string]any) (json.RawMessage, int) {
@@ -501,6 +581,26 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 			return nil, fail("%s", noticeRefusalText(err))
 		}
 		return raw, 0
+	}
+
+	// prove adds the owner's proof to params; without --owner it adds nothing. An empty name (an unset variable in a script)
+	// is refused: the notice would be nobody's to take back.
+	prove := func(params map[string]any, owner string, named, issue bool) error {
+		if !named {
+			return nil
+		}
+		param, old, err := noticeOwnerParam(c, env.ownersDir(), owner, issue)
+		if err != nil {
+			return err
+		}
+		if old {
+			// The notice matters more than who may take it back.
+			fmt.Fprintln(errOut, noticeOwnerTooOld)
+		}
+		if param != nil {
+			params["owner"] = param
+		}
+		return nil
 	}
 
 	switch sub {
@@ -512,7 +612,10 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		p.Category, args = takeStringFlag(args, "--category")
 		p.Scope, args = takeStringFlag(args, "--scope")
 		p.Demand, args = takeStringFlag(args, "--demand")
+		p.Terminal, args = takeStringFlag(args, "--terminal")
 		p.Key, args = takeStringFlag(args, "--key")
+		named := namesFlag(args, "--owner")
+		p.Owner, args = takeStringFlag(args, "--owner")
 		p.Title, args = takeStringFlag(args, "--title")
 		p.Summary, args = takeStringFlag(args, "--summary")
 		bodies, args := takeAllFlag(args, "--body")
@@ -597,9 +700,15 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 				return code
 			}
 		}
+		if err := prove(params, p.Owner, named, true); err != nil {
+			return fail("notice post: %v", err)
+		}
 		raw, code := call("notice.post", params)
 		if code != 0 {
 			return code
+		}
+		if terminalNotTaken(params, raw) {
+			fmt.Fprintln(errOut, "bctl: "+terminalTooOld)
 		}
 		if asJSON {
 			fmt.Fprintln(out, string(raw))
@@ -607,11 +716,18 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		}
 		var reply struct {
 			Notice struct {
-				ID string `json:"id"`
+				ID   string `json:"id"`
+				From struct {
+					Owner string `json:"owner"`
+				} `json:"from"`
 			} `json:"notice"`
 			Hint string `json:"hint"`
 		}
 		_ = json.Unmarshal(raw, &reply)
+		// With the secret at hand an older server is not asked for one, and takes the notice without a word.
+		if params["owner"] != nil && reply.Notice.From.Owner == "" {
+			fmt.Fprintln(errOut, noticeOwnerTooOld)
+		}
 		fmt.Fprintln(out, reply.Notice.ID)
 		// The daemon's note on the post's shape (an action that asks with no options) goes to stderr, so a
 		// script reading the id from stdout is unaffected.
@@ -624,7 +740,8 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		project, rest := takeStringFlag(args, "--project")
 		limit, rest := takeStringFlag(rest, "--limit")
 		all, unread := hasFlag(rest, "--all"), hasFlag(rest, "--unread")
-		rest = dropFlag(dropFlag(rest, "--all"), "--unread")
+		closed := hasFlag(rest, "--closed")
+		rest = dropFlag(dropFlag(dropFlag(rest, "--all"), "--unread"), "--closed")
 		if len(rest) != 0 {
 			return fail("notice list: unexpected %q", strings.Join(rest, " "))
 		}
@@ -640,6 +757,9 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		}
 		if unread {
 			params["unread"] = true
+		}
+		if closed {
+			params["closed"] = true
 		}
 		if limit != "" {
 			n, err := strconv.Atoi(limit)
@@ -662,6 +782,14 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		if err := json.Unmarshal(raw, &reply); err != nil {
 			return fail("unreadable reply: %v", err)
 		}
+		if closed {
+			// A server from before this lists the open ones: said, not shown as ended.
+			for _, n := range reply.Notices {
+				if n.Ended == "" {
+					return fail("notice list: this host's server is too old to list closed questions")
+				}
+			}
+		}
 		if len(reply.Notices) == 0 {
 			fmt.Fprintln(errOut, "no notices")
 			return 0
@@ -674,8 +802,12 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		key, rest := takeStringFlag(rest, "--key")
 		project, rest := takeStringFlag(rest, "--project")
 		scope, rest := takeStringFlag(rest, "--scope")
+		named := namesFlag(rest, "--owner")
+		owner, rest := takeStringFlag(rest, "--owner")
+		ifAny := hasFlag(rest, "--if-any")
+		rest = dropFlag(rest, "--if-any")
 		if len(rest) != 0 || (id == "") == (key == "") {
-			return fail("usage: bctl notice withdraw (--id ID | --key K) [--project <ref> | --scope project|host]")
+			return fail("usage: bctl notice withdraw (--id ID | --key K) [--project <ref> | --scope project|host] [--owner NAME] [--if-any]")
 		}
 		params := map[string]any{"cwd": cwd}
 		for k, v := range map[string]string{"id": id, "key": key, "project": project, "scope": scope} {
@@ -683,7 +815,42 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 				params[k] = v
 			}
 		}
-		raw, code := call("notice.withdraw", params)
+		if err := prove(params, owner, named, false); err != nil {
+			return fail("notice withdraw: %v", err)
+		}
+		raw, err := c.Call("notice.withdraw", params)
+		if named && params["owner"] == nil && noticeRefusalReason(err) == "no-identity" {
+			// Outside a terminal, under a name nothing was posted with yet: there is nothing of its own to take back.
+			raw, err = json.RawMessage(`{"withdrawn":0,"reason":"none"}`), nil
+		}
+		if err != nil {
+			return fail("%s", noticeRefusalText(err))
+		}
+		var reply struct {
+			Withdrawn int    `json:"withdrawn"`
+			Reason    string `json:"reason"`
+		}
+		if err := json.Unmarshal(raw, &reply); err != nil {
+			return fail("unreadable reply: %v", err)
+		}
+		if asJSON {
+			fmt.Fprintln(out, string(raw))
+		} else {
+			fmt.Fprintf(out, "withdrew %d\n", reply.Withdrawn)
+			if reply.Withdrawn == 0 && !ifAny {
+				fmt.Fprintln(errOut, "bctl: "+notWithdrawnText(reply.Reason))
+			}
+		}
+		if reply.Withdrawn == 0 && !ifAny {
+			return noticeExitNothing
+		}
+		return 0
+
+	case "takeover":
+		if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+			return fail("usage: bctl notice takeover <question-id>")
+		}
+		raw, code := call("notice.takeOver", map[string]any{"id": args[0]})
 		if code != 0 {
 			return code
 		}
@@ -692,10 +859,17 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 			return 0
 		}
 		var reply struct {
-			Withdrawn int `json:"withdrawn"`
+			NoticeID string `json:"noticeId"`
+			Title    string `json:"title"`
+			Hint     string `json:"hint"`
 		}
-		_ = json.Unmarshal(raw, &reply)
-		fmt.Fprintf(out, "withdrew %d\n", reply.Withdrawn)
+		if err := json.Unmarshal(raw, &reply); err != nil {
+			return fail("unreadable reply: %v", err)
+		}
+		fmt.Fprintf(out, "asked the user: %s (%s)\n", reply.Title, reply.NoticeID)
+		if reply.Hint != "" {
+			fmt.Fprintln(errOut, "hint: "+reply.Hint)
+		}
 		return 0
 
 	case "wait":
@@ -713,10 +887,16 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 			}
 		}
 		if env.getenv != nil && isRoundID(rest[0]) {
-			return waitNoticeQuestion(rest[0], d, env.getenv, out, errOut, asJSON, wantsWords)
+			if code, known := waitNoticeQuestion(rest[0], d, env.getenv, out, errOut, asJSON, wantsWords); known {
+				return code
+			}
 		}
-		raw, code := call("notice.waitAction", map[string]any{"id": rest[0], "timeoutMs": d.Milliseconds()})
-		if code != 0 {
+		raw, err := c.Call("notice.waitAction", map[string]any{"id": rest[0], "timeoutMs": d.Milliseconds()})
+		if err != nil {
+			code := fail("%s", noticeRefusalText(err))
+			if contains(noticeEndReasons, noticeRefusalReason(err)) {
+				code = noticeExitEnded
+			}
 			return code
 		}
 		var reply struct {

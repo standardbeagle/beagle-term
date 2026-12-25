@@ -27,7 +27,8 @@ export function processRef(pane: { desktopId: string; processId: string; executi
 export type NeedsYouItem =
   | { kind: 'post'; key: string; since: number; post: { from: { processId?: string | null } } }
   | { kind: 'surface'; key: string; since: number; surface: { ownerProcessId: string } }
-  | { kind: 'request' | 'thread'; key: string; since: number; entry: { act?: unknown; open?: unknown } };
+  | { kind: 'request' | 'thread'; key: string; since: number; entry: { act?: unknown; open?: unknown } }
+  | { kind: 'listed'; key: string; since: number; item: { owner: { processId: string } | null } };
 
 /**
  * The tile a question is asked on (Decision 6: the count's click goes there), or null when it is asked by no tile on an
@@ -44,6 +45,7 @@ export function needsYouTarget(
   };
   if (q.kind === 'post') return at(q.post.from.processId);
   if (q.kind === 'surface') return at(q.surface.ownerProcessId);
+  if (q.kind === 'listed') return at(q.item.owner?.processId);
   if (q.kind === 'request') return null;
   const act = (q.entry.act ?? q.entry.open) as { act?: string; ref?: NeedsYouRef | null } | undefined;
   if (!act || !act.ref) return null;

@@ -22,9 +22,10 @@
   import StateRing from '$lib/components/StateRing.svelte';
   import RichBody from '$lib/components/rich/RichBody.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { answerSummary, awaitsWord, choicesWhileWriting, closedWord, initialChoices, OWN_WORDS, OWN_WORDS_ALONE, surfaceAnswerActions, takesOwnWords, unsentWord } from '$lib/utils/post-answer';
+  import { acceptedWord, answerSummary, awaitsWord, choicesWhileWriting, closedWord, initialChoices, OWN_WORDS, OWN_WORDS_ALONE, surfaceAnswerActions, takesOwnWords, textOf, unsentWord } from '$lib/utils/post-answer';
   import type { ActivityState } from '$lib/utils/activity-state';
   import { noStatusWord } from '$lib/utils/activity-why';
+  import { HOLD_MS } from '$lib/utils/question-hold.svelte';
   import { type Post } from '$lib/stores/post-model';
   import { ago, clearsByReading, dismissible, postHeadline, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
@@ -37,6 +38,8 @@
   import CardHeader from './CardHeader.svelte';
   import GivenNote from '$lib/components/posts/GivenNote.svelte';
   import QuickReplies from './QuickReplies.svelte';
+  import HeldNotice from './HeldNotice.svelte';
+  import OptionalMark from '$lib/components/OptionalMark.svelte';
   import MicButton from './MicButton.svelte';
   import ConsolePromptCard from './ConsolePromptCard.svelte';
   import MobileInterview from './MobileInterview.svelte';
@@ -142,6 +145,20 @@
     if (!err) store.setDraft(row.key, '');
   }
 
+  /** The notice button pressed last: it says that it is on its way. */
+  let pressing = $state<string | null>(null);
+  let held = $state(false);
+  async function pressNotice(p: Post, actionId: string): Promise<void> {
+    if (held) return;
+    pressing = actionId;
+    const refused = await store.press(p, actionId);
+    pressing = null;
+    if (!refused) return;
+    // It may have been asked anew with the refusal: the second tap of a double tap is not for that one.
+    held = true;
+    setTimeout(() => (held = false), HOLD_MS);
+  }
+
   async function press(p: Post, actionId: string): Promise<void> {
     const err = await store.answer(p, { actionId, ...(ownWords && text.trim() ? { values: { [OWN_WORDS]: text.trim() } } : {}) });
     if (!err && ownWords) store.setDraft(row.key, '');
@@ -150,7 +167,7 @@
   const markdown = $derived.by(() => {
     if (!post) return '';
     const fromSurface = post.surface?.data && typeof post.surface.data.markdown === 'string' ? post.surface.data.markdown : '';
-    return fromSurface || post.body || '';
+    return fromSurface || textOf(post) || '';
   });
 
   // --- a consent card ---------------------------------------------------------------------------
@@ -289,8 +306,8 @@
       {:else if actions.length}
         {#if ownWords}
           <label class="reply">
-            <span class="visually-hidden">In your own words</span>
-            <textarea rows="2" bind:value={() => text, write} placeholder="In your own words (optional)" disabled={busy} data-testid="mobile-own-words"></textarea>
+            <span class="words">In your own words <OptionalMark /></span>
+            <textarea rows="2" bind:value={() => text, write} disabled={busy} data-testid="mobile-own-words"></textarea>
             <MicButton value={text} onvalue={write} disabled={busy} />
           </label>
         {/if}
@@ -305,7 +322,7 @@
           {#each question.options as o (o.id)}
             <button type="button" class="option" role={question.multiple ? 'checkbox' : 'radio'}
               aria-checked={picked.includes(o.id)} disabled={busy} onclick={() => toggle(o.id)}>
-              <span class="label">{o.label}{#if question.recommended.includes(o.id)}<span class="rec"> (recommended)</span>{/if}</span>
+              <span class="label">{o.label}{#if question.recommended.includes(o.id)}<span class="rec">{' '}(recommended)</span>{/if}</span>
               {#if o.detail}<span class="detail">{o.detail}</span>{/if}
             </button>
           {/each}
@@ -314,8 +331,12 @@
 
       {#if canWrite}
         <label class="reply">
-          <span class="visually-hidden">Your answer</span>
-          <textarea rows="2" bind:value={() => text, write} placeholder={post.replyable && !question ? 'Reply…' : question?.options.length ? 'Something else, or anything to add' : 'Your answer'} disabled={busy}></textarea>
+          {#if question?.options.length}
+            <span class="words">Something else, or anything to add <OptionalMark /></span>
+          {:else}
+            <span class="visually-hidden">Your answer</span>
+          {/if}
+          <textarea rows="2" bind:value={() => text, write} placeholder={post.replyable && !question ? 'Reply…' : question?.options.length ? 'In your own words' : 'Your answer'} disabled={busy}></textarea>
           <MicButton value={text} onvalue={write} disabled={busy} />
         </label>
       {/if}
@@ -330,7 +351,8 @@
       {#if noticeActs.length || (post.kind === 'action' && !post.question && !post.surface && !post.replyable && !post.round)}
         <div class="actions">
           {#each noticeActs as a (a.id)}
-            <button type="button" class="act" disabled={busy} onclick={() => void store.press(post, a.id)}>{a.label}</button>
+            <button type="button" class="act" disabled={busy || held} aria-busy={(busy && pressing === a.id) || undefined}
+              onclick={() => void pressNotice(post, a.id)}>{busy && pressing === a.id ? 'Sending…' : a.label}</button>
           {/each}
           <button type="button" class="act" data-style="primary" data-testid="mobile-got-it" disabled={busy} onclick={() => void store.markRead(post)}>Got it</button>
         </div>
@@ -349,14 +371,15 @@
       {#if noticeActs.length}
         <div class="actions">
           {#each noticeActs as a (a.id)}
-            <button type="button" class="act" disabled={busy} onclick={() => void store.press(post, a.id)}>{a.label}</button>
+            <button type="button" class="act" disabled={busy || held} aria-busy={(busy && pressing === a.id) || undefined}
+              onclick={() => void pressNotice(post, a.id)}>{busy && pressing === a.id ? 'Sending…' : a.label}</button>
           {/each}
         </div>
       {/if}
     {:else if post.round}
       <MobileRound {store} {post} {busy} />
     {:else}
-      <p class="outcome" data-testid="mobile-answered">{answerSummary(post) ?? closedWord(post) ?? 'Done.'}</p>
+      <p class="outcome" data-testid="mobile-answered">{answerSummary(post) ?? (status?.error ? null : acceptedWord(post)) ?? closedWord(post) ?? 'Done.'}</p>
     {/if}
     {#if unsent}
       <div class="unsent" role="alert" data-testid="mobile-unsent">
@@ -407,7 +430,12 @@
     </div>
   {/if}
 
-  {#if status?.error}
+  {#if status?.held && status.error}
+    <div class="held" role="alert" data-testid="mobile-row-held">
+      <HeldNotice text={status.error} words={status.held.request.words} {busy} onaccept={() => void store.typeAnyway(row.key)} />
+      <button type="button" class="drop" onclick={() => store.dismissHeld(row.key)} aria-label="Do not type it" data-testid="mobile-held-dismiss">✕</button>
+    </div>
+  {:else if status?.error}
     <p class="error" role="alert">{status.error}</p>
   {/if}
 </article>
@@ -596,8 +624,15 @@
 
   .reply {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-end;
     gap: 8px;
+  }
+
+  .words {
+    flex-basis: 100%;
+    color: var(--fg-muted);
+    font-size: 0.9rem;
   }
 
   .reply textarea {
@@ -646,6 +681,28 @@
   .note {
     font-size: 14px;
     color: var(--text-muted);
+  }
+
+  .drop {
+    flex: none;
+    min-width: 44px;
+    min-height: 44px;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+  }
+
+  /* The terminal view's refused line, on a card. */
+  .held {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 4px 4px 10px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--intent-warning) 40%, transparent);
+    background: var(--intent-warning-bg);
+    font-size: 14px;
   }
 
   .error {

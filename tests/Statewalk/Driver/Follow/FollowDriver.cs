@@ -16,13 +16,16 @@ namespace BeagleTerm.Statewalk;
 ///   coldRestart              another daemon over the same files, with none of the terminals
 ///   crashRecovery            the same, which takes the running ones back before it is settled
 ///   liveUpgrade              the same in SessionServer.AdoptHandover's order, the donor frozen first
+///   liveUpgradeFromOlder     the same over files without a record of conversations, as an older donor leaves them
 ///   send / readMail          msg.send from the peer to the holder; msg.recv as the holder
 ///   ask / askRound           notice.post {question} as the holder; question.ask bound to the holder's own pid
 ///   answer / dismiss         post.answer and post.dismiss from the window
 ///   hear                     notice.waitAction as the holder, or question.wait for a round; "dismissed" is an outcome too
 ///   scriptAsks / scriptEnds  question.ask from the holder's terminal, bound to another pid; that pid ends
-///   claim                    msg.recv and surface.waitEvent naming a1 (`as`) with the stranger's own token
+///   claim                    msg.recv and surface.waitEvent naming each started agent (`as`) with the stranger's own token
 ///   fork                     the stranger's next command is `claude --resume &lt;id&gt; --fork-session`
+/// The same acts by a role that may not (<see cref="ForbiddenAsync"/>): the peer reads mail `as` the holder and waits for its
+/// question; the peer and the agent send post.answer and post.dismiss; the window waits as if it were the agent.
 /// The driver's own refusals: <c>not-offered</c> (nothing was there to hear or read), <c>no-agent</c>, <c>unasked</c>.
 /// Observed: msg.recv {peek} and surface.waitEvent {waitMs: 0, ack: []} as every agent that runs, post.get, msg.status, and
 /// the Inbox notice of the conversation.
@@ -100,11 +103,13 @@ sealed class FollowDriver : IScenarioDriver
         var inst = r.Instance!;
         if (r.Action is "send" or "ask" or "askRound" or "scriptAsks" or "hear" && Holder is null) return Reply.Refused("no-agent", "no agent runs the conversation");
         if (r.Action is "answer" or "dismiss" && _post is null) return Reply.Refused("unasked", "nothing was asked");
+        if ((r.Action, r.Role) is ("answer" or "dismiss", not "user") or ("hear" or "readMail", not "agent")) return await ForbiddenAsync(r);
         switch (r.Action)
         {
             case "coldRestart":
             case "crashRecovery":
             case "liveUpgrade":
+            case "liveUpgradeFromOlder":
             {
                 var before = _daemon;
                 var running = Running;
@@ -116,12 +121,17 @@ sealed class FollowDriver : IScenarioDriver
                     before.Messages.Mailboxes.Freeze();
                 }
                 if (r.Action == "coldRestart") _pids.Clear();
+                if (r.Action == "liveUpgradeFromOlder")
+                {
+                    await before.FlushRecordsAsync();
+                    before.ForgetConversations();
+                }
                 var next = new ResumableDaemon(_directory, _time, settled: false, _pids);
                 // Its sweep runs before it knows which terminals it will have: nothing may be closed on that.
                 next.Questions.Sweep();
                 Neighbours(next);
                 if (r.Action != "coldRestart") foreach (var a in running) next.Run(Id(a), a, "claude");
-                if (r.Action == "liveUpgrade") exported.AddRange(running.Select(a => before.Surfaces.Store.ExportOwner(Id(a))).OfType<BeagleTerm.SessionServer.LiveUpgrade.HandedSurfaceOwner>());
+                if (r.Action.StartsWith("liveUpgrade", StringComparison.Ordinal)) exported.AddRange(running.Select(a => before.Surfaces.Store.ExportOwner(Id(a))).OfType<BeagleTerm.SessionServer.LiveUpgrade.HandedSurfaceOwner>());
                 _ended.Add(before);
                 _daemon = next;
                 foreach (var owner in exported) next.Surfaces.Store.ImportOwner(owner);
@@ -217,11 +227,12 @@ sealed class FollowDriver : IScenarioDriver
             }
             case "claim":
             {
+                foreach (var agent in Agents.Where(_started.Contains))
                 foreach (var (handler, method) in new (RpcHandlerBase, string)[] { (_daemon.Messages, "msg.recv"), (_daemon.Surfaces, "surface.waitEvent") })
                 {
                     var frame = await Rpc.CallAsync(handler, _daemon.NewPeer(), method,
-                        new JsonObject { ["as"] = Id("a1"), ["waitMs"] = 0, ["callerToken"] = Token("stranger") });
-                    if (Rpc.Refusal(frame) is null) return Reply.Refused("accepted", $"{method} took the stranger for a1");
+                        new JsonObject { ["as"] = Id(agent), ["waitMs"] = 0, ["callerToken"] = Token("stranger") });
+                    if (Rpc.Refusal(frame) is null) return Reply.Refused("accepted", $"{method} took the stranger for {agent}");
                 }
                 return Reply.Done();
             }
@@ -230,6 +241,26 @@ sealed class FollowDriver : IScenarioDriver
                 return Reply.Done();
         }
         return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
+    }
+
+    /// <summary>
+    /// An act by a role that may not do it, sent as that role would: from its own connection, with its own token. The window
+    /// has none, nor has the agent while none runs.
+    /// </summary>
+    private async Task<Reply> ForbiddenAsync(Request r)
+    {
+        var token = r.Role switch { "sender" => Token("peer"), "agent" when Holder is { } holder => Token(holder), _ => null };
+        var (handler, method, args) = r.Action switch
+        {
+            "answer" => ((RpcHandlerBase)_daemon.Posts, "post.answer", _daemon.AnswerTo(_post!)),
+            "dismiss" => (_daemon.Posts, "post.dismiss", new JsonObject { ["ids"] = new JsonArray(_post) }),
+            "hear" => (_daemon.Posts, "notice.waitAction", new JsonObject { ["id"] = _post, ["timeoutMs"] = 1 }),
+            _ => (_daemon.Messages, "msg.recv", new JsonObject { ["as"] = Id(r.Instance!) }),
+        };
+        if (token is not null) args["callerToken"] = token;
+        var refused = Rpc.Refusal(await Rpc.CallAsync(handler, r.Role == "user" ? _daemon.Window : _daemon.NewPeer(), method, args));
+        await _daemon.Follow.Schedule();
+        return refused ?? Reply.Done();
     }
 
     /// <summary>Whoever runs and is offered anything, and what. Asked once after each step: every instance of the model is

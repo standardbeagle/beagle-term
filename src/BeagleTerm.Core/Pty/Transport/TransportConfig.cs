@@ -121,6 +121,15 @@ public abstract record TransportConfig
     public virtual bool ServedByLocalDaemon => false;
 
     /// <summary>
+    /// Null when the session server that serves this config runs on the host the config reaches, so a path of that host
+    /// is a path the server can open. Otherwise why files, folders, repositories and agents cannot be had there, in words
+    /// for the user: the server is on another computer, where the same path is another file. Whoever opens something by
+    /// path for a session asks this first (<see cref="HostWorkUnavailableException.ThrowIfRefused"/>); running commands
+    /// in the session never does.
+    /// </summary>
+    public virtual string? HostWorkRefusal => null;
+
+    /// <summary>
     /// True when the host this config reaches runs on THIS computer's hardware: the local machine, and
     /// a WSL distro (its VM shares this machine's cores and memory). What pairs a distro with the
     /// computer it runs on when resources are shown — asked here, never inferred from the config's type.

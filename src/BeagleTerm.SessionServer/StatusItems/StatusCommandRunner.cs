@@ -95,8 +95,10 @@ internal sealed class StatusCommandRunner : IDisposable
                 _entries[id] = next;
                 if (next.Off) stop.Add(entry); else start.Add(next);
             }
+            foreach (var e in stop) TakeOff(e);
+            foreach (var e in start) PutOn(e);
         }
-        foreach (var e in stop) Stop(e, removeItem: true);
+        foreach (var e in stop) Stop(e);
         foreach (var e in start) Start(e);
     }
 
@@ -145,10 +147,12 @@ internal sealed class StatusCommandRunner : IDisposable
                 _entries[spec.Id] = entry;
                 start.Add(entry);
             }
+            foreach (var (e, remove) in stop) if (remove) TakeOff(e);
+            foreach (var e in start) PutOn(e);
+            foreach (var e in moved) _store.MoveConfigured(StatusItemStore.ConfiguredId(e.Spec.Id), e.Order);
         }
-        foreach (var (e, remove) in stop) Stop(e, remove);
+        foreach (var (e, _) in stop) Stop(e);
         foreach (var e in start) Start(e);
-        foreach (var e in moved) _store.MoveConfigured(StatusItemStore.ConfiguredId(e.Spec.Id), e.Order);
     }
 
     /// <summary>A window left: what only it configured stops, and its item goes.</summary>
@@ -163,8 +167,9 @@ internal sealed class StatusCommandRunner : IDisposable
                 _entries.Remove(id);
                 stop.Add(entry);
             }
+            foreach (var e in stop) TakeOff(e);
         }
-        foreach (var e in stop) Stop(e, removeItem: true);
+        foreach (var e in stop) Stop(e);
     }
 
     /// <summary>Runs a configured command now (a click). <c>started</c>, <c>running</c> (one is already going) or <c>not-found</c>.</summary>
@@ -178,20 +183,31 @@ internal sealed class StatusCommandRunner : IDisposable
         return "started";
     }
 
-    private void Start(Entry entry)
+    // What is on the bar changes together with what is configured, under _gate: a change made in between was undone by the slower one.
+    // The programs themselves are started and stopped outside it.
+
+    private void PutOn(Entry entry)
     {
         if (entry.Off) return;
         var spec = entry.Spec;
         _store.PutConfigured(Item(entry, text: "", title: spec.IntervalSeconds is null ? $"Click to run: {spec.Command}" : null,
             tone: null, running: spec.IntervalSeconds is not null));
-        if (spec.IntervalSeconds is { } seconds) _ = LoopAsync(entry, TimeSpan.FromSeconds(seconds));
     }
 
-    private void Stop(Entry entry, bool removeItem)
+    private void TakeOff(Entry entry) => _store.Remove(StatusItemStore.ConfiguredId(entry.Spec.Id));
+
+    private void Start(Entry entry)
+    {
+        if (!entry.Off && entry.Spec.IntervalSeconds is { } seconds) _ = LoopAsync(entry, TimeSpan.FromSeconds(seconds));
+    }
+
+    private static void Stop(Entry entry)
     {
         try { entry.Cts.Cancel(); } catch (ObjectDisposedException) { }
-        if (removeItem) _store.Remove(StatusItemStore.ConfiguredId(entry.Spec.Id));
     }
+
+    /// <summary>Whether the entry is still the one configured. Under <c>_gate</c>.</summary>
+    private bool IsCurrent(Entry entry) => _entries.TryGetValue(entry.Spec.Id, out var current) && ReferenceEquals(current, entry);
 
     private async Task LoopAsync(Entry entry, TimeSpan interval)
     {
@@ -216,8 +232,9 @@ internal sealed class StatusCommandRunner : IDisposable
         var released = false;
         try
         {
-            if (manual && _store.Get(StatusItemStore.ConfiguredId(entry.Spec.Id)) is { } shown)
-                _store.PutConfigured(shown with { Running = true });
+            lock (_gate)
+                if (manual && IsCurrent(entry) && _store.Get(StatusItemStore.ConfiguredId(entry.Spec.Id)) is { } shown)
+                    _store.PutConfigured(shown with { Running = true });
             StatusCommandResult result;
             try { result = await _run(entry.Spec, ct).ConfigureAwait(false); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
@@ -228,19 +245,23 @@ internal sealed class StatusCommandRunner : IDisposable
             }
             if (ct.IsCancellationRequested) return;
             var (text, title, tone) = Describe(entry.Spec, result);
+            var item = Item(entry, text, title, tone, running: false);
             lock (_gate)
             {
                 // Removed or replaced while it ran: its result belongs to nothing on screen.
-                if (!_entries.TryGetValue(entry.Spec.Id, out var current) || !ReferenceEquals(current, entry)) return;
+                if (!IsCurrent(entry)) return;
+                // Free before the result shows, so a click on the item it shows is never answered "running".
+                Volatile.Write(ref entry.Running, 0);
+                released = true;
+                _store.PutConfigured(item with { Order = entry.Order });
             }
-            // Free before the result shows, so a click on the item it shows is never answered "running".
-            Volatile.Write(ref entry.Running, 0);
-            released = true;
-            _store.PutConfigured(Item(entry, text, title, tone, running: false));
         }
         finally
         {
             if (!released) Volatile.Write(ref entry.Running, 0);
+#if STATEWALK_SEAMS
+            StatewalkSeams.At("status.run.over");
+#endif
         }
     }
 
@@ -292,6 +313,6 @@ internal sealed class StatusCommandRunner : IDisposable
             all = _entries.Values.ToList();
             _entries.Clear();
         }
-        foreach (var e in all) Stop(e, removeItem: false);
+        foreach (var e in all) Stop(e);
     }
 }

@@ -104,9 +104,10 @@ The server leaves what its successor needs beside each terminal, in the PTY host
 nothing is wrong. The next server takes the terminals over through the live upgrade's own adoption.
 Design: live-upgrade.md §10.7. A terminal that three servers in a row went down with is left out.
 
-`/claude` chats are in the PTY host too and are the next step (PR E): their state is their whole
-output, which can be longer than the host's 1 MB, so the note has to name a position in the
-transcript file that is already on disk instead of carrying it.
+`/claude` chats survive the same way (PR E). Their state is their whole output, which can be longer
+than the host's 1 MB, so the note names a position in the transcript file that is already on disk
+instead of carrying it. An open chat attaches again by itself once the next server has it; what the
+user was typing stays.
 
 ### 4.2 PowerShell sessions
 
@@ -172,6 +173,13 @@ Once a minute, and whenever a terminal opens or closes, the server writes what i
 back: for each terminal its shell, its folder, its name and place; for each chat its conversation. The desktops and
 chats are there already; the folder a shell has moved to since, and the screen, are not.
 
+Built (part M) as `restart-record.json` in the server's data folder: `Shutdown/RestartRecord.cs`. It also names the program
+a shell is running, and the start of the computer the server ran in, so the next server can prove a restart of
+the computer, or say it cannot. A command keeps its arguments only where they are known to hold no secret, and is
+otherwise kept as its program's name. Two servers on one folder take turns (`docs/states/restart-record-writers.md`). What an
+announced stop or a live upgrade cut off stays the shutdown ledger's: where both name a terminal, the ledger answers
+(`docs/states/restart-record.md`). A PowerShell tab's folder is not in it yet.
+
 **The screen** (the last 500 lines) is new on disk, and a terminal's screen can hold anything that
 was ever printed. It is encrypted with the user's Windows key (DPAPI, current user), bounded, kept
 out of anything that syncs, and deleted when the terminal is closed. Decision 3.
@@ -181,16 +189,23 @@ out of anything that syncs, and deleted when the terminal is closed. Decision 3.
 | Work | After a reboot |
 |---|---|
 | A shell at its prompt | a new shell in the same folder, under the old screen, with a line between them: "Reopened after a restart at 03:12" |
-| A shell with a program running in it | the same, and the line names the program: "`npm run dev` was running", with **Run it again** |
-| A terminal that was one command (`/tile npm test`) | the old screen and **Run it again**. Never by itself |
+| A shell with a program running in it | the same, and the line names the program: "`npm run dev` was running", with **Run again** |
+| A terminal that was one command (`/tile npm test`) | the old screen and **Run again**. Never by itself |
 | A PowerShell tab | a new session in the same folder with its history; a line says the variables are gone |
 | A `/claude` or `/acp` chat | open on its conversation, resumed with no message sent. The agent waits for the user |
 | An editor draft, the desktops | as today: back |
 
-This differs on purpose from what an announced server replacement does. There the ledger re-runs a
-cut-off test run by itself, seconds later, with the user present. A reboot may be hours later and on
-another network, and a command typed yesterday against a database is not safe because it is not on a
-list of dangerous ones. **The re-run list does not apply after a reboot; everything asks.**
+An announced server replacement follows the same rule: a command it cut off stays ended until the user
+runs it again ([shutdown-alerts.md](../features/shutdown-alerts.md)). A command typed yesterday against a
+database is not safe because it is not on a list of dangerous ones. The one exception is an operation
+whose starter asked for a re-run (`bctl op start --rerun`).
+
+Built (part O) in `Shutdown/LostWorkAnswer.cs`, the one place where a window is told about lost work. An orderly shutdown of the
+computer also writes the ledger, so the ledger records the start of the computer it was written in and starts nothing but
+conversations after another one; the restart record answers for the terminals. A shell whose folder is gone, or on a drive or
+share that does not answer in 2 seconds, is not opened: its pane says why and offers **Reopen in…**. A command whose
+arguments were withheld as a possible secret is named, without the button in a shell. After a sign-out Windows does not
+say whether it also restarted, so the pane says "restarted or you signed out". Only the crash of the server keeps the plain Restart.
 
 ### 6.3 What starts by itself
 
@@ -213,9 +228,9 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | `BeagleTerm.exe`, `bctl.exe`, `beagle-web.exe`, `program-ask.exe`, `tmux-shim\tmux.exe` | the per-user install folder | yes (every packed `.exe` and `.dll`, when the signing secrets are set) |
 | `Update.exe`, `Setup.exe` | the per-user install root | yes |
 | `dotnet.exe` running `BeagleTerm.SessionServer.dll` | a copy per build in `%LOCALAPPDATA%\beagle-term\programs\server-images\<hash>\` | `dotnet.exe` by Microsoft; the DLLs as above |
-| `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\programs\ptyhost\<hash>\` | to be verified file by file (PR J) |
+| `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\programs\ptyhost\<hash>\` | checked file by file (`scripts/check-signatures.ps1`): a signed release with an unsigned program or script in it fails |
 | `dotnet.exe` as a runspace host | `…\programs\pshost\<hash>\` | as above |
-| The ps-bash module (`.psd1`, `.psm1`, `.ps1xml`) | unpacked to `%TEMP%\ps-bash` | **no** |
+| The ps-bash module (`.psd1`, `.psm1`, `.ps1xml`) | the install's `psbash` folder (a build without it unpacks to `%TEMP%\ps-bash`) | yes, with the package |
 | BeagleTerm's own PowerShell functions | from inside the DLLs, as text | as their DLL |
 | WebView2 | Microsoft's install | Microsoft |
 
@@ -224,8 +239,10 @@ Each of these is a requirement. "Today" was read from the code and, where marked
   allow `.config`. Scripts unpacked to `%TEMP%` are the classic thing to block. Plan: copies move under one
   folder beside the install, the module ships inside the install and signed, and the list above is
   published with a ready-made publisher rule (PR J, PR K).
-- A blocked start is recognised (Win32 error 1260 and 4551) and said: which file, which rule
-  kind, and the sentence to send to IT. It is never retried from another place.
+- A blocked start is recognised (AppLocker, App Control and antivirus, by Windows' error number) and said where a
+  missing program is said: the program, the kind of rule, what still works, whom to ask and where Windows recorded it
+  (`WindowsBlock`, `ProgramBlockedException`). It is never retried from another place. **Done.** Still open: a PTY host
+  that is blocked falls back to terminals inside the server, and only the log says that they no longer survive a crash.
 
 ### 7.2 PowerShell under policy
 
@@ -236,9 +253,15 @@ Each of these is a requirement. "Today" was read from the code and, where marked
   **before** runspace hosts become a default: if it is not, we must hold it to the policy ourselves.
 - **Execution policy.** BeagleTerm sets the process-scope policy to `Bypass` and children inherit it
   (`PowerShellHost`). Group Policy scopes win over the process scope, so a policy set by the company
-  still applies. A policy set with `Set-ExecutionPolicy` on the machine does **not**: we override it, and
+  still applies. Under a company's `AllSigned` our signature alone is not enough: PowerShell also wants the signing
+  certificate itself among the computer's trusted publishers, and ours changes every few days. What helps there is open;
+  signing the module is for AppLocker and App Control publisher rules. A policy set with `Set-ExecutionPolicy` on the machine does **not**: we override it, and
   for every script the user then runs. That is broader than we need (our own signed module) and an auditor
   would call it evasion. Decision 5.
+- **A refused script is explained.** After PowerShell's own message comes the rule, who set it (Group Policy, the account,
+  the computer, the session), what still works and what to do; under Group Policy that is only "ask your administrator"
+  (`PowerShellBlock`). The same for limited mode, antivirus, and a ps-bash module that PowerShell refuses to load, which
+  used to count as loaded. **Done**, ahead of decision 5, so nothing is refused without a reason once the override goes.
 
 ### 7.3 Profiles and folders
 
@@ -269,17 +292,17 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | **B** | A server that keeps crashing is stopped and said so; Reconnect works locally | done, **open** | no |
 | **C** | The window learns what a restart cut off (chats, running commands) | done, **open** | no |
 | D | A lost PTY host is a loss, said once, with Reopen | 2 days | no |
-| E | `/claude` chats survive a server crash | 3 days | no |
+| E | `/claude` chats survive a server crash (built, not yet run on Windows) | 3 days | no |
 | F | A hung server is noticed, with Restart it | 2 days | 4 for automatic |
-| G | A damaged or locked database: moved aside, daily good copy, said | 3 days | no |
+| **G** | A damaged or locked database: moved aside, daily good copy, said | done, **open** | no |
 | H | Runspace hosts survive an upgrade and a crash | 4 days | no (still off) |
 | I | Warm spare runspace host; Windows memory and start-up measured | 2 days | no (still off) |
 | J | The file inventory as a test in the release (every file signed), and blocked starts explained | 2 days | no |
 | K | Program copies, databases and logs in `%LOCALAPPDATA%`; the ps-bash module shipped signed in the install | 4 days | 6 |
 | L | Proxy credentials for updates | 1 day | no |
-| M | The restart record on disk: shells, folders, programs | 3 days | no |
+| **M** | The restart record on disk: shells, folders, programs | done, **open** | no |
 | N | Screens in the record, encrypted | 2 days | 3 |
-| O | Reopen after a restart, with the lines in §6.2 | 4 days | 7 |
+| **O** | Reopen after a restart, with the lines in §6.2 (a PowerShell tab's folder is still to do) | done, **open** | 7, answered |
 | P | Windows reopens BeagleTerm after an update restart; Start at sign-in in Settings | 1 day | 1 |
 | Q | Constrained Language Mode and execution policy: detect, say, degrade | 3 days | 5 |
 | R | Runspace hosts on by default on Windows | 1 day | 2 |
@@ -293,7 +316,7 @@ About 45 working days in all. A to D and F are the ones a user feels in the firs
 2. **PowerShell sessions in their own process by default, at about 150 MB a tab?** *Recommended: yes on Windows, after H and I, one
    release as opt-in first.* The memory buys variables and running commands that survive a crash.
 3. **Save the last 500 lines of each terminal to disk so a reopened one shows its past?** *Recommended: yes,
-   encrypted for the Windows user, with a switch in Settings and a policy an administrator can set to off.*
+   encrypted for the Windows user, with a switch in Settings and a policy an administrator can set to off.* **Answered: yes**, 24 December 2026, on by default.
 4. **Restart a hung server by itself?** *Recommended: no. Show it after 30 s with a button.* PowerShell sessions
    in it are lost, and a machine short of memory looks the same.
 5. **Stop overriding the machine's execution policy for the user's own scripts?** *Recommended: yes.* Keep
@@ -302,4 +325,5 @@ About 45 working days in all. A to D and F are the ones a user feels in the firs
 6. **Move BeagleTerm's files from `.config` to `%LOCALAPPDATA%` on Windows?** *Recommended: yes, once, verified, with the
    old folder kept for one release.* `BEAGLE_DATA_DIR` keeps working.
 7. **After a reboot, reopen shells by itself, or show the old desktop with a button per terminal?** *Recommended: reopen shells and resume
-   chats without sending anything; ask for every command.*
+   chats without sending anything; ask for every command.* **Answered: yes**, 24 December 2026. A command is only shown, with
+   Run again, a terminal that was one command included.

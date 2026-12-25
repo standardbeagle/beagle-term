@@ -103,6 +103,11 @@ public enum ConnectionFailureReason
     /// (<see cref="ConnectionFailedException.Setup"/> says what, and the command that fixes it).
     /// </summary>
     HostSetupNeeded,
+    /// <summary>
+    /// The session server cannot open its database on the host: another program holds it, or its folder or disk refuses
+    /// writes. It passes when that is cleared there, so the connect is tried again like any other.
+    /// </summary>
+    ServerDataUnavailable,
 }
 
 /// <summary>
@@ -258,6 +263,33 @@ public sealed class ConnectionFailedException : Exception
     }
 
     /// <summary>
+    /// What a session server that would not start said about its database on the host: from a newer build
+    /// (<see cref="ServerDataNewer(Exception, string?, string?)"/>), or not to be opened now. Null for any other failure. Only
+    /// the named cause is taken from the host's text.
+    /// </summary>
+    public static ConnectionFailedException? ServerData(Exception ex, string? stage = null, string? host = null)
+    {
+        if (ServerDataNewer(ex, stage, host) is { } newer) return newer;
+        for (var e = ex; e is not null; e = e.InnerException)
+        {
+            if (!BeagleTerm.Store.StoreUnavailableException.TryParse(e.Message, out var cause)) continue;
+            var on = string.IsNullOrEmpty(host) ? "the host" : host;
+            var why = cause switch
+            {
+                BeagleTerm.Store.StoreFaultCause.Locked => "another program there is using the file with your desktops. Close that program; "
+                    + "backup, sync and security programs are the usual ones",
+                BeagleTerm.Store.StoreFaultCause.NotWritable => "your user may not write to the folder your desktops are kept in. Allow that on the host",
+                BeagleTerm.Store.StoreFaultCause.DiskFull => "the disk your desktops are kept on is full. Free some space on the host",
+                BeagleTerm.Store.StoreFaultCause.Damaged => "the file with your desktops is damaged and another BeagleTerm there still uses it. Close that one",
+                _ => "the file with your desktops can't be read. The session server's log on the host says why",
+            };
+            return new ConnectionFailedException($"BeagleTerm can't start on {on}: {why}. Nothing in the file was changed.",
+                ConnectionFailureReason.ServerDataUnavailable, detail: $"Session server can't open the host's database ({cause}): {ex.Message}", ex, stage);
+        }
+        return null;
+    }
+
+    /// <summary>
     /// A connect that ran into an unusable WSL: the message is <see cref="BeagleTerm.Utilities.WslHealthReport.UserMessage"/>
     /// — composed from the state, a validated code and the distro the client named — so it is as safe to forward as
     /// every other message of this type. Null for a usable report.
@@ -302,6 +334,7 @@ public sealed class ConnectionFailedException : Exception
             ConnectionFailureReason.ConfigInvalid => "the SSH config could not be applied",
             ConnectionFailureReason.DaemonNotRunning => "no session server is running on the host",
             ConnectionFailureReason.ServerDataNewer => "the host has session data from a newer BeagleTerm; update this app",
+            ConnectionFailureReason.ServerDataUnavailable => "the session server can't open the file with your desktops on the host",
             ConnectionFailureReason.DetachedByUser => "you disconnected this host; reconnect it to use it again",
             ConnectionFailureReason.WslNotInstalled => "WSL is not installed on this computer",
             ConnectionFailureReason.WslNotResponding => "WSL isn't responding (wsl.exe did not answer); restart the WSL service or reboot",

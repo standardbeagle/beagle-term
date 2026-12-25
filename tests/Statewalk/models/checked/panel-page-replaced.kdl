@@ -1,0 +1,94 @@
+// A command for a browser panel's page (read, click, evaluate) while that page is replaced by its next one: a reload, a
+// link, the address bar. The old page takes with it what it had not answered, and what arrives between two pages has
+// nobody to hear it. The caller, an agent or bctl, has to be told, and not after the command's whole time.
+//
+// Each page says which commands it has. When a new page starts, the window sends it `hello`. Messages arrive in order,
+// so once the page has `hello` a command it does not have will not come: that call fails (browser-bridge-client.ts). It
+// is not sent again, for the old page may have done it. A page without the panel's script (a PDF, the proxy's own error
+// page) never starts in this sense; there the command still waits its time. That is not in this model.
+//
+// Check and TLC only: this is the window's own state, which the daemon's driver does not host. The cases, several quick
+// reloads among them, are driven by browser-bridge-client.test.ts and by a real page in browser-panel-placement.spec.ts.
+model "panel-page-replaced"
+
+actor "user" role="user"
+
+machine "Page" {
+    state "Old" initial=#true terminal=#true observe="the page that was there"
+    state "Between" observe="the old page is gone and the new one does not listen yet"
+    state "Started" observe="the new page listens, and hello is on its way to it"
+    state "Judging" observe="the new page has hello: the window looks at every command it sent before"
+    state "Settled" terminal=#true observe="every command from before has its answer, its failure, or is with this page"
+    instance "p"
+
+    action "goes" environment=#true description="a reload or a link takes the old page away" {
+        move from="Old" to="Between"
+        roles "user"
+    }
+    action "starts" environment=#true description="the new page's script runs" {
+        move from="Between" to="Started"
+        roles "user"
+    }
+    action "hasHello" environment=#true description="hello lands, after everything sent before it" {
+        move from="Started" to="Judging"
+        roles "user"
+        requires "not (c is Travelling) and not (c is WithOld)" bound=#true
+    }
+    action "judged" environment=#true description="the window is through its waiting commands" {
+        move from="Judging" to="Settled"
+        roles "user"
+        requires "not (c is Lost)" bound=#true
+    }
+}
+
+machine "Command" {
+    state "None" initial=#true terminal=#true observe="no command"
+    state "Travelling" observe="posted to the panel, not yet arrived"
+    state "WithOld" observe="the old page works on it"
+    state "WithNew" observe="the new page has it, and has said so"
+    state "Lost" observe="no page has it"
+    state "Answered" terminal=#true observe="the caller has the page's answer"
+    state "Failed" terminal=#true observe="the caller is told that the page was replaced"
+    instance "c"
+
+    action "send" description="an agent or bctl asks the page something" {
+        move from="None" to="Travelling"
+        roles "user"
+    }
+    action "reachesOld" environment=#true {
+        move from="Travelling" to="WithOld"
+        roles "user"
+        requires "p is Old" bound=#true
+    }
+    action "reachesNobody" environment=#true {
+        move from="Travelling" to="Lost"
+        roles "user"
+        requires "p is Between" bound=#true
+    }
+    action "reachesNew" environment=#true {
+        move from="Travelling" to="WithNew"
+        roles "user"
+        requires "p is Started or p is Judging or p is Settled" bound=#true
+    }
+    action "oldAnswers" environment=#true {
+        move from="WithOld" to="Answered"
+        roles "user"
+        requires "p is Old" bound=#true
+    }
+    action "goesWithOld" environment=#true description="the old page took it along, unanswered" {
+        move from="WithOld" to="Lost"
+        roles "user"
+        requires "not (p is Old)" bound=#true
+    }
+    action "newAnswers" environment=#true {
+        move from="WithNew" to="Answered"
+        roles "user"
+    }
+    action "fails" environment=#true description="the page has hello and does not have this command" {
+        move from="Lost" to="Failed"
+        roles "user"
+        requires "p is Judging" bound=#true
+    }
+}
+
+invariant "a-lost-command-is-told" "not (p is Settled and c is Lost)"

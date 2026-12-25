@@ -257,6 +257,9 @@ func TestNoticePost_BeagleTermOnlyFlagsKeepTheDaemonPath(t *testing.T) {
 	if (noticePost{Title: "T", Severity: "warning", Question: &noticeQuestion{}}).questionOnly() {
 		t.Fatal("severity is BeagleTerm's")
 	}
+	if (noticePost{Title: "T", Terminal: "%7", Question: &noticeQuestion{}}).questionOnly() {
+		t.Fatal("the open protocol cannot say which terminal it is about")
+	}
 	if !(noticePost{Title: "T", Question: &noticeQuestion{}}).questionOnly() {
 		t.Fatal("a plain question")
 	}

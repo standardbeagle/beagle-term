@@ -20,6 +20,7 @@ src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Live.cs::OnFleetAllocationChang
 src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Live.cs::OnFleetEvent();  # phase 3/4: generic extension point replaces it
 src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Live.cs::&& p.TryGetProperty("subscriptionId", out var fsub) && fsub.GetString() == FleetSubscriptionId:  # phase 3/4: generic extension point replaces it
 src/BeagleTerm/App/Handlers/FleetMessageHandler.cs::*  # phase 1: generic plugin:rpc relay
+src/BeagleTerm/App/Handlers/WindowKeyHandOver.cs::var r = await bridge.SendRequestAsync("fleet.windowKey", new { publicKey = key }).ConfigureAwait(false);  # phase 3/4: generic extension point replaces it
 src/BeagleTerm/App/MessageRouter.cs::new FleetMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window, Home = desktopBackend.FleetHomeAsync, Grants = _windowGrants   # phase 1: generic plugin:rpc relay
 src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::Environment.GetEnvironmentVariable("FLEET_MACHINES_FILE") is { Length: > 0 } file  # phase 3/4: generic extension point replaces it
 src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::: Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "fleet", "machines.kdl");  # phase 3/4: generic extension point replaces it
@@ -108,6 +109,7 @@ src/BeagleTerm.Frontend/src/lib/stores/slot-waits.svelte.ts::const outcome = awa
 src/BeagleTerm.SessionServer/DispatchOrdering.cs::"fleet.allocation", "fleet.subscribe", "fleet.unsubscribe", "fleet.reserve", "fleet.unreserve", "fleet.cancel",  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/DispatchOrdering.cs::"fleet.retry", "fleet.stats");  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/DispatchOrdering.cs::Add(Unordered, "fleet.hostRead");  # phase 4: fleet daemon code becomes the plugin process; a new RPC must declare its ordering here
+src/BeagleTerm.SessionServer/DispatchOrdering.cs::Add(Unordered, "fleet.windowKey");  # phase 4: fleet daemon code becomes the plugin process; a new RPC must declare its ordering here until then
 src/BeagleTerm.SessionServer/DispatchOrdering.cs::Add(Unordered, "fleet.overuseReply", "fleet.startNow", "fleet.prio");  # phase 4: fleet daemon code becomes the plugin process; a new RPC must declare its ordering here until then
 src/BeagleTerm.Frontend/src/lib/components/DesktopSidebar.svelte::<FleetLens bind:this={fleetLens} />  # phase 1: the Fleet UI becomes the plugin's frontend
 src/BeagleTerm.Frontend/src/lib/components/DesktopSidebar.svelte::if (lens === 'fleet' && !collapsed) return fleetLens?.focusFirst() ?? false;  # phase 1: the Fleet UI becomes the plugin's frontend

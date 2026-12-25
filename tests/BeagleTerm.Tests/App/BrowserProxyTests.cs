@@ -1,8 +1,12 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using BeagleTerm.App.Browser;
+using BeagleTerm.PowerShell.Network;
+using BeagleTerm.Utilities;
+using Microsoft.Win32.SafeHandles;
 using Xunit;
 using BeagleTerm.Tests.Helpers;
 
@@ -363,6 +367,147 @@ public sealed class BrowserProxyTests : IAsyncLifetime
         // would let the proxy see it, but the managed listener binds that to every interface.
         Assert.Equal(OperatingSystem.IsWindows() ? 421 : 404, (int)res.StatusCode);
         Assert.DoesNotContain("<body>hi</body>", body);
+    }
+
+    [Theory]
+    [InlineData("GET", "/", "AnotherUsers")]
+    [InlineData("GET", "/", "Unproven")]
+    [InlineData("POST", "/echo", "AnotherUsers")]
+    [InlineData("GET", "/", "Unreadable")]
+    [InlineData("GET", BrowserProxy.BridgePath, "AnotherUsers")]
+    [InlineData("GET", BrowserProxy.GotoPath, "AnotherUsers")]
+    public async Task ARequestNotShownToBeThisUsers_IsRefused_AndNeverReachesTheTarget(string method, string path, string owner)
+    {
+        var target = new CountingHandler();
+        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"), target, BrowserProxy.FreePort,
+            (_, _) => Enum.Parse<LoopbackPeer.Owner>(owner));
+        using var res = await _http.SendAsync(new HttpRequestMessage(new HttpMethod(method), proxy.BaseUrl + path));
+        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+        Assert.Equal(0, target.Asked);
+    }
+
+    [Fact]
+    public async Task EveryRequestIsChecked_NotOnlyTheFirstOfItsConnection()
+    {
+        var target = new CountingHandler();
+        var clients = new List<int>();
+        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"), target, BrowserProxy.FreePort, (client, _) =>
+        {
+            lock (clients) { clients.Add(client.Port); return clients.Count == 1 ? LoopbackPeer.Owner.Ours : LoopbackPeer.Owner.AnotherUsers; }
+        });
+        Assert.Equal("ok", await _http.GetStringAsync(proxy.BaseUrl + "/"));
+        using var second = await _http.GetAsync(proxy.BaseUrl + "/");
+        Assert.Equal(HttpStatusCode.Forbidden, second.StatusCode);
+        Assert.Equal(1, target.Asked);
+        Assert.Equal(2, clients.Count);
+        Assert.Equal(clients[0], clients[1]); // the same connection, or this proves nothing
+    }
+
+    [Fact]
+    public async Task ARefusedWebSocket_IsNotOpened()
+    {
+        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"), new CountingHandler(), BrowserProxy.FreePort,
+            (_, _) => LoopbackPeer.Owner.AnotherUsers);
+        using var ws = new ClientWebSocket();
+        ws.Options.CollectHttpResponseDetails = true;
+        using var bound = new CancellationTokenSource(Bound);
+        await Assert.ThrowsAsync<WebSocketException>(() => ws.ConnectAsync(new Uri($"ws://127.0.0.1:{proxy.Port}/ws"), bound.Token));
+        Assert.Equal(HttpStatusCode.Forbidden, ws.HttpStatusCode);
+    }
+
+    [Fact]
+    public async Task ARefusedRequestWhoseBodyNeverComes_IsAnsweredAndItsConnectionEnded()
+    {
+        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"), new CountingHandler(), BrowserProxy.FreePort,
+            (_, _) => LoopbackPeer.Owner.AnotherUsers);
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, proxy.Port).WaitAsync(Bound);
+        var stream = tcp.GetStream();
+        await stream.WriteAsync(Encoding.ASCII.GetBytes($"POST / HTTP/1.1\r\nHost: 127.0.0.1:{proxy.Port}\r\nContent-Length: 1000000\r\n\r\nx"));
+        using var reader = new StreamReader(stream, Encoding.ASCII);
+        var answer = await reader.ReadToEndAsync().WaitAsync(Bound); // to the end: the proxy closed it, with the body still owed
+        Assert.StartsWith("HTTP/1.1 403", answer);
+        Assert.Contains("Connection: close", answer, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task WhereItIsNotChecked_ThePageIsStillShown()
+    {
+        var target = new CountingHandler();
+        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"), target, BrowserProxy.FreePort,
+            (_, _) => LoopbackPeer.Owner.NotChecked);
+        using var res = await _http.GetAsync(proxy.BaseUrl + "/");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal(1, target.Asked);
+    }
+
+    [Fact]
+    public async Task TheOwnerIsAskedAboutTheClientsEndOfTheConnection()
+    {
+        (IPEndPoint Client, IPEndPoint Server)? asked = null;
+        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"), new CountingHandler(), BrowserProxy.FreePort,
+            (client, server) => { asked = (client, server); return BrowserProxy.SystemsOwnerOf(client, server); });
+        using var res = await _http.GetAsync(proxy.BaseUrl + "/");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode); // this very process, by the system's own word
+        Assert.Equal(proxy.Port, asked!.Value.Server.Port);
+        Assert.NotEqual(proxy.Port, asked.Value.Client.Port);
+    }
+
+    private const int DupFdCloExec = 1030; // F_DUPFD_CLOEXEC, on Linux
+    [DllImport("libc", SetLastError = true)] private static extern int fcntl(int fd, int command, int least);
+
+    [Fact]
+    public async Task OnceTheClientClosedItsEnd_TheServersOwnIsNotTakenForIt()
+    {
+        if (!OperatingSystem.IsLinux()) return; // elsewhere a closed end may keep its process
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port).WaitAsync(Bound);
+            using var accepted = await listener.AcceptSocketAsync().WaitAsync(Bound);
+            var (theirs, ours) = ((IPEndPoint)accepted.RemoteEndPoint!, (IPEndPoint)accepted.LocalEndPoint!);
+            Assert.Equal(LoopbackPeer.Owner.Ours, BrowserProxy.SystemsOwnerOf(theirs, ours));
+            var clients = SockDiag.HolderOf(theirs, ours)?.Inode;
+            using (var copy = new SafeFileHandle(fcntl((int)client.Client.Handle, DupFdCloExec, 0), ownsHandle: true))
+            {
+                Assert.False(copy.IsInvalid);
+                client.Dispose();
+                // Still open through the copy: this user's, by the client's own socket and not the server's.
+                Assert.Equal(LoopbackPeer.Owner.Ours, BrowserProxy.SystemsOwnerOf(theirs, ours));
+                Assert.Equal(clients, SockDiag.HolderOf(theirs, ours)?.Inode);
+            }
+            // A program another test starts at this moment has such a copy too, from its fork to its exec. Waited for is
+            // only that the kernel stops naming the client's own socket; any other answer goes to the assertion.
+            await EventWaiters.WaitForConditionAsync(
+                () => clients is null || SockDiag.HolderOf(theirs, ours)?.Inode != clients, Bound, "the last copy of the client's end to close");
+            Assert.Equal(LoopbackPeer.Owner.Unproven, BrowserProxy.SystemsOwnerOf(theirs, ours));
+            Assert.Equal(LoopbackPeer.Owner.Ours, BrowserProxy.SystemsOwnerOf(ours, theirs)); // still open, and this process's
+        }
+        finally { listener.Stop(); }
+    }
+
+    [Fact]
+    public void ByDefault_TheSystemIsAsked()
+    {
+        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"));
+        Assert.Equal(nameof(BrowserProxy.SystemsOwnerOf), proxy.OwnerOf.Method.Name);
+        // Two ports nothing can be connected between: named by no table, and not let through as "not checked".
+        var owner = proxy.OwnerOf(new IPEndPoint(IPAddress.Loopback, 1), new IPEndPoint(IPAddress.Loopback, proxy.Port));
+        Assert.Equal(OperatingSystem.IsMacOS() ? LoopbackPeer.Owner.NotChecked : LoopbackPeer.Owner.Unproven, owner);
+    }
+
+    private sealed class CountingHandler : HttpMessageHandler
+    {
+        private int _asked;
+        public int Asked => Volatile.Read(ref _asked);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _asked);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") });
+        }
     }
 
     [Fact]

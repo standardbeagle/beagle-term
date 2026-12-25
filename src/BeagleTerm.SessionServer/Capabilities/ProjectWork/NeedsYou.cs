@@ -1,4 +1,5 @@
 using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Capabilities.ProjectView;
 using BeagleTerm.SessionServer.Posts;
 using BeagleTerm.SessionServer.Surfaces;
@@ -8,7 +9,7 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 /// <summary>
 /// The ONE rule for what waits for the user and what an agent should pick up, for every project view, <c>bctl</c> and
 /// agent that asks (<c>project.attention</c>). It reads what the owners of these things say now (the notices, the
-/// surfaces, the terminals, GitHub's last answer) and keeps nothing.
+/// surfaces, the terminals, the backlog, GitHub's last answer) and keeps nothing.
 ///
 /// <para>The user is needed for four things only: a question or decision somebody put to them, a prompt a program stopped
 /// at, a sign-in only they can give, and something of BeagleTerm's own that does not work for them now. Everything else
@@ -35,7 +36,9 @@ internal static class NeedsYou
     /// <summary>A project's pull requests as last read, with what they belong to (<see cref="WorkPieces"/>).</summary>
     internal sealed record Work(string Key, string Name, GitHubWork GitHub, IReadOnlyList<WorkPiece> Pieces);
 
-    internal sealed record Facts(IReadOnlyList<Post> Posts, IReadOnlyList<SurfaceRecord> Surfaces, IReadOnlyList<Terminal> Terminals);
+    /// <param name="Planned">The backlog items whose plan asks the user something (<see cref="BacklogService.AskingUser"/>).</param>
+    internal sealed record Facts(IReadOnlyList<Post> Posts, IReadOnlyList<SurfaceRecord> Surfaces, IReadOnlyList<Terminal> Terminals,
+        IReadOnlyList<BacklogItem>? Planned = null);
 
     /// <summary>
     /// Whether a surface waits for the user: one asked to be reviewed, or a consent the daemon asks for. The daemon posts
@@ -83,13 +86,32 @@ internal static class NeedsYou
                 agents.Add(In(t, AttentionKinds.Quiet, t.Live.Why.Headline, t.Live.Why.AgeFrom ?? t.Live.StartedAt));
         }
 
+        // One item is one wait, however many questions its plan has: they are answered together.
+        foreach (var i in facts.Planned ?? [])
+            if (i.Plan is { Questions.Count: > 0 } plan)
+                user.Add(new AttentionItem(AttentionKinds.Question, Short(plan.Questions[0]) ?? i.Title, Ms(plan.WrittenAt), i.Project, i.ProjectName, ItemId: i.Id));
+
         foreach (var work in works)
             foreach (var pr in work.GitHub.PullRequests)
                 if (Of(pr) is { } kind)
                     agents.Add(new AttentionItem(kind, Short(pr.Title) ?? $"Pull request {pr.Number}", pr.UpdatedAt, work.Key, work.Name,
-                        Number: pr.Number, Url: pr.Url, ReadAt: work.GitHub.ReadAt, Owner: OwnerOf(work.Pieces, pr.Number)));
+                        Number: pr.Number, Url: pr.Url, ReadAt: pr.ReadAt ?? work.GitHub.ReadAt, Owner: OwnerOf(work.Pieces, pr.Number)));
 
         return ([.. user.OrderBy(i => i.Since)], [.. agents.OrderBy(i => i.Since)]);
+    }
+
+    /// <summary>The answer about the whole host, or the part of it that is <paramref name="only"/>'s.</summary>
+    internal static ProjectAttentionResponse Response(HostWork.Moment moment, Projects.ProjectEntry? only)
+    {
+        var user = only is null ? moment.NeedsYou : moment.NeedsYouIn(moment.Projects.Single(p => p.Entry.Key == only.Key));
+        var agents = moment.ForAgents.Where(i => only is null || i.Key == only.Key).ToList();
+        return new ProjectAttentionResponse(moment.At, SessionServer.InstanceId, only?.Key, only?.Name, user.Count, agents.Count, moment.NotRead)
+        {
+            NeedsYou = [.. user.Take(MaxItems)],
+            ForAgents = [.. agents.Take(MaxItems)],
+            ForAgentsAtLeast = moment.Projects.Any(p => p.PullRequestsCut),
+            TerminalsNotPlaced = moment.NotPlaced,
+        };
     }
 
     /// <summary>What an open notice is; null when it asks for nothing any more, or never did.</summary>
@@ -150,7 +172,7 @@ internal static class NeedsYou
         Ms(since), t.Project?.Key, t.Project?.Name, Owner: OwnerOf(t.Live));
 
     /// <summary>What keeps a pull request from landing that somebody can do something about now; null while it is a draft, its checks run or it is in the queue.</summary>
-    private static string? Of(GitHubPullRequest pr) =>
+    internal static string? Of(GitHubPullRequest pr) =>
         pr.Draft || pr.MergeQueue is not null ? null
         : pr.Checks.State == "failed" ? AttentionKinds.ChecksFailed
         : pr.Review == "changes-requested" ? AttentionKinds.ChangesRequested

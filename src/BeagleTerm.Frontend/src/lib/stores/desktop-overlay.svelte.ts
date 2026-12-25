@@ -179,10 +179,14 @@ export interface DesktopOverlayState {
    * The closing teardown discards nothing, for all three providers: the stored transcript and
    * the desktop record of the chat being replaced survive the restart, and the reopened chat
    * retires them (by `restartOf`) once its own agent exists — `acp:created`, or the CLI's init
-   * for /claude. A replacement that never starts (agent binary missing, bridge
+   * for /claude. An agent that refused to go on with the old conversation retires nothing: that
+   * chat stays the only copy until the user closes it. A replacement that never starts (agent binary missing, bridge
    * down) therefore costs nothing; closing it is what finally discards the old conversation.
+   *
+   * `quiet`: nobody pressed Restart. The same chat is only read again from its host, so what the
+   * user has typed stays and the keyboard stays where it is.
    */
-  restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit): Promise<void>;
+  restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit, how?: { quiet?: boolean }): Promise<void>;
   /** Close every chat of every kind (the desktop is gone). */
   closeAllChats(): void;
   /**
@@ -385,7 +389,16 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     if (processId) processHooks?.closed(processId);
   }
 
-  async function restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit): Promise<void> {
+  /** What a chat was opened with that says what it is, without how its process was once started or found. */
+  function withoutItsStart(init: AiChatInit | null): AiChatInit {
+    const {
+      initialPrompt: _prompt, restartOf: _restartOf, continueOf: _continueOf, resumeArgv: _argv, resumeSessionId: _resume,
+      recovered: _recovered, attachProcessId: _attach, ...about
+    } = init ?? {};
+    return about;
+  }
+
+  async function restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit, how: { quiet?: boolean } = {}): Promise<void> {
     const slot = findSlot(kind, slotId);
     if (!slot) return;
     // Read before close() clears it: the session this restart replaces. The reopened chat is
@@ -393,15 +406,20 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     // instead of the old chat's teardown discarding it up front — the stored transcript is the
     // only copy until the replacement is known to have started.
     const replaced = slot.session.sessionId;
+    const typed = how.quiet ? slot.session.inputValue : '';
+    const opened = how.quiet ? Object.entries(slot.session.openFolds).filter(([, open]) => open).map(([turn]) => turn) : [];
+    const about = how.quiet ? withoutItsStart(slot.session.init) : {};
     slot.restarting = true;
     slot.session.close();
     await tick();
     // Closed for good while the restart waited: leave it closed.
     if (!slot.restarting || !_slots[kind].includes(slot)) return;
-    slot.session.open(replaced ? { ...init, restartOf: replaced } : init);
+    slot.session.open({ ...about, ...init, ...(replaced ? { restartOf: replaced } : {}) });
     slot.restarting = false;
+    if (typed) slot.session.inputValue = typed;
+    for (const turn of opened) slot.session.toggleFold(turn);
     // The user pressed Restart in this chat: the restarted one has the keyboard.
-    slot.session.requestFocus();
+    if (!how.quiet) slot.session.requestFocus();
   }
 
   function closeAllChats(): void {

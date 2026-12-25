@@ -195,13 +195,21 @@ Kind `action` with up to 8 buttons. In the CLI a button is `--action id=label:ef
 first `=`, then at the first `:` after it, so the label cannot contain `:` and the effect may.
 Every press comes back to you (`notice wait`, or `pressed` in `notice_list`). The effect says what
 else happens: `event` (the default) nothing more; `open-file:<path>[:<line>]` the window also opens
-that file in its viewer, through your terminal's host. `open-panel:<id>` and `command:<command line>`
+that file in its viewer, through your terminal's host; `open-terminal:<%N, id or name>` the window also
+goes to that terminal. `open-panel:<id>` and `command:<command line>`
 are carried for you to act on: the window never runs a command for you - run it yourself when you
 hear the press.
 
     id=$(bctl notice post --kind action --severity warning --title "Sign in to the registry" \
-         --action done=Done --action logs=Show log:open-file:build/push.log:120)
+         --action done=Done --action 'logs=Show log:open-file:build/push.log:120')
     bctl notice wait "$id" --timeout 10m   # prints the pressed action's id; exit 124 on timeout
+
+**A notice about another terminal names it.** "Go to terminal" leads to yours unless you say otherwise, so
+"press a key in the other window" sends the user to the wrong one. Give `terminal` (`--terminal`): `%N`, a
+process id or a name from `bctl term list`. The button then reads "Go to <its name>". One that does not
+run is an error, and nothing is posted. Questions, `interview_ask` and `surface_post` take it too.
+
+    bctl notice post --kind action --terminal psbash-neon --title "Press Ctrl+C in psbash-neon" --action done=Done
 
 ## Ask the user a question
 
@@ -213,7 +221,7 @@ option ids one per line, then an empty line and the user's own words. Exit 0 ans
 69 the protocol is not here (ask on the terminal instead).
 
     env=$(bctl ask --app deploy --title "Deploy v2.4.1 to which environment?" \
-          --option staging=Staging --option prod=Production:live traffic --recommend staging)
+          --option staging=Staging --option 'prod=Production:live traffic' --recommend staging)
     bctl ask --title "Release notes?" --text           # prints only their words
     bctl ask --title "Proceed?" --confirm --expires 600 --default no   # prints yes or no
 
@@ -232,7 +240,7 @@ option was chosen (the first line is empty): act on what they wrote, never on yo
 question is kind `action`: it raises attention until it is answered.
 
     id=$(bctl notice post --title "Which database for the cache?" \
-         --option pg=Postgres:what prod runs --option sqlite=SQLite --recommend pg)
+         --option 'pg=Postgres:what prod runs' --option sqlite=SQLite --recommend pg)
     bctl notice wait "$id"     # the chosen ids ("pg"); words beside them go to stderr (--free-text: after the ids)
 
 With MCP, pass `question` and wait in the same call, or later with `notice_wait`:
@@ -282,6 +290,12 @@ A notice is a promise like a status record: the user acts on what it says. Keep 
     bctl notice list --all --unread --json
     bctl notice withdraw --key build      # or --id; only your own notices
                                                # --key finds it in this project or the host's queue
+                                               # exit 3: nothing was withdrawn (why is on stderr;
+                                               # --if-any if that is fine)
+
+A program that runs again as a new process (a timer, a cron job) posts with `--owner NAME`; a later run
+with the same `--owner` can then replace or withdraw it. Without it only the process that posted can. A key
+that replaces another process's notice still works and answers with a `hint`; a later version refuses it.
 
 `notice_list` returns the same as JSON, including which action the user pressed and each
 question's `answer` and `state` (`open`, `answered`, `dismissed`, `withdrawn`). Withdrawing a

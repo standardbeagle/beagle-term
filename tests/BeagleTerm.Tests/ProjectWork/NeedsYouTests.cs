@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Capabilities.ProjectView;
 using BeagleTerm.SessionServer.Capabilities.ProjectWork;
 using BeagleTerm.SessionServer.Posts;
@@ -197,6 +198,24 @@ public sealed class NeedsYouTests
     }
 
     [Fact]
+    public void APlansQuestions_AreOneWait_InItsItem()
+    {
+        var item = new BacklogItem
+        {
+            Id = "b1", Project = Web.Key, ProjectName = Web.Name, Agent = BacklogAgents.Claude, Prompt = "do it", Title = "Move the cache", CreatedAt = Now,
+            Plan = new WorkPlan
+            {
+                Revision = 1, Summary = "s", Touches = ["src"], Questions = ["Keep the old one?", "For how long?"], CheckedCommit = new string('a', 40),
+                CheckedAt = Now, WrittenBy = "agent", WrittenAt = Now.AddHours(-1),
+            },
+        };
+        var (user, agents) = NeedsYou.Decide(new([Note(ask: Choice)], [], [], [item]), []);
+        Assert.Empty(agents);
+        Assert.Equal([(AttentionKinds.Question, "b1", "Keep the old one?"), (AttentionKinds.Question, null, "Done")], user.Select(i => (i.Kind, i.ItemId, i.Title)));
+        Assert.Equal((Web.Key, Web.Name, new DateTimeOffset(Now.AddHours(-1)).ToUnixTimeMilliseconds()), (user[0].Key, user[0].Project, user[0].Since));
+    }
+
+    [Fact]
     public async Task TheMethod_AnswersForTheHost_AndForOneProject()
     {
         const string origin = "github.com/acme/web";
@@ -210,12 +229,14 @@ public sealed class NeedsYouTests
                 new RepoIdentity(RepoIdentityStates.Repo, "/w/web", "/w/web", "fix/login")),
             (new LiveTerminal("%2", "codex", "codex", "needs-input", Now, null, "/w/notes"), null, RepoIdentity.NoRepo),
         };
-        var handler = new ProjectWorkRpcHandler(gh, time, new WorktrackTasksTests.Worktrack { Installed = false })
+        var handler = new ProjectWorkRpcHandler(new HostWork(gh, time, new WorktrackTasksTests.Worktrack { Installed = false })
         {
-            Find = r => r == "web" ? (web, []) : r == "local" ? (local, []) : (null, []),
             Projects = () => [web, local],
             Everywhere = _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>(everywhere),
             Asking = all => new([], [], [.. all.Select(t => new NeedsYou.Terminal(t.Terminal, t.Project))]),
+        })
+        {
+            Find = r => r == "web" ? (web, []) : r == "local" ? (local, []) : (null, []),
         };
         var output = new MemoryStream();
         await using var client = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(output, new UTF8Encoding(false)) { AutoFlush = true });

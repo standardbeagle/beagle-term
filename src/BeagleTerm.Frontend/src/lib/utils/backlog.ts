@@ -11,11 +11,12 @@ import { dayTime } from '$lib/utils/formats.svelte';
 import { askText } from '$lib/utils/ask-text';
 import { resolveActivityState, ACTIVITY_STATE_LABEL, type ActivityState } from './activity-state';
 import { readWhy, type ActivityWhy } from './activity-why';
-import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
+import { parsePlanning, parsePlans, type BacklogPlans, type ItemPlanning } from './backlog-planning';
 
 export type BacklogAgent = 'claude' | 'agy';
 export type BacklogPriority = 'urgent' | 'high' | 'normal' | 'low';
-export type BacklogState = 'queued' | 'starting' | 'running' | 'finished' | 'failed';
+/** `entered` and `ready` on a host that plans its items first; `queued` on one that starts them without a plan. */
+export type BacklogState = 'queued' | 'entered' | 'ready' | 'starting' | 'running' | 'finished' | 'failed';
 export type BacklogActivity = 'working' | 'needs-input' | 'ready';
 
 export const BACKLOG_AGENTS: readonly BacklogAgent[] = ['claude', 'agy'];
@@ -24,9 +25,12 @@ export const BACKLOG_PRIORITIES: readonly BacklogPriority[] = ['urgent', 'high',
 export const MAX_PROMPT_CHARS = 16_000;
 export const MAX_TITLE_CHARS = 120;
 
-/** The daemon's account of an idle agent's slot (DESIGN.md §5.2). `held: false`: done, its terminal waits for the user. */
+/** The daemon's account of an idle agent's slot (DESIGN.md §5.2). `held: false`: it does not count; `finished`: it is done and waits for the user. */
 export interface BacklogSlot {
+  /** It counts towards the running cap. */
   held: boolean;
+  /** Its agent is done. One that only waits, for you or for work elsewhere, can be free without being done. */
+  finished: boolean;
   idleSince: string | null;
   text: string | null;
 }
@@ -70,6 +74,8 @@ export interface BacklogItem {
   source: BacklogItemSource | null;
   /** Its lease in that tracker, once claimed. */
   lease: BacklogLease | null;
+  /** Its plan, and what keeps it from being ready. Null on a host that starts items without a plan. */
+  planning: ItemPlanning | null;
 }
 
 export interface BacklogItemSource {
@@ -140,7 +146,27 @@ export interface BacklogCapacity {
 }
 
 /** What one host's daemon said about its backlog as a whole. */
+/** The agent and priority the user last chose for a project on a host, from any window or phone. */
+export interface BacklogChoice {
+  /** The daemon's project key. */
+  project: string;
+  agent: BacklogAgent;
+  priority: BacklogPriority;
+  /** Epoch ms. */
+  at: number;
+}
+
+/** What an Add form starts with, as the host's daemon remembers it. */
+export interface BacklogChoices {
+  /** The latest first. */
+  projects: BacklogChoice[];
+  /** The host last added to from a window of that computer, by its connection key. */
+  host: { host: string; at: number } | null;
+}
+
 export interface BacklogHostState {
+  /** Absent: a daemon that remembers none. */
+  choices?: BacklogChoices;
   paused: BacklogPaused;
   maxRunning: number;
   running: number;
@@ -149,9 +175,11 @@ export interface BacklogHostState {
   /** Threads of `/claude` chats among `running`: they share the limit. Absent: none, or an older daemon. */
   threads?: number;
   capacity: BacklogCapacity | null;
+  /** What the host does about plans. Absent: it starts items without one. */
+  plans?: BacklogPlans;
 }
 
-const STATES: readonly BacklogState[] = ['queued', 'starting', 'running', 'finished', 'failed'];
+const STATES: readonly BacklogState[] = ['queued', 'entered', 'ready', 'starting', 'running', 'finished', 'failed'];
 const ACTIVITIES: readonly BacklogActivity[] = ['working', 'needs-input', 'ready'];
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
@@ -195,7 +223,8 @@ export function parseBacklogItem(raw: unknown): BacklogItem | null {
     worktree: parseWorktree(r.worktree),
     keptWorktrees: (Array.isArray(r.keptWorktrees) ? r.keptWorktrees : []).map(parseWorktree).filter((w) => w !== null),
     source: parseItemSource(r.source),
-    lease: parseLease(r.lease)
+    lease: parseLease(r.lease),
+    planning: parsePlanning(r.planning)
   };
 }
 
@@ -297,17 +326,6 @@ export function parseBacklogSourceKinds(raw: unknown): BacklogSourceKind[] {
   });
 }
 
-/** A source's one-line status: its error, else "3 ready · 1 queued · 1 running". */
-export function sourceStatusText(s: BacklogSourceInfo): string {
-  if (s.status.lastError) return s.status.lastError;
-  if (!s.status.lastPullAt) return 'not pulled yet';
-  const parts = [`${s.status.ready} ready`];
-  if (s.status.queued) parts.push(`${s.status.queued} queued`);
-  if (s.status.running) parts.push(`${s.status.running} running`);
-  if (s.status.skipped) parts.push(`${s.status.skipped} skipped`);
-  return parts.join(' · ');
-}
-
 function parseWorktree(raw: unknown): BacklogWorktree | null {
   if (!raw || typeof raw !== 'object') return null;
   const w = raw as Record<string, unknown>;
@@ -332,8 +350,13 @@ export function worktreeText(item: BacklogItem): string | null {
 function parseSlot(raw: unknown): BacklogSlot | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
-  return { held: r.held !== false, idleSince: str(r.idleSince), text: str(r.text) };
+  const held = r.held !== false;
+  // An older daemon freed only a finished agent's slot, and does not say so.
+  return { held, finished: typeof r.finished === 'boolean' ? r.finished : !held, idleSince: str(r.idleSince), text: str(r.text) };
 }
+
+/** Not started yet, whatever it still lacks. */
+export const isWaiting = (i: Pick<BacklogItem, 'state'>): boolean => i.state === 'queued' || i.state === 'entered' || i.state === 'ready';
 
 /** Whether the item has ended (what "Clear finished" forgets). */
 export function isEnded(item: BacklogItem): boolean {
@@ -341,11 +364,59 @@ export function isEnded(item: BacklogItem): boolean {
 }
 
 /** `backlog.list`'s / `backlog.state`'s whole-backlog fields, with safe defaults. */
+export function parseBacklogChoices(raw: unknown): BacklogChoices | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const time = (v: unknown) => (typeof v === 'string' ? Date.parse(v) || 0 : 0);
+  const projects = (Array.isArray(r.projects) ? r.projects : []).flatMap((x): BacklogChoice[] => {
+    const c = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
+    const project = str(c.project);
+    const agent = BACKLOG_AGENTS.find((a) => a === c.agent);
+    const priority = BACKLOG_PRIORITIES.find((p) => p === c.priority);
+    return project && agent && priority ? [{ project, agent, priority, at: time(c.at) }] : [];
+  }).sort((a, b) => b.at - a.at);
+  const h = (r.host && typeof r.host === 'object' ? r.host : {}) as Record<string, unknown>;
+  const host = str(h.host);
+  return { projects, host: host ? { host, at: time(h.at) } : null };
+}
+
+/** What an Add form opens with; empty `project` when nothing was ever chosen on the host. */
+export interface LastChosen {
+  hostKey: string;
+  project: string;
+  agent: BacklogAgent;
+  priority: BacklogPriority;
+}
+
+/**
+ * The host, project, agent and priority the user last chose. The host is the one this computer's daemon says was last
+ * added to, also when it is away now; without that, the host with the latest choice, else the first. `at` pins the host,
+ * or host and project, of a form that already knows them. A project `gone` says its host no longer offers (its folder was
+ * deleted) is passed over for the one chosen before it.
+ */
+export function lastChosen(
+  hosts: ReadonlyArray<{ hostKey: string; choices?: BacklogChoices }>,
+  at: { hostKey?: string; project?: string } = {},
+  gone: (hostKey: string, project: string) => boolean = () => false
+): LastChosen {
+  const newest = (h: { choices?: BacklogChoices }) => h.choices?.projects[0]?.at ?? 0;
+  const hostKey = at.hostKey
+    ?? hosts.find((h) => h.hostKey === 'local')?.choices?.host?.host
+    ?? [...hosts].sort((a, b) => newest(b) - newest(a))[0]?.hostKey
+    ?? 'local';
+  const choices = hosts.find((h) => h.hostKey === hostKey)?.choices?.projects ?? [];
+  const project = at.project ?? choices.find((c) => !gone(hostKey, c.project))?.project ?? '';
+  const last = choices.find((c) => c.project === project) ?? choices[0];
+  return { hostKey, project, agent: last?.agent ?? 'claude', priority: last?.priority ?? 'normal' };
+}
+
 export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): BacklogHostState {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const p = (r.paused && typeof r.paused === 'object' ? r.paused : null) as Record<string, unknown> | null;
   const c = (r.capacity && typeof r.capacity === 'object' ? r.capacity : null) as Record<string, unknown> | null;
   const threads = num(r.threads, prior?.threads ?? 0);
+  const choices = parseBacklogChoices(r.choices) ?? prior?.choices;
+  const plans = parsePlans(r.plans) ?? (r.plans === null ? null : prior?.plans);
   return {
     paused: p
       ? { global: p.global === true, projects: Array.isArray(p.projects) ? p.projects.filter((x): x is string => typeof x === 'string') : [] }
@@ -354,6 +425,8 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
     running: num(r.running, prior?.running ?? 0),
     finishedWaiting: num(r.finishedWaiting, prior?.finishedWaiting ?? 0),
     ...(threads > 0 ? { threads } : {}),
+    ...(choices ? { choices } : {}),
+    ...(plans ? { plans } : {}),
     capacity: c ? { provider: str(c.provider), state: str(c.state), text: str(c.text) } : (r.capacity === null ? null : (prior?.capacity ?? null))
   };
 }
@@ -375,64 +448,11 @@ export function orderBacklog(items: readonly BacklogItem[]): BacklogItem[] {
 }
 
 /** Where a state sits in a project's list: live work first, then the queue, then what ended. */
-const PHASE: Record<BacklogState, number> = { starting: 0, running: 0, queued: 1, failed: 2, finished: 3 };
+const PHASE: Record<BacklogState, number> = { starting: 0, running: 0, ready: 1, queued: 1, entered: 2, failed: 3, finished: 4 };
 
-/** A project's rows as shown: running/starting, queued (in queue order), failed, finished. */
+/** A project's rows as shown: running/starting, then what may start next (in its order), entered, failed, finished. */
 export function displayOrder(items: readonly BacklogItem[]): BacklogItem[] {
   return [...items].sort((a, b) => PHASE[a.state] - PHASE[b.state] || compareBacklog(a, b));
-}
-
-export interface BacklogSection {
-  /** Unique in the window: host + the daemon's project key. */
-  key: string;
-  hostKey: string;
-  project: string;
-  name: string;
-  paused: boolean;
-  items: BacklogItem[];
-  queued: number;
-  running: number;
-}
-
-/**
- * One section per project that has items, each in display order. Sections are ordered by the
- * most urgent queued item they hold, then by name — the project whose next start is soonest leads.
- * `nameOf` lets the caller prefer the project registry's name for a key.
- */
-export function groupByProject(
-  hostKey: string,
-  items: readonly BacklogItem[],
-  pausedProjects: readonly string[] = [],
-  nameOf: (project: string) => string | undefined = () => undefined
-): BacklogSection[] {
-  const by = new Map<string, BacklogItem[]>();
-  for (const item of items) {
-    const list = by.get(item.project);
-    if (list) list.push(item);
-    else by.set(item.project, [item]);
-  }
-  const sections = [...by.entries()].map(([project, list]): BacklogSection => {
-    const ordered = displayOrder(list);
-    return {
-      key: `${hostKey}|${project}`,
-      hostKey,
-      project,
-      name: nameOf(project) ?? ordered[0].projectName,
-      paused: pausedProjects.includes(project),
-      items: ordered,
-      queued: list.filter((i) => i.state === 'queued').length,
-      running: list.filter((i) => (i.state === 'running' && i.slot?.held !== false) || i.state === 'starting').length
-    };
-  });
-  const lead = (s: BacklogSection) => s.items.find((i) => i.state === 'queued' || i.state === 'running' || i.state === 'starting');
-  return sections.sort((a, b) => {
-    const la = lead(a), lb = lead(b);
-    if (la && lb) {
-      const c = compareBacklog(la, lb);
-      if (c !== 0) return c;
-    } else if (la || lb) return la ? -1 : 1;
-    return a.name.localeCompare(b.name);
-  });
 }
 
 /** What `backlog:reorder` needs to move an item: just above another, or to the bottom. */
@@ -444,7 +464,9 @@ export type ReorderTarget = { beforeId: string } | { position: 'top' | 'bottom' 
  * cannot move that way (not queued, already at that end).
  */
 export function moveTarget(sectionItems: readonly BacklogItem[], id: string, direction: 'up' | 'down'): ReorderTarget | null {
-  const queue = orderBacklog(sectionItems.filter((i) => i.state === 'queued'));
+  const state = sectionItems.find((i) => i.id === id)?.state;
+  if (state !== 'queued' && state !== 'ready' && state !== 'entered') return null;
+  const queue = orderBacklog(sectionItems.filter((i) => i.state === state));
   const at = queue.findIndex((i) => i.id === id);
   if (at < 0) return null;
   if (direction === 'up') return at > 0 ? { beforeId: queue[at - 1].id } : null;
@@ -455,14 +477,14 @@ export function moveTarget(sectionItems: readonly BacklogItem[], id: string, dir
 // --- State in the shared vocabulary -------------------------------------------------------------
 
 /**
- * An item's {@link ActivityState}, or null for a queued one: queued is not activity — nothing is
+ * An item's {@link ActivityState}, or null for one that waits to start: that is not activity — nothing is
  * running, nothing is owed — so it gets a neutral chip, never a ring that would read as "ready" or
  * "stalled". Starting is work; a running item is what its terminal reports; a failed one is
  * disconnected (its reason says why); a finished one is ready (done).
  */
 export function backlogActivityState(item: Pick<BacklogItem, 'state' | 'activity'>): ActivityState | null {
   switch (item.state) {
-    case 'queued': return null;
+    case 'queued': case 'entered': case 'ready': return null;
     case 'starting': return 'working';
     case 'failed': return 'disconnected';
     case 'finished': return 'ready';
@@ -480,25 +502,12 @@ export function backlogActivityState(item: Pick<BacklogItem, 'state' | 'activity
   }
 }
 
-/** The rail's orb for an item (StateOrb), or null for a queued one (it shows a chip). */
-export function backlogOrb(item: Pick<BacklogItem, 'state' | 'activity'> & Partial<Pick<BacklogItem, 'slot'>>): OrbState | null {
-  switch (item.state) {
-    case 'queued': return null;
-    case 'starting': return 'working';
-    case 'failed': return 'fail';
-    case 'finished': return 'done';
-    case 'running':
-      if (item.slot && !item.slot.held) return 'done';
-      return item.activity === 'needs-input' ? 'needs' : item.activity === 'working' ? 'working' : 'running';
-  }
-}
-
-export const PRIORITY_LABEL: Record<BacklogPriority, string> = { urgent: 'Urgent', high: 'High', normal: 'Normal', low: 'Low' };
-
 /** The state word a row leads its meta line with. */
 export function backlogStateWord(item: Pick<BacklogItem, 'state' | 'activity'>): string {
   switch (item.state) {
     case 'queued': return 'queued';
+    case 'entered': return 'entered';
+    case 'ready': return 'ready to run';
     case 'starting': return 'starting';
     case 'failed': return 'failed';
     case 'finished': return 'finished';
@@ -513,7 +522,9 @@ export function backlogStateWord(item: Pick<BacklogItem, 'state' | 'activity'>):
  */
 export function backlogDetail(item: BacklogItem): string | null {
   switch (item.state) {
-    case 'queued':
+    case 'entered':
+      return item.planning?.why?.text ?? item.waitingText;
+    case 'queued': case 'ready':
       return item.waitingText ?? (item.reason ? `last try: ${item.reason}` : null);
     case 'failed':
       return item.reason ?? 'no reason given';
@@ -541,26 +552,7 @@ export function slotText(slot: BacklogSlot, now = Date.now()): string | null {
   const at = slot.idleSince ? new Date(slot.idleSince) : null;
   if (!at || Number.isNaN(at.getTime())) return slot.text;
   const when = dayTime(at.getTime(), now);
-  return slot.held ? `${slot.text} (idle since ${when})` : `${slot.text} since ${when}`;
-}
-
-/** "2 attempts" — only once it has been tried more than once; a first try says nothing. */
-export function attemptsText(attempts: number): string | null {
-  return attempts > 1 ? `${attempts} attempts` : null;
-}
-
-/** The row's accessible name: title, priority, state, detail, attempts. */
-export function backlogItemLabel(item: BacklogItem): string {
-  return [item.title, `${PRIORITY_LABEL[item.priority]} priority`, item.agent, backlogStateWord(item), backlogDetail(item), worktreeText(item), attemptsText(item.attempts),
-    sourceBadge(item)?.text, leaseText(item)]
-    .filter(Boolean).join(', ');
-}
-
-/** "running 2 of 3": the host's line under its header. A max of 0 means the daemon gave none. */
-export function runningText(s: Pick<BacklogHostState, 'running' | 'maxRunning'> & Partial<Pick<BacklogHostState, 'finishedWaiting' | 'threads'>>): string {
-  const count = s.maxRunning > 0 ? `running ${s.running} of ${s.maxRunning}` : `running ${s.running}`;
-  const running = s.threads ? `${count} (${s.threads} in chat threads)` : count;
-  return s.finishedWaiting ? `${running} · ${s.finishedWaiting} waiting for you` : running;
+  return slot.finished ? `${slot.text} since ${when}` : `${slot.text} (idle since ${when})`;
 }
 
 /** Whether an item may be retried (the daemon: failed or finished → queued). */

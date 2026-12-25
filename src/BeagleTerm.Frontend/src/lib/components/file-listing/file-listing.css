@@ -8,7 +8,9 @@
  */
 
 .file-listing {
-  --fl-row-h: 1.55em;
+  --fl-row-h: max(1.55em, var(--tap));
+  /* Expand and Properties side by side. */
+  --fl-gutter: max(2.6em, calc(2 * var(--tap) + 2px));
   --fl-dim: var(--fg-muted);
   --fl-gap: 2ch;
   position: relative;
@@ -151,7 +153,7 @@
 
 :is(.file-listing, .fl-layer) .action-btn {
   padding: 0 4px;
-  min-height: 1.3em;
+  min-height: max(1.3em, var(--tap));
   background: transparent;
   border: 1px solid transparent;
   border-radius: 2px;
@@ -184,7 +186,7 @@
   padding: 0 6px 0 2px;
   /* Off-screen rows of a big directory skip layout and paint entirely. */
   content-visibility: auto;
-  contain-intrinsic-size: auto 1.55em;
+  contain-intrinsic-size: auto var(--fl-row-h, 1.55em);
 }
 
 :is(.file-listing, .fl-layer) .fl-long .row.header {
@@ -341,7 +343,7 @@
   cursor: default;
   overflow: hidden;
   content-visibility: auto;
-  contain-intrinsic-size: auto 1.55em;
+  contain-intrinsic-size: auto var(--fl-row-h, 1.55em);
 }
 :is(.file-listing, .fl-layer) .fl-grid .gitem .fname { overflow: hidden; text-overflow: ellipsis; }
 :is(.file-listing, .fl-layer) .fl-grid .gitem:hover { background: var(--bg-hover); }
@@ -419,7 +421,7 @@
   text-align: left;
   cursor: default;
   content-visibility: auto;
-  contain-intrinsic-size: auto 1.55em;
+  contain-intrinsic-size: auto var(--fl-row-h, 1.55em);
 }
 :is(.file-listing, .fl-layer) .fl-pane .pitem .fname { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 :is(.file-listing, .fl-layer) .fl-pane .pitem .meta { flex: none; color: var(--fl-dim); font-size: 0.85em; }

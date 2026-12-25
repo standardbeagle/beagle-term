@@ -1,16 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import {
-  attemptsText,
   backlogActivityState,
   backlogDetail,
   backlogAsk,
-  backlogItemLabel,
-  backlogOrb,
   backlogStateWord,
   canRetry,
   compareBacklog,
   displayOrder,
-  groupByProject,
   hasTerminal,
   isEnded,
   moveTarget,
@@ -18,13 +14,11 @@ import {
   orderBacklog,
   parseBacklogHostState,
   parseBacklogItem,
-  runningText,
   leaseText,
   parseBacklogSource,
   parseBacklogSourceKinds,
   safeLink,
   sourceBadge,
-  sourceStatusText,
   type BacklogItem
 } from './backlog';
 
@@ -66,7 +60,6 @@ describe('worktrees', () => {
     const again = item('f', { state: 'running', worktree: { ...wt, branch: 'bl/1-2' }, keptWorktrees: [{ ...wt, state: 'kept: uncommitted changes' }] });
     expect(worktreeText(again)).toBe('worktree bl/1-2; kept from earlier starts: bl/1');
     expect(worktreeText({ ...again, worktree: null })).toBe('kept from earlier starts: bl/1');
-    expect(backlogItemLabel(running)).toContain('worktree bl/1');
     expect(parseBacklogItem({ id: 'e', project: 'p', worktree: { path: '/x' } })!.worktree).toBeNull();
   });
 
@@ -116,29 +109,6 @@ describe('ordering', () => {
   });
 });
 
-describe('groupByProject', () => {
-  it('makes one section per project, named by the caller when it knows the key, and marks paused ones', () => {
-    const items = [
-      item('a1'),
-      item('b1', { project: 'origin:github.com/acme/web', projectName: 'web', priority: 'urgent' }),
-      item('a2', { state: 'running' })
-    ];
-    const sections = groupByProject('buildhost2', items, ['origin:github.com/acme/app'], (k) => (k.endsWith('/web') ? 'Web site' : undefined));
-    expect(sections.map((s) => s.name)).toEqual(['Web site', 'app']);
-    expect(sections[0]).toMatchObject({ key: 'buildhost2|origin:github.com/acme/web', hostKey: 'buildhost2', paused: false, queued: 1, running: 0 });
-    expect(sections[1]).toMatchObject({ paused: true, queued: 1, running: 1 });
-    expect(sections[1].items.map((i) => i.id)).toEqual(['a2', 'a1']);
-  });
-
-  it('puts a project with only ended items after the ones with work, by name', () => {
-    const items = [
-      item('z', { project: 'k:z', projectName: 'zeta' }),
-      item('a', { project: 'k:a', projectName: 'alpha', state: 'finished' })
-    ];
-    expect(groupByProject('local', items).map((s) => s.name)).toEqual(['zeta', 'alpha']);
-  });
-});
-
 describe('moveTarget', () => {
   const items = [item('a', { rank: 1 }), item('b', { rank: 2 }), item('c', { rank: 3 }), item('r', { state: 'running', rank: 0 })];
 
@@ -171,15 +141,6 @@ describe('state in the shared vocabulary', () => {
     expect(backlogActivityState({ state: 'finished', activity: null })).toBe('ready');
   });
 
-  it('maps each state to the rail orb', () => {
-    expect(backlogOrb({ state: 'queued', activity: null })).toBeNull();
-    expect(backlogOrb({ state: 'starting', activity: null })).toBe('working');
-    expect(backlogOrb({ state: 'running', activity: 'needs-input' })).toBe('needs');
-    expect(backlogOrb({ state: 'running', activity: 'working' })).toBe('working');
-    expect(backlogOrb({ state: 'running', activity: 'ready' })).toBe('running');
-    expect(backlogOrb({ state: 'failed', activity: null })).toBe('fail');
-    expect(backlogOrb({ state: 'finished', activity: null })).toBe('done');
-  });
 });
 
 describe('labels', () => {
@@ -198,7 +159,6 @@ describe('labels', () => {
     const asks = item('r', { state: 'running', activity: 'needs-input', why });
     expect(backlogAsk(asks)).toBe('Trust this folder?');
     expect(backlogDetail(asks)).toBe('Trust this folder?');
-    expect(backlogItemLabel(asks)).toContain('needs you');
     // An older daemon says only that it waits: the state word stands alone.
     expect(backlogDetail(item('o', { state: 'running', activity: 'needs-input' }))).toBeNull();
     // Answered, or ended, with a reason left over from before: nothing is asked.
@@ -206,35 +166,17 @@ describe('labels', () => {
     expect(backlogAsk(item('f', { state: 'finished', activity: 'needs-input', why }))).toBeNull();
   });
 
-  it('counts attempts only past the first', () => {
-    expect(attemptsText(0)).toBeNull();
-    expect(attemptsText(1)).toBeNull();
-    expect(attemptsText(3)).toBe('3 attempts');
-  });
-
-  it('names a row in full', () => {
-    expect(backlogItemLabel(item('x', { state: 'failed', reason: 'no-folder', attempts: 2, priority: 'high' })))
-      .toBe('Item x, High priority, claude, failed, no-folder, 2 attempts');
-  });
-
-  it('says running N of M', () => {
-    expect(runningText({ running: 1, maxRunning: 3 })).toBe('running 1 of 3');
-    expect(runningText({ running: 2, maxRunning: 0 })).toBe('running 2');
-    expect(runningText({ running: 2, maxRunning: 2, threads: 1 })).toBe('running 2 of 2 (1 in chat threads)');
-    expect(runningText({ running: 1, maxRunning: 2, finishedWaiting: 1 })).toBe('running 1 of 2 · 1 waiting for you');
-  });
-
   it('says that a finished agent waits for the user, and which idle one keeps its slot', () => {
     const running = (slot: unknown) => parseBacklogItem({ id: 'a', project: 'p', state: 'running', activity: 'ready', slot })!;
     const done = running({ held: false, idleSince: '2026-12-21T14:05:00Z', text: 'finished, waiting for you' });
     expect(backlogDetail(done)).toMatch(/^finished, waiting for you since .*21/);
-    expect(backlogOrb(done)).toBe('done');
     const kept = running({ held: true, idleSince: '2026-12-21T14:05:00Z', text: 'idle, keeps its slot: a terminal it started still runs' });
     expect(backlogDetail(kept)).toMatch(/^idle, keeps its slot: a terminal it started still runs \(idle since .*21/);
-    expect(backlogOrb(kept)).toBe('running');
+    // One that waits for work elsewhere gave its slot up, and is not done.
+    const away = running({ held: false, finished: false, idleSince: '2026-12-21T14:05:00Z', text: 'it waits for “suite”; its slot is free' });
+    expect(backlogDetail(away)).toMatch(/^it waits for “suite”; its slot is free \(idle since .*21/);
     // An older daemon sends no slot: as before.
     expect(running(undefined).slot).toBeNull();
-    expect(groupByProject('local', [done, { ...kept, id: 'b' }])[0].running).toBe(1);
   });
 
   it('says the question before the slot, and the slot where the question is not known', () => {
@@ -298,9 +240,6 @@ describe('sources', () => {
     })!;
     expect(s.settings).toEqual({ workspace: 'alpha' });
     expect(s.agent).toBe('claude');
-    expect(sourceStatusText(s)).toBe('3 ready · 1 queued · 1 running');
-    expect(sourceStatusText({ ...s, status: { ...s.status, lastError: 'worktrack could not be started' } })).toBe('worktrack could not be started');
-    expect(sourceStatusText({ ...s, status: { ...s.status, lastPullAt: null } })).toBe('not pulled yet');
     expect(parseBacklogSourceKinds([{ kind: 'worktrack', settings: [{ name: 'workspace', required: true }, { bad: 1 }] }, 'x']))
       .toEqual([{ kind: 'worktrack', settings: [{ name: 'workspace', required: true, help: '' }] }]);
   });

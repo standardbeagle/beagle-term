@@ -23,3 +23,6 @@ export const loadMarkdownViewer = lazyModule(() => import('./viewers/MarkdownVie
  */
 export const loadSettingsOverlay = lazyModule(() => import('./SettingsOverlay.svelte'));
 export const loadProjectPanel = lazyModule(() => import('./project/ProjectPanel.svelte'));
+/** The planning pages (components/plan/pages.ts), with their data and time axis. */
+export const loadAddWork = lazyModule(() => import('./plan/AddWork.svelte'));
+export const loadPlanHost = lazyModule(() => import('./plan/PlanHost.svelte'));
