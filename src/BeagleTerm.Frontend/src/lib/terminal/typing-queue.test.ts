@@ -167,6 +167,31 @@ describe('typing queue', () => {
     expect(t.queue.view().state).toBe('idle');
   });
 
+  it('a key an upgrade did nothing with goes again without a question, but only that once', () => {
+    const sent: TypedNumber[] = [];
+    const queue = createTypingQueue({ now: () => 1_000_000, send: (_, typed) => { sent.push(typed); return true; } });
+    queue.type('a');
+    queue.refusedBy(sent[0], 'upgrading');
+    queue.linkBack();
+    expect(sent.map((s) => [s.seq, s.again ?? false])).toEqual([[1, false], [1, true]]);
+    // Its answer is lost, and nothing has said yet that the session server knows the numbers.
+    queue.linkDown();
+    queue.linkBack();
+    expect(sent).toHaveLength(2);
+    expect(queue.view()).toMatchObject({ state: 'asking', why: 'unknown', mayBeTyped: true });
+  });
+
+  it('an upgrade that refused one key says nothing about the unanswered one before it', () => {
+    const sent: TypedNumber[] = [];
+    const queue = createTypingQueue({ now: () => 1_000_000, send: (_, typed) => { sent.push(typed); return true; } });
+    queue.type('a');
+    queue.type('b');
+    queue.refusedBy(sent[1], 'upgrading');
+    queue.linkBack();
+    expect(sent).toHaveLength(2);
+    expect(queue.view()).toMatchObject({ state: 'asking', why: 'unknown', mayBeTyped: true });
+  });
+
   it('types a key once that never arrived', () => {
     const t = rig();
     t.rest();

@@ -102,6 +102,13 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   let lastSend: ((force: string) => Promise<boolean>) | null = null;
   /** The line it was, when it was one (`compose`). */
   let lastLine: string | null = null;
+  /** The answer that refused them: keys typed behind a line are refused with it, by the same one. */
+  let lastRefusal: TypedOutcome | null = null;
+
+  /** "Type anyway" repeats what the refusal on show is about, whatever was refused before it. */
+  function repeats(again: (holder: string) => Promise<boolean>, line: string | null, refusal: TypedOutcome | null = null): void {
+    [lastSend, lastLine, lastRefusal] = [again, line, refusal];
+  }
 
   const routing = (): Record<string, unknown> =>
     target.sessionManagerId ? { sessionManagerId: target.sessionManagerId } : {};
@@ -172,9 +179,9 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     setStatus({ kind: 'sending', text: 'Sending…' });
     const outcome = await going;
     if (outcome.kind === 'refused') {
-      // "Type anyway" repeats what the refusal on show is about, whatever was refused before it.
-      lastSend = (holder) => typed(typing.force(holder), line);
-      lastLine = line;
+      // Refused with a line, it goes with that line, which is then no longer the box's to send.
+      const whole = line ?? (outcome === lastRefusal ? lastLine : null);
+      repeats((holder) => typed(typing.force(holder), whole), whole, outcome);
       refused(outcome.code, outcome.message, outcome.data);
       return false;
     }
@@ -208,8 +215,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
         });
         if (!outcome.ok) {
           scrollPending = [];
-          lastSend = (holder) => forceDrag(batch, holder);
-          lastLine = null;
+          repeats((holder) => forceDrag(batch, holder), null);
           refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
           return;
         }
@@ -227,7 +233,10 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
       processId: target.processId, data: keysToBase64(batch), ...routing(), force: holder
     });
     if (outcome.ok) setStatus({ kind: 'sent', text: sentText(outcome.value?.typedWhileHeld) });
-    else refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
+    else {
+      repeats((by) => forceDrag(batch, by), null);
+      refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
+    }
     return outcome.ok;
   }
 
@@ -243,8 +252,6 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   async function compose(text: string, force?: string): Promise<boolean> {
     const line = text.trim();
     if (!line) return false;
-    lastSend = (f) => compose(text, f);
-    lastLine = text;
     // A plain shell (Full terminal only) has no agent prompt to wait for: the line and Enter, as keys.
     if (!target.agent) {
       if (!scopes.includes('terminal')) {
@@ -263,7 +270,9 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
       { timeoutMs: 120_000 }
     );
     composing = false;
+    const again = (by: string) => compose(text, by);
     if (!outcome.ok) {
+      repeats(again, text);
       refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
       return false;
     }
@@ -276,6 +285,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
       setStatus({ kind: 'sent', text: sentText(r.typedWhileHeld) });
       return true;
     }
+    repeats(again, text);
     setStatus({
       kind: 'refused',
       text: refusalText(r.reason, undefined),

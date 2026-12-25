@@ -140,7 +140,7 @@ let runs = 0;
  */
 interface Piece { data: string; open: boolean; box: boolean; secret: boolean; asked: boolean; away: boolean; at: number }
 /** `guard`: the only place it may be typed into. `early`: it came before the one in front of it, and goes again once that one is there. */
-interface Sent { seq: number; pieces: Piece[]; sentAt: number; place: string | null; guard: string | null; again: boolean; early: boolean; overtook: number }
+interface Sent { seq: number; pieces: Piece[]; sentAt: number; place: string | null; guard: string | null; again: boolean; early: boolean; overtook: number; undone?: boolean }
 
 /** Keys, not characters: an arrow is one, a paste is as many as its letters. */
 const count = (s: string) => Array.from(s.replace(PASTE_MARKS, '').replace(LONG_KEY, '.')).length;
@@ -211,7 +211,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
       linkDown();
       return false;
     }
-    [s.sentAt, s.again, s.early] = [deps.now(), true, false];
+    [s.sentAt, s.again, s.early, s.undone] = [deps.now(), true, false, false];
     return true;
   }
 
@@ -415,9 +415,9 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     switch (code) {
       // It never left, or its answer was lost: sent again under its own number once the link is back.
       case undefined: case 'link-down': case 'not-connected': case 'unknown-session-manager': case 'unreachable': return linkDown();
-      // It says that it did nothing with the key, so that can go again whether or not the numbers are known there.
+      // It says that it did nothing with this key, so this one can go again whether or not the numbers are known there.
       case 'upgrading':
-        numbered = true;
+        it.undone = true;
         return linkDown();
       // The program asks for a secret, and this was typed at it.
       case 'secret-prompt':
@@ -478,7 +478,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
 
   function linkBack(): void {
     linkUp = true;
-    if (sent.length && !numbered) return giveUp('unknown', true);
+    if (!numbered && sent.some((s) => !s.undone)) return giveUp('unknown', true);
     for (const s of sent) {
       const old = deps.now() - s.pieces[0].at >= ASK_AFTER_MS;
       // It keeps that name if it overtakes another now and has to go once more.

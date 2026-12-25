@@ -260,6 +260,49 @@ describe('terminal view', () => {
     expect(got).toEqual(['make\r']);
   });
 
+  it('"Type anyway" under a refused message sends the message, not a key refused while it was under way', async () => {
+    let answer!: () => void;
+    const t = fakeTransport({
+      'screen:input': () => refusal('screen:input', 'held', { holderClientId: 'win-1' }),
+      'msg:send': async (p) => {
+        if (p.force === 'win-1') return { ok: true, value: { status: 'delivered', reason: null } };
+        await new Promise<void>((r) => { answer = r; });
+        return refusal('msg:send', 'held', { holderClientId: 'win-1' });
+      }
+    });
+    const view = createTerminalView(t.transport, agent);
+    const message = view.compose('run the tests');
+    expect(await view.keys('1')).toBe(false);
+    answer();
+    expect(await message).toBe(false);
+    expect(view.repeats).toBe('run the tests');
+    expect(await view.typeAnyway()).toBe(true);
+    expect(t.sent.at(-1)).toMatchObject({ method: 'msg:send', payload: { text: 'run the tests', force: 'win-1' } });
+  });
+
+  it('a line and a key refused together: "Type anyway" sends both, and the box gives up the line', async () => {
+    const got: string[] = [];
+    let answer: (() => void) | null = null;
+    const t = fakeTransport({
+      'screen:inputAny': async (p) => {
+        if (p.force !== 'win-1') {
+          await new Promise<void>((r) => { answer = r; });
+          return refusal('screen:inputAny', 'held', { holderClientId: 'win-1' });
+        }
+        got.push(atob(p.data as string));
+        return { ok: true, value: { typed: { run: (p.typed as { run: number }).run, through: (p.typed as { seq: number }).seq, shows: 'shown', place: 'shell' } } };
+      }
+    });
+    const view = createTerminalView(t.transport, shell, { scopes: ['observe', 'respond', 'terminal'] });
+    const line = view.compose('make');
+    const key = view.keys('x');
+    answer!();
+    expect(await Promise.all([line, key])).toEqual([false, false]);
+    expect(view.repeats).toBe('make');
+    expect(await view.typeAnyway()).toBe(true);
+    expect(got.join('')).toBe('make\rx');
+  });
+
   describe('keys that have not arrived', () => {
     /** A terminal that writes each numbered key once and answers it, as the session server does. */
     function terminal() {
