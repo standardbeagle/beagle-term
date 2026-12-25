@@ -482,6 +482,7 @@ function createDesktopStore() {
     const transcript = processStates.get(processId)?.executions.map((e) => e.id) ?? [];
     runtime.retireProcess(processId, transcript);
     processStates.delete(processId);
+    restoreStatus.clearVerifyFailureOf(processId);
   }
 
   /** Serializes a frontend process to the backend desktop:* process payload. */
@@ -948,7 +949,9 @@ function createDesktopStore() {
     },
     openSession: sessions.openSession,
     endInlinePtys: endProcessInlinePtys,
-    closedWhileConnecting: (processId) => restore.closedWhileConnecting(processId),
+    connectStarted: (processId) => restore.connectStarted(processId),
+    connectSettled: (processId, connected) => restore.connectSettled(processId, connected),
+    closedWhileConnecting: (tile) => restore.closedWhileConnecting(tile),
     standingOf: (desktopId, processId) => restore.standingOf(desktopId, processId),
     dock: (desktopId, processId, opts) => dockStore.dock(desktopId, processId, opts),
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
@@ -1061,6 +1064,8 @@ function createDesktopStore() {
   /** What a tab leaves behind when its desktop is detached, by this window or another one. */
   function rememberClosed(id: string, desktop: Desktop | undefined) {
     if (desktop) {
+      // A reattach checks its tiles again; until then a report's Retry would find none of them.
+      for (const p of desktop.processes) restoreStatus.clearVerifyFailureOf(p.id);
       restore.rememberDetached(desktop);
       membership.rememberDetached(desktop);
     }

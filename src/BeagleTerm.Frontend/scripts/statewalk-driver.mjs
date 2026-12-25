@@ -45,6 +45,17 @@ for (const [name, value] of Object.entries({ window: page, document: page.docume
   Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
 }
 
+/**
+ * Svelte's server build has a `flushSync` that ignores the function it is given, and the stores write their state in one.
+ * Here it is called, and there is nothing to draw afterwards.
+ */
+const flushSyncCallsBack = {
+  name: 'flush-sync-calls-back',
+  enforce: 'pre',
+  resolveId: (id, importer) => (id === 'svelte' && importer?.startsWith(resolve(root, 'src')) ? '\0svelte-with-flush' : null),
+  load: (id) => (id === '\0svelte-with-flush' ? "export * from 'svelte';\nexport const flushSync = (fn) => fn?.();" : null)
+};
+
 // Vite puts its cache in place at every start, also when it has nothing to cache. Drivers that start together (--jobs, two runs in
 // one checkout) would replace the one in node_modules under each other, and the later one ends before it has said hello.
 const cacheDir = mkdtempSync(join(tmpdir(), 'statewalk-window-'));
@@ -56,7 +67,7 @@ const vite = await createServer({
   configFile: false,
   logLevel: 'silent',
   appType: 'custom',
-  plugins: [svelte()],
+  plugins: [flushSyncCallsBack, svelte()],
   resolve: { alias: { $lib: resolve(root, 'src/lib') } },
   optimizeDeps: { noDiscovery: true, include: [] },
   server: { middlewareMode: true, hmr: false, ws: false, watch: null }

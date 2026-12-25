@@ -60,6 +60,8 @@ draws nothing: what is on screen, focus and typing stay with the mounted tests.
   (`stores/agent-chat-lifecycle.ts`), with the scenario as the host and as the component's calls to it.
 - `a-chat-taking-up-its-agent` (`agent-chat-attach.ts`): the same lifecycle for a chat that attaches to an agent which already
   runs, with what the agent says before, during and after.
+- `a-terminal-tile-to-bring-back` (`terminal-tile-restore.ts`): one terminal tile after a reload (`stores/desktop-restore.ts`),
+  through the whole desktop store: its connects, the host's word on its terminal, and a tab or tile closed meanwhile.
 
 ## The driver
 
