@@ -18,9 +18,9 @@ internal sealed partial class ProcessRpcHandler
     private const int MaxPlaceLength = 64;
 
     /// <summary>One numbered key of a request; <see cref="None"/> for input without a number, which is written as it always was.</summary>
-    private sealed class TypedTurn(TypedKeys.Turn? turn, TypedName name, byte[] bytes, ManagedProcess? terminal = null) : IDisposable
+    private sealed class TypedTurn(TypedKeys.Turn? turn, TypedName name, ManagedProcess? terminal = null) : IDisposable
     {
-        internal static readonly TypedTurn None = new(null, default, []);
+        internal static readonly TypedTurn None = new(null, default);
 
         /// <summary>The request has its answer: nothing is written.</summary>
         public bool Answered { get; init; }
@@ -56,7 +56,7 @@ internal sealed partial class ProcessRpcHandler
         public void Dispose() => turn?.Dispose();
     }
 
-    private static readonly TypedTurn AnsweredTurn = new(null, default, []) { Answered = true };
+    private static readonly TypedTurn AnsweredTurn = new(null, default) { Answered = true };
 
     private static async Task<TypedTurn> BeginTypedAsync(ServerClient client, JsonRpcRequest request, ManagedProcess managed,
         string? typist, CancellationToken ct)
@@ -111,7 +111,7 @@ internal sealed partial class ProcessRpcHandler
             var bytes = BytesOf(request.GetStringParam("data"));
             managed.BeforeTypedKey(name, bytes);
             kept = true;
-            return new TypedTurn(turn, name, bytes, managed);
+            return new TypedTurn(turn, name, managed);
         }
         finally { if (!kept) turn.Dispose(); }
     }
