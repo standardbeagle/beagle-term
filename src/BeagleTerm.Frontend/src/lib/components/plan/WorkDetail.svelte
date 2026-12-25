@@ -33,6 +33,8 @@
   const busy = $derived(workActs.isBusy(row.key));
   const may = $derived({ start: planAccess.mayMove, manage: planAccess.mayManage });
   const asked = $derived(planning?.why?.code === 'question' ? (plan?.questions ?? []) : []);
+  /** Its host has an answer to all that is asked: only the plan made from it is missing. */
+  const isKept = $derived(asked.length > 0 && asked.every((q) => planning?.answers.some((a) => a.question === q)));
   const canPlan = $derived(may.start && (part === 'entered' || (part === 'ready' && !planning?.startAsked)) && !!planning && !planning.now && !planning.asked && plans?.writer !== false && (planning.why?.code !== 'question' || !!planning.problem));
   const places = $derived(row.planned?.place != null && (part === 'ready' || part === 'queued')
     ? moveChoices(projectPlanStore.lines.find((l) => l.hostKey === row.hostKey)?.plan.items ?? [], row.planned) : []);
@@ -80,7 +82,7 @@
 
     {#if asked.length > 0}
       <form class="ask" onsubmit={answer} data-testid="work-answer-form">
-        {#if planning?.problem}<p data-tone="trouble">The last try at a new plan gave none: {planning.problem}. What you answered before is kept, so it can be planned again without a new answer.</p>{/if}
+        {#if planning?.problem}<p data-tone="trouble">The last try at a new plan gave none: {planning.problem}.{isKept ? ' Your answer is kept, so it can be planned again without a new one.' : ''}</p>{/if}
         {#each asked as q (q)}
           <label><span>{q}</span><textarea rows="2" maxlength="2000" readonly={!may.start} value={answers[q] ?? ''} oninput={(e) => workActs.write(row, q, e.currentTarget.value)}></textarea></label>
         {/each}
