@@ -1200,8 +1200,10 @@ public class InputHandler
                 }
                 EraseInLine(parameters); // Current line to cursor
                 break;
+            case 3: // Erase scrollback (extension): the screen stays, as in xterm
+                _buffer.ClearScrollback();
+                break;
             case 2: // Erase all
-            case 3: // Erase scrollback (extension)
                 for (int i = 0; i < _terminal.Rows; i++)
                 {
                     EraseWholeLine(_buffer.Lines[_buffer.YBase + i], emptyCell);
