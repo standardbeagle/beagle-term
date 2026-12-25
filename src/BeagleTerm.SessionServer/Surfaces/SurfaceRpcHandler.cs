@@ -342,6 +342,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             ? new { state = v.State, since = v.Since.ToString("O"), cwd = v.Cwd, repo = v.Repo }
             : null,
         published = r.Published,
+        chosen = r.Chosen is { } c ? new { actionId = c.ActionId, at = c.At.ToString("O") } : null,
     };
 
     private static object EventWire(SurfaceEvent e) => new
@@ -627,7 +628,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, bad, ct);
             return;
         }
-        var (put, stored) = Store.PutAndGet(outcome.Record!);
+        var (put, stored) = Store.PutAndGet(outcome.Record!, update: true);
         if (PutRefusal(put) is { } refusal)
         {
             await RefuseAsync(client, request, refusal, ct);
@@ -847,7 +848,9 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
 #if STATEWALK_SEAMS
         StatewalkSeams.At("surface.action.checked");
 #endif
-        var (result, answered) = Delivery.Deliver(ownerId, id!, actionId!, values, partial: partial, shown: surface);
+        // Another press after one was given is the user changing their mind, and the window says so; without that it is a press too many.
+        var change = request.GetParam("change") is { ValueKind: JsonValueKind.True } && declared is not null;
+        var (result, answered) = Delivery.Deliver(ownerId, id!, actionId!, values, partial: partial, shown: surface, change: change);
         if (result == Posts.AnswerDelivery.Result.Changed)
         {
             await RefuseAsync(client, request, new(Posts.PostRpcHandler.SupersededMessage, new { reason = Posts.PostRpcHandler.Superseded }), ct);
@@ -860,14 +863,26 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         }
         if (result == Posts.AnswerDelivery.Result.Answered)
         {
+            if (Store.Get(ownerId, id!) is { Chosen: { } given, Review: null })
+            {
+                await RefuseAsync(client, request, new("You answered this already",
+                    new { reason = "answer-given", actionId = given.ActionId, at = given.At.ToString("O") }), ct);
+                return;
+            }
             // First answer wins: told where it was given, as post.answer is, until the emitter posts the surface again.
             var first = Posts.PostRpcHandler.AlreadyAnswered(answered);
             await RefuseAsync(client, request, new(first.Message!, first.Data!), ct);
             return;
         }
+        if (result == Posts.AnswerDelivery.Result.OwnerGone)
+        {
+            await RefuseAsync(client, request, new("The terminal that asked has ended, so nobody got this", new { reason = "owner-gone" }), ct);
+            return;
+        }
         if (result != Posts.AnswerDelivery.Result.Delivered)
         {
-            await RefuseAsync(client, request, new("The emitter is not taking events", new { reason = "queue-full" }), ct);
+            await RefuseAsync(client, request, new("The terminal that asked has too many answers it has not read. Try again later",
+                new { reason = "queue-full" }), ct);
             return;
         }
         ServerLog.Log($"surface.action: {ownerId}/{id} action={actionId}");
@@ -961,7 +976,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         // the surface was redrawn since, for something new: then it asks that, and the old act is only handed over.
         var unheard = await Store.OfferEventsAsync(owner.Id, surfaceId, TimeSpan.Zero, claim: false, ct);
         var asksAnew = surfaceId is not null && unheard.Count > 0
-            && Store.Get(owner.Id, surfaceId) is { Review: null } redrawn && redrawn.UpdatedAt >= unheard[^1].At;
+            && Store.Get(owner.Id, surfaceId) is { Review: null, Chosen: null } redrawn && redrawn.UpdatedAt >= unheard[^1].At;
         if (wait <= TimeSpan.Zero || (unheard.Count > 0 && !asksAnew))
         {
             var now = ack is null ? await Store.OfferEventsAsync(owner.Id, surfaceId, TimeSpan.Zero, claim: true, ct) : unheard;
@@ -979,9 +994,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         // after a timeout) keeps its first moment and its project.
         if (asks is not null && Store.Get(owner.Id, surfaceId!) is { } asked && !UserConsent.IsConsent(asked))
         {
-            Store.SetReview(owner.Id, surfaceId!, r => r.Review is { State: SurfaceReview.Pending } pending
-                ? pending
-                : NewReview(owner));
+            Store.Asks(owner.Id, surfaceId!, () => NewReview(owner));
             // Waiting on it is the daemon's proof it asks: it is a post now, in its project's queue.
             if (Store.Get(owner.Id, surfaceId!) is { Review: { State: SurfaceReview.Pending } review } waited)
                 Delivery.Opened(waited, review.Cwd, review.Repo, owner.Process.LaunchCwd);

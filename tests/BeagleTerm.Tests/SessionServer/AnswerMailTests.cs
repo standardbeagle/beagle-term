@@ -127,7 +127,10 @@ public sealed partial class AnswerMailTests
         // Shown in this turn: not shown twice in it, and not heard yet.
         Assert.Null(await rig.HookAsync("post-tool-use"));
         Assert.Equal(1, await rig.UnheardAsync(thread));
-        // The turn was interrupted or compacted away: the next session start or prompt shows it again.
+        // Nor at a prompt: Claude Code sends that hook for each one queued in a running turn.
+        Assert.Null(await rig.HookAsync("user-prompt-submit"));
+        Assert.Equal(1, await rig.UnheardAsync(thread));
+        // Its context is gone (a crash, a resume, a compaction): the next session start shows it again.
         Assert.Contains("Postgres", await rig.HookAsync("session-start"));
         Assert.Equal(1, await rig.UnheardAsync(thread));
 

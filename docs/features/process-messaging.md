@@ -433,13 +433,13 @@ act is not mailed at all, so the normal case adds nothing anyone sees; an act wh
 mailed then. A reply to a notice that asked for free text only was already mail (`via: "mailbox"`) and is not mailed again.
 
 **Heard when the turn ends.** An agent whose hooks report its turns (the beagleterm plugin in Claude Code: `bctl msg hook`
-sends `hook` on every read) has not heard an answer when it was shown it: a turn that is interrupted, crashes or is
-compacted away has not acted on it. Such a read makes the message `Shown` — no longer unread, not yet read. The `Stop`
-hook ends the turn and makes what was shown heard; the next `SessionStart` or `UserPromptSubmit` shows anything still `Shown`
-again. An agent that acks the answer itself (`bctl msg ack <id>`, `message_ack`) says it has it: heard at once, and not shown
-again. That matters in a long turn, because Claude Code sends the prompt hook for every prompt queued in it. `--all` settles only
+sends `hook` on every read) has not heard an answer when it was shown it: a turn that crashes or is
+compacted away has not acted on it. Such a read makes the message `Shown` — no longer unread, not yet read; `msg.status` says
+`delivered`. The `Stop` hook ends the turn and makes what was shown heard. A `SessionStart` (a crash, a resume, a compaction) shows anything
+still `Shown` again, because the conversation may have lost it. A prompt does not: Claude Code sends that hook for every prompt queued in a
+running turn, and an interrupted turn keeps what it was shown. Until it is heard, a wait still returns it. An agent that acks the answer itself (`bctl msg ack <id>`, `message_ack`) says it has it: heard at once. `--all` settles only
 what was already shown; an answer the agent has not seen stays unread. An answer
-with a masked field is settled by the wait that returns the value, or by the end of the turn, not by an ack. Shown twice is fine; lost is not. `Shown` is held in memory: a new daemon shows it again. Agents without such hooks
+with a masked field is settled by the wait that returns the value, or by the end of the turn, not by an ack. `Shown` is held in memory: a new daemon shows it again. Agents without such hooks
 (Codex, OpenCode, Gemini CLI, Copilot CLI, and Claude Code without the plugin) keep the plain rule: what they read is heard.
 
 **When the asker is gone for good.** The answer stays on its card and the card says the asker never received it (`answer.

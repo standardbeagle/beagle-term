@@ -12,8 +12,8 @@ namespace BeagleTerm.Statewalk;
 /// Bindings: answeredNoWait / answeredToWait = post.answer from the window (answeredToWait then takes the open wait's reply);
 /// waitStarts = notice.waitAction {timeoutMs: 20000} in flight; waitTakes* = notice.waitAction {timeoutMs: 1}; the hooks are
 /// msg.recv {render: "agent", peek, hook} then msg.ack {via: "hook"} for what it showed, as <c>bctl msg hook</c> does —
-/// toolUse post-tool-use, prompt* user-prompt-submit, turnEnds* and stopShows stop; turnCrashes sends nothing; ackShown = msg.ack {ids} without a via, as <c>bctl msg ack</c>; ackAllUnseen = msg.ack {all}. Observed: the act's row in
-/// unheard_answers, the message's receipt and the unread count, and whether the answer's words reached the agent in a wait's
+/// toolUse post-tool-use, prompt* user-prompt-submit, sessionStart* session-start, turnEnds* and stopShows stop; turnInterrupted and turnLost send nothing; ackShown = msg.ack {ids} without a via, as <c>bctl msg ack</c>; ackAllUnseen = msg.ack {all}. Observed: the act's row in
+/// unheard_answers, whether a hook gave the words to a conversation that had them, the message's receipt and the unread count, and whether the answer's words reached the agent in a wait's
 /// reply or in the context of a turn that then ended (Knows).
 /// </summary>
 sealed class AnswerHeardDriver : IScenarioDriver
@@ -28,7 +28,9 @@ sealed class AnswerHeardDriver : IScenarioDriver
     private string _post = "";
     private bool _answered;
     private Flight? _wait;
+    /// <summary>The conversation holds the answer's words; a crash or a compaction takes them.</summary>
     private bool _shownThisTurn;
+    private bool _repeated;
     private bool _knows;
 
     public AnswerHeardDriver(string directory)
@@ -83,7 +85,10 @@ sealed class AnswerHeardDriver : IScenarioDriver
         var ids = new JsonArray();
         foreach (var m in r.GetProperty("messages").EnumerateArray()) ids.Add(m.GetProperty("messageId").GetString());
         if (r.TryGetProperty("context", out var c) && c.ValueKind == JsonValueKind.String && c.GetString()!.Contains(Words, StringComparison.Ordinal))
+        {
+            _repeated |= _shownThisTurn;
             _shownThisTurn = true;
+        }
         if (ids.Count > 0)
             await Rpc.CallAsync(_daemon.Messages, _daemon.NewPeer(), "msg.ack", new JsonObject { ["callerToken"] = _token, ["ids"] = ids, ["via"] = "hook" });
     }
@@ -128,11 +133,16 @@ sealed class AnswerHeardDriver : IScenarioDriver
                 await HookAsync("stop");
                 return Reply.Done();
             case "promptShows":
-            case "promptShowsAgain":
             case "prompt":
-                _shownThisTurn = false;
+            case "promptQueued":
                 _lastHook = "Working";
                 await HookAsync("user-prompt-submit");
+                return Reply.Done();
+            case "sessionStarts":
+            case "sessionStartShows":
+            case "sessionStartShowsAgain":
+                _lastHook = "Working";
+                await HookAsync("session-start");
                 return Reply.Done();
             case "ackAllUnseen":
                 await Rpc.CallAsync(_daemon.Messages, _daemon.NewPeer(), "msg.ack", new JsonObject { ["callerToken"] = _token, ["all"] = true });
@@ -150,9 +160,12 @@ sealed class AnswerHeardDriver : IScenarioDriver
                 _shownThisTurn = false;
                 _lastHook = "Idle";
                 return Reply.Done();
-            case "turnCrashes":
-                _shownThisTurn = false;
+            case "turnInterrupted":
                 _lastHook = "Idle";
+                return Reply.Done();
+            case "turnLost":
+                _shownThisTurn = false;
+                _lastHook = "Fresh";
                 return Reply.Done();
         }
         return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
@@ -176,10 +189,11 @@ sealed class AnswerHeardDriver : IScenarioDriver
                 var other => $"Other({other})",
             },
             "Agent" => _wait is { Reply.IsCompleted: false } ? "Waiting" : _lastHook,
+            "Repeats" => _repeated ? "Some" : "None",
             _ => _knows ? "Yes" : "No",
         }));
     }
 
-    /// <summary>Where the agent's turn is, by the last hook sent (a crash sends none).</summary>
+    /// <summary>Where the agent's turn is, by the last hook sent (an interrupt and a crash send none).</summary>
     private string _lastHook = "Working";
 }

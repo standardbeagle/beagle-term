@@ -435,4 +435,118 @@ public partial class SurfaceRpcTests
         cmd.CommandText = "PRAGMA user_version";
         Assert.Equal(1L, cmd.ExecuteScalar()); // an older daemon refuses a higher one and runs in memory
     }
+
+    // ---- a page nobody waits on: the press is kept with it ------------------------------------------------
+
+    private static string? ChosenOn(Rig rig) => rig.Handler.Store.Get("p-agent", "plan")?.Chosen?.ActionId;
+
+    [Fact]
+    public async Task APress_IsKeptOnTheSurface_AndTellsTheAgentOnce()
+    {
+        using var file = new PostsFile();
+        var rig = file.Rig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+
+        Result(await PressAsync(rig, "approve"));
+        Assert.Equal("answer-given", Reason(await PressAsync(rig, "approve")));
+        Assert.Equal("answer-given", Reason(await PressAsync(rig, "reject")));
+
+        Assert.Equal("approve", ChosenOn(rig));
+        Assert.Equal("approve", Assert.Single(await WaitAsync(rig)).GetProperty("actionId").GetString());
+    }
+
+    [Fact]
+    public async Task AChangeOfMind_TellsTheAgentOnce_AndNeedsAnAnswerToChange()
+    {
+        using var file = new PostsFile();
+        var rig = file.Rig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        Task<JsonElement> Change(string actionId) =>
+            CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId, change = true });
+
+        Assert.Equal("superseded", Reason(await Change("reject")));
+        Result(await PressAsync(rig, "approve"));
+        Assert.Equal("answer-given", Reason(await Change("approve")));
+        Result(await Change("reject"));
+
+        Assert.Equal("reject", ChosenOn(rig));
+        Assert.Equal(["approve", "reject"], (await WaitAsync(rig)).Select(e => e.GetProperty("actionId").GetString()));
+    }
+
+    [Fact]
+    public async Task ThePress_StaysOverARedraw_AndGoesWithANewQuestion_OrOnceItWasHeard()
+    {
+        using var file = new PostsFile();
+        var rig = file.Rig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        Result(await PressAsync(rig, "approve"));
+
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        Assert.Equal("approve", ChosenOn(rig));
+
+        // Heard, then posted again: the agent's reply to it, so it can be pressed again.
+        await WaitAsync(rig, ack: [IdOf(Assert.Single(await WaitAsync(rig)))]);
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        Assert.Null(ChosenOn(rig));
+
+        Result(await PressAsync(rig, "approve"));
+        Result(await CallAsync(rig, rig.Cli, "surface.update", new { id = "plan", title = "Another plan" }));
+        Assert.Null(ChosenOn(rig));
+        Result(await PressAsync(rig, "reject"));
+    }
+
+    [Fact]
+    public async Task OnceHeard_ThePressStaysOverAnUpdateThatAsksTheSame_AndCanBeSentAgainOnPurpose()
+    {
+        using var file = new PostsFile();
+        var rig = file.Rig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        Result(await PressAsync(rig, "approve"));
+        await WaitAsync(rig, ack: [IdOf(Assert.Single(await WaitAsync(rig)))]);
+
+        Result(await CallAsync(rig, rig.Cli, "surface.update", new { id = "plan", state = "stale" }));
+        Assert.Equal("approve", ChosenOn(rig));
+        Assert.Equal("answer-given", Reason(await PressAsync(rig, "approve")));
+        Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve", change = true }));
+        Assert.Equal("approve", Assert.Single(await WaitAsync(rig)).GetProperty("actionId").GetString());
+    }
+
+    [Fact]
+    public async Task APressThatIsJustBeingSaved_StaysOverARedraw_AndOverAWaitThatBegins()
+    {
+        using var file = new PostsFile();
+        var rig = file.Rig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        var store = rig.Handler.Store;
+        var shown = store.Get("p-agent", "plan")!;
+
+        store.Raise("p-agent", "plan", "action", "approve", null, liveOwner: true, save: e =>
+        {
+            store.Change("p-agent", "plan", r => r with { Chosen = new SurfaceChoice("approve", e.At, e.EventId) });
+            store.Put(shown with { Chosen = null });
+            store.Asks("p-agent", "plan", () => new SurfaceReview(SurfaceReview.Pending, e.At, null, null));
+            return BeagleTerm.SessionServer.Posts.UnheardAnswers.AddResult.Added;
+        });
+
+        Assert.Equal("approve", ChosenOn(rig));
+        Assert.Null(store.Get("p-agent", "plan")!.Review);
+    }
+
+    [Fact]
+    public async Task APressOnAPageThatTookTheIdOfAnAnsweredQuestion_IsMailedAsThePages()
+    {
+        using var file = new PostsFile();
+        var rig = file.Rig();
+        var mailed = new List<BeagleTerm.SessionServer.Posts.Post?>();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        await WaitAsync(rig, 1);
+        Result(await PressAsync(rig, "approve"));
+        await WaitAsync(rig, ack: [IdOf(Assert.Single(await WaitAsync(rig)))]);
+        rig.Handler.Delivery.Mail = (_, _, post) => mailed.Add(post);
+
+        await CallAsync(rig, rig.Cli, "surface.post", new { id = "plan", kind = "markdown", title = "Pictures", data = new { markdown = "Two" },
+            actions = new[] { new { id = "ship", label = "Looks good" } } });
+        Result(await PressAsync(rig, "ship"));
+        Assert.Null(Assert.Single(mailed));
+    }
 }
