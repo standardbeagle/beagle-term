@@ -15,6 +15,7 @@ import type { Attention, PlanHost } from '$lib/types/project-plan';
 import { hostLabelOf } from './host-name';
 import { attentionFrom, from, type PlanAttentionItem, type PlanOverview, type PlanProject } from './project-plan';
 import type { QuestionItem } from './questions';
+import type { RailNode } from './rail-nodes';
 
 /** A host's answer, with the number of the ask it came to. */
 export type AskedAttention = Attention & { ask: number };
@@ -43,14 +44,18 @@ const surfaceAt = (owner: string, id: string) => `surface ${owner} ${id}`;
 const promptAt = (processId: string) => `prompt ${processId}`;
 const turnAt = (processId: string) => `turn ${processId}`;
 
-/** Everything the window sees that a daemon may list, by what it is there. */
+/**
+ * Everything the window sees that a daemon may list, by what it is there. `prompts`: every terminal that waits, those too that
+ * `held` leaves out because their host is away or a card of theirs is shown instead. Left out is not over.
+ */
 export function idsOf(src: {
+  prompts: readonly string[];
   posts: readonly Post[]; surfaces: readonly { id: string; ownerProcessId: string }[]; held: readonly QuestionItem[]; turns: readonly { daemonProcessId: string }[];
 }): string[] {
   return [
     ...src.posts.filter((p) => p.dismissedAt === null).map((p) => noticeAt(p.hostKey, p.id)),
     ...src.surfaces.map((s) => surfaceAt(s.ownerProcessId, s.id)),
-    ...src.held.flatMap((q) => { const id = q.kind === 'thread' ? terminalOf(q) : null; return id === null ? [] : [promptAt(id)]; }),
+    ...new Set(src.prompts.map(promptAt)),
     ...src.turns.map((t) => turnAt(t.daemonProcessId)),
     ...src.held.map((q) => q.key)
   ];
@@ -66,8 +71,8 @@ export interface NeedsYouSources {
   held: readonly QuestionItem[];
   /** The host a daemon's terminal runs on; null when the window does not know it. */
   hostOf: (processId: string) => string | null;
-  /** The window itself waits for the user on this terminal's behalf (a secret's consent): no daemon knows. */
-  holds: (processId: string) => boolean;
+  /** The question the window itself asks on this terminal's behalf (a secret's consent), by its id: no daemon knows. */
+  holds: (processId: string) => string | null;
 }
 
 /** One wait, as a planning page lists it and as the questions queue shows it. */
@@ -80,8 +85,6 @@ export interface NeedsYouList {
   waits: Wait[];
   /** All of them: a host lists only its longest waiting. */
   total: number;
-  /** A host has answered. Until then this is what the window holds, and a page goes by its own read. */
-  decided: boolean;
 }
 
 /** The daemon's terminal an inbox entry is about; null for what is no terminal of a daemon. */
@@ -91,8 +94,10 @@ function terminalOf(q: QuestionItem): string | null {
   if (q.kind !== 'thread') return null;
   const it = q.entry.item;
   if (it.kind === 'unplaced') return it.daemonProcessId;
-  if (it.kind !== 'thread') return null;
-  const n = it.node;
+  return it.kind === 'thread' ? terminalOfNode(it.node) : null;
+}
+
+export function terminalOfNode(n: RailNode): string | null {
   return n.kind === 'process' || n.kind === 'terminal' ? n.activityId : n.kind === 'task' ? (n.workerActivityId ?? null) : null;
 }
 
@@ -101,7 +106,7 @@ function isOwn(q: QuestionItem, holds: NeedsYouSources['holds']): boolean {
   if (q.kind === 'request') return true;
   if (q.kind !== 'thread') return false;
   const id = terminalOf(q);
-  if (id === null || holds(id)) return true;
+  if (id === null || holds(id) !== null) return true;
   return q.entry.item.kind === 'thread' && q.entry.item.node.facts.interruption === 'held-elsewhere';
 }
 
@@ -173,8 +178,14 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
     }
   }
 
+  // A question about a host holds every terminal on it: that is one question.
+  const asked = new Set<string>();
   for (const q of src.held) {
     if (used.has(q.key)) continue;
+    const id = q.kind === 'thread' ? terminalOf(q) : null;
+    const hold = id === null ? null : src.holds(id);
+    if (hold !== null && asked.has(hold)) continue;
+    if (hold !== null) asked.add(hold);
     const host = hostOfHeld(q, src.hostOf);
     const ask = host === null || isOwn(q, src.holds) ? undefined : askOf.get(host);
     // Its host was asked after this came up, and does not count it.
@@ -183,7 +194,7 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
   }
 
   waits.sort((a, b) => a.question.since - b.question.since || (a.question.key < b.question.key ? -1 : a.question.key > b.question.key ? 1 : 0));
-  return { waits, total: waits.length + notListed, decided: answered.length > 0 };
+  return { waits, total: waits.length + notListed };
 }
 
 /**
@@ -191,7 +202,6 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
  * knows nothing of what only the window sees.
  */
 export function withNeedsYou(o: PlanOverview, list: NeedsYouList): PlanOverview {
-  if (!list.decided) return o;
   const needsYou = list.waits.map((w) => w.item);
   // As the daemon counts them: a project's own, and those in a terminal that works on one of its pieces.
   const of = (p: PlanProject): number => {
