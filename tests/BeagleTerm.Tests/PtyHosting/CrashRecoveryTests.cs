@@ -360,9 +360,10 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
     /// nothing of what the chat says until they are lent it again, and say so. It reaches neither the window nor the file.
     /// </summary>
     [SkippableTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AChatThatPrintsASecret_IsNotReadByTheNextServer_UntilItCanReplaceIt(bool endedMeanwhile)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AChatThatPrintsASecret_IsNotReadByTheNextServer_UntilItCanReplaceIt(bool endedMeanwhile, bool byItself)
     {
         Skip.IfNot(CanRunChat, SkipChat);
         const string name = "CRASH_CHAT_SECRET_TEST";
@@ -413,9 +414,17 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             await using var window = await WatchChatAsync(last, chatId);
             if (endedMeanwhile)
             {
+                if (byItself)
+                {
+                    using (var program = Process.GetProcessById(pid)) program.Kill();
+                    await AssertEndsAsync(pid, "the program ends");
+                    await Task.Delay(500);
+                    Assert.True(Waiting(last).Any(), "what it said last still waits for its secrets");
+                }
                 await window.RequestAsync("process.kill", new { processId = chatId });
                 await AssertEndsAsync(pid, "process.kill reaches the chat");
-                await UntilAsync(() => !Waiting(last).Any(), "a chat that ended waits for nothing");
+                await UntilAsync(() => !Waiting(last).Any(), "a chat that was closed waits for nothing");
+                await window.WaitForNotificationAsync("process.exited", match: e => e.GetProperty("params").GetProperty("processId").GetString() == chatId);
                 return;
             }
             var before = LiveUpgradeHostTests.LineNumbers(await LiveUpgradeTests.WaitForOutputAsync(window, chatId, s => LiveUpgradeHostTests.LineNumbers(s).Count >= 5, "the conversation")).Max();

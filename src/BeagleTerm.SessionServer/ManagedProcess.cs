@@ -2704,9 +2704,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <param name="closed">Someone closed it; false when it only ends because its parent is gone.</param>
     public Task<PtyTermination.Outcome> TerminateAsync(bool closed = true)
     {
+        if (closed) Interlocked.Increment(ref _closes);
+        EndHeldReadIfClosed();
         if (Model.State == ProcessModelState.Exited)
             return Task.FromResult(PtyTermination.Outcome.Exited);
-        if (closed) Interlocked.Increment(ref _closes);
         // A stopped parent holds the polite SIGHUP until it is continued, which would turn closing a
         // suspended terminal into the full grace and a hard kill. Continued, it hands the job the
         // terminal and then dies of the hangup, which reaches the job as well.
@@ -3102,6 +3103,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var buffer = new byte[ReadBufferBytes];
         // The stream itself ended: every program that held the terminal has closed it.
         var released = false;
+        // False once nobody will ask for what is left: it was closed while its output waited for secrets.
+        var wanted = true;
         // Bare ReadAsync ignores ct on Porta.Pty's blocking FileStream (dotnet/runtime#85560); CancellablePtyRead bounds
         // the await. Dispose() Kills+disposes _connection, closing the master fd so the orphaned read unblocks.
         // A connection whose reads honour the token is read directly: a cancel can then only land before a read, never
@@ -3118,10 +3121,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             if (_unreadBefore is { Count: > 0 } secrets)
             {
-                await WaitForSecretsAsync(secrets, cancellationToken).ConfigureAwait(false);
-                _unreadBefore = null;
+                wanted = await WaitForSecretsAsync(secrets, cancellationToken).ConfigureAwait(false);
+                if (wanted) _unreadBefore = null;
             }
-            while (!cancellationToken.IsCancellationRequested)
+            while (wanted && !cancellationToken.IsCancellationRequested)
             {
                 int bytesRead;
                 try
@@ -3255,9 +3258,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// The output not read yet is raw, and the values the last server replaced in it are not known here: a daemon keeps none
     /// on disk, and a remote one is lent them by the window. Read now, they would go into the transcript. So it waits;
     /// the program does too, for a minute once the host's buffer is full (<c>RingRoom</c>). Then the oldest of it is given up,
-    /// and said to be missing.
+    /// and said to be missing. False when someone closed the process and it has ended (<see cref="EndHeldReadIfClosed"/>):
+    /// its transcript goes with it, so nothing may be read and nobody waits for it.
     /// </summary>
-    private async Task WaitForSecretsAsync(IReadOnlyList<string> names, CancellationToken ct)
+    private async Task<bool> WaitForSecretsAsync(IReadOnlyList<string> names, CancellationToken ct)
     {
         var ready = Secrets.SecretLeaseCache.Process.CanReplaceAsync(names, ct);
         if (!ready.IsCompleted) ServerLog.Log($"Process {Id}: its output waits for {names.Count} secret(s) this server does not hold yet");
@@ -3266,20 +3270,33 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         try
         {
             if (hosted is not null) hosted.ReadingWaits = true;
-            while (!ready.IsCompleted && await Task.WhenAny(ready, Task.Delay(SecretsNoticeAfter, ct)).ConfigureAwait(false) != ready)
+            while (!ready.IsCompleted && await Task.WhenAny(ready, _closedAndEnded.Task, Task.Delay(SecretsNoticeAfter, ct)).ConfigureAwait(false) != ready)
             {
                 ct.ThrowIfCancellationRequested();
+                if (_closedAndEnded.Task.IsCompleted) return false;
                 if (told || _pump.Client is null) continue; // with no window there is nobody to lend them, or to tell
                 told = true;
                 WaitsForSecrets?.Invoke(this, names);
             }
             await ready.ConfigureAwait(false);
+            return true;
         }
         finally
         {
             if (hosted is not null) hosted.ReadingWaits = false;
             if (told) WaitsForSecrets?.Invoke(this, null);
         }
+    }
+
+    private readonly TaskCompletionSource _closedAndEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>
+    /// Closed by someone, and its program has ended: a read that waits for secrets ends, or the exit would never be reported.
+    /// A program that ended by itself is read once they come: its last words may matter to somebody.
+    /// </summary>
+    private void EndHeldReadIfClosed()
+    {
+        if (Closed && Model.State == ProcessModelState.Exited) _closedAndEnded.TrySetResult();
     }
 
     /// <summary>The window takes what is left, and only then hears of the end.</summary>
@@ -3669,6 +3686,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var readEnded = _exit.OnExitEvent(exitCode);
         Model.ExitCode = exitCode;
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
+        EndHeldReadIfClosed();
         SignalActivityChange();
         _pump.ProgramEnded();
         // The output may never end by itself (a Windows pseudoconsole keeps it open), so from now on its silence ends it.

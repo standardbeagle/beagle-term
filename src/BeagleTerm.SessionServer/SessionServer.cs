@@ -462,7 +462,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             if (names is null) ClearAlert(category, chat.Id);
             else RaiseAlert(category, chat.Id, "A chat is waiting for its secrets",
-                $"BeagleTerm's background service was restarted while {chat.GivenName ?? chat.Model.Name} was running. The chat still runs, but what it "
+                $"BeagleTerm's background service was restarted while {chat.GivenName ?? chat.Model.Name} was running. What the chat "
                 + $"writes is not read until the service has {string.Join(", ", names)} again, so that no value ends up in the saved conversation. "
                 + "If a window asks whether to share them with this computer, allow it, or open Settings > Secrets and make them available. "
                 + "Without them the chat stays as it is; of what it writes meanwhile, the oldest may be lost.");
