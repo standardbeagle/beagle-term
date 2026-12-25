@@ -95,9 +95,28 @@ public sealed class StartSourcesTests : IDisposable
     public void Ssh_WithoutAConfig_HasNothing_AndOneTooLarge_IsAFailure()
     {
         Assert.Empty(new SshSource(Path.Combine(_dir, "none")).Read().Entries);
+        Assert.Empty(new SshSource(Path.Combine(_dir, "no-folder", "none")).Read().Entries);
         var large = Path.Combine(_dir, "large");
         File.WriteAllBytes(large, new byte[SshSource.MaxConfigBytes + 1]);
         Assert.Throws<InvalidDataException>(() => new SshSource(large).Read());
+    }
+
+    /// <summary>Only a config that is not there means there is none: a folder in its place cannot be opened as a file.</summary>
+    [Fact]
+    public void Ssh_AConfigThatCannotBeRead_IsAFailure() =>
+        Assert.ThrowsAny<Exception>(() => new SshSource(_bin).Read());
+
+    [Fact]
+    public void Ssh_ReadsWhatTheConfigIncludes_UpToTheSameLimit()
+    {
+        var config = Path.Combine(_dir, "ssh_config");
+        File.WriteAllText(config, "Include more\nHost last\n");
+        File.WriteAllText(Path.Combine(_dir, "more"), "Host included\n");
+        Assert.Equal(["included", "last"], new SshSource(config).Read().Entries.Select(e => e.Name));
+
+        // One that includes itself twice doubles at each of sixteen levels; the limit ends it.
+        File.WriteAllText(Path.Combine(_dir, "more"), "Include more\nInclude more\n#" + new string('x', 1000) + "\n");
+        Assert.Throws<InvalidDataException>(() => new SshSource(config).Read());
     }
 
     [Fact]

@@ -671,10 +671,11 @@ internal static class SshConfigReader
     /// yielded an alias once per Host line naming it — the duplicate profiles that then made
     /// the next sync throw on its by-alias dictionary.
     /// </summary>
+    /// <param name="readIncluded">Reads one included file for a caller with a limit; null reads it whole.</param>
     internal static IReadOnlyList<(string Alias, SshHostConfig Config)> ListHosts(
-        IEnumerable<string> lines, string baseDir)
+        IEnumerable<string> lines, string baseDir, Func<string, string[]>? readIncluded = null)
     {
-        var blocks = ParseBlocks(ExpandIncludes(lines, baseDir, 0));
+        var blocks = ParseBlocks(ExpandIncludes(lines, baseDir, 0, readIncluded));
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var hosts = new List<(string, SshHostConfig)>();
         foreach (var block in blocks)
@@ -706,7 +707,8 @@ internal static class SshConfigReader
     /// user config), as OpenSSH does; a wildcard in the file name expands in lexical order. A
     /// missing file or glob is skipped, as OpenSSH skips it.
     /// </summary>
-    internal static IEnumerable<string> ExpandIncludes(IEnumerable<string> lines, string baseDir, int depth)
+    internal static IEnumerable<string> ExpandIncludes(IEnumerable<string> lines, string baseDir, int depth,
+        Func<string, string[]>? readIncluded = null)
     {
         foreach (var raw in lines)
         {
@@ -726,11 +728,11 @@ internal static class SshConfigReader
                 foreach (var file in ResolveIncludeFiles(spec, baseDir))
                 {
                     string[] included;
-                    try { included = File.ReadAllLines(file); }
+                    try { included = (readIncluded ?? File.ReadAllLines)(file); }
                     catch (IOException) { continue; }
                     catch (UnauthorizedAccessException) { continue; }
 
-                    foreach (var line in ExpandIncludes(included, baseDir, depth + 1))
+                    foreach (var line in ExpandIncludes(included, baseDir, depth + 1, readIncluded))
                         yield return line;
                 }
             }

@@ -154,19 +154,39 @@ internal sealed class WslSource(IStartRegistry registry) : IStartSource
 /// <summary>The hosts <c>~/.ssh/config</c> names, in its order. No host is contacted.</summary>
 internal sealed class SshSource(string configPath) : IStartSource
 {
+    /// <summary>The most read in one look: the config and the files it includes, each time one is included.</summary>
     internal const int MaxConfigBytes = 1024 * 1024;
 
     public string Id => StartSources.Ssh;
 
     public StartReading Read()
     {
-        var file = new FileInfo(configPath);
-        if (!file.Exists) return new([]);
-        if (file.Length > MaxConfigBytes) throw new InvalidDataException("the SSH config is too large to read here");
-        var hosts = SshConfigReader.ListHosts(File.ReadAllLines(configPath), Path.GetDirectoryName(Path.GetFullPath(configPath)) ?? ".");
+        var left = MaxConfigBytes;
+        string[] lines;
+        try { lines = Lines(configPath); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return new([]); }
+        var hosts = SshConfigReader.ListHosts(lines, Path.GetDirectoryName(Path.GetFullPath(configPath)) ?? ".", Lines);
         return new([.. hosts.Select(h => new StartEntry($"{Id}:{h.Alias}", Id, h.Alias,
             Address: h.Config.HostName is { Length: > 0 } name && !string.Equals(name, h.Alias, StringComparison.OrdinalIgnoreCase) ? name : null,
             Uri: $"workspace://{h.Alias}"))]);
+
+        // Opened once, and never read past the limit: a size asked for first may no longer be true when the file is read.
+        string[] Lines(string path)
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var bytes = new MemoryStream();
+            var chunk = new byte[8192];
+            while (file.Read(chunk, 0, Math.Min(chunk.Length, left + 1)) is > 0 and var read)
+            {
+                if ((left -= read) < 0) throw new InvalidDataException("the SSH config is too large to read here");
+                bytes.Write(chunk, 0, read);
+            }
+            bytes.Position = 0;
+            using var text = new StreamReader(bytes);
+            var said = new List<string>();
+            while (text.ReadLine() is { } line) said.Add(line);
+            return [.. said];
+        }
     }
 }
 
