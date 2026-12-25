@@ -1,29 +1,5 @@
 // UNPROTECTED VARIANT of ../chat-crash.kdl, for evidence only: the next server reads before it can replace the secret.
 // `statewalk check` on it must report the violation; testwalk does not run it.
-// A /claude chat whose session server crashes, any number of times (SessionServer.CrashRecovery, WritePipeNoteAsync and
-// WithConversationAsync). The PTY host keeps the program running and the last of its output. The conversation is in a
-// transcript file, which the next server continues, and each stored chunk says where in the stream it ends. The note in the
-// host holds what the readers of the output (the turn, the prompt queue) knew at one place in the stream. File and note are
-// written apart, so either may be behind the other when a server goes down.
-//
-// The model follows one piece of output, `c`, with a secret in it that the servers replace. The next server reads on from
-// where the file ends, never from the note: it holds no secret, and what is in the file is replaced already. If the file has
-// `c` and the note does not, the readers are given it from the file. If the note has it and the file does not, the host
-// sends it again for the file and the readers are not given it.
-//
-// The protection: a server that starts anew holds no secret, and reads nothing the last one had replaced secrets in before
-// it is lent them (`read` and `readForTheFile` need the lease).
-//
-// Safety: no output stands in the conversation twice (`nothing-is-said-twice`) or is told the readers twice
-// (`nothing-is-told-twice`); what a server has read is in the file or said to be missing there (`nothing-is-lost`) and known
-// to the readers (`the-readers-know`); and the secret is never in the file (`no-secret-on-disk`). The unprotected variant
-// (unprotected/chat-crash.kdl) reads without the lease: statewalk check finds crash, takeOverAgain, readRaw.
-//
-// Not modelled: a host that no longer has all the file lacks, and a file without marks (one of an older build). The file is
-// then kept whole, and what is missing is said, or the last moments may stand in it twice. Nor a secret the user refuses to
-// lend: what the chat says is then read without it.
-//
-// Checked only: CrashRecoveryTests, CrashNoteTests and TranscriptStoreTests drive it.
 model "unprotected-chat-crash"
 fixture "one-chat-in-the-host"
 
@@ -44,19 +20,19 @@ machine "Output" {
         effect machine="Readers" from="Aware" to="Twice"
         effect machine="Readers" from="Unaware" to="Aware"
     }
-    action "readForTheFile" description="a server reads it again; the note says that the readers know it" {
-        move from="Sent" to="Read"
-        roles "server"
-        requires "s is Up and l is Held and n is After"
-        effect machine="File" from="Once" to="Twice"
-        effect machine="File" from="Without" to="Queued"
-    }
     action "readRaw" description="a server reads it that cannot replace the secret" {
         move from="Sent" to="Read"
         roles "server"
         requires "s is Up and l is Gone"
         effect machine="File" from="Without" to="Raw"
         effect machine="Readers" from="Unaware" to="Aware"
+    }
+    action "readForTheFile" description="a server reads it again; the note says that the readers know it" {
+        move from="Sent" to="Read"
+        roles "server"
+        requires "s is Up and l is Held and n is After"
+        effect machine="File" from="Once" to="Twice"
+        effect machine="File" from="Without" to="Queued"
     }
 }
 
@@ -121,6 +97,7 @@ machine "Lease" {
 machine "Server" {
     state "Up" initial=#true terminal=#true observe="a server runs and holds the chat"
     state "Down" observe="no server; the chat runs in the host"
+    state "Replacing" observe="a live upgrade: this server has stopped reading, its file is written, the next one has not begun"
     instance "s"
 
     action "crash" environment=#true description="the server ends without a word" {
@@ -129,6 +106,16 @@ machine "Server" {
         effect machine="File" from="Queued" to="Without"
         effect machine="File" from="Dropped" to="Without"
         effect machine="Readers" from="Aware" to="Unaware"
+        effect machine="Lease" from="Held" to="Gone"
+    }
+    action "stopForAnUpgrade" environment=#true description="the server stops reading, and what is queued is written" {
+        move from="Up" to="Replacing"
+        roles "server"
+        requires "not (f in (Queued, Dropped))"
+    }
+    action "goOnAfterAnUpgrade" description="the next one goes on from what it was handed, without the secret" {
+        move from="Replacing" to="Up"
+        roles "server"
         effect machine="Lease" from="Held" to="Gone"
     }
     action "takeOver" description="file and note both have it" {

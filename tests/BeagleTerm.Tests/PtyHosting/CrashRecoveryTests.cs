@@ -359,8 +359,10 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
     /// The chat prints a secret this server was lent. The next one, and the one after that, start without it: they read
     /// nothing of what the chat says until they are lent it again, and say so. It reaches neither the window nor the file.
     /// </summary>
-    [SkippableFact]
-    public async Task AChatThatPrintsASecret_IsNotReadByTheNextServer_UntilItCanReplaceIt()
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AChatThatPrintsASecret_IsNotReadByTheNextServer_UntilItCanReplaceIt(bool endedMeanwhile)
     {
         Skip.IfNot(CanRunChat, SkipChat);
         const string name = "CRASH_CHAT_SECRET_TEST";
@@ -390,9 +392,11 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             for (var crash = 1; crash <= 2; crash++)
             {
                 await CrashAsync(servers[^1]);
-                SecretLeaseCache.Process.ForgetForTests();
-                servers.Add(await StartAsync(Daemon.CreateSuccessorForTests(servers[^1])));
+                SecretLeaseCache.Process.Revoke(null);
+                servers.Add(Daemon.CreateSuccessorForTests(servers[^1]));
                 var next = servers[^1];
+                Assert.Empty(Waiting(next)); // what the last one said ended with it
+                await StartAsync(next);
                 next.StopCrashNotesForTests();
                 await using var watching = await WatchChatAsync(next, chatId);
                 await LiveUpgradeTests.WaitForOutputAsync(watching, chatId, s => LiveUpgradeHostTests.LineNumbers(s).Count >= 5, "what is kept of the conversation");
@@ -407,6 +411,13 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
 
             var last = servers[^1];
             await using var window = await WatchChatAsync(last, chatId);
+            if (endedMeanwhile)
+            {
+                await window.RequestAsync("process.kill", new { processId = chatId });
+                await AssertEndsAsync(pid, "process.kill reaches the chat");
+                await UntilAsync(() => !Waiting(last).Any(), "a chat that ended waits for nothing");
+                return;
+            }
             var before = LiveUpgradeHostTests.LineNumbers(await LiveUpgradeTests.WaitForOutputAsync(window, chatId, s => LiveUpgradeHostTests.LineNumbers(s).Count >= 5, "the conversation")).Max();
             Lend();
             var shown = await LiveUpgradeTests.WaitForOutputAsync(window, chatId, s => LiveUpgradeHostTests.LineNumbers(s).Max() > before + 20, "the chat goes on");
@@ -424,7 +435,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         {
             ManagedProcess.SecretsNoticeAfter = noticeAfter;
             foreach (var server in servers) await server.DisposeAsync();
-            SecretLeaseCache.Process.ForgetForTests();
+            SecretLeaseCache.Process.Revoke(null);
         }
 
         static IEnumerable<string> Waiting(Daemon server) => server.PostsForTests.List(BeagleTerm.SessionServer.Posts.AnswerDelivery.UnfiledKey)

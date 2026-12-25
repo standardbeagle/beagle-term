@@ -775,9 +775,11 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   The next server reads on from where the file ends: what the file has beyond the note is given to the readers, what the
   note has beyond the file is read again for the file and kept from the readers (`chat-crash` model).
   - **Secrets.** The host's bytes are raw, and a new server holds no secret. The note names those that were being
-    replaced; the chat is not read until each is held again, or the window says it is not coming. The program waits
-    once the host's buffer is full. After 20 s with a window attached an Inbox notice says so.
-  - **Output the file could not take** (full queue, full disk) is said in the file before the next chunk, so a mark never
+    replaced; the chat is not read until each is held again. A secret the user denies or removed is not, and the chat
+    waits on. The program waits once the host's buffer is full, for a minute; then the host gives up the oldest output,
+    and the chat says that some is missing. After 20 s with a window attached an Inbox notice says why it stands still.
+  - **A live upgrade before the file has caught up** hands on how far the readers are (`HandedPipeState.ReadThrough`).
+  - **Output the file could not take** (full queue, full disk) is said in the file where it is missing, so a mark never
     vouches for what is not there.
   - **After three servers in a row went down** the readers' state is left out, and so is what the file lacks, which is
     said in the chat. The conversation stays.

@@ -456,28 +456,30 @@ public sealed partial class SessionServer : IAsyncDisposable
     private void SayWhenChatsWaitForSecrets()
     {
         const string category = "chat-waits-for-secrets";
+        // A server that went down while it said so left it standing, and a chat that ended since is not asked about again.
+        ClearAlert(category);
         _processHandler.ChatWaitsForSecrets = (chat, names) =>
         {
             if (names is null) ClearAlert(category, chat.Id);
             else RaiseAlert(category, chat.Id, "A chat is waiting for its secrets",
                 $"BeagleTerm's background service was restarted while {chat.GivenName ?? chat.Model.Name} was running. The chat still runs, but what it "
                 + $"writes is not read until the service has {string.Join(", ", names)} again, so that no value ends up in the saved conversation. "
-                + "If a window asks whether to share them with this computer, answer it (Deny also lets the chat go on). "
-                + "Otherwise open Settings > Secrets and see whether they are available.");
+                + "If a window asks whether to share them with this computer, allow it, or open Settings > Secrets and make them available. "
+                + "Without them the chat stays as it is; of what it writes meanwhile, the oldest may be lost.");
         };
     }
 
-    /// <summary>A standing problem of this daemon's own, one per key, shown in the Inbox until <see cref="ClearAlert"/>.</summary>
+    /// <summary>A standing problem of this daemon's own, one per key, shown in the Inbox until <see cref="ClearAlert"/> (with no key, all of its category).</summary>
     private void RaiseAlert(string category, string key, string title, string body) =>
         _noticeHandler.Store.Add(new Posts.Post("", Posts.AnswerDelivery.UnfiledKey, Posts.AnswerDelivery.UnfiledName,
             "action", "warning", category, key, title, body, null, [], new Posts.PostFrom(null, "BeagleTerm", null),
             default, default, null, null));
 
-    private void ClearAlert(string category, string key)
+    private void ClearAlert(string category, string? key = null)
     {
         var store = _noticeHandler.Store;
         var open = store.List(Posts.AnswerDelivery.UnfiledKey)
-            .Where(p => p.Category == category && p.Key == key && p.From.ProcessId is null && p.Resolved is null)
+            .Where(p => p.Category == category && (key is null || p.Key == key) && p.From.ProcessId is null && p.Resolved is null)
             .Select(p => p.Id).ToList();
         if (open.Count > 0) store.Resolve(open, "fixed");
     }

@@ -51,24 +51,6 @@ public sealed class SecretConsentTests
         var (key, names) = Assert.Single(asker.Asked);
         Assert.Equal(Host, key);
         Assert.Equal(["WILD"], names);
-        // No answer is not a refusal: the host still waits for it.
-        Assert.Equal(["WILD"], host.LastAwaited());
-    }
-
-    [Fact]
-    public async Task Deny_TellsTheHostTheSecretWillNotCome()
-    {
-        var vault = new FakeVault().With("WILD", byWildcard: true);
-        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), new ScriptedAsker(SecretConsentAnswer.Deny));
-        var host = new RecordingHost();
-
-        broker.OnBridgeConnected(host, Config());
-        await broker.LastLend.WaitAsync(Bound);
-        await broker.LastConsent.WaitAsync(Bound);
-
-        Assert.Equal(2, host.Leases);
-        Assert.Empty(host.LastLentNames());
-        Assert.Empty(host.LastAwaited());
     }
 
     [Fact]
@@ -324,10 +306,6 @@ public sealed class SecretConsentTests
             _lent.LastOrDefault() is { ValueKind: JsonValueKind.Object } last
                 ? last.GetProperty("leases").EnumerateArray().Select(l => l.GetProperty("name").GetString()!).ToList()
                 : [];
-        /// <summary>The names the last lease said the user has not decided about.</summary>
-        public IReadOnlyList<string> LastAwaited() =>
-            _lent.Last().GetProperty("awaited").EnumerateArray().Select(n => n.GetString()!).ToList();
-        public int Leases => _lent.Count;
         protected override object? Answer(string method, JsonElement p)
         {
             if (method != "secret.lease") return null;

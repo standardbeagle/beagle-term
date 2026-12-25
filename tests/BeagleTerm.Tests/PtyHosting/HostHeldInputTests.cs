@@ -545,6 +545,30 @@ public sealed class HostHeldInputTests : IAsyncLifetime
         Assert.Single(await client.ListAsync(CancellationToken.None));
     }
 
+    /// <summary>
+    /// A chat that waits for its secrets is not read at all, and may never be. What such a host sends meanwhile does not pile up
+    /// here: it is given up, and counted as missing where it was.
+    /// </summary>
+    [Fact]
+    public async Task WhileNothingMayBeRead_WhatWaitsIsGivenUpPastTheLimit_AndSaidToBeMissing()
+    {
+        await using var client = await StartHostAsync();
+        var connection = new HostPtyConnection(client, session: 999, pid: 0, wanted: 0, start: 0) { ReadingWaits = true, Overfull = () => throw new InvalidOperationException("asked to read") };
+        var chunk = new byte[1024 * 1024];
+        var sent = 0L;
+        while (sent <= HostPtyConnection.MostQueued)
+        {
+            connection.Deliver(sent, chunk);
+            sent += chunk.Length;
+        }
+        connection.Deliver(sent, "end"u8.ToArray());
+        connection.ReadingWaits = false;
+
+        var buffer = new byte[16];
+        Assert.Equal(3, await connection.ReaderStream.ReadAsync(buffer).AsTask().WaitAsync(TestTimeouts.Hang));
+        Assert.Equal((sent, sent + 3), (connection.TakeLost(), connection.Consumed));
+    }
+
     // ── what the screen shows ──
 
     /// <summary>

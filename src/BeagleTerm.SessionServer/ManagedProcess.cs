@@ -3254,22 +3254,32 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>
     /// The output not read yet is raw, and the values the last server replaced in it are not known here: a daemon keeps none
     /// on disk, and a remote one is lent them by the window. Read now, they would go into the transcript. So it waits;
-    /// the program does too, once the host's buffer is full.
+    /// the program does too, for a minute once the host's buffer is full (<c>RingRoom</c>). Then the oldest of it is given up,
+    /// and said to be missing.
     /// </summary>
     private async Task WaitForSecretsAsync(IReadOnlyList<string> names, CancellationToken ct)
     {
         var ready = Secrets.SecretLeaseCache.Process.CanReplaceAsync(names, ct);
         if (!ready.IsCompleted) ServerLog.Log($"Process {Id}: its output waits for {names.Count} secret(s) this server does not hold yet");
+        var hosted = _connection as PtyHost.HostPtyConnection;
         var told = false;
-        while (!ready.IsCompleted && await Task.WhenAny(ready, Task.Delay(SecretsNoticeAfter, ct)).ConfigureAwait(false) != ready)
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            if (told || _pump.Client is null) continue; // with no window there is nobody to lend them, or to tell
-            told = true;
-            WaitsForSecrets?.Invoke(this, names);
+            if (hosted is not null) hosted.ReadingWaits = true;
+            while (!ready.IsCompleted && await Task.WhenAny(ready, Task.Delay(SecretsNoticeAfter, ct)).ConfigureAwait(false) != ready)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (told || _pump.Client is null) continue; // with no window there is nobody to lend them, or to tell
+                told = true;
+                WaitsForSecrets?.Invoke(this, names);
+            }
+            await ready.ConfigureAwait(false);
         }
-        try { await ready.ConfigureAwait(false); }
-        finally { if (told) WaitsForSecrets?.Invoke(this, null); }
+        finally
+        {
+            if (hosted is not null) hosted.ReadingWaits = false;
+            if (told) WaitsForSecrets?.Invoke(this, null);
+        }
     }
 
     /// <summary>The window takes what is left, and only then hears of the end.</summary>
@@ -3537,7 +3547,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         if (_pump.HasScreen) throw new InvalidOperationException("Only a pipes process has line-protocol state");
         var (ring, lastOutput) = _pump.RingForHandover();
-        return PipeStateWith(ring, lastOutput);
+        return PipeStateWith(ring, lastOutput) with { ReadThrough = _readThrough };
     }
 
     /// <summary>Held by the read loop while it takes one chunk in, and by a crash note while it reads what the chunks left.</summary>

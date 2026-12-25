@@ -374,11 +374,14 @@ internal sealed record HandedPipeState
     public bool WatcherDiscarding { get; init; }
     /// <summary>The names of the secrets whose values were replaced in its output: it is not read on before they can be again.</summary>
     public List<string>? Secrets { get; init; }
+    /// <summary>
+    /// The state above stands for the stream up to here. What is read before it goes to the ring and the transcript only.
+    /// Zero, or behind what was read, when a server has caught up. A crash note leaves it out: its own offset says it.
+    /// </summary>
+    public long ReadThrough { get; init; }
 
     // ---- What a crash recovery found out from the transcript (SessionServer.CrashRecovery): never on a wire ----
 
-    /// <summary>The state above stands for the stream up to here. What is read before it goes to the ring and the transcript only.</summary>
-    [System.Text.Json.Serialization.JsonIgnore] public long ReadThrough { get; init; }
     /// <summary>The first chunk of <see cref="Ring"/> the state above does not know: its readers are given it, and what follows, first.</summary>
     [System.Text.Json.Serialization.JsonIgnore] public int? Unread { get; init; }
     /// <summary>The state does not fit the stream any more: its readers begin at the next line.</summary>

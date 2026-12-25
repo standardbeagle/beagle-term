@@ -282,7 +282,7 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
             leases.Add(lease);
         }
         var replace = request.GetParam("replace") is { ValueKind: JsonValueKind.True };
-        _cache.Lease(leases, replace, StringList(request, "awaited"));
+        _cache.Lease(leases, replace);
         ServerLog.Log($"[secrets] holding {leases.Count} leased secret(s){(replace ? " (replaced)" : "")}");
         await client.ReplyAsync(request, new { held = _cache.Snapshot().Count }, ct);
     }

@@ -23,7 +23,6 @@ namespace BeagleTerm.App.Secrets;
 /// <c>host:</c> scope (policy again, the vault's); "Allow once" lends it over this connection; "Deny"
 /// is remembered until the app exits; no answer lends nothing and asks on the next connect. A secret
 /// whose scopes name the host (or <c>local</c>) is never asked about — the user already decided.
-/// The host is told the names not decided yet (<c>awaited</c>); no answer leaves them so.
 /// </para>
 /// <para>
 /// The local daemon is never lent to: it leases its own <c>local</c> secrets from its vault. While
@@ -126,7 +125,7 @@ internal sealed class SecretBroker : IDisposable
                 else if (!_denied.ContainsKey((connectionKey, offer.Name))) unresolved.Add(offer.Name);
             }
 
-            var lent = await bridge.SendRequestAsync("secret.lease", new { leases = lendable, replace = true, awaited = unresolved }, ct);
+            var lent = await bridge.SendRequestAsync("secret.lease", new { leases = lendable, replace = true }, ct);
             if (lent.Error is { } hostError)
             {
                 // A host running a build from before secrets: it keeps nothing, which is the safe failure.
@@ -167,8 +166,6 @@ internal sealed class SecretBroker : IDisposable
                     break;
                 case SecretConsentAnswer.Deny:
                     foreach (var name in names) _denied[(connectionKey, name)] = 0;
-                    // The host hears that these will not come: a chat it took over after a crash waits for them.
-                    if (_hosts.ContainsKey(bridge)) await LendAsync(bridge, connectionKey, CancellationToken.None);
                     break;
                 case SecretConsentAnswer.NotNow:
                     break;
