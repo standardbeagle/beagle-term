@@ -91,7 +91,7 @@ const (
 const noticeExitEnded = 3
 
 // noticeEndReasons are the refusals of notice.waitAction that say the notice ended without an answer to the one who waits.
-var noticeEndReasons = []string{"dismissed", "withdrawn", "replaced", "over-cap", "poster-gone", "answered", "pressed"}
+var noticeEndReasons = []string{"dismissed", "withdrawn", "replaced", "over-cap", "poster-gone", "expired", "answered", "pressed"}
 
 var (
 	noticeKinds       = []string{"update", "answer", "action"}
@@ -845,7 +845,9 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 			}
 		}
 		if env.getenv != nil && isRoundID(rest[0]) {
-			return waitNoticeQuestion(rest[0], d, env.getenv, out, errOut, asJSON, wantsWords)
+			if code, known := waitNoticeQuestion(rest[0], d, env.getenv, out, errOut, asJSON, wantsWords); known {
+				return code
+			}
 		}
 		raw, err := c.Call("notice.waitAction", map[string]any{"id": rest[0], "timeoutMs": d.Milliseconds()})
 		if err != nil {

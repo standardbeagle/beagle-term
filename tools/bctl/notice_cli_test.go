@@ -307,10 +307,25 @@ func TestNoticeWaitPrintsThePressedActionOrTimesOut(t *testing.T) {
 }
 
 func TestNoticeWaitExits3WhenTheNoticeEndedWithoutAnAnswer(t *testing.T) {
-	for reason, want := range map[string]int{"dismissed": 3, "withdrawn": 3, "replaced": 3, "over-cap": 3, "poster-gone": 3, "answered": 3, "pressed": 3, "not-found": 1, "not-yours": 1} {
+	for reason, want := range map[string]int{"dismissed": 3, "withdrawn": 3, "replaced": 3, "over-cap": 3, "poster-gone": 3, "expired": 3, "answered": 3, "pressed": 3, "not-found": 1, "not-yours": 1} {
 		c := &fakeCaller{answers: map[string][]string{"notice.waitAction": {`ERR:It ended|{"reason":"` + reason + `"}`}}}
 		code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "wait", "n-1")
 		if code != want || out != "" || errOut == "" {
+			t.Errorf("%s: exit %d (want %d) out %q err %q", reason, code, want, out, errOut)
+		}
+	}
+}
+
+func TestNoticeWait_AnotherTerminalsRound_SaysHowItEnded(t *testing.T) {
+	f := newFakePQ(t, func(string, map[string]any) (any, map[string]any) {
+		return nil, map[string]any{"code": -32000, "message": "No such round", "data": map[string]any{"reason": "not-found"}}
+	})
+	env := noticeTestEnv("", nil)
+	env.getenv = f.env("tok")
+	for reason, want := range map[string]int{"answered": 3, "poster-gone": 3, "not-yours": 1, "not-found": 1} {
+		c := &fakeCaller{answers: map[string][]string{"notice.waitAction": {`ERR:Another terminal's|{"reason":"` + reason + `"}`}}}
+		code, out, errOut := runNoticeTest(t, c, env, "wait", "q_abcdefghijklmnop")
+		if code != want || out != "" || !strings.Contains(errOut, "Another terminal's") || c.last("notice.waitAction")["id"] != "q_abcdefghijklmnop" {
 			t.Errorf("%s: exit %d (want %d) out %q err %q", reason, code, want, out, errOut)
 		}
 	}
