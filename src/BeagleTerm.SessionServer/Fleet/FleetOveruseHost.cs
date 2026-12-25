@@ -161,12 +161,8 @@ internal sealed class FleetOveruseHost(
         var result = await TmanExec.RunAsync(poller.Transport, ["release", holdId, "--reason", "over-use ended"],
             FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
         if (result.Verdict(poller.Transport.ViaSsh) != "ok") return false;
-        var outcome = TmanExec.KillOutcome(result.ExitCode);
-        if (outcome == TmanKillOutcome.Failed) return false;
+        if (TmanExec.KillOutcome(result.ExitCode) == TmanKillOutcome.Failed) return false;
         poller.Wake();
-        // The user asked for the run to stop, and it has: it ended on its own before the kill landed. That is
-        // what an older tman's exit 0 reported too; only the cancel event, which would say the user ended it, is skipped.
-        if (outcome == TmanKillOutcome.NotLive) return true;
-        return true;
+        return true; // also when the booking was gone already: nothing is held any more
     }
 }
