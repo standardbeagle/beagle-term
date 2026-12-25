@@ -57,6 +57,8 @@
   $effect(() => projectPlanStore.startWork(key));
   $effect(() => projectPlanStore.start('machines', 'accounts', 'backlog'));
   $effect(() => projectSummaryStore.start());
+  /** The terminals and checks are of the summary: a "Read again" without it kept a project on screen that no host had any more. */
+  const readAgain = async () => { await Promise.all([projectPlanStore.refresh(), projectSummaryStore.refresh(), backlogStore.refreshAll()]); };
   onMount(() => unplacedStore.start());
 
   const o = $derived(projectPlanStore.overview);
@@ -185,7 +187,7 @@
 {/snippet}
 
 <PlanFrame title={name} {sources} {actions} back={{ label: 'All projects', go: () => planView.open('overview') }}
-  onRefresh={async () => { await Promise.all([projectPlanStore.refresh(), backlogStore.refreshAll()]); }} detail={(picked && project) || pickedWork ? detail : undefined}>
+  onRefresh={readAgain} detail={(picked && project) || pickedWork ? detail : undefined}>
   {#if refused}<p class="refused" role="alert">{refused}</p>{/if}
   {#if !project && !view}
     {@const failed = projectPlanStore.error('overview')}
@@ -196,7 +198,7 @@
         <h3>The project could not be read</h3>
         {#if failed}<p>{failed}</p>{/if}
         {#each projectPlanStore.silent('overview') as h (h.hostKey)}<p><b>{h.hostLabel}</b>: {h.text}.</p>{/each}
-        <button type="button" class="plan-btn" onclick={() => projectPlanStore.refresh()}>Read again</button>
+        <button type="button" class="plan-btn" onclick={readAgain}>Read again</button>
       {:else}
         <h3>No connected computer has this project now</h3>
         <p>It appears again when a terminal opens in it, or when its computer connects.</p>
