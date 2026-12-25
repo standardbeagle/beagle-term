@@ -511,12 +511,15 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     why = null;
     mayBeTyped = false;
     refused = 0;
+    // What was thrown away did not arrive, so nothing says "All sent" of it.
+    if (!pending().length) [late, lingerUntil] = [false, 0];
   }
 
   /** The text thrown away last, once, in front of what was typed since. Nothing of it goes out without the user. False: no room. */
   function bringBack(): boolean {
+    const here = waitingLength + (why === 'editing' && !changing ? textOf(asItWas).length : 0);
+    if (!thrown.length || here + textOf(thrown).length > MAX_WAITING) return false;
     refill();
-    if (!thrown.length || waitingLength + textOf(thrown).length > MAX_WAITING) return false;
     setWaiting([...thrown, ...waiting]);
     thrown = [];
     why = 'broughtBack';

@@ -12,7 +12,7 @@ import { flushSync } from 'svelte';
 import type { RpcError } from '$lib/stores/rpc';
 import { createTypingQueue, type TypedAnswer, type TypedNumber, type TypingQueue, type TypingQueueView } from '$lib/terminal/typing-queue';
 import type { MobileTransport } from './transport';
-import { keysToBase64 } from './screen-model';
+import { keysToBase64, refusalText } from './screen-model';
 
 const TICK_MS = 250;
 const RETRY_MS = 2_000;
@@ -37,7 +37,7 @@ export type TypedOutcome =
 interface InputReply { typed?: TypedAnswer | null; typedWhileHeld?: boolean | null }
 
 /** The link's own failures: nobody said no. */
-const AWAY = new Set(['link-down', 'disconnected', 'timeout', 'aborted', 'not-connected', 'unknown-session-manager', 'backend']);
+const AWAY = new Set(['link-down', 'disconnected', 'timeout', 'aborted', 'not-connected', 'unknown-session-manager', 'unreachable', 'upgrading', 'backend']);
 const ENDED = new Set(['process-exited', 'exited', 'not-found', 'daemon-restarted']);
 /** The queue asks about these itself. */
 const UNCERTAIN = new Set(['delivery-uncertain', 'typed-gap', 'typed-closed', 'typed-unknown', 'typed-elsewhere']);
@@ -47,6 +47,8 @@ export interface PhoneTyping {
   readonly view: TypingQueueView | null;
   readonly now: number;
   readonly queue: TypingQueue;
+  /** Why the kept keys were refused, when nobody was waiting to be told. */
+  readonly refusal: string | null;
   route: () => PhoneRoute;
   type(bytes: string): Promise<TypedOutcome>;
   /** The screen has changed. `line`: what stands in front of the cursor, null when no screen is shown. */
@@ -69,6 +71,8 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
   let holder: string | null = null;
   let whileHeld = false;
   let over = false;
+  /** Keys that waited were refused after their sender was told that they wait: they stay, and the note says this. */
+  let untold = $state<string | null>(null);
   let line: string | null = null;
   /** So often the cursor has gone to another line. */
   let moves = 0;
@@ -136,9 +140,14 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
     else {
       queue.refusedBy(typed, 'refused', through);
       // Held is answered with "Type anyway", which sends them. Any other no is final, as it always was.
-      if (code !== 'held') drop();
+      if (code !== 'held' && waiters.length) drop();
     }
     holder = null;
+    if (queue.view().why === 'refused' && !waiters.length) {
+      untold = refusalText(code, error.message);
+      // The user's yes is "Type anyway". Nothing goes out before that.
+      if (code === 'held' && typeof data?.holderClientId === 'string') holder = data.holderClientId;
+    }
     settle(said);
     changed();
   }
@@ -151,13 +160,14 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
 
   function changed(): void {
     const next = queue.view();
+    if (next.why !== 'refused' && next.why !== 'editing') untold = null;
     if (next.state === 'idle') {
       settle({ kind: 'sent', whileHeld });
       whileHeld = false;
       holder = null;
     } else if (away || next.why) settle({ kind: 'waiting' });
     // The refusal's own line says it.
-    const visible = next.visible && next.why !== 'refused';
+    const visible = next.visible && (next.why !== 'refused' || untold !== null);
     if (visible || view) {
       view = visible ? next : null;
       now = Date.now();
@@ -192,7 +202,7 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
   }
 
   function drop(): void {
-    if (queue.view().why !== 'refused') return;
+    if (queue.view().why !== 'refused' || untold !== null) return;
     queue.discard();
     queue.forgetThrown();
   }
@@ -216,10 +226,13 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
   const typing: PhoneTyping = {
     get view() { return view; },
     get now() { return now; },
+    get refusal() { return untold; },
     queue,
     route: () => ({ type: 'screen:input', payload: {} }),
     type(bytes) {
       drop();
+      // Ctrl+C throws away what the yes would have been about.
+      if (bytes === '\u0003') holder = null;
       return outcomeOf(() => queue.type(bytes));
     },
     force(by, bytes = '') {

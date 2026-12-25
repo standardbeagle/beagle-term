@@ -221,6 +221,22 @@ describe('terminal view', () => {
     expect(view.status?.text).toContain('password');
   });
 
+  it('"Type anyway" for a drag does not send the refused line that is still in the box', async () => {
+    const got: string[] = [];
+    const t = fakeTransport({
+      'screen:inputAny': (p) => {
+        if (p.force !== 'win-1') return refusal('screen:inputAny', 'held', { holderClientId: 'win-1' });
+        got.push(atob(p.data as string));
+        return { ok: true, value: { typed: p.typed ? { run: (p.typed as { run: number }).run, through: (p.typed as { seq: number }).seq, shows: 'shown', place: 'shell' } : null } };
+      }
+    });
+    const view = createTerminalView(t.transport, shell, { scopes: ['observe', 'respond', 'terminal'] });
+    expect(await view.compose('make')).toBe(false);
+    await view.scroll('\u001b[A');
+    expect(await view.typeAnyway()).toBe(true);
+    expect(got).toEqual(['\u001b[A']);
+  });
+
   describe('keys that have not arrived', () => {
     /** A terminal that writes each numbered key once and answers it, as the session server does. */
     function terminal() {
@@ -331,6 +347,65 @@ describe('terminal view', () => {
       screen(['$ ls', 'Password:']);
       expect(await typeLate('hunter2')).toEqual([{ hidden: 7 }]);
       view.stop();
+    });
+
+    it.each(['draft-present', 'held'])('keeps and explains what waited when it is refused later: %s', async (code) => {
+      const got: string[] = [];
+      let no = true;
+      const t = fakeTransport({
+        'screen:input': (p) => {
+          const typed = p.typed as { run: number; seq: number };
+          if (no && p.force !== 'win-1') return refusal('screen:input', code, { holderClientId: 'win-1' });
+          got.push(atob(p.data as string));
+          return { ok: true, value: { typed: { run: typed.run, through: typed.seq, shows: 'shown', place: 'shell' } } };
+        }
+      });
+      const view = createTerminalView(t.transport, agent);
+      no = false;
+      await view.keys('a');
+      no = true;
+      t.link('disconnected', false);
+      expect(await view.keys('ls')).toBe(true); // out of the box, and kept here
+      t.link('connected', true);
+      await flush();
+      expect(view.typing.view).toMatchObject({ why: 'refused', waiting: 2 });
+      expect(view.typing.refusal).toContain(code === 'held' ? 'has this terminal open' : 'unsent line');
+      await view.keys('x'); // typing on throws nothing away
+      expect(view.typing.view).toMatchObject({ why: 'refused', waiting: 3 });
+      expect(got).toEqual(['a']);
+      if (code !== 'held') no = false;
+      view.typing.queue.sendAnyway();
+      await flush();
+      expect(got).toEqual(['a', 'lsx']);
+      expect(view.typing.refusal).toBeNull();
+    });
+
+    it('a refused key its sender hears of is dropped without a word that it arrived', async () => {
+      const t = fakeTransport({ 'screen:input': () => refusal('screen:input', 'secret-prompt') });
+      const view = createTerminalView(t.transport, agent);
+      expect(await view.keys('y')).toBe(false);
+      expect(view.typing.view).toBeNull();
+      expect(view.typing.queue.view()).toMatchObject({ visible: false, state: 'idle' });
+    });
+
+    it('sends a key again that the session server refused because it was handing over', async () => {
+      const got: string[] = [];
+      let upgrading = false;
+      const t = fakeTransport({
+        'screen:input': (p) => {
+          if (upgrading) return refusal('screen:input', 'upgrading');
+          got.push(atob(p.data as string));
+          return { ok: true, value: { typed: { run: (p.typed as { run: number }).run, through: (p.typed as { seq: number }).seq, shows: 'shown', place: 'shell' } } };
+        }
+      });
+      const view = createTerminalView(t.transport, agent);
+      await view.keys('a');
+      upgrading = true;
+      expect(await view.keys('y')).toBe(true);
+      upgrading = false;
+      t.link('connected', true);
+      await flush();
+      expect(got.concat(view.typing.queue.view().state)).toEqual(['a', 'y', 'idle']);
     });
 
     it('sends a long text in parts, in order', async () => {

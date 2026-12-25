@@ -253,7 +253,11 @@
 
   // Keys that have not arrived: a line under the title, and what can be done with them behind it.
   const late = $derived(view.typing.view);
-  const lateWords = $derived(late ? typingWords(late, target.agent ?? name, view.typing.now) : null);
+  const lateWords = $derived.by(() => {
+    if (!late) return null;
+    const words = typingWords(late, target.agent ?? name, view.typing.now);
+    return late.why === 'refused' && view.typing.refusal ? { ...words, detail: `${view.typing.refusal} ${words.detail}` } : words;
+  });
   let lateOpen = $state(false);
   const ask = $derived(late?.why ?? null);
   $effect(() => { lateOpen = !!ask; });

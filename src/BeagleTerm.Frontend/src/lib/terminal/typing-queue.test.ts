@@ -258,6 +258,32 @@ describe('typing queue', () => {
     expect(t.typed()).toBe('a\x03\x03a long prompt');
   });
 
+  it('says nothing of what was thrown away as if it had arrived', () => {
+    const t = rig();
+    t.become('password');
+    t.rest();
+    t.drop();
+    t.queue.type('hunter2');
+    t.pass(SHOW_MS);
+    expect(t.queue.view().visible).toBe(true);
+    t.queue.discard();
+    expect(t.queue.view()).toMatchObject({ visible: false, state: 'idle', thrown: 0 });
+  });
+
+  it('an Undo there is no room for changes nothing of a text being changed', () => {
+    const t = rig();
+    t.rest();
+    t.drop();
+    t.queue.type('x'.repeat(MAX_WAITING - 1));
+    t.queue.discard();
+    t.queue.type('kept');
+    expect(t.queue.edit()).toBe('kept');
+    t.queue.drafted('');
+    expect(t.queue.bringBack()).toBe(false);
+    t.queue.edited(null);
+    expect(t.queue.view().waiting).toBe(4);
+  });
+
   it('does not keep a password that was thrown away', () => {
     const t = rig();
     t.become('password');

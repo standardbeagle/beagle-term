@@ -207,6 +207,8 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
         });
         if (!outcome.ok) {
           scrollPending = [];
+          // A refused line still stands in the box: "Type anyway" is about the drag now, and must not send the line too.
+          if (lastLine !== null) typing.drop();
           lastSend = (holder) => typed(typing.force(holder, batch));
           lastLine = null;
           refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
