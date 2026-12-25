@@ -101,7 +101,7 @@
   // Asked anew under the same id: the card stays, the question does not.
   let liveAs: { id: string; as: string } | null = null;
   $effect(() => {
-    const now = live && live.answerable ? { id: `${live.hostKey}\u0000${live.id}`, as: askedAs(live) } : null;
+    const now = live && (live.answerable || live.actions.length > 0) ? { id: `${live.hostKey}\u0000${live.id}`, as: askedAs(live) } : null;
     untrack(() => {
       if (now && liveAs && now.id === liveAs.id && now.as !== liveAs.as) hold.replaced(false);
       liveAs = now;
@@ -501,6 +501,8 @@
 
   function report(refused: string | null) {
     error = refused;
+    // Refused after all: the reason stays.
+    if (refused) confirming = false;
   }
 
   function close() {

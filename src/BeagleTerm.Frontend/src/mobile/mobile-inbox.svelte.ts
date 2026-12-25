@@ -1234,7 +1234,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     },
     /** Press one of a notice's own actions. */
     press(p: Post, actionId: string): Promise<string | null> {
-      return act(p, 'post:action', { id: p.id, actionId });
+      return act(p, 'post:action', { id: p.id, actionId, ...(p.updatedAt ? { seen: p.updatedAt } : {}) });
     },
     /** Clears one row from the inbox, on its host (it is gone in the desktop window too). Resolves to a refusal, or null. */
     dismiss(row: InboxRow): Promise<string | null> {

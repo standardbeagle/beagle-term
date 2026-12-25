@@ -25,6 +25,7 @@
   import { acceptedWord, answerSummary, awaitsWord, choicesWhileWriting, closedWord, initialChoices, OWN_WORDS, OWN_WORDS_ALONE, surfaceAnswerActions, takesOwnWords, unsentWord } from '$lib/utils/post-answer';
   import type { ActivityState } from '$lib/utils/activity-state';
   import { noStatusWord } from '$lib/utils/activity-why';
+  import { HOLD_MS } from '$lib/utils/question-hold.svelte';
   import { type Post } from '$lib/stores/post-model';
   import { ago, clearsByReading, dismissible, postHeadline, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
@@ -146,10 +147,16 @@
 
   /** The notice button pressed last: it says that it is on its way. */
   let pressing = $state<string | null>(null);
+  let held = $state(false);
   async function pressNotice(p: Post, actionId: string): Promise<void> {
+    if (held) return;
     pressing = actionId;
-    await store.press(p, actionId);
+    const refused = await store.press(p, actionId);
     pressing = null;
+    if (!refused) return;
+    // It may have been asked anew with the refusal: the second tap of a double tap is not for that one.
+    held = true;
+    setTimeout(() => (held = false), HOLD_MS);
   }
 
   async function press(p: Post, actionId: string): Promise<void> {
@@ -344,7 +351,7 @@
       {#if noticeActs.length || (post.kind === 'action' && !post.question && !post.surface && !post.replyable && !post.round)}
         <div class="actions">
           {#each noticeActs as a (a.id)}
-            <button type="button" class="act" disabled={busy} aria-busy={(busy && pressing === a.id) || undefined}
+            <button type="button" class="act" disabled={busy || held} aria-busy={(busy && pressing === a.id) || undefined}
               onclick={() => void pressNotice(post, a.id)}>{busy && pressing === a.id ? 'Sending…' : a.label}</button>
           {/each}
           <button type="button" class="act" data-style="primary" data-testid="mobile-got-it" disabled={busy} onclick={() => void store.markRead(post)}>Got it</button>
@@ -364,7 +371,7 @@
       {#if noticeActs.length}
         <div class="actions">
           {#each noticeActs as a (a.id)}
-            <button type="button" class="act" disabled={busy} aria-busy={(busy && pressing === a.id) || undefined}
+            <button type="button" class="act" disabled={busy || held} aria-busy={(busy && pressing === a.id) || undefined}
               onclick={() => void pressNotice(post, a.id)}>{busy && pressing === a.id ? 'Sending…' : a.label}</button>
           {/each}
         </div>

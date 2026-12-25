@@ -76,7 +76,7 @@ export function acceptedWord(p: Pick<Post, 'pressed' | 'actions' | 'from'>): str
   if (p.pressed.said) return p.pressed.said;
   const action = p.actions.find((a) => a.id === p.pressed!.actionId);
   if (!action || /^open-(file|panel):/.test(action.effect)) return null;
-  return p.from.processId ? `Sent to ${p.from.name ?? p.from.agent ?? 'its terminal'}: ${action.label}.` : `Accepted: ${action.label}.`;
+  return p.from.processId ? `Sent to ${p.from.name ?? p.from.agent ?? 'its terminal'}: ${action.label}.` : `Sent: ${action.label}.`;
 }
 
 /** Said beside an open question whose agent has ended: an answer is worth giving, and who will hear it. */

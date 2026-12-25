@@ -20,7 +20,7 @@ describe('a press that was accepted', () => {
     expect(acceptedWord(base({ actions }))).toBeNull();
     expect(acceptedWord(base({ actions, pressed: pressed('ok', 'Trusted: app.') }))).toBe('Trusted: app.');
     expect(acceptedWord(base({ actions, from: { processId: 'p', name: 'claude' }, pressed: pressed('ok') }))).toBe('Sent to claude: Approve.');
-    expect(acceptedWord(base({ actions, from: { processId: null, name: 'BeagleTerm' }, pressed: pressed('ok') }))).toBe('Accepted: Approve.');
+    expect(acceptedWord(base({ actions, from: { processId: null, name: 'BeagleTerm' }, pressed: pressed('ok') }))).toBe('Sent: Approve.');
   });
 
   it('is not said for a button that opens a file: that shows for itself', () => {

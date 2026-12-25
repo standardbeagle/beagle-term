@@ -41,6 +41,7 @@
   import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
   import GivenNote from './GivenNote.svelte';
   import { given } from '$lib/stores/given.svelte';
+  import { HOLD_MS } from '$lib/utils/question-hold.svelte';
   import { postExtrasFor } from '$lib/utils/post-extras';
   import type { EditRoundHost } from '$lib/stores/edit-rounds.svelte';
 
@@ -153,23 +154,36 @@
   }
 
   /** The button pressed here whose host has not answered yet: it says so at once, and none can be pressed twice. */
-  let pressing = $state<{ on: string; actionId: string } | null>(null);
-  const pressingId = $derived(pressing?.on === draftKeyOf(post) ? pressing.actionId : null);
-  const accepted = $derived(acceptedWord(post));
+  let pressing = $state<{ on: string; actionId: string | null } | null>(null);
+  const cardOf = (p: Post) => `${p.hostKey}\u0000${p.id}`;
+  const pressed = $derived(pressing?.on === cardOf(post) ? pressing : null);
+  const pressingId = $derived(pressed?.actionId ?? null);
+  /** The press that was refused here: its post may say pressed all the same (its terminal ended meanwhile). */
+  let refusedAt = $state<string | null>(null);
+  const accepted = $derived(refusedAt === cardOf(post) ? null : acceptedWord(post));
   /** What the daemon asked and did itself is settled by the press; an agent's buttons can be pressed again. */
   const noticeActions = $derived(open && !post.pressed?.said ? post.actions : []);
 
-  async function pressAction(actionId: string, effect: string) {
-    if (pressingId) return;
-    const mine = { on: draftKeyOf(post), actionId };
-    pressing = mine;
+  async function pressAction(button: HTMLElement, actionId: string, effect: string) {
+    if (pressed) return;
+    const on = cardOf(post);
+    pressing = { on, actionId };
+    refusedAt = null;
     onError(null);
+    // The button is off now and may go: the keyboard stays in the card.
+    if (document.activeElement === button) button.closest<HTMLElement>('.post-card')?.focus();
     try {
       const refused = await pressNoticeAction(post, actionId, effect, overlays);
-      // Another card may be shown by now: its error line is not this one's.
-      if (mine.on === draftKeyOf(post)) onError(refused);
+      if (!refused) return;
+      if (on === cardOf(post)) {
+        refusedAt = on;
+        onError(refused);
+      }
+      // The question may have been asked anew with the refusal: the second press of a double click is not for that one.
+      pressing = { on, actionId: null };
+      await new Promise((r) => setTimeout(r, HOLD_MS));
     } finally {
-      if (pressing?.on === mine.on) pressing = null;
+      if (pressing?.on === on) pressing = null;
     }
   }
 
@@ -320,9 +334,9 @@
           class:pressed={post.pressed?.actionId === a.id}
           class:chosen={pressingId === a.id}
           title={a.effect === 'event' ? undefined : a.effect}
-          disabled={pressingId !== null}
+          disabled={pressed !== null}
           aria-busy={pressingId === a.id || undefined}
-          onclick={() => void pressAction(a.id, a.effect)}
+          onclick={(e) => void pressAction(e.currentTarget, a.id, a.effect)}
         >{pressingId === a.id ? 'Sending…' : a.label}</button>
       {/each}
       <span class="grow"></span>

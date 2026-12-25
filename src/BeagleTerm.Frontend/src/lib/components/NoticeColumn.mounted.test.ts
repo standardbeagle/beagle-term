@@ -256,7 +256,7 @@ describe('NoticeColumn', () => {
 
     button(col, 'Approve')!.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenCalledWith('post:action', { sessionManagerId: 'sm1', id: 'n1', actionId: 'ok' });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:action', { sessionManagerId: 'sm1', id: 'n1', actionId: 'ok', seen: '2026-12-01T09:00:00Z' });
 
     // Mark read moves on; with nothing else waiting the column has nothing to show and goes.
     button(col, 'Mark read')!.click();
@@ -346,6 +346,54 @@ describe('NoticeColumn', () => {
         expect(column()!.querySelector('[role="alert"]')?.textContent).toContain('Nothing was saved');
         expect(button(column()!, 'Trust')!.disabled).toBe(false);
         expect(acceptedLine()).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('the reason stays, and a second click trusts nothing, when it was asked anew before the refusal came', async () => {
+      await open();
+      vi.useFakeTimers();
+      try {
+        let reply: (v: unknown) => void = () => {};
+        mockTryRequest.mockReturnValueOnce(new Promise((r) => (reply = r)));
+        button(column()!, 'Trust')!.click();
+        await settle();
+        const at = '2026-12-01T09:05:00Z';
+        emit('notice:changed', { sessionManagerId: 'sm1', notice: wire('n1', { ...trust, body: 'Other files.', updatedAt: at, postedAt: at }) });
+        reply({ ok: false, error: { message: 'Nothing was saved: the files changed.' } });
+        await settle();
+        expect(column()!.querySelector('[role="alert"]')?.textContent).toContain('Nothing was saved');
+        const presses = () => mockTryRequest.mock.calls.filter(([m]) => m === 'post:action' || m === 'notice:action').length;
+        expect(presses()).toBe(1);
+        button(column()!, 'Trust')!.click();
+        await settle();
+        expect(presses()).toBe(1);
+        vi.advanceTimersByTime(1000);
+        await settle();
+        button(column()!, 'Trust')!.click();
+        await settle();
+        expect(presses()).toBe(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('one refused after it was recorded says only the refusal, and stays', async () => {
+      await open();
+      vi.useFakeTimers();
+      try {
+        let reply: (v: unknown) => void = () => {};
+        mockTryRequest.mockReturnValueOnce(new Promise((r) => (reply = r)));
+        button(column()!, 'Trust')!.click();
+        await settle();
+        pressed('n1');
+        reply({ ok: false, error: { message: 'The terminal that asked has ended' } });
+        await settle();
+        vi.advanceTimersByTime(10_000);
+        await settle();
+        expect(acceptedLine()).toBeNull();
+        expect(column()!.querySelector('[role="alert"]')?.textContent).toContain('has ended');
       } finally {
         vi.useRealTimers();
       }
