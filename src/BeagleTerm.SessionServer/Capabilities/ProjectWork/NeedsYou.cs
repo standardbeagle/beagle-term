@@ -143,7 +143,7 @@ internal static class NeedsYou
     private static string? OfOurs(Post n)
     {
         if (HostNotices.PromptIdOf(n) is not null) return AttentionKinds.Permission;
-        if (n.Key?.StartsWith(HostNotices.AddonKeyPrefix + HostNotices.AddonState, StringComparison.Ordinal) == true) return AttentionKinds.Outage;
+        if (HostNotices.IsAddonFault(n)) return AttentionKinds.Outage;
         // Something was dropped once, long over when this is read.
         if (n.Key?.StartsWith(HostNotices.BusyKeyPrefix, StringComparison.Ordinal) == true || !InboxRule.IsOpen(n)) return null;
         return n.Demand switch

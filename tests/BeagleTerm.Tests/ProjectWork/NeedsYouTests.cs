@@ -95,6 +95,13 @@ public sealed class NeedsYouTests
         // Reading that something waits, or does not work, does not end it.
         foreach (var posts in new[] { store.List(), [.. store.List().Select(p => p with { ReadAt = Now })] })
             Assert.Equal(["outage", "permission"], Decide(posts).User.Split(' ').Order());
+
+        // Nor is it off the user's lists by being read, until they put it away: a window goes by that.
+        store.MarkRead(null, Post.HostProjectKey);
+        Assert.Equal(["outage", "permission"], Decide([.. store.List().Where(p => !store.Cleared(p))]).User.Split(' ').Order());
+        store.MarkRead(null, Post.HostProjectKey, clear: true);
+        Assert.DoesNotContain(store.List(), p => !store.Cleared(p));
+        Assert.Equal(("", ""), Decide(store.List()));
     }
 
     [Fact]
