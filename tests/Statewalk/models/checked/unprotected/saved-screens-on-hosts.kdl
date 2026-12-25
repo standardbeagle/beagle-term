@@ -39,7 +39,7 @@ machine "MyLink" {
         roles "window"
         requires "s is On" bound=#true
     }
-    action "tellOff" description="savedScreens.set with off and the time of the choice: the newest one, so the host takes it" {
+    action "tellOff" description="savedScreens.set with off and the age of the choice: the newest one, so the host takes it" {
         move from="Telling" to="Told"
         roles "window"
         requires "s is Off" bound=#true

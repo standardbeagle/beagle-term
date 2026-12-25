@@ -59,13 +59,17 @@ describe('saving the last lines of each terminal', () => {
     expect(document.body.textContent).not.toContain('box');
   });
 
-  it('is there for the hosts where this computer saves nothing itself', async () => {
-    await show({ supported: false, on: false, why: null, choice: { on: false, at: 5 }, hosts: [{ host: 'box', state: 'same' }] });
-    expect(theSwitch()?.getAttribute('aria-checked')).toBe('false');
+  it('is there for the hosts where this computer saves nothing itself, and says so', async () => {
+    await show({ supported: false, on: false, why: null, choice: null, hosts: [] });
+    expect(theSwitch()?.getAttribute('aria-checked')).toBe('true');
+    expect(document.body.textContent).toContain('This computer saves none of its own.');
+    theSwitch()!.click();
+    await settle();
+    expect(h.calls.at(-1)).toEqual(['savedScreens:set', { on: false }]);
   });
 
-  it('is not shown where nothing is saved', async () => {
-    await show({ supported: false, on: false, why: null });
-    expect(document.body.textContent?.trim()).toBe('');
+  it('says where an administrator turned it off', async () => {
+    await show({ supported: true, on: true, why: null, hosts: [{ host: 'box', state: 'organization' }] });
+    expect(document.querySelector('[data-testid="saved-screens-organization"]')?.textContent).toContain('on box.');
   });
 });

@@ -4,7 +4,7 @@ using BeagleTerm.Terminal;
 
 namespace BeagleTerm.App.Handlers;
 
-/// <summary>One host and the switch: <see cref="Same"/>, <see cref="Waiting"/> or <see cref="Differs"/>.</summary>
+/// <summary>One host and the switch: <paramref name="State"/> is one of the names below.</summary>
 internal sealed record SavedScreensHost(string Host, string State)
 {
     /// <summary>It took what was chosen on this computer, or nobody chose and it has the default, or its session server is too old to save anything.</summary>
@@ -13,16 +13,18 @@ internal sealed record SavedScreensHost(string Host, string State)
     internal const string Waiting = "waiting";
     /// <summary>It keeps a newer choice, made on another computer.</summary>
     internal const string Differs = "differs";
+    /// <summary>Its own administrator turned it off there.</summary>
+    internal const string Organization = "organization";
 }
 
 /// <summary>
 /// Settings > Privacy > Save the last lines of each terminal, on every host this window is connected to: each saves its own
 /// terminals' lines, and the one switch is this computer's. What the user chose here is told to a host when the window is
 /// connected to it, and to all of them when it changes (<c>savedScreens.changed</c> of this computer's daemon, also for another
-/// window's change), until the host has confirmed it. With it goes when it was chosen: a host keeps the newest choice, so a
+/// window's change), until the host has confirmed it. With it goes how old it is: a host keeps the newest choice, so a
 /// computer where it was turned on long ago does not undo an off (statewalk model saved-screens-on-hosts).
 /// <para>
-/// Where the user never chose, nothing is told: a host's own default is the same. It uses only connections that are up.
+/// Where the user never chose, nothing is told, only asked: a host's own default is the same. It uses only connections that are up.
 /// </para>
 /// </summary>
 internal sealed class SavedScreensOnHosts(TimeProvider? time = null) : IDisposable
@@ -41,6 +43,8 @@ internal sealed class SavedScreensOnHosts(TimeProvider? time = null) : IDisposab
         public readonly HostLink Link = link;
         public readonly CancellationTokenSource Gone = new();
         public string? State = SavedScreensHost.Waiting;
+        /// <summary>Raised by each change: what an earlier pass finds out says nothing any more.</summary>
+        public int Change;
         public RetriedPass? Tell;
     }
 
@@ -93,6 +97,7 @@ internal sealed class SavedScreensOnHosts(TimeProvider? time = null) : IDisposab
             foreach (var host in _hosts.Values)
             {
                 host.State = SavedScreensHost.Waiting;
+                host.Change++;
                 host.Tell!.Kick();
             }
     }
@@ -123,33 +128,45 @@ internal sealed class SavedScreensOnHosts(TimeProvider? time = null) : IDisposab
     private async Task<bool> TellAsync(Host host, CancellationToken ct)
     {
         HostLink? local;
-        lock (_gate) local = _local;
+        int change;
+        lock (_gate) (local, change) = (_local, host.Change);
         // Its link asks again.
         if (local is null) return true;
         // Read for every host and every try: what is told is never older than the last change.
         var mine = await CallAsync(local.Bridge, Get, new { }, ct).ConfigureAwait(false);
-        if (mine.IsError) return Settle(host, null, mine.Error!.Code == JsonRpcProtocol.MethodNotFound);
-        if (ChoiceIn(mine) is not { } choice) return Settle(host, SavedScreensHost.Same, true);
+        if (mine.IsError) return IsTooOld(mine) && Settle(null);
+        // It may be an off.
+        if (IsTrue(mine, "unreadable")) return false;
+        var choice = Object(mine, "choice");
+        var on = choice is not { } c || c.GetProperty("on").GetBoolean();
 
-        var reply = await CallAsync(host.Link.Bridge, Set, new { on = choice.On, at = choice.At }, ct).ConfigureAwait(false);
-        if (reply.IsError)
-            return reply.Error!.Code == JsonRpcProtocol.MethodNotFound ? Settle(host, SavedScreensHost.Same, true) : Settle(host, SavedScreensHost.Waiting, false);
-        // It holds the choice in memory only, and would forget it when its session server ends.
-        if (reply.Result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("kept", out var kept) && kept.ValueKind == JsonValueKind.False)
-            return Settle(host, SavedScreensHost.Waiting, false);
-        return Settle(host, ChoiceIn(reply) is { } theirs && theirs.On != choice.On ? SavedScreensHost.Differs : SavedScreensHost.Same, true);
+        var theirs = choice is { } told
+            ? await CallAsync(host.Link.Bridge, Set, new { on, by = told.GetProperty("by").GetString(), at = told.GetProperty("at").GetInt64(), age = told.GetProperty("age") }, ct).ConfigureAwait(false)
+            : await CallAsync(host.Link.Bridge, Get, new { }, ct).ConfigureAwait(false);
+        if (theirs.IsError) return IsTooOld(theirs) && Settle(SavedScreensHost.Same);
+        // It could not keep the choice: it would forget it when its session server ends, or cannot read the one it has.
+        if (theirs.Result is not { ValueKind: JsonValueKind.Object } r || r.TryGetProperty("kept", out var kept) && kept.ValueKind == JsonValueKind.False) return false;
+        if (IsTrue(theirs, "unreadable")) return false;
+        var theirOn = Object(theirs, "choice") is not { } t || t.GetProperty("on").GetBoolean();
+        return Settle(theirOn == on ? SavedScreensHost.Same
+            : r.TryGetProperty("why", out var why) && why.ValueKind == JsonValueKind.String && why.GetString() == "organization" ? SavedScreensHost.Organization
+            : SavedScreensHost.Differs);
+
+        bool Settle(string? state)
+        {
+            lock (_gate)
+                if (host.Change == change) host.State = state;
+            return true;
+        }
     }
 
-    private bool Settle(Host host, string? state, bool done)
-    {
-        lock (_gate) host.State = state;
-        return done;
-    }
+    private static bool IsTooOld(JsonRpcResponse reply) => reply.Error?.Code == JsonRpcProtocol.MethodNotFound;
 
-    private static (bool On, long At)? ChoiceIn(JsonRpcResponse reply) =>
-        reply.Result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("choice", out var c) && c.ValueKind == JsonValueKind.Object
-            && c.TryGetProperty("on", out var on) && on.ValueKind is JsonValueKind.True or JsonValueKind.False
-            && c.TryGetProperty("at", out var at) && at.TryGetInt64(out var ms) ? (on.GetBoolean(), ms) : null;
+    private static bool IsTrue(JsonRpcResponse reply, string name) =>
+        reply.Result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+
+    private static JsonElement? Object(JsonRpcResponse reply, string name) =>
+        reply.Result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Object ? v : null;
 
     private async Task<JsonRpcResponse> CallAsync(ISessionBridge bridge, string method, object args, CancellationToken ct)
     {

@@ -214,9 +214,9 @@ public sealed class RestartRecordServerTests
         Assert.True((await client.RequestAsync("savedScreens.set", new { on = "yes" })).TryGetProperty("error", out _));
 
         // Told by a window of another computer: an older choice changes nothing, and a time that is none is refused.
-        var told = (await client.RequestAsync("savedScreens.set", new { on = true, at = 5 })).GetProperty("result");
+        var told = (await client.RequestAsync("savedScreens.set", new { on = true, by = "another-computer", at = 5, age = 3_600_000 })).GetProperty("result");
         Assert.False(told.GetProperty("choice").GetProperty("on").GetBoolean());
-        Assert.True((await client.RequestAsync("savedScreens.set", new { on = true, at = "now" })).TryGetProperty("error", out _));
+        Assert.True((await client.RequestAsync("savedScreens.set", new { on = true, by = "another-computer", at = "now" })).TryGetProperty("error", out _));
     }
 
     /// <summary>Every reply a window asks about lost work with says that the computer took it (SIMULATED: a file of another start).</summary>

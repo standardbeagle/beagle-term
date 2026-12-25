@@ -47,7 +47,8 @@ internal static partial class SavedLines
         return string.Join("\r\n", lines);
     }
 
-    private static bool HoldsCredential(string line)
+    /// <summary>Whether a line, or a command, may not be kept.</summary>
+    internal static bool HoldsCredential(string line)
     {
         try { return ScreenRedactor.HoldsCredential(line) || AnsweredPrompt().IsMatch(line); }
         // Nobody knows, so it is not kept.

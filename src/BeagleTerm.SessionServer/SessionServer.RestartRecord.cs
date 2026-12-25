@@ -42,15 +42,39 @@ public sealed partial class SessionServer
         _processHandler.RestartRecord = _smHandler.RestartRecord = _restartRecord;
         SetRestartScreens(RestartScreens.In(_isolatedStateRoot is { } root ? Path.Combine(root, "screens") : BeagleTermPaths.ScreensDirectory,
             _isolatedStateRoot ?? BeagleTermPaths.DataDirectory, forTests: _isolatedStateRoot is not null));
-        _savedScreensHandler = new(() => _restartScreens, () => NotifyAllBoundedAsync(_clients.Values.ToArray(),
-            JsonRpcProtocol.SerializeNotification(SavedScreensRpcHandler.ChangedNotification, new { }), ShutdownNotifyBound));
+        _savedScreensHandler = new(() => _restartScreens, TellScreensChoiceAsync);
         _processHandler.RestartFactsChanged = RestartFactsChanged;
         _processHandler.ClosedByUser = ForgetForRestart;
         _desktopHandler.LostClosedByUser = ForgetLostForRestart;
     }
 
     /// <summary>Also a test's, whose key nothing protects.</summary>
-    internal void SetRestartScreens(RestartScreens screens) => _processHandler.RestartScreens = _restartScreens = screens;
+    internal void SetRestartScreens(RestartScreens screens)
+    {
+        _processHandler.RestartScreens = _restartScreens = screens;
+        _toldScreensChoice = screens.Asked.Choice;
+    }
+
+    /// <summary>The choice the clients know of, or can ask for since they connected.</summary>
+    private SavedScreensChoice? _toldScreensChoice;
+    private readonly object _toldScreensGate = new();
+
+    /// <summary>
+    /// Every window hears when the switch is another one than before, whoever changed it: a window, another server on the same
+    /// data, or the administrator, whose off is found by a pass. Each then tells the hosts it is connected to.
+    /// </summary>
+    private async Task TellScreensChoiceAsync()
+    {
+        var asked = _restartScreens.Asked;
+        if (asked.Unreadable) return;
+        lock (_toldScreensGate)
+        {
+            if (_toldScreensChoice == asked.Choice) return;
+            _toldScreensChoice = asked.Choice;
+        }
+        await NotifyAllBoundedAsync(_clients.Values.ToArray(), JsonRpcProtocol.SerializeNotification(SavedScreensRpcHandler.ChangedNotification, new { }),
+            ShutdownNotifyBound).ConfigureAwait(false);
+    }
 
     /// <summary>The first pass comes after the terminals of a crash or an upgrade were taken over, so they are never taken for lost.</summary>
     private void StartRestartRecord() =>
@@ -110,6 +134,7 @@ public sealed partial class SessionServer
             Volatile.Write(ref _restartRecordDue, 0);
             var running = new Dictionary<string, RestartEntry>(StringComparer.Ordinal);
             var savesScreens = _restartScreens.Begin();
+            _ = TellScreensChoiceAsync();
             var changed = new List<ManagedProcess>();
             foreach (var p in _processHandler.LiveProcesses())
             {

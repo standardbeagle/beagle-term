@@ -108,41 +108,74 @@ public sealed class RestartScreensTests : IDisposable
         Assert.Equal(new SavedScreensState(true, false, null), Server().State);
     }
 
-    /// <summary>A window tells this host what the user chose on another computer, and when.</summary>
+    /// <summary>A window tells this host what the user chose on another computer, and how long ago.</summary>
     [Fact]
-    public void OfTwoComputersChoices_TheNewerCounts_InWhateverOrderTheyAreTold()
+    public void OfTwoComputersChoices_TheNewerCounts_InWhateverOrderTheyAreTold_AndWhateverTheirClocksSay()
     {
-        var now = _time.GetUtcNow().ToUnixTimeMilliseconds();
         var host = Saved();
-        Assert.Null(host.Choice);
+        Assert.Null(host.Asked.Choice);
 
-        Assert.True(host.Set(false, now - 1000));
+        var off = new SavedScreensChoice(false, "slow-clock", 5);
+        Assert.True(host.Take(off, 1000));
         Assert.Empty(Directory.GetFiles(Dir));
-        Assert.True(host.Set(true, now - 2000));
-        Assert.True(host.Set(true, now - 1000));
-        Assert.Equal(new SavedScreensChoice(false, now - 1000), Server().Choice);
+        Assert.True(host.Take(new(true, "fast-clock", long.MaxValue), 2000));
+        Assert.True(host.Take(new(true, "fast-clock", long.MaxValue), 1000));
+        Assert.Equal(off, Server().Asked.Choice);
         Assert.False(Server().Begin());
 
-        Assert.True(host.Set(true, now - 500));
+        // One computer's own choices are told apart by its clock, however long the word of them took.
+        Assert.True(host.Take(new(true, "slow-clock", 6), 60_000));
         Assert.True(Server().Begin());
-        // A clock that is ahead: its choice does not outlive one made here afterwards.
-        Assert.True(host.Set(true, now + 86_400_000));
-        Assert.True(host.Set(false));
-        Assert.False(Server().Choice!.On);
+        Assert.True(host.Take(off, 0));
+        Assert.True(host.Asked.Choice!.On);
+
+        Assert.True(host.Take(new(false, "fast-clock", 1), 500));
+        Assert.False(host.Asked.Choice!.On);
+        Assert.True(host.Set(true));
+        Assert.True(Server().Asked.Choice!.On);
     }
 
     [Fact]
-    public void AFileWithoutATime_IsOlderThanAnyChoice_AndTheAdministratorsOffIsToldAsOne()
+    public void AChoiceWithoutATime_IsOlderThanAnyOther_AndAnOffIsNotUndoneByAnotherOne()
     {
         File.WriteAllText(_temp.File(RestartScreens.SettingsFileName), """{"On":false}""");
         var screens = Server();
-        Assert.Equal(new SavedScreensChoice(false, 1), screens.Choice);
-        Assert.True(screens.Set(true, 5));
-        Assert.True(Server().Choice!.On);
+        Assert.False(screens.Asked.Choice!.On);
+        Assert.Null(screens.Asked.Age);
+        Assert.True(screens.Take(new(true, "other", 0), null));
+        Assert.False(Server().Asked.Choice!.On);
+        Assert.True(screens.Take(new(true, "other", 7), 5000));
+        Assert.True(Server().Asked.Choice!.On);
+    }
+
+    /// <summary>It may say off: only the user of this computer, or an off, stands in for it.</summary>
+    [Fact]
+    public void WhileTheSettingCannotBeRead_ToldOnIsRefused_AndToldOffIsTaken()
+    {
+        Saved();
+        File.WriteAllText(_temp.File(RestartScreens.SettingsFileName), "{");
+        var screens = Server();
+        Assert.True(screens.Asked.Unreadable);
+        Assert.False(screens.Take(new(true, "other", 7), 0));
+        Assert.Equal("{", File.ReadAllText(_temp.File(RestartScreens.SettingsFileName)));
+        Assert.True(screens.Take(new(false, "other", 6), 5000));
+        Assert.Empty(Files);
+        Assert.False(Server().Asked.Choice!.On);
+    }
+
+    [Fact]
+    public void TheAdministratorsOff_IsToldAsOneChoice_HoweverOftenItIsAskedFor()
+    {
+        var screens = Server();
+        Assert.True(screens.Set(true));
         _policy = PolicyAnswer.Off;
-        Assert.False(Server().Choice!.On);
+        var asked = screens.Asked;
+        Assert.False(asked.Choice!.On);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(asked.Choice, screens.Asked.Choice);
+        Assert.Equal(60_000, screens.Asked.Age);
         _policy = PolicyAnswer.Unreadable;
-        Assert.Null(Server().Choice);
+        Assert.True(screens.Asked.Unreadable);
     }
 
     /// <summary>What was typed at a prompt that showed it, and whatever else holds a credential, is in no file; the rest is.</summary>
@@ -155,6 +188,10 @@ public sealed class RestartScreensTests : IDisposable
         Assert.DoesNotContain("hunter2", saved.Rows, StringComparison.Ordinal);
         Assert.DoesNotContain("abcdefgh12345", saved.Rows, StringComparison.Ordinal);
         Assert.Null(saved.Command);
+        // Too short for a written secret, and still what somebody answered: neither the line nor the command.
+        screens.Save("p-1", "me@box:~$ tool 'password: hunter2'\r\nme@box:~$ ", 2);
+        Assert.DoesNotContain("hunter2", Server().Read("p-1")!.Rows, StringComparison.Ordinal);
+        Assert.Null(Server().Read("p-1")!.Command);
         if (!OperatingSystem.IsWindows())
         {
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(screens.PathOf("p-1")));

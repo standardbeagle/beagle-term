@@ -12,8 +12,17 @@ namespace BeagleTerm.SessionServer.Shutdown;
 /// <param name="UntilRestart">The key is only in memory: a restart of the computer makes what was saved unreadable.</param>
 internal sealed record SavedScreensState(bool Supported, bool On, string? Why, bool UntilRestart = false);
 
-/// <summary>What the user chose, and when (Unix milliseconds): of two choices the newer one counts, whichever computer it was made on.</summary>
-internal sealed record SavedScreensChoice(bool On, long At);
+/// <summary>
+/// One choice of the switch: made on the computer <paramref name="By"/> (a name of no meaning), at <paramref name="At"/> by that
+/// computer's clock (Unix milliseconds). The same two are the same choice, over however many computers it was told.
+/// </summary>
+internal sealed record SavedScreensChoice(bool On, string By, long At);
+
+/// <summary>The choice that holds here.</summary>
+/// <param name="Choice">Null when nobody chose: the default holds, which is the same on every host.</param>
+/// <param name="Age">How long ago it was made, in milliseconds; null when nobody knows. Clocks differ, so this is what is told.</param>
+/// <param name="Unreadable">There may be a choice, and it cannot be read now.</param>
+internal sealed record SavedScreensAsked(SavedScreensChoice? Choice, long? Age, bool Unreadable);
 
 /// <summary>What a terminal showed, and the command its shell was given last, when it could be told (<see cref="LastCommand"/>).</summary>
 internal sealed record SavedScreen(string Rows, string? Command);
@@ -72,15 +81,23 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
     private static readonly TimeSpan LockWait = TimeSpan.FromSeconds(2);
     private bool _keyFailed;
     private bool? _on;
-    /// <summary>When <see cref="_on"/> was chosen; 0 for a file without it. And whether anybody chose at all.</summary>
-    private long _at;
+    /// <summary>Who made the choice <see cref="_on"/>, when by their clock and by this one's; and whether anybody chose at all.</summary>
+    private string _by = "";
+    private long _at, _here;
     private bool _chosen;
+    /// <summary>A choice nobody knows the time of: older than any other.</summary>
+    private const long Timeless = 1;
+    /// <summary>This computer and user, as other computers are told: a hash, so that it names neither.</summary>
+    private readonly string _own = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{Environment.MachineName}\n{Environment.UserName}\n{Path.GetFullPath(settingsPath)}")))[..32];
+    /// <summary>Since when this server knows the administrator's off.</summary>
+    private long _policySince;
     /// <summary>The user's choice that could not be written down: it holds until this server ends.</summary>
     private bool _onIsKeptHere;
     private bool _settingUnreadable;
     private PolicyAnswer _policy = PolicyAnswer.None;
 
-    private sealed record Setting(bool On, long At = 0);
+    /// <param name="Here">When, by this computer's clock.</param>
+    private sealed record Setting(bool On, string? By = null, long At = 0, long Here = 0);
 
     /// <summary>For this server: Windows' protection, Linux' memory, or none.</summary>
     /// <param name="forTests">A test's server leaves no key in the user's runtime folder.</param>
@@ -108,11 +125,8 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
         }
     }
 
-    /// <summary>
-    /// What a window tells the hosts it is connected to: the user's choice here, or the administrator's off. Null when nobody
-    /// chose (a host then keeps the default, which is the same) and when it cannot be read.
-    /// </summary>
-    public SavedScreensChoice? Choice
+    /// <summary>What a window tells the hosts it is connected to: the user's choice, or the administrator's off.</summary>
+    public SavedScreensAsked Asked
     {
         get
         {
@@ -121,51 +135,70 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
                 AskPolicyLocked();
                 AskAgainLocked();
                 var on = OnLocked();
-                return _policy switch
-                {
-                    PolicyAnswer.Off => new(false, Now()),
-                    PolicyAnswer.Unreadable => null,
-                    _ => _settingUnreadable || !_chosen ? null : new(on, Math.Max(_at, 1)),
-                };
+                if (_policy == PolicyAnswer.Off) return new(new(false, _own + ":organization", _policySince), Math.Max(0, Now() - _policySince), false);
+                if (_policy == PolicyAnswer.Unreadable || _settingUnreadable) return new(null, null, true);
+                return _chosen ? new(new(on, _by, _at), _here <= Timeless ? null : Math.Max(0, Now() - _here), false) : new(null, null, false);
             }
         }
     }
 
     private long Now() => _time.GetUtcNow().ToUnixTimeMilliseconds();
 
-    /// <summary>The user's switch. Off deletes every file and the key. False when the choice could not be kept on disk; it holds until the server ends.</summary>
-    /// <param name="chosenAt">
-    /// When the user chose it on the computer whose window tells it here; null for a choice made now. An older choice changes
-    /// nothing, and of two at the same time off counts (statewalk model saved-screens-on-hosts).
-    /// </param>
-    public bool Set(bool on, long? chosenAt = null)
+    /// <summary>The user's switch, pressed on this computer. Off deletes every file and the key. False when the choice could not be kept on disk; it holds until the server ends.</summary>
+    public bool Set(bool on)
     {
         lock (_gate)
         {
             AskAgainLocked();
-            var was = OnLocked();
-            // A clock that is ahead would make its choice stand for good.
-            var at = chosenAt is { } told ? Math.Min(told, Now()) : Math.Max(Now(), _at + 1);
-            if (chosenAt is not null && _chosen && !_settingUnreadable)
+            OnLocked();
+            var now = Now();
+            return SetLocked(new(on, _own, _by == _own ? Math.Max(now, _at + 1) : now), now);
+        }
+    }
+
+    /// <summary>
+    /// A choice made on another computer, told by its window. The newest choice counts, and of two at the same time an off
+    /// (statewalk model saved-screens-on-hosts): choices of one computer are compared by its own clock, others by their age.
+    /// False when it has to be told again: it was not kept on disk, or the choice that stands here cannot be read and may be an off.
+    /// </summary>
+    public bool Take(SavedScreensChoice told, long? age)
+    {
+        lock (_gate)
+        {
+            AskAgainLocked();
+            OnLocked();
+            if (_settingUnreadable && told.On) return false;
+            var here = age is { } ms ? Math.Clamp(Now() - ms, Timeless, Now()) : Timeless;
+            if (_chosen && !_settingUnreadable)
             {
-                if (at < _at || at == _at && on && !was) return true;
-                if (at == _at && on == was && !_onIsKeptHere) return true;
+                if (told.By == _by && _by.Length > 0)
+                {
+                    if (told.At < _at || told.At == _at && !_onIsKeptHere) return true;
+                }
+                // This computer's clock may have been set back since.
+                else if (Math.Min(_here, Now()) is var stands && (here < stands || here == stands && told.On)) return true;
             }
-            (_on, _at, _chosen, _onIsKeptHere, _settingUnreadable) = (on, at, true, true, false);
-            if (!on) DeleteAllLocked();
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
-                OwnerOnlyFile.WriteAllText(settingsPath + ".tmp", JsonSerializer.Serialize(new Setting(on, at)), flushToDisk: true);
-                File.Move(settingsPath + ".tmp", settingsPath, overwrite: true);
-                _onIsKeptHere = false;
-                return true;
-            }
-            catch (Exception ex)
-            {
-                ServerLog.Log($"restart-screens: the setting was not saved ({ex.GetType().Name})");
-                return false;
-            }
+            return SetLocked(told, here);
+        }
+    }
+
+    private bool SetLocked(SavedScreensChoice choice, long here)
+    {
+        var on = choice.On;
+        (_on, _by, _at, _here, _chosen, _onIsKeptHere, _settingUnreadable) = (on, choice.By, choice.At, here, true, true, false);
+        if (!on) DeleteAllLocked();
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
+            OwnerOnlyFile.WriteAllText(settingsPath + ".tmp", JsonSerializer.Serialize(new Setting(on, choice.By, choice.At, here)), flushToDisk: true);
+            File.Move(settingsPath + ".tmp", settingsPath, overwrite: true);
+            _onIsKeptHere = false;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"restart-screens: the setting was not saved ({ex.GetType().Name})");
+            return false;
         }
     }
 
@@ -351,7 +384,9 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
 
     private void AskPolicyLocked()
     {
+        var was = _policy;
         _policy = policy();
+        if (_policy == PolicyAnswer.Off && was != PolicyAnswer.Off) _policySince = Now();
         if (_policy == PolicyAnswer.Unreadable) Say("policy", $"the administrator's setting {PolicyValue} cannot be read, so nothing is saved");
     }
 
@@ -370,7 +405,8 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
         {
             var setting = File.Exists(settingsPath)
                 ? JsonSerializer.Deserialize<Setting>(File.ReadAllText(settingsPath)) ?? throw new JsonException("no setting") : null;
-            (_on, _at, _chosen, _settingUnreadable) = (setting?.On ?? true, setting?.At ?? 0, setting is not null, false);
+            (_on, _by, _at, _here, _chosen, _settingUnreadable) =
+                (setting?.On ?? true, setting?.By ?? "", setting?.At ?? 0, Math.Max(setting?.Here ?? 0, Timeless), setting is not null, false);
         }
         catch (Exception ex)
         {

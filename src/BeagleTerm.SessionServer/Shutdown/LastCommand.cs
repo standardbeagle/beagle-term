@@ -1,5 +1,4 @@
 using System.Text.RegularExpressions;
-using BeagleTerm.SessionServer.StateSummary;
 
 namespace BeagleTerm.SessionServer.Shutdown;
 
@@ -35,7 +34,7 @@ internal static partial class LastCommand
         for (var i = last; i >= 0; i--)
         {
             if (Typed(lines[i].Trim(), own) is not { Length: > 0 } typed || i == last && !running) continue;
-            if (ScreenRedactor.HoldsCredential(typed)) return (true, null);
+            if (SavedLines.HoldsCredential(typed)) return (true, null);
             return (true, typed.Length > MaxChars ? typed[..(char.IsHighSurrogate(typed[MaxChars - 1]) ? MaxChars - 1 : MaxChars)] + "…" : typed);
         }
         return (false, null);

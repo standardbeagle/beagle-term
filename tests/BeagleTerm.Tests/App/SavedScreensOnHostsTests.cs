@@ -52,7 +52,7 @@ public sealed class SavedScreensOnHostsTests : IDisposable
         here.Linked(Link(null, Computer("mine")));
         here.Linked(Link("host", host));
         await UntilAsync(() => here.Hosts is [{ State: SavedScreensHost.Same }]);
-        Assert.Null(host.Screens.Choice);
+        Assert.Null(host.Screens.Asked.Choice);
     }
 
     [Fact]
@@ -80,19 +80,22 @@ public sealed class SavedScreensOnHostsTests : IDisposable
     public async Task AComputerWhereItWasTurnedOnLongAgo_DoesNotUndoTheOff_AndSaysSo()
     {
         var (mine, other, host) = (Computer("mine"), Computer("other"), Computer("host"));
+        // Its clock is an hour ahead.
+        other.Time.Advance(TimeSpan.FromHours(1));
         other.Screens.Set(true);
+        other.Time.Advance(TimeSpan.FromMinutes(1));
         _time.Advance(TimeSpan.FromMinutes(1));
         mine.Screens.Set(false);
         using var here = new SavedScreensOnHosts(_time);
         here.Linked(Link(null, mine));
         here.Linked(Link("host", host));
-        await UntilAsync(() => host.Screens.Choice is { On: false });
+        await UntilAsync(() => host.Screens.Asked.Choice is { On: false });
 
         using var there = new SavedScreensOnHosts(_time);
         there.Linked(Link(null, other));
         there.Linked(Link("host", host));
         await UntilAsync(() => there.Hosts is [{ State: SavedScreensHost.Differs }]);
-        Assert.False(host.Screens.Choice!.On);
+        Assert.False(host.Screens.Asked.Choice!.On);
     }
 
     [Fact]
@@ -105,6 +108,75 @@ public sealed class SavedScreensOnHostsTests : IDisposable
         here.Linked(Link(null, mine));
         here.Linked(Link("host", host));
         await UntilAsync(() => here.Hosts is [{ State: SavedScreensHost.Same }]);
+        var asked = host.Asked;
+        for (var i = 0; i < 5; i++)
+        {
+            _time.Advance(RetriedPass.LastRetry);
+            await Task.Delay(20);
+        }
+        Assert.Equal(asked, host.Asked);
+    }
+
+    /// <summary>The answer to an earlier choice says nothing about the one made since.</summary>
+    [Fact]
+    public async Task AnAnswerThatCameLate_DoesNotConfirmTheChoiceMadeSince()
+    {
+        using var here = new SavedScreensOnHosts(_time);
+        var (mine, host) = (Computer("mine"), Computer("host"));
+        mine.Screens.Set(true);
+        var held = host.Held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        here.Linked(Link(null, mine));
+        here.Linked(Link("host", host));
+        await UntilAsync(() => host.Asked == 1);
+
+        mine.Screens.Set(false);
+        host.Fails = true;
+        mine.SayChanged();
+        host.Held = null;
+        held.SetResult();
+        await UntilAsync(() => host.Asked == 2);
+        Assert.Equal([new SavedScreensHost("host", SavedScreensHost.Waiting)], here.Hosts);
+    }
+
+    [Fact]
+    public async Task WhileThisComputersOwnChoiceCannotBeRead_TheHostIsNotConfirmed()
+    {
+        using var here = new SavedScreensOnHosts(_time);
+        var (mine, host) = (Computer("mine"), Computer("host"));
+        mine.Screens.Set(false);
+        var written = File.ReadAllText(mine.SettingsPath);
+        File.WriteAllText(mine.SettingsPath, "{");
+        host.SaveALine();
+        here.Linked(Link(null, mine));
+        here.Linked(Link("host", host));
+        await UntilAsync(() => mine.Asked > 0);
+        Assert.Equal([new SavedScreensHost("host", SavedScreensHost.Waiting)], here.Hosts);
+        File.WriteAllText(mine.SettingsPath, written);
+        await UntilAsync(() =>
+        {
+            _time.Advance(RetriedPass.FirstRetry);
+            return host.Files == 0;
+        });
+    }
+
+    [Fact]
+    public async Task AHostThatCannotReadItsOwnChoice_IsAskedAgain_AlsoWhereNobodyChoseHere()
+    {
+        using var here = new SavedScreensOnHosts(_time);
+        var host = Computer("host");
+        host.Screens.Set(false);
+        var written = File.ReadAllText(host.SettingsPath);
+        File.WriteAllText(host.SettingsPath, "{");
+        here.Linked(Link(null, Computer("mine")));
+        here.Linked(Link("host", host));
+        await UntilAsync(() => host.Asked > 0);
+        Assert.Equal([new SavedScreensHost("host", SavedScreensHost.Waiting)], here.Hosts);
+        File.WriteAllText(host.SettingsPath, written);
+        await UntilAsync(() =>
+        {
+            _time.Advance(RetriedPass.FirstRetry);
+            return here.Hosts is [{ State: SavedScreensHost.Differs }];
+        });
     }
 
     private HostLink Link(string? host, FakeComputer computer)
@@ -113,8 +185,11 @@ public sealed class SavedScreensOnHostsTests : IDisposable
         return new HostLink(SessionTransportRegistry.HostLinkPrefix + config.ConnectionKey, config, computer, ++_epoch);
     }
 
-    private FakeComputer Computer(string name) => new(new RestartScreens(Path.Combine(_temp.Path, name, "screens"),
-        Path.Combine(_temp.Path, name, RestartScreens.SettingsFileName), new UnprotectedTestKey(), () => PolicyAnswer.None, _time), Path.Combine(_temp.Path, name, "screens"));
+    private FakeComputer Computer(string name)
+    {
+        var time = new FakeTimeProvider(_time.GetUtcNow());
+        return new(time, Path.Combine(_temp.Path, name));
+    }
 
     private static async Task UntilAsync(Func<bool> done)
     {
@@ -122,10 +197,18 @@ public sealed class SavedScreensOnHostsTests : IDisposable
         while (!done()) await Task.Delay(10, hang.Token);
     }
 
-    private sealed class FakeComputer(RestartScreens screens, string folder) : ISessionBridge
+    /// <summary>A computer with a clock of its own.</summary>
+    private sealed class FakeComputer(FakeTimeProvider time, string root) : ISessionBridge
     {
+        private readonly string folder = Path.Combine(root, "screens");
+        private readonly RestartScreens screens = new(Path.Combine(root, "screens"), Path.Combine(root, RestartScreens.SettingsFileName),
+            new UnprotectedTestKey(), () => PolicyAnswer.None, time);
         private int _asked;
+        public FakeTimeProvider Time => time;
+        public string SettingsPath => Path.Combine(root, RestartScreens.SettingsFileName);
         public RestartScreens Screens => screens;
+        /// <summary>The answers wait for this.</summary>
+        public volatile TaskCompletionSource? Held;
         public int Asked => Volatile.Read(ref _asked);
         public volatile bool Fails, Old;
         public int Files => Directory.Exists(folder) ? Directory.GetFiles(folder, "*" + RestartScreens.Extension).Length : 0;
@@ -142,21 +225,27 @@ public sealed class SavedScreensOnHostsTests : IDisposable
 
         public void SayChanged() => NotificationReceived?.Invoke(this, new WorkspaceNotificationEventArgs("savedScreens.changed", JsonDocument.Parse("{}").RootElement.Clone()));
 
-        public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
+        public async Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
         {
+            var (fails, held) = (Fails, Held);
             Interlocked.Increment(ref _asked);
-            if (Fails) throw new IOException("cut");
-            if (Old) return Task.FromResult(new JsonRpcResponse(1L, null, new JsonRpcError(JsonRpcProtocol.MethodNotFound, "unknown method")));
+            if (held is not null) await held.Task.WaitAsync(ct);
+            if (fails) throw new IOException("cut");
+            if (Old) return new JsonRpcResponse(1L, null, new JsonRpcError(JsonRpcProtocol.MethodNotFound, "unknown method"));
             var kept = true;
             if (method == "savedScreens.set")
             {
                 var p = JsonSerializer.SerializeToElement(@params);
-                kept = screens.Set(p.GetProperty("on").GetBoolean(), p.GetProperty("at").GetInt64());
+                kept = screens.Take(new(p.GetProperty("on").GetBoolean(), p.GetProperty("by").GetString()!, p.GetProperty("at").GetInt64()),
+                    p.GetProperty("age") is { ValueKind: JsonValueKind.Number } age ? age.GetInt64() : null);
             }
             else Assert.Equal("savedScreens.get", method);
-            var choice = screens.Choice;
-            return Task.FromResult(new JsonRpcResponse(1L,
-                JsonSerializer.SerializeToElement(new { kept, choice = choice is null ? null : new { on = choice.On, at = choice.At } }), null));
+            var asked = screens.Asked;
+            return new JsonRpcResponse(1L, JsonSerializer.SerializeToElement(new
+            {
+                kept, unreadable = asked.Unreadable,
+                choice = asked.Choice is { } c ? new { on = c.On, by = c.By, at = c.At, age = asked.Age } : null,
+            }), null);
         }
 
         public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default) => Task.CompletedTask;
