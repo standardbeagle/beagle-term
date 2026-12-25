@@ -182,7 +182,7 @@
       </div>
       {#if paused}<p class="caution">{paused}</p>{/if}
       {#if parts.queued.length > 0}
-        <p class="hint">{planAccess.mayMove ? 'Move a piece to see what gets later before you decide.' : `Move a piece to see what would get later. ${MAY_NOT_MOVE}`}<span class="keys"> Keys on Move: Alt with Up, Down or Home moves it, {planAccess.mayMove ? 'Enter uses the order, ' : ''}Escape cancels.</span></p>
+        <p class="hint">{planAccess.mayMove ? 'Move a piece to see what gets later before you decide.' : `Move a piece to see what would get later. ${MAY_NOT_MOVE}`}<span class="keys">{' '}Keys on Move: Alt with Up, Down or Home moves it, {planAccess.mayMove ? 'Enter uses the order, ' : ''}Escape cancels.</span></p>
         <ol data-testid="line-queue">
           {#each queued.shown as i (i.id)}
             <li>

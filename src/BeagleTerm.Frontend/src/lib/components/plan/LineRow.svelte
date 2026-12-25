@@ -24,7 +24,7 @@
 </script>
 
 <div class="row" class:moving data-effect={item.effect} data-item={item.id} data-testid="line-item">
-  <span class="place">{#if item.place !== null}<span class="plan-sr">Place </span>{count(item.place)}{/if}</span>
+  <span class="place">{#if item.place !== null}<span class="plan-sr">Place{' '}</span>{count(item.place)}{/if}</span>
   <span class="what"><span class="title" title={item.title}><b>{item.projectName}</b> {item.title}</span><small>{itemWords(item)}</small></span>
   {#if onMenu}
     <button type="button" class="plan-btn move" aria-haspopup="menu" aria-expanded={menuOpen} aria-label={`Move ${item.title}`} data-move={key} data-testid="line-move"
