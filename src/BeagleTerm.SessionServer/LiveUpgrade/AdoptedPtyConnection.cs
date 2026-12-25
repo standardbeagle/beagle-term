@@ -111,8 +111,7 @@ internal sealed class AdoptedPtyConnection : IPtyConnection, IExitStatusKnowledg
         // children back): collect it, so it is not left a zombie and its code is the real one.
         if (UnixHandles.waitpid(_pid, out var status, UnixHandles.WNoHang) == _pid)
         {
-            signal = status & 0x7f;
-            code = signal == 0 ? (status >> 8) & 0xff : 0;
+            (code, signal) = Ended(status);
             known = true;
         }
         else if (_knownExitCode is { } donorCollected)
@@ -127,6 +126,16 @@ internal sealed class AdoptedPtyConnection : IPtyConnection, IExitStatusKnowledg
         _exitedTask.TrySetResult();
         try { ProcessExited?.Invoke(this, BeagleTerm.SessionServer.PtyHost.PortaEventArgs.Exited(code, signal)); }
         catch (Exception ex) { ServerLog.Log($"live-upgrade: adopted pid {_pid} exit handler threw {ex.GetType().Name}"); }
+    }
+
+    /// <summary>
+    /// How a wait status says the child ended: its own code, or 0 and the signal, as Porta.Pty gives them. The signal is
+    /// the low seven bits; the eighth says a core was dumped and is no part of it.
+    /// </summary>
+    internal static (int Code, int Signal) Ended(int status)
+    {
+        var signal = status & 0x7f;
+        return (signal == 0 ? (status >> 8) & 0xff : 0, signal);
     }
 
     public void Kill()
