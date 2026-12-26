@@ -86,3 +86,16 @@ machine "No" {
 
 invariant "a-no-is-kept" "(answer is Declined and not (yes is Given) and not (no is Given)) => file is Declined"
 invariant "a-yes-is-kept" "(answer is Trusted and not (yes is Given) and not (no is Given)) => file is Trusted"
+
+variant "unprotected" expect="a-no-is-kept a-yes-is-kept" description="an answer saves what it knew when it was given" {
+    change "Yes.yesSaved" {
+        description "the yes comes to its save"
+    }
+    remove "Yes.yesSaved" "requires" from="answer is Trusted"
+    remove "Yes.yesSavedOvertaken"
+    change "No.noSaved" {
+        description "the no comes to its save"
+    }
+    remove "No.noSaved" "requires" from="answer is Declined"
+    remove "No.noSavedOvertaken"
+}

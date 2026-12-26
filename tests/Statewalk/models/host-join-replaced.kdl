@@ -12,9 +12,9 @@
 // Safety: whatever order the threads run in, a terminal never connects by itself beside a loop that spoke for the host
 // (`never-alone`): Stop trying reaches it as a failure (`stopped-is-told`), and it reads connected only when a loop
 // connected (`connected-means-up`). An ended loop leaves no hand-over behind for a waiter nobody will ever bring
-// (`nothing-left-behind`): ending takes the loop out of reach of a replacement and takes its hand-over in one step. The unprotected variant (unprotected/host-join-replaced.kdl) looks in the
+// (`nothing-left-behind`): ending takes the loop out of reach of a replacement and takes its hand-over in one step. The unprotected variant looks in the
 // registry when it wakes, as before the fix: statewalk check finds ask, stop, lookStopped, a terminal that connected
-// alone after the user pressed Stop trying. unprotected/host-join-replaced-left.kdl does the two in two steps: found,
+// alone after the user pressed Stop trying. variant `left` does the two in two steps: found,
 // restartLate, ends, a hand-over kept until the manager is disposed.
 model "host-join-replaced"
 fixture "host-away-joined"
@@ -124,3 +124,16 @@ invariant "never-alone" "not (j is Alone)"
 invariant "stopped-is-told" "(s is Stopped and not (j in (Waiting, Woken))) => j is Told"
 invariant "connected-means-up" "j is Connected => (s is Up or o in (Ending, Ended))"
 invariant "nothing-left-behind" "o is Ended => h is None"
+
+variant "unprotected" expect="never-alone stopped-is-told" description="a woken terminal looks in the registry, not at the loop it was handed to" {
+    change "Terminal.lookStopped" {
+        description "the terminal looks after the new loop was stopped, finds no loop, and connects by itself"
+    }
+    change "Terminal.lookStopped" "move" from="Woken" to="Alone"
+}
+
+variant "left" expect="nothing-left-behind" description="an ending loop takes its hand-over, and only later goes out of reach of a replacement" {
+    add "Press.restartLate" {
+        effect instance="h" from="None" to="Left"
+    }
+}

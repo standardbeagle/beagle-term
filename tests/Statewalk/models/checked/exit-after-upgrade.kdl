@@ -4,8 +4,8 @@
 // init after it. So the new daemon waits for that and does not report at the first word that the program is over.
 //
 // Safety: `a-run-keeps-its-result`: a run is never reported without its own code, whether it ends before the hand-over, between the
-// two daemons, after it, or after a hand-over that was called off. Unprotected variants: unprotected/exit-after-upgrade.kdl asks
-// only as a parent can; unprotected/exit-after-upgrade-too-soon.kdl asks the pidfd once, as soon as the program is over.
+// two daemons, after it, or after a hand-over that was called off. Unprotected variants: variant `unprotected` asks
+// only as a parent can; variant `too-soon` asks the pidfd once, as soon as the program is over.
 //
 // Checked only: LiveUpgradeExitCodeTests forces each moment over real processes, LiveUpgradeTwoProcessTests does it with two daemons.
 // Not in the model, and still unknown: a Linux before 6.15, where the kernel tells only the parent; a program that ends and that
@@ -79,3 +79,21 @@ machine "Outcome" {
 }
 
 invariant "a-run-keeps-its-result" "count(Outcome, Unknown) == 0"
+
+variant "unprotected" expect="a-run-keeps-its-result" description="the new daemon can ask only as a parent (waitpid)" {
+    change "Outcome.reportByNew" {
+        description "waitpid answers ECHILD: it is not the parent"
+    }
+    change "Outcome.reportByNew" "move" from="Open" to="Unknown"
+    change "Outcome.reportByNew" "requires" from="not (u is Old) and r is Collected" to="not (u is Old) and not (r is Running)"
+}
+
+variant "too-soon" expect="a-run-keeps-its-result" description="the new daemon asks the pidfd once, as soon as it says the program is over" {
+    add "Outcome" {
+        action "reportTooSoon" description="over, but not collected: the kernel has no status to give yet" {
+            move from="Open" to="Unknown"
+            roles "daemon"
+            requires "not (u is Old) and r is Ended" bound=#true
+        }
+    }
+}

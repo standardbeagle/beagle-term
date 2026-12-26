@@ -81,3 +81,11 @@ machine "Request" {
 }
 
 invariant "no-lease-for-a-gone-holder" "(t1 is Gone and q1 in (Answered, Withdrawn, Refused)) => not (l1 is Held)"
+
+variant "unprotected" expect="deadlock no-lease-for-a-gone-holder" description="no second look at the process index after the insert" {
+    change "Request.answerHeld" {
+        description "the lease is answered: nobody asks the index again"
+    }
+    remove "Request.answerHeld" "requires" from="t1 is Live"
+    change "Request.answerWithdrawn" "requires" from="t1 in (Leaving, Gone)" to="t1 in (Leaving, Gone) and not (t1 in (Leaving, Gone))"
+}

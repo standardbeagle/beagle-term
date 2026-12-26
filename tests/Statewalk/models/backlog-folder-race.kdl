@@ -89,3 +89,17 @@ machine "Item" {
 }
 
 invariant "one-agent-per-folder" "count(Item, Beside) == 0"
+
+variant "unprotected" expect="one-agent-per-folder" description="only other items count, so an agent the user started is not seen and the item is started beside it" {
+    change "Item.begin" "requires" from="count(Item, Starting) == 0 and (project is Git or (mine is Away and count(Item, InFolder) == 0))" to="count(Item, Starting) == 0 and (project is Git or count(Item, InFolder) == 0)"
+    change "Item.putOff" "requires" from="count(Item, Starting) == 0 and project is Plain and (mine is There or count(Item, InFolder) > 0)" to="count(Item, Starting) == 0 and project is Plain and (count(Item, InFolder) > 0)"
+    change "Item.startsInCopy" "requires" from="project is Git and (mine is There or count(Item, InFolder) > 0)" to="project is Git and (count(Item, InFolder) > 0)"
+    change "Item.waits" "requires" from="project is Plain and (mine is There or count(Item, InFolder) > 0)" to="project is Plain and (count(Item, InFolder) > 0)"
+    add "Item" {
+        action "startsBeside" environment=#true description="only items are counted: the user's agent in the folder is not seen" {
+            move from="Starting" to="Beside"
+            roles "daemon"
+            requires "mine is There and count(Item, InFolder) == 0" bound=#true
+        }
+    }
+}

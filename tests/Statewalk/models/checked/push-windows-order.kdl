@@ -98,3 +98,7 @@ machine "Flag" {
 }
 
 invariant "back-only-when-asked" "installed is WentBack => flag is Given"
+
+variant "unprotected" expect="back-only-when-asked" description="the older push's install does not check that what its push saw is still there (`installOlderOverNewer` also goes ahead after `SawOther`)" {
+    change "Installed.installOlderOverNewer" "requires" from="olderPush is SawNewer" to="olderPush is SawNewer or olderPush is SawOther"
+}

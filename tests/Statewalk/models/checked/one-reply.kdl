@@ -2,17 +2,21 @@
 //
 // Every window that shows the terminal replies by itself, and none knows of the others. The program reads one reply to each
 // question; one more reaches it as typed text, in front of the next command. A reply names its question (the output frame it ended
-// in, the reply's text, and its place among those), and the session server passes the first reply to each question on.
+// in, what was asked, and its place among those), and the session server passes the first reply to each question on.
+//
+// Two windows can show the terminal in different widths, for example when a panel opens beside it in one: the cursor is on another row
+// there, and the two replies to one question differ. They have the same name all the same.
 //
 // Two questions, two windows. The second window can open before the first question or after it; then it never sees that one, and can
 // reply to the second before the first window has replied to anything. A write can fail, which leaves the question to the other window.
 //
 // Safety: no question has two replies (`no-reply-is-typed`); a question with a reply that was handled has one (`first-has-its-reply`,
 // `second-has-its-reply`), also when the later question was answered before it.
-// Unprotected variant: unprotected/one-reply.kdl writes every reply (opens, askFirstOfBoth, a1Written, b1Again).
+// Unprotected variants: `unprotected` writes every reply (opens, askFirstOfBoth, a1Written, b1Again); `by-text` takes a reply that
+// reads differently for the reply to another question (narrows, opens, askFirstOfBoth, a1Written, b1Again).
 //
 // Not modelled: more than 1024 questions between two windows, or a reply under way across a live upgrade: each reply is typed once
-// too often then, never lost.
+// too often then, never lost; which place for the cursor the program is told (TerminalQuestionsTests: the one in its own size).
 // Checked only: AnsweredQuestionsTests drives the rule and ManagedProcess's part of it, question-answers.test.ts the names.
 model "one-reply"
 fixture "two-windows-and-two-questions"
@@ -27,6 +31,16 @@ machine "Window" {
     instance "b"
     action "opens" environment=#true description="the user opens a second window, or its terminal comes into view" {
         move from="Closed" to="Showing"
+        roles "window"
+    }
+}
+
+machine "Widths" {
+    state "Alike" initial=#true terminal=#true observe="the windows show the terminal in the same width"
+    state "Apart" terminal=#true observe="one is narrower: its cursor is on another row, and its replies read differently"
+    instance "s"
+    action "narrows" environment=#true description="a panel opens beside the terminal in one window" {
+        move from="Alike" to="Apart"
         roles "window"
     }
 }
@@ -172,3 +186,85 @@ machine "ReplyB2" {
 invariant "no-reply-is-typed" "not (q1 is TypedInto) and not (q2 is TypedInto)"
 invariant "first-has-its-reply" "a1 is Handled or b1 is Handled => q1 in (Answered, TypedInto)"
 invariant "second-has-its-reply" "a2 is Handled or b2 is Handled => q2 in (Answered, TypedInto)"
+
+variant "unprotected" expect="no-reply-is-typed" description="every reply is written, as before the session server knew what a reply answers. Two windows reply to the same question, and the second reply is typed in front of the next command" {
+    change "SecondQuestion.askSecondOfOne" "requires" from="q1 in (Open, Answered) and b is Closed" to="q1 in (Open, Answered, TypedInto) and b is Closed"
+    change "SecondQuestion.askSecondOfBoth" "requires" from="q1 in (Open, Answered) and b is Showing" to="q1 in (Open, Answered, TypedInto) and b is Showing"
+    remove "ReplyA1.a1Dropped"
+    add "ReplyA1" {
+        action "a1Again" description="the question has its reply, and this one is written too" {
+            move from="Owes" to="Handled"
+            roles "daemon"
+            requires "q1 is Answered" bound=#true
+            effect instance="q1" from="Answered" to="TypedInto"
+        }
+    }
+    remove "ReplyA2.a2Dropped"
+    add "ReplyA2" {
+        action "a2Again" description="the question has its reply, and this one is written too" {
+            move from="Owes" to="Handled"
+            roles "daemon"
+            requires "q2 is Answered" bound=#true
+            effect instance="q2" from="Answered" to="TypedInto"
+        }
+    }
+    remove "ReplyB1.b1Dropped"
+    add "ReplyB1" {
+        action "b1Again" description="the question has its reply, and this one is written too" {
+            move from="Owes" to="Handled"
+            roles "daemon"
+            requires "q1 is Answered" bound=#true
+            effect instance="q1" from="Answered" to="TypedInto"
+        }
+    }
+    remove "ReplyB2.b2Dropped"
+    add "ReplyB2" {
+        action "b2Again" description="the question has its reply, and this one is written too" {
+            move from="Owes" to="Handled"
+            roles "daemon"
+            requires "q2 is Answered" bound=#true
+            effect instance="q2" from="Answered" to="TypedInto"
+        }
+    }
+}
+
+variant "by-text" expect="no-reply-is-typed" description="a reply names its question by its own text, as before 25 Dec 2026. In windows of different widths the cursor is on different rows: both replies to one question are written, and the second is typed in front of the next command" {
+    change "SecondQuestion.askSecondOfOne" "requires" from="q1 in (Open, Answered) and b is Closed" to="q1 in (Open, Answered, TypedInto) and b is Closed"
+    change "SecondQuestion.askSecondOfBoth" "requires" from="q1 in (Open, Answered) and b is Showing" to="q1 in (Open, Answered, TypedInto) and b is Showing"
+    change "ReplyA1.a1Dropped" "requires" from="q1 is Answered" to="q1 is Answered and s is Alike"
+    add "ReplyA1" {
+        action "a1Again" description="the reply reads differently and is taken for another question's: written as well" {
+            move from="Owes" to="Handled"
+            roles "daemon"
+            requires "q1 is Answered and s is Apart" bound=#true
+            effect instance="q1" from="Answered" to="TypedInto"
+        }
+    }
+    change "ReplyA2.a2Dropped" "requires" from="q2 is Answered" to="q2 is Answered and s is Alike"
+    add "ReplyA2" {
+        action "a2Again" description="the reply reads differently and is taken for another question's: written as well" {
+            move from="Owes" to="Handled"
+            roles "daemon"
+            requires "q2 is Answered and s is Apart" bound=#true
+            effect instance="q2" from="Answered" to="TypedInto"
+        }
+    }
+    change "ReplyB1.b1Dropped" "requires" from="q1 is Answered" to="q1 is Answered and s is Alike"
+    add "ReplyB1" {
+        action "b1Again" description="the reply reads differently and is taken for another question's: written as well" {
+            move from="Owes" to="Handled"
+            roles "daemon"
+            requires "q1 is Answered and s is Apart" bound=#true
+            effect instance="q1" from="Answered" to="TypedInto"
+        }
+    }
+    change "ReplyB2.b2Dropped" "requires" from="q2 is Answered" to="q2 is Answered and s is Alike"
+    add "ReplyB2" {
+        action "b2Again" description="the reply reads differently and is taken for another question's: written as well" {
+            move from="Owes" to="Handled"
+            roles "daemon"
+            requires "q2 is Answered and s is Apart" bound=#true
+            effect instance="q2" from="Answered" to="TypedInto"
+        }
+    }
+}

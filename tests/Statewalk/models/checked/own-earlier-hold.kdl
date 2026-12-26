@@ -70,3 +70,14 @@ machine "Hold" {
 }
 
 invariant "not-kept-from-itself" "link is Settled => hold is Free"
+
+variant "unprotected" expect="not-kept-from-itself" description="only a connection the window reconnected by itself tells the host" {
+    remove "Link.settlesTold" "move" from="Reopened"
+    add "Link" {
+        action "settlesUntold" description="an ordinary connect says nothing" {
+            move from="Reopened" to="Settled"
+            roles "window"
+            requires "hold is Earlier" bound=#true
+        }
+    }
+}

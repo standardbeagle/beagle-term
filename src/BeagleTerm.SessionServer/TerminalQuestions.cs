@@ -15,6 +15,11 @@ namespace BeagleTerm.SessionServer;
 /// Every order of question, reply and window is in the model unheard-question.
 /// </para>
 /// <para>
+/// A window can show the terminal in another size than the program has, for example beside an open panel. Its lines break elsewhere,
+/// so its cursor is on another row. Such a window's reply still says when the program is answered, as programs ask for the cursor to
+/// learn that earlier questions were read; where the cursor is, the daemon's own screen says, which has the program's size.
+/// </para>
+/// <para>
 /// Only what the daemon knows is answered. The terminal's colours are the window's theme, and what the emulator says about its
 /// keyboard and its size on screen is not what a window says: those questions wait for a window, as before.
 /// </para>
@@ -28,7 +33,7 @@ internal sealed class TerminalQuestions(TimeProvider clock)
     /// <summary>Questions a window has not replied to that are remembered; a program that asks more without reading is on its own.</summary>
     internal const int Kept = 64;
 
-    private readonly record struct Open(long Seq, string Answer, long AskedAt);
+    private readonly record struct Open(long Seq, string Answer, long AskedAt, int Cols, int Rows);
 
     private readonly List<Open> _open = [];
 
@@ -37,12 +42,12 @@ internal sealed class TerminalQuestions(TimeProvider clock)
 
     public bool AnyOpen => _open.Count > 0;
 
-    /// <summary>The screen has <paramref name="answer"/> to a question that ended in chunk <paramref name="seq"/>.</summary>
-    public void Asked(long seq, string answer)
+    /// <summary>The screen, of this size, has <paramref name="answer"/> to a question that ended in chunk <paramref name="seq"/>.</summary>
+    public void Asked(long seq, string answer, int cols, int rows)
     {
         if (KindOf(answer) == Kind.None) return;
         if (_open.Count == Kept) _open.RemoveAt(0);
-        _open.Add(new Open(seq, answer, clock.GetTimestamp()));
+        _open.Add(new Open(seq, answer, clock.GetTimestamp(), cols, rows));
     }
 
     /// <summary>
@@ -59,14 +64,23 @@ internal sealed class TerminalQuestions(TimeProvider clock)
         return answers;
     }
 
-    /// <summary>A window replies to a question in the frame that ended with chunk <paramref name="seq"/>. False: it is settled already.</summary>
-    public bool Replied(long seq, string reply)
+    /// <summary>
+    /// A window of this size (0: it does not say) replies to a question in the frame that ended with chunk <paramref name="seq"/>.
+    /// What the program is told; null: the question is settled already.
+    /// </summary>
+    /// <param name="now">
+    /// The program's size now. A window that resizes the terminal has that size, while the question can have been read just before
+    /// the daemon's screen had it: then the window's word is the right one.
+    /// </param>
+    public string? Replied(long seq, string reply, (int Cols, int Rows) window, (int Cols, int Rows) now)
     {
         var kind = KindOf(reply);
-        if (kind == Kind.None) return true;
-        if (seq <= SettledThrough) return false;
-        Close(kind, seq);
-        return true;
+        if (kind == Kind.None) return reply;
+        if (seq <= SettledThrough) return null;
+        // One that was never replied to would give its place to the next question: too old, it is not used.
+        return Close(kind, seq) is { } asked && kind is Kind.Cursor or Kind.ExtendedCursor
+            && window is { Cols: > 0, Rows: > 0 } && window != (asked.Cols, asked.Rows) && window != now
+            && clock.GetElapsedTime(asked.AskedAt) < StillWaits ? asked.Answer : reply;
     }
 
     /// <summary>Input that names no question. What looks like a reply is one, from a client that does not name them, and is never held back.</summary>
@@ -76,10 +90,13 @@ internal sealed class TerminalQuestions(TimeProvider clock)
     }
 
     /// <summary>By kind, not by text: a window need not agree with the daemon on what it is, and may have another width.</summary>
-    private void Close(Kind kind, long seq)
+    private Open? Close(Kind kind, long seq)
     {
         var i = _open.FindIndex(q => q.Seq <= seq && KindOf(q.Answer) == kind);
-        if (i >= 0) _open.RemoveAt(i);
+        if (i < 0) return null;
+        var asked = _open[i];
+        _open.RemoveAt(i);
+        return asked;
     }
 
     private enum Kind { None, Cursor, ExtendedCursor, Status, Device, DeviceVersion }

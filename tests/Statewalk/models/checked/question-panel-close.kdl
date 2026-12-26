@@ -134,3 +134,14 @@ machine "OthersWaiting" {
 
 invariant "never-left-on-a-finished-item" "not (p is Stale)"
 invariant "never-done-over-an-undelivered-answer" "not (p is Lost)"
+
+variant "unprotected" expect="never-left-on-a-finished-item" description="answering the last question leaves the panel on it" {
+    change "Panel.answersTheLast" "move" from="Asking" to="Stale"
+    add "Panel.closes" {
+        move from="Stale" to="Closed"
+    }
+}
+
+variant "answer" expect="never-done-over-an-undelivered-answer" description="a question answered for a computer that is away counts as dealt with, so the panel says All caught up and closes over it" {
+    change "Panel.answersTheLastForAComputerThatIsAway" "move" from="Asking" to="Lost"
+}

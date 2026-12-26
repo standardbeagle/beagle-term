@@ -22,7 +22,7 @@
 // messages, typed and when-ready messages, the user's unsent line (the ping waits for it, then skips), a mate
 // that exits (mailbox-durable.kdl, follow-resumed-agent.kdl), broadcast and remote addresses, peek and render "agent".
 //
-// Unprotected (unprotected/mailbox.kdl), an acknowledgement leaves the ping owed: statewalk check finds send, ack, after which a
+// Unprotected, an acknowledgement leaves the ping owed: statewalk check finds send, ack, after which a
 // ping is due although no mail is unread. In the daemon that alone types nothing: what is due is asked again with the unread
 // count (ProcessMailboxes.DueLocked), and once more before the line is typed (MailboxPing).
 model "mailbox"
@@ -137,3 +137,8 @@ machine "Message" {
 
 invariant "unread-is-counted" "mate.unread == count(Message, Queued)"
 invariant "owed-only-with-mail" "mate in (BusyOwed, IdleOwed) => count(Message, Queued) >= 1"
+
+variant "unprotected" expect="owed-only-with-mail" description="an acknowledgement of the last message leaves the ping owed, so a ping is due although no mail is unread" {
+    remove "Message.ack" "effect" instance="mate" from="BusyOwed"
+    remove "Message.ack" "effect" instance="mate" from="IdleOwed"
+}

@@ -148,3 +148,56 @@ machine "Run" {
 invariant "once" "count(First, Twice) == 0"
 invariant "in-order" "b is Typed => a is Typed"
 invariant "only-where-meant" "count(First, Misdirected) == 0"
+
+variant "double" expect="in-order once" description="the session server keeps no numbers, so a key sent again is typed again" {
+    change "First.sendAAgain" "move" from="Typed" to="Twice"
+    change "First.sendAClosed" {
+        description "a late copy after the window gave the keys up: refused with typed-closed"
+    }
+}
+
+variant "late-record" expect="once" description="a session server goes on typing after it wrote its record down" {
+    change "First.sendAWhileDescribed" {
+        description "typed, after the record was written down"
+    }
+    change "First.sendAWhileDescribed" "move" from="NotTyped" to="Unrecorded"
+    remove "First.sendAWhileDescribed" "move" from="Typed"
+    change "First.sendAWhileDescribed" "requires" from="record is Described" to="record is Described and run is Open"
+    add "First" {
+        state "Unrecorded" terminal=#true observe="the program has one a, and the next session server will not know"
+        action "sendAUnrecorded" environment=#true description="the same once more: the next session server types it" {
+            move from="Unrecorded" to="Twice"
+            roles "window"
+            requires "record is Kept and run is Open" bound=#true
+        }
+    }
+}
+
+variant "new-client" expect="in-order once" description="the numbers are kept by connection, so a key sent again after a reconnect is typed again" {
+    change "First.sendAAgain" "move" from="Typed" to="Twice"
+    change "First.sendAAgain" "requires" from="run is Open and record is Kept" to="run is Open and record is Kept and client is Another"
+    change "First.sendAClosed" {
+        description "a late copy after the window gave the keys up: refused with typed-closed"
+    }
+}
+
+variant "reordered" expect="in-order" description="a key ahead of a missing one is typed" {
+    change "First.sendAClosed" {
+        description "a late copy after the window gave the keys up: refused with typed-closed"
+    }
+    change "Second.sendBEarly" "move" from="NotTyped" to="Typed"
+}
+
+variant "upgrade-forgets" expect="in-order once" description="a session server that took over without the record types what is sent again" {
+    change "First.sendAUnknown" "move" from="Typed" to="Twice"
+    change "First.sendAClosed" {
+        description "a late copy after the window gave the keys up: refused with typed-closed"
+    }
+}
+
+variant "wrong-program" expect="only-where-meant" description="a key that waited goes to whatever is in front" {
+    change "First.sendAElsewhere" "move" from="NotTyped" to="Misdirected"
+    change "First.sendAClosed" {
+        description "a late copy after the window gave the keys up: refused with typed-closed"
+    }
+}

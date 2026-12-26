@@ -4,7 +4,7 @@
 //
 // Safety: once the attaches are over the owner is the window that holds the terminal (`owner-is-holder`): the owner is recorded
 // with the claim, in one step under one lock.
-// The unprotected variant (unprotected/attach-owner.kdl) records the owner after the claim, as before: statewalk check finds
+// The unprotected variant records the owner after the claim, as before: statewalk check finds
 // claimA, claimB, recordB, recordA. Window A was then told of the end of a terminal that window B showed as running.
 //
 // Not covered: a window that goes away while its attach is under way. Its hold is taken back by whichever of the attach and the
@@ -50,3 +50,29 @@ machine "Attach" {
 }
 
 invariant "owner-is-holder" "not (a is Done and b is Done and holder is HeldByB and owner is OwnedByA)"
+
+variant "unprotected" expect="owner-is-holder" description="the owner is recorded after the claim, in a step of its own" {
+    remove "Holder.claimA" "effect" instance="owner" from="Unowned"
+    change "Holder.claimA" "effect" instance="a" from="Idle" to="Claimed"
+    remove "Holder.claimB" "effect" instance="owner" from="OwnedByA"
+    change "Holder.claimB" "effect" instance="b" from="Idle" to="Claimed"
+    add "Owner" {
+        action "recordA" description="window A's attach goes on and records its owner" {
+            move from="Unowned" to="OwnedByA"
+            move from="OwnedByB" to="OwnedByA"
+            roles "daemon"
+            requires "a is Claimed"
+            effect instance="a" from="Claimed" to="Done"
+        }
+        action "recordB" description="window B's attach goes on and records its owner" {
+            move from="Unowned" to="OwnedByB"
+            move from="OwnedByA" to="OwnedByB"
+            roles "daemon"
+            requires "b is Claimed"
+            effect instance="b" from="Claimed" to="Done"
+        }
+    }
+    add "Attach" {
+        state "Claimed" observe="it claimed the terminal and has not gone on"
+    }
+}

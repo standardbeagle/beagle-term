@@ -17,8 +17,8 @@
 // (DeliveryCourier.CarryAsync), so `m2` arrives while `bad` still fails; after ten failures over an hour the sender's daemon ends it
 // (DeliveryStore.Failed), its sender is told that it may or may not have arrived, and `next`, behind it, goes. Time passes in this
 // model only when nothing that could be handed over waits (`hour`), so a message that waits for another conversation
-// is a deadlock too. With a pass that stops at `bad` statewalk check finds one (unprotected/outbox-drain-held-up.kdl), and
-// with a `bad` that nothing ends another (unprotected/outbox-drain-never-ends.kdl).
+// is a deadlock too. With a pass that stops at `bad` statewalk check finds one (variant `held-up`), and
+// with a `bad` that nothing ends another (variant `never-ends`).
 //
 // Driven: delivery.pending, delivery.accept and delivery.settle by hand; "forgets" empties the receiving daemon's record of ids,
 // and `bad` fails inside the receiving daemon's file.
@@ -150,3 +150,25 @@ machine "Time" {
 
 invariant "in-order" "m2 is Delivered => m1 in (Arrived, Delivered, Refused, GivenUp)"
 invariant "behind" "next is Delivered => bad is Ended"
+
+variant "unprotected" expect="deadlock" description="the message before is fixed when a message is sent, whatever becomes of it" {
+    change "fixture" from="two-conversations" to="two-messages-in-line"
+    remove "Second.ListedFree"
+    remove "Second.list" "requires" from="m1 in (Waiting, Arrived)"
+    remove "Second.listFree"
+    remove "Second.outOfOrder"
+    remove "Second.handFree"
+    remove "Bad"
+    remove "Next"
+    remove "Time"
+    remove "behind"
+}
+
+variant "held-up" expect="deadlock" description="a pass stops at the first message the other daemon fails on" {
+    change "Second.list" "requires" from="m1 in (Waiting, Arrived)" to="bad in (Waiting, Ended) and m1 in (Waiting, Arrived)"
+    change "Second.listFree" "requires" from="m1 in (Delivered, Refused, GivenUp)" to="bad in (Waiting, Ended) and m1 in (Delivered, Refused, GivenUp)"
+}
+
+variant "never-ends" expect="deadlock" description="nothing ends a message the other daemon fails on every time" {
+    remove "Bad.ends"
+}

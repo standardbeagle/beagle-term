@@ -142,3 +142,33 @@ machine "Result" {
 
 invariant "configured-is-shown" "(command is Configured and not (takeOut is Changing) and not (putBack is Changing)) => bar is Shown"
 invariant "taken-out-is-gone" "(command is Out and not (takeOut is Changing) and not (putBack is Changing)) => bar is Without"
+
+variant "unprotected" expect="configured-is-shown taken-out-is-gone" description="the bar is changed after the step that changes what is configured" {
+    remove "TakeOut.Waits"
+    remove "TakeOut.takesOut" "requires" from="result in (OnItsWay, Done)"
+    remove "TakeOut.leaves" "requires" from="result in (OnItsWay, Done)"
+    remove "TakeOut.takesOutBehind"
+    remove "TakeOut.leavesBehind"
+    change "TakeOut.takenOut" {
+        description "the item goes too"
+    }
+    remove "TakeOut.takenOut" "requires" from="not (putBack is Waits)"
+    remove "TakeOut.takenOut" "effect" instance="result" from="Waits"
+    remove "TakeOut.takenOutThenBack"
+    remove "PutBack.Waits"
+    change "PutBack.putsBack" "requires" from="takeOut is Done" to="takeOut in (Changing, Done)"
+    remove "PutBack.putsBackBehind"
+    remove "Result.Waits"
+    remove "Result.comesBehind"
+    change "Result.dropped" {
+        description "the run ends after its command was taken out"
+    }
+    change "Result.dropped" "requires" from="takeOut is Done" to="takeOut in (Changing, Done)"
+    remove "Result.landed" "requires" from="takeOut is Idle"
+    add "Result.landed" {
+        effect instance="bar" from="Without" to="Shown"
+    }
+    remove "Result.landedThenOut"
+    change "configured-is-shown" from="(command is Configured and not (takeOut is Changing) and not (putBack is Changing)) => bar is Shown" to="(command is Configured and not (takeOut is Changing) and not (putBack is Changing) and not (result is Landing)) => bar is Shown"
+    change "taken-out-is-gone" from="(command is Out and not (takeOut is Changing) and not (putBack is Changing)) => bar is Without" to="(command is Out and not (takeOut is Changing) and not (putBack is Changing) and not (result is Landing)) => bar is Without"
+}

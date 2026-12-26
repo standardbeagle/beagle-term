@@ -28,9 +28,9 @@
 // waiting runs the excess keeps out (unit tests: OveruseRule.KeptOut), a raise (only where tman cannot measure the host's
 // load), a busy agent (mailbox now, one typed nudge later), an agent on another host, nested runs, unattributed load.
 //
-// Unprotected (unprotected/overuse.kdl), being over a booking is reason enough to ask, as it was before: statewalk check finds
+// Unprotected, being over a booking is reason enough to ask, as it was before: statewalk check finds
 // detectNoAgent.
-// Unprotected (unprotected/overuse-anyone-answers.kdl), the model is checked without this rule: statewalk check
+// Unprotected (variant `anyone-answers`), the model is checked without this rule: statewalk check
 // finds strangerReplies.
 model "fleet-overuse"
 fixture "runner-a-one-run"
@@ -366,4 +366,23 @@ machine "Incident" {
     invariant "asked-says-why" "self in (AskedNoAgent, AskedUnanswered, AskedInHand, AskedKilled, AskedForUser) => escalated != ''"
     invariant "told-only-for-a-condition" "self in (Told, Replied, Killed, ToldSevere, RepliedSevere, KilledSevere) => need != ''"
     invariant "only-its-own-terminal-answers-for-a-run" "answeredBy == '' or answeredBy == 'agent'"
+}
+
+variant "unprotected" expect="the-user-is-asked-only-for-a-condition-or-by-the-agent" description="being over a booking is reason enough to ask the user, whether or not anything is harmed" {
+    change "Incident.detectNoAgent" "move" from="None" to="AskedNoAgent"
+    add "Incident.detectNoAgent" {
+        set "escalated" "'no-agent'"
+    }
+}
+
+variant "anyone-answers" expect="only-its-own-terminal-answers-for-a-run" description="the same model without the rule on who may answer" {
+    add "Incident" {
+        action "strangerReplies" description="a reply from a terminal that did not start the run, in this variant without the rule" {
+            move from="Told" to="Replied"
+            roles "stranger"
+            set "reply" "'finishing'"
+            set "answeredBy" "'stranger'"
+            no-route "agent" "user"
+        }
+    }
 }
