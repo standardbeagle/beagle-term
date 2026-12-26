@@ -6,7 +6,8 @@
 .DESCRIPTION
     Run only on a disposable runner (the hosted windows-latest VM of the wsman-remoting job). It
     changes machine-wide WinRM configuration, which on a developer's or a shared machine is theirs:
-      1. Enable-PSRemoting (the WinRM service, the HTTP listener on 5985, the default endpoints).
+      1. Enable-PSRemoting (the WinRM service, the HTTP listener on 5985, the default endpoints), in Windows PowerShell and in
+         PowerShell 7.
       2. A JEA-style restricted endpoint, BeagleTerm.Jea: RestrictedRemoteServer (NoLanguage) with
          only Get-Date added to what that session type exposes.
       3. An HTTPS listener on 5986 with a self-signed certificate for "localhost", which no trusted
@@ -28,6 +29,9 @@ if (-not $env:CI -and -not $env:GITHUB_ACTIONS) {
 
 Write-Host '== Enable-PSRemoting'
 Enable-PSRemoting -Force -SkipNetworkProfileCheck | Out-Null
+# PowerShell 7 registers its own endpoint, PowerShell.7, and leaves the stock one alone.
+pwsh -NoProfile -Command 'Enable-PSRemoting -Force -SkipNetworkProfileCheck -WarningAction SilentlyContinue | Out-Null'
+if ($LASTEXITCODE -ne 0) { throw 'PowerShell 7 could not register its endpoint' }
 Set-Service WinRM -StartupType Automatic
 Start-Service WinRM
 

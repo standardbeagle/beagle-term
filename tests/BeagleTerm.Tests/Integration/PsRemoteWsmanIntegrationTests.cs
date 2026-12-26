@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
@@ -8,6 +9,8 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.Services;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.PsRemote;
+using BeagleTerm.SessionServer.PtyHost;
+using BeagleTerm.SessionServer.RemoteTerminals;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.App;
 using BeagleTerm.Tests.Helpers;
@@ -104,6 +107,123 @@ public sealed class PsRemoteWsmanIntegrationTests
         Assert.Equal(3, objects.Count);
         Assert.All(objects, o => Assert.NotEmpty(o.Properties));
         _output.WriteLine(string.Join(", ", objects.Select(o => o.DisplayName)));
+    }
+
+    /// <summary>A real terminal there, in a holder process of its own, while the session server that opened it goes and another comes.</summary>
+    [SkippableTheory]
+    [InlineData("", 7)] // PowerShell 7 is there, and is taken without being named
+    [InlineData("&configuration=Microsoft.PowerShell", 5)]
+    public async Task ATerminalInItsHolder_OutlivesTheServerThatOpenedIt(string endpoint, int major)
+    {
+        RequireWsman();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(180));
+        async Task<string> ReadUntilAsync(HostPtyConnection terminal, string what)
+        {
+            var seen = new StringBuilder();
+            var buffer = new byte[4096];
+            while (!seen.ToString().Contains(what, StringComparison.Ordinal))
+            {
+                var n = await terminal.ReaderStream.ReadAsync(buffer, cts.Token);
+                Assert.True(n > 0, $"it ended ({terminal.State?.ToJsonString()}) after: {seen}");
+                seen.Append(Encoding.UTF8.GetString(buffer, 0, n));
+                terminal.Stored();
+            }
+            return seen.ToString();
+        }
+
+        var (first, info) = await RemoteHolderLauncher.ConnectAsync(Config(endpoint), Cred, mayCompile: major < 6, cts.Token);
+        _output.WriteLine($"PowerShell {info.PsVersion}, Windows build {info.WindowsBuild}, kept for {info.KeptForSeconds} s");
+        Assert.StartsWith($"{major}.", info.PsVersion);
+        var options = new Porta.Pty.PtyOptions { App = "cmd.exe", CommandLine = [], Cwd = @"C:\", Cols = 100, Rows = 30 };
+        var opened = await first.SpawnAsync(options, cts.Token, ownEnvironment: false);
+        // cmd puts the two halves together, so the echo of the typing is not taken for the answer.
+        opened.WriterStream.Write("set A=from-the-first& call echo it-is-%A%-server\r"u8);
+        await ReadUntilAsync(opened, "it-is-from-the-first-server");
+        var (session, at, holder) = (opened.Session, opened.Consumed, first.HostPid);
+        await first.DisposeAsync();
+
+        var (second, _) = await RemoteHolderLauncher.ConnectAsync(Config(endpoint), Cred, mayCompile: major < 6, cts.Token);
+        await using (second)
+        {
+            Assert.Equal(holder, second.HostPid);
+            var again = await second.AttachAsync(session, at, 0, cts.Token);
+            // The same cmd: it still has the variable.
+            again.WriterStream.Write("call echo still-%A%-server\r"u8);
+            await ReadUntilAsync(again, "still-from-the-first-server");
+            again.Resize(132, 43);
+            again.WriterStream.Write("mode con\r"u8);
+            await ReadUntilAsync(again, "132");
+            again.WriterStream.Write("exit 7\r"u8);
+            Assert.True(await Task.Run(() => again.WaitForExit(60_000)));
+            Assert.Equal(7, again.ExitCode);
+            again.Dispose();
+        }
+    }
+
+    [SkippableFact]
+    public async Task JeaEndpoint_RefusesATerminal_AndSaysWhy()
+    {
+        RequireWsman();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        var no = await Assert.ThrowsAsync<RemoteTerminalRefusedException>(() =>
+            RemoteHolderLauncher.ConnectAsync(Config($"&configuration={JeaEndpoint}"), Cred, mayCompile: true, cts.Token));
+        Assert.Contains($"endpoint {JeaEndpoint} runs only the commands", no.Message);
+    }
+
+    /// <summary>
+    /// What Windows PowerShell's compiler leaves there: asked for first, in a folder of its own, gone as soon as the terminal can
+    /// be opened; a crashed session's folder goes at the next connect, and nothing that is not ours.
+    /// </summary>
+    [SkippableFact]
+    public async Task CompilingInWindowsPowerShell_IsAskedFor_AndLeavesNoFile()
+    {
+        RequireWsman();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(180));
+        var stock = Config("&configuration=Microsoft.PowerShell");
+        string temp;
+        using (var runspace = await PsRemoteConnector.OpenAsync(stock, Cred, cts.Token))
+        using (var ask = System.Management.Automation.PowerShell.Create(runspace))
+            temp = Assert.Single(await ask.AddScript("[IO.Path]::GetTempPath()").InvokeAsync().WaitAsync(cts.Token)).ToString();
+
+        // No Windows process has the number 3, so these sessions are over.
+        var left = Directory.CreateDirectory(Path.Combine(temp, WsmanTarget.FolderPrefix + "3-1"));
+        var foreign = Directory.CreateDirectory(Path.Combine(temp, WsmanTarget.FolderPrefix + "3-2"));
+        var named = Directory.CreateDirectory(Path.Combine(temp, WsmanTarget.FolderPrefix + "notes"));
+        await File.WriteAllTextAsync(Path.Combine(left.FullName, "abcd1234.dll"), "", cts.Token);
+        await File.WriteAllTextAsync(Path.Combine(foreign.FullName, "letter.docx"), "", cts.Token);
+        var made = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var watch = new FileSystemWatcher(temp) { IncludeSubdirectories = true, InternalBufferSize = 64 * 1024 };
+        FileSystemEventHandler note = (_, e) => made.Enqueue(e.Name ?? "");
+        watch.Created += note;
+        try
+        {
+            watch.EnableRaisingEvents = true;
+            var question = await Assert.ThrowsAsync<RemoteTerminalRefusedException>(async () =>
+            {
+                await using var asking = new WsmanTarget(stock, Cred, mayCompile: false);
+                await asking.OpenAsync(cts.Token);
+            });
+            Assert.Equal(RemoteTerminalRefusedException.CompileNotAgreed, question.Reason);
+            Assert.DoesNotContain(made, name => name.EndsWith(".0.cs", StringComparison.OrdinalIgnoreCase));
+            Assert.True(left.Exists);
+
+            await using var target = new WsmanTarget(stock, Cred, mayCompile: true);
+            await target.OpenAsync(cts.Token);
+            await Task.Delay(TimeSpan.FromSeconds(1), cts.Token); // the watcher's last events
+            foreach (var name in made) _output.WriteLine(name);
+            var sources = made.Where(n => n.EndsWith(".0.cs", StringComparison.OrdinalIgnoreCase)).ToList();
+            Assert.NotEmpty(sources);
+            Assert.All(sources, n => Assert.StartsWith(WsmanTarget.FolderPrefix, n));
+            Assert.Equal([foreign.FullName, named.FullName],
+                Directory.GetDirectories(temp, WsmanTarget.FolderPrefix + "*").Order(StringComparer.Ordinal));
+            Assert.True(File.Exists(Path.Combine(foreign.FullName, "letter.docx")));
+        }
+        finally
+        {
+            watch.Created -= note;
+            foreach (var folder in new[] { left, foreign, named })
+                if (Directory.Exists(folder.FullName)) folder.Delete(recursive: true);
+        }
     }
 
     [SkippableFact]

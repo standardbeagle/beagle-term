@@ -1,0 +1,222 @@
+using System.Management.Automation;
+using System.Security;
+using System.Text;
+using System.Text.Json.Nodes;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.PtyHost;
+using BeagleTerm.PtyHost.Protocol;
+using BeagleTerm.SessionServer.PtyHost;
+using BeagleTerm.SessionServer.RemoteTerminals;
+using BeagleTerm.Tests.Helpers;
+using BeagleTerm.Utilities;
+using Porta.Pty;
+using Xunit;
+
+namespace BeagleTerm.Tests.PsRemote;
+
+/// <summary>
+/// The holder of remote terminals and the session servers that come and go, over its real pipe; the other computer is
+/// <see cref="FakeRemoteTarget"/>. Model: tests/Statewalk/models/checked/remote-terminal-holder.kdl.
+/// </summary>
+[Trait("Category", "Integration")]
+public sealed class RemoteHolderTests : IAsyncLifetime
+{
+    private const string Password = "not-a-real-password-71";
+    private static readonly PsRemoteTransportConfig Config = PsRemoteTransportConfig.ParseUri("psremote://user@host.example?transport=wsman");
+
+    private readonly ShortSocketDir _temp = ShortSocketDir.Create("rhold");
+    private readonly FakeRemoteTarget _target = new();
+    private readonly List<PSCredential?> _dialled = [];
+    private readonly List<bool> _agreed = [];
+    private RemoteTerminalSource _source = null!;
+    private BoundedLineLog _log = null!;
+    private Task _running = Task.CompletedTask;
+
+    private string Pipe => OperatingSystem.IsWindows() ? "bprt-test-" + Path.GetFileName(_temp.Path) : Path.Combine(_temp.Path, "p");
+    private string LogFile => Path.Combine(_temp.Path, "log");
+
+    public Task InitializeAsync()
+    {
+        _log = new BoundedLineLog(LogFile, "test", 1, 1);
+        _source = new RemoteTerminalSource(RemoteHolderKey.For(Config, "user"), _log.Write, (_, credential, mayCompile) =>
+        {
+            _dialled.Add(credential);
+            _agreed.Add(mayCompile);
+            return _target;
+        });
+        _running = new PtyHostServer(Pipe, _log, TimeSpan.FromSeconds(1), PtyHostProtocol.Version, RemoteHolderMain.Features, source: _source).RunAsync();
+        return Task.CompletedTask;
+    }
+
+    public async Task DisposeAsync()
+    {
+        // With no terminal and no session server it ends by itself.
+        (_target.Hold, _target.Broken) = (null, false);
+        foreach (var id in _target.Terminals.Keys.ToList()) await _target.KillAsync(id, CancellationToken.None);
+        if (!_running.IsCompleted && await PtyHostClient.ConnectAsync(Pipe, TimeSpan.FromSeconds(1), CancellationToken.None) is { } last)
+            await using (last)
+                foreach (var s in await last.ListAsync(CancellationToken.None))
+                    last.SendControl(new JsonObject { ["op"] = "close", ["session"] = s.Session });
+        await _running.WaitAsync(TestTimeouts.Hang);
+        await _source.DisposeAsync();
+        _log.Dispose();
+        _temp.Dispose();
+    }
+
+    private static PSCredential Credential()
+    {
+        var password = new SecureString();
+        foreach (var c in Password) password.AppendChar(c);
+        return new PSCredential("user", password);
+    }
+
+    private async Task<PtyHostClient> ServerAsync() =>
+        await PtyHostClient.ConnectAsync(Pipe, TestTimeouts.Hang, CancellationToken.None) ?? throw new IOException("no holder");
+
+    private async Task<(PtyHostClient, HostPtyConnection)> OpenAsync()
+    {
+        var server = await ServerAsync();
+        await RemoteHolderLauncher.OpenConnectionAsync(server, Config, Credential(), mayCompile: false, CancellationToken.None);
+        return (server, await server.SpawnAsync(Options, CancellationToken.None, ownEnvironment: false));
+    }
+
+    private static PtyOptions Options => new() { App = "cmd.exe", CommandLine = [], Cwd = "", Cols = 80, Rows = 24 };
+
+    private static async Task<string> ReadAsync(HostPtyConnection terminal, int bytes)
+    {
+        using var hang = TestTimeouts.HangToken();
+        var buffer = new byte[bytes];
+        await terminal.ReaderStream.ReadExactlyAsync(buffer, hang.Token);
+        return Encoding.UTF8.GetString(buffer);
+    }
+
+    private static Task Until(Func<bool> what) => EventWaiters.WaitForConditionAsync(what, TestTimeouts.Hang);
+
+    [Fact]
+    public async Task AServerThatGoes_LeavesTheTerminalToTheNextOne()
+    {
+        var (first, terminal) = await OpenAsync();
+        _target.Write("one ");
+        Assert.Equal("one ", await ReadAsync(terminal, 4));
+        await first.DisposeAsync();
+        _target.Write("two ");
+        await Task.Delay(TimeSpan.FromSeconds(2)); // longer than a holder without a terminal stays
+
+        await using var second = await ServerAsync();
+        var info = await RemoteHolderLauncher.OpenConnectionAsync(second, Config, Credential(), mayCompile: false, CancellationToken.None);
+        Assert.Equal(7200, info.KeptForSeconds);
+        var held = Assert.Single(await second.ListAsync(CancellationToken.None));
+        var again = await second.AttachAsync(held.Session, 4, 0, CancellationToken.None);
+        Assert.Equal("two ", await ReadAsync(again, 4));
+        again.WriterStream.Write("k"u8);
+        await Until(() => _target.Only.Typed.ToString() == "k");
+        Assert.Equal(1, _target.Opened);
+        Assert.Equal(1, _target.Starts);
+    }
+
+    [Fact]
+    public async Task WhatHappenedWhileNoServerWasThere_IsSaidToTheNextOne()
+    {
+        var (first, _) = await OpenAsync();
+        await first.DisposeAsync();
+        _target.Broken = true;
+        _target.Write("0123456789");
+        _target.Only.KeptFrom = 6;
+
+        await using var second = await ServerAsync();
+        var again = await second.AttachAsync(Assert.Single(await second.ListAsync(CancellationToken.None)).Session, 0, 0, CancellationToken.None);
+        Assert.Equal("6789", await ReadAsync(again, 4));
+        await Until(() => again.State?["missing"]?.GetValue<long>() == 6);
+    }
+
+    [Fact]
+    public async Task ALostTerminal_SaysWhy()
+    {
+        var (server, terminal) = await OpenAsync();
+        await using var _ = server;
+        _target.Found = false;
+        _target.Broken = true;
+        terminal.WriterStream.Write("k"u8);
+        Assert.True(terminal.WaitForExit((int)TestTimeouts.Hang.TotalMilliseconds));
+        Assert.Equal("lost", terminal.State!["link"]!.GetValue<string>());
+        Assert.False(terminal.HostLost);
+    }
+
+    [Fact]
+    public async Task WhileATerminalIsBeingOpened_TheHolderAnswers_AndStays()
+    {
+        var server = await ServerAsync();
+        await RemoteHolderLauncher.OpenConnectionAsync(server, Config, Credential(), mayCompile: false, CancellationToken.None);
+        var answer = new TaskCompletionSource();
+        _target.Hold = ("start", answer.Task);
+        var opening = server.SpawnAsync(Options, CancellationToken.None, ownEnvironment: false);
+        Assert.Empty(await server.ListAsync(CancellationToken.None));
+        await server.DisposeAsync();
+        await Assert.ThrowsAnyAsync<Exception>(() => opening);
+        await Task.Delay(TimeSpan.FromSeconds(2)); // longer than a holder without a terminal stays
+        Assert.False(_running.IsCompleted);
+        _target.Hold = null;
+        answer.SetResult();
+        await using var next = await ServerAsync();
+        await EventWaiters.WaitForConditionAsync(() => _target.Starts == 1, TestTimeouts.Hang);
+    }
+
+    [Fact]
+    public async Task ARefusal_ComesInItsOwnWords_AndNoPasswordIsWritten()
+    {
+        _target.RefuseOpen = new RemoteTerminalRefusedException(RemoteTerminalRefusedException.CompileRefused, "host refused it.");
+        await using var server = await ServerAsync();
+        var no = await Assert.ThrowsAsync<RemoteTerminalRefusedException>(() =>
+            RemoteHolderLauncher.OpenConnectionAsync(server, Config, Credential(), mayCompile: false, CancellationToken.None));
+        Assert.Equal(("host refused it.", RemoteTerminalRefusedException.CompileRefused), (no.Message, no.Reason));
+        Assert.Equal(Password, Assert.Single(_dialled)!.GetNetworkCredential().Password);
+        Assert.DoesNotContain(Password, await File.ReadAllTextAsync(LogFile));
+    }
+
+    [Fact]
+    public async Task CompilingThere_WaitsForAYes_AndCanBeAskedForAgain()
+    {
+        _target.RefuseOpen = new RemoteTerminalRefusedException(RemoteTerminalRefusedException.CompileNotAgreed, WsmanTarget.CompileQuestion("host"));
+        await using var server = await ServerAsync();
+        var question = await Assert.ThrowsAsync<RemoteTerminalRefusedException>(() =>
+            RemoteHolderLauncher.OpenConnectionAsync(server, Config, Credential(), mayCompile: false, CancellationToken.None));
+        Assert.Equal(RemoteTerminalRefusedException.CompileNotAgreed, question.Reason);
+
+        _target.RefuseOpen = null;
+        await RemoteHolderLauncher.OpenConnectionAsync(server, Config, Credential(), mayCompile: true, CancellationToken.None);
+        Assert.Equal([false, true], _agreed);
+    }
+
+    [Theory]
+    [InlineData("5.1.26100.1591", true)]
+    [InlineData("7.4.6", false)]
+    [InlineData("7.6.0-preview.2", false)]
+    [InlineData(null, true)]
+    public void OnlyWindowsPowerShell_WritesFilesToCompile(string? version, bool writes) =>
+        Assert.Equal(writes, WsmanTarget.WritesFiles(version));
+
+    [Fact]
+    public async Task AnotherConnection_IsNotServed()
+    {
+        await using var server = await ServerAsync();
+        var loose = Config with { UseSsl = true, SkipCaCheck = true };
+        var no = await Assert.ThrowsAsync<RemoteTerminalRefusedException>(() =>
+            RemoteHolderLauncher.OpenConnectionAsync(server, loose, Credential(), mayCompile: false, CancellationToken.None));
+        Assert.Equal("OtherConnection", no.Reason);
+        Assert.Empty(_dialled);
+    }
+
+    [Fact]
+    public void TheName_TellsConnectionsApart()
+    {
+        var key = RemoteHolderKey.For(Config, "user");
+        Assert.Equal(key, RemoteHolderKey.For(Config with { Hostname = "HOST.example", OpenTimeoutSeconds = 5 }, null));
+        PsRemoteTransportConfig[] others =
+        [
+            Config with { Hostname = "other.example" }, Config with { Port = 1 }, Config with { UseSsl = true }, Config with { SkipCaCheck = true },
+            Config with { SkipCnCheck = true }, Config with { SkipRevocationCheck = true }, Config with { ConfigurationName = "Other" }, Config with { Username = "x" },
+        ];
+        Assert.Equal(others.Length + 1, others.Select(o => RemoteHolderKey.For(o, null)).Append(key).Distinct().Count());
+        Assert.DoesNotContain("host", RemoteHolderKey.PipeName(key));
+    }
+}
