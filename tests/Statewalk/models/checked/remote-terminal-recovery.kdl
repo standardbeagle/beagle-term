@@ -6,7 +6,10 @@
 // is asked again every few seconds.
 //
 // Safety: a window is never told that a terminal is gone while it runs (`a-running-terminal-is-not-gone`): it would forget the
-// tile, and start its command again.
+// tile, and start its command again. What a silent holder leaves open is said of remote terminals only (`silence-is-its-own`):
+// a window that asks for a terminal of this computer gets its answer, and a live upgrade does not wait for the holder either.
+// The upgrade hands on what the server holds when it begins. A terminal adopted after that would end with the old server, so
+// none is (`none-behind-the-choice`); the next server asks the holder itself.
 //
 // Not modelled: which terminal is which when several holders use the same number, and a second server that holds some
 // (both in RemoteTerminalUpgradeTests or CrashRecoveryTests); the session it belongs to (remote-manager-upgrade.kdl).
@@ -52,6 +55,7 @@ machine "Look" {
         move from="Due" to="Read"
         move from="Unread" to="Read"
         roles "server"
+        requires "u is None"
         effect machine="Terminal" from="Left" to="Taken"
     }
 }
@@ -79,6 +83,67 @@ machine "Window" {
     }
 }
 
+machine "Here" {
+    state "Known" initial=#true terminal=#true observe="the server knows which terminals of this computer run"
+    state "Silent" observe="the PTY host, which holds them, has not answered since the crash"
+    instance "h"
+
+    action "hostSilent" environment=#true description="the PTY host does not answer in time either" {
+        move from="Known" to="Silent"
+        roles "server"
+        requires "k is Due"
+    }
+    action "hostAnswers" description="it answers, and the windows are told to ask again" {
+        move from="Silent" to="Known"
+        roles "server"
+        effect machine="LocalWindow" from="Unsure" to="Idle"
+    }
+}
+
+machine "LocalWindow" {
+    state "Idle" initial=#true terminal=#true observe="it has not asked for a terminal of this computer"
+    state "Answered" terminal=#true observe="told what is so: it is there, or it is gone"
+    state "Unsure" observe="told that it may still run"
+    instance "l"
+
+    action "hearsWhatIsSo" description="it asks, and the server knows" {
+        move from="Idle" to="Answered"
+        roles "server"
+        requires "h is Known"
+        requires "not (k is Due)"
+    }
+    action "hearsUnsure" description="it asks, and the server can't say" {
+        move from="Idle" to="Unsure"
+        roles "server"
+        requires "h is Silent"
+        requires "not (k is Due)"
+    }
+    action "asksOnce" description="Retry" {
+        move from="Answered" to="Idle"
+        move from="Unsure" to="Idle"
+        roles "user"
+    }
+}
+
+machine "Upgrade" {
+    state "None" initial=#true terminal=#true observe="one server runs"
+    state "Chosen" observe="a live upgrade has begun, and has chosen the terminals it hands on"
+    instance "u"
+
+    action "begin" environment=#true description="an update, while the holder is silent" {
+        move from="None" to="Chosen"
+        roles "server"
+        requires "k is Unread"
+        requires "h is Known"
+    }
+    action "over" description="the next server serves, and has the holder still to ask; or the upgrade is called off, and this one has" {
+        move from="Chosen" to="None"
+        roles "server"
+    }
+}
+
+invariant "silence-is-its-own" "l is Unsure => h is Silent"
+invariant "none-behind-the-choice" "u is Chosen => t in (Left, Ended)"
 invariant "a-running-terminal-is-not-gone" "w is Gone => t is Ended"
 
 variant "asks-only-the-pty-host" expect="a-running-terminal-is-not-gone" description="the next server asks the program that holds this computer's terminals, and no other" {
@@ -87,4 +152,12 @@ variant "asks-only-the-pty-host" expect="a-running-terminal-is-not-gone" descrip
 
 variant "silent-counts-as-empty" expect="a-running-terminal-is-not-gone" description="a holder that does not answer is taken for one that is gone" {
     change "Window.hearsGone" "requires" from="k in (None, Read)" to="not (k is Due)"
+}
+
+variant "silence-counts-for-all" expect="silence-is-its-own" description="while a holder is silent, any terminal the server does not have may still run" {
+    change "LocalWindow.hearsUnsure" "requires" from="h is Silent" to="h is Silent or k is Unread"
+}
+
+variant "adopts-during-an-upgrade" expect="none-behind-the-choice" description="a holder that answers late is taken over although the upgrade has begun" {
+    remove "Look.read" "requires" from="u is None"
 }

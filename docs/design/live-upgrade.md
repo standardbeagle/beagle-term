@@ -773,7 +773,12 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   carries the terminal's tokens). Only the holder can write it.
 - **A terminal on another computer** has its note in the holder of its connection, a program that outlives
   the daemon as the PTY host does. The next daemon asks every holder that runs, once before it serves; one
-  that does not answer is asked again while it serves, and until then counts as still running. The session
+  that does not answer is asked again while it serves, and until then counts as still running. That is said
+  of remote terminals only (`remoteIds` and `unnamedRemote` in `stillRunning`), and nothing else waits for a
+  holder: no request, no terminal of this computer, no live upgrade. The daemon after an upgrade says
+  `unnamedRemote` from its start when a holder runs, until it has asked them all, 30 s later. An upgrade that
+  hands on a remote terminal asks its holder first, and is refused before anything is frozen when that is
+  silent. Once an upgrade has begun no terminal is adopted: it would end with the old daemon. The session
   waits for the user to sign in again. A daemon older than this asks no holder: those terminals run on
   until a newer one starts. Model: `tests/Statewalk/models/checked/remote-terminal-recovery.kdl`.
 - **When it is written.** Once a second, for a terminal whose description changed. The screen is
@@ -804,7 +809,7 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   is empty the window retires none of the old daemon's session managers, and asks again every ten seconds.
 - **A host that runs and does not answer at all** (it holds its lock file) is the same case for everything
   in it. Until it answers, a terminal the daemon does not know "may still be running", never "not found".
-  No live upgrade starts while anything is left: a successor looks for nothing it was not handed.
+  No live upgrade starts while anything of this computer is left: a successor waits for nothing it was not handed.
 - **The host answers however many terminals it has.** Each quiet one keeps a pool thread on Windows, and the
   pool starts with one per core: with more terminals than cores, requests went unanswered for 10 to 30 s.
   A host that was already running keeps its old limit until it ends.
