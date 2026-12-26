@@ -49,7 +49,7 @@ machine "Upgrade" {
     action "handOver" description="the terminal goes over with its pidfd, or with the code the old daemon has: a program already collected has no pidfd to open, so its code is waited for (PtyExitTracker.CodeToHand)" {
         move from="Old" to="HandedOver"
         roles "daemon"
-        requires "o is Open and (not (r is Collected) or w is Heard)" bound=#true
+        requires "o is Open and (h is Free or r is Collected) and (not (r is Collected) or w is Heard)" bound=#true
     }
     action "handOverBare" description="no pidfd can be opened, and the code is not waited for" {
         move from="Old" to="HandedBare"
@@ -69,6 +69,20 @@ machine "Upgrade" {
     action "leave" {
         move from="HandedOver" to="Gone"
         roles "daemon"
+    }
+}
+
+machine "Handles" {
+    state "Free" initial=#true terminal=#true observe="a pidfd can be opened"
+    state "Short" terminal=#true observe="it cannot: too many files are open"
+    instance "h"
+
+    action "runShort" environment=#true description="something else takes the last descriptors" {
+        move from="Free" to="Short"
+        requires "u is Old" bound=#true
+    }
+    action "freeAgain" environment=#true {
+        move from="Short" to="Free"
     }
 }
 
