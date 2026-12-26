@@ -24,20 +24,25 @@ internal static class ShippedPsBashModule
     internal static string Stamp => typeof(ModuleExtractor).Module.ModuleVersionId.ToString("N");
 
     /// <summary>The module in <paramref name="appFolder"/>, or null when it is not there, not whole, or belongs to another ps-bash.</summary>
-    public static string? Find(string appFolder)
+    /// <param name="whyNot">Set when the answer is null: what the log says about the unpacking that follows.</param>
+    public static string? Find(string appFolder, out string? whyNot)
     {
         var folder = Path.Combine(appFolder, Folder);
+        whyNot = null;
         try
         {
-            var stamp = File.ReadAllLines(Path.Combine(folder, StampFile));
-            return stamp.Length > 1 && stamp[0] == Stamp && stamp.Skip(1).Append(ModuleFile).All(f => File.Exists(Path.Combine(folder, f)))
-                ? Path.Combine(folder, ModuleFile)
-                : null;
+            if (!Directory.Exists(folder))
+                whyNot = $"the app folder has no {Folder} folder";
+            else if (File.ReadAllLines(Path.Combine(folder, StampFile)) is not { Length: > 1 } stamp || stamp[0] != Stamp)
+                whyNot = $"the {Folder} folder belongs to another ps-bash";
+            else if (stamp.Skip(1).Append(ModuleFile).FirstOrDefault(f => !File.Exists(Path.Combine(folder, f))) is { } missing)
+                whyNot = $"the {Folder} folder lacks {missing}";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return null;
+            whyNot = $"{Folder}/{StampFile} cannot be read ({ex.GetType().Name})";
         }
+        return whyNot is null ? Path.Combine(folder, ModuleFile) : null;
     }
 
     /// <summary>

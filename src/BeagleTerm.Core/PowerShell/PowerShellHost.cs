@@ -68,7 +68,10 @@ public sealed class PowerShellHost : IDisposable
     {
         try
         {
-            return (ShippedPsBashModule.Find(AppContext.BaseDirectory) ?? ModuleExtractor.ExtractEmbedded(), null);
+            if (ShippedPsBashModule.Find(AppContext.BaseDirectory, out var whyNot) is { } shipped) return (shipped, null);
+            // Said before it is tried: a company's rules can block what is unpacked, and then this line names the cause.
+            StageLogger?.Invoke($"ps-bash module: unpacking to the temporary folder, because {whyNot}");
+            return (ModuleExtractor.ExtractEmbedded(), null);
         }
         catch (Exception ex)
         {
