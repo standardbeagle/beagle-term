@@ -19,14 +19,13 @@ internal static class ScriptRunner
             return 2;
         }
 
-        var scriptContent = await File.ReadAllTextAsync(scriptPath);
+        // PowerShell opens a .ps1 itself: $PSScriptRoot and line numbers are the script's, and a script policy judges the file.
+        var command = Path.GetExtension(scriptPath).Equals(".ps1", StringComparison.OrdinalIgnoreCase)
+            ? $"& '{CodeGeneration.EscapeSingleQuotedStringContent(Path.GetFullPath(scriptPath))}'"
+            : await File.ReadAllTextAsync(scriptPath);
         var hadError = false;
 
         using var host = new PowerShellHost("script-runner");
-
-        // Under a script policy PowerShell judges the file itself: a refused one doesn't run, an approved one isn't limited.
-        if (host.LanguageLimit is not null && Path.GetExtension(scriptPath).Equals(".ps1", StringComparison.OrdinalIgnoreCase))
-            scriptContent = $"& '{CodeGeneration.EscapeSingleQuotedStringContent(Path.GetFullPath(scriptPath))}'";
 
         // Set location to the script's directory so relative paths work
         var scriptDir = Path.GetDirectoryName(Path.GetFullPath(scriptPath));
@@ -68,7 +67,7 @@ internal static class ScriptRunner
             }
             host.SayLimitOnce(OnOutput);
             await host.ExecuteAsync(
-                scriptContent,
+                command,
                 OnOutput,
                 obj =>
                 {
