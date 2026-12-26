@@ -17,6 +17,9 @@ bctl service stop lane-docs      # stays stopped until: bctl service start lane-
 declares the same service; without `--restart`, `op start --service` still starts a plain operation that nothing brings back.
 Agents have the MCP tools `service_list`, `service_add` and `service_control`. The window's list is not there yet.
 
+A change is made on the service's own host. From another one only `bctl service list --host` works. `--replace` changes a
+service, and a copy that runs goes on as it was until `bctl service restart`.
+
 ## The file
 
 `services.kdl` is in the session server's data directory (`~/.config/beagleterm/` for the installed app), one per instance.
