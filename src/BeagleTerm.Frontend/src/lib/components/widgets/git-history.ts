@@ -4,7 +4,7 @@
  */
 import { leads, titleOf, type Plan, type Texts } from './history-edit';
 
-export type RowOutcome = 'same' | 'replayed' | 'already-there' | 'dropped' | 'empty' | 'conflict' | 'unknown';
+export type RowOutcome = 'same' | 'replayed' | 'known' | 'already-there' | 'dropped' | 'empty' | 'conflict' | 'unknown';
 
 export interface HistoryRow {
   hash: string;
@@ -56,7 +56,7 @@ export interface HistoryPreview {
   draft: HistoryDraft | null;
 }
 
-const OUTCOMES: readonly string[] = ['same', 'replayed', 'already-there', 'dropped', 'empty', 'conflict', 'unknown'];
+const OUTCOMES: readonly string[] = ['same', 'replayed', 'known', 'already-there', 'dropped', 'empty', 'conflict', 'unknown'];
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
@@ -190,15 +190,15 @@ export function textsOf(p: HistoryPreview | null, plan: Plan): Texts {
 /** One cell per fact. Only the facts that are true get one. */
 export function barCells(p: HistoryPreview): Cell[] {
   const cells: Cell[] = [];
-  const conflict = p.rows.find((r) => r.outcome === 'conflict');
-  // Only the first conflict is known: what comes after it depends on the answer.
+  const conflicts = resultRows(p).filter((r) => r.outcome === 'conflict').length;
+  // What comes after a conflict can depend on the answer, and then may ask something of its own.
   const later = p.rows.some((r) => r.outcome === 'unknown');
-  cells.push(conflict
-    ? { id: 'conflicts', label: 'Conflicts', value: later ? 'At least 1' : '1', tone: 'warn' }
+  cells.push(conflicts
+    ? { id: 'conflicts', label: 'Conflicts', value: later ? `At least ${conflicts}` : `${conflicts}`, tone: 'warn' }
     : { id: 'conflicts', label: 'Conflicts', value: 'None', tone: 'good' });
   cells.push({
     id: 'files', label: 'Final files', tone: 'plain',
-    value: p.files === null ? 'Known after the conflict' : p.fileCount === 0 ? 'The same as now' : `${count(p.fileCount, 'file')} changed`,
+    value: p.files === null ? 'Known after the conflict' : p.fileCount === 0 ? (conflicts ? 'The same as now, whatever the answer' : 'The same as now') : `${count(p.fileCount, 'file')} changed`,
   });
   const open = p.changedFiles + p.untrackedFiles;
   if (open) cells.push({ id: 'uncommitted', label: 'Not committed', value: count(open, 'file'), tone: 'plain' });
@@ -222,7 +222,7 @@ export interface ResultRow { hash: string; subject: string; reworded: boolean; s
 export interface Join { hash: string; from: number; to: number; outcome: ResultOutcome }
 
 /** The worst one speaks for the whole commit. */
-const WORST: readonly RowOutcome[] = ['conflict', 'unknown', 'replayed', 'same', 'empty', 'already-there', 'dropped'];
+const WORST: readonly RowOutcome[] = ['conflict', 'unknown', 'known', 'replayed', 'same', 'empty', 'already-there', 'dropped'];
 
 /** Oldest first. A plan the preview does not answer for yet has every commit `updating`. */
 export function resultRows(p: HistoryPreview, plan: Plan = p.plan): ResultRow[] {
@@ -287,7 +287,7 @@ export function foldRuns(columns: Columns, stays: (hash: string) => boolean): { 
     const has = (o: ResultOutcome) => rows.some((r) => r.outcome === o);
     const run: Run = {
       hash: rows[0].hash, hashes: rows.map((r) => r.hash), newest: rows[0].subject, oldest: rows.at(-1)!.subject,
-      outcome: has('updating') ? 'updating' : has('unknown') ? 'unknown' : has('replayed') ? 'replayed' : 'same',
+      outcome: has('updating') ? 'updating' : has('unknown') ? 'unknown' : has('known') ? 'known' : has('replayed') ? 'replayed' : 'same',
     };
     for (const hash of run.hashes) runs.set(hash, run);
   }
@@ -322,6 +322,7 @@ export function outcomeText(r: { outcome: ResultOutcome; conflictFiles: string[]
   switch (r.outcome) {
     case 'same': return 'not changed';
     case 'replayed': return 'no conflict';
+    case 'known': return 'no question: files as in your history now';
     case 'already-there': return `already in ${base}, left out`;
     case 'dropped': return 'dropped';
     case 'empty': return 'nothing left of it, so no commit';
