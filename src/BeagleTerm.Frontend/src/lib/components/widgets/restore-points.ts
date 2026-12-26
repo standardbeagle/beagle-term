@@ -52,22 +52,23 @@ export function goBackBlocked(list: RestorePoints, point: RestorePoint): string 
   if (list.inProgress) return applyRefusalText('in-progress');
   if (list.branch !== point.branch || !list.head) return `You are not on ${point.branch} now.`;
   if (list.head === point.hash) return `${point.branch} is on these commits now.`;
-  return point.sameFiles ? null : CHANGES_FILES;
+  return null;
 }
-
-const CHANGES_FILES = 'Going back would change files on disk, which BeagleTerm cannot do yet.';
 
 /** What to confirm before going back. */
 export function goBackHint(point: RestorePoint): string {
+  const files = point.sameFiles ? '' : ' git changes the files on disk to that version. If your own uncommitted work is in the way, git stops before it changes anything.';
   // It can be ahead of the branch, after an earlier way back.
-  if (point.leaving === 0) return `No commit leaves ${point.branch}. A new restore point keeps where it is now.`;
+  if (point.leaving === 0) return `No commit leaves ${point.branch}. A new restore point keeps where it is now.${files}`;
   const leaving = point.leaving === null ? 'The commits it has now' : count(point.leaving, 'commit');
-  return `${leaving} will leave ${point.branch}. A new restore point keeps ${point.leaving === 1 ? 'it' : 'them'}.`;
+  return `${leaving} will leave ${point.branch}. A new restore point keeps ${point.leaving === 1 ? 'it' : 'them'}.${files}`;
 }
 
 export function goBackRefusalText(refusal: string): string {
   switch (refusal) {
-    case 'changes-files': return CHANGES_FILES;
+    case 'stopped-halfway':
+      return 'git stopped while it changed files on disk. The branch was not moved. Preview rebase in the Branches tab names the files and says what you can do.';
+    case 'changes-files': return 'Going back would change files on disk, which the session server of this host cannot do yet.';
     case 'branch-moved': return 'Nothing was changed: the branch has moved since this list was read. The list is up to date again now.';
     case 'nothing-to-apply': return 'The branch is on these commits already.';
     case 'no-restore-point': return 'Nothing was changed: this restore point is gone.';

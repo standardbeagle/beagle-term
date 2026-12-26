@@ -117,6 +117,8 @@ public sealed class GitOutputBoundsTests
     [InlineData(GitCapabilityMethods.RebaseAbort)]
     [InlineData(GitCapabilityMethods.CherryPick)]
     [InlineData(GitCapabilityMethods.Merge)]
+    [InlineData(GitCapabilityMethods.HistoryApply)]
+    [InlineData(GitCapabilityMethods.HistoryGoBack)]
     public void AnOperationThatWritesCommits_HasNoDeadline(string method)
         => Assert.Null(new GitProxy(new NeverRespondingBridge()).TimeoutFor(method));
 
@@ -137,7 +139,8 @@ public sealed class GitOutputBoundsTests
     [InlineData("cherry-pick", "abc")]
     [InlineData("merge", "main")]
     [InlineData("pull", "--rebase")]
-    public void GitThatWritesCommits_IsNeverKilledForTakingLong(params string[] args)
+    [InlineData("checkout", "-B")]
+    public void GitThatWritesCommitsOrFiles_IsNeverKilledForTakingLong(params string[] args)
         => Assert.Null(GitServiceBase.TimeoutFor(args));
 
     [Fact]

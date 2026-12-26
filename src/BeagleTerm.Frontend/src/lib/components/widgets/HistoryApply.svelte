@@ -2,7 +2,7 @@
   /** Apply and the way back. The host does it only for exactly the result on screen, and nothing otherwise. */
   import type { GitClient } from '$lib/stores/git';
   import type { HistoryPreview } from './git-history';
-  import { appliedText, applyLabel, applyRefusalText, blockedText, extractApplied, type Applied } from './history-apply';
+  import { appliedText, applyHint, applyLabel, applyRefusalText, blockedText, extractApplied, yoursText, type Applied } from './history-apply';
 
   interface Props {
     preview: HistoryPreview;
@@ -22,6 +22,7 @@
 
   let working = $state(false);
   let problem = $state<string | null>(null);
+  let gitSaid = $state<string | null>(null);
   let done = $state.raw<{ applied: Applied; wentBack: boolean } | null>(null);
 
   const blocked = $derived(blockedText(preview) ?? (writing ? 'Save or cancel the message you are writing first.' : null));
@@ -32,12 +33,15 @@
 
   async function send(method: string, params: Record<string, unknown>, wentBack: boolean): Promise<void> {
     working = true;
-    problem = null;
+    problem = gitSaid = null;
     const outcome = await client.call<Record<string, unknown>>(method, params);
     working = false;
     if (outcome.ok) {
       const reply = extractApplied(outcome.value);
-      if ('refusal' in reply) problem = applyRefusalText(reply.refusal);
+      if ('refusal' in reply) {
+        problem = applyRefusalText(reply.refusal);
+        gitSaid = reply.message;
+      }
       else done = { applied: reply, wentBack };
     } else {
       // It can have been done all the same: only the answer is missing.
@@ -60,10 +64,10 @@
   }
 </script>
 
-{#if problem}<div class="problem" role="alert">{problem}</div>{/if}
+{#if problem}<div class="problem" role="alert">{problem}{#if gitSaid}<pre>{gitSaid}</pre>{/if}</div>{/if}
 {#if shown}
   <div class="done" role="status">
-    <span>{appliedText(shown.applied, shown.wentBack)} Your files and uncommitted changes are as you left them.</span>
+    <span>{appliedText(shown.applied, shown.wentBack)} {yoursText(shown.applied)}</span>
     <button type="button" disabled={!canGoBack} title="Put the branch back on the commits it had before" onclick={goBack}>
       {shown.wentBack ? 'Apply it again' : 'Go back to the earlier commits'}
     </button>
@@ -71,7 +75,7 @@
 {/if}
 <div class="apply">
   <button type="button" class="primary" disabled={!canApply} onclick={apply}>{working ? 'Working…' : applyLabel(preview, after)}</button>
-  <span>{blocked ?? 'Nothing has been changed yet. Apply moves your branch and changes no file.'}</span>
+  <span>{blocked ?? applyHint(preview)}</span>
 </div>
 
 <style>
@@ -79,6 +83,7 @@
   .apply, .done { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 10px; }
   .apply span { color: var(--text-muted); }
   .done, .problem { padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; }
+  pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .problem { margin-bottom: 10px; border-color: var(--intent-warning); }
   button {
     background: var(--surface-raised);
