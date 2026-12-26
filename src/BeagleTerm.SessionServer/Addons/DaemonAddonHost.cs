@@ -13,7 +13,7 @@ internal sealed class DaemonAddonHost(
     OperationStore operations,
     Func<Func<Func<string, object, Task<JsonElement>>, Task<string>>, Task<string>> withSelfClient,
     Func<bool> stopping,
-    Func<bool> draining,
+    Func<string?> draining,
     Posts.HostNotices notices,
     Shutdown.ShutdownLedger? ledger,
     StatusItems.StatusItemStore statusItems,
@@ -30,11 +30,25 @@ internal sealed class DaemonAddonHost(
     private readonly AddonStarts _starts = new();
 
     public IServiceRunner? Runner => processes.ServiceRuns;
+    public bool IsRun(string processId) => processes.IsTmanRun(processId);
 
-    /// <summary>The record of the program as a whole, else the newest of its parts'.</summary>
+    /// <summary>A part that waits for the user, else one in error, else the program as a whole, else its newest part.</summary>
     public ProgramStatusRecord? WordOf(string processId) =>
         processes.TryGetLiveProcess(processId, out var managed) && managed.ProgramStatus is { Count: > 0 } records
-            ? (records.FirstOrDefault(r => r.Record.Id is null) ?? records.MaxBy(r => r.Record.UpdatedAt))!.Record : null;
+            ? records.OrderBy(r => r.Record switch
+                {
+                    { State: ProgramStatusProtocol.Blocked } => 0,
+                    { State: ProgramStatusProtocol.Error } => 1,
+                    { Id: null } => 2,
+                    _ => 3,
+                }).ThenByDescending(r => r.Record.UpdatedAt).First().Record : null;
+
+    public void ForgetWords(string processId, DateTimeOffset until)
+    {
+        if (processes.TryGetLiveProcess(processId, out var managed)) managed.ForgetSaidUntil(until.UtcDateTime);
+    }
+
+    public void KeepOutside(IReadOnlySet<string> tags) => processes.UntagOutsideServices(t => !tags.Contains(t));
 
     public string MachineName => Posts.PostRpcHandler.HostName();
     public string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -73,19 +87,20 @@ internal sealed class DaemonAddonHost(
             Environment.GetEnvironmentVariable("PATHEXT"));
 
     public Task<string> SpawnAsync(string name, string program, string[] args, string? cwd, string tag, AddonBooking? booking,
-        IReadOnlyList<string> secrets, CancellationToken ct, bool once = false) =>
-        _starts.RunAsync(tag, () => draining()
+        IReadOnlyList<string> secrets, CancellationToken ct, bool once = false,
+        bool comesBack = false) =>
+        _starts.RunAsync(tag, () => draining() is var plan && plan is not null && !comesBack
                 ? throw new AddonStartDeferred("the session server is draining for a replace")
-                : StartAsync(name, program, args, cwd, tag, booking, secrets),
+                : StartAsync(name, program, args, cwd, tag, booking, secrets, plan),
             pid => processes.TryGetLiveProcess(pid, out _), StartWait, ct, once);
 
-    private Task<string> StartAsync(string name, string program, string[] args, string? cwd, string tag, AddonBooking? booking, IReadOnlyList<string> secrets) =>
+    private Task<string> StartAsync(string name, string program, string[] args, string? cwd, string tag, AddonBooking? booking, IReadOnlyList<string> secrets, string? plan) =>
         // One daemon client for the connect and the spawn, let go of afterwards (released, not ended).
         withSelfClient(async call =>
         {
             // Said here: a terminal opened for a folder that is not there would run it somewhere else.
             if (cwd is not null && !Directory.Exists(cwd)) throw new InvalidOperationException("its folder is not on this host");
-            var connected = await call("sm.connect", new { connectionKind = "local", sessionKey = SessionKey }).ConfigureAwait(false);
+            var connected = await call("sm.connect", new { connectionKind = "local", sessionKey = SessionKey, drainOverride = plan }).ConfigureAwait(false);
             var sessionManagerId = connected.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
             if (string.IsNullOrEmpty(sessionManagerId)) throw new InvalidOperationException("no session manager");
             var request = new Dictionary<string, object?>
@@ -100,6 +115,7 @@ internal sealed class DaemonAddonHost(
                 // Not under a job-control parent: a stop nobody resumes would freeze it (as for bctl op start).
                 ["jobControl"] = false,
             };
+            if (plan is not null) request[DrainPolicy.OverrideParam] = plan;
             if (secrets.Count > 0) request["secrets"] = secrets;
             if (booking is not null)
             {
@@ -158,7 +174,7 @@ internal sealed class DaemonAddonHost(
         await managed.TerminateAsync(grace: grace).ConfigureAwait(false);
     }
 
-    public void Notice(string name, string? title, string body) => notices.Addon(name, title, body, prefix: NoticePrefix);
+    public void Notice(string name, string? title, string body, bool amend = false) => notices.Addon(name, title, body, prefix: NoticePrefix, amend: amend);
 
     private string NoticePrefix => kind.HasRules ? Posts.HostNotices.ServiceKeyPrefix : Posts.HostNotices.AddonKeyPrefix;
 

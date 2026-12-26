@@ -503,7 +503,8 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
     turnStartedAt: typeof p.turnStartedAt === 'number' && p.turnStartedAt > 0 ? p.turnStartedAt : state === 'working' ? prev?.turnStartedAt ?? null : null,
     status: str(p.status),
     unread: unreadOf(p.mail) ?? 0,
-    ...(p.service === true || prev?.service ? { service: true } : {})
+    // Absent: an older daemon, or a push that does not say; false takes it back.
+    ...((typeof p.service === 'boolean' ? p.service : prev?.service) ? { service: true } : {})
   };
 }
 

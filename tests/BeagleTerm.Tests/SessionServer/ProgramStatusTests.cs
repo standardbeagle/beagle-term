@@ -656,6 +656,24 @@ public class ProgramStatusProcessTests
         await FeedAndSettle(service, Osc("7501;state=blocked:kind=question:msg=" + M("Which branch?")));
         Assert.Equal(("needs-input", "Which branch?"),
             service.Proc.CurrentActivity(DateTime.UtcNow.AddMinutes(1)) is { } v ? (v.State, v.Evidence) : default);
+
+        // The copy that asked has ended and another runs in its terminal; what that one says stands.
+        var asked = Assert.Single(service.Proc.ProgramStatus).Record.UpdatedAt;
+        service.Proc.ForgetSaidUntil(asked.AddTicks(-1));
+        Assert.Single(service.Proc.ProgramStatus);
+        service.Proc.ForgetSaidUntil(asked);
+        Assert.Empty(service.Proc.ProgramStatus);
+    }
+
+    [Fact]
+    public void AGuessMadeBefore_IsNotShown_OnceItIsAService()
+    {
+        var rig = Make("claude", "p-guessed");
+        rig.Proc.SetInferredStatus(new BeagleTerm.SessionServer.StateSummary.InferredStatus(
+            BeagleTerm.SessionServer.StateSummary.InferredStatus.NeedsInput, "Which one?", DateTime.UtcNow, "test"), rig.Proc.AnswersRead);
+        Assert.NotNull(rig.Proc.CurrentSurface().Inferred);
+        rig.Proc.IsService = true;
+        Assert.Null(rig.Proc.CurrentSurface().Inferred);
     }
 
     private static IEnumerable<string?> Ids(Rig rig) => rig.Proc.ProgramStatus.Select(v => v.Record.Id);
@@ -831,6 +849,22 @@ public class ProgramStatusProcessTests
         await FeedAndSettle(rig, Osc("7501;state=blocked:kind=question:msg=" + M("Name?")));
         rig.Proc.WriteInput(Convert.ToBase64String("bob"u8.ToArray()), fromUser: true);
         Assert.Equal("blocked", Assert.Single(rig.Proc.ProgramStatus).Record.State);
+    }
+
+    [Fact]
+    public async Task BecomingAService_AndNoLongerBeingOne_IsNewsOnTheActivityPush()
+    {
+        var rig = Make();
+        await FeedAndSettle(rig, Osc("7501;state=working:app=deploy"));
+        foreach (var service in new[] { false, true, false })
+        {
+            rig.Proc.IsService = service;
+            rig.Pub.Poll(DateTime.UtcNow);
+            await EventWaiters.WaitForConditionAsync(
+                () => Sent(rig.Sink, "process.activity").LastOrDefault() is { ValueKind: JsonValueKind.Object } e
+                    && e.GetProperty("params").GetProperty("service").GetBoolean() == service,
+                TestTimeouts.Hang);
+        }
     }
 
     [Fact]

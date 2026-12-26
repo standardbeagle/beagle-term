@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
-   * The services of every connected host as one quiet line at the bottom of the dock, `Background · 14 running`, which
-   * opens their list. Programs meant to stay on are no work in progress: no ring, no motion and no clock here. One that
+   * The services of every connected host as one quiet line at the bottom of the dock, or in the status bar while there
+   * is no dock: `Background · 14 running`. It opens their list. Programs meant to stay on are no work in progress: no ring, no motion and no clock here. One that
    * waits for the user, or keeps crashing, is under Needs you like anything else; the line does not repeat it.
    */
   import { services } from '$lib/stores/services.svelte';
@@ -10,12 +10,14 @@
 
   interface Props {
     /** The dock is an icon or a strip wide: only the count is drawn. */
-    tight: boolean;
+    tight?: boolean;
+    /** In the status bar. */
+    bar?: boolean;
     /** The dock's box: the list stands beside it. */
-    dock: () => DOMRect | undefined;
+    dock?: () => DOMRect | undefined;
   }
 
-  let { tight, dock }: Props = $props();
+  let { tight = false, bar = false, dock = () => undefined }: Props = $props();
 
   let open = $state(false);
   let button = $state<HTMLButtonElement | undefined>(undefined);
@@ -30,11 +32,12 @@
 </script>
 
 {#if services.list.length > 0}
-  <button type="button" class="services-line" class:tight bind:this={button} data-testid="services-line"
+  <button type="button" class={bar ? 'status-btn' : 'services-line'} class:tight bind:this={button} data-testid="services-line"
     aria-haspopup="dialog" aria-expanded={open} aria-label={line} title={tight ? line : undefined}
     onclick={() => { open = !open; if (open) void services.refresh(); }}>{tight ? runningCount(services.list) : line}</button>
-  {#if open}<ServicesPanel {dock} onClose={close} />{/if}
 {/if}
+<!-- Apart from the line: a list whose last host has just gone says so, and does not come back by itself. -->
+{#if open}<ServicesPanel {dock} onClose={close} onShown={() => (open = false)} />{/if}
 
 <style>
   /* As wide as the columns over it, never wider: it must not hold the dock open. */

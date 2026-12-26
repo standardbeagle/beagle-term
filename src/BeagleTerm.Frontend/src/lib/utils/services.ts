@@ -23,6 +23,8 @@ export interface ServiceRow {
   about: string | null;
   processId: string | null;
   startedAt: string | null;
+  /** The copy that runs was started because the one before it had ended by itself. */
+  restarted: boolean;
   retryAt: string | null;
   lastError: string | null;
   lastErrorAt: string | null;
@@ -44,7 +46,7 @@ export function parseServices(raw: unknown): ServiceRow[] {
     const says = o.says && typeof o.says === 'object' ? (o.says as Record<string, unknown>) : null;
     return [{
       name, state, command: text(o.command) ?? '', enabled: o.enabled !== false, outside: o.supervisedBy === 'outside',
-      about: text(o.about), processId: text(o.processId), startedAt: text(o.startedAt), retryAt: text(o.retryAt),
+      about: text(o.about), processId: text(o.processId), startedAt: text(o.startedAt), restarted: o.restarted === true, retryAt: text(o.retryAt),
       lastError: text(o.lastError), lastErrorAt: text(o.lastErrorAt), lastOutput: text(o.lastOutput),
       says: says && text(says.state) ? { state: says.state as string, title: text(says.title), msg: text(says.msg) } : null,
     }];
@@ -77,12 +79,10 @@ export function serviceWords(s: ServiceRow, now = Date.now()): string {
   return retry ? `${words} ${retry}` : words;
 }
 
-/** When this copy started: `Restarted` where one before it is known to have failed. Null when none runs. */
+/** When this copy started, and whether it replaced one that had ended by itself. Null when none runs. */
 export function lastStartWords(s: ServiceRow, now = Date.now()): string | null {
   const when = s.processId ? whenWords(s.startedAt, now) : null;
-  if (!when) return null;
-  const again = s.lastErrorAt && s.startedAt && Date.parse(s.startedAt) >= Date.parse(s.lastErrorAt);
-  return `${again ? 'Restarted' : 'Started'} ${when}`;
+  return when ? `${s.restarted ? 'Restarted' : 'Started'} ${when}` : null;
 }
 
 /** It needs the user, or is not doing what it is for: listed first. */

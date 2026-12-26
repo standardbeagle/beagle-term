@@ -42,6 +42,7 @@ public sealed class ShutdownPlannerTests
         }
         /// <summary>The terminals whose screen gets saved, and what happens while that takes its time.</summary>
         public readonly HashSet<string> Saves = [];
+        public int SaveCalls;
         public Action? WhileSaving;
         public bool SavesScreens { get; set; } = true;
         public void Shell(string id, string state = "idle")
@@ -52,6 +53,7 @@ public sealed class ShutdownPlannerTests
         public Task<IReadOnlySet<string>> SaveScreensAsync(IReadOnlySet<string>? moved)
         {
             WhileSaving?.Invoke();
+            SaveCalls++;
             return Task.FromResult<IReadOnlySet<string>>(Saves);
         }
         public void Emit(string type, object data)
@@ -901,12 +903,25 @@ public sealed class ShutdownPlannerTests
         host.Set("a", "working");
         await planner.TickAsync();
         Assert.Equal((1, 1), (host.AskedToLeave, host.Stayed));
+        Assert.NotNull(planner.Draining()); // so they must be startable while it drains
         host.Set("a", "idle");
         await planner.TickAsync();
         Assert.Equal((2, 1), (host.AskedToLeave, host.Stayed));
         Assert.True(planner.Cancel(plan.Id, "window", null).Cancelled);
         Assert.Equal(2, host.Stayed);
         Assert.Empty(host.FinalStops);
+    }
+
+    [Fact]
+    public async Task The_texts_are_not_saved_again_on_every_tick_while_services_leave()
+    {
+        var (host, time) = (new FakeHost(), new FakeTimeProvider());
+        using var planner = new ShutdownPlanner(host, time, startTimer: false);
+        host.Service("s", "idle");
+        await planner.AnnounceAsync(UntilIdle());
+        var saves = host.SaveCalls;
+        for (var i = 0; i < 5; i++) await planner.TickAsync();
+        Assert.Equal((1, saves), (host.AskedToLeave, host.SaveCalls));
     }
 
     [Fact]

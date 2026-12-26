@@ -2256,8 +2256,24 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// with a key that can answer it, whether that came before the model's answer or after.
     /// </summary>
     private StateSummary.InferredStatus? CurrentInferredLocked() =>
-        _inferred is not var (guess, answers) || OwnWordAtLocked() is { } said && guess.At <= said
+        IsService || _inferred is not var (guess, answers) || OwnWordAtLocked() is { } said && guess.At <= said
             || guess.State == StateSummary.InferredStatus.NeedsInput && AnswersReadLocked > answers ? null : guess;
+
+    /// <summary>
+    /// The program that spoke has ended and another copy of it runs in this terminal (tman starts a service again): nothing said
+    /// up to then holds.
+    /// </summary>
+    internal void ForgetSaidUntil(DateTime until)
+    {
+        lock (_activityLock)
+        {
+            var changed = _programStatus.RemoveWhere(r => r.UpdatedAt <= until);
+            if (_reported is { } said && said.At <= until) (_reported, changed) = (null, true);
+            if (_lifecycle is { } report && report.At <= until) (_lifecycle, changed) = (null, true);
+            if (!changed) return;
+        }
+        NudgeActivity();
+    }
 
     /// <summary>Takes a guess for this terminal. False (and nothing kept) once it has exited.</summary>
     /// <param name="guess">What the model made of the screen.</param>
@@ -3253,7 +3269,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // suspended terminal into the full grace and a hard kill. Continued, it hands the job the
         // terminal and then dies of the hangup, which reaches the job as well.
         if (UnderJobParent && StoppedProbe(_connection.Pid)) ResumeSignal(_connection.Pid);
-        return Task.Run(() => PtyTermination.Terminate(_connection, grace ?? KillGrace, KillHardWait));
+        // It blocks for the whole grace. Many services with a long one, all asked at once, would hold up the pool.
+        return Task.Factory.StartNew(() => PtyTermination.Terminate(_connection, grace ?? KillGrace, KillHardWait), CancellationToken.None,
+            grace is null ? TaskCreationOptions.DenyChildAttach : TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
     // ── Suspension (Ctrl+Z under a job-control parent; see JobControlParent) ─────────────────

@@ -23,9 +23,10 @@ service, and a copy that runs goes on as it was until `bctl service restart`.
 ## In the window
 
 All services of the hosts the window is connected to are one grey line at the bottom of the dock: `Background · 14 running`.
+While there is no dock on screen, the line is in the status bar.
 There is no ring, motion or clock while they are well. The line opens the list: what each says it is doing (or its state),
-when it last started, **Restart** and **Stop**, or **Start** for one you stopped. A service that an outside supervisor
-restarts has no buttons, because that supervisor starts and stops it.
+when it last started, **Show** for its terminal, **Restart** and **Stop**, or **Start** for one you stopped. A service that an outside supervisor
+restarts has only **Show**, because that supervisor starts and stops it.
 
 A paired phone has the same line under its terminals. Start, Stop and Restart there need "Start agents" or "Full terminal".
 
@@ -72,10 +73,15 @@ A host has at most 64 services. A name is 1 to 40 letters, digits, `.`, `_` or `
 - Before every start the server looks for a copy that still runs and takes that one back.
 - When the server is about to stop or to be replaced, it asks its services to leave and gives them 12 seconds, inside the
   grace that terminals have. The next server starts them. A live upgrade leaves them running. An update that waits until every
-  terminal is idle does not wait for a service, whatever the service reports. A stop that waits for nothing gives them one second.
+  terminal is idle does not wait for a service, whatever the service reports. A stop that waits for nothing gives them one second,
+  and so does a signal to the server itself. On Windows a service is ended without being asked.
+- A service whose rule is `never`, and one that something else restarts, do not come back after a stop. The server treats them as
+  any other terminal: an update that waits for idle waits for them too.
 - One that reported a command to be continued with (OSC 7577) is started with that command once, after it failed or was cut
-  off. When that fails, it is started as declared. A clean exit or your stop forgets the command. This holds where the session
-  server restarts the service; tman starts the declared command.
+  off, or when you restart it. When that fails, it is started as declared. A clean exit, your stop or a changed entry forgets the
+  command. Report it while you run: what is said after the signal to leave may come too late.
+  This holds where the session server restarts the service. A service in a tman run is started as declared, also on a host whose
+  tman is too old to restart it.
 - Your stop stays a stop. It is written in the file (`enabled #false`), and no restart of anything undoes it.
 
 The states are drawn in [states/addon-lifecycle](../states/addon-lifecycle.md), and those of a server that is about to stop in
@@ -98,8 +104,8 @@ On a host whose tman can restart a program (`tman list --json` names the feature
   live run any more. A stop that did not work is asked again every 30 seconds, and the service reads `stopping` until then.
   When tman does not answer, the terminal is closed instead, and the program has 2 seconds to leave.
 
-A service with `booking #false`, or whose command books its own work (`fleet-run`, `tman`), does not run under tman, so the
-session server restarts it. So it does for every service on a host with an older tman or none. The states are drawn in
+A service with `booking #false`, one whose command books its own work (`fleet-run`, `tman`), and one that is an agent (`claude`)
+do not run under tman, so the session server restarts them. So it does for every service on a host with an older tman or none. The states are drawn in
 [states/service-under-tman](../states/service-under-tman.md).
 
 ## One that something else restarts
@@ -118,7 +124,10 @@ that is shown. It can say more with [program status](program-status.md) (OSC 750
 |---|---|
 | nothing, `idle`, `working` or `done` | its state and its words in the list; never a notice, a ring or a sound |
 | `blocked` | it waits for you: it is under Needs you, with its message |
-| `error` | one notice with its message, taken back when it reports something else |
+| `error` | one notice with its newest message, taken back when it has reported something else for a minute |
+
+When parts of a program report (`id=`), one that is `blocked` counts first, then one in `error`, then the program as a whole. A
+`working` that is not repeated is dropped after 12 hours. What a program said goes when it is restarted.
 
 ## For program authors
 

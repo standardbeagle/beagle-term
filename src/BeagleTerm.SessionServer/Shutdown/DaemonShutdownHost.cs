@@ -22,7 +22,8 @@ internal sealed class DaemonShutdownHost(
     Func<bool>? savesScreens = null,
     Func<ManagedProcess, bool>? savesTextOf = null,
     Func<Task>? leaveServices = null,
-    Action? stayServices = null) : IShutdownHost
+    Action? stayServices = null,
+    Func<string, bool>? comesBack = null) : IShutdownHost
 {
     public Task LeaveServicesAsync() => leaveServices?.Invoke() ?? Task.CompletedTask;
 
@@ -74,7 +75,7 @@ internal sealed class DaemonShutdownHost(
             {
                 Record = LedgerRecord(managed, state, agent, line, now) with { Cwd = cwd },
                 Chat = chat,
-                Service = managed.IsService,
+                Service = managed.IsService && comesBack?.Invoke(id) == true,
                 SavesText = savesTextOf?.Invoke(managed) == true,
                 Resumable = chat && managed.CurrentResume is not null,
             });

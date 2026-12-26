@@ -56,7 +56,7 @@ internal sealed class ActivityPublisher : IDisposable
     private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
     // Heard: the clients that have been told this state; a client in the audience that is not in it (a
     // new window, a new owner) is told on the next tick, and a change resets it to the audience.
-    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, TerminalPlace Place, int? Mail, ActivityQuiet.Quiet? Quiet, ActivityWhy.Why? Why, WaitAttention.View? Attention, System.Text.Json.Nodes.JsonObject? Remote, HashSet<string> Heard)> _sent = new();
+    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, TerminalPlace Place, int? Mail, ActivityQuiet.Quiet? Quiet, ActivityWhy.Why? Why, WaitAttention.View? Attention, System.Text.Json.Nodes.JsonObject? Remote, bool Service, HashSet<string> Heard)> _sent = new();
 
     /// <summary>
     /// A turn shorter than this is not news. The classifier reports working on ANY output, including the echo of
@@ -299,7 +299,7 @@ internal sealed class ActivityPublisher : IDisposable
                     turn.SinceUnknown = false;
                     break;
                 case ActivityClassifier.Idle:
-                    if (!service && turn.WorkingSince is { } began && now - began >= MinTurn)
+                    if (turn.WorkingSince is { } began && now - began >= MinTurn)
                     {
                         var said = verdict.Evidence?.Trim();
                         turn.Outcome = new TurnOutcome(now, string.IsNullOrEmpty(said) ? null : said);
@@ -308,6 +308,7 @@ internal sealed class ActivityPublisher : IDisposable
                     turn.SinceUnknown = false;
                     break;
             }
+            if (service) turn.Outcome = null; // also one from before it was a service
             return turn.Outcome;
         }
     }
@@ -423,13 +424,14 @@ internal sealed class ActivityPublisher : IDisposable
                 // Is it stuck, and on what (ActivityWhy): decided once here for every window, kept for the listings.
                 var why = _processes.WhyOf(process, verdict, quiet, now);
                 process.LastWhy = why;
+                var service = process.IsService;
                 // A surface that differs only in when a status record was last re-stated is the same surface (SaysTheSame):
                 // it is kept as it was, so the next comparison is against what the window was told.
                 if (had && previous.Surface != surface && SameSurface(previous.Surface, surface)) surface = previous.Surface;
                 var same = had && previous.State == verdict.State && previous.InBackground == verdict.InBackground && previous.Surface == surface
                     && previous.Background == verdict.Background && previous.Outcome == outcome && previous.Agent == agent
                     && previous.Ended == ended && previous.Name == name && previous.Holder == holder && previous.Place == place
-                    && previous.Mail == mail && previous.Quiet == quiet && previous.Attention == attention && ReferenceEquals(previous.Remote, remote) && ActivityWhy.SameShown(previous.Why, why, now);
+                    && previous.Mail == mail && previous.Quiet == quiet && previous.Attention == attention && previous.Service == service && ReferenceEquals(previous.Remote, remote) && ActivityWhy.SameShown(previous.Why, why, now);
                 // A read-only terminal is announced before it draws anything: the window marks it read-only. A terminal
                 // that has said nothing is still announced once it is somewhere: a shell started after a window's listing
                 // (`/x pwsh` running a silent command) was never pushed, so the window never learned its name or project.
@@ -446,7 +448,7 @@ internal sealed class ActivityPublisher : IDisposable
                 else
                 {
                     targets = audience;
-                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, place, mail, quiet, why, attention, remote, audience.Select(c => c.Id).ToHashSet());
+                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, place, mail, quiet, why, attention, remote, service, audience.Select(c => c.Id).ToHashSet());
                 }
                 if (targets.Count == 0) continue;
                 // One frame per way a recipient sees the holder: the rest of it is the same for all.
@@ -457,8 +459,8 @@ internal sealed class ActivityPublisher : IDisposable
                     held,
                     holderClientId,
                     sessionManagerId = process.Model.SessionManagerId,
-                    // A service's terminal, which a client lists with the services; null for any other.
-                    service = process.IsService ? true : (bool?)null,
+                    // A service's terminal, which a client lists with the services.
+                    service,
                     state = verdict.State,
                     // "background": the turn is over and the agent waits on work it started, which will
                     // wake it (ActivityClassifier.HoldForBackground). Still working — never "finished".

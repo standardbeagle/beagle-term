@@ -24,7 +24,7 @@ describe('services', () => {
   it('says when this copy started, and that it is a restart only after a failure', () => {
     const at = { processId: 'p', startedAt: '2026-01-01T10:00:00Z' };
     expect(lastStartWords(row(at), NOW)).toBe('Started 2 h ago');
-    expect(lastStartWords(row({ ...at, lastErrorAt: '2026-01-01T09:59:00Z' }), NOW)).toBe('Restarted 2 h ago');
+    expect(lastStartWords(row({ ...at, restarted: true }), NOW)).toBe('Restarted 2 h ago');
     expect(lastStartWords(row({ state: 'stopped', startedAt: at.startedAt }), NOW)).toBeNull();
   });
 

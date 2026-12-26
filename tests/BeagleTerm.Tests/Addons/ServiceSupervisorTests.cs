@@ -57,7 +57,9 @@ public sealed class ServiceSupervisorTests : IDisposable
         await s.ReconcileAsync();
         await s.ReconcileAsync();
         Assert.Equal(AddonStates.Running, (await ViewAsync(s)).State);
-        Assert.Equal(2, _host.Spawns.Count);
+        Assert.True((await ViewAsync(s)).Restarted);
+        Assert.False((await s.RestartAsync("lane")).Restarted); // the user's own
+        Assert.Equal(3, _host.Spawns.Count);
         Assert.Single(_host.AllTagged());
         Assert.Equal("service:lane", _host.Spawns[1].Tag);
         Assert.Equal(0, Raised);
@@ -101,16 +103,107 @@ public sealed class ServiceSupervisorTests : IDisposable
         using var s = NewServer();
         await s.AddAsync(Lane(), replace: false);
         _host.LeavesLate = true;
+        _host.Draining = true; // the plan waits for idle again
         var leaving = s.LeaveAsync();
+        await PassAsync(s, () => _host.AskedToLeave.Count == 1);
+        s.Stay();
+        // Asked again before it has gone: it still has its time, and the ask waits for it.
+        var again = s.LeaveAsync();
         s.Stay();
         await s.ReconcileAsync();
         Assert.Single(_host.Spawns);
         _host.Exit(_host.Spawns[0].ProcessId, null, null);
         await leaving.WaitAsync(TestTimeouts.Hang);
+        await again.WaitAsync(TestTimeouts.Hang);
+        Assert.Single(_host.AskedToLeave);
         await PassAsync(s, () => _host.Spawns.Count == 2);
         var view = await ViewAsync(s);
         Assert.Equal(AddonStates.Running, view.State);
         Assert.Equal(0, view.RecentCrashes);
+    }
+
+    [Fact]
+    public async Task A_stop_taken_back_before_anyone_was_asked_ends_nothing()
+    {
+        using var s = NewServer();
+        _host.SpawnGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var adding = s.AddAsync(Lane(), replace: false); // holds the supervisor
+        var leaving = s.LeaveAsync();
+        s.Stay();
+        _host.SpawnGate.SetResult();
+        await adding.WaitAsync(TestTimeouts.Hang);
+        await leaving.WaitAsync(TestTimeouts.Hang);
+        await s.ReconcileAsync();
+        Assert.Empty(_host.AskedToLeave);
+        Assert.Equal(AddonStates.Running, (await ViewAsync(s)).State);
+    }
+
+    [Fact]
+    public async Task A_slow_start_costs_the_others_no_time_to_leave()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        _host.SpawnGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var adding = s.AddAsync(Lane() with { Name = "slow" }, replace: false);
+        var leaving = s.LeaveAsync();
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+        while (_host.AskedToLeave.Count == 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the running one was not asked");
+            await Task.Delay(10);
+        }
+        _host.SpawnGate.SetResult();
+        await adding.WaitAsync(TestTimeouts.Hang);
+        await leaving.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(2, _host.AskedToLeave.Count); // and the one that came late
+    }
+
+    [Fact]
+    public async Task One_run_only_and_one_that_others_restart_are_not_asked_to_leave()
+    {
+        using var s = NewServer();
+        var once = (await s.AddAsync(Lane(RestartRules.Never), replace: false)).ProcessId!;
+        await s.AddAsync(Lane() with { Name = "theirs", Outside = true }, replace: false);
+        var theirs = _host.Live(SupervisedKind.OutsideTag("theirs"));
+        var ours = (await s.AddAsync(Lane() with { Name = "ours" }, replace: false)).ProcessId!;
+        await s.LeaveAsync();
+        Assert.Equal(ours, Assert.Single(_host.AskedToLeave).ProcessId);
+        Assert.Equal((false, false), (s.ComesBack(once), s.ComesBack(theirs)));
+    }
+
+    [Fact]
+    public async Task A_changed_one_is_not_continued_as_what_it_was()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        _host.Resumes[_host.Spawns[0].ProcessId] = Resume("watcher", "--resume", "42");
+        await s.AddAsync(Lane() with { Args = ["--other"] }, replace: true);
+        await s.ReconcileAsync();
+        if (_host.Spawns.Count == 1) await s.RestartAsync("lane");
+        Assert.Equal(["--other"], _host.Spawns[1].Args);
+    }
+
+    [Fact]
+    public async Task One_that_reports_the_same_command_and_fails_again_is_started_as_declared()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        _host.Resumes[_host.Spawns[0].ProcessId] = Resume("watcher", "--resume", "42");
+        await s.ReconcileAsync();
+        await EndsAsync(s, 1);
+        _host.Defer = true; // put off: the command is still there for the start that is made
+        _time.Advance(AddonRules.Backoff(1));
+        await s.ReconcileAsync();
+        _host.Defer = false;
+        _time.Advance(AddonRules.DrainRetry);
+        await s.ReconcileAsync();
+        Assert.Equal(["--resume", "42"], _host.Spawns[1].Args);
+        _host.Resumes[_host.Spawns[1].ProcessId] = Resume("watcher", "--resume", "42");
+        await s.ReconcileAsync();
+        await EndsAsync(s, 1);
+        _time.Advance(AddonRules.Backoff(2));
+        await s.ReconcileAsync();
+        Assert.Equal(["--on"], _host.Spawns[2].Args);
     }
 
     private static ResumeCommand Resume(params string[] argv) => new(argv, "/work/lane");
@@ -639,10 +732,66 @@ public sealed class ServiceSupervisorTests : IDisposable
         Assert.Equal("Service lane reports an error", notice.Title);
         Assert.Contains("The token was refused", notice.Body);
 
+        // It tries again and fails again, with other words: the same trouble, and no news.
         _host.Words[id] = Word("working");
+        await s.ReconcileAsync();
+        _host.Words[id] = Word("error", "Try 2: the token was refused");
+        await s.ReconcileAsync();
+        Assert.Single(_host.Notices);
+        Assert.Contains("Try 2", Assert.Single(_host.Amended));
+
+        _host.Words[id] = Word("working");
+        await s.ReconcileAsync();
+        Assert.Single(_host.Notices);
+        _time.Advance(AddonSupervisor.ErrorHold);
         await s.ReconcileAsync();
         Assert.Null(_host.Notices[^1].Title);
         Assert.Equal(2, _host.Notices.Count);
+    }
+
+    [Fact]
+    public async Task The_error_of_one_that_something_else_restarts_is_said_once()
+    {
+        using var s = NewServer();
+        var id = _host.Live(SupervisedKind.OutsideTag("lane"));
+        await s.AddAsync(Lane() with { Outside = true }, replace: false);
+        Assert.Contains(SupervisedKind.OutsideTag("lane"), _host.OutsideKept!);
+        _host.Notices.Clear();
+        _host.Words[id] = Word("error", "no disk");
+        for (var i = 0; i < 3; i++)
+        {
+            await s.ReconcileAsync();
+            await s.ListAsync();
+        }
+        Assert.NotNull(Assert.Single(_host.Notices).Title);
+        await s.RemoveAsync("lane");
+        Assert.Empty(_host.OutsideKept!);
+    }
+
+    [Fact]
+    public async Task A_start_of_one_in_error_says_the_error_again()
+    {
+        using var s = NewServer();
+        var id = (await s.AddAsync(Lane(), replace: false)).ProcessId!;
+        _host.Words[id] = Word("error", "no disk");
+        await s.ReconcileAsync();
+        await s.SetEnabledAsync("lane", true);
+        await s.ReconcileAsync();
+        Assert.NotNull(_host.Notices[^1].Title);
+    }
+
+    [Fact]
+    public async Task A_progress_bar_in_its_error_colour_is_no_report_and_a_secret_is_not_shown()
+    {
+        using var s = NewServer();
+        var id = (await s.AddAsync(Lane(), replace: false)).ProcessId!;
+        _host.Notices.Clear();
+        _host.Words[id] = Word("error", "no disk") with { Source = ProgramStatusProtocol.SourceOsc94 };
+        await s.ReconcileAsync();
+        Assert.Empty(_host.Notices);
+        const string key = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
+        _host.Words[id] = Word("idle", "login with " + key + " refused");
+        Assert.DoesNotContain(key, (await ViewAsync(s)).Says!.Msg);
     }
 
     [Theory]

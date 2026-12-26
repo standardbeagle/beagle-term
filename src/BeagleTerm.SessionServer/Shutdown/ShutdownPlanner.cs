@@ -29,7 +29,7 @@ internal sealed record ShutdownTerminal(string ProcessId, string? PaneId, string
     public LedgerTerminal ForLedger() => (Record ?? new(ProcessId, State, Agent, CommandLine, RunOnce)) with { Chat = Chat, Resumable = Resumable };
 
     /// <summary>
-    /// It runs a declared service: asked to leave before the stop (<see cref="IShutdownHost.LeaveServicesAsync"/>) and started again by
+    /// It runs a service that this server restarts: asked to leave before the stop (<see cref="IShutdownHost.LeaveServicesAsync"/>) and started again by
     /// the next server. It is meant to stay on, so no plan waits for it to be idle, whatever it says it is doing.
     /// </summary>
     public bool Service { get; init; }
@@ -1226,8 +1226,21 @@ internal sealed class ShutdownPlanner : IDisposable
     /// <param name="wait">The <see cref="Plan.Wait"/> that ended, when the caller looked earlier; else the one now.</param>
     private async Task<Func<Task>?> ProceedAsync(Plan plan, string trigger, int? wait = null)
     {
+        bool StillHolds(IReadOnlyList<ShutdownTerminal> terminals) => trigger switch
+        {
+            "idle" => IsIdle(plan, terminals),
+            "nothing-running" => Waited(plan, terminals).Count == 0,
+            _ => true,
+        };
         int ended;
-        lock (_gate) ended = wait ?? plan.Wait;
+        bool leaving;
+        lock (_gate)
+        {
+            ended = wait ?? plan.Wait;
+            leaving = plan.Leaving is { IsCompleted: false } && _time.GetUtcNow() < plan.LeaveUntil;
+        }
+        // The services are on their way out: the texts are saved again when they have gone, not on every tick until then.
+        if (leaving && trigger != "immediately" && StillHolds(_host.Terminals())) return null;
         // Before the plan says that it proceeds: a replacer ends this server on that word. A stop saves them in its final step, and a
         // live upgrade those of what it does not hand over, unless this plan has to ask about them.
         IReadOnlyList<ShutdownTerminal> unsaved = [];
@@ -1236,13 +1249,7 @@ internal sealed class ShutdownPlanner : IDisposable
         {
             unsaved = await SaveAsync(plan).ConfigureAwait(false);
             // That can take seconds, and an agent may be at work again: the tick goes on waiting then.
-            var terminals = _host.Terminals();
-            idle = trigger switch
-            {
-                "idle" => IsIdle(plan, terminals),
-                "nothing-running" => Waited(plan, terminals).Count == 0,
-                _ => true,
-            };
+            idle = StillHolds(_host.Terminals());
         }
         // Asked here, before the plan says that it proceeds and only when nothing else holds it.
         bool open;
