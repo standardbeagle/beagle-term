@@ -696,11 +696,11 @@ public sealed partial class SessionServer
         {
             // Again until one look came about: a host may not answer, and another pass may be under way. Not sooner for the
             // holders either: a terminal on its way from the donor is held by nobody for a moment.
-            _scanTimer ??= new Timer(_ =>
+            _scanTimer ??= new Timer(CallbackGuard.ForTimer("look for left terminals", m => ServerLog.Log(m), () =>
             {
                 (_scanHost, _scanHolders) = (_hostScanDue, _holderScanDue);
                 _ = TakeOverLeftAsync();
-            }, null, HostScanDelay, HostScanDelay);
+            }), null, HostScanDelay, HostScanDelay);
             (_hostScanDue, _holderScanDue) = (true, holders);
             _recoveredAtStart = true; // this server has no tries at start: what does not answer the look is tried again after it
         }
