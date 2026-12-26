@@ -609,7 +609,12 @@ public sealed class HostHeldInputTests : IAsyncLifetime
         Assert.True(shell.AckOutput(window, 0));
         await UntilAsync(() => Task.FromResult(!connection.HoldsUndrawn), () => "the start to be drawn");
 
-        Assert.Equal(ShellPromptState.Busy, shell.ShellPrompt());
+        // A look that finds the shell's own first output waiting ends before it asks the kernel, and the program has not begun: look again.
+        await UntilAsync(() =>
+        {
+            Assert.Equal(ShellPromptState.Busy, shell.ShellPrompt());
+            return Task.FromResult(Said("go"));
+        }, () => "a look that asks the kernel");
         // And it stays here, as long as the window lags.
         await UntilAsync(() => Task.FromResult(connection.HoldsUndrawn), () => "output to wait");
         Assert.Equal(ShellPromptState.Busy, shell.ShellPrompt());
