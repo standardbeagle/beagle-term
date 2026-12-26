@@ -946,13 +946,13 @@ if ($modes.Contains('resume')) {
         $specs = @($specs | Where-Object { $name = Split-Path $_ -Leaf; @($patterns | Where-Object { $name -like $_ -or $name -like "$_.spec.ts" }).Count -gt 0 })
     }
     # BEAGLE_E2E_TIER=windows|linux keeps the specs whose first line puts them there (one that does not say
-    # is windows). bt-e2e --where sends the Windows part this way: the tier's ~120 spec names would not fit
-    # in a --specs list, and the box applies the same filter to the same list before any shard split.
+    # is windows, one that says both is in either). bt-e2e --where sends the Windows part this way: the tier's
+    # ~120 spec names would not fit in a --specs list, and the box applies the same filter to the same list before any shard split.
     if ($env:BEAGLE_E2E_TIER) {
         if ($env:BEAGLE_E2E_TIER -notin 'windows', 'linux') { Write-Host "[e2e] BEAGLE_E2E_TIER='$($env:BEAGLE_E2E_TIER)' is not windows or linux" -ForegroundColor Red; exit 1 }
         $platforms = Read-E2ePlatforms $playwrightDir
         $before = $specs.Count
-        $specs = @($specs | Where-Object { (Get-E2eTier $platforms (Split-Path $_ -Leaf)) -eq $env:BEAGLE_E2E_TIER })
+        $specs = @($specs | Where-Object { Test-E2eTier $platforms (Split-Path $_ -Leaf) $env:BEAGLE_E2E_TIER })
         Write-Host "[e2e] tier $($env:BEAGLE_E2E_TIER): $($specs.Count) of $before selected spec(s)" -ForegroundColor Cyan
     }
     if ($specs.Count -eq 0) { Write-Host '[e2e] no spec files found'; exit 1 }

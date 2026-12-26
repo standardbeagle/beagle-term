@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: starts a .cmd program there
 /**
  * Answering an agent's question from the project's page: the exact choices its menu offers, alike, none selected; only a
  * press sends one, and only while the terminal still shows the question that was pressed.

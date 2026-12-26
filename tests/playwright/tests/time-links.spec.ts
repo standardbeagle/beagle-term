@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: runs bctl.exe there
 /**
  * One surface, two people: a program posts an instant as a `time:` link, and each window shows it in its own zone and
  * clock, with the zone in the hover text. `markdown-moments.test.ts` pins the rendering; only this proves that a real

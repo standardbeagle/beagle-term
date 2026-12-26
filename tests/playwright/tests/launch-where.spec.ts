@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: sets up its programs another way there
 /**
  * A program launched from the bar says where it runs, and never starts unseen in the wrong place after a failed `cd`.
  *

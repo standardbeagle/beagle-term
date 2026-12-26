@@ -4,7 +4,7 @@ End-to-end tests that run Chromium against the Vite dev server (`localhost:5273`
 
 ## Prerequisites
 
-- **Windows or Linux**. On Linux, specs tagged `// e2e: linux` on their first line are known to run.
+- **Windows or Linux**. On Linux, specs tagged `// e2e: linux` or `// e2e: linux and windows: <why>` on their first line are known to run.
 - **pnpm** — package manager
 - **PowerShell 7** (`pwsh`): starts the test backend
 - **.NET 10 SDK** — to build and run the C# backend
