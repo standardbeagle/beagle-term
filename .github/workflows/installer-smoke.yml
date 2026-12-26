@@ -284,7 +284,13 @@ jobs:
           ./scripts/check-signatures.ps1 -Path (Join-Path $env:LOCALAPPDATA 'BeagleTerm\current') -Out "${{ runner.temp }}\smoke-out\signatures.tsv"
 
       - name: The installed package is whole and its session server runs PowerShell
-        run: pwsh -NoProfile -File scripts/verify-package.ps1 -Path (Join-Path $env:LOCALAPPDATA 'BeagleTerm\current') -Rid win-x64
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          # A tag may name a release from before the package carried the .NET runtime.
+          $expect = if ($env:RUN_ID) { @('-ExpectSelfContained') } else { @() }
+          pwsh -NoProfile -File scripts/verify-package.ps1 -Path (Join-Path $env:LOCALAPPDATA 'BeagleTerm\current') -Rid win-x64 @expect
+          if ($LASTEXITCODE -ne 0) { throw "the installed package is not whole (exit $LASTEXITCODE)" }
 
       # The app itself, as the Start menu starts it: the window stays up and its session server answers.
       - name: The installed app starts
@@ -328,10 +334,13 @@ jobs:
           }
           # The package brings its own .NET: neither the window nor its session server may load an installed one, which this
           # machine has and a user's may not.
-          $ours = @(Get-Process BeagleTerm, BeagleTerm.SessionServer -ErrorAction SilentlyContinue)
-          if (-not ($ours.Name -eq 'BeagleTerm.SessionServer')) { throw 'the session server does not run as BeagleTerm.SessionServer.exe' }
-          $installed = @($ours.Modules.FileName | Where-Object { $_ -match '\\dotnet\\(shared|host)\\' } | Sort-Object -Unique)
-          if ($installed) { throw "the installed app runs on this machine's .NET: $($installed -join ', ')" }
+          # A tagged release from before that has no runtime in it; the step above refuses that for a run's own build.
+          if (Test-Path (Join-Path $current 'coreclr.dll')) {
+            $ours = @(Get-Process BeagleTerm, BeagleTerm.SessionServer -ErrorAction SilentlyContinue)
+            if (-not ($ours.Name -eq 'BeagleTerm.SessionServer')) { throw 'the session server does not run as BeagleTerm.SessionServer.exe' }
+            $installed = @($ours.Modules.FileName | Where-Object { $_ -match '\\dotnet\\(shared|host)\\' } | Sort-Object -Unique)
+            if ($installed) { throw "the installed app runs on this machine's .NET: $($installed -join ', ')" }
+          }
           "app running (pid $($app.Id)), window '$($app.MainWindowTitle)', session server reachable"
 
       # "Restart to update" in the app: Velopack's Update.exe replaces the install directory while the session server runs from

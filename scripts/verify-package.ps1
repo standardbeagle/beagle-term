@@ -311,6 +311,12 @@ if ($selfContained) {
 
 if ($ExpectSelfContained -and -not $selfContained) { $problems += 'the package carries no .NET runtime: the app would not start on a machine without .NET' }
 if ($selfContained -and $Rid -like 'win-*') {
+    # A build on another system never starts the package, so a hole in the runtime has to show here.
+    $runtime = @('hostfxr.dll', 'hostpolicy.dll', 'System.Private.CoreLib.dll')
+    if (Test-Path (Join-Path $Path 'beagle-web.runtimeconfig.json')) { $runtime += 'Microsoft.AspNetCore.dll' }
+    foreach ($required in $runtime) {
+        if (-not (Test-Path (Join-Path $Path $required))) { $problems += "missing $required (part of the .NET runtime the package carries)" }
+    }
     # The host runs from a copy of ptyhost/ outside the package (PtyHostRouting.Install), so it needs a runtime there.
     foreach ($required in @('BeagleTerm.PtyHost.exe', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll', 'System.Private.CoreLib.dll', 'conpty.dll', 'x64/OpenConsole.exe')) {
         if (-not (Test-Path (Join-Path $Path "ptyhost/$required"))) { $problems += "missing ptyhost/$required (the PTY host could not start on a machine without .NET)" }

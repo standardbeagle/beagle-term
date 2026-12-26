@@ -42,6 +42,11 @@ mkdir -p "$work/pkg/ptyhost"; : > "$work/pkg/coreclr.dll"
 echo '{"runtimeOptions":{"framework":{}}}' > "$work/pkg/ptyhost/BeagleTerm.PtyHost.runtimeconfig.json"
 check -ExpectSelfContained
 refuse "the runtime in the package is seen" "carries no .NET runtime"
+expect "a hole in the package's runtime is named" "missing hostfxr.dll "
+refuse "ASP.NET Core is not asked for without beagle-web" "missing Microsoft.AspNetCore.dll"
+: > "$work/pkg/beagle-web.runtimeconfig.json"
+check -ExpectSelfContained
+expect "beagle-web without ASP.NET Core is named" "missing Microsoft.AspNetCore.dll"
 expect "a PTY host without a runtime is named" "missing ptyhost/coreclr.dll"
 expect "a PTY host that asks for an installed .NET is named" "ptyhost/BeagleTerm.PtyHost.runtimeconfig.json asks for an installed .NET"
 if [ "$fails" -ne 0 ]; then printf '%s\n' "$out"; echo "$fails failed"; exit 1; fi
