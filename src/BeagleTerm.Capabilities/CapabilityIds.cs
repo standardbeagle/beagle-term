@@ -58,6 +58,9 @@ public static class CapabilityIds
 
     /// <summary>Which Claude account each config folder on the host is signed in to, and Claude Code's own sign-in run there.</summary>
     public const string ClaudeAccounts = "claudeacct";
+
+    /// <summary>What is on the computer to start with: PowerShell versions, WSL distros, SSH hosts, agent CLIs.</summary>
+    public const string Start = "start";
 }
 
 /// <summary>

@@ -1882,6 +1882,9 @@ internal sealed class SessionManagerInstance : IDisposable
             // `env` carries this session's own PATH (SessionEnvironment overlay), which is
             // searched first, so a directory the user added with $env:PATH is honoured.
             var executable = SpawnCommandResolver.Resolve(resolvedCommand, env, Log);
+            // The person's own PowerShell prompt gets the tbl command (PromptTable); an operation and a Windows shell started
+            // from WSL do not. The recorded command and args stay as asked, so a restart decides again.
+            if (usePty && jobControl && windows is null) resolvedArgs = PromptTable.Apply(executable, resolvedArgs);
             // E2E only: a shell starts without the box's profile or rc files (MinimalShells). After
             // resolution, so a full path is recognised; the recorded command and args stay as asked.
             (executable, resolvedArgs) = MinimalShellPolicy.Apply(executable, resolvedArgs);

@@ -15,7 +15,8 @@ namespace BeagleTerm.Tests.PowerShell;
 /// application, the way it resolves <c>claude</c> on a host.
 /// </para>
 /// </summary>
-[Collection("PsRunspaceSerial")]
+// A host given PSBASH_HOME writes it into the process, where every other host built meanwhile reads it.
+[Collection("ProcessEnvironment")]
 public sealed class RoutedArgumentsTests : IDisposable
 {
     private readonly TestTempDir _dirTmp = TestTempDir.Create("routed-args");

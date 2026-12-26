@@ -357,9 +357,11 @@ export const inQueue = (p: Post): boolean => p.dismissedAt === null;
  * dismissed or withdrawn. Every fact in it is the daemon's (`answerable`, `resolved`, `pressed`, `state`).
  */
 export const needsUser = (p: Post): boolean =>
-  inQueue(p) && p.state === 'open' && p.resolved === null && !p.answerWaits && (p.answerable || (postSection(p) === 'needs' && p.pressed === null));
+  inQueue(p) && p.state === 'open' && p.resolved === null && !p.answerWaits
+  && (p.answerable || ((postSection(p) === 'needs' || asksInWords(p)) && p.pressed === null && p.answer === null));
 
 const RESERVED = 'beagleterm.';
+const isOurs = (p: Post): boolean => p.key?.startsWith(RESERVED) === true || p.category?.startsWith(RESERVED) === true;
 /** A console that waits for input, an add-on that does not work, and something the daemon dropped once (`HostNotices.cs`). */
 const CONSOLE_PROMPT = 'beagleterm.server.prompt.';
 const ADDON_STATE = 'beagleterm.server.addon.state.';
@@ -367,6 +369,15 @@ const SERVER_BUSY = 'beagleterm.server.busy.';
 /** An add-on that does not work: reading that mends nothing (the daemon's `PostStore.StillBroken`). */
 const stillBroken = (p: Post): boolean => inQueue(p) && p.state === 'open' && p.resolved === null && p.key?.startsWith(ADDON_STATE) === true;
 const endsAsking = (s: string | null | undefined): boolean => /[?？]$/.test(s?.trimEnd() ?? '');
+/**
+ * An agent's message that leaves something to the user in words, with no question to answer in it (the daemon's
+ * `InboxRule.AsksInWords`). It stays until it is answered or put away, however often it was read.
+ */
+function asksInWords(p: Post): boolean {
+  if (p.question !== null || p.surface !== null || p.round !== null || isOurs(p)) return false;
+  if (p.demand === 'ambient' || p.demand === 'outcome') return false;
+  return p.demand === 'decide' || endsAsking(p.title) || endsAsking(p.summary) || endsAsking(p.body);
+}
 
 /**
  * Whether a post puts something to the user, as its daemon will say when it is asked (`NeedsYou.Of`): a question, one asked in
@@ -377,14 +388,12 @@ export function asksUser(p: Post): boolean {
   if (!inQueue(p) || p.state !== 'open' || p.resolved !== null || p.answerWaits) return false;
   if (p.question !== null || p.surface !== null || p.round !== null) return p.answerable;
   if (p.pressed !== null || p.answer !== null) return false;
-  const readAway = p.kind !== 'action' && p.readAt !== null;
-  if (p.key?.startsWith(RESERVED) || p.category?.startsWith(RESERVED)) {
+  if (isOurs(p)) {
     // Taken back when the prompt or the fault is over, so these hold whether read or not.
     if (p.key?.startsWith(CONSOLE_PROMPT) || p.key?.startsWith(ADDON_STATE)) return true;
-    return !p.key?.startsWith(SERVER_BUSY) && !readAway && postSection(p) === 'needs';
+    return !p.key?.startsWith(SERVER_BUSY) && (p.kind === 'action' || p.readAt === null) && postSection(p) === 'needs';
   }
-  if (p.demand === 'ambient' || p.demand === 'outcome' || readAway) return false;
-  return p.demand === 'decide' || endsAsking(p.title) || endsAsking(p.summary) || endsAsking(p.body);
+  return asksInWords(p);
 }
 
 /**

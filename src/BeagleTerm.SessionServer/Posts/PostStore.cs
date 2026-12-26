@@ -50,6 +50,8 @@ internal sealed class PostStore
     /// <summary>A notice page up to this size is in its row, as every build wrote it; a larger one is in <c>pages</c>.</summary>
     internal const int MaxPageInRow = 1024 * 1024;
     private const string ImportedMarker = "imported-legacy";
+    /// <summary>In a file whose questions in words were read under the rule that they stay (<see cref="PutAwayReadQuestions"/>).</summary>
+    private const string QuestionsStayMarker = "questions-in-words-stay";
 
     internal static readonly JsonSerializerOptions Json = new()
     {
@@ -121,7 +123,7 @@ internal sealed class PostStore
     /// what takes one off. One that only informs goes when it is read. One that asks for an answer or an act stays, opened or not,
     /// until it is answered, pressed or dismissed, or the user says so (<see cref="Post.ClearedAt"/>); its terminal stays marked even then.
     /// </summary>
-    internal bool Cleared(Post n) => AwaitsAnswer(n) || AwaitsAct(n) || StillBroken(n) ? n.ClearedAt is not null : n.ReadAt is not null;
+    internal bool Cleared(Post n) => AwaitsAnswer(n) || AwaitsAct(n) || StillBroken(n) || (InboxRule.AsksInWords(n) && InboxRule.IsOpen(n)) ? n.ClearedAt is not null : n.ReadAt is not null;
 
     /// <summary>An add-on that does not work: reading that mends nothing.</summary>
     private static bool StillBroken(Post n) => n.InQueue && n.State == Post.Open && n.Resolved is null && HostNotices.IsAddonFault(n);
@@ -268,8 +270,12 @@ internal sealed class PostStore
     /// <summary>Ids that were read from the file: gone from it later means removed, not unsaved.</summary>
     private readonly HashSet<string> _fromDisk = new(StringComparer.Ordinal);
 
+    /// <summary>When the file was last read whole: at the start, and again after a live upgrade.</summary>
+    private DateTime _loadedAt;
+
     private void Load()
     {
+        _loadedAt = Now;
         using var db = Open();
         using (var pages = db.CreateCommand())
         {
@@ -316,11 +322,53 @@ internal sealed class PostStore
         ServerLog.Log($"post store: running over the legacy {_dbPath} ({_posts.Count} posts); closed reviews stay in reviews.db until the import succeeds");
     }
 
-    private static bool HasMarker(SqliteConnection db)
+    /// <summary>
+    /// Once per file, when this daemon has every terminal and nobody else writes the file. An update that asked in words used to leave
+    /// the user's lists when it was read, and typing the answer in its terminal only read it, so nothing in the file says which were
+    /// answered. They stay off the lists, as the user knew them.
+    /// </summary>
+    /// <remarks>Only what was read before this daemon had the file: what the user opened since was read under the new rule.</remarks>
+    internal void PutAwayReadQuestions()
+    {
+        List<(int At, Post Post)> away = [];
+        lock (_lock)
+        {
+            if (!_persistent || _table != "posts") return;
+            try
+            {
+                using var db = Open();
+                if (HasMarker(db, QuestionsStayMarker)) return;
+                using var tx = db.BeginTransaction();
+                for (var i = 0; i < _posts.Count; i++)
+                    if (_posts[i] is { ReadAt: { } read, ClearedAt: null } n && read < _loadedAt && InboxRule.IsToAnswer(n) && InboxRule.IsOpen(n))
+                        away.Add((i, n with { ClearedAt = read }));
+                foreach (var (_, n) in away) WriteRow(db, tx, n);
+                using (var mark = db.CreateCommand())
+                {
+                    mark.Transaction = tx;
+                    mark.CommandText = "INSERT OR IGNORE INTO meta(key, value) VALUES($k, $v)";
+                    mark.Parameters.AddWithValue("$k", QuestionsStayMarker);
+                    mark.Parameters.AddWithValue("$v", $"{_time.GetUtcNow():o} put away={away.Count}");
+                    mark.ExecuteNonQuery();
+                }
+                tx.Commit();
+            }
+            catch (SqliteException ex)
+            {
+                // The next start does it. Until then those questions are listed; nothing is lost.
+                ServerLog.Log($"post store: questions read before were not put away ({ex.Message})");
+                return;
+            }
+            foreach (var (at, n) in away) _posts[at] = n;
+        }
+        foreach (var (_, n) in away) Changed?.Invoke(n);
+    }
+
+    private static bool HasMarker(SqliteConnection db, string marker = ImportedMarker)
     {
         using var cmd = db.CreateCommand();
         cmd.CommandText = "SELECT value FROM meta WHERE key = $k";
-        cmd.Parameters.AddWithValue("$k", ImportedMarker);
+        cmd.Parameters.AddWithValue("$k", marker);
         return cmd.ExecuteScalar() is not null;
     }
 
@@ -608,7 +656,8 @@ internal sealed class PostStore
             ServerLog.Log($"post store: {why}; removed {n.Id} ({n.ProjectKey}, {n.State}, {(n.ReadAt is null ? "unread" : "read")}, {n.CreatedAt:o})");
         }
         // Closed and read first, then read, then the rest; the oldest of each first.
-        static int Rank(Post n) => n.ReadAt is null ? 2 : n.State != Post.Open || n.Resolved is not null || !n.InQueue ? 0 : 1;
+        // A question in words that was read and still waits goes no sooner than what nobody has read.
+        static int Rank(Post n) => n.ReadAt is null || (n.ClearedAt is null && InboxRule.IsToAnswer(n) && InboxRule.IsOpen(n)) ? 2 : n.State != Post.Open || n.Resolved is not null || !n.InQueue ? 0 : 1;
         Post? Oldest(Func<Post, bool> scope) =>
             _posts.Where(n => n.Id != adding.Id && !StillWaits(n) && !ConversationFollow.IsUndecided(n) && scope(n)).OrderBy(Rank).ThenBy(n => n.UpdatedAt).FirstOrDefault();
 
@@ -668,7 +717,7 @@ internal sealed class PostStore
         }
         foreach (var n in changed) { Persist(n); Changed?.Invoke(n); }
         // One whose poster has ended was kept for the user to see (InboxRule's PosterGone), and has been seen.
-        foreach (var pid in changed.Where(n => PostAsks.TakesAnswer(n) && !TakesAnswer(n)).Select(n => n.From.ProcessId).OfType<string>().Distinct().ToList())
+        foreach (var pid in changed.Where(n => (PostAsks.TakesAnswer(n) || (InboxRule.AsksInWords(n) && InboxRule.IsOpen(n))) && !MayHear(n)).Select(n => n.From.ProcessId).OfType<string>().Distinct().ToList())
             PosterGone(pid);
         return changed;
     }
@@ -847,11 +896,14 @@ internal sealed class PostStore
         lock (_lock) return _posts.Any(p => InboxRule.IsOpen(p) && p.IsAbout(processId));
     }
 
-    /// <summary>What waits for <paramref name="processId"/>; null when it cannot be read now.</summary>
+    /// <summary>
+    /// What waits for <paramref name="processId"/>; null when it cannot be read now. Not an update that asked in words and was put
+    /// away: whoever resumes its agent is not told to wait for that.
+    /// </summary>
     internal Waiting? WaitingOf(string processId)
     {
         IReadOnlyList<Surfaces.SurfaceEvent>? answers = Answers.IsDurable ? Answers.Read(processId) : [];
-        return answers is null ? null : new Waiting(answers, [.. OpenFrom(processId).Where(p => p.OfAgent)]);
+        return answers is null ? null : new Waiting(answers, [.. OpenFrom(processId).Where(p => p.OfAgent && !(p.ClearedAt is not null && InboxRule.IsToAnswer(p)))]);
     }
 
     /// <summary>Whether another process asked again, under its key, what <paramref name="processId"/> had asked: whoever resumes that agent is told so.</summary>

@@ -1,6 +1,6 @@
 /**
- * The pure half of the help and assist features: which parameters to hint while typing, the empty-desktop tips, the
- * tour's steps, and the explain request. Nothing here decides what a command means — the daemon reads and binds the
+ * The pure half of the help and assist features: which parameters to hint while typing, the empty-desktop tips,
+ * and the explain request. Nothing here decides what a command means — the daemon reads and binds the
  * line (`sm:form-explain`, `sm:command-help`); this only chooses what to show of it.
  */
 import { tryRequest } from '$lib/stores/rpc';
@@ -91,25 +91,6 @@ export const TIPS: readonly string[] = [
 
 export function tipAt(index: number): string {
   return TIPS[((index % TIPS.length) + TIPS.length) % TIPS.length];
-}
-
-export interface TourStep {
-  title: string;
-  body: string;
-}
-
-export const TOUR_STEPS: readonly TourStep[] = [
-  { title: 'Objects, not text', body: 'A command that returns objects shows a grid. Sort by clicking a header, filter with the box above it (Status:running), group by a column.' },
-  { title: 'Take rows with you', body: 'Tick rows and they become $sel in the session. "Pipe to…" starts the next command with $sel | .' },
-  { title: 'See inside a pipeline', body: 'A pipeline like Get-Process | Where CPU -gt 10 | Sort CPU shows a strip of its stages: how many objects each passed on, and which the next one dropped.' },
-  { title: 'Any command as a form', body: 'Press Ctrl+Shift+F on a command (or Form on a block) for a field per parameter. The exact line is shown as you fill it in, and it runs like anything you type.' },
-  { title: 'Ask what a line does', body: 'Explain on a block breaks the line into its commands and arguments, with each parameter\'s help. Hover a command for its synopsis and examples.' },
-  { title: 'Yours to switch off', body: 'Every hint, card and tip has its own switch in Settings → Commands & widgets → Help & assist. Go to (Ctrl+Alt+G) and type "tour" to see this again.' },
-];
-
-/** The tour opens by itself only once, only when asked for, and never under automation (an E2E browser). */
-export function shouldAutoStartTour(opts: { enabled: boolean; seen: boolean; loaded: boolean; automated: boolean }): boolean {
-  return opts.enabled && opts.loaded && !opts.seen && !opts.automated;
 }
 
 export interface ExplainedArgument {
