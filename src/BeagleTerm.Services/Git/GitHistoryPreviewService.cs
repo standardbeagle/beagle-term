@@ -43,7 +43,13 @@ public static class HistoryPreviewRefusal
 /// <summary><c>Message</c>: the whole message, title included, without the empty lines at its end.</summary>
 public sealed record HistoryPreviewRow(
     string Hash, string Subject, string Message, string Author, string Outcome,
-    IReadOnlyList<string> ConflictFiles, IReadOnlyList<string> Branches, bool OnRemote);
+    IReadOnlyList<string> ConflictFiles, IReadOnlyList<string> Branches, bool OnRemote)
+{
+    /// <summary>What is open in this commit, for the first <see cref="GitHistoryPreviewService.MaxQuestions"/> files.</summary>
+    public IReadOnlyList<HistoryQuestion> Questions { get; init; } = [];
+    /// <summary>The files of this commit whose conflict the user has answered.</summary>
+    public IReadOnlyList<string> Answered { get; init; } = [];
+}
 
 public sealed record HistoryPreviewFile(string Status, string Path);
 
@@ -100,6 +106,9 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
     /// <summary>A bound on how long one request can keep a host busy.</summary>
     public const int MaxCommits = 200;
     internal const int MaxFiles = 500;
+    internal const int MaxQuestions = 20;
+    /// <summary>Longer than this, a file in conflict can only be taken whole from one side.</summary>
+    internal const int MaxQuestionText = 256 * 1024;
 
     internal static readonly Version MinimumGit = new(2, 38);
     /// <summary>From here <c>merge-tree --merge-base</c> takes plain trees, so nothing has to be committed.</summary>
@@ -232,9 +241,16 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             var byHash = commits.ToDictionary(c => c.Hash, StringComparer.Ordinal);
             var outcomes = plan.Dropped.ToDictionary(
                 h => h, _ => (Outcome: HistoryRowOutcome.Dropped, Conflicts: (IReadOnlyList<string>?)null), StringComparer.Ordinal);
+            var questions = new Dictionary<string, IReadOnlyList<HistoryQuestion>>(StringComparer.Ordinal);
+            var answered = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
             HistoryPreview Done() => preview with
             {
-                Rows = [.. commits.Select(c => row(c, outcomes[c.Hash].Outcome, outcomes[c.Hash].Conflicts))],
+                Rows = [.. commits.Select(c => row(c, outcomes[c.Hash].Outcome, outcomes[c.Hash].Conflicts) with
+                {
+                    Questions = outcomes[c.Hash].Outcome == HistoryRowOutcome.Conflict ? questions[c.Hash] : [],
+                    Answered = outcomes[c.Hash].Outcome is HistoryRowOutcome.Conflict or HistoryRowOutcome.Replayed
+                        && answered.TryGetValue(c.Hash, out var files) ? files : [],
+                })],
             };
 
             if (await Line(cwd, ct, "rev-parse", preview.OntoHash + "^{tree}").ConfigureAwait(false) is not { } tip)
@@ -256,14 +272,16 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             using var stream = git >= GitMergeStream.MinimumGit
                 ? new GitMergeStream(cwd, WithGitEnvironment(env), LocalTimeout) : null;
             // stopped: a conflict leaves the files open from here on. asked: there is one, wherever the branch ends.
-            var (stopped, asked) = (false, false);
+            // steered: an answer went into the files, so from the next known point on they are the known ones again,
+            // also where git has no question. Otherwise an answer in the middle could change how the branch ends.
+            var (stopped, asked, steered) = (false, false, false);
             var place = commits.Select((c, i) => (c.Hash, i)).ToDictionary(c => c.Hash, c => c.i, StringComparer.Ordinal);
             var (placed, last) = (kept, kept - 1);
             var written = plan.Messages.ToDictionary(m => m.Hash, m => m.Text, StringComparer.Ordinal);
             var made = new List<HistoryNewCommit>();
             foreach (var step in plan.Steps.Skip(kept))
             {
-                var (before, open) = (tip, stopped);
+                var (before, wasOpen) = (tip, stopped);
                 var replayed = new List<Commit>();
                 placed += step.Count;
                 last = Math.Max(last, step.Max(h => place[h]));
@@ -282,25 +300,35 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                     if (answer is not { } merged) return preview with { Refusal = HistoryPreviewRefusal.Failed };
                     if (merged.Conflicts.Count > 0)
                     {
-                        outcomes[hash] = (HistoryRowOutcome.Conflict, merged.Conflicts);
-                        stopped = true;
-                        continue;
+                        var answers = merged.Conflicts.Select(c => (Conflict: c, Answer: plan.Answers.LastOrDefault(a => a.Fits(c)))).ToList();
+                        var open = answers.Where(a => a.Answer is null).Select(a => a.Conflict).ToList();
+                        answered[hash] = [.. answers.Where(a => a.Answer is not null).Select(a => a.Conflict.Path)];
+                        if (open.Count > 0)
+                        {
+                            outcomes[hash] = (HistoryRowOutcome.Conflict, [.. open.Select(c => c.Path)]);
+                            questions[hash] = await Questions(cwd, merged.Tree, open, env, ct).ConfigureAwait(false);
+                            stopped = true;
+                            continue;
+                        }
+                        if (await Answer(cwd, folder.FullName, merged.Tree, answers!, env, ct).ConfigureAwait(false) is not { } tree)
+                            return preview with { Refusal = HistoryPreviewRefusal.Failed };
+                        (merged, steered) = ((tree, []), true);
                     }
                     tip = merged.Tree;
                     replayed.Add(commit);
                     outcomes[hash] = (HistoryRowOutcome.Replayed, null);
                 }
                 // The branch's oldest commits, whole and on their own base, whatever their order: their files are known.
-                // Only used where git has a question. Where it has none, the result stays the one a rebase gives.
-                if (stopped && ownBase && last == placed - 1)
+                // Only used where git had a question. Where it had none, the result stays the one a rebase gives.
+                if ((stopped || steered) && ownBase && last == placed - 1)
                 {
-                    (stopped, tip) = (false, commits[last].Tree);
+                    (stopped, steered, tip) = (false, false, commits[last].Tree);
                     replayed = [.. step.Select(h => byHash[h])];
                     foreach (var hash in step) outcomes[hash] = (HistoryRowOutcome.Known, null);
                 }
-                asked |= open || stopped;
+                asked |= wasOpen || stopped;
                 // A commit that was empty to begin with is kept by git; one that became empty is left out.
-                if (!stopped && !open && tip == before && replayed.Exists(c => !c.WasEmpty))
+                if (!stopped && !wasOpen && tip == before && replayed.Exists(c => !c.WasEmpty))
                 {
                     foreach (var commit in replayed)
                         outcomes[commit.Hash] = (edited ? HistoryRowOutcome.Empty : HistoryRowOutcome.AlreadyThere, null);
@@ -333,10 +361,10 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
     }
 
     /// <summary>One merge in a git process of its own, for a git that <see cref="GitMergeStream"/> cannot use.</summary>
-    private async Task<(string Tree, IReadOnlyList<string> Conflicts)?> MergeOne(
+    private async Task<(string Tree, IReadOnlyList<HistoryConflict> Conflicts)?> MergeOne(
         string cwd, string tip, Commit commit, bool standIns, Dictionary<string, string> env, CancellationToken ct)
     {
-        List<string> args = ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages"];
+        List<string> args = ["merge-tree", "--write-tree", "-z", "--no-messages"];
         if (standIns)
         {
             // This git wants commits, and before 2.40 finds the base itself, so give it three commits whose base is the right one.
@@ -357,7 +385,71 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         if (result.ExitCode is not (0 or 1) || result.StdoutTruncated) return null;
         var parts = result.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length == 0 || (result.ExitCode == 1 && parts.Length == 1)) return null;
-        return (parts[0].Trim(), result.ExitCode == 0 ? [] : [.. parts.Skip(1).Distinct(StringComparer.Ordinal)]);
+        return HistoryConflict.Read(result.ExitCode == 0 ? [] : parts.Skip(1)) is { } conflicts ? (parts[0].Trim(), conflicts) : null;
+    }
+
+    /// <summary>The tree git left with the conflicts in it, with the user's answers in their place; null when git failed.</summary>
+    private async Task<string?> Answer(
+        string cwd, string folder, string tree, List<(HistoryConflict Conflict, HistoryAnswer Answer)> answers,
+        Dictionary<string, string> env, CancellationToken ct)
+    {
+        var index = Path.Combine(folder, "answer-index");
+        var own = new Dictionary<string, string>(env, StringComparer.Ordinal) { ["GIT_INDEX_FILE"] = index };
+        try
+        {
+            if ((await RunGitAsync(["read-tree", tree], cwd, own, ct).ConfigureAwait(false)).ExitCode != 0) return null;
+            var entries = new System.Text.StringBuilder();
+            foreach (var (conflict, answer) in answers)
+            {
+                var side = conflict.Chosen(answer);
+                if (side is { Hash: "" })
+                {
+                    // No path: a filter of the repository would change what the user wrote.
+                    var blob = await RunGitAsync(["hash-object", "-w", "--stdin"], cwd, answer.Text!, own, ct).ConfigureAwait(false);
+                    if (blob.ExitCode != 0) return null;
+                    side = side with { Hash = blob.Stdout.Trim() };
+                }
+                entries.Append(side is null ? "0 " + new string('0', tree.Length) : $"{side.Mode} {side.Hash}")
+                    .Append(" 0\t").Append(conflict.Path).Append('\0');
+            }
+            var written = await RunGitAsync(["update-index", "-z", "--index-info"], cwd, entries.ToString(), own, ct).ConfigureAwait(false);
+            if (written.ExitCode != 0) return null;
+            var result = await RunGitAsync(["write-tree"], cwd, own, ct).ConfigureAwait(false);
+            return result.ExitCode == 0 ? NullIfEmpty(result.Stdout) : null;
+        }
+        finally
+        {
+            File.Delete(index);
+        }
+    }
+
+    private async Task<IReadOnlyList<HistoryQuestion>> Questions(
+        string cwd, string tree, List<HistoryConflict> open, Dictionary<string, string> env, CancellationToken ct)
+    {
+        // Null when it is not text this app can give back unchanged, or too long.
+        async Task<string?> Text(string name)
+        {
+            var blob = await RunGitAsync(["cat-file", "blob", name], cwd, env, ct).ConfigureAwait(false);
+            return blob.ExitCode == 0 && !blob.StdoutTruncated && blob.Stdout.Length <= MaxQuestionText
+                && !blob.Stdout.Contains('\0') && !blob.Stdout.Contains('\uFFFD') ? blob.Stdout : null;
+        }
+        var questions = new List<HistoryQuestion>();
+        foreach (var c in open.Take(MaxQuestions))
+        {
+            var question = new HistoryQuestion(c.Path, c.Base?.Hash, c.Below?.Hash, c.Commit?.Hash, c.CanAnswer, CanWrite: false);
+            // Written by hand only where both sides have lines: against a deleted file the choice is to keep it or not.
+            if (c is { CanAnswer: true, Below.IsFile: true, Commit.IsFile: true } && c.Base is null or { IsFile: true }
+                && await Text(c.Below!.Hash).ConfigureAwait(false) is { } below
+                && await Text(c.Commit!.Hash).ConfigureAwait(false) is { } commit
+                && await Text($"{tree}:{c.Path}").ConfigureAwait(false) is { } merged)
+            {
+                var before = c.Base is null ? null : await Text(c.Base.Hash).ConfigureAwait(false);
+                if (c.Base is null || before is not null)
+                    question = question with { CanWrite = true, BaseText = before, BelowText = below, CommitText = commit, Merged = merged };
+            }
+            questions.Add(question);
+        }
+        return questions;
     }
 
     private async Task<string?> CommitTree(
