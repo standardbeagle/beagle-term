@@ -56,8 +56,9 @@ internal sealed class WebAuth : IDisposable
         Approvals.Forget(deviceId);
         Downloads?.Cut(deviceId);
         Pages?.Cut(deviceId);
-        Pages?.Forget();
         var cut = Hub.Cut(deviceId, DeviceSocketHub.ClosedRevoked, "revoked");
+        // It reads the table, so it comes after everything that ends the access.
+        Pages?.Forget();
         _ = CancelGivenAsync();
         if (revoked) DiagnosticLog.Log($"[WebAuth] revoked {deviceId}");
         return (revoked, cut);

@@ -44,6 +44,8 @@ internal sealed class PageCookies
     /// <summary>By what expires it, the last values the server set.</summary>
     private readonly Dictionary<string, List<string>> _set = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Appeared> _appeared = new(StringComparer.Ordinal);
+    /// <summary>Exactly what pages beside this one had whose address is another server's now (<see cref="KeepFrom"/>).</summary>
+    private readonly HashSet<string> _notOurs = new(StringComparer.Ordinal);
 
     /// <param name="sent">What the browser sent when the page was opened.</param>
     /// <param name="before">Of the page this device had at this address before, whose cookies the same answer expires.</param>
@@ -64,6 +66,24 @@ internal sealed class PageCookies
         lock (_lock)
             foreach (var cookie in theirs)
                 if (!IsPages(cookie)) AddOther(cookie);
+    }
+
+    /// <summary>
+    /// The address of a page beside this one is another server's now, and with it what was known of that page's cookies. The browser may
+    /// still have them: not all could be expired, and one that this page has too is not. What that page had stays out of reach of this one's
+    /// server, until that sets exactly the same itself.
+    /// </summary>
+    /// <param name="notExpiredFor">For the page that has the address now: only what was not expired because one of these has it too.</param>
+    public void KeepFrom(PageCookies gone, PageCookies[]? notExpiredFor = null)
+    {
+        var there = notExpiredFor?.SelectMany(b => b.Places()).ToHashSet(StringComparer.Ordinal);
+        string[] set, came;
+        lock (gone._lock)
+            (set, came) = ([.. gone._set.Where(s => there?.Contains(s.Key) != false).SelectMany(s => s.Value)],
+                [.. gone._appeared.Where(a => there?.Contains(a.Key) != false).SelectMany(a => a.Value.Values)]);
+        lock (_lock)
+            foreach (var cookie in set.Concat(came.Where(c => !_appeared.ContainsKey(NameOf(c)))))
+                if (_notOurs.Count < MaxOthers) _notOurs.Add(cookie);
     }
 
     /// <summary>The page's own of what the browser sent with a request for <paramref name="target"/>, or null when there are none.</summary>
@@ -124,10 +144,10 @@ internal sealed class PageCookies
     {
         if (IsSet(cookie)) return true;
         var name = NameOf(cookie);
-        if (_others.Contains(name) || _left.Contains(cookie) || cookie.Length > MaxCookieChars) return false;
+        if (_others.Contains(name) || _left.Contains(cookie) || _notOurs.Contains(cookie) || cookie.Length > MaxCookieChars) return false;
         if (!_appeared.TryGetValue(name, out var known))
         {
-            if (_appeared.Count >= MaxCookies || _others.Count >= MaxOthers || name.Length > MaxNameChars) return false;
+            if (_appeared.Count >= MaxCookies || _others.Count >= MaxOthers || _notOurs.Count >= MaxOthers || name.Length > MaxNameChars) return false;
             _appeared[name] = known = new([], new(StringComparer.Ordinal));
         }
         if (known.Values.Contains(cookie)) return true;

@@ -988,6 +988,66 @@ public sealed class WebPagesTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task CookiesOfAPageWhoseAddressWasTaken_ReachNoPageBeside()
+    {
+        await ServeFourAsync();
+        var (session, _) = SignIn();
+        void Sets(string? cookie) => _answer = c =>
+        {
+            if (cookie is not null) c.Response.Headers.Append("Set-Cookie", cookie);
+            return Task.CompletedTask;
+        };
+        async Task<string?> Told(Shown page, string sent)
+        {
+            await AskAsync(page.Name, $"{page.Cookie}; {sent}");
+            return _seen.Last().Headers.GetValueOrDefault("Cookie");
+        }
+        // C, then A, set the same name, so the browser has A's; and A's script has one of its own.
+        var a = await ShowAsync(session, "ssh:a");
+        var c = await ShowAsync(session, "ssh:c");
+        Sets("sid=c; Path=/");
+        await Told(c, "");
+        Sets("sid=a; Path=/");
+        await Told(a, "sid=c");
+        Sets(null);
+        Assert.Equal("sid=a; cart=1", await Told(a, "sid=a; cart=1"));
+        await ShowAsync(session, "ssh:e");
+        await ShowAsync(session, "ssh:f");
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await Told(c, "sid=a; cart=1");
+
+        // Another server's page takes A's address. C has the name too, so it is not expired.
+        var d = await ShowAsync(session, "ssh:d", "sid=a; cart=1");
+        Assert.Equal(a.Name, d.Name);
+        Assert.DoesNotContain(d.Set, s => s.StartsWith("sid=", StringComparison.Ordinal));
+        Assert.Null(await Told(c, "sid=a; cart=1"));
+        // D was asked for without it once, as with a SameSite=Strict one: it is still not D's.
+        Assert.Null(await Told(d, "sid=a"));
+        // C's own still reach it, and the very same value too once its server sets it.
+        Assert.Equal("sid=c", await Told(c, "sid=c; cart=1"));
+        Sets("sid=a; Path=/");
+        await Told(c, "sid=c");
+        Sets(null);
+        Assert.Equal("sid=a", await Told(c, "sid=a"));
+    }
+
+    [Theory]
+    [InlineData("{\"pages\":{\"host\":\"box:8444\",\"port\":5291}}", false)]
+    [InlineData("{\"pages\":{\"host\":\"box:8444\",\"port\":5291,\"several\":false}}", true)]
+    [InlineData("{\"pages\":null}", true)]
+    [InlineData("{\"port\":5290}", true)]
+    [InlineData(null, true)]
+    [InlineData("{", false)]
+    public void TheListOfAddresses_IsDropped_WhenAnEarlierVersionShowedPagesSince(string? info, bool holds)
+    {
+        using var dir = TestTempDir.Create("pageplaces");
+        var infoPath = Path.Combine(dir.Path, "web.json");
+        new PagePlaces(Path.Combine(dir.Path, PagePlaces.FileName)).Put(new("d_1", "https://box:8444", "pg_1", null, "box", 3000, DateTimeOffset.UnixEpoch));
+        if (info is not null) File.WriteAllText(infoPath, info);
+        Assert.Equal(holds, PagePlaces.Kept(infoPath).At("d_1", "https://box:8444") is not null);
+    }
+
+    [Fact]
     public void WhatAPageBesideHasToo_IsNotExpiredWithThisOne()
     {
         var a = new PageCookies(default);

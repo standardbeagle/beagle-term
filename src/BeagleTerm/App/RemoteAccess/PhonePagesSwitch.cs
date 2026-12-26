@@ -237,7 +237,8 @@ internal sealed class PhonePagesSwitch
             var elsewhere = before is not null && !before.Host.Equals(address, StringComparison.OrdinalIgnoreCase) ? before : null;
             if (share == TailscaleShare.Taken)
             {
-                if (elsewhere is null) File.Delete(path);
+                // No page gets this address. The record stays: ours may be a part of what is there now, and be left when the rest goes.
+                if (elsewhere is null && before is { Shared: true }) (before with { Shared = false }).Write(path);
                 continue;
             }
             if (share == TailscaleShare.Ours && IsOnRecord(address, httpsPort, port)) continue;
@@ -264,21 +265,31 @@ internal sealed class PhonePagesSwitch
         return all;
     }
 
-    /// <summary>Ends the share a record of one of the other addresses stands for, then the record. True when there is none any more.</summary>
-    private static async Task<bool> EndRecordedAsync(TailscaleCli tailscale, string path, int httpsPort, CancellationToken ct)
+    /// <summary>
+    /// Ends the share a record of one of the other addresses stands for, then the record. True when nothing is left to do: the share is
+    /// gone, or the port is used for something else, and then the record stays (<see cref="AddMoreAsync"/>).
+    /// </summary>
+    /// <param name="servedPort">A share that leads there is as it should be, and stays.</param>
+    private static async Task<bool> EndRecordedAsync(TailscaleCli tailscale, string path, int httpsPort, CancellationToken ct, int? servedPort = null)
     {
         // One that is there and cannot be read now is read again.
         if (PhonePagesChoice.Read(path) is not { } made) return !File.Exists(path);
-        if (await EndOursAsync(tailscale, made.Host, made.Port, ct, httpsPort).ConfigureAwait(false) is not (TailscaleShare.Free or TailscaleShare.Taken)) return false;
+        if (made.Port == servedPort) return true;
+        var share = await EndOursAsync(tailscale, made.Host, made.Port, ct, httpsPort).ConfigureAwait(false);
+        if (share == TailscaleShare.Taken) return true;
+        if (share != TailscaleShare.Free) return false;
         // Unless the user turned it on again meanwhile.
         if (PhonePagesChoice.Read(path) == made) File.Delete(path);
         return true;
     }
 
     /// <summary>The first address was not to be had: ends the others, then the pages, or keeps the pages where another address still leads to them.</summary>
-    private async Task<string> EndPagesAsync(CancellationToken ct, PhonePagesChoice? elsewhere) =>
-        await EndMoreAsync(ct).ConfigureAwait(false) ? await UndoAsync(restart: true, ct, elsewhere).ConfigureAwait(false)
-            : " Other addresses are still shared: press Turn off.";
+    private async Task<string> EndPagesAsync(CancellationToken ct, PhonePagesChoice? elsewhere)
+    {
+        if (await EndMoreAsync(ct).ConfigureAwait(false)) return await UndoAsync(restart: true, ct, elsewhere).ConfigureAwait(false);
+        elsewhere?.Write(_choicePath);
+        return " Other addresses are still shared: press Turn off.";
+    }
 
     /// <summary>Takes the share back, then ends the pages. Null when they are off, else why not.</summary>
     public async Task<string?> TurnOffAsync(CancellationToken ct)
@@ -367,7 +378,8 @@ internal sealed class PhonePagesSwitch
     /// The other addresses' shares go the same way, each by its own record: also those left by a version that knows only the first.
     /// </para>
     /// </summary>
-    internal static async Task TakeBackAsync(TailscaleCli tailscale, string choicePath, TimeProvider time, CancellationToken ct)
+    /// <param name="servedPort">The port the web host has for its pages; null when it has none. Shares that lead there stay.</param>
+    internal static async Task TakeBackAsync(TailscaleCli tailscale, string choicePath, TimeProvider time, CancellationToken ct, int? servedPort = null)
     {
         // One after the other: two commands at once would each write all of tailscale's shares.
         var left = TailscaleCli.MorePagesPorts.Prepend(TailscaleCli.PagesPort).ToList();
@@ -377,8 +389,8 @@ internal sealed class PhonePagesSwitch
             {
                 try
                 {
-                    if (httpsPort == TailscaleCli.PagesPort ? await TakeFirstBackAsync(tailscale, choicePath, ct).ConfigureAwait(false)
-                            : await EndRecordedAsync(tailscale, PhonePagesChoice.PathFor(choicePath, httpsPort), httpsPort, ct).ConfigureAwait(false))
+                    if (httpsPort == TailscaleCli.PagesPort ? await TakeFirstBackAsync(tailscale, choicePath, servedPort, ct).ConfigureAwait(false)
+                            : await EndRecordedAsync(tailscale, PhonePagesChoice.PathFor(choicePath, httpsPort), httpsPort, ct, servedPort).ConfigureAwait(false))
                         left.Remove(httpsPort);
                 }
                 catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
@@ -394,16 +406,20 @@ internal sealed class PhonePagesSwitch
     /// <summary>Whether a share on record leads to a port the web host does not have, or may: a record that cannot be read is looked at again.</summary>
     /// <param name="servedPort">The port the web host has for its pages; null when it has none.</param>
     internal static bool MustTakeBack(string choicePath, int? servedPort) =>
-        TailscaleCli.MorePagesPorts.Select(p => PhonePagesChoice.PathFor(choicePath, p)).Prepend(choicePath)
-            .Any(path => PhonePagesChoice.Read(path)?.IsSharedWithout(servedPort) ?? (servedPort is null && File.Exists(path)));
+        (PhonePagesChoice.Read(choicePath)?.IsSharedWithout(servedPort) ?? Unread(choicePath, servedPort))
+        || TailscaleCli.MorePagesPorts.Select(p => PhonePagesChoice.PathFor(choicePath, p))
+            // Shared or not: it is there for as long as a share of ours may be.
+            .Any(path => PhonePagesChoice.Read(path) is { } made ? made.Port != servedPort : Unread(path, servedPort));
+
+    private static bool Unread(string path, int? servedPort) => servedPort is null && File.Exists(path);
 
     /// <summary>True when nothing is left to do for the first address.</summary>
-    private static async Task<bool> TakeFirstBackAsync(TailscaleCli tailscale, string choicePath, CancellationToken ct)
+    private static async Task<bool> TakeFirstBackAsync(TailscaleCli tailscale, string choicePath, int? servedPort, CancellationToken ct)
     {
         var made = PhonePagesChoice.Read(choicePath);
         // Turned off meanwhile, or not ours. A file that is there and cannot be read now is read again.
         if (made is null) return !File.Exists(choicePath);
-        if (!made.Shared) return true;
+        if (!made.IsSharedWithout(servedPort)) return true;
         var share = await EndOursAsync(tailscale, made.Host, made.Port, ct).ConfigureAwait(false);
         if (share == TailscaleShare.Taken) return true;
         if (share != TailscaleShare.Free) return false;

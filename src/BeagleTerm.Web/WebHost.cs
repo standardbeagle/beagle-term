@@ -446,11 +446,11 @@ internal sealed class WebHost : IAsyncDisposable
             }
 
             await using var pages = await StartPagesAsync(options, auth, router.HostPorts, host.Port, ct,
-                new PagePlaces(Path.Combine(Path.GetDirectoryName(choicePath)!, PagePlaces.FileName))).ConfigureAwait(false);
+                PagePlaces.Kept(BeagleTermPaths.WebInfoPathFor(instance, settings))).ConfigureAwait(false);
             // Nobody waits for it: tailscale may answer much later, and the app is served meanwhile.
             // A choice that could not be read is read again there.
             if (PhonePagesSwitch.MustTakeBack(choicePath, pages?.Port))
-                takeBack = PhonePagesSwitch.TakeBackAsync(new TailscaleCli(), choicePath, hubTime, homeStop.Token);
+                takeBack = PhonePagesSwitch.TakeBackAsync(new TailscaleCli(), choicePath, hubTime, homeStop.Token, pages?.Port);
 
             await using var control = new WebControlSocket(WebControlClient.PathFor(settings), auth.HandleControlAsync);
             try { control.Start(); }

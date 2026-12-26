@@ -256,6 +256,13 @@ internal sealed class WebPages : IDisposable
             // A page ends before the next one gets its ticket, so a late request of this one cannot take the next one's place.
             if (page.Shown || page.Phase is not Phase.Open) return;
             page.Shown = true;
+            // Nobody knows the cookies of the page before after this, so the pages that are there keep them from their servers.
+            if (_places.At(page.DeviceId, page.Address)?.Cookies is { } gone && gone != page.Cookies)
+            {
+                var beside = _places.CookiesBeside(page.DeviceId, page.Address);
+                foreach (var other in beside) other.KeepFrom(gone);
+                page.Cookies.KeepFrom(gone, beside);
+            }
             _places.Put(PlaceOf(page));
         }
     }
