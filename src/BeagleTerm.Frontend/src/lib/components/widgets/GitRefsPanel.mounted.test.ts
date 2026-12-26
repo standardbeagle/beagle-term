@@ -104,7 +104,7 @@ describe('GitRefsPanel restore points', () => {
     [{ refusal: 'outcome-unknown' }, 'did not say whether it moved the branch'],
     [{ refusal: 'file-in-the-way', file: 'src/a.txt' }, 'would have to be replaced. Commit or stash them first. The file: src/a.txt'],
     [{ refusal: 'staged-in-the-way' }, 'staged changes'],
-    [{ refusal: 'cannot-do-files' }, 'cannot change the files'],
+    [{ refusal: 'cannot-do-files' }, 'cannot change these files'],
     [{ refusal: 'lock-taken' }, 'was not moved'],
     [{ refusal: 'files-left' }, 'See git status'],
     [new Error('Timed out.'), 'Timed out. See in the Log tab where the branch is'],
