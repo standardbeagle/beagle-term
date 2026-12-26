@@ -30,9 +30,13 @@ public sealed class BacklogServiceTests : IDisposable
 
     private string Db => Path.Combine(_root, "backlog.db");
 
-    private BacklogService NewService(string? path = null, int maxRunning = 2, string instance = "daemon-1")
+    /// <summary>The processes of the session servers that have ended (<see cref="NewService"/>'s <c>pid</c>).</summary>
+    private readonly HashSet<int> _gone = [];
+
+    private BacklogService NewService(string? path = null, int maxRunning = 2, string instance = "daemon-1", int? pid = null)
     {
-        var service = new BacklogService(new BacklogStore(path), _time, maxRunning)
+        var service = new BacklogService(new BacklogStore(path), _time, maxRunning,
+            owner: pid is { } p ? new BacklogOwner(p, p) : null, ownerLives: o => !_gone.Contains(o.Pid))
         {
             NudgeOnChange = false,
             Formats = () => new("en-GB", "Asia/Kolkata", "h23", 1),
@@ -829,6 +833,229 @@ public sealed class BacklogServiceTests : IDisposable
         _time.Advance(BacklogService.AdoptionGrace + TimeSpan.FromSeconds(1));
         await second.TickAsync(CancellationToken.None);
         Assert.Equal(BacklogStates.Running, second.Store.Get(item.Id)!.State);
+    }
+
+    // ---- another session server on the same file (tests/Statewalk/models/backlog-displaced.kdl) ----
+
+    /// <summary>Two servers on one file, the first of which has lost its path. Each knows only its own terminals.</summary>
+    private (BacklogService Displaced, BacklogService Serving, BacklogItem Running) TwoServers(int maxRunning = 2)
+    {
+        var displaced = NewService(Db, maxRunning, "daemon-1", pid: 1);
+        var running = Add(displaced, "a");
+        displaced.TickAsync(CancellationToken.None).GetAwaiter().GetResult();
+        var serving = NewService(Db, maxRunning, "daemon-2", pid: 2);
+        serving.IsLive = pid => pid != "p-" + running.Id && _live.Contains(pid);
+        displaced.GiveUp();
+        return (displaced, serving, displaced.Store.Get(running.Id)!);
+    }
+
+    private BacklogLease Lease() => new("h", "grant", null, 60, _time.GetUtcNow().UtcDateTime, null, BacklogLease.Held);
+
+    private BacklogItem? InFile(string id) => new BacklogStore(Db).Get(id);
+
+    [Fact]
+    public async Task A_displaced_server_starts_nothing_and_takes_no_change()
+    {
+        var first = NewService(Db, pid: 1);
+        var item = Add(first, "a");
+        var serving = NewService(Db, instance: "daemon-2", pid: 2);
+        first.GiveUp();
+
+        await first.TickAsync(CancellationToken.None);
+        Assert.Empty(_started);
+        Assert.Null(first.Add(new BacklogService.AddRequest("b", "B", BacklogAgents.Claude, "more", null, null, BacklogPriority.Normal, null, null, null)).Item);
+        Assert.Equal(BacklogStates.Queued, InFile(item.Id)!.State);
+
+        await serving.TickAsync(CancellationToken.None);
+        Assert.Equal([item.Id], _started);
+        await first.TickAsync(CancellationToken.None);
+        Assert.Equal([item.Id], _started);
+    }
+
+    [Fact]
+    public async Task A_server_that_does_not_know_yet_that_it_is_displaced_does_not_start_what_the_other_one_runs()
+    {
+        var first = NewService(Db, pid: 1);
+        var item = Add(first, "a");
+        var next = Add(first, "b");
+        // Older than the time in which it asks the file for all of them: the start itself is refused.
+        _time.Advance(BacklogService.AdoptionGrace * 2);
+        var serving = NewService(Db, maxRunning: 1, instance: "daemon-2", pid: 2);
+        serving.IsLive = pid => pid == "p-" + item.Id;
+        first.IsLive = pid => pid == "p-" + next.Id;
+        await serving.TickAsync(CancellationToken.None);
+        Assert.Equal([item.Id], _started);
+
+        await first.TickAsync(CancellationToken.None);
+        Assert.Equal([item.Id, next.Id], _started); // each once: the first server goes on to the next item
+        Assert.Equal("daemon-2", InFile(item.Id)!.DaemonInstanceId);
+
+        // The serving one learns of what was started after it read the file, and counts it.
+        await serving.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, serving.Store.Get(next.Id)!.State);
+        Assert.Equal("daemon-1", serving.Store.Get(next.Id)!.DaemonInstanceId);
+    }
+
+    [Fact]
+    public async Task A_displaced_server_records_the_end_of_its_own_item_and_the_other_one_finishes_it()
+    {
+        var (displaced, serving, running) = TwoServers();
+        var told = new List<string>();
+        serving.LeaseEnded = (i, succeeded, _) => told.Add($"{i.Id} {succeeded}");
+        serving.Store.Put(serving.Store.Get(running.Id)! with
+        {
+            Title = "renamed", Lease = Lease(),
+        });
+
+        _live.Clear();
+        displaced.OnExited(running.ProcessId!, 0);
+        var ended = InFile(running.Id)!;
+        Assert.Equal(BacklogStates.Finished, ended.State);
+        Assert.Equal(0, ended.ExitCode);
+        Assert.NotNull(ended.EndedAt);
+        Assert.Equal("renamed", ended.Title); // what the serving one wrote is not replaced
+
+        await serving.TickAsync(CancellationToken.None);
+        var seen = serving.Store.Get(running.Id)!;
+        Assert.Equal((BacklogStates.Finished, (int?)0), (seen.State, seen.ExitCode));
+        Assert.Equal([running.Id + " True"], told);
+    }
+
+    [Fact]
+    public void A_displaced_server_leaves_a_row_alone_that_was_changed_meanwhile()
+    {
+        var (displaced, serving, running) = TwoServers();
+        // Started again by the serving one: another run of the same item.
+        serving.Store.Put(serving.Store.Get(running.Id)! with { ProcessId = "p-new", DaemonInstanceId = "daemon-2", StartedAt = running.StartedAt!.Value.AddMinutes(5) });
+
+        displaced.OnExited(running.ProcessId!, 1);
+        var row = InFile(running.Id)!;
+        Assert.Equal((BacklogStates.Running, "p-new", (int?)null), (row.State, row.ProcessId, row.ExitCode));
+    }
+
+    [Fact]
+    public async Task The_items_of_a_living_server_are_left_running_until_it_has_gone()
+    {
+        var (_, serving, running) = TwoServers();
+        _time.Advance(BacklogService.AdoptionGrace * 4);
+        await serving.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, InFile(running.Id)!.State);
+
+        _gone.Add(1);
+        await serving.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, InFile(running.Id)!.State); // its terminal may still be taken over
+        _time.Advance(BacklogService.AdoptionGrace + TimeSpan.FromSeconds(1));
+        await serving.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Finished, InFile(running.Id)!.State);
+        Assert.StartsWith("interrupted", InFile(running.Id)!.Reason);
+    }
+
+    [Fact]
+    public async Task A_start_of_a_living_server_is_queued_again_only_once_that_server_has_gone()
+    {
+        var first = NewService(Db, pid: 1);
+        var item = Add(first, "a");
+        first.Store.Put(first.Store.Get(item.Id)! with { State = BacklogStates.Starting, Attempts = 1, DaemonInstanceId = "daemon-1", Owner = new(1, 1) });
+
+        var serving = NewService(Db, instance: "daemon-2", pid: 2);
+        await serving.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Starting, InFile(item.Id)!.State);
+        Assert.Empty(_started);
+
+        _gone.Add(1);
+        await serving.TickAsync(CancellationToken.None);
+        Assert.Equal([item.Id], _started);
+        Assert.Equal("daemon-2", InFile(item.Id)!.DaemonInstanceId);
+    }
+
+    /// <summary>The first server's start is under way, the serving one has read it, and then the start comes to nothing.</summary>
+    [Theory]
+    [InlineData("later")]
+    [InlineData("failed")]
+    [InlineData("skipped")]
+    public async Task What_became_of_a_start_is_seen_by_the_server_that_read_it_as_starting(string outcome)
+    {
+        var first = NewService(Db, pid: 1);
+        var item = Add(first, "a");
+        BacklogService? serving = null;
+        var removed = new List<string>();
+        first.Claim = (_, _) =>
+        {
+            serving = NewService(Db, instance: "daemon-2", pid: 2);
+            serving.Removed += removed.Add;
+            return Task.FromResult(outcome switch
+            {
+                "later" => BacklogClaim.None with { Wait = "no answer" },
+                "skipped" => BacklogClaim.None with { Skip = "taken" },
+                _ => BacklogClaim.None,
+            });
+        };
+        if (outcome == "failed") first.Start = (_, _, _, _) => Task.FromResult(BacklogStartResult.Failed("no", final: true));
+        await first.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Starting, serving!.Store.Get(item.Id)!.State);
+
+        first.GiveUp();
+        await serving.TickAsync(CancellationToken.None);
+        Assert.Equal(outcome switch { "later" => BacklogStates.Queued, "failed" => BacklogStates.Failed, _ => null }, serving.Store.Get(item.Id)?.State);
+        Assert.Equal(outcome == "skipped" ? [item.Id] : [], removed);
+    }
+
+    [Fact]
+    public async Task What_the_other_server_runs_is_not_removed_by_one_that_has_it_waiting()
+    {
+        var first = NewService(Db, pid: 1);
+        var item = Add(first, "a");
+        var serving = NewService(Db, instance: "daemon-2", pid: 2);
+        await first.TickAsync(CancellationToken.None);
+
+        Assert.NotEqual(BacklogService.Outcome.Done, serving.Remove(item.Id));
+        Assert.Equal(BacklogStates.Running, InFile(item.Id)!.State);
+        Assert.Equal(BacklogStates.Running, serving.Store.Get(item.Id)!.State);
+    }
+
+    [Fact]
+    public async Task The_items_of_a_displaced_server_count_toward_the_limit()
+    {
+        var (displaced, serving, running) = TwoServers(maxRunning: 1);
+        var waiting = Add(serving, "b");
+        await serving.TickAsync(CancellationToken.None);
+        Assert.Equal([running.Id], _started);
+
+        displaced.OnExited(running.ProcessId!, 0);
+        await serving.TickAsync(CancellationToken.None);
+        Assert.Equal([running.Id, waiting.Id], _started);
+    }
+
+    [Fact]
+    public async Task A_start_under_way_when_the_path_is_lost_is_put_back_with_its_lease()
+    {
+        var first = NewService(Db, pid: 1);
+        var item = Add(first, "a");
+        var lease = Lease();
+        first.Claim = (_, _) =>
+        {
+            first.GiveUp();
+            return Task.FromResult(new BacklogClaim(lease));
+        };
+        await first.TickAsync(CancellationToken.None);
+
+        Assert.Empty(_started);
+        var row = InFile(item.Id)!;
+        Assert.Equal((BacklogStates.Queued, 0), (row.State, row.Attempts));
+        Assert.Equal("grant", row.Lease?.Grant);
+    }
+
+    [Fact]
+    public async Task A_displaced_server_stays_out_of_the_backlog_after_a_hand_over_that_failed()
+    {
+        var first = NewService(Db, pid: 1);
+        var item = Add(first, "a");
+        await first.FreezeAsync(TestTimeouts.Hang);
+        first.GiveUp();
+        first.ResumeAfterHandover(() => { });
+        await first.TickAsync(CancellationToken.None);
+        Assert.Empty(_started);
+        Assert.Equal(BacklogStates.Queued, InFile(item.Id)!.State);
     }
 
     [Fact]
