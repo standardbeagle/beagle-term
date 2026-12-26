@@ -326,6 +326,9 @@ public class AgentLifecycleTests
     public async Task TheRedrawAfterAnArrow_IsNotTheProgramMovingOn()
     {
         var rig = Make("bash");
+        // The arrow counts for a second. Its clock is a minute ahead, so a machine that stalls before the redraw is read
+        // does not make the redraw late.
+        rig.Proc.StatusClock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow.AddMinutes(1));
         var asked = DateTime.UtcNow.AddMinutes(-1);
         rig.Proc.ReportActivity(ActivityClassifier.NeedsInput, "Which host?", asked);
         Type(rig, Down);

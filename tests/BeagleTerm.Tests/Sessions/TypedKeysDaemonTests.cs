@@ -44,6 +44,22 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
             typed = place is null ? new { run = 1, seq, again } : (object)new { run = 1, seq, again, place },
         });
 
+    /// <summary>
+    /// Types <paramref name="keys"/> into a box that gets a count only. The agent draws in more than one piece, and between two of them
+    /// there is no box on the screen: "unknown" then, which shows no letter either, and "other" once the box is there.
+    /// </summary>
+    private static async Task CountOnlyAsync(DaemonWireClient window, string processId, string keys, long seq)
+    {
+        Assert.Contains(TypedOf(await TypeAsync(window, processId, keys, seq)).GetProperty("shows").GetString(), new[] { "other", "unknown" });
+        using var hang = TestTimeouts.HangToken();
+        for (var shows = "unknown"; shows != "other"; await Task.Delay(20))
+        {
+            shows = (await Ok(window, "process.typing", new { processId })).GetProperty("shows").GetString();
+            Assert.Contains(shows, new[] { "other", "unknown" });
+            Assert.False(hang.IsCancellationRequested, $"never other, after {OutputOf(window, processId)}");
+        }
+    }
+
     private static string CodeOf(JsonElement reply) => reply.GetProperty("error").GetProperty("data").GetProperty("code").GetString()!;
     private static JsonElement TypedOf(JsonElement reply) => reply.GetProperty("result").GetProperty("typed");
 
@@ -690,8 +706,7 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
         await File.WriteAllTextAsync(starved + ".asks", "");
         await UntilAsync(() => OutputOf(window, id).Contains("Paste your API key"), "it never asked");
 
-        Assert.Equal("other", TypedOf(await TypeAsync(window, id, "hunter2", 2)).GetProperty("shows").GetString());
-        Assert.Equal("other", (await Ok(window, "process.typing", new { processId = id })).GetProperty("shows").GetString());
+        await CountOnlyAsync(window, id, "hunter2", 2);
         var all = window.Notifications().ToList();
         var asks = all.FindIndex(n => n.GetProperty("method").GetString() == "process.output"
             && Encoding.UTF8.GetString(Convert.FromBase64String(n.GetProperty("params").GetProperty("data").GetString()!)).Contains("Paste your"));
@@ -708,7 +723,7 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
         await using var __ = window;
         await TypeAsync(window, id, "h", 1);
         await UntilAsync(() => ShownThrough(window, id) == 1, "h was never shown");
-        Assert.Equal("other", TypedOf(await TypeAsync(window, id, "i", 2)).GetProperty("shows").GetString());
+        await CountOnlyAsync(window, id, "i", 2);
         Assert.DoesNotContain(window.Notifications(), n => IsTyped(n, id) && n.GetProperty("params").GetProperty("shows").GetString() is "box" or "shown");
     }
 
