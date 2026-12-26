@@ -529,11 +529,18 @@ describe('Apply in GitHistoryWidget', () => {
 
   it('explains an Apply that was cut off, for as long as the host says so', async () => {
     const h = fakeHost();
-    h.unfinished = { branch: 'feature', restorePoint: 'refs/beagle/restore/20261226T1-ab/heads/feature', fileCount: 3, files: ['a.txt', 'b.txt'] };
+    // Every click only makes the view ask again.
+    h.refuse = 'branch-moved';
+    h.unfinished = { branch: 'feature', restorePoint: 'refs/beagle/restore/20261226T1-ab/heads/feature', fileCount: 3, files: ['a.txt', 'b.txt'], stashName: 'beagle-1', stash: null };
     await fold(h);
     expect(text()).toContain('git was stopped while it changed files on disk.');
     expect(text()).toContain('3 files are not as feature has them: a.txt, b.txt and 1 more file.');
-    expect(text()).toContain("git restore --source='stash^{/beagle-20261226T1-ab}' -- FILE");
+    expect(text()).toContain('git stash push --include-untracked -m beagle-1');
+    expect(text()).not.toContain('git restore');
+    h.unfinished = { ...h.unfinished, fileCount: 0, files: [], stash: 'd'.repeat(40) };
+    applyButton().click();
+    await waitFor(() => text().includes("git restore --overlay --source='dddddddddd^3' -- FILE"), 'the way back');
+    expect(text()).not.toContain('git stash push');
     h.unfinished = null;
     applyButton().click();
     await waitFor(() => !text().includes('git was stopped'), 'the note to go');

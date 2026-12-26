@@ -95,7 +95,7 @@ describe('GitRefsPanel restore points', () => {
     const p = await open({ ...list, points: [{ ...point, sameFiles: false }] },
       { 'git:historyGoBack': { branch: 'feature', before: list.head, after: point.hash, restorePoint: 'refs/r/2', leftOut: 'c'.repeat(40), notWritten: ['kept.txt'], message: 'error: kept' } });
     expect(await p.press('Go back')).toContain('git changes the files on disk to that version.');
-    await vi.waitFor(() => expect(p.onFeedback).toHaveBeenCalledWith(expect.stringMatching(/kept\.txt.*error: kept.*git cherry-pick bbbbbbbbbb\.\.cccccccccc/), 'success'));
+    await vi.waitFor(() => expect(p.onFeedback).toHaveBeenCalledWith(expect.stringMatching(/kept\.txt.*error: kept.*git cherry-pick bbbbbbbbbb\.\.cccccccccc/), 'error'));
   });
 
   it('goes back from the commit on screen after saying what leaves, and reads everything again', async () => {

@@ -255,6 +255,34 @@ public sealed class GitHistoryApplyServiceTests
 
         Assert.Equal(HistoryApplyRefusal.StoppedHalfway, (await Apply(repo, "a b c")).Refusal);
         Assert.Contains("n.txt", (await Service().UnfinishedAsync(repo.Path))!.Files);
+
+        // Kept by the user: that is the end of it, also for later edits.
+        repo.Git("config", "--remove-section", "filter.meanwhile");
+        File.Delete(Path.Combine(repo.Path, ".git", "index.lock"));
+        repo.Git("add", "-f", "n.txt");
+        repo.Git("commit", "-q", "-m", "keep it");
+        Assert.Null(await Service().UnfinishedAsync(repo.Path));
+        repo.Write("n.txt", "edited later\n");
+        Assert.Null(await Service().UnfinishedAsync(repo.Path));
+    }
+
+    [SkippableFact]
+    public async Task WhenOnlyTheIndexChanged_ItIsNotCalledUnchanged()
+    {
+        using var repo = Feature();
+        var (one, two) = (repo.Git("rev-parse", "main"), repo.Git("rev-parse", "feature"));
+        Directory.CreateDirectory(Path.Combine(repo.Path, "sub"));
+        foreach (var (subject, at) in new[] { ("d", one), ("e", two) })
+        {
+            repo.Git("update-index", "--add", "--cacheinfo", $"160000,{at},sub");
+            repo.Git("commit", "-q", "-m", subject);
+        }
+        repo.Hook("reference-transaction", "[ \"$1\" = prepared ] || exit 0; while read o n r; do [ \"$r\" = refs/heads/feature ] && exit 1; done; exit 0");
+
+        var applied = await Apply(repo, Plan(repo, "a b c d", "e"));
+
+        Assert.Equal(HistoryApplyRefusal.StoppedHalfway, applied.Refusal);
+        Assert.Equal(["sub"], (await Service().UnfinishedAsync(repo.Path))!.Files);
     }
 
     [SkippableFact]
@@ -286,7 +314,7 @@ public sealed class GitHistoryApplyServiceTests
 
         var applied = await Apply(repo, Plan(repo, "a b c", "d"));
 
-        Assert.Equal(HistoryApplyRefusal.SubmoduleGoes, applied.Refusal);
+        Assert.Equal((HistoryApplyRefusal.SubmoduleGoes, "sub"), (applied.Refusal, applied.Message));
         Assert.True(File.Exists(Path.Combine(repo.Path, "sub", "mine.txt")));
         Assert.Empty(Refs(repo, "refs/beagle/"));
     }
@@ -299,14 +327,14 @@ public sealed class GitHistoryApplyServiceTests
         var folder = Path.Combine(repo.Path, "d");
         Directory.CreateDirectory(folder);
         repo.Commit("d", ("d/f.txt", "one\n"));
-        repo.Commit("e", ("d/f.txt", "two\n"));
+        repo.Commit("e", ("d/f.txt", "two\n"), ("d/g.txt", "new\n"));
         File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         try
         {
             var applied = await Apply(repo, Plan(repo, "a b c d", "e"));
 
             Assert.Null(applied.Refusal);
-            Assert.Equal(["d/f.txt"], applied.NotWritten);
+            Assert.Equal(["d/f.txt", "d/g.txt"], applied.NotWritten);
             Assert.Contains("d/f.txt", applied.Message);
         }
         finally
@@ -355,20 +383,22 @@ public sealed class GitHistoryApplyServiceTests
         // What the view tells the user to do.
         repo.Git("config", "--remove-section", "filter.meanwhile");
         File.Delete(Path.Combine(repo.Path, ".git", "index.lock"));
-        repo.Git("stash", "push", "-q", "--include-untracked", "-m", "beagle-1-ab");
+        repo.Git("stash", "push", "-q", "--include-untracked", "-m", told.StashName);
         Assert.Equal("", repo.Git("status", "--porcelain"));
-        Assert.Null(await Service().UnfinishedAsync(repo.Path));
-        repo.Write("shared.txt", "edited later\n");
-        Assert.Null(await Service().UnfinishedAsync(repo.Path));
-        repo.Git("restore", "shared.txt");
+        var aside = await Service().UnfinishedAsync(repo.Path);
+        Assert.Equal((0, repo.Git("rev-parse", "stash")), (aside!.FileCount, aside.Stash));
         Assert.Null((await Apply(repo, "a b c")).Refusal);
-        repo.Git("restore", "--source=stash^{/beagle-1-ab}", "--", "a.txt");
-        repo.Git("restore", "--source=stash^{/beagle-1-ab}^3", "--", "new.txt");
+
+        // Still shown after that, when it is needed, and with another stash on top.
+        repo.Write("shared.txt", "other\n");
+        repo.Git("stash", "push", "-q", "-m", "other");
+        aside = await Service().UnfinishedAsync(repo.Path);
+        repo.Git("restore", "--overlay", "--source=" + aside!.Stash, "--", "a.txt");
+        repo.Git("restore", "--overlay", $"--source={aside.Stash}^3", "--", ".");
         Assert.Equal(("mine\n", "mine too\n"),
             (File.ReadAllText(Path.Combine(repo.Path, "a.txt")), File.ReadAllText(Path.Combine(repo.Path, "new.txt"))));
-        // With a newer stash on top the name finds nothing, rather than another one's files.
-        repo.Git("stash", "push", "-q", "-m", "other");
-        Assert.NotEqual(0, repo.Run("restore", "--source=stash^{/beagle-1-ab}", "--", "a.txt").Code);
+        repo.Git("stash", "drop", "-q", "stash@{1}");
+        Assert.Null(await Service().UnfinishedAsync(repo.Path));
     }
 
     [SkippableFact]

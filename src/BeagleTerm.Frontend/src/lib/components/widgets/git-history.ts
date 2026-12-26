@@ -24,7 +24,11 @@ export interface HistoryFile { status: string; path: string }
 export interface HistoryDraft { version: number; at: number; names: string[]; gone: number }
 
 /** An Apply or a way back that was cut off while git changed files. `files` are the first few that are not as the branch has them. */
-export interface Unfinished { branch: string; restorePoint: string; fileCount: number; files: string[] }
+export interface Unfinished {
+  branch: string; restorePoint: string; fileCount: number; files: string[];
+  /** What to call the stash that puts everything aside, and its commit while it is there. */
+  stashName: string; stash: string | null;
+}
 
 export interface HistoryPreview {
   refusal: string | null;
@@ -67,7 +71,7 @@ export function requestedOnto(data: Record<string, unknown>): string | null {
 function extractUnfinished(value: unknown): Unfinished | null {
   const [u] = records([value]);
   if (!u || !str(u.branch)) return null;
-  return { branch: str(u.branch), restorePoint: str(u.restorePoint), fileCount: num(u.fileCount), files: strings(u.files) };
+  return { branch: str(u.branch), restorePoint: str(u.restorePoint), fileCount: num(u.fileCount), files: strings(u.files), stashName: str(u.stashName), stash: str(u.stash) || null };
 }
 
 /** The reply as the view reads it, or null before the first one arrived. */

@@ -3,39 +3,45 @@
   import { count, type Unfinished } from './git-history';
 
   let { unfinished }: { unfinished: Unfinished } = $props();
-  // A name of its own: an older stash must never be taken for this one.
-  const stash = $derived(`beagle-${unfinished.restorePoint.split('/')[3] ?? 'apply'}`);
   const more = $derived(unfinished.fileCount - unfinished.files.length);
+  const stash = $derived(unfinished.stash?.slice(0, 10));
 </script>
 
 <div class="unfinished" role="status">
-  <p>
-    <strong>git was stopped while it changed files on disk.</strong>
-    {unfinished.branch} still has its earlier commits, and the restore point <code>{unfinished.restorePoint}</code> keeps them too.
-    But {count(unfinished.fileCount, 'file is', 'files are')} not as {unfinished.branch} has {unfinished.fileCount === 1 ? 'it' : 'them'}:
-    {unfinished.files.join(', ')}{more > 0 ? ` and ${count(more, 'more file')}` : ''}.
-  </p>
-  <p>
-    BeagleTerm leaves them alone, because your own changes can be among them. Stop programs that write into this folder,
-    such as a build, and use a terminal in the top folder of the repository:
-  </p>
-  <ul>
-    <li><code>git status</code> shows what is there.</li>
-    <li>
-      <code>git stash push --include-untracked -m {stash}</code> puts everything that is not committed aside, your own changes
-      too, but no ignored files. If git reports an error, nothing was put aside: do not go on with the next step.
-    </li>
-    <li>Then the folder matches {unfinished.branch} again, and you can apply again.</li>
-    <li>
-      <code>git restore --source='stash^&#123;/{stash}&#125;' -- FILE</code> takes one file with your own changes back out, and
-      replaces the FILE that is there. For a file that was new to git:
-      <code>git restore --source='stash^&#123;/{stash}&#125;^3' -- FILE</code>
-    </li>
-  </ul>
-  <p>
-    If git says that <code>index.lock</code> exists and no git is running there, delete that file first. If Apply then stops at
-    an ignored file you do not know, git wrote it before it was stopped: move it away.
-  </p>
+  <p><strong>git was stopped while it changed files on disk.</strong></p>
+  {#if unfinished.fileCount > 0}
+    <p>
+      {unfinished.branch} still has its earlier commits, and the restore point <code>{unfinished.restorePoint}</code> keeps them too.
+      But {count(unfinished.fileCount, 'file is', 'files are')} not as {unfinished.branch} has {unfinished.fileCount === 1 ? 'it' : 'them'}:
+      {unfinished.files.join(', ')}{more > 0 ? ` and ${count(more, 'more file')}` : ''}.
+    </p>
+    <p>
+      BeagleTerm leaves them alone, because your own changes can be among them. Stop programs that write into this folder,
+      such as a build. Then, in a terminal in the top folder of the repository:
+    </p>
+    <ul>
+      <li><code>git status</code> shows what is there.</li>
+      <li>
+        <code>git stash push --include-untracked -m {unfinished.stashName}</code> puts everything that is not committed aside, your
+        own changes too, but no ignored files. This note then shows how to get your own changes back.
+      </li>
+    </ul>
+    <p>
+      If git says that <code>index.lock</code> exists and no git is running there, delete that file first. An ignored file in the
+      list above can be one that git wrote: if you do not know it, move it away.
+    </p>
+  {/if}
+  {#if stash}
+    <p>
+      The stash <code>{unfinished.stashName}</code> has what you put aside.{unfinished.fileCount === 0 ? ' You can apply again now.' : ''}
+      To get your own changes back, in a terminal in the top folder of the repository:
+    </p>
+    <ul>
+      <li><code>git restore --overlay --source={stash} -- FILE</code> for a file that git knew. It replaces the FILE that is there.</li>
+      <li><code>git restore --overlay --source='{stash}^3' -- FILE</code> for a file that was new to git.</li>
+    </ul>
+    <p>When you have everything back, drop that stash in the Stash tab of the git status panel. This note goes then.</p>
+  {/if}
 </div>
 
 <style>
