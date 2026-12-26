@@ -9,13 +9,12 @@ internal sealed class ScratchRepo : IDisposable
 {
     private readonly TestTempDir _temp;
 
-    /// <param name="hashes">git's object format: sha1 or sha256.</param>
-    public ScratchRepo(string name, string hashes = "sha1")
+    public ScratchRepo(string name)
     {
         InstalledGit.SkipUnlessItPreviews();
         _temp = TestTempDir.Create(name);
         Directory.CreateDirectory(Path);
-        Git("init", "-q", "-b", "main", "--object-format=" + hashes);
+        Git("init", "-q", "-b", "main");
         foreach (var (key, value) in new[]
         {
             ("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false"),
