@@ -578,6 +578,126 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
         Assert.Empty(svc.Snapshot(Chat).Items);
     }
 
+    /// <summary>A daemon left "earlier" in the chat's queue, and the next one cannot read that file until the returned action is called.</summary>
+    private async Task<(ChatQueueService Next, Action Release)> StartedWithAHeldFile()
+    {
+        var held = true;
+        _store = new TranscriptStore(_dir, openRead: path =>
+        {
+            if (held && path.EndsWith(".jsonl", StringComparison.Ordinal)) throw new IOException("held by a scanner");
+            Interlocked.Increment(ref _opened);
+            return SharedFile.OpenRead(path);
+        });
+        await new ChatQueueStore(_store).SaveAsync(Chat, [new ChatQueueItem { Id = "e", Text = "earlier" }]);
+        var next = NewService(persistent: true);
+        Assert.Equal(0, next.LoadRecovered());
+        return (next, () => held = false);
+    }
+
+    private int _opened;
+
+    private Task ShownLater(ChatQueueService svc, string chat, params string[] texts) => WaitFor(() =>
+    {
+        _time.Advance(TimeSpan.FromMinutes(1));
+        return Texts(svc.Snapshot(chat)).SequenceEqual(texts) && !svc.IsBehindForTests(chat);
+    });
+
+    /// <summary>The next prompt used to be written over the prompts in a file that could not be read at start.</summary>
+    [Fact]
+    public async Task AQueueFileThatCannotBeReadAtStart_IsNotOverwritten_AndItsPromptsComeBack()
+    {
+        var (next, release) = await StartedWithAHeldFile();
+        using var _ = next;
+        _agent.Running = true;
+
+        var q = await next.ApplyAsync(Chat, "add", "later", null);
+        Assert.Equal(["later"], Texts(q));
+        Assert.True(q.NotSaved);
+        Assert.Equal(ChatQueueService.UnreadProblem, q.SaveProblem);
+
+        release();
+        Assert.Equal([Chat + ":earlier"], OnDisk());
+        await ShownLater(next, Chat, "earlier", "later");
+        Assert.Equal(ChatQueuePauses.ReadLate, next.Snapshot(Chat).Paused);
+        Assert.Equal([Chat + ":earlier", Chat + ":later"], OnDisk());
+        await EndTurn(next, AgentTurnOutcomes.Done);
+        Assert.Empty(_agent.Sent); // the user looks first
+    }
+
+    [Fact]
+    public async Task AQueueReadLate_ThatNobodyTouched_IsAsIfReadAtStart()
+    {
+        var (next, release) = await StartedWithAHeldFile();
+        using var _ = next;
+        release();
+        await ShownLater(next, Chat, "earlier");
+        Assert.Equal(ChatQueuePauses.Restored, next.Snapshot(Chat).Paused);
+
+        await next.AdoptAsync("new-chat", Chat, contextRestored: true);
+        Assert.Equal(["earlier"], _agent.Sent);
+    }
+
+    /// <summary>The chat is restarted before its file could be read, and the window closes the one it replaced.</summary>
+    [Fact]
+    public async Task ARestartedChat_GetsThePrompts_ThatCouldNotBeReadBefore()
+    {
+        var (next, release) = await StartedWithAHeldFile();
+        using var _ = next;
+        Assert.True(next.MayHave(Chat));
+        await next.AdoptAsync("new-chat", Chat, contextRestored: true);
+        await next.ForgetAsync(Chat);
+
+        release();
+        Assert.Equal([Chat + ":earlier"], OnDisk());
+        await ShownLater(next, "new-chat", "earlier");
+        Assert.Equal(ChatQueuePauses.ReadLate, next.Snapshot("new-chat").Paused);
+        Assert.Equal(["new-chat:earlier"], OnDisk());
+        Assert.Empty(_agent.Sent);
+    }
+
+    [SkippableFact]
+    public async Task AClosedChat_WhoseFileCouldNotBeRead_StaysClosed()
+    {
+        Skip.If(!OperatingSystem.IsWindows() && Environment.UserName == "root", "root ignores directory permissions");
+        var (next, release) = await StartedWithAHeldFile();
+        using var _ = next;
+        var letGo = KeepFromBeingDeleted(_store!.PathFor(ChatQueueStore.Kind, Chat));
+        try
+        {
+            await Assert.ThrowsAnyAsync<Exception>(() => next.ForgetAsync(Chat));
+            release();
+            var before = Volatile.Read(ref _opened);
+            // Read a second time, so the first has done all it does.
+            await WaitFor(() =>
+            {
+                _time.Advance(TimeSpan.FromMinutes(1));
+                return Volatile.Read(ref _opened) >= before + 2;
+            });
+            Assert.Empty(next.Snapshot(Chat).Items);
+        }
+        finally { letGo(); }
+        await WaitFor(() =>
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            return !_store.Exists(ChatQueueStore.Kind, Chat);
+        });
+        Assert.Empty(next.Snapshot(Chat).Items);
+    }
+
+    /// <summary>The file can be read and not deleted, until the returned action is called.</summary>
+    private static Action KeepFromBeingDeleted(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var hold = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            return hold.Dispose;
+        }
+        var folder = Path.GetDirectoryName(path)!;
+        var mode = File.GetUnixFileMode(folder);
+        File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        return () => { if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(folder, mode); };
+    }
+
     /// <summary>Makes every write of this chat's queue file fail, on every system, until the folder is removed.</summary>
     private string BlockWrites(string chat)
     {
