@@ -7,7 +7,7 @@
 # It is the merge queue's own rule (merge-batch.py, "red"), without the wait for the whole job:
 #   passes when run again        a flake: written to flakes.json, and -Record puts it in the job's log and summary, where the queue reads it
 #   fails again                  red. A test that failed twice is never tried a third time
-#   neither                      no result for it, skipped, or only another row of the same theory failed: run once more, then red
+#   neither                      no result for it, skipped, or another row of the same theory failed for the first time: run once more, then red
 # Red at once, with nothing run again: more than -Most failures, a result file that is not there (a build fault), an end of the test
 # host that no failed test explains (a crash, a hang, a failed clean-up), or an error in the results that is not a test's.
 # Each test runs in a process of its own. A theory runs with all its rows: the filter cannot name one.
@@ -33,13 +33,13 @@ if ($Record) {
     $md = [System.Collections.Generic.List[string]]::new()
     $md.Add("### ${Job}: $($flakes.Count) passed only when run again"); $md.Add('')
     foreach ($f in $flakes) {
-        # merge-batch.py reads these lines (FLAKE_LINE)
-        "flake-json: $(ConvertTo-Json -Compress ([ordered]@{ name = $f.name; message = $f.message; log = $f.log }))"
         $fence = '`' * 4
         $md.AddRange([string[]]@("- **$($f.name -replace '([\\`*_<>])', '\$1')**", '', $fence, $f.message, $f.stack, $f.output, $fence, "Its results: ``$($f.log)`` in this job's test results.", ''))
     }
     Add-Content $env:GITHUB_STEP_SUMMARY $md
-    return
+    # last, when nothing can fail any more: merge-batch.py reads these lines (FLAKE_LINE)
+    foreach ($f in $flakes) { "flake-json: $(ConvertTo-Json -Compress ([ordered]@{ name = $f.name; message = $f.message; log = $f.log }))" }
+    exit 0
 }
 
 $Trx = @($Trx -split ',' | Where-Object { $_ }); $codes = @($ExitCode -split ',' | Where-Object { $_ -ne '' } | ForEach-Object { [int]$_ })     # pwsh -File hands a list over as one string
@@ -91,7 +91,7 @@ if ($failures | Where-Object { -not $_.Method }) { Stop-Red 'a failed test has n
 
 $flakes = @(); $still = @(); $n = 0
 foreach ($g in $failures | Group-Object Method) {
-    $open = @($g.Group)
+    $open = @($g.Group); $seen = @($open | ForEach-Object Name)
     foreach ($try in 1, 2) {
         $n++
         $file = "rerun-$n.trx"
@@ -113,7 +113,10 @@ foreach ($g in $failures | Group-Object Method) {
             }
             else { $left += $f; Write-Host "no answer (exit $code): $($f.Name)" }
         }
-        $open = $left
+        # a row that fails only now has failed once too: it has to pass the next try, and is said then
+        $new = @($again.Rows | Where-Object { $_.Failed -and $_.Name -cnotin $seen })
+        $seen += @($new | ForEach-Object Name)
+        $open = @($left) + $new
         if (-not $open -or $still) { break }
     }
     $still += $open

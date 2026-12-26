@@ -31,7 +31,7 @@ function Test-Case([string]$name, $first, $again, [bool]$green, [string[]]$flake
         if (-not $NoFile) { Write-Trx $f $part $note }
         $exits += [int](($part.Values -contains 'fail') -or [bool]$note)
     }
-    if ($codes) { $exits = $codes }
+    if ($null -ne $codes) { $exits = $codes }
     # what `dotnet test` does with a filter: only that method, its results in the file it is told
     function global:Fake-Dotnet {
         $line = $args -join ' '; $global:asked.Add($line)
@@ -75,8 +75,12 @@ try {
     Test-Case 'a failed test in a run that ended well' @(@{ 'T.C.A' = $fail }) @() $false @() 0 -codes @(0)
     Test-Case 'no results at all: a build fault' @(@{ 'T.C.A' = $fail }) @() $false @() 0 -NoFile
     Test-Case 'a row of a theory, by its whole name' @([ordered]@{ 'T.C.A(x: "<1>")' = $fail; 'T.C.A(x: "2")' = $pass }) @([ordered]@{ 'T.C.A(x: "<1>")' = $pass; 'T.C.A(x: "2")' = $pass }) $true @('T.C.A(x: "<1>")') 1
-    Test-Case 'another row fails: once more' @([ordered]@{ 'T.C.A(x: 1)' = $fail; 'T.C.A(x: 2)' = $pass }) `
-        @([ordered]@{ 'T.C.A(x: 1)' = $pass; 'T.C.A(x: 2)' = $fail }, [ordered]@{ 'T.C.A(x: 1)' = $pass; 'T.C.A(x: 2)' = $pass }) $true @('T.C.A(x: 1)') 2
+    Test-Case 'another row fails: once more, and both are said' @([ordered]@{ 'T.C.A(x: 1)' = $fail; 'T.C.A(x: 2)' = $pass }) `
+        @([ordered]@{ 'T.C.A(x: 1)' = $pass; 'T.C.A(x: 2)' = $fail }, [ordered]@{ 'T.C.A(x: 1)' = $pass; 'T.C.A(x: 2)' = $pass }) $true @('T.C.A(x: 1)', 'T.C.A(x: 2)') 2
+    Test-Case 'the other row fails again: red' @([ordered]@{ 'T.C.A(x: 1)' = $fail; 'T.C.A(x: 2)' = $pass }) `
+        @([ordered]@{ 'T.C.A(x: 1)' = $pass; 'T.C.A(x: 2)' = $fail }, [ordered]@{ 'T.C.A(x: 1)' = $pass; 'T.C.A(x: 2)' = $fail }) $false @() 2
+    Test-Case 'a third row fails only in the last try: red' @([ordered]@{ 'T.C.A(x: 1)' = $fail; 'T.C.A(x: 2)' = $pass; 'T.C.A(x: 3)' = $pass }) `
+        @([ordered]@{ 'T.C.A(x: 1)' = $pass; 'T.C.A(x: 2)' = $fail; 'T.C.A(x: 3)' = $pass }, [ordered]@{ 'T.C.A(x: 1)' = $pass; 'T.C.A(x: 2)' = $pass; 'T.C.A(x: 3)' = $fail }) $false @() 2
     Test-Case 'no results of the second run: once more' @(@{ 'T.C.A' = $fail }) @($null, @{ 'T.C.A' = $pass }) $true @('T.C.A') 2
     Test-Case 'skipped twice is not passed' @(@{ 'T.C.A' = $fail }) @(@{ 'T.C.A' = $skip }, @{ 'T.C.A' = $skip }) $false @() 2
     Test-Case 'a filter that finds nothing is not passed' @(@{ 'T.C.A' = $fail }) @(@{ 'T.C.B' = $pass }, @{ 'T.C.B' = $pass }) $false @() 2
