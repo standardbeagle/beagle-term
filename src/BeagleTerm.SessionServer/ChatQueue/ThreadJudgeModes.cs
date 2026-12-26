@@ -5,9 +5,9 @@ namespace BeagleTerm.SessionServer;
 /// <summary>
 /// What each project does with waiting messages that look like separate work (docs/design/chat-threads.md §3.4): mark them,
 /// move them, or nothing. The host's fact, so every window of it agrees; keyed by the project registry's key. A project
-/// nobody chose for follows the window's setting. One small file; one that cannot be read or saved costs the choice only.
+/// nobody chose for follows the window's setting. One small file (<see cref="ChoiceFile"/>); one that cannot be read costs the choice only.
 /// </summary>
-internal sealed class ThreadJudgeModes(string? path, Action<string>? log = null)
+internal sealed class ThreadJudgeModes
 {
     internal const string FileName = "thread-judge-modes.json";
     /// <summary>A mark on the message; the user starts the thread.</summary>
@@ -21,8 +21,17 @@ internal sealed class ThreadJudgeModes(string? path, Action<string>? log = null)
     internal const int MaxKeyChars = 4096;
 
     private readonly object _lock = new();
+    private readonly string? _path;
+    private readonly Action<string>? _log;
+    private readonly ChoiceFile _file;
     /// <summary>Never changed, only replaced: a chat's output reads it, and must not wait for the file being written.</summary>
     private volatile Dictionary<string, string>? _modes;
+
+    public ThreadJudgeModes(string? path, Action<string>? log = null, UnsavedChoices? unsaved = null)
+    {
+        (_path, _log) = (path, log);
+        _file = new ChoiceFile(path, "what a project does with messages that look like separate work", () => JsonSerializer.SerializeToUtf8Bytes(_modes ?? []), unsaved);
+    }
 
     public static bool IsMode(string? mode) => mode is Ask or Auto or Off;
 
@@ -43,17 +52,9 @@ internal sealed class ThreadJudgeModes(string? path, Action<string>? log = null)
             if (modes.Count >= MaxProjects && !modes.ContainsKey(projectKey)) return false;
             modes[projectKey] = mode;
             _modes = modes;
-            if (path is null) return true;
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                var next = path + ".tmp";
-                File.WriteAllText(next, JsonSerializer.Serialize(modes));
-                SharedFile.Replace(next, path);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log?.Invoke($"thread judge: choice not saved ({ex.GetType().Name})"); }
-            return true;
         }
+        _file.Save();
+        return true;
     }
 
     private Dictionary<string, string> LoadOnce()
@@ -66,12 +67,13 @@ internal sealed class ThreadJudgeModes(string? path, Action<string>? log = null)
         if (_modes is not null) return _modes;
         try
         {
-            if (path is not null && File.Exists(path))
-                _modes = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path));
+            // Read as empty over a file held for a moment, the next choice would write the others away.
+            if (_path is not null && File.Exists(_path))
+                _modes = JsonSerializer.Deserialize<Dictionary<string, string>>(SharedFile.ReadAllText(_path));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            log?.Invoke($"thread judge: choices not read ({ex.GetType().Name})");
+            _log?.Invoke($"thread judge: choices not read ({ex.GetType().Name})");
         }
         return _modes ??= [];
     }
