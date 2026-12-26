@@ -28,6 +28,7 @@ internal sealed class GitProxy
         GitCapabilityMethods.RebaseSkip, GitCapabilityMethods.RebaseAbort,
         GitCapabilityMethods.CherryPick, GitCapabilityMethods.CherryPickContinue, GitCapabilityMethods.CherryPickAbort,
         GitCapabilityMethods.Merge, GitCapabilityMethods.MergeContinue, GitCapabilityMethods.MergeAbort,
+        GitCapabilityMethods.HistoryApply, GitCapabilityMethods.HistoryGoBack,
     };
 
     private readonly ISessionBridge _bridge;

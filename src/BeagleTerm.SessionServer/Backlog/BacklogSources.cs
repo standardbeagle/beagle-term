@@ -753,11 +753,25 @@ internal sealed class BacklogSources : IDisposable
         _freeze.Cancel();
     }
 
+    private bool _givenUp;
+
+    /// <summary>As <see cref="BacklogService.GiveUp"/>: another server asks the sources from now on, renews the leases and gives them back.</summary>
+    internal void GiveUp()
+    {
+        CancellationTokenSource freeze;
+        lock (_lock)
+        {
+            _frozen = _givenUp = true;
+            freeze = _freeze;
+        }
+        freeze.Cancel();
+    }
+
     internal void Thaw()
     {
         lock (_lock)
         {
-            if (!_frozen) return;
+            if (!_frozen || _givenUp) return;
             _frozen = false;
             _freeze = new CancellationTokenSource();
             if (_holdsPulling) _pulling.Release();

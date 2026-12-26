@@ -1,0 +1,193 @@
+// The backlog when another session server takes this one's socket path (SessionServer.Endpoint.cs, BecomeDisplacedAsync; BacklogService.GiveUp
+// and FollowOthers; BacklogStore.SaveItem, SaveOwnRuns and TakeRuns).
+//
+// The server that lost its path stays for the terminals it runs. The backlog's file is then the other server's, and each has read it into
+// its own memory. The one that lost its path finds out a few seconds later; until then both start items.
+//
+// The protection: an item that is starting or running names its server and that server's process. A start is written only when the
+// file does not have the item in a run of the other server; whoever finds one takes it over as it is. Once a server knows that it has lost the
+// path it starts nothing, puts back a start that has no terminal yet, and writes only what becomes of its own runs, into rows that
+// still name them. The other server leaves such an item alone while that process lives, also after a restart of its own, and reads its end from
+// the file. When the process has gone, the item is judged as after any restart.
+//
+// One item. `noted` stands for whatever the other server writes on the item meanwhile (a renewed lease, say): here its title.
+//
+// Left out: what the other server changes about an item (its title, say) in the seconds before the first one notices, which the first one's own
+// start or end may write over in the file; several
+// items and the count of agents (BacklogServiceTests); a file that cannot be written; the sources; a hand-over (checked/backlog-handover.kdl).
+//
+// Safety: one agent at a time, and none after it (`one-agent`), a run stays on record while it goes on (`a-run-is-on-record`), an
+// end that was seen is written (`an-end-is-on-record`), and an old row never replaces a newer one (`a-note-stays`).
+// Each protection has a variant without it, and together they are how it was before:
+//   variant `unprotected`   the first server starts what it still has as queued: otherTakes, otherStarts, oldStartsToo
+//   variant `whole-row`     it writes its whole row at the end: oldBegins, oldOpens, otherTakes, notices, noted, oldEnds
+//   variant `interrupted`   the other server counts a start under way as cut off: oldBegins, otherTakes, cutOff
+//
+// Driven over two BacklogService objects on one file. The driver says which process lives, and holds a start where the item's source is asked.
+model "backlog-displaced"
+fixture "two-servers-one-backlog"
+
+actor "old" role="old"
+actor "other" role="other"
+
+machine "Path" {
+    state "Own" initial=#true terminal=#true observe="the first server serves the path, alone"
+    state "Taken" terminal=#true observe="the other server serves it, and the first does not know"
+    state "Noticed" terminal=#true observe="the first server knows that it has lost the path"
+    state "Gone" terminal=#true observe="the first server's process has ended"
+    instance "path"
+
+    action "otherTakes" environment=#true description="another server binds the path and reads the file" {
+        move from="Own" to="Taken"
+        roles "other"
+    }
+    action "notices" environment=#true description="the first server asks its path who answers there" {
+        move from="Taken" to="Noticed"
+        roles "old"
+    }
+    action "oldGoes" environment=#true description="the first server ends, and what it still ran ends with it unsaid" {
+        move from="Noticed" to="Gone"
+        roles "old"
+        effect instance="a" from="Preparing" to="None"
+        effect instance="a" from="Works" to="Killed"
+    }
+}
+
+machine "OldAgent" {
+    state "None" initial=#true terminal=#true observe="the first server has opened no terminal for the item"
+    state "Preparing" observe="the first server's start is under way, without a terminal yet"
+    state "Works" terminal=#true observe="an agent works on it in the first server"
+    state "Ended" terminal=#true observe="that agent has ended"
+    state "Killed" terminal=#true observe="that agent ended with its server"
+    instance "a"
+
+    action "oldBegins" environment=#true description="a tick of the first server takes the item" {
+        move from="None" to="Preparing"
+        roles "old"
+        requires "path in (Own, Taken) and row is Queued" bound=#true
+        effect instance="row" from="Queued" to="OldStarts"
+    }
+    action "oldIsRefused" environment=#true description="a tick of the first server would start it, and finds that the other one runs it" {
+        move from="None" to="None"
+        roles "old"
+        requires "path is Taken and row is OtherRuns" bound=#true
+    }
+    action "oldStartsNothing" environment=#true description="a tick of the first server after it noticed" {
+        move from="None" to="None"
+        roles "old"
+        requires "path is Noticed" bound=#true
+    }
+    action "oldOpens" environment=#true description="the start goes on: its terminal opens" {
+        move from="Preparing" to="Works"
+        roles "old"
+        requires "path in (Own, Taken)" bound=#true
+        effect instance="row" from="OldStarts" to="OldRuns"
+    }
+    action "oldPutsBack" environment=#true description="the user pauses the backlog before the terminal opens: it is put back" {
+        move from="Preparing" to="None"
+        roles "old"
+        requires "path in (Own, Taken)" bound=#true
+        effect instance="row" from="OldStarts" to="Queued"
+    }
+    action "oldWithdraws" environment=#true description="the start goes on after the path was lost: it is put back" {
+        move from="Preparing" to="None"
+        roles "old"
+        requires "path is Noticed" bound=#true
+        effect instance="row" from="OldStarts" to="Queued"
+    }
+    action "oldEnds" environment=#true description="the agent ends, and its server says so" {
+        move from="Works" to="Ended"
+        roles "old"
+        effect instance="row" from="OldRuns" to="Ended"
+    }
+}
+
+machine "OtherAgent" {
+    state "None" initial=#true terminal=#true observe="the other server has opened no terminal for the item"
+    state "Works" terminal=#true observe="an agent works on it in the other server"
+    state "Ended" terminal=#true observe="that agent has ended"
+    instance "b"
+
+    action "otherStarts" environment=#true description="a tick of the other server starts the item" {
+        move from="None" to="Works"
+        roles "other"
+        requires "path in (Taken, Noticed, Gone) and row is Queued" bound=#true
+        effect instance="row" from="Queued" to="OtherRuns"
+    }
+    action "otherEnds" environment=#true description="its agent ends" {
+        move from="Works" to="Ended"
+        roles "other"
+        effect instance="row" from="OtherRuns" to="Ended"
+    }
+}
+
+machine "Row" {
+    state "Queued" initial=#true terminal=#true observe="the file has the item waiting"
+    state "OldStarts" observe="the file has it starting in the first server"
+    state "OldRuns" terminal=#true observe="the file has it running in the first server"
+    state "OtherRuns" terminal=#true observe="the file has it running in the other server"
+    state "Ended" terminal=#true observe="the file has it finished"
+    instance "row"
+
+    action "otherLooks" environment=#true description="time passes, and the other server ticks: the item is the first one's" {
+        move from="OldStarts" to="OldStarts"
+        move from="OldRuns" to="OldRuns"
+        roles "other"
+        clock by="PT1M"
+        requires "path in (Taken, Noticed)" bound=#true
+    }
+    action "otherRestarts" environment=#true description="the other server is replaced by a third, which reads the file" {
+        move from="OldStarts" to="OldStarts"
+        move from="OldRuns" to="OldRuns"
+        roles "other"
+        requires "path in (Taken, Noticed)" bound=#true
+    }
+    action "cutOff" environment=#true description="the other server finds a start of one that has gone: the item waits again" {
+        move from="OldStarts" to="Queued"
+        roles "other"
+        requires "path is Gone" bound=#true
+    }
+    action "interrupted" environment=#true description="the grace passes for a run of one that has gone: the item is over" {
+        move from="OldRuns" to="Ended"
+        roles "other"
+        clock by="PT1M"
+        requires "path is Gone" bound=#true
+    }
+}
+
+machine "Title" {
+    state "First" initial=#true terminal=#true observe="the item has the title it was queued with"
+    state "Noted" terminal=#true observe="the file has what the other server wrote on the item"
+    state "Lost" terminal=#true observe="an older row was written over it"
+    instance "title"
+
+    action "noted" environment=#true description="the other server writes something about the item" {
+        move from="First" to="Noted"
+        roles "other"
+        requires "path is Noticed" bound=#true
+    }
+}
+
+invariant "one-agent" "(b in (Works, Ended)) => a is None"
+invariant "a-run-is-on-record" "(a is Preparing => row is OldStarts) and (a is Works => row is OldRuns)"
+invariant "an-end-is-on-record" "a is Ended => row is Ended"
+invariant "a-note-stays" "not (title is Lost)"
+
+variant "unprotected" expect="one-agent" description="the first server's loop goes on, and starts what it still has as queued" {
+    add "OldAgent" {
+        action "oldStartsToo" environment=#true description="a tick of the first server starts the item a second time" {
+            move from="None" to="Works"
+            roles "old"
+            requires "path in (Taken, Noticed) and row is OtherRuns" bound=#true
+            effect instance="row" from="OtherRuns" to="OldRuns"
+        }
+    }
+}
+variant "whole-row" expect="a-note-stays" description="the first server writes the whole item as it has it when its agent ends" {
+    add "OldAgent.oldEnds" {
+        effect instance="title" from="Noted" to="Lost"
+    }
+}
+variant "interrupted" expect="a-run-is-on-record one-agent" description="the other server queues again what the first one is starting" {
+    change "Row.cutOff" "requires" from="path is Gone" to="path in (Taken, Noticed, Gone)"
+}
