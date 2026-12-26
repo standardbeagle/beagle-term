@@ -74,6 +74,7 @@ internal static class HandoverPolicy
         "notice.post", "notice.read", "notice.dismiss", "notice.action", "notice.answer", "notice.withdraw", "notice.takeOver",
         "post.post", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw",
         "surface.post", "surface.publish", "surface.update", "surface.close", "surface.action", "surface.ack",
+        "surface.usePick", "surface.cancelPick",
         // Desktops (desktops.db, the whole layout in memory).
         "desktop.create", "desktop.detach", "desktop.reattach", "desktop.shutdown", "desktop.rename", "desktop.setHomeHost",
         "desktop.reorder", "desktop.addProcess", "desktop.removeProcess", "desktop.setForeground", "desktop.updateProcess",
@@ -123,7 +124,7 @@ internal static class HandoverPolicy
     private static readonly HashSet<string> HungUp = new(StringComparer.Ordinal)
     {
         // A long poll that carries what was heard (ack), repeated by every client that loses the connection.
-        "surface.waitEvent",
+        "surface.waitEvent", "surface.waitPick",
     };
 
     private static readonly HashSet<string> ServedThenPassed = new(StringComparer.Ordinal)
@@ -198,7 +199,7 @@ internal static class HandoverPolicy
     /// Families served here throughout: <c>ps.*</c> (a PowerShell session is rebuilt by the successor), and the capabilities that act
     /// on the host alone.
     /// </summary>
-    private static readonly string[] ServedFamilies = ["ps.", "db.", "git.", "code.", "paste.", "procinfo.", "agentcmd.", "serve.", "claudeacct.", "capabilities."];
+    private static readonly string[] ServedFamilies = ["ps.", "db.", "git.", "code.", "paste.", "procinfo.", "agentcmd.", "serve.", "start.", "firstTask.", "claudeacct.", "capabilities."];
 
     /// <summary>
     /// <see cref="HandoverRule.HereThenHangUp"/>: a session manager's list of its terminals, and its stop, are wrong once those have

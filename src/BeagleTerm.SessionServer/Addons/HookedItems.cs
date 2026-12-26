@@ -18,6 +18,8 @@ internal static class HookedKinds
     public const string Action = "action";
     /// <summary>An agent CLI that is given BeagleTerm's tools and skills.</summary>
     public const string Agent = "agent";
+    /// <summary>A command BeagleTerm adds to the shells it starts (<see cref="PromptTable"/>).</summary>
+    public const string Prompt = "prompt";
 }
 
 /// <summary>What the window may do with one: the daemon says, the page only shows the buttons.</summary>
@@ -53,9 +55,12 @@ internal static partial class HookedItems
     internal const string AgentPrefix = "agent:", StatusPrefix = "status:", ActionPrefix = "action:", ProgramPrefix = "program:";
 
     /// <summary>Where a thing shows up, in the words the page uses.</summary>
-    internal const string OnStatusBar = "Status bar", InAgents = "Agents' tools";
+    internal const string OnStatusBar = "Status bar", InAgents = "Agents' tools", InPowerShell = "PowerShell terminals";
 
-    [GeneratedRegex(@"\A(agent|status|action):[A-Za-z0-9][A-Za-z0-9._\-]{0,79}\z")]
+    /// <summary>The switch of <c>tbl</c>, the one command BeagleTerm adds to a prompt.</summary>
+    internal const string PromptTableId = "prompt:tbl";
+
+    [GeneratedRegex(@"\A(agent|status|action|prompt):[A-Za-z0-9][A-Za-z0-9._\-]{0,79}\z")]
     private static partial Regex SwitchId();
 
     /// <summary>Whether an id names something that is switched on and off through the <c>off</c> line of addons.kdl.</summary>
@@ -146,6 +151,10 @@ internal static partial class HookedItems
                 : sessionOnly && off && a.SetUp ? "Also installed in Claude Code's own settings: /plugin there turns that copy off" : null), null, null, null, null, null,
             "BeagleTerm", [], new HookedActions(Switch: a.Problem is null && !(sessionOnly && switchedOff)));
     }
+
+    public static HookedItem PromptTable(bool off) =>
+        new(PromptTableId, HookedKinds.Prompt, "tbl", "Shows any command's output as a table: end the command with | tbl", [InPowerShell], null,
+            !off, off ? "disabled" : "set-up", false, null, null, null, null, null, null, "BeagleTerm", [], new HookedActions(Switch: true));
 
     private static string FirstWord(string command) => AddonEntry.ShownText(command, 80)?.Split(' ')[0] is { Length: > 0 } w ? AddonRules.ShownArgs([w])[0] : "command";
 }

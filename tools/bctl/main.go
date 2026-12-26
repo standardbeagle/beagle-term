@@ -188,7 +188,7 @@ Usage:
                                (what the bundled New agent here and Remove this worktree actions run)
   bctl widget <id>             Get widget data by ID
   bctl widget publish <name> --json <doc|-> | --file <path>   Publish a live table, list or chart into the
-                                window (replaced in place on each publish); widget remove <name>, widget list
+                                window (replaced in place on each publish); widget pick <name>, remove <name>, list
   bctl report                  Open the problem-report form in the running window
   bctl feedback [text...]      Open the Send feedback form in the running window, filled in with the text;
                                     you review it and pick where it goes. With no window, prints a GitHub issue link

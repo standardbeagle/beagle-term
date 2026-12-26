@@ -120,7 +120,7 @@ public sealed class UninstallCleanupTests
         // Wherever the daemon's image is now or was before, the roots the uninstall searches cover it.
         var roots = BeagleTermPaths.ProgramCopyRoots(PathSettings.Current, OperatingSystem.IsWindows(),
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
-        Assert.All(new[] { BeagleTermPaths.ServerImageDirectory, BeagleTermPaths.FormerServerImageDirectory },
+        Assert.All(new[] { BeagleTermPaths.ServerImageDirectory, BeagleTermPaths.FormerServerImageDirectory, BeagleTermPaths.PromptTableDirectory },
             images => Assert.Contains(roots, root => UninstallCleanup.IsUnder(images, root)));
     }
 
@@ -164,6 +164,7 @@ public sealed class UninstallCleanupTests
             Write($"{root}/server-images/aaaa1111/BeagleTerm.SessionServer.dll");
             Write($"{root}/ptyhost/bbbb2222/BeagleTerm.PtyHost.dll");
             Write($"{root}/pshost/cccc3333/BeagleTerm.SessionServer.dll");
+            Write($"{root}/tbl/dddd4444/BeagleTerm.Tbl.dll");
         }
 
         var r = new Recorder();

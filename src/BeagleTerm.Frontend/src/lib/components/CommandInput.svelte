@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tabArrival, type TabArrival } from '$lib/utils/tab-arrival';
   import { inputMode } from '$lib/stores/input-mode.svelte';
   import { collapseHome, formatPlacePath, isCaseInsensitivePlatform, splitPlacePath } from '$lib/utils/path-display';
   import { terminalPlaceOf } from '$lib/stores/process-identity';
@@ -69,9 +70,12 @@
      * the bar's end — never as a row between the output and the bar. The bar's own text already says what runs.
      */
     busy?: { control: StopControl | null; onBackground: () => void; onStopQueue: () => void } | null;
+    /** Tab with nothing typed: where the keyboard goes instead (the start page). False: to the next control, as anywhere. */
+    onEmptyTab?: () => boolean;
   }
 
-  let { desktopId, busy = null }: Props = $props();
+  let { desktopId, busy = null, onEmptyTab }: Props = $props();
+  const tab: TabArrival = { arrived: false };
 
   // Key combo that focuses the command input (shown as a hint when unfocused). While a terminal has
   // the keyboard that combo is the program's input (Ctrl+/ is readline's undo), so the hint names
@@ -1171,7 +1175,12 @@
     }
     // Tab completion handling
     if (event.key === 'Tab') {
-      event.preventDefault(); // Always prevent browser tab navigation
+      // Nothing to complete: to the start page, else on to the next control, as for someone who came here with Tab.
+      if (completions.length === 0 && !desktopStore.inputBuffer.trim()) {
+        if (!event.shiftKey && !tab.arrived && onEmptyTab?.()) event.preventDefault();
+        return;
+      }
+      event.preventDefault(); // Any other Tab is the bar's own
 
       // Cancel any pending debounce so we don't race two completion requests
       // against the backend session lock (non-blocking Wait(0) rejects the
@@ -1182,8 +1191,7 @@
         if (completeAsBash) bashTab();
         // Apply selected completion (works for single or multiple)
         else applyCompletion();
-      } else if (desktopStore.inputBuffer.trim()) {
-        // Only request completions if there's input
+      } else {
         requestCompletions(true);
       }
       return;
@@ -1756,6 +1764,7 @@
       class="input"
       rows="1"
       value={desktopStore.inputBuffer}
+      use:tabArrival={tab}
       oninput={handleInput}
       onpaste={(e) => {
         const text = e.clipboardData?.getData('text/plain') ?? '';
@@ -1787,8 +1796,10 @@
 
     <!-- The hints stay in the entry's own box, so they never lie over the bar's other controls. -->
     {#if !busy && !inputFocused && hintCombo && desktopStore.isSessionReady && !linkNoteShown}
+      <!-- For the mouse, and to name the keys: Tab goes to the input itself, and this goes once the input has the focus. -->
       <button
         type="button"
+        tabindex="-1"
         class="focus-hint"
         class:beside-line={desktopStore.inputBuffer !== ''}
         data-testid="focus-hint"
@@ -1800,8 +1811,9 @@
       </button>
     {/if}
     {#if !busy && inputFocused && !desktopStore.inputBuffer && desktopStore.isSessionReady && !linkNoteShown}
-      <!-- Idle hint: what the keyboard can do from an empty prompt. Gone as soon as you type. -->
-      <button type="button" class="focus-hint idle-hint" title="Open the keyboard help (F1)"
+      <!-- Idle hint: what the keyboard can do from an empty prompt. Gone as soon as you type, or the focus leaves the
+           input: Tab passes it, or it would vanish with the focus on it. F1 does the same. -->
+      <button type="button" class="focus-hint idle-hint" tabindex="-1" title="Open the keyboard help (F1)"
         onclick={() => window.dispatchEvent(new CustomEvent('beagle:open-help'))}>
         <kbd>Alt+↑</kbd><span class="focus-hint-label">history</span>
         <kbd>F1</kbd><span class="focus-hint-label">help</span>

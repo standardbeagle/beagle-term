@@ -206,8 +206,9 @@ internal sealed record Post(
 
     /// <summary>
     /// What a post asks of the user, which decides where the window shows it. <c>ambient</c>: only in its queue and
-    /// the history; <c>outcome</c>: To review; <c>decide</c> / <c>blocked</c>: Needs you. Null: from <see cref="Kind"/>
-    /// (<c>action</c> is decide, anything else outcome).
+    /// the history; <c>outcome</c>: To review; <c>decide</c>: Needs you; <c>blocked</c>: something is stuck, which is an agent's to
+    /// pick up (To review) unless the post also asks. Null: from what it says: one that asks is under Needs you, any other to review.
+    /// The rule: <see cref="Capabilities.ProjectWork.NeedsYou"/>.
     /// </summary>
     internal static readonly HashSet<string> Demands = new(StringComparer.Ordinal) { "ambient", "outcome", "decide", "blocked" };
 

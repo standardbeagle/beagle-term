@@ -42,6 +42,7 @@ internal sealed record SurfaceRecord(
     bool Published = false,
     string? PageHash = null,
     int PageBytes = 0,
+    SurfacePick? Pick = null,
     SurfaceChoice? Chosen = null,
     DateTime? AnsweredAt = null,
     string? Keep = null)
@@ -166,7 +167,7 @@ internal sealed record HeldValue(SurfaceEvent Act, DateTime Since);
 /// closed by anyone but its (gone) owner, and nothing ever removed it.
 /// </para>
 /// </summary>
-internal sealed class SurfaceStore
+internal sealed partial class SurfaceStore
 {
     internal const int MaxPayloadBytes = 64 * 1024;
     /// <summary>A published widget's cap: a typed table of up to 500 rows is bigger than a note.</summary>
@@ -370,6 +371,7 @@ internal sealed class SurfaceStore
         // Every redraw of an interview that asks nothing starts its time again: its agent is at work, or has just said its last words.
         record = record with { AnsweredAt = record.IsAnswered ? record.AnsweredAt ?? _now() : null };
         owner.Surfaces[record.Id] = record;
+        PickStoredLocked(record, prior);
         _closedAnswered.Remove(record.Key);
         _totalBytes += record.Bytes - (prior?.Bytes ?? 0);
         return PutResult.Ok;
@@ -477,6 +479,7 @@ internal sealed class SurfaceStore
         {
             if (!_owners.TryGetValue(ownerProcessId, out var owner) || !owner.Surfaces.Remove(id, out var r)) return false;
             _totalBytes -= r.Bytes;
+            PickEndedLocked(r, new(PickClosed, Reason: reason));
             if (owner.Gone && owner.Surfaces.Count == 0) _owners.Remove(ownerProcessId);
         }
         Removed?.Invoke(ownerProcessId, id, reason);
@@ -586,10 +589,11 @@ internal sealed class SurfaceStore
             wake = owner.Arrived;
             foreach (var r in owner.Surfaces.Values.ToList())
             {
+                PickEndedLocked(r, new(PickClosed, Reason: "owner-exited"));
                 if (r.Placement == "pinned" || r.Published)
                 {
                     // Nothing is waiting on an ended record: the handler archived a pending review first.
-                    var c = r with { State = "closed", Actions = [], Seq = NextSeq(), UpdatedAt = _now(), Review = null };
+                    var c = r with { State = "closed", Actions = [], Seq = NextSeq(), UpdatedAt = _now(), Review = null, Pick = null };
                     owner.Surfaces[r.Id] = c;
                     closed.Add(c);
                 }
@@ -1167,11 +1171,14 @@ internal sealed class SurfaceStore
     {
         lock (_lock)
         {
-            if (!_owners.TryGetValue(ownerProcessId, out var owner) || owner.Gone) return null;
-            if (owner.Surfaces.Count == 0 && owner.Events.Count == 0 && owner.Values.Count == 0) return null;
+            var endedPicks = EndedPicksLocked(ownerProcessId);
+            if (!_owners.TryGetValue(ownerProcessId, out var owner))
+                return endedPicks is null ? null : new LiveUpgrade.HandedSurfaceOwner(ownerProcessId, [], []) { EndedPicks = endedPicks };
+            if (owner.Gone) return null;
+            if (owner.Surfaces.Count == 0 && owner.Events.Count == 0 && owner.Values.Count == 0 && endedPicks is null) return null;
             return new LiveUpgrade.HandedSurfaceOwner(ownerProcessId,
                 owner.Surfaces.Values.OrderBy(r => r.Seq).ToList(), owner.Events.ToList())
-            { Values = owner.Values.Count > 0 ? owner.Values.ToList() : null };
+            { Values = owner.Values.Count > 0 ? owner.Values.ToList() : null, EndedPicks = endedPicks };
         }
     }
 
@@ -1186,6 +1193,7 @@ internal sealed class SurfaceStore
         List<SurfaceRecord> expired = [];
         lock (_lock)
         {
+            foreach (var p in handed.EndedPicks ?? []) RememberEndLocked(handed.OwnerProcessId, p.Id, p.End);
             foreach (var r in handed.Records)
             {
                 if (r is null || r.OwnerProcessId != handed.OwnerProcessId) continue;

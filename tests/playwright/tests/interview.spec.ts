@@ -26,7 +26,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, tabs, addDesktop, isWindows, claudeChat, chatHeader, desktopSidebar } from '../fixtures';
 import { E2E_INSTANCE } from '../fixtures/remote-layout';
-import { openFromMarker, pressesCount } from '../fixtures/questions';
+import { goneFromPanel, openFromMarker, pressesCount } from '../fixtures/questions';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -39,10 +39,10 @@ const markerOf = (scope: Page | Locator) => scope.getByTestId('post-marker');
 /** The window's panel, where a question is read and answered. */
 const columnOf = (page: Page) => page.locator(`[data-testid="notice-column"]`);
 
-/** Opens a question from `button`, on what asked it, and returns the column and the interview in it. */
-async function openFrom(page: Page, button: Locator): Promise<{ column: Locator; iv: Locator }> {
+/** Opens the question with `text` from `button`, on what asked it, and returns the column and the interview in it. */
+async function openFrom(page: Page, button: Locator, text: string): Promise<{ column: Locator; iv: Locator }> {
   await expect(button, 'the interview has no button where it was asked').toBeAttached({ timeout: 45_000 });
-  const column = await openFromMarker(page, button);
+  const column = await openFromMarker(page, button, text);
   return { column, iv: column.getByTestId('interview') };
 }
 
@@ -105,7 +105,7 @@ async function askInTile(page: Page, token: string, questions: unknown[]): Promi
   await expect.poll(() => screens(page), { timeout: 30_000 }).toContain(`asker-${token}`);
   await typeIn(page, asker, `Get-Content ${psQuote(file)} -Raw | & $bc interview ask iv-${token} `
     + `--title 'Kinds ${token}' --questions - --wait 180 | Set-Content ${psQuote(out)}`);
-  const { column, iv } = await openFrom(page, markerOf(page.locator(active)));
+  const { column, iv } = await openFrom(page, markerOf(page.locator(active)), token);
   await expect(iv.getByText(token).first()).toBeVisible({ timeout: 45_000 });
   await expect(column.locator('iframe')).toHaveCount(0);
   await pressesCount(page);
@@ -240,8 +240,8 @@ test.describe('interview', () => {
       const answered = readJson(out1)! as { answers: Record<string, unknown>[] };
       expect(answered.answers[0]).toMatchObject({ id: 'store', choice: 'sqlite', label: 'SQLite', acceptedRecommendation: true });
       expect(answered.answers[1]).toMatchObject({ id: 'never', text: `never-${token}` });
-      // ---- the answered round puts the column away by itself: no second click (question-panel-close) -----
-      await expect(column, 'the column stayed open on the answered round').toHaveCount(0, { timeout: 15_000 });
+      // ---- the answered round leaves the column by itself: no second click -----
+      await goneFromPanel(page, token, 'the column stayed on the answered round');
       // Nothing is asked any more: the Inbox offers no Answer for it, and the tile has no marker.
       await expect(inboxRow.getByRole('button', { name: 'Answer', exact: true }), 'the Inbox still asks an answered round')
         .toHaveCount(0, { timeout: 15_000 });
@@ -259,8 +259,8 @@ test.describe('interview', () => {
       await expect.poll(() => readJson(out2)?.status, { timeout: 60_000, message: 'the confirmation never came back' })
         .toBe('confirmed');
 
-      // ---- confirmed: the column goes by itself again; the agent finishes ---------------------------
-      await expect(column, 'the column stayed open on the confirmed summary').toHaveCount(0, { timeout: 15_000 });
+      // ---- confirmed: it leaves the column by itself again; the agent finishes ---------------------------
+      await goneFromPanel(page, token, 'the column stayed on the confirmed summary');
       await typeIn(page, asker, `& $bc interview done --id iv-${token} 'done-${token}'`);
       await expect.poll(() => screens(page), { timeout: 30_000, message: 'interview done never came back' })
         .toContain('"status": "done"');
@@ -342,7 +342,7 @@ test.describe('interview', () => {
       await input.press('Enter');
 
       // The button is attached to the chat that asked; the questions open beside it.
-      const { iv: frame } = await openFrom(page, markerOf(chat));
+      const { iv: frame } = await openFrom(page, markerOf(chat), token);
       await expect(chat.locator('[data-testid="interview"]')).toHaveCount(0);
       await expect(frame.getByText(`Pick one ${token}`)).toBeVisible({ timeout: 15_000 });
       await pressesCount(page);
@@ -406,7 +406,7 @@ test.describe('interview', () => {
       await typeIn(page, asker, `Get-Content ${psQuote(questions)} -Raw | & $bc interview ask iv-${token} `
         + `--title 'Sizing ${token}' --questions - --wait 120 | Set-Content ${psQuote(out)}`);
 
-      const { column: card, iv } = await openFrom(page, markerOf(page.locator(active)));
+      const { column: card, iv } = await openFrom(page, markerOf(page.locator(active)), token);
       await expect(iv.getByText(`Scope ${token}`)).toBeVisible({ timeout: 45_000 });
       await expect(card.locator('iframe')).toHaveCount(0);
       await pressesCount(page);

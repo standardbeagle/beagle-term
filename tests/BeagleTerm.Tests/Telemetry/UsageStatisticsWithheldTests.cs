@@ -137,6 +137,7 @@ public sealed class UsageStatisticsWithheldTests : IDisposable
 
     [Theory]
     [InlineData("telemetry:decide")]
+    [InlineData("telemetry:close")]
     [InlineData("telemetry:preview")]
     [InlineData("telemetry:log")]
     [InlineData("telemetry:delete")]

@@ -41,6 +41,8 @@ internal sealed class TelemetryService : IDisposable
     private DateOnly _day;
     private string? _pendingId;
     private int _startupRecorded;
+    /// <summary>1: what the daemon has counted is from before a yes, and its next answer is dropped.</summary>
+    private int _daemonStartsOver;
     private readonly LinkedList<ErrorSignature> _recentErrors = new();
     /// <summary>Error signatures kept in memory for a feedback message the user reviews; never sent otherwise.</summary>
     public const int RecentErrorsKept = 16;
@@ -221,12 +223,36 @@ internal sealed class TelemetryService : IDisposable
             Recompute();
             if (!allow)
             {
-                _tally.Drain();
                 _store.ClearQueue();
                 _store.DeleteCurrent();
             }
         }
         StatusChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// The card was closed without an answer. Kept beside a yes and a no, and neither: nothing is counted from here on, no install id
+    /// is made, and the question is not asked again. An answer already given, here or in another window's process, stands.
+    /// </summary>
+    public void Close()
+    {
+        lock (_lock)
+        {
+            RereadLocked();
+            if (_decision.Mode != TelemetryMode.Ask || _decision.Closed) return;
+            _state = _state with { Decision = TelemetryState.Closed, DecidedAt = null, DecidedVersion = null, DecidedMajor = 0, DecidedFingerprint = null };
+            _store.SaveState(_state);
+            Recompute();
+        }
+        StatusChanged?.Invoke();
+    }
+
+    /// <summary>While the question is open, another window's process may have been given the answer, or the X: the file says.</summary>
+    private void RereadLocked()
+    {
+        if (_decision.Mode != TelemetryMode.Ask || _decision.Closed) return;
+        _state = _store.LoadState();
+        Recompute();
     }
 
     /// <summary>
@@ -257,6 +283,7 @@ internal sealed class TelemetryService : IDisposable
     {
         lock (_lock)
         {
+            RereadLocked();
             var collector = _env.Withheld || _decision.DryRun ? null : TelemetryPolicy.CollectorBase(_env);
             return new Dictionary<string, object?>
             {
@@ -267,6 +294,7 @@ internal sealed class TelemetryService : IDisposable
                     TelemetryMode.Off => "off",
                     _ => "disabled",
                 },
+                ["closed"] = _decision.Closed,
                 ["reason"] = _decision.DisabledReason,
                 ["dryRun"] = _decision.DryRun,
                 ["collectorLive"] = collector is not null,
@@ -414,7 +442,8 @@ internal sealed class TelemetryService : IDisposable
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(5));
-            if (await source(cts.Token).ConfigureAwait(false) is { } snapshot) _tally.Merge(snapshot);
+            if (await source(cts.Token).ConfigureAwait(false) is not { } snapshot) return;
+            if (Interlocked.Exchange(ref _daemonStartsOver, 0) == 0 && Decision.Recording) _tally.Merge(snapshot);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -539,7 +568,18 @@ internal sealed class TelemetryService : IDisposable
         else _store.SaveCurrent(day, TelemetryPayload.TallyToWire(snapshot));
     }
 
-    private void Recompute() => _decision = TelemetryPolicy.Decide(_env, _state, _app.Major, _schema.Fingerprint);
+    /// <summary>
+    /// Decides again. Without permission to count nothing counted is kept, and a yes after that starts at zero: this
+    /// process's counts go now, and once more then (a count may have been on its way); the daemon's go with its next answer.
+    /// </summary>
+    private void Recompute()
+    {
+        var before = _decision;
+        _decision = TelemetryPolicy.Decide(_env, _state, _app.Major, _schema.Fingerprint);
+        if (!before.Recording || !_decision.Recording) _tally.Drain();
+        if (!_decision.Recording) Volatile.Write(ref _daemonStartsOver, 1);
+        else if (!before.Recording && Volatile.Read(ref _daemonStartsOver) == 1) _ = MergeDaemonAsync(_stop.Token);
+    }
 
     private DateOnly Today() => DateOnly.FromDateTime(_time.GetLocalNow().DateTime);
 

@@ -131,10 +131,11 @@ internal static class NeedsYou
         if (!n.InQueue || n.Resolved is not null || n.State != Post.Open) return null;
         // An unanswered question stays one however often it was read.
         if (n.Asks) return PostAsks.TakesAnswer(n) ? AttentionKinds.Question : null;
-        if (IsOurs(n)) return OfOurs(n);
+        if (InboxRule.IsOurs(n)) return OfOurs(n);
         if (n.Demand is "ambient" or "outcome" || n.Answer is not null || !InboxRule.IsOpen(n)) return null;
-        // Wanting something done is not asking the user: only a question, or a poster that says the choice is theirs, is.
-        if (n.Demand == "decide" || PostAsks.AsksPlainly(n))
+        // Wanting something done is not asking the user: only a question, or a poster that says the choice is theirs, is. It stays
+        // until it is answered or put away, read or not (InboxRule.IsOpen).
+        if (InboxRule.AsksInWords(n))
             return n.Actions.Count > 0 ? AttentionKinds.Decision : AttentionKinds.Question;
         return InboxRule.AsksToAct(n) || n.Demand == "blocked" ? AttentionKinds.Notice : null;
     }
@@ -154,10 +155,6 @@ internal static class NeedsYou
             _ => null,
         };
     }
-
-    private static bool IsOurs(Post n) =>
-        n.Category?.StartsWith(PostRpcHandler.ReservedPrefix, StringComparison.Ordinal) == true
-        || n.Key?.StartsWith(PostRpcHandler.ReservedPrefix, StringComparison.Ordinal) == true;
 
     /// <summary>
     /// What a terminal waits on the user for. A prompt on its screen counts beside its card: answering the card does not

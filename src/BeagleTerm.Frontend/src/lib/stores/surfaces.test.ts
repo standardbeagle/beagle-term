@@ -194,6 +194,19 @@ describe('surfaces: reviews', () => {
     expect(await surfaces.act(q, 'reject')).toBe('the link is down');
   });
 
+  it('says of ticked rows what is known: not confirmed without a reply, not sent while the host is away', async () => {
+    const waiting = { pick: { id: 'k1', state: 'waiting' } };
+    surfaces.changed({ sessionId: 'sm1', surface: wire('tbl', waiting) });
+    mockTryRequest.mockResolvedValue({ ok: false, error: { code: 'timeout', message: 'timed out', payload: undefined } });
+    expect(await surfaces.usePick(surfaces.get('sm1', 'p1', 'tbl')!, ['1'])).toBe('Its computer has not confirmed it, so it may or may not have arrived');
+    mockTryRequest.mockResolvedValue({ ok: false, error: { code: 'backend', message: 'The command is no longer waiting for rows', payload: { code: 'pick-ended' } } });
+    expect(await surfaces.usePick(surfaces.get('sm1', 'p1', 'tbl')!, ['1'])).toBe('The command is no longer waiting for rows');
+    mockTryRequest.mockClear();
+    surfaces.changed({ sessionId: 'host:u@away:22', surface: wire('tbl', waiting) });
+    expect(await surfaces.usePick(surfaces.get('host:u@away:22', 'p1', 'tbl')!, ['1'])).toBe('Not sent: its computer is away. Send it again when it is connected');
+    expect(mockTryRequest).not.toHaveBeenCalled();
+  });
+
   it('keeps a question that was asked again while its late answer was refused', async () => {
     surfaces.changed({ sessionId: 'sm1', surface: wire('q', { seq: 4, review: { state: 'pending', since: 't' } }) });
     mockTryRequest.mockImplementation(async () => {

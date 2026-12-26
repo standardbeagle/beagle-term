@@ -15,6 +15,9 @@ public sealed partial class WindowRequestNamesTests
         "desktop.changed", "events.event", "events.gap", "fleet.allocationChanged",
         // Look again at what waits: looking twice hands nothing over twice (delivery.claim, and the receiver knows what it had).
         "delivery.changed", "delivery.hostChanged",
+        // A fact that only ever becomes true (FirstTaskRecord): the window asks again whether its question may show.
+        // Noting it twice is noting it once.
+        "firstTask.happened", "firstTask.noted",
     ];
 
     [GeneratedRegex("""(?:case|or)\s+"([a-zA-Z]+\.[a-zA-Z]+)"(?=\s*(?:when|or|:))""")]

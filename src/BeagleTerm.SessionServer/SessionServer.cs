@@ -104,7 +104,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
+        _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _startHandler, _firstTaskHandler,
         _telemetryHandler, _buildStatusHandler, _leftoverHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
     ];
 
@@ -238,6 +238,10 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Capabilities.AgentCommands.AgentCommandsRpcHandler _agentCommandsHandler = null!;
     private Capabilities.Serve.ServeRpcHandler _serveHandler = null!;
     private Capabilities.UiActions.UiActionRpcHandler _uiActionHandler = null!;
+    /// <summary><c>start.found</c>: what is on this computer to start with (docs/features/start-page.md).</summary>
+    private readonly Capabilities.Start.StartRpcHandler _startHandler = new();
+    /// <summary><c>firstTask.*</c>: whether the person's first task has happened, and what may be asked after it.</summary>
+    private FirstTask.FirstTaskRpcHandler _firstTaskHandler = null!;
     private Capabilities.ClaudeAccounts.ClaudeAccountsRpcHandler _claudeAccountsHandler = null!;
     /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
     private Fleet.FleetRpcHandler _fleetHandler = null!;
@@ -507,17 +511,17 @@ public sealed partial class SessionServer : IAsyncDisposable
             SettleOutcome = (pid, at) => _processHandler.SettleOutcome?.Invoke(pid, at) ?? false,
             OutcomeOf = pid => _activityPublisher?.OutcomeOf(pid),
         };
-        void Acted(string pid)
+        void Heard(string pid, Action<string> act)
         {
             if (!follow.HasOpenItems(pid)) return;
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                try { follow.Acted(pid); }
+                try { act(pid); }
                 catch (Exception ex) { ServerLog.Log($"inbox follow: act on {pid} failed ({ex.GetType().Name})"); }
             });
         }
-        _processHandler.UserActed = Acted;
-        _surfaceHandler.Answered = Acted;
+        _processHandler.UserActed = pid => Heard(pid, follow.Acted);
+        _surfaceHandler.Answered = pid => Heard(pid, follow.Answered);
         _processHandler.Looked = follow.Look;
         return follow;
     }
@@ -575,6 +579,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             _messageHandler.StartDeliveries();
             _messageHandler.MailUnheardAnswers(_noticeHandler.Delivery);
+            _noticeHandler.Store.PutAwayReadQuestions();
             // A terminal that ended while no daemon ran, or before this rule: what it asked is told so now.
             foreach (var pid in _noticeHandler.Store.GonePosters()) PosterGone(pid);
         };
@@ -642,6 +647,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     /// <summary>A test daemon's private state root (its ledger, data, transcripts), or null for a production one.</summary>
     internal string? IsolatedStateRootForTests => _isolatedStateRoot;
+
+    /// <summary>Test seam: <c>firstTask.*</c> as this daemon wired it.</summary>
+    internal FirstTask.FirstTaskRpcHandler FirstTaskForTests => _firstTaskHandler;
 
     /// <summary>Test seam: the mailboxes of this daemon.</summary>
     internal ProcessMailboxes MailboxesForTests => _messageHandler.Mailboxes;
@@ -718,6 +726,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _desktopHandler = new DesktopRpcHandler(new LayoutService(_desktopStore, msg => ServerLog.Log(msg), keepsAWindowTab: false));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess, OpenMailboxes(isolatedStateRoot));
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
+        _desktopHandler.DesktopClosed = _surfaceHandler.Store.ClosePicksOf;
         _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
         _callers.NameOf = _processHandler.NameOf;
         _processHandler.ProcessGone = pid =>
@@ -858,6 +867,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _desktopHandler = new DesktopRpcHandler(new LayoutService(_desktopStore, msg => ServerLog.Log(msg), keepsAWindowTab: false));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess, OpenMailboxes(_isolatedStateRoot));
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
+        _desktopHandler.DesktopClosed = _surfaceHandler.Store.ClosePicksOf;
         _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
         _callers.NameOf = _processHandler.NameOf;
         _processHandler.ProcessGone = pid =>
@@ -1140,6 +1150,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
         WireAgentCommands();
         WireServe();
+        WireStart();
         WireClaudeAccounts();
         WireBacklog();
         WireUiActions();
@@ -1212,7 +1223,10 @@ public sealed partial class SessionServer : IAsyncDisposable
                 .Select(id => id[Addons.HookedItems.ActionPrefix.Length..]).ToHashSet(StringComparer.Ordinal));
             // The environment of every terminal this process starts is built in one static place; a test daemon leaves it be.
             if (_isolatedStateRoot is null)
+            {
                 AgentPluginEnvironment.OffHere = off.Contains(Addons.HookedItems.AgentPrefix + Addons.AddonRpcHandler.ClaudeAgent);
+                PromptTable.OffHere = off.Contains(Addons.HookedItems.PromptTableId);
+            }
         };
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var offers = _isolatedStateRoot is { } root3
@@ -1232,6 +1246,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 ? (m.Preview(), m.LastOutputAt is { } at ? new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)) : null) : (null, null),
             // A Windows machine name has no case of its own; the window shows it in small letters.
             HostName = OperatingSystem.IsWindows() ? Posts.PostRpcHandler.HostName().ToLowerInvariant() : Posts.PostRpcHandler.HostName(),
+            HasPromptTable = () => _isolatedStateRoot is null && PromptTable.Shipped(ServerImage.ToolDirectory),
             Agents = _isolatedStateRoot is null ? new Addons.AgentIntegrations(AcpMcpOffer.BctlPath(ServerImage.ToolDirectory)) : null,
             AgentPluginSwitchedOff = () => AcpMcpOffer.SwitchedOff(Environment.GetEnvironmentVariable),
             Offers = () => Addons.AddonCatalog.List(offers, [Path.Combine(home, ".local", "bin"), Path.Combine(home, "bin")], host.Resolve),
@@ -1389,6 +1404,18 @@ public sealed partial class SessionServer : IAsyncDisposable
                     p.LaunchCwd, p.Model.Command, p.Model.Args, p.Model.Pid)),
         };
         _capabilities.Catalog.Register(_serveHandler);
+    }
+
+    /// <summary>The start page: what is found here, and what waits for the first task (docs/features/start-page.md). Called from <see cref="WireEvents"/>.</summary>
+    private void WireStart()
+    {
+        _capabilities.Catalog.Register(_startHandler);
+        _firstTaskHandler = new FirstTask.FirstTaskRpcHandler(
+            // The question is this computer's: a daemon on another host only tells the window that started the task.
+            new FirstTask.FirstTaskRecord(_localMode ? Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "first-task") : null),
+            (window, method, payload) => _desktopHandler.Feed.NotifyWindow(window, method, payload),
+            (method, payload) => _desktopHandler.Feed.NotifyWindows(method, payload));
+        _smHandler.PersonsTask = _processHandler.PersonsTask = _firstTaskHandler.WatchFor;
     }
 
     /// <summary><c>claudeacct.*</c> (docs/features/claude-accounts.md). Called from <see cref="WireEvents"/>.</summary>
@@ -3447,6 +3474,14 @@ internal sealed class ServerClient : IAsyncDisposable
         return TryDeclareWindow(remote ? WindowOrigin.Remote : WindowOrigin.Local);
     }
 
+    private int _firstTaskTold;
+
+    /// <summary>True the first time only: a connection whose person's task is done is told of once (<c>firstTask.happened</c>).</summary>
+    internal bool MarkFirstTaskTold() => Interlocked.Exchange(ref _firstTaskTold, 1) == 0;
+
+    /// <summary>It did not listen: the next task of its person's tells it.</summary>
+    internal void FirstTaskNotTold() => Volatile.Write(ref _firstTaskTold, 0);
+
     private int _telemetryCounted;
 
     /// <summary>True the first time only: a connection is counted once for usage statistics (<see cref="TelemetryRpcHandler.NoteClient"/>).</summary>
@@ -3493,7 +3528,7 @@ internal sealed class ServerClient : IAsyncDisposable
     {
         _socket = socket;
         Id = Guid.NewGuid().ToString("N");
-        _stream = new NetworkStream(socket, ownsSocket: false);
+        _stream = BeagleTerm.Utilities.LocalSocketStream.Over(socket, ownsSocket: false);
         _reader = new StreamReader(_stream, leaveOpen: true);
         _writer = new StreamWriter(_stream, leaveOpen: true) { AutoFlush = true };
         _rawOut = _stream;

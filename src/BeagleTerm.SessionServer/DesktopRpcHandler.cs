@@ -535,6 +535,9 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         return Done(ForDesktop(made), new { id = made });
     }
 
+    /// <summary>Raised when the user closes a desktop, with the daemon processes it showed: they run on, but nobody sees them.</summary>
+    internal Action<IReadOnlyList<string>>? DesktopClosed { get; set; }
+
     private Outcome HandleDetach(JsonRpcRequest r)
     {
         // What was live and blocked in it as it closed. Checked before anything is stored, like
@@ -543,7 +546,9 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         if (summaryError is not null) throw new Invalid(summaryError);
         var id = Id(r, "id");
         var replacementId = OptionalId(r, "replacementId");
+        string[] shown = [.. DesktopsByDaemonProcess().Where(p => p.Value.Id == id).Select(p => p.Key)];
         _layout.DetachDesktop(id, replacementId, Text(r, "replacementName", MaxNameChars), summary);
+        DesktopClosed?.Invoke(shown);
         return Done(new Change(replacementId is null ? [id] : [id, replacementId]));
     }
 

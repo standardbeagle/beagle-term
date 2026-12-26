@@ -58,7 +58,9 @@ function postLine(token: string, name: string, question: boolean): string {
     ? ['--option', 'a=Alpha', '--option', 'b=Bravo', '--recommend', 'b',
         // One long enough to scroll its card; on the phone a long text would take the drags the swipes test makes.
         ...(name === 'Q1' ? ['--body', 'A paragraph of the reasons behind it. '.repeat(40)] : [])]
-    : ['--action', 'ok=Okay:event']; // a call to act with a button: a notice, not a question (InboxRule.IsQuestion)
+    // A button and no answer to give: a notice, not a question (InboxRule.IsQuestion). It needs the user because it says the choice
+    // is theirs (NeedsYou.Of); kind action alone is an agent's to do.
+    : ['--demand', 'decide', '--action', 'ok=Okay:event'];
   return `& ${psQuote(bc)} ${[...common, ...shape].map(psQuote).join(' ')} | Out-Null; Start-Sleep -Milliseconds 300`;
 }
 
