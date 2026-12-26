@@ -365,9 +365,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
 
         // A PowerShell remoting session's terminal runs on its computer, whoever asks: a typed line, a new tile, a restart. What
         // only means something on this one is left out: a neighbour's folder (it starts where the session is) and the launch kind.
-        if (RemoteComputerOf(sessionManagerId) is { } computer)
+        // A program without a terminal (a /claude chat) has no place there: the session refuses it in its own words.
+        if (RemoteComputerOf(sessionManagerId) is { } computer && rpcParams.GetValueOrDefault("usePty") is not false)
         {
-            rpcParams["remote"] = new Dictionary<string, object?> { ["mayCompile"] = Compile.Has(computer.Hostname) };
+            rpcParams["remote"] = new Dictionary<string, object?> { ["mayCompile"] = Compile.Has(computer.ComputerLabel) };
             rpcParams.Remove("cwdOf");
             rpcParams.Remove("launch");
         }
@@ -416,18 +417,18 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// The user's yes to the question a refused spawn asked (<see cref="BridgeRefusals.RemoteCompileCode"/>), for the computer of that
     /// session. The window then asks for the terminal again.
     /// </summary>
-    private Task HandleAllowRemoteCompileAsync(JsonElement payload)
+    private async Task HandleAllowRemoteCompileAsync(JsonElement payload)
     {
         var ids = RequestIds.From(payload);
         var scope = ReplyScope.ForMethod(_sender, "process:allow-remote-compile", ids);
         if (RemoteComputerOf(SessionManagerIdOf(ids)) is not { } computer)
         {
             scope.Error("This tab is not connected to the other computer any more. Connect it and try again.");
-            return Task.CompletedTask;
+            return;
         }
         try
         {
-            Compile.Allow(computer.Hostname);
+            await Compile.AllowAsync(computer.ComputerLabel);
             scope.Result();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -435,7 +436,6 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             DiagnosticLog.Log($"[ProcessHandler] could not save the answer for a remote computer: {ex.GetType().Name}");
             scope.Error("Your answer could not be saved, so nothing was started. Is the disk full?");
         }
-        return Task.CompletedTask;
     }
 
     /// <summary>What a held spawn's Continue found: the session manager on the new server it started under.</summary>

@@ -40,7 +40,8 @@ folders with that name that hold nothing but files with the compiler's own kinds
 A security program may report `wsmprovhost.exe` starting `csc.exe`. That is this step.
 
 BeagleTerm asks before it does this, with **Allow and start** under the question. The yes is kept for that computer, in
-`remote-terminals.json` in BeagleTerm's state folder on the user's own computer; delete the file to be asked again.
+`remote-terminals.json` in BeagleTerm's state folder on the user's own computer; delete the file to be asked again. A name with a
+port of its own (`localhost:15985`) counts as a computer of its own.
 
 ## When a rule forbids it
 

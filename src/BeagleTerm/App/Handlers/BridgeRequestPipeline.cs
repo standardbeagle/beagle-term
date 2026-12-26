@@ -280,7 +280,7 @@ internal static class BridgeRefusals
 
     /// <summary>
     /// The <c>code</c> of a terminal on another computer that needs the user's yes first: its helper is compiled there. The
-    /// refusal's words are the question.
+    /// refusal's words are the question. A window that waited for another's start of the same tile finds the refusal under <c>why</c>.
     /// </summary>
     public const string RemoteCompileCode = "remote-compile";
 
@@ -292,7 +292,7 @@ internal static class BridgeRefusals
                 ? reason.GetString() switch
                 {
                     SlotCancelledCode => SlotCancelledCode,
-                    "remote-terminal-refused" when DataString(error, "refusal") == "CompileNotAgreed" => RemoteCompileCode,
+                    "remote-terminal-refused" when (DataString(error, "refusal") ?? DataString(error, "why")) == "CompileNotAgreed" => RemoteCompileCode,
                     _ => null,
                 }
                 : null;

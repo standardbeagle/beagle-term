@@ -27,6 +27,8 @@ public sealed class RemoteTerminalSpawnRelayTests : IDisposable
         registry.Register("sm-here", new LocalTransportConfig());
         registry.Register("sm-there", PsRemoteTransportConfig.ParseUri("psremote://user@host.example?transport=wsman"));
         registry.Register("sm-other", PsRemoteTransportConfig.ParseUri("psremote://user@second.example?transport=wsman"));
+        registry.Register("sm-port-a", PsRemoteTransportConfig.ParseUri("psremote://user@host.example:15985?transport=wsman"));
+        registry.Register("sm-port-b", PsRemoteTransportConfig.ParseUri("psremote://user@host.example:25985?transport=wsman"));
         _handler = new ProcessHandler(new MessageSender(_transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
             new BridgeManager(_bridge), registry) { Compile = new RemoteCompileConsent(ConsentPath) };
         _handler.Register((type, handler) => _routes[type] = handler);
@@ -88,6 +90,42 @@ public sealed class RemoteTerminalSpawnRelayTests : IDisposable
     }
 
     [Fact]
+    public async Task ForwardedPortsOfOneName_AreDifferentComputers()
+    {
+        await _routes["process:allow-remote-compile"](JsonSerializer.SerializeToElement(new { sessionManagerId = "sm-port-a", correlationId = "c-2" }));
+        Assert.True(MayCompile(await SentForAsync("sm-port-a")));
+        Assert.False(MayCompile(await SentForAsync("sm-port-b")));
+        Assert.False(MayCompile(await SentForAsync("sm-there")));
+    }
+
+    [Fact]
+    public async Task AWindowThatWaitedForAnothersStart_IsAskedToo()
+    {
+        _bridge.Refusal = new JsonRpcError(-32602, "May it compile?",
+            JsonSerializer.SerializeToElement(new { reason = "remote-terminal-refused", why = "CompileNotAgreed" }));
+        await SentForAsync("sm-there");
+        Assert.Equal("remote-compile", Last().Payload.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task AProgramWithoutATerminal_IsNotAskedForThere()
+    {
+        await _routes["process:spawn"](JsonSerializer.SerializeToElement(new
+        {
+            sessionManagerId = "sm-there", command = "claude", usePty = false, correlationId = "c-1",
+        })).WaitAsync(TestTimeouts.Hang);
+        Assert.False(_bridge.Sent.Last().ContainsKey("remote"));
+    }
+
+    [Fact]
+    public async Task AnswersOfSeveralWindowsAtOnce_AreAllKept()
+    {
+        var names = Enumerable.Range(0, 8).Select(i => $"host{i}.example").ToList();
+        await Task.WhenAll(names.Select(n => Task.Run(() => new RemoteCompileConsent(ConsentPath).AllowAsync(n)))).WaitAsync(TestTimeouts.Hang);
+        Assert.All(names, n => Assert.True(new RemoteCompileConsent(ConsentPath).Has(n)));
+    }
+
+    [Fact]
     public async Task AnyOtherRefusal_IsAPlainFailure()
     {
         _bridge.Refusal = new JsonRpcError(-32602, "not found",
@@ -104,11 +142,13 @@ public sealed class RemoteTerminalSpawnRelayTests : IDisposable
         Assert.False(File.Exists(ConsentPath));
     }
 
-    [Fact]
-    public void AFileThatCanNotBeRead_CountsAsNo()
+    [Theory]
+    [InlineData("{ \"mayCompile\": [\"host.ex")]
+    [InlineData("{ \"mayCompile\": [\"\\ud800\"] }")]
+    public void AFileThatCanNotBeRead_CountsAsNo(string content)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(ConsentPath)!);
-        File.WriteAllText(ConsentPath, "{ \"mayCompile\": [\"host.ex");
+        File.WriteAllText(ConsentPath, content);
         Assert.False(new RemoteCompileConsent(ConsentPath).Has("host.example"));
     }
 
