@@ -64,6 +64,7 @@
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { noticeHeadline } from '$lib/utils/notice-acts';
+  import { sayLater } from '$lib/utils/say-later';
   import { ACCEPTED_MS, acceptedWord } from '$lib/utils/post-answer';
   import { questionKeys, questionTakingOver } from '$lib/utils/post-placement';
   import { panelItems, wantsUser, PANEL_ROWS, type PanelItem } from '$lib/utils/panel-items';
@@ -415,7 +416,7 @@
   function choose(i: PanelItem) {
     listOpen = false;
     const here = openItem(i);
-    if (i.kind === 'post') void posts.markRead([i.post]).then(report);
+    if (i.kind === 'post') void posts.markRead([i.post]).then(reportAbout(i.key, noticeHeadline(i.post), report));
     if (here) noticeColumn.enter();
     // It is in a pane of its own, which came to the front under this sheet.
     else if (!popped && placement === 'sheet') noticeColumn.close();
@@ -434,7 +435,7 @@
   function markReadAndNext() {
     const p = live;
     if (!p) return;
-    if (!p.cleared || p.snoozedUntil) void posts.clear([p]).then(report);
+    if (!p.cleared || p.snoozedUntil) void posts.clear([p]).then(reportAbout(noticeColumn.shownKey, noticeHeadline(p), report));
     moveOn(p, errandWaits(p) ? 'It still waits for you' : 'Marked read');
   }
 
@@ -455,9 +456,10 @@
     const p = live;
     if (!p) return;
     const next = following(postItemKey(p));
+    const said = reportAbout(noticeColumn.shownKey, noticeHeadline(p), setError);
     const refused = await posts.dismiss([p]);
     if (refused) {
-      error = refused;
+      said(refused);
       return;
     }
     announcement = 'Dismissed';
@@ -467,7 +469,8 @@
 
   /** Dismissed (the card's Dismiss, or D): a question's next one is opened by the effect above; a notice's next is the queue's. */
   function afterDismiss(p: Post) {
-    if (asks(p)) return;
+    // The panel moved on while the dismissal was on its way: it stays where the user took it.
+    if (asks(p) || postItemKey(p) !== noticeColumn.shownKey) return;
     hold.replaced(true);
     const next = following(postItemKey(p));
     if (next) openItem(next);
@@ -475,13 +478,17 @@
   }
 
   async function dismissSurface() {
-    if (otherSurface) error = await surfaces.dismiss(otherSurface);
+    const s = otherSurface;
+    if (!s) return;
+    const said = reportAbout(noticeColumn.shownKey, s.title || s.id, setError);
+    said(await surfaces.dismiss(s));
   }
 
   /** To where the question is asked: its terminal, its dialog, or the backlog item whose plan asks. The panel stays, and the keyboard goes there. */
   function goTo() {
     if (other?.kind === 'listed') {
-      void openWait(other.item).then((why) => { if (why) error = why; });
+      const said = reportAbout(noticeColumn.shownKey, other.title, setError);
+      void openWait(other.item).then((why) => { if (why) said(why); });
       return;
     }
     const act = other && (other.kind === 'request' || other.kind === 'thread') ? other.entry.act ?? other.entry.open : null;
@@ -719,6 +726,16 @@
     return () => stopDrag?.();
   });
 
+  /**
+   * A refusal about the item that was on screen at the press (`at`): here while it still is, else as a notification
+   * that names it, never on the item that took its place.
+   */
+  const reportAbout = (at: string | null, name: string, said: (refused: string | null) => void) => (refused: string | null) => {
+    if (noticeColumn.shownKey === at) said(refused);
+    else if (refused) void sayLater(name, refused);
+  };
+  const setError = (refused: string | null) => { error = refused; };
+
   function report(refused: string | null) {
     error = refused;
     // Refused after all: the reason stays.
@@ -919,7 +936,7 @@
       {#if shown}
         {#key `${shown.hostKey}/${shown.id}`}
           <PostCard post={shown} live={status === 'live'} {overlays} onError={report}
-            onDismissed={() => afterDismiss(shown)} onMarkRead={markReadAndNext} onSnoozed={() => moveOn(shown, 'Snoozed')} />
+            onDismissed={afterDismiss} onMarkRead={markReadAndNext} onSnoozed={() => moveOn(shown, 'Snoozed')} />
         {/key}
       {:else if otherSurface}
         {#key noticeColumn.otherKey}

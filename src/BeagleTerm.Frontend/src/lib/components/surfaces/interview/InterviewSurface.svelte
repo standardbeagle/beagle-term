@@ -16,7 +16,8 @@
   import {
     answeredByHand, closingField, collectAnswers, hasRecommendation, logMarkdown, pressId, progress, progressText, readInterview, recordActivity, summaryEdits, useRecommendation
   } from './interview-model';
-  import { interviewState } from './interview-state.svelte';
+  import { aboutOf, interviewState } from './interview-state.svelte';
+  import { sayLater } from '$lib/utils/say-later';
   import { attachMedia, needsMedia } from './interview-media';
   import InterviewQuestion from './InterviewQuestion.svelte';
   import InterviewMarkdown from './InterviewMarkdown.svelte';
@@ -37,9 +38,6 @@
 
   let { surface, act, bare = false, onacts }: Props = $props();
 
-  let busy = $state(false);
-  let uploading = $state(false);
-
   const data = $derived(readInterview(surface.data));
   const key = $derived(surfaceKey(surface.sessionManagerId, surface.ownerProcessId, surface.id));
 
@@ -51,6 +49,8 @@
   });
 
   const session = $derived(interviewState.get(key));
+  const busy = $derived(session?.sending === true);
+  const uploading = $derived(session?.uploading === true);
   const closed = $derived(surface.state === 'closed');
   const waiting = $derived(!!session && session.sentRound === data.round && (data.status === 'asking' || data.status === 'summary'));
   const locked = $derived(closed || waiting || busy);
@@ -60,17 +60,8 @@
   const cards = $derived(closing ? data.questions.slice(0, -1) : data.questions);
   const anyRecommendation = $derived(data.questions.some(hasRecommendation));
 
-  /** What was refused, and the questions on screen when it was said: it goes with them. */
-  let refused = $state.raw<{ about: string; text: string } | null>(null);
-  const about = $derived(JSON.stringify([key, data.status, data.round, data.title, data.questions.map((q) => [q.id, q.title])]));
-  const error = $derived(refused?.about === about ? refused.text : null);
-  /**
-   * One that comes after the agent moved on is said too, as what it was about. No more than that: it may be about any of
-   * the buttons, and when the host stayed silent nobody knows whether the answer arrived.
-   */
-  function refuse(text: string, askedAbout: string) {
-    refused = { about, text: askedAbout === about ? text : `About the step before this one: ${text}` };
-  }
+  const about = $derived(aboutOf(key, data));
+  const error = $derived(session?.refused?.about === about ? session.refused.text : null);
   /** Beside the button that was refused, where it is seen however far the questions are scrolled. */
   const errorInRow = $derived(data.status === 'asking' || data.status === 'summary');
   let copied = $state<string | null>(null);
@@ -78,39 +69,52 @@
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   let destroyed = false;
 
+  /**
+   * Everything about this answer is taken at the press: by the time anything comes back the panel may have moved on to
+   * another interview, and then this component's props (and what is derived from them) are that one's.
+   */
   async function send(actionId: string, values: Record<string, unknown>): Promise<void> {
-    if (busy || !session) return;
+    const sent = session;
+    if (!sent || sent.sending) return;
+    const sentKey = key;
     const round = data.round;
+    const title = data.title || 'Questions';
+    const questions = data.questions;
     // As the user saw it: the agent may replace it while a drawing is still going up.
     const asked = surface;
     const askedAbout = about;
-    busy = true;
-    refused = null;
-    // A sketch's drawing and recording go up first, as `upload` actions; the answer then names them.
-    const answers = values.answers as Record<string, Record<string, unknown>> | undefined;
-    if (answers && needsMedia(data.questions, session.drafts)) {
-      uploading = true;
-      const failed = await attachMedia(data.questions, session.drafts, answers, round,
-        // A part of the answer: delivered, but it is not the answer (the daemon files nothing yet).
-        (id, v) => act(asked, id, v, { partial: true }));
-      uploading = false;
-      if (failed) {
-        if (!destroyed) {
-          busy = false;
-          refuse(failed, askedAbout);
-        }
-        return;
+    const { roundIdentity, content } = sent;
+    const press = act;
+    /**
+     * A refusal is kept on its own interview. One that comes after the agent moved on says what it was about, no more:
+     * it may be about any of the buttons, and when the host stayed silent nobody knows whether the answer arrived.
+     */
+    function refuse(text: string) {
+      sent!.refused = { about: sent!.about, text: askedAbout === sent!.about ? text : `About the step before this one: ${text}` };
+      if (destroyed) void sayLater(title, text);
+    }
+    sent.sending = true;
+    sent.refused = null;
+    try {
+      // A sketch's drawing and recording go up first, as `upload` actions; the answer then names them.
+      const answers = values.answers as Record<string, Record<string, unknown>> | undefined;
+      if (answers && needsMedia(questions, sent.drafts)) {
+        sent.uploading = true;
+        const failed = await attachMedia(questions, sent.drafts, answers, round,
+          // A part of the answer: delivered, but it is not the answer (the daemon files nothing yet).
+          (id, v) => press(asked, id, v, { partial: true }));
+        sent.uploading = false;
+        if (failed) return refuse(failed);
       }
+      const refusal = await press(asked, actionId, { round, sid: pressId(), ...values });
+      if (refusal) return refuse(refusal);
+      // Sent is this interview at this round, and only while it still is what was answered.
+      if (interviewState.get(sentKey) === sent && sent.round === round && sent.roundIdentity === roundIdentity && sent.content === content)
+        sent.sentRound = round;
+    } finally {
+      sent.sending = false;
+      sent.uploading = false;
     }
-    const refusal = await act(asked, actionId, { round, sid: pressId(), ...values });
-    if (destroyed) {
-      // Still the user's answer: mark it sent so the remounted card shows it waiting.
-      if (!refusal) interviewState.get(key)!.sentRound = round;
-      return;
-    }
-    busy = false;
-    if (refusal) refuse(refusal, askedAbout);
-    else session.sentRound = round;
   }
 
   /** The round's last field, sent with the answers or alone: bctl hands it to the agent as `note`. */

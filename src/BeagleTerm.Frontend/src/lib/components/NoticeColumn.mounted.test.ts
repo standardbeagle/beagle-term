@@ -71,6 +71,13 @@ import { RpcError } from '$lib/stores/rpc';
 import { shownIn } from '../../test-setup/program-page';
 import { waiting } from './plan/plan-fixtures';
 
+const mockToast = vi.hoisted(() => vi.fn());
+vi.mock('$lib/stores/notifications.svelte', async (orig) => {
+  const real = await orig<typeof import('$lib/stores/notifications.svelte')>();
+  real.notificationStore.showToast = mockToast;
+  return real;
+});
+
 const PROJECT = 'origin:github.com/acme/app';
 
 const wire = (id: string, extra: Record<string, unknown> = {}) => ({
@@ -1366,5 +1373,30 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     } finally {
       surfaces.reset();
     }
+  });
+});
+
+/** A press whose refusal comes back once the column shows another message is said about its own, never on that one. */
+describe('a refusal that comes back after the column moved on', () => {
+  it.each(['the card\'s Dismiss', 'the D key'])('is not shown on the message on screen by then (%s)', async (by) => {
+    mockToast.mockReset();
+    await listed([wire('n1'), wire('n2', { key: 'other', updatedAt: '2026-12-01T09:01:00Z' })]);
+    render(NoticeColumn, {});
+    noticeColumn.open(notices.find('local', 'n1')!);
+    await settle();
+    let refuse!: (outcome: unknown) => void;
+    const held = new Promise((r) => (refuse = r));
+    mockTryRequest.mockImplementation((type: string) => type === 'post:dismiss' || type === 'notice:dismiss' ? held : Promise.resolve({ ok: true, value: {} }));
+    if (by === 'the D key') column()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', bubbles: true, cancelable: true }));
+    else button(column()!.querySelector('[data-testid="post-card"]')!, 'Dismiss')!.click();
+    await settle();
+    noticeColumn.open(notices.find('local', 'n2')!);
+    await settle();
+
+    refuse({ ok: false, error: { message: 'Not now.', payload: {} } });
+    await settle();
+    await vi.waitFor(() => expect(mockToast).toHaveBeenCalledWith('About: Report n1', 'Not now.', 'warning'));
+    expect(noticeColumn.ref?.noticeId).toBe('n2');
+    expect(column()!.querySelectorAll('[role="alert"]')).toHaveLength(0);
   });
 });

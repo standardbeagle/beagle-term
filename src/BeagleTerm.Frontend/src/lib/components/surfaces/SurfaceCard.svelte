@@ -30,6 +30,7 @@
   import { pages, parsePageRef, type PageProgress } from '$lib/stores/pages';
   import { tryRequest } from '$lib/stores/rpc';
   import { nativeAppFor, type SurfaceAppComponent } from './surface-apps';
+  import { sayLater } from '$lib/utils/say-later';
   import { ROW_STATUSES, type RowStatus } from './surface-table';
   import SurfaceTable from './SurfaceTable.svelte';
 
@@ -191,12 +192,14 @@
 
   /** To the terminal it is about. Imported where it is used, as below: the card does not pull the desktop store in. */
   async function goThere() {
-    if (!surface.terminal) return;
+    const terminal = surface.terminal;
+    const name = surface.title || surface.id;
+    if (!terminal) return;
     try {
       const { goToTerminal } = await import('$lib/utils/post-owner');
-      error = await goToTerminal(surface.terminal);
+      say(name, await goToTerminal(terminal));
     } catch {
-      error = 'The button could not be carried out.';
+      say(name, 'The button could not be carried out.');
     }
   }
 
@@ -228,20 +231,29 @@
     return chosen === null || answered || busy || !buttons.length ? null : { on: changing, toggle: () => (changing = !changing) };
   }
 
+  /** Said on this card while it is up; else (the panel moved on) as a notification that names what was pressed. */
+  function say(name: string, refused: string | null) {
+    if (root?.isConnected) error = refused;
+    else if (refused) void sayLater(name, refused);
+  }
+
   export async function press(action: SurfaceAction): Promise<void> {
     if (closed || busy) return;
     error = null;
+    // Taken at the press: after an await the props of a card that left the screen are whatever took its place.
+    const of = surface;
+    const name = of.title || of.id;
     if (action.effect.type === 'open') {
       busy = true;
       try {
         // Imported where it is used, as openCommandForm does: the card does not pull the desktop store in.
         const { desktopStore } = await import('$lib/stores/desktop.svelte');
-        const host = hostKeyOfRoute(surface.sessionManagerId);
-        error = await openSurfaceTarget(surface, action.effect.target, {
+        const host = hostKeyOfRoute(of.sessionManagerId);
+        say(name, await openSurfaceTarget(of, action.effect.target, {
           openPage,
           viewerOwner: () => pickViewerOwner(
             desktopStore.desktops,
-            [desktopStore.locateDaemonProcessPane(surface.ownerProcessId)?.desktopId, desktopStore.activeDesktopId],
+            [desktopStore.locateDaemonProcessPane(of.ownerProcessId)?.desktopId, desktopStore.activeDesktopId],
             (sm) => host !== undefined && hostKeyOfRoute(sm) === host),
           activeDesktopId: () => desktopStore.activeDesktopId,
           setActiveDesktop: (id) => desktopStore.setActiveDesktop(id),
@@ -249,9 +261,9 @@
             ? (desktopId, path, ownerProcessId) =>
                 overlays.openViewer(overlays.getOrCreateOverlay(desktopId), path, { ownerProcessId })
             : undefined
-        });
+        }));
       } catch {
-        error = 'The button could not be carried out.';
+        say(name, 'The button could not be carried out.');
       } finally {
         busy = false;
       }
@@ -263,31 +275,38 @@
     }
     if (settled) return;
     const values = surface.kind === 'form' || (surface.kind === 'frame' && fields.length) ? formAnswer(surface, action.id, formValues) : undefined;
-    const of = version;
+    const pressedVersion = version;
     const question = asked;
+    const to = sentTo;
     busy = true;
     sending = action.id;
-    const refused = await surfaces.act(surface, action.id, values, changing ? { change: true } : undefined);
+    const refused = await surfaces.act(of, action.id, values, changing ? { change: true } : undefined);
     busy = false;
     sending = null;
-    if (!root?.isConnected) return;
+    if (!root?.isConnected) {
+      if (refused) void sayLater(name, saysWhetherSent(refused) ? refused : `Not sent to ${to}. ${refused}`);
+      return;
+    }
     if (refused) {
       error = saysWhetherSent(refused)
         ? `${question === asked ? '' : 'About your answer to the page before this one: '}${refused}`
-        : `${question === asked ? 'Not sent' : 'Your answer to the page before this one was not sent'} to ${sentTo}. ${refused}`;
+        : `${question === asked ? 'Not sent' : 'Your answer to the page before this one was not sent'} to ${to}. ${refused}`;
       return;
     }
     if (question !== asked) return;
     error = null;
     changing = false;
-    sent = { actionId: action.id, of };
+    sent = { actionId: action.id, of: pressedVersion };
   }
 
   /** An action the page raised itself; one of its buttons' is the answer, as if that was pressed. */
   async function raised(actionId: string, values: Record<string, unknown> | undefined): Promise<string | null> {
     if (surface.state === 'closed') return null;
     const change = changing && surface.actions.some((a) => a.id === actionId);
+    const name = surface.title || surface.id;
     const refused = await surfaces.act(surface, actionId, values, change ? { change: true } : undefined);
+    // The page that raised it is gone with its card, and nobody else would say it.
+    if (refused && !root?.isConnected) void sayLater(name, refused);
     if (change && !refused) changing = false;
     return refused;
   }
@@ -300,7 +319,8 @@
   }
 
   async function dismiss() {
-    error = await surfaces.dismiss(surface);
+    const name = surface.title || surface.id;
+    say(name, await surfaces.dismiss(surface));
   }
 
   /** A `command` surface: the agent offers a command; the form runs in the PowerShell session the user is in. */
@@ -418,7 +438,7 @@
         {/if}
         {#if drawnNative}
           {#if Native}
-            <div class="native"><Native {surface} {bare} onacts={ownRow ? undefined : (given) => (nativeActs = given)} act={(_, id, values, opts) => surfaces.act(surface, id, values, opts)} /></div>
+            <div class="native"><Native {surface} {bare} onacts={ownRow ? undefined : (given) => (nativeActs = given)} act={(of, id, values, opts) => surfaces.act(of as Surface, id, values, opts)} /></div>
           {:else}
             <div class="loading">Loading…</div>
           {/if}
