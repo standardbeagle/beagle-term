@@ -425,11 +425,17 @@ public sealed partial class SessionServer
         var processes = _processHandler.HandoverCandidates();
         var sessions = _sessionHandler.HandoverCandidates();
         if (HandoverPreflight(processes, sessions) is { } why) return Shutdown.LiveUpgradeReadiness.Unavailable(why);
-        var moving = new HashSet<string>(processes.Select(p => p.Id), StringComparer.Ordinal);
-        // A pipes process the PTY host runs moves too, to a successor of this build (which adopts them).
-        foreach (var p in _processHandler.PipeHandoverCandidates()) moving.Add(p.Id);
+        var moving = ReadinessMoving();
         var shells = _sessionManagers.Values.Count(sm => sm.ConnectionKind != BeagleTerm.Sessions.ConnectionKind.PsRemote);
         return new Shutdown.LiveUpgradeReadiness(true, null, moving, shells) { NotSaved = NotSavedForUpgrade() };
+    }
+
+    private HashSet<string> ReadinessMoving()
+    {
+        var moving = _processHandler.HandoverCandidates().Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+        // A pipes process the PTY host runs moves too, to a successor of this build (which adopts them).
+        foreach (var p in _processHandler.PipeHandoverCandidates()) moving.Add(p.Id);
+        return moving;
     }
 
     /// <summary>Why the terminals cannot be handed over, or null when they can.</summary>
@@ -519,6 +525,10 @@ public sealed partial class SessionServer
             {
                 return new UpgradeOutcome(false, "preflight", "nothing on this platform can carry a handover without the PTY host");
             }
+
+            // While everything runs and nobody waits: what this upgrade ends has its screen on disk. Saved again below, in the short time
+            // there is then, is only what printed since.
+            await SaveBeforeUpdateAsync(ReadinessMoving(), ct).ConfigureAwait(false);
 
             int adopterPid;
             try { adopterPid = startAdopter(adoptArg); }

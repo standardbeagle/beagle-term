@@ -18,9 +18,10 @@ internal sealed class DaemonShutdownHost(
     Func<IReadOnlyList<LedgerTerminal>>? otherWork = null,
     Func<LiveUpgradeReadiness>? liveUpgrade = null,
     Action<ShutdownNotice>? planNotice = null,
-    Action? keepScreens = null) : IShutdownHost
+    Func<IReadOnlySet<string>?, Task<IReadOnlySet<string>>>? saveScreens = null) : IShutdownHost
 {
-    public void KeepScreens() => keepScreens?.Invoke();
+    public Task<IReadOnlySet<string>> SaveScreensAsync(IReadOnlySet<string>? moved) =>
+        saveScreens?.Invoke(moved) ?? Task.FromResult<IReadOnlySet<string>>(new HashSet<string>());
 
     public void PlanNotice(ShutdownNotice notice) => planNotice?.Invoke(notice);
 
