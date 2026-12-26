@@ -117,6 +117,14 @@ internal sealed class PsRemoteChannel : IDisposable
         new(config, null, PowerShellHost.NotConnected(cwd, BeagleServices.Converters, name), UnknownEndpoint(config, null), dialer, waiting: true);
 
     /// <summary>
+    /// The holder of terminals on this connection's computer, signed in as this channel is. In a session of its own there: the
+    /// channel's runs one command at a time. Refused: <see cref="RemoteTerminals.RemoteTerminalRefusedException"/>, or
+    /// <see cref="PsRemoteException"/> while the channel waits for its sign-in.
+    /// </summary>
+    internal Task<(PtyHost.PtyHostClient Holder, RemoteTerminals.RemoteTargetInfo Info)> OpenHolderAsync(bool mayCompile, CancellationToken ct) =>
+        _dialer.Holder(Config with { SessionInstanceId = null }, _credential, mayCompile, ct);
+
+    /// <summary>
     /// Connects a waiting channel: picks <paramref name="reattachTo"/> (or the config's own <c>session=</c>) up again where the
     /// host still has it, else opens a new session. The caller holds the session's exec gate. A failure
     /// (<see cref="PsRemoteException"/>) leaves it waiting, and forgets the credential.
@@ -395,6 +403,10 @@ internal sealed record PsRemoteDialer(
     Func<PsRemoteTransportConfig, PSCredential?, CancellationToken, Task<Runspace>> Open,
     Func<PsRemoteTransportConfig, PSCredential?, Guid, CancellationToken, Task<(Runspace, System.Management.Automation.PowerShell?)>> Reattach)
 {
+    /// <summary>Finds or starts the holder of this connection's terminals. The flag: the user agreed to compiling there.</summary>
+    public Func<PsRemoteTransportConfig, PSCredential?, bool, CancellationToken, Task<(PtyHost.PtyHostClient, RemoteTerminals.RemoteTargetInfo)>> Holder { get; init; } =
+        RemoteTerminals.RemoteHolderLauncher.ConnectAsync;
+
     public static readonly PsRemoteDialer Real = new(PsRemoteConnector.OpenAsync, PsRemoteConnector.ReattachAsync);
 }
 

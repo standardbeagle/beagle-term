@@ -20,7 +20,7 @@ namespace BeagleTerm.SessionServer;
 /// runspace's Env: drive, the environment panel, native commands run in the runspace and the
 /// processes spawned for this session all read and write that one per-session store instead.
 /// </summary>
-internal sealed class SessionManagerInstance : IDisposable
+internal sealed partial class SessionManagerInstance : IDisposable
 {
     // Not readonly for one reason: a psremote session whose link broke past reconnecting gets a
     // NEW remote runspace (PsRemoteChannel.RecoverAsync), swapped in under the exec gate.
@@ -1859,7 +1859,7 @@ internal sealed class SessionManagerInstance : IDisposable
         bool continueChat = false)
     {
         // A terminal for a remote session would start on THIS computer: refuse, naming the way to
-        // run it on the host (PsRemoteTerminalPolicy).
+        // run it on the host (PsRemoteTerminalPolicy). One on the host is StartRemoteTerminalAsync's, for a caller that asks for that.
         if (_remote is not null)
             throw new BeagleTerm.PowerShell.Remoting.PsRemoteException(
                 BeagleTerm.PowerShell.Remoting.PsRemoteFailure.Unsupported,

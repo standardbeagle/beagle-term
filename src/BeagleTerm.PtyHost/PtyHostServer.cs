@@ -343,7 +343,7 @@ internal sealed class PtyHostServer
         {
             if (_ending) throw new InvalidOperationException("the host is ending");
             if (_sessions.Count + _opening >= source.MaxTerminals)
-                throw new InvalidOperationException($"{source.MaxTerminals} terminals are open on this connection, the most it holds");
+                throw new TooManyTerminalsException($"{source.MaxTerminals} terminals are open on this connection, the most it holds. Close one of them first.");
             _opening++;
         }
     }
@@ -367,7 +367,7 @@ internal sealed class PtyHostServer
         catch (Exception ex)
         {
             _log.Write($"opening a terminal for {client.Name} failed: {ex.GetType().Name}");
-            if (req is not null) ReplyError(client, req, ex.Message);
+            if (req is not null) ReplyError(client, req, ex.Message, (ex as IRefusalForUser)?.Reason);
         }
         finally
         {
@@ -411,8 +411,18 @@ internal sealed class PtyHostServer
         client.Queue(PtyHostFrames.Control(body));
     }
 
-    private static void ReplyError(HostClient client, long? req, string message) =>
-        client.Queue(PtyHostFrames.Control(new JsonObject { ["op"] = "error", ["req"] = req, ["message"] = message }));
+    /// <param name="reason">Given when the message is for the user (<see cref="IRefusalForUser"/>).</param>
+    private static void ReplyError(HostClient client, long? req, string message, string? reason = null)
+    {
+        var error = new JsonObject { ["op"] = "error", ["req"] = req, ["message"] = message };
+        if (reason is not null) error["reason"] = reason;
+        client.Queue(PtyHostFrames.Control(error));
+    }
+}
+
+internal sealed class TooManyTerminalsException(string message) : Exception(message), IRefusalForUser
+{
+    public string Reason => "TooManyTerminals";
 }
 
 /// <summary>One connected session server. Frames are written one at a time.</summary>

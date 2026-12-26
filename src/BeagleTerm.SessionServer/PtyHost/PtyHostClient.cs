@@ -438,7 +438,7 @@ internal sealed class PtyHostClient : IAsyncDisposable
             bounded.CancelAfter(timeout);
             var reply = await tcs.Task.WaitAsync(bounded.Token).ConfigureAwait(false);
             var op = reply["op"]?.GetValue<string>();
-            if (op == "error") throw new PtyHostRequestException(reply["message"]?.GetValue<string>() ?? "the PTY host refused");
+            if (op == "error") throw new PtyHostRequestException(reply["message"]?.GetValue<string>() ?? "the PTY host refused") { Reason = reply["reason"]?.GetValue<string>() };
             if (op != expectOp) throw new InvalidDataException($"the PTY host answered '{op}' to '{request["op"]}'");
             return reply;
         }
@@ -591,8 +591,12 @@ internal sealed class PtyHostIncompatibleException(int protocol)
     public int Protocol { get; } = protocol;
 }
 
-/// <summary>The host refused a request (its message is the host's own and is logged, never sent to a client).</summary>
-internal sealed class PtyHostRequestException(string message) : Exception(message);
+/// <summary>The host refused a request. Its message is the host's own and is logged, never sent to a client, unless it came with a reason.</summary>
+internal sealed class PtyHostRequestException(string message) : Exception(message)
+{
+    /// <summary>Set when the message is composed for the user (<see cref="BeagleTerm.PtyHost.IRefusalForUser"/>).</summary>
+    public string? Reason { get; init; }
+}
 
 /// <summary>The request was never sent (the connection was closed already, or it is too large to send): the host never heard of it.</summary>
 internal sealed class PtyHostNotAskedException(string message = "the PTY host connection is closed") : IOException(message);

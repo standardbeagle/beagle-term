@@ -136,11 +136,13 @@ internal static class DispatchOrdering
     /// An agent program's spawn is the exception: it may wait in tman's queue for an agent slot for
     /// as long as the fleet is full (ProcessRpcHandler.Fleet), and on the manager's chain that wait
     /// would hold every other spawn and list into the same manager. It runs on no chain; the program
-    /// does not exist until it is admitted, so nothing it could be ordered against can see it.
+    /// does not exist until it is admitted, so nothing it could be ordered against can see it. The same goes for a terminal
+    /// on another computer, which may take a minute and a half to answer.
     /// </para>
     /// </summary>
     private static readonly Policy SpawnInto = (r, _) =>
-        r.Method == "process.spawn" && ActivityClassifier.IsAgentProgram(ActivityClassifier.ProgramName(r.GetStringParam("command"))?.ToLowerInvariant())
+        r.Method == "process.spawn" && (ProcessRpcHandler.AsksForRemoteTerminal(r)
+            || ActivityClassifier.IsAgentProgram(ActivityClassifier.ProgramName(r.GetStringParam("command"))?.ToLowerInvariant()))
             ? null
             : "process-sm:" + (r.GetStringParam("sessionManagerId") ?? "<default>");
 

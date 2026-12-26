@@ -570,6 +570,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             return;
         }
 
+        if (AsksForRemoteTerminal(request))
+        {
+            await StartRemoteTerminalAsync(client, request, ContinueOf(autoContinueAsk), sm, start, cols, rows, begun, cancellationToken);
+            return;
+        }
+
         // An agent template (ProcessRpcHandler.Templates) stands in for command/args, cwd and env.
         var (templateRefused, templated) = await ResolveTemplateAsync(client, request, "command", cancellationToken);
         if (templateRefused) return;
@@ -813,67 +819,35 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
 
             ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId} pty={usePty} command={CommandLog.Name(command, args)} cwd={cwd}");
 
-            // Reply BEFORE reading, as session.create does: a fast child's first
-            // process.output must not overtake the spawn reply that tells the client which
-            // processId those bytes belong to. But hold it for the client first: what it sends
-            // on that reply can be handled before this method goes on, and from a client that
-            // did not hold the process yet an acknowledgement changed nothing, and a detach was undone.
-            var replyLanded = true;
-            if (request.IsNotification) managed.HoldFor(client);
-            else
+            // What was started, as started: the client records it and a restart replays it,
+            // instead of re-deriving a directory from whatever the session holds later.
+            var replyLanded = await AnswerStartAsync(client, request, managed, () => new
             {
-                try
-                {
-                    // What was started, as started: the client records it and a restart replays it,
-                    // instead of re-deriving a directory from whatever the session holds later.
-                    var reply = new
-                    {
-                        processId = managed.Id,
-                        pid = managed.Model.Pid,
-                        sessionManagerId,
-                        command,
-                        args = args ?? Array.Empty<string>(),
-                        cwd,
-                        // The repository the program was started in. A terminal is grouped by
-                        // where IT runs, and a launch straight into a directory (a restart, a tile)
-                        // is somewhere no shell may have reported: without this the Projects
-                        // lens could only call it "Unknown repository".
-                        repo = ReadRepo(cwd),
-                        // Names of the secrets it started with (the tile's key badge). Never values.
-                        secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
-                        secretsWithheld = managed.SecretsWithheld.Count > 0 ? managed.SecretsWithheld : null,
-                        // The agent template it was started from, when it was.
-                        template = templated?.Name,
-                        // The agent slot it took or the tman queue it runs in; absent when neither.
-                        fleet = admission.Wire,
-                        // A pipes chat a replace cut off mid-turn: the words its window sends to continue (ShutdownLedger).
-                        @continue = ContinueFor(continued, usePty),
-                        // A /claude chat: this host keeps its prompt queue (process.queue). Absent otherwise.
-                        queues = queues ? true : (bool?)null,
-                        // A pipes chat's place (§6.3), as it stands; a background read follows with git. Absent for a PTY.
-                        place = ChatPlaceNow(managed),
-                    };
-                    managed.HoldFor(client);
-                    await client.WriteResponseAsync(request.Id, reply, cancellationToken);
-                    // WriteLineAsync swallows transport errors and marks the client faulted
-                    // instead of throwing, so a "successful" write can still have gone nowhere.
-                    replyLanded = !client.IsFaulted;
-                }
-                catch (OperationCanceledException)
-                {
-                    // The connection was cancelled while the spawn ran (a disconnect). This used
-                    // to escape to the outer catch, which skipped AttachAndStartReading below —
-                    // the ONLY place the read loop starts — so the process ran with no reader:
-                    // its exit was never reported, its operation stayed "running", and its index
-                    // entry was never pruned. It is the failed-reply case, not an error.
-                    replyLanded = false;
-                }
-                catch (Exception ex)
-                {
-                    replyLanded = false;
-                    RpcErrorScrub.LogFault("process.spawn reply", ex);
-                }
-            }
+                processId = managed.Id,
+                pid = managed.Model.Pid,
+                sessionManagerId,
+                command,
+                args = args ?? Array.Empty<string>(),
+                cwd,
+                // The repository the program was started in. A terminal is grouped by
+                // where IT runs, and a launch straight into a directory (a restart, a tile)
+                // is somewhere no shell may have reported: without this the Projects
+                // lens could only call it "Unknown repository".
+                repo = ReadRepo(cwd),
+                // Names of the secrets it started with (the tile's key badge). Never values.
+                secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
+                secretsWithheld = managed.SecretsWithheld.Count > 0 ? managed.SecretsWithheld : null,
+                // The agent template it was started from, when it was.
+                template = templated?.Name,
+                // The agent slot it took or the tman queue it runs in; absent when neither.
+                fleet = admission.Wire,
+                // A pipes chat a replace cut off mid-turn: the words its window sends to continue (ShutdownLedger).
+                @continue = ContinueFor(continued, usePty),
+                // A /claude chat: this host keeps its prompt queue (process.queue). Absent otherwise.
+                queues = queues ? true : (bool?)null,
+                // A pipes chat's place (§6.3), as it stands; a background read follows with git. Absent for a PTY.
+                place = ChatPlaceNow(managed),
+            }, cancellationToken);
 
             if (!replyLanded)
             {
@@ -890,10 +864,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 // nobody. The exit is not lost: the exit code lands in the model and Reconcile
                 // / process.list report it to the next client that asks; only the push
                 // notification has no recipient.
-                // By value: someone else may have taken it since.
-                _processOwners.TryRemove(new KeyValuePair<string, string>(managed.Id, client.Id));
-                ServerLog.Log($"process.spawn: reply to {client.Id} failed; {managed.Id} left unattached");
-                managed.NeverHeard(client);
+                NobodyHeard(client, managed);
                 managed.StartReading();
                 begun?.Invoke(managed);
                 ArmAutoContinue(managed, autoContinue, continueOf, continued);
@@ -907,16 +878,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             if (queues) _chatQueue.AnnounceJudge(managed.Id);
             ArmAutoContinue(managed, autoContinue, continueOf, continued);
 
-            // The spawn can outlast the disconnect drain, so this client's cleanup may already
-            // have walked the owners and detached its processes — and this one was claimed for a
-            // dead connection after it looked. Cleanup raises its flag before it walks, so
-            // whichever runs second sees the other. Undo by value: a reconnecting client may
-            // already hold it.
-            if (client.DisconnectCleanupStarted)
-            {
-                _processOwners.TryRemove(new KeyValuePair<string, string>(managed.Id, client.Id));
-                managed.DetachIf(client);
-            }
+            LetGoIfDisconnected(client, managed);
         }
         catch (ExecutableNotFoundException notFound)
         {
@@ -946,6 +908,65 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             // A slot taken for a program that never started is given back.
             if (!bound) admission.Abandon();
         }
+    }
+
+    /// <summary>Holds a process that was just started for its client, and tells the client. False when it did not hear.</summary>
+    private static async Task<bool> AnswerStartAsync(ServerClient client, JsonRpcRequest request, ManagedProcess managed, Func<object> reply, CancellationToken ct)
+    {
+        // Reply BEFORE reading, as session.create does: a fast child's first
+        // process.output must not overtake the spawn reply that tells the client which
+        // processId those bytes belong to. But hold it for the client first: what it sends
+        // on that reply can be handled before this method goes on, and from a client that
+        // did not hold the process yet an acknowledgement changed nothing, and a detach was undone.
+        var replyLanded = true;
+        if (request.IsNotification) managed.HoldFor(client);
+        else
+        {
+            try
+            {
+                var words = reply();
+                managed.HoldFor(client);
+                await client.WriteResponseAsync(request.Id, words, ct);
+                // WriteLineAsync swallows transport errors and marks the client faulted
+                // instead of throwing, so a "successful" write can still have gone nowhere.
+                replyLanded = !client.IsFaulted;
+            }
+            catch (OperationCanceledException)
+            {
+                // The connection was cancelled while the spawn ran (a disconnect). This used
+                // to escape to the outer catch, which skipped AttachAndStartReading below —
+                // the ONLY place the read loop starts — so the process ran with no reader:
+                // its exit was never reported, its operation stayed "running", and its index
+                // entry was never pruned. It is the failed-reply case, not an error.
+                replyLanded = false;
+            }
+            catch (Exception ex)
+            {
+                replyLanded = false;
+                RpcErrorScrub.LogFault("process.spawn reply", ex);
+            }
+        }
+        return replyLanded;
+    }
+
+    private void NobodyHeard(ServerClient client, ManagedProcess managed)
+    {
+        // By value: someone else may have taken it since.
+        _processOwners.TryRemove(new KeyValuePair<string, string>(managed.Id, client.Id));
+        ServerLog.Log($"process.spawn: reply to {client.Id} failed; {managed.Id} left unattached");
+        managed.NeverHeard(client);
+    }
+
+    /// <summary>
+    /// The spawn can outlast the disconnect drain, so this client's cleanup may already have walked the owners and detached its
+    /// processes — and this one was claimed for a dead connection after it looked. Cleanup raises its flag before it walks, so
+    /// whichever runs second sees the other. Undo by value: a reconnecting client may already hold it.
+    /// </summary>
+    private void LetGoIfDisconnected(ServerClient client, ManagedProcess managed)
+    {
+        if (!client.DisconnectCleanupStarted) return;
+        _processOwners.TryRemove(new KeyValuePair<string, string>(managed.Id, client.Id));
+        managed.DetachIf(client);
     }
 
     private async Task HandleProcessList(ServerClient client, JsonRpcRequest request,

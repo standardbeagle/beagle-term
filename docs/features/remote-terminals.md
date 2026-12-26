@@ -10,6 +10,10 @@ If BeagleTerm is killed or uninstalled, or the user's own computer restarts, not
 terminals then run on there until the session's idle limit, for which BeagleTerm asks 24 hours; a lower limit set there applies.
 
 A sign-in that is refused, for example after a password change, is not tried again until the user connects again.
+A password given while the present one still works is kept aside, and used once the present one is refused.
+
+Nothing of the user's own computer goes along with a program that is started: no environment variables, secrets or folder. It gets
+the environment of the session there.
 
 ## The helper
 
