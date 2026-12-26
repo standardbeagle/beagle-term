@@ -258,6 +258,8 @@ public sealed partial class SessionServer
         finally
         {
             _crashRecoveryOver = true;
+            // Only now: a look beside the start's own tries would adopt the same terminal twice.
+            if (_holderScanDue) lock (_leftLock) StartScanTimer();
             _ = _follow.Schedule();
         }
     }
@@ -369,7 +371,7 @@ public sealed partial class SessionServer
     private async Task<bool> TryRecoverAsync(List<Recovered> taken, bool holders)
     {
         var running = holders ? HoldersNow() : [];
-        if (running is null) ScheduleHostScan(); // looked for again while it serves, and until then some may still run
+        if (running is null) _holderScanDue = true; // looked for again once it serves (RecoverFromCrashAsync), and until then some may still run
         string[] places = [PtyHostPlace, .. running ?? []];
         foreach (var recovered in await Task.WhenAll(places.Select(TryRecoverAsync)).ConfigureAwait(false)) taken.AddRange(recovered);
         return _unread.ContainsKey(PtyHostPlace) || (_left.Keys.Any(l => l.Place == PtyHostPlace) && Runs(PtyHostPlace));
@@ -699,17 +701,21 @@ public sealed partial class SessionServer
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { holders = true; }
         lock (_leftLock)
         {
-            // Again until one look came about: a host may not answer, and another pass may be under way. Not sooner for the
-            // holders either: a terminal on its way from the donor is held by nobody for a moment.
-            _scanTimer ??= new Timer(CallbackGuard.ForTimer("look for left terminals", m => ServerLog.Log(m), () =>
-            {
-                (_scanHost, _scanHolders) = (_hostScanDue, _holderScanDue);
-                _ = TakeOverLeftAsync();
-            }), null, HostScanDelay, HostScanDelay);
+            StartScanTimer();
             (_hostScanDue, _holderScanDue) = (true, holders);
             _recoveredAtStart = true; // this server has no tries at start: what does not answer the look is tried again after it
         }
     }
+
+    /// <summary>
+    /// Under <see cref="_leftLock"/>. Again until one look came about: a host may not answer, and another pass may be under way.
+    /// Not sooner for the holders either: a terminal on its way from the donor is held by nobody for a moment.
+    /// </summary>
+    private void StartScanTimer() => _scanTimer ??= new Timer(CallbackGuard.ForTimer("look for left terminals", m => ServerLog.Log(m), () =>
+    {
+        (_scanHost, _scanHolders) = (_hostScanDue, _holderScanDue);
+        _ = TakeOverLeftAsync();
+    }), null, HostScanDelay, HostScanDelay);
 
     private void Scanned(bool host)
     {
