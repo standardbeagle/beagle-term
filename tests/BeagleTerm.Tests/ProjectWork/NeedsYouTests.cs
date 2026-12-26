@@ -55,6 +55,15 @@ public sealed class NeedsYouTests
         Assert.Equal(("", ""), Decide([Note()], [At(), At("%2", "idle", said: "All done.")]));
     }
 
+    /// <summary>What only the user can do elsewhere is theirs, once, whoever posted it.</summary>
+    [Fact]
+    public void AnErrand_IsTheUsers()
+    {
+        var errand = Note(kind: "action", demand: "blocked") with { Errand = new PostErrand("https://example.com/sign-in") };
+        Assert.Equal(("decision", ""), Decide([errand], [At()]));
+        Assert.Equal("https://example.com/sign-in", NeedsYou.Decide(new([errand], [], [At()]), []).NeedsYou.Single().Url);
+    }
+
     [Fact]
     public void ANotice_IsTheUsers_OnlyWhenItAsksThem()
     {

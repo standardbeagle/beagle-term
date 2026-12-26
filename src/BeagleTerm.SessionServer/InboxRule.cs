@@ -114,6 +114,8 @@ internal static class InboxRule
         // The daemon's own questions (a project config's trust) are answered only by their buttons.
         if (n.Key?.StartsWith(PostRpcHandler.ReservedPrefix, StringComparison.Ordinal) == true) return Verdict.None;
         if (!IsOpen(n)) return Verdict.None;
+        // It is done at a place of its own, and stands without its terminal.
+        if (n.Errand is not null) return Verdict.None;
         var toAnswer = IsToAnswer(n);
         // Its page is not on that terminal: only opening it in the panel has read it, and nobody answers what they have not read.
         if (fact is not Fact.PosterGone && HasPage(n) && !AsksToAct(n) && !(toAnswer && !Unseen(n))) return Verdict.None;

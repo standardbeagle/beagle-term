@@ -661,7 +661,7 @@ internal sealed partial class PostStore
         }
         // Closed and read first, then read, then the rest; the oldest of each first.
         // A question in words that was read and still waits goes no sooner than what nobody has read, and neither does what is put off.
-        int Rank(Post n) => n.ReadAt is null || Snoozed(n) || (n.ClearedAt is null && InboxRule.IsToAnswer(n) && InboxRule.IsOpen(n)) ? 2 : n.State != Post.Open || n.Resolved is not null || !n.InQueue ? 0 : 1;
+        int Rank(Post n) => ErrandWaits(n) ? 3 : n.ReadAt is null || Snoozed(n) || (n.ClearedAt is null && InboxRule.IsToAnswer(n) && InboxRule.IsOpen(n)) ? 2 : n.State != Post.Open || n.Resolved is not null || !n.InQueue ? 0 : 1;
         Post? Oldest(Func<Post, bool> scope) =>
             _posts.Where(n => n.Id != adding.Id && !StillWaits(n) && !ConversationFollow.IsUndecided(n) && scope(n)).OrderBy(Rank).ThenBy(n => n.UpdatedAt).FirstOrDefault();
 
@@ -714,8 +714,10 @@ internal sealed partial class PostStore
             for (var i = 0; i < _posts.Count; i++)
             {
                 var n = _posts[i];
-                if ((n.ReadAt is not null && (!clear || n.ClearedAt is not null)) || !Matches(n, ids, projectKey)) continue;
-                _posts[i] = n with { ReadAt = n.ReadAt ?? now, ClearedAt = clear ? n.ClearedAt ?? now : n.ClearedAt, SnoozedUntil = clear ? null : n.SnoozedUntil };
+                // What only the user can do elsewhere is not put away, only done or put off.
+                var clears = clear && !ErrandWaits(n);
+                if ((n.ReadAt is not null && (!clears || n.ClearedAt is not null)) || !Matches(n, ids, projectKey)) continue;
+                _posts[i] = n with { ReadAt = n.ReadAt ?? now, ClearedAt = clears ? n.ClearedAt ?? now : n.ClearedAt, SnoozedUntil = clears ? null : n.SnoozedUntil };
                 changed.Add(_posts[i]);
             }
         }
@@ -741,6 +743,7 @@ internal sealed partial class PostStore
             var now = Now;
             foreach (var n in _posts.Where(n => Matches(n, ids, projectKey) && (allow?.Invoke(n) ?? true)).ToList())
             {
+                if (reason == "dismissed" && ErrandWaits(n)) continue;
                 if (InboxRule.WasQuestion(n) || (n.Standing && reason != "withdrawn"))
                 {
                     if (!n.InQueue) continue;
@@ -1301,6 +1304,8 @@ internal sealed partial class PostStore
         // Until when the user put it off, while they have; and whether they may.
         snoozedUntil = SnoozedUntil(n),
         snoozable = Snoozable(n),
+        // Something to do at a place outside BeagleTerm: it stands above everything until it is done. `watched`: the place says when.
+        errand = n.Errand is { } e ? new { url = e.Url, state = e.State, until = e.Until, watched = e.Tells, said = e.Said } : null,
         // Its agent has ended and can be resumed: an answer is kept for it, and nobody hears it until then.
         awaitsResume = n.From.ProcessId is { } poster && TakesAnswer(n) && AwaitsResume(poster) ? true : (bool?)null,
         cwd = n.Cwd,

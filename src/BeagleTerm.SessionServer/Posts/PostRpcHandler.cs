@@ -291,6 +291,9 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
 
     // ---- notice.post ------------------------------------------------------------------------------
 
+    /// <summary>An errand waits since a moment ago: how it stands is looked up at once (<see cref="ErrandWatch"/>).</summary>
+    internal Action? ErrandPosted { get; set; }
+
     private async Task HandlePost(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification) return;
@@ -379,6 +382,17 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             kind = "action";
         }
 
+        var errand = PostErrand.Parse(request.GetParam("errand"), Store.UtcNow, out var errandError);
+        if (errandError is not null) { await BadAsync(client, request, errandError, ct); return; }
+        if (errand is not null)
+        {
+            // One line with one button, which goes to the place.
+            if (question is not null || actions.Count > 0 || title is null || (demand is not null && demand != "blocked")
+                || (request.GetStringParam("kind") is { } given && given != "action"))
+            { await BadAsync(client, request, "An errand is a title and the place to do it: no question, no actions, kind action, demand blocked", ct); return; }
+            (kind, demand) = ("action", "blocked");
+        }
+
         var reference = request.GetStringParam("project");
         if (reference is not null && !IsClean(reference, ProjectRpcHandler.MaxKeyChars))
         { await BadAsync(client, request, "project is invalid", ct); return; }
@@ -394,6 +408,15 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             return;
         }
 
+        // What waits for the user is not taken away by a message of somebody else's.
+        if (errand is null && key is not null && Store.List(project.Key, filter: n => n.Key == key && PostStore.ErrandWaits(n)) is [var standing]
+            && !NoticeOwner.Owns(standing, pid, owner))
+        {
+            await RefuseAsync(client, request, "Something that waits for the user stands under this key, posted by another process. Use a key of your own, "
+                + "or the owner it was posted with", new { reason = "errand-waits" }, ct);
+            return;
+        }
+
         Post stored;
         Post? before;
         try
@@ -402,13 +425,14 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             string.IsNullOrWhiteSpace(title) ? null : title, body, html, actions, new PostFrom(pid, who.Name, who.Agent, Owner: owner),
             default, default, null, null, Summary: string.IsNullOrWhiteSpace(summary) ? null : summary.Trim(), Ask: question,
             Cwd: request.GetStringParam("cwd") is { } postCwd && IsClean(postCwd, ProjectRpcHandler.MaxPathChars) ? postCwd : who.LaunchCwd,
-            Scope: host ? Post.HostScope : null, Demand: demand) { Terminal = about.Terminal }, out before);
+            Scope: host ? Post.HostScope : null, Demand: demand) { Terminal = about.Terminal, Errand = errand }, out before);
         }
         catch (PostStore.PostStoreFull ex)
         {
             await RefuseAsync(client, request, ex.Message, new { reason = PostStore.PostStoreFull.Reason }, ct);
             return;
         }
+        if (errand is not null) ErrandPosted?.Invoke();
         var replaced = before is not null;
         Pages.Used(pageUpload);
         // Still replaced, for the programs that post under one key from a new process each time and name no owner yet. Said
@@ -500,7 +524,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     /// </summary>
     internal static string? AskedWithoutOptionsHint(Post p)
     {
-        if (p.Asks || p.Actions.Count > 0) return null;
+        if (p.Asks || p.Actions.Count > 0 || p.Errand is not null) return null;
         if (p.Kind == "action") return WithoutOptionsHint;
         return p.Kind == "update" && (EndsInQuestion(p.Title) || EndsInQuestion(p.Summary)) ? QuestionAsUpdateHint : null;
     }
@@ -718,6 +742,15 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var ids = IdsOf(request);
         var project = request.GetStringParam("project");
         if (ids is not { Count: > 0 } && project is null) { await BadAsync(client, request, "ids or project is required", ct); return; }
+        // The user says an errand is done. By name only, never with a whole list or project.
+        if (request.GetParam("done") is { ValueKind: JsonValueKind.True })
+        {
+            DateTime? seen = request.GetStringParam("postedAt") is not { } at ? null
+                : DateTimeOffset.TryParse(at, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var said) ? said.UtcDateTime : DateTime.MinValue;
+            var did = (ids ?? []).Where(id => Store.ErrandDone(id, seen)).ToList();
+            await client.ReplyAsync(request, new { dismissed = did.Count, ids = did }, ct);
+            return;
+        }
         var targets = (ids is { Count: > 0 } ? ids.Select(Store.Get).OfType<Post>() : Store.List(project))
             .Where(p => p.InQueue && (!IsLegacy(request) || IsLegacyNotice(p))).ToList();
         // {closed: true}: cleared as something done with. One that has asked again since it was listed as done still waits.

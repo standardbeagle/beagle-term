@@ -117,7 +117,7 @@ internal static partial class PostAsks
     /// <summary><see cref="IsReplyable"/> of what the notice is, whatever became of it since.</summary>
     internal static bool TookReply(Post n)
     {
-        if (n.Asks) return false;
+        if (n.Asks || n.Errand is not null) return false;
         if (n.From.ProcessId is null) return false;
         if (n.Key?.StartsWith(PostRpcHandler.ReservedPrefix, StringComparison.Ordinal) == true) return false;
         if (n.Category?.StartsWith(PostRpcHandler.ReservedPrefix, StringComparison.Ordinal) == true) return false;
