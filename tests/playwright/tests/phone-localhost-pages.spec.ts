@@ -1,12 +1,13 @@
 // e2e: linux
 /**
- * A dev server's page on a paired phone (docs/design/web-client/DESIGN.md, "Localhost pages"), with the real parts: the web host's two
+ * A dev server's page on a paired phone (docs/design/web-client/DESIGN.md, "Localhost pages"), with the real parts: the web host's
  * addresses, a phone that reaches those and nothing else (fixtures/phone-network.ts), and Vite started in a terminal.
  *
  *  - The link Vite prints opens on the phone in a tab of its own, and a changed file shows without a reload.
  *  - Vite is told localhost, gets its own page's cookies and never the app's or the relay's.
  *  - The page cannot call the app, take over its sign-in, or lock the phone out by filling the cookies.
  *  - Close, and Full terminal taken away at the computer, end the page.
+ *  - Four pages are open at once, each at its address: none reads, frames or calls another. A fifth asks before it takes a place.
  *
  * Next.js is no dependency here: with BEAGLE_E2E_NEXT_APP (a directory of its own with next, react and react-dom installed) its page
  * is opened and changed too.
@@ -28,7 +29,7 @@ const vite = path.join(repo, 'src/BeagleTerm.Frontend/node_modules/vite/bin/vite
 const nextApp = process.env.BEAGLE_E2E_NEXT_APP;
 
 const SIGN_IN = '__Host-bt_session';
-const PAGE = '__Host-bt_page';
+const PAGE = '__Host-bt_page_8444';
 
 let network: PhoneNetwork;
 let files: TestTempDir;
@@ -77,19 +78,35 @@ const connected = (phone: Page) => expect(phone.getByTestId('mobile-link')).toHa
 
 const signedIn = (phone: Page) => phone.evaluate(async () => (await fetch('/api/session')).status);
 
-/** Taps the link to `port` that the newest terminal shows, and opens it on the phone. */
-async function openOnPhone(phone: Page, port: number, picture?: string): Promise<Page> {
+/** Shows the newest terminal that runs node. */
+async function showTerminal(phone: Page): Promise<void> {
   await phone.getByTestId('mobile-tab-terminals').tap();
   await phone.getByTestId('mobile-terminal-card').filter({ hasText: /node/i }).first().tap();
+}
+
+/** Taps the link to `port` that the newest terminal shows, and opens it on the phone. */
+async function openOnPhone(phone: Page, port: number, picture?: string): Promise<Page> {
+  await showTerminal(phone);
+  return openLink(phone, port, picture);
+}
+
+/** The same in the terminal that is shown. */
+async function openLink(phone: Page, port: number, picture?: string): Promise<Page> {
+  const open = await linkSheet(phone, port, picture);
+  const opening = phone.context().waitForEvent('page');
+  await open.tap();
+  return opening;
+}
+
+/** Taps the link to `port`; the result is the button that opens it on the phone. */
+async function linkSheet(phone: Page, port: number, picture?: string) {
   const link = phone.getByTestId('watch-screen').locator(`[data-testid="watch-link"][data-href^="http://localhost:${port}"]`).first();
   await expect(link).toBeVisible({ timeout: 60_000 });
   await link.tap();
   const open = phone.getByTestId('link-sheet-phone');
   await expect(open).toBeVisible({ timeout: 15_000 });
   if (picture) await phone.screenshot({ path: picture });
-  const opening = phone.context().waitForEvent('page');
-  await open.tap();
-  return opening;
+  return open;
 }
 
 test('a Vite page opens on the phone, reloads itself, and stays apart from the app', async ({ localPage: desktop, browser }, testInfo) => {
@@ -122,7 +139,7 @@ export default { clearScreen: false, plugins: [{ name: 'note', configureServer(s
     const page = await openOnPhone(phone, port, testInfo.outputPath('phone-link-sheet.png'));
     await expect(page.locator('#message')).toHaveText('first', { timeout: 60_000 });
     // The ticket is gone from the address.
-    expect(page.url()).toBe(`${network.pages}/`);
+    expect(page.url()).toBe(`${network.pages[0]}/`);
     await expect(phone.getByTestId('phone-page-name')).toContainText(`localhost:${port} on `);
     await phone.screenshot({ path: testInfo.outputPath('phone-page-line.png') });
 
@@ -136,7 +153,7 @@ export default { clearScreen: false, plugins: [{ name: 'note', configureServer(s
     await expect(page.locator('#message')).toHaveText('second');
 
     // Both cookies reach the relay (one name, two ports); the dev server got its own and neither of them.
-    expect((await context.cookies(network.pages)).map((c) => c.name).sort()).toEqual([PAGE, SIGN_IN, 'theirs']);
+    expect((await context.cookies(network.pages[0])).map((c) => c.name).sort()).toEqual([PAGE, SIGN_IN, 'theirs']);
     const told = readFileSync(asked, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { kind: string; host: string; origin?: string; cookie: string });
     expect(told.filter((t) => t.kind === 'socket').length).toBeGreaterThan(0);
     expect(told.filter((t) => t.cookie.includes('theirs=1')).length).toBeGreaterThan(0);
@@ -150,7 +167,7 @@ export default { clearScreen: false, plugins: [{ name: 'note', configureServer(s
     await lost.close();
 
     // The page asks the app, with the sign-in the browser sends along: nothing is answered, and nothing done.
-    const id = await phone.evaluate(async () => (await (await fetch('/api/pages')).json()).page.id as string);
+    const id = await phone.evaluate(async () => (await (await fetch('/api/pages')).json()).pages[0].id as string);
     const answers = await page.evaluate(async ({ app, id }) => {
       const refused = (p: Promise<unknown>) => p.then(() => 'answered', () => 'refused');
       const socket = new Promise<string>((resolve) => {
@@ -163,7 +180,7 @@ export default { clearScreen: false, plugins: [{ name: 'note', configureServer(s
       return { read, socket: await socket };
     }, { app: network.app, id });
     expect(answers).toEqual({ read: 'refused', socket: 'refused' });
-    expect(await phone.evaluate(async () => (await (await fetch('/api/pages')).json()).page?.id)).toBe(id);
+    expect(await phone.evaluate(async () => (await (await fetch('/api/pages')).json()).pages[0]?.id)).toBe(id);
 
     // A script cannot replace the sign-in, whatever the spelling or path.
     await page.evaluate((name) => {
@@ -191,7 +208,7 @@ export default { clearScreen: false, plugins: [{ name: 'note', configureServer(s
     expect(thrownAway.length).toBeGreaterThan(0);
     expect((await context.cookies(network.app)).filter((c) => c.name.startsWith('fill'))).toEqual([]);
     // The page's own cookie went too.
-    await page.goto(`${network.pages}/`);
+    await page.goto(`${network.pages[0]}/`);
     await expect(page.getByRole('heading')).toHaveText('This page is closed');
     await page.close();
 
@@ -217,6 +234,119 @@ export default { clearScreen: false, plugins: [{ name: 'note', configureServer(s
       await last.reload();
       await expect(last.getByRole('heading')).toHaveText('This page is closed', { timeout: 1_000 });
     }).toPass({ timeout: 15_000 });
+  } finally {
+    await context.close();
+    await device(desktop).getByTestId('remote-revoke').click();
+    await desktop.getByRole('button', { name: 'Close settings' }).click();
+  }
+});
+
+test('four pages are open at once and stay apart, and a fifth asks before it takes a place', async ({ localPage: desktop, browser }, testInfo) => {
+  test.setTimeout(240_000);
+  const ports: number[] = [];
+  while (ports.length < 5) {
+    const port = await freePort();
+    if (!ports.includes(port)) ports.push(port);
+  }
+  const asked = files.file('asked-many.jsonl');
+  writeFileSync(asked, '');
+  const script = files.file('servers.mjs');
+  // One program with five servers. Each sets a cookie, says who it is, and notes what it is asked.
+  writeFileSync(script, `import { appendFileSync } from 'node:fs';
+import http from 'node:http';
+for (const port of ${JSON.stringify(ports)}) {
+  const note = (kind, req) => appendFileSync(${JSON.stringify(asked)}, JSON.stringify({ port, kind, url: req.url, cookie: req.headers.cookie ?? '' }) + '\\n');
+  const server = http.createServer((req, res) => {
+    note('request', req);
+    res.setHeader('Content-Type', 'text/html');
+    res.setHeader('Set-Cookie', 'of' + port + '=1; Path=/');
+    res.end('<!doctype html><meta name="viewport" content="width=device-width"><link rel="icon" href="data:,"><title>' + port + '</title><h1>Server ' + port + '</h1>');
+  });
+  server.on('upgrade', (req, socket) => { note('socket', req); socket.destroy(); });
+  server.listen(port, '127.0.0.1', () => console.log('http://localhost:' + port + '/'));
+}
+`);
+  const told = () => readFileSync(asked, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { port: number; kind: string; url: string; cookie: string });
+  await runCommand(desktop, `/x node ${script}`);
+  const { context, phone } = await pairedPhone(desktop, browser);
+  try {
+    await showTerminal(phone);
+    const pages: Page[] = [];
+    for (const [i, port] of ports.slice(0, 4).entries()) {
+      const page = await openLink(phone, port);
+      await expect(page.getByRole('heading')).toHaveText(`Server ${port}`, { timeout: 30_000 });
+      expect(page.url()).toBe(`${network.pages[i]}/`);
+      await page.evaluate((mine) => localStorage.setItem('mine', mine), String(port));
+      pages.push(page);
+    }
+    await expect(phone.getByTestId('phone-page')).toHaveCount(4);
+    await phone.screenshot({ path: testInfo.outputPath('phone-four-pages.png') });
+
+    // All four are still open, each with what it stored, and each server got its own cookie only.
+    for (const [i, page] of pages.entries()) {
+      await page.reload();
+      await expect(page.getByRole('heading')).toHaveText(`Server ${ports[i]}`);
+      expect(await page.evaluate(() => localStorage.getItem('mine'))).toBe(String(ports[i]));
+    }
+    for (const port of ports.slice(0, 4))
+      expect([...new Set(told().filter((t) => t.port === port).map((t) => t.cookie))].sort()).toEqual(['', `of${port}=1`]);
+
+    // The first one asks the second in every way a page can; nothing is answered, and the second's server hears nothing.
+    const tried = await pages[0].evaluate(async (other) => {
+      const refused = (p: Promise<unknown>) => p.then(() => 'answered', () => 'refused');
+      const read = await refused(fetch(`${other}/from-first`, { credentials: 'include' }));
+      await fetch(`${other}/from-first`, { method: 'POST', mode: 'no-cors', credentials: 'include', body: 'x' }).catch(() => {});
+      const socket = await new Promise<string>((resolve) => {
+        const ws = new WebSocket(`${other.replace('https', 'wss')}/from-first`);
+        ws.onopen = () => resolve('open');
+        ws.onerror = () => resolve('refused');
+      });
+      const frame = document.createElement('iframe');
+      const loaded = new Promise((resolve) => { frame.onload = resolve; });
+      frame.src = `${other}/from-first`;
+      document.body.append(frame);
+      await loaded;
+      return { read, socket };
+    }, network.pages[1]);
+    expect(tried).toEqual({ read: 'refused', socket: 'refused' });
+    expect(pages[0].frames()).toHaveLength(2);
+    await expect(pages[0].frames()[1].getByRole('heading')).toHaveText('Not allowed');
+    expect(told().filter((t) => t.url.includes('from-first'))).toEqual([]);
+
+    // Every address has a page, and the first one's was unused longest: it is named, and nothing closes before the user says so.
+    for (const page of pages.slice(1)) await page.reload();
+    await (await linkSheet(phone, ports[4])).tap();
+    await expect(phone.getByTestId('link-sheet-in-the-way')).toContainText(`This closes localhost:${ports[0]} on `);
+    await expect(phone.getByTestId('phone-page')).toHaveCount(4);
+    expect(told().filter((t) => t.port === ports[4])).toEqual([]);
+    await phone.screenshot({ path: testInfo.outputPath('phone-link-sheet-over.png') });
+    await pages[0].close();
+    const opening = context.waitForEvent('page');
+    await phone.getByTestId('link-sheet-phone-over').tap();
+    const fifth = await opening;
+    await expect(fifth.getByRole('heading')).toHaveText(`Server ${ports[4]}`, { timeout: 30_000 });
+    expect(fifth.url()).toBe(`${network.pages[0]}/`);
+    expect(await fifth.evaluate(() => localStorage.getItem('mine'))).toBeNull();
+    const kept = (await context.cookies(network.pages[0])).map((c) => c.name);
+    expect(kept).not.toContain(`of${ports[0]}`);
+    expect(kept).toEqual(expect.arrayContaining([SIGN_IN, ...ports.slice(1).map((port) => `of${port}`)]));
+    expect(await signedIn(phone)).toBe(200);
+
+    // Close ends the one it stands beside, and no other.
+    await phone.getByRole('button', { name: `Close the page of localhost:${ports[1]} on` }).tap();
+    await expect(phone.getByTestId('phone-page')).toHaveCount(3);
+    await pages[1].reload();
+    await expect(pages[1].getByRole('heading')).toHaveText('This page is closed');
+    await pages[2].reload();
+    await expect(pages[2].getByRole('heading')).toHaveText(`Server ${ports[2]}`);
+
+    // Full terminal taken away ends all that are left.
+    await device(desktop).getByTestId('remote-full-terminal').uncheck();
+    for (const page of [pages[2], pages[3], fifth])
+      await expect(async () => {
+        await page.reload();
+        await expect(page.getByRole('heading')).toHaveText('This page is closed', { timeout: 1_000 });
+      }).toPass({ timeout: 15_000 });
   } finally {
     await context.close();
     await device(desktop).getByTestId('remote-revoke').click();
