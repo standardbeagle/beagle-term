@@ -4,6 +4,7 @@
 #   scripts/push-windows.sh <host>              # build, push to <host>, restart the app there
 #   scripts/push-windows.sh --no-build <host>   # push the existing publish/win-x64
 #   BEAGLE_PUSH_HOST=<host> scripts/push-windows.sh   # the host from the environment instead
+#   scripts/push-windows.sh --here              # install on this machine, run inside its WSL (scripts/deploy.sh windows)
 #   tman push-win [--no-build] <host>
 #
 #   scripts/push-windows.sh --build-only        # build and verify the package; touch no machine
@@ -56,19 +57,26 @@ if [ "$BEAGLE_BUILD_CACHE" = off ]; then unset BEAGLE_BUILD_CACHE; fi
 build=1
 push=1
 allow_older=0
+here=0
 host="${BEAGLE_PUSH_HOST:-}"
 for arg in "$@"; do
     case "$arg" in
         --no-build) build=0 ;;
         --build-only) push=0 ;;
         --allow-older) allow_older=1 ;;
-        -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
+        --here) here=1 ;;
+        -h|--help) sed -n '2,41p' "$0"; exit 0 ;;
         -*) echo "unknown option: $arg" >&2; exit 2 ;;
         *) host="$arg" ;;
     esac
 done
+if [ "$here" = 1 ]; then
+    host="this-computer"
+    PUSH_SSH=(bash "$REPO_ROOT/scripts/push-windows-here.sh")
+    export RSYNC_RSH="bash '$REPO_ROOT/scripts/push-windows-here.sh'"
+fi
 if [ "$push" = 1 ] && [ -z "$host" ]; then
-    echo "usage: scripts/push-windows.sh [--no-build] [--allow-older] <host> | --build-only   (or set BEAGLE_PUSH_HOST)" >&2
+    echo "usage: scripts/push-windows.sh [--no-build] [--allow-older] <host>|--here | --build-only   (or set BEAGLE_PUSH_HOST)" >&2
     exit 2
 fi
 
@@ -101,11 +109,14 @@ if ! push_commit_on_main; then
 fi
 
 # Runs on the WSL side. An ssh login has no WSL_INTEROP, so Windows binaries fail with "Invalid
-# argument": borrow the socket of the running WSL instance (the newest one that answers).
-interop='for s in $(ls -t /run/WSL/*_interop 2>/dev/null); do export WSL_INTEROP=$s; /mnt/c/Windows/System32/cmd.exe /c ver >/dev/null 2>&1 && break; done; PS=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'
+# argument": borrow a socket of the running WSL instance. The distro's own init comes first, then the newest that
+# answers: a program started through the socket of one wsl.exe ends with that wsl.exe, and closing the window ends the
+# ones it started.
+# BEAGLE_PUSH_POWERSHELL in the target's environment stands in for powershell.exe (the tests use it).
+interop='for s in /run/WSL/1_interop $(ls -t /run/WSL/*_interop 2>/dev/null); do export WSL_INTEROP=$s; /mnt/c/Windows/System32/cmd.exe /c ver >/dev/null 2>&1 && break; done; PS=${BEAGLE_PUSH_POWERSHELL:-/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe}'
 
 step "Resolving %USERPROFILE% on $host"
-profile=$(ssh -o BatchMode=yes "$host" "$interop; wslpath -u \"\$(\$PS -NoProfile -Command '\$env:USERPROFILE' | tr -d '\r')\"")
+profile=$("${PUSH_SSH[@]}" "$host" "$interop; wslpath -u \"\$(\$PS -NoProfile -Command '\$env:USERPROFILE' | tr -d '\r')\"")
 # Must be a drvfs path. When interop or the C: mount is broken (seen after the machine slept:
 # `mount -t drvfs` fails with "Bad address"), PS is missing, the profile is empty and `wslpath -u ""`
 # answers ".", and the push used to carry on and rsync 400 MB into the distro's own home.
@@ -150,7 +161,7 @@ guard="$(push_lock_guard)"
 # sent <command...>: one write; when it fails because the lock is gone, says that instead of rsync's protocol error.
 lost_lock() { echo "ERROR: lost $host's push lock during the sync; nothing was installed. Push again" >&2; exit 1; }
 sent() { local rc=0; "$@" || rc=$?; [ "$rc" = 0 ] || { push_lock_held || lost_lock; exit "$rc"; }; }
-sent ssh -o BatchMode=yes "$host" "$guard && mkdir -p '$incoming' '$tools' && rm -f '$incoming/$PUSH_COMMIT_FILE'"
+sent "${PUSH_SSH[@]}" "$host" "$guard && mkdir -p '$incoming' '$tools' && rm -f '$incoming/$PUSH_COMMIT_FILE'"
 sent rsync --rsync-path="$guard && rsync" -rltz --delete --no-perms --no-owner --no-group --exclude '*.pdb' --exclude "/$PUSH_COMMIT_FILE" --info=stats1 \
     "$pkg/" "$host:$incoming/"
 sent rsync --rsync-path="$guard && rsync" -rt --no-perms --no-owner --no-group \
@@ -164,5 +175,5 @@ sent rsync --rsync-path="$guard && rsync" -t --no-perms --no-owner --no-group "$
 # from the folder, so a push that has the lock next waits until it is done.
 push_lock_held || lost_lock
 step "Installing and restarting on $host"
-ssh -o BatchMode=yes "$host" "$guard || exit 1; $interop; \$PS -NoProfile -ExecutionPolicy Bypass -File \"\$(wslpath -w '$tools/push-windows-apply.ps1')\" -Source \"\$(wslpath -w '$incoming')\" -ExpectInstalled $PC_INSTALLED -ExpectSource $PC_COMMIT 2>&1 | tr -d '\r'; exit \${PIPESTATUS[0]}" |
+"${PUSH_SSH[@]}" "$host" "$guard || exit 1; $interop; \$PS -NoProfile -ExecutionPolicy Bypass -File \"\$(wslpath -w '$tools/push-windows-apply.ps1')\" -Source \"\$(wslpath -w '$incoming')\" -ExpectInstalled $PC_INSTALLED -ExpectSource $PC_COMMIT 2>&1 | tr -d '\r'; exit \${PIPESTATUS[0]}" |
     while IFS= read -r line; do printf '[%ss] %s\n' "$(step_elapsed)" "$line"; done

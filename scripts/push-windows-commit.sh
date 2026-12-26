@@ -64,7 +64,7 @@ push_commit_on_main() {
 push_commit_installed() {
     local host="$1" profile="$2" answer line
     PC_INSTALLED=""
-    answer=$(ssh -o BatchMode=yes "$host" "
+    answer=$("${PUSH_SSH[@]}" "$host" "
 [ -d '$profile' ] || exit 1
 app='$profile/.local/opt/beagle-term'
 file=\"\$app/$PUSH_COMMIT_FILE\"
