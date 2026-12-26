@@ -610,7 +610,8 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
 
     /// <summary>
     /// Reads its keys late and draws its box and spinner as Claude Code does. It reads nothing while the file $1 is there, and asks for
-    /// a key in the same box while $1.asks is.
+    /// a key in the same box while $1.asks is. A read that fails may still have a key: bash 5.2 on a busy host reads it, finds its
+    /// time over and reports that. So the key is taken whatever the read says; without one it is empty.
     /// </summary>
     private const string LateClaude = """
         #!/bin/bash
@@ -622,7 +623,7 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
           if [ -e "$1.asks" ]; then title='Paste your API key'; text=; fi
           draw
           if [ -e "$1" ]; then sleep 0.05
-          elif IFS= read -rsN1 -t 0.05 key; then text+=$key; fi
+          else IFS= read -rsN1 -t 0.05 key; text+=$key; fi
         done
         """;
 

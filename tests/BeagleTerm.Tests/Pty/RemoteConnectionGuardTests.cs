@@ -560,7 +560,8 @@ public class RemoteConnectionGuardTests
             socketAlive: true,
             reattach: c => { c.Adopt(daemon); return true; })
         {
-            ReplacementConfirmer = confirmer
+            ReplacementConfirmer = confirmer,
+            VerifyTimeoutOverrideMs = AnsweredBudgetMs,
         };
 
         var restartReason = await connection.VerifyBridgeWithRetryAsync(CancellationToken.None);
@@ -602,6 +603,7 @@ public class RemoteConnectionGuardTests
         {
             ReplacementConfirmer = confirmer,
             SuccessorGrace = TimeSpan.FromSeconds(30),
+            VerifyTimeoutOverrideMs = AnsweredBudgetMs,
             SocketAt = probe => probe switch { 1 => false, 2 => null, _ => true },
         };
 
