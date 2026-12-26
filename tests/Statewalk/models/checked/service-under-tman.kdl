@@ -1,0 +1,197 @@
+// A service on a host whose tman restarts it (docs/features/services.md; tman's `run --service --restart`). There the session
+// server decides three things only: when to start a tman run, when to ask tman to stop one, and when to leave it alone. tman
+// restarts the program inside one run, ends that run for good after a crash loop, and keeps the record of it.
+// Without such a tman the supervisor restarts it itself: addon-lifecycle.kdl.
+//
+// Fixture: one declared service and two tman runs - the first, and the one a careless start would add. A run belongs to
+// tman and not to the daemon: when a daemon goes away the run may live on (Live) with no terminal in the next daemon, which
+// is what the supervisor without tman cannot see. So a start is made only after tman was asked and named no live run, and
+// "tman did not answer" is no answer (the service stays Due).
+//
+// Safety: never two live runs (`one-run`); a user's stop ends the run, also one from an earlier daemon, before it reads as
+// off (`off-means-ended`) and stands (`a-stop-stays`); a crash loop is tman's last word until the user starts it again
+// (`a-loop-stays`). Progress: `statewalk check` reports a deadlock otherwise.
+// The careless variants: `own-terminals` looks only at the terminals of this daemon, `hasty-off` says off when it has asked, and
+// `stubborn` starts a run that ended in a crash loop again.
+// Checked only: the supervisor's tests drive the same cases against a fake tman.
+model "service-under-tman"
+fixture "one-service-two-tman-runs"
+
+actor "daemon" role="daemon"
+actor "user" role="user"
+actor "os" role="os"
+
+machine "Daemon" {
+    state "Serving" initial=#true terminal=#true observe="health answers"
+    state "Gone" observe="no session server answers on the socket"
+    instance "daemon"
+
+    action "daemonGoes" environment=#true description="a crash, a stop or a live upgrade" {
+        move from="Serving" to="Gone"
+        roles "os"
+    }
+    action "nextDaemonServes" environment=#true description="the next one starts; what it knows is the file and what tman says" {
+        move from="Gone" to="Serving"
+        roles "os"
+    }
+}
+
+machine "Word" {
+    state "On" initial=#true terminal=#true observe="its entry does not say enabled #false"
+    state "Off" terminal=#true observe="its entry says enabled #false"
+    instance "word"
+}
+
+machine "Service" {
+    state "Due" initial=#true observe="service.list says pending"
+    state "Shown" terminal=#true observe="service.list says running or backoff, as tman's record of the live run does"
+    state "Looped" terminal=#true observe="service.list says crash-loop; one notice names it"
+    state "Stopping" observe="service.list says stopping"
+    state "Stopped" terminal=#true observe="service.list says stopped, and tman names no live run"
+    instance "service"
+
+    action "shows" description="tman names a live run: it is the service, whoever's terminal it is in" {
+        move from="Due" to="Shown"
+        roles "daemon"
+        requires "daemon is Serving and (first is Live or second is Live)"
+    }
+    action "sawRunGone" description="tman's record says the run ended by a signal to tman, or was written off after a hard kill: it may be started again" {
+        move from="Shown" to="Due"
+        roles "daemon"
+        requires "daemon is Serving and not (first is Live) and not (second is Live) and not (first is Looped) and not (second is Looped)"
+    }
+    action "sawLoop" description="the record says endReason crash-loop: said once" {
+        move from="Shown" to="Looped"
+        roles "daemon"
+        requires "daemon is Serving and (first is Looped or second is Looped)"
+    }
+    action "sawLoopLate" description="it looped while no daemon served, or before the first look" {
+        move from="Due" to="Looped"
+        roles "daemon"
+        requires "daemon is Serving and (first is Looped or second is Looped)"
+    }
+    action "userStartsLooped" description="bctl service start or restart: a new tman run; the record of the old one is no longer its last word" {
+        move from="Looped" to="Due"
+        roles "user"
+        requires "daemon is Serving"
+        effect instance="first" from="Looped" to="Absent"
+    }
+    action "userStartsLoopedAgain" description="the same, when it was the later run" {
+        move from="Looped" to="Due"
+        roles "user"
+        requires "daemon is Serving"
+        effect instance="second" from="Looped" to="Absent"
+    }
+    action "stopDue" description="bctl service stop before it runs" {
+        move from="Due" to="Stopping"
+        roles "user"
+        requires "daemon is Serving"
+        effect instance="word" from="On" to="Off"
+    }
+    action "stopShown" description="bctl service stop" {
+        move from="Shown" to="Stopping"
+        roles "user"
+        requires "daemon is Serving"
+        effect instance="word" from="On" to="Off"
+    }
+    action "stoppedNow" description="tman names no live run any more" {
+        move from="Stopping" to="Stopped"
+        roles "daemon"
+        requires "daemon is Serving and not (first is Live) and not (first is Ending) and not (second is Live) and not (second is Ending)"
+    }
+    action "userStarts" description="bctl service start" {
+        move from="Stopped" to="Due"
+        roles "user"
+        requires "daemon is Serving"
+        effect instance="word" from="Off" to="On"
+    }
+}
+
+machine "First" {
+    state "Absent" initial=#true terminal=#true observe="tman list names no live run of the service in this slot"
+    state "Live" terminal=#true observe="tman list names the run: running, or waiting to restart the program"
+    state "Ending" observe="tman was asked to stop it: SIGTERM, the grace, SIGKILL"
+    state "Looped" terminal=#true observe="tman list --all: exited, endReason crash-loop"
+    instance "first"
+
+    action "startFirst" description="tman run --service --restart <rule>, after tman list named no live run" {
+        move from="Absent" to="Live"
+        roles "daemon"
+        requires "service is Due and daemon is Serving and not (second is Live) and not (second is Ending) and not (second is Looped)"
+    }
+    action "firstEnds" environment=#true description="tman itself was ended" {
+        move from="Live" to="Absent"
+        roles "os"
+    }
+    action "firstLoops" environment=#true description="the third crash in ten minutes: tman ends the run" {
+        move from="Live" to="Looped"
+        roles "os"
+    }
+    action "firstAsked" description="tman kill <id>" {
+        move from="Live" to="Ending"
+        roles "daemon"
+        requires "service is Stopping and daemon is Serving"
+    }
+    action "firstStopped" environment=#true description="within the grace, or killed after it" {
+        move from="Ending" to="Absent"
+        roles "os"
+    }
+    action "firstForgotten" description="the user stopped a service that had looped: its record says nothing any more" {
+        move from="Looped" to="Absent"
+        roles "daemon"
+        requires "service is Stopping and daemon is Serving"
+    }
+}
+
+machine "Second" {
+    state "Absent" initial=#true terminal=#true observe="tman list names no second live run of the service"
+    state "Live" terminal=#true observe="tman list names a second run"
+    state "Ending" observe="tman was asked to stop it"
+    state "Looped" terminal=#true observe="tman list --all: exited, endReason crash-loop"
+    instance "second"
+
+    action "startSecond" description="tman run --service --restart <rule>, after tman list named no live run" {
+        move from="Absent" to="Live"
+        roles "daemon"
+        requires "service is Due and daemon is Serving and not (first is Live) and not (first is Ending) and not (first is Looped)"
+    }
+    action "secondEnds" environment=#true description="tman itself was ended" {
+        move from="Live" to="Absent"
+        roles "os"
+    }
+    action "secondLoops" environment=#true description="the third crash in ten minutes: tman ends the run" {
+        move from="Live" to="Looped"
+        roles "os"
+    }
+    action "secondAsked" description="tman kill <id>" {
+        move from="Live" to="Ending"
+        roles "daemon"
+        requires "service is Stopping and daemon is Serving"
+    }
+    action "secondStopped" environment=#true description="within the grace, or killed after it" {
+        move from="Ending" to="Absent"
+        roles "os"
+    }
+    action "secondForgotten" description="the user stopped a service that had looped: its record says nothing any more" {
+        move from="Looped" to="Absent"
+        roles "daemon"
+        requires "service is Stopping and daemon is Serving"
+    }
+}
+
+invariant "one-run" "not ((first is Live or first is Ending) and (second is Live or second is Ending))"
+invariant "off-means-ended" "not (service is Stopped and (first is Live or first is Ending or second is Live or second is Ending))"
+invariant "a-stop-stays" "not (word is Off and (service is Due or service is Shown))"
+invariant "a-loop-stays" "not ((first is Looped and second is Live) or (second is Looped and first is Live))"
+
+variant "own-terminals" expect="one-run" description="a daemon that looks for the service among its own terminals only, and so misses a run that outlived the last one" {
+    change "Second.startSecond" "requires" from="service is Due and daemon is Serving and not (first is Live) and not (first is Ending) and not (first is Looped)" to="service is Due and daemon is Serving and not (first is Looped)"
+}
+
+variant "hasty-off" expect="off-means-ended" description="a daemon that says stopped as soon as it has asked" {
+    change "Service.stoppedNow" "requires" from="daemon is Serving and not (first is Live) and not (first is Ending) and not (second is Live) and not (second is Ending)" to="daemon is Serving"
+}
+
+variant "stubborn" expect="a-loop-stays" description="a daemon that starts a new run when the last one ended in a crash loop" {
+    change "Second.startSecond" "requires" from="service is Due and daemon is Serving and not (first is Live) and not (first is Ending) and not (first is Looped)" to="service is Due and daemon is Serving and not (first is Live) and not (first is Ending)"
+}
