@@ -13,6 +13,7 @@
   import { DraftEditor } from './history-draft.svelte';
   import { actionForKey, editAll, foldAllInto, leads, moveAllAfter, reword, short, type Action, type Edit } from './history-edit';
   import HistoryApply from './HistoryApply.svelte';
+  import HistoryUnfinished from './HistoryUnfinished.svelte';
   import HistoryFind from './HistoryFind.svelte';
   import HistoryQuestion from './HistoryQuestion.svelte';
   import { answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
@@ -589,6 +590,7 @@
     </div>
   {/if}
 
+  {#if preview?.unfinished}<HistoryUnfinished unfinished={preview.unfinished} />{/if}
   {#if !preview}
     <div class="empty">Working out the result…</div>
   {:else if preview.refusal}

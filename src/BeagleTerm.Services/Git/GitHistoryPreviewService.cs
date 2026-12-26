@@ -84,8 +84,9 @@ public sealed record HistoryPreview
     public int FileCount { get; init; }
     public int ChangedFiles { get; init; }
     public int UntrackedFiles { get; init; }
-    /// <summary>This host can apply a result that changes no file (<see cref="GitHistoryApplyService"/>).</summary>
+    /// <summary>This host can apply a result (<see cref="GitHistoryApplyService"/>).</summary>
     public bool CanApply { get; init; }
+    public HistoryUnfinished? Unfinished { get; init; }
 }
 
 /// <summary>A commit that does not exist yet. <c>Date</c> is git's raw form; <c>From</c> are the commits it replaces.</summary>

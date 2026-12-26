@@ -1,6 +1,6 @@
 // e2e: linux
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, runCommand } from '../fixtures';
@@ -164,7 +164,7 @@ test('Apply moves the branch to the result, leaves uncommitted work alone, and g
   expect(git('rev-parse', 'feature')).toBe(old);
   await apply.click();
 
-  await expect(view).toContainText('Applied to feature: 2 commits became 1. Your files and uncommitted changes are as you left them.');
+  await expect(view).toContainText('Applied to feature: 2 commits became 1. Your uncommitted changes are as you left them.');
   await expect(view.getByRole('region', { name: 'Your branch now' }).getByRole('button')).toHaveText([/Add a filter/]);
   expect(git('log', '--format=%s', 'main..feature')).toBe('Add a filter');
   expect(files()).toBe(before);
@@ -201,6 +201,57 @@ test('Apply moves the branch to the result, leaves uncommitted work alone, and g
   await expect(rows).toHaveCount(2);
   expect(points()).toHaveLength(2);
   expect(files()).toBe(before);
+  expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe('not committed\n');
+});
+
+test('Apply lets git change files, stops at a file of yours, and goes back', async ({ localPage: page, tempDir }) => {
+  const repo = tempDir.path;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const commit = (file: string, message: string) => {
+    writeFileSync(join(repo, file), `${message}\n`);
+    git('add', file);
+    git('commit', '-qm', message);
+  };
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  commit('list.txt', 'Start');
+  git('checkout', '-qb', 'feature');
+  commit('filter.txt', 'Add a filter');
+  git('checkout', '-q', 'main');
+  commit('help.txt', 'Add help');
+  git('checkout', '-q', 'feature');
+  const old = git('rev-parse', 'feature');
+  writeFileSync(join(repo, 'help.txt'), 'mine\n');
+  writeFileSync(join(repo, 'filter.txt'), 'not committed\n');
+
+  await runCommand(page, `cd '${repo}'`);
+  await runCommand(page, 'Get-GitStatus');
+  const status = page.getByTestId('widget-panel-view').filter({ hasText: 'Branches' });
+  await status.getByRole('button', { name: /Branches/ }).first().click();
+  await status.getByRole('button', { name: 'Preview rebase' }).press('Enter');
+  const view = page.getByRole('region', { name: 'Rebase preview' });
+  const apply = view.getByRole('button', { name: 'Apply: 1 commit' });
+  await expect(view).toContainText('git changes 1 file on disk');
+  await apply.click();
+  await expect(view.getByRole('alert')).toContainText('help.txt');
+  const shot = test.info().outputPath('rebase-in-the-way.png');
+  await view.screenshot({ path: shot });
+  await test.info().attach('rebase-in-the-way', { path: shot, contentType: 'image/png' });
+  expect(git('rev-parse', 'feature')).toBe(old);
+  expect(readFileSync(join(repo, 'help.txt'), 'utf8')).toBe('mine\n');
+  expect(git('for-each-ref', 'refs/beagle')).toBe('');
+
+  rmSync(join(repo, 'help.txt'));
+  await apply.click();
+  await expect(view).toContainText('Applied to feature: 1 commit.');
+  expect(readFileSync(join(repo, 'help.txt'), 'utf8')).toBe('Add help\n');
+  expect(git('status', '--porcelain')).toBe('M filter.txt');
+
+  await view.getByRole('button', { name: 'Go back to the earlier commits' }).click();
+  await expect(view).toContainText('feature is back on its earlier commits.');
+  expect(existsSync(join(repo, 'help.txt'))).toBe(false);
+  expect(git('rev-parse', 'feature')).toBe(old);
   expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe('not committed\n');
 });
 
