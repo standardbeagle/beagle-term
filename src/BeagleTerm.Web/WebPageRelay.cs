@@ -236,7 +236,9 @@ internal sealed class WebPageRelay : IAsyncDisposable
     private string[]? TakeCookies(WebPages.Page page, HttpRequest request)
     {
         var before = _pages.TakeCookies(page, request.Headers.Cookie);
-        return before?.Is(page.Target.Host, page.Target.Port) == true ? null
+        // An earlier version uses the first address alone, and does not say so: after a restart another server's page may have been there since.
+        var sure = before?.Cookies is not null || page.Address != _addresses[0];
+        return sure && before?.Is(page.Target.Host, page.Target.Port) == true ? null
             : before?.Cookies?.Expiries(request.Host.Host, _pages.CookiesBeside(page)) ?? [];
     }
 

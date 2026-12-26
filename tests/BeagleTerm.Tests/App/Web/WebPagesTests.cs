@@ -905,9 +905,14 @@ public sealed class WebPagesTests : IAsyncLifetime
         var path = Path.Combine(dir.Path, PagePlaces.FileName);
         await ServeFourAsync(new PagePlaces(path));
         var (session, _) = SignIn();
-        await ShowAsync(session, "ssh:a");
+        var a = await ShowAsync(session, "ssh:a");
         var b = await ShowAsync(session, "ssh:b");
         await ServeFourAsync(new PagePlaces(path));
+        // An earlier version may have shown another page at the first address since, so that one is cleared.
+        var first = await ShowAsync(session, "ssh:a");
+        Assert.Equal((a.Name, true), (first.Name, first.Cleared));
+        first = await ShowAsync(session, "ssh:a");
+        Assert.Equal((a.Name, false), (first.Name, first.Cleared));
         var again = await ShowAsync(session, "ssh:b");
         Assert.Equal((b.Name, false), (again.Name, again.Cleared));
         Assert.Equal(s_names[2], (await ShowAsync(session, "ssh:c")).Name);
@@ -1031,20 +1036,17 @@ public sealed class WebPagesTests : IAsyncLifetime
         Assert.Equal("sid=a", await Told(c, "sid=a"));
     }
 
-    [Theory]
-    [InlineData("{\"pages\":{\"host\":\"box:8444\",\"port\":5291}}", false)]
-    [InlineData("{\"pages\":{\"host\":\"box:8444\",\"port\":5291,\"several\":false}}", true)]
-    [InlineData("{\"pages\":null}", true)]
-    [InlineData("{\"port\":5290}", true)]
-    [InlineData(null, true)]
-    [InlineData("{", false)]
-    public void TheListOfAddresses_IsDropped_WhenAnEarlierVersionShowedPagesSince(string? info, bool holds)
+    [Fact]
+    public void WhatWasNotExpiredForAPageBeside_StaysFromTheNextPageToo_AndTheRestIsFree()
     {
-        using var dir = TestTempDir.Create("pageplaces");
-        var infoPath = Path.Combine(dir.Path, "web.json");
-        new PagePlaces(Path.Combine(dir.Path, PagePlaces.FileName)).Put(new("d_1", "https://box:8444", "pg_1", null, "box", 3000, DateTimeOffset.UnixEpoch));
-        if (info is not null) File.WriteAllText(infoPath, info);
-        Assert.Equal(holds, PagePlaces.Kept(infoPath).At("d_1", "https://box:8444") is not null);
+        var (gone, beside, next) = (new PageCookies(default), new PageCookies(default), new PageCookies(default));
+        Assert.True(gone.Sets("sid=a; Path=/", "/", default));
+        Assert.True(gone.Sets("only=a; Path=/", "/", default));
+        Assert.True(beside.Sets("sid=b; Path=/", "/", default));
+        next.KeepFrom(gone, [beside]);
+        beside.KeepFrom(gone);
+        Assert.Equal("only=a", next.Own("sid=a; only=a", "/"));
+        Assert.Null(beside.Own("sid=a; only=a", "/"));
     }
 
     [Fact]

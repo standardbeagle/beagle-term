@@ -318,23 +318,34 @@ public sealed class PhonePagesAddressesTests : IDisposable
         await StateIsAsync("on", [8444, 8445, 8447], [8446]);
     }
 
-    [Fact]
-    public async Task AnAddressSomethingElseJoined_GetsNoPage_AndStaysOnRecordUntilOursIsGone()
+    [Theory]
+    [InlineData(8445, false)]
+    [InlineData(8445, true)]
+    [InlineData(8444, true)]
+    public async Task AShareSomethingElseJoined_StaysOnRecordUntilOursIsGone(int joined, bool turnedOff)
     {
         await AllOnAsync();
-        _shared[8445] = Another;
-        Assert.Null(await _switch.TurnOnAsync(Dns, default));
-        Assert.False(OnRecord(8445));
+        _shared[joined] = Another;
+        if (turnedOff)
+        {
+            Assert.Null(await _switch.TurnOffAsync(default));
+            Assert.Null(_host!.PagesPort);
+            Assert.Equal((joined, Another), Assert.Single(Shares));
+        }
+        else
+        {
+            Assert.Null(await _switch.TurnOnAsync(Dns, default));
+            Assert.False(OnRecord(joined));   // no page gets it
+        }
         // The rest is gone and ours is left, while another program has the port.
-        _shared[8445] = Pages;
+        _shared[joined] = Pages;
         (_ruleAtRest, _portIsTaken) = (false, true);
-        var record = PhonePagesChoice.PathFor(Choice, 8445);
         _host = new WebHostInfo(3, 5290, "http://127.0.0.1:5290/");
         Assert.True(PhonePagesSwitch.MustTakeBack(Choice, null));
         _onRecordAtRest = false;
         await TakeBackAsync();
         Assert.Empty(_shared);
-        Assert.False(File.Exists(record));
+        Assert.False(PhonePagesSwitch.MustTakeBack(Choice, null));
     }
 
     [Fact]

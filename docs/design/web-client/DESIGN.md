@@ -490,8 +490,8 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
     removed in the browser and the web host starts again. With 512 names of others no new script's cookie is passed on.
 - **Not covered: a tab of the page before at the same address that is still open.** For the browser it is the same origin as the new
   page, so its scripts can read the new page and send it requests. That is why the phone names it first.
-  It cannot when nothing is known of the address: after the phone was paired again, when the list could not be read, or when an earlier
-  version showed pages in between. The address is cleared then, and an old tab stays unnamed.
+  It cannot when nothing is known of the address: after the phone was paired again, when the list could not be read, and for a
+  page that an earlier version showed in between. The address is cleared then, and an old tab stays unnamed.
 - **Not covered: a browser that sends no `Sec-Fetch-*` headers** can embed plain GETs of one page in another. Current ones all send them.
 - **WSL** shares its localhost with Windows: a Windows program on the same port is what opens under the WSL terminal's name.
 - The dev server is told `localhost:<port>`, and redirects to itself are turned into the page's address. A page that calls
@@ -520,7 +520,8 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   the commands run by hand.
 - **Going back to a version that knows one address**: it reads and rewrites `web.pages.json` alone, so the other records stay, and it
   answers at the other addresses that they are none of a page. The next newer version uses them again, or takes them back when the
-  pages were turned off meanwhile, and drops the list of which server had which address. Not covered: while the older one runs and another program has the port, that version takes back
+  pages were turned off meanwhile. As the older one does not say which page it showed at :8444, that address is
+  cleared once after every start of the web host. Not covered: while the older one runs and another program has the port, that version takes back
   :8444 only.
 - States: `docs/states/phone-page.md`, and with several pages `docs/states/phone-page-addresses.md`. The page is listed before the access is looked at, so an access that ends in between
   finds it.

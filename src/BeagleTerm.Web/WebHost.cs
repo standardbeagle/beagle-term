@@ -446,7 +446,7 @@ internal sealed class WebHost : IAsyncDisposable
             }
 
             await using var pages = await StartPagesAsync(options, auth, router.HostPorts, host.Port, ct,
-                PagePlaces.Kept(BeagleTermPaths.WebInfoPathFor(instance, settings))).ConfigureAwait(false);
+                new PagePlaces(Path.Combine(Path.GetDirectoryName(choicePath)!, PagePlaces.FileName))).ConfigureAwait(false);
             // Nobody waits for it: tailscale may answer much later, and the app is served meanwhile.
             // A choice that could not be read is read again there.
             if (PhonePagesSwitch.MustTakeBack(choicePath, pages?.Port))

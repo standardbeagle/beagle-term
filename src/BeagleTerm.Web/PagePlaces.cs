@@ -48,34 +48,6 @@ internal sealed class PagePlaces
         }
     }
 
-    /// <summary>
-    /// The list beside <c>web.json</c>. It is dropped when the web host before this one was of a version that shows pages and does not
-    /// keep it: whose page was at an address last is then not what it says, and an address nothing is known of is cleared.
-    /// </summary>
-    public static PagePlaces Kept(string infoPath)
-    {
-        var path = Path.Combine(Path.GetDirectoryName(infoPath)!, FileName);
-        try
-        {
-            if (File.Exists(path) && WasOfAnEarlierVersion(infoPath)) File.Delete(path);
-            return new PagePlaces(path);
-        }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
-        {
-            DiagnosticLog.Log($"[WebPages] whether the list of addresses still holds is not known: {ex.GetType().Name}");
-            return new PagePlaces();
-        }
-    }
-
-    /// <summary>It says which pages it served, and not whether at several addresses.</summary>
-    private static bool WasOfAnEarlierVersion(string infoPath)
-    {
-        if (!File.Exists(infoPath)) return false;
-        using var doc = JsonDocument.Parse(File.ReadAllText(infoPath));
-        return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("pages", out var pages)
-            && pages.ValueKind == JsonValueKind.Object && !pages.TryGetProperty("several", out _);
-    }
-
     public PagePlace? At(string deviceId, string address) => _places.Find(p => p.DeviceId == deviceId && p.Address == address);
 
     /// <summary>The other addresses' cookies on this phone: a browser sends them along to every port.</summary>

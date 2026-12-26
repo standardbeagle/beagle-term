@@ -259,7 +259,9 @@ internal sealed class WebPages : IDisposable
             // Nobody knows the cookies of the page before after this, so the pages that are there keep them from their servers.
             if (_places.At(page.DeviceId, page.Address)?.Cookies is { } gone && gone != page.Cookies)
             {
-                var beside = _places.CookiesBeside(page.DeviceId, page.Address);
+                // Those that are opening are in no place yet, and get what the browser has with their first request.
+                var opening = _pages.Where(p => p != page && p.DeviceId == page.DeviceId && p is { Phase: Phase.Open, Shown: false }).Select(p => p.Cookies);
+                PageCookies[] beside = [.. _places.CookiesBeside(page.DeviceId, page.Address).Concat(opening).Distinct()];
                 foreach (var other in beside) other.KeepFrom(gone);
                 page.Cookies.KeepFrom(gone, beside);
             }
