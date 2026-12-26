@@ -1,25 +1,22 @@
 <script lang="ts">
-  /** Which computer's localhost page this phone has open (`phone-page.svelte.ts`), and its Close. Shown for as long as it is open. */
+  /** Which computers' localhost pages this phone has open (`phone-page.svelte.ts`), and Close for each. Shown for as long as they are open. */
   import { phonePage, type PhonePage } from '../phone-page.svelte';
 
   let { pages = phonePage }: { pages?: PhonePage } = $props();
 </script>
 
-{#if pages.page}
+{#each pages.open as page (page.id)}
   <div class="line" data-testid="phone-page">
     <span class="text" role="status">
-      <span data-testid="phone-page-name">localhost:{pages.page.port} on {pages.page.computer}</span>
-      {#if pages.problem}<span class="more" data-testid="phone-page-problem">{pages.problem}</span>{/if}
-      {#if pages.earlier}
-        <span class="more" data-testid="phone-page-earlier">localhost:{pages.earlier.port} on {pages.earlier.computer} was closed. Close its tab too.</span>
-      {/if}
-      {#if pages.link}
-        <span class="more">No new tab? <a href={pages.link} target="_blank" rel="noopener noreferrer" data-testid="phone-page-link">Open the page</a></span>
+      <span data-testid="phone-page-name">localhost:{page.port} on {page.computer}</span>
+      {#if pages.problem?.id === page.id}<span class="more" data-testid="phone-page-problem">{pages.problem.text}</span>{/if}
+      {#if pages.link?.id === page.id}
+        <span class="more">No new tab? <a href={pages.link.url} target="_blank" rel="noopener noreferrer" data-testid="phone-page-link">Open the page</a></span>
       {/if}
     </span>
-    <button type="button" data-panel-close onclick={() => void pages.close()} aria-label="Close the page of localhost:{pages.page.port}" data-testid="phone-page-close">Close</button>
+    <button type="button" data-panel-close onclick={() => void pages.close(page.id)} aria-label="Close the page of localhost:{page.port} on {page.computer}" data-testid="phone-page-close">Close</button>
   </div>
-{/if}
+{/each}
 
 <style>
   .line {

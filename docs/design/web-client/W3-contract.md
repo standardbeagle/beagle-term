@@ -202,19 +202,20 @@ secret store is approved only by the local window.
 A dev server's page on a computer of the user, opened on the phone (DESIGN.md, "Localhost pages"). Every request needs the
 device cookie (`401 no-session`).
 
-**`GET /api/pages`** → `200 { "available": true, "page": { "id", "computer", "port" } | null }`. `available` is false where
-the host opens no pages and for a device without Full terminal. `page` is the one this device has open.
+**`GET /api/pages`** → `200 { "available": true, "pages": [{ "id", "computer", "port" }] }`. `available` is false where
+the host opens no pages and for a device without Full terminal. `pages` are those this device has open.
 
-**`POST /api/pages/open`** `{ "sessionManagerId": "host:…" | null, "port": 5173, "path": "/docs?a=b" }`
+**`POST /api/pages/open`** `{ "sessionManagerId": "host:…" | null, "port": 5173, "path": "/docs?a=b", "over"?: "pg_…" }`
 
 - `sessionManagerId`: the computer, as in §3.3.1; null or absent is the host's own. An id that is not known is refused,
   never answered with this computer: the same port there is another page.
 - `path`: path and query as the link had them, 2048 characters at most, without spaces or a backslash.
-- `200` → `{ "id", "link", "computer", "port", "closed": { "computer", "port" } | null }`. `link` works once, for 60 seconds. The page
-  that was open before closes; `closed` names it when it was another server's.
+- `200` → `{ "id", "link", "computer", "port" }`. `link` works once, for 60 seconds, at its own address.
+- `409 closes` with `"over": { "id", "computer", "port" }`: every address has had a page on this phone, and this one would get that
+  server's. Nothing was closed. The phone names it to the user, whose tab of it has to go, and asks again with `over` set to its `id`.
 - `400 bad-request`, `403 scope` (needs Full terminal), `404 not-found` (this host opens no pages), `409 port`
   (BeagleTerm's own, or a usual debugging port), `409 unreachable` (the computer is not known or not connected this way),
-  `409 closed` (it closed while it was being opened).
+  `409 closed` (it closed while it was being opened), `409 full` (16 pages are open on all phones together).
 
 **`POST /api/pages/close`** `{ "id": "pg_…" }` → `204`, also when it was closed already. A device closes its own only.
 

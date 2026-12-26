@@ -41,7 +41,7 @@ internal sealed class WebAuth : IDisposable
     /// <summary>The files the paired devices are saving, when this host can read files; what ends a device's access ends them.</summary>
     internal WebDownloads? Downloads { get; set; }
 
-    /// <summary>The dev server page a paired device has open, when this host relays them.</summary>
+    /// <summary>The dev server pages the paired devices have open, when this host relays them.</summary>
     internal WebPages? Pages { get; set; }
 
     /// <summary>
@@ -56,6 +56,7 @@ internal sealed class WebAuth : IDisposable
         Approvals.Forget(deviceId);
         Downloads?.Cut(deviceId);
         Pages?.Cut(deviceId);
+        Pages?.Forget();
         var cut = Hub.Cut(deviceId, DeviceSocketHub.ClosedRevoked, "revoked");
         _ = CancelGivenAsync();
         if (revoked) DiagnosticLog.Log($"[WebAuth] revoked {deviceId}");
@@ -95,6 +96,7 @@ internal sealed class WebAuth : IDisposable
                     Hub.Rescope(id, DeviceGate.Known(device.Scopes));
                 }
             Pages?.Sweep();
+            Pages?.Forget();
             _ = CancelGivenAsync();
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

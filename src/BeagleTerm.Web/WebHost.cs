@@ -346,12 +346,12 @@ internal sealed class WebHost : IAsyncDisposable
     /// The address of dev servers' pages, where the options name one. A port that is taken costs the pages and nothing else: the app
     /// is served all the same, and answers that it has none.
     /// </summary>
-    internal static async Task<WebPageRelay?> StartPagesAsync(WebHostOptions options, WebAuth auth, HostPorts ports, int appPort, CancellationToken ct)
+    internal static async Task<WebPageRelay?> StartPagesAsync(WebHostOptions options, WebAuth auth, HostPorts ports, int appPort, CancellationToken ct, PagePlaces? places = null)
     {
         if (options.PagesHost is not { } name) return null;
         WebPageRelay? relay = null;
         relay = new WebPageRelay(new WebPages(auth, ports.Find,
-            (host, port) => WebPages.IsDebugging(port) || (host is null && (port == appPort || port == relay!.Port))), options.PagesPort, name);
+            (host, port) => WebPages.IsDebugging(port) || (host is null && (port == appPort || port == relay!.Port)), places), options.PagesPort, [name]);
         try
         {
             await relay.StartAsync(ct).ConfigureAwait(false);
@@ -435,7 +435,8 @@ internal sealed class WebHost : IAsyncDisposable
                 return 1;
             }
 
-            await using var pages = await StartPagesAsync(options, auth, router.HostPorts, host.Port, ct).ConfigureAwait(false);
+            await using var pages = await StartPagesAsync(options, auth, router.HostPorts, host.Port, ct,
+                new PagePlaces(Path.Combine(Path.GetDirectoryName(choicePath)!, PagePlaces.FileName))).ConfigureAwait(false);
             // Nobody waits for it: tailscale may answer much later, and the app is served meanwhile.
             // A choice that could not be read is read again there.
             if (chosen?.IsSharedWithout(pages?.Port) ?? (pages is null && File.Exists(choicePath)))

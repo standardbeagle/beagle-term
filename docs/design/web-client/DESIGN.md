@@ -459,13 +459,21 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   channel of the SSH connection that is up, so nothing listens on the host for it. An id that is not known is refused.
 - **Refused ports**: the web host's own, and 9222 and 9229, where browsers and Node are usually debugged. A debugging port
   that was set to another number is **not** recognised, and a device with Full terminal can open it.
-- **One page at a time.** The next one gets the same address, so opening B ends A at once: its ticket, its
-  answers and its live connections. Before B loads the browser clears the cache and storage of the address, no page can install a
-  service worker, and the phone says that A was closed. A port of its own for each page is the next step.
+- **An address for each page**, as two ports have on the computer: a phone has as many pages open as there are addresses, 16 on all
+  phones together. The relay tells the addresses apart by the exact Host. A page is found by its address and that address's own cookie,
+  a ticket works at its own address, and one page can neither frame, call nor use up the connections of another.
+- **Which address** (`WebPages.Choose`, `PagePlaces`): the one this server had before on this phone; else one no page has had there;
+  else the one closed longest ago, or unused longest when all are open. In that last case a tab of the server before may still be there,
+  so nothing closes until the phone has named it to the user. Then that page ends at once: its ticket, its answers and its live
+  connections. The browser clears the cache and storage of an address before another server's page loads there, or when nothing is known
+  of it, and no page can install a service worker. The list (device, address, computer, port) is in `web.pages.seen.json`, and a
+  removed device's lines go with it.
 - **Whose a cookie is** (`PageCookies`, `docs/states/page-cookies.md`): a cookie does not say which port set it, so those of every other
   program on this computer's name come along. The page's own are the ones its server set, and those whose name first came with one of
-  its requests. Only these go to its server, and only these are expired when B opens. A name that was there when this or an earlier page opened is
+  its requests. Only these go to its server, and only these are expired when another server's page takes the address. A name that was there when this or an earlier page opened is
   another program's: it is not passed on and not expired. `Clear-Site-Data: "cookies"` would take all of them, the app's sign-in included.
+  - Two pages open at once: what A's server set stays A's. A cookie a script of A set may first come with a request of B, and then
+    counts as B's. On the computer itself two localhost ports share all their cookies.
   - Taken for the page's though it is not: a cookie of another program that is for one path only, that is set while the page is open, or
     that takes a name the page used before.
   - When A's server sets a cookie with the name, path and domain of another program's, the browser replaces that one, and what A set is
@@ -478,9 +486,8 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
     program's. So does a script's cookie that no request carried before its page was opened again. A dev server that finds its cookie
     missing sets a new one. One that only a script sets does not reach a server under that name, on any page of this phone, until it is
     removed in the browser and the web host starts again. With 512 names of others no new script's cookie is passed on.
-- **Not covered: a tab of the page before that is still open.** For the browser it is the same origin as the new page, so its
-  scripts can read the new page and send it requests. On the computer two ports are two origins. Close the old tab before
-  opening a page with something to protect.
+- **Not covered: a tab of the page before at the same address that is still open.** For the browser it is the same origin as the new
+  page, so its scripts can read the new page and send it requests. That is why the phone names it first.
 - **WSL** shares its localhost with Windows: a Windows program on the same port is what opens under the WSL terminal's name.
 - The dev server is told `localhost:<port>`, and redirects to itself are turned into the page's address. A page that calls
   another localhost port, or a sign-in that returns to localhost, does not work.
