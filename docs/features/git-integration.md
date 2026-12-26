@@ -174,7 +174,16 @@ after every change, still without touching the repository.
 | `R` | **Edit message** | Write a new message. `Ctrl+Enter` saves it, `Escape` leaves it as it was |
 | `D` | **Drop** | Leave the commit out. It stays on the left, crossed out, with **Put back** |
 | `Shift+J` / `Shift+K` | `Shift`+click | Select several commits next to each other on the right. The keys and buttons above, and dragging, then act on all of them |
+| `A` / `Shift+A` | **Put in the draft** / **Put all in the draft** | Go to the first suggested clean-up, or take all of them |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | **Undo** / **Redo** | Go back and forward through your changes |
+
+**Suggested clean-up** lists what your commit messages ask for. Nothing happens until you choose **Put in the draft**, and
+then it is a change like the others.
+
+- A title that starts with `fixup!`, `squash!` or `amend!` is folded into the commit it names, found as
+  `git rebase --autosquash` finds it. `squash!` joins the messages and `amend!` uses the new one.
+- A commit and a later one that says "This reverts commit …" are dropped together. When the later one did more than
+  revert, **Final files** shows that something else changes.
 
 To answer a conflict, choose its commit. For each file you see the places where both sides changed the same lines:
 **Already in the result** on one side, **From your commit** on the other. Choose **Use this** for each place, edit the

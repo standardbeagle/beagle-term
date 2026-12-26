@@ -13,6 +13,7 @@
   import { DraftEditor } from './history-draft.svelte';
   import { actionForKey, editAll, foldAllInto, leads, moveAllAfter, reword, short, type Action, type Edit } from './history-edit';
   import HistoryApply from './HistoryApply.svelte';
+  import { suggest, takeAll, type Suggestion } from './history-suggest';
   import HistoryUnfinished from './HistoryUnfinished.svelte';
   import HistoryFind from './HistoryFind.svelte';
   import HistoryQuestion from './HistoryQuestion.svelte';
@@ -195,6 +196,20 @@
     return all?.after.find((r) => r.sources.some((s) => s.hash === hash));
   }
 
+  const suggestions = $derived(preview?.draft && !peeking ? suggest(plan, preview.rows, texts) : []);
+  let allSuggestions = $state(false);
+
+  /** One suggestion, or all of them. The button that was used goes, and the keys act on a commit. */
+  function take(one: Suggestion | null): void {
+    if (!canEdit || !preview) return;
+    const made = one?.edit ?? takeAll(plan, preview.rows, (p) => textsOf(preview, p));
+    if (!made) return;
+    draft.edit(made);
+    selected = one?.target ?? made.plan.steps.at(-1)?.[0] ?? null;
+    anchor = null;
+    if (selected) void focusRow('after', selected);
+  }
+
   function act(action: Action, hash: string, refocus: boolean): void {
     const made = editFor(action, hash);
     if (!made) return;
@@ -364,6 +379,11 @@
     const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
     if (all && plain && event.key === '/') { finding = true; return true; }
     if (all && plain && !event.shiftKey && key === 'b') { peek(row); return true; }
+    if (plain && key === 'a' && !picking && suggestions.length) {
+      if (event.shiftKey) take(null);
+      else root?.querySelector<HTMLElement>('.suggestions button')?.focus();
+      return true;
+    }
     if (!row) return false;
     const { hash, side } = row.dataset;
     if (!hash || !side) return false;
@@ -674,6 +694,28 @@
         </div>
       {/if}
 
+      {#if suggestions.length}
+        <section class="suggestions" aria-labelledby="{listId}-suggestions">
+          <h4 id="{listId}-suggestions">Suggested clean-up</h4>
+          <ul>
+            {#each allSuggestions ? suggestions : suggestions.slice(0, 3) as one (one.hash + one.text)}
+              <li>
+                <button type="button" title="A goes to the first suggestion" disabled={!canEdit} aria-label="Put in the draft: {one.text}" onclick={() => take(one)}>Put in the draft</button>
+                <span>{one.text}. <span class="why">{one.reason}</span></span>
+              </li>
+            {/each}
+          </ul>
+          {#if suggestions.length > 1}
+            <div class="actions">
+              <button type="button" title="Put all in the draft (Shift+A)" disabled={!canEdit} onclick={() => take(null)}>Put all {suggestions.length} in the draft</button>
+              {#if suggestions.length > 3}
+                <button type="button" aria-expanded={allSuggestions} onclick={() => (allSuggestions = !allSuggestions)}>{allSuggestions ? 'Show fewer' : `Show all ${suggestions.length}`}</button>
+              {/if}
+            </div>
+          {/if}
+        </section>
+      {/if}
+
       {#if writing && order.includes(writing)}
         <form class="detail" onsubmit={(e) => { e.preventDefault(); saveMessage(); }}>
           <label for="{listId}-message">Message of {quoted(writing)}</label>
@@ -855,6 +897,14 @@
   .bar.updating { opacity: 0.5; }
   .refused, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .actions { margin-top: 4px; }
+  .suggestions { margin-bottom: 10px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; }
+  .suggestions h4 { margin: 0 0 4px; font: inherit; font-weight: 600; }
+  .suggestions ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+  .suggestions li { display: flex; align-items: baseline; gap: 8px; }
+  .suggestions li button { flex: none; }
+  .suggestions li > span { min-width: 0; overflow-wrap: anywhere; }
+  .suggestions .why { color: var(--text-muted); }
+  .suggestions .actions { margin-top: 6px; }
   .versions { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
   .versions ol { display: flex; gap: 4px; min-width: 0; margin: 0; padding: 2px; overflow-x: auto; list-style: none; }
   .versions .version { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
