@@ -47,8 +47,8 @@ describe('refillRequest', () => {
 
 describe('gitHistory', () => {
   it('keeps the base it was asked for, and leaves an unasked one to the host', () => {
-    expect(refillRequest('gitHistory', null)).toEqual({ method: 'git:historyPreview', params: {} });
-    expect(refillRequest('gitHistory', { onto: 'dev' })?.params).toEqual({ onto: 'dev' });
+    expect(refillRequest('gitHistory', null)).toEqual({ method: 'git:historyPreview', params: { remembers: true } });
+    expect(refillRequest('gitHistory', { onto: 'dev' })?.params).toEqual({ remembers: true, onto: 'dev' });
     expect(panelArgs('gitHistory', normalizeRefill('gitHistory', { onto: 'dev' }, { onto: 'dev' }))).toEqual({ onto: 'dev' });
     expect(panelArgs('gitHistory', normalizeRefill('gitHistory', { onto: 'main' }, null))).toBeNull();
   });

@@ -76,20 +76,39 @@ internal sealed record HistoryConflict(string Path, HistorySide? Base, HistorySi
 /// The user's answer to one conflict. It belongs to the file and the exact three texts it was given for: once one of them
 /// differs, it is another question and is asked again. <see cref="Text"/> is the whole file, for <see cref="Written"/>.
 /// </summary>
-public sealed record HistoryAnswer(string Path, string? Base, string? BelowHash, string? CommitHash, string Take, string? Text = null)
+/// <param name="Remember">What Apply does with it: true keeps it for the next time, false forgets the one that was kept.</param>
+public sealed record HistoryAnswer(string Path, string? Base, string? BelowHash, string? CommitHash, string Take, string? Text = null, bool? Remember = null)
 {
     public const string Below = "below";
     public const string Commit = "commit";
     public const string Written = "text";
+    /// <summary>No answer: the user wants the question, though there is a remembered answer to it.</summary>
+    public const string Ask = "ask";
+
+    /// <summary>When it was remembered. Null for one that the draft itself has.</summary>
+    public DateTimeOffset? RememberedAt { get; init; }
+
+    internal static HistoryAnswer AskFor(HistoryConflict c) => new(c.Path, c.Base?.Hash, c.Below?.Hash, c.Commit?.Hash, Ask);
+
+    internal bool IsFor(HistoryConflict c) =>
+        Path == c.Path && Base == c.Base?.Hash && BelowHash == c.Below?.Hash && CommitHash == c.Commit?.Hash;
 
     internal bool Fits(HistoryConflict c) =>
-        c.CanAnswer && Path == c.Path && Base == c.Base?.Hash && BelowHash == c.Below?.Hash && CommitHash == c.Commit?.Hash
+        c.CanAnswer && IsFor(c)
         && (Take is Below or Commit || (Take == Written && Text is not null && c is { Below.IsFile: true, Commit.IsFile: true }));
 }
+
+/// <summary>The remembered answer to exactly the question <paramref name="question"/> names, in this repository; null when there is none.</summary>
+/// <param name="repository"><see cref="GitHistoryPreviewService.RepositoryOf"/>.</param>
+public delegate HistoryAnswer? HistoryRemembered(string repository, HistoryAnswer question);
 
 /// <summary>
 /// An open conflict with what the view needs to ask about it. <see cref="Merged"/> is the file with git's marks around each
 /// place, or null when only a side can be chosen: one of them is deleted, not text, or too long.
 /// </summary>
 public sealed record HistoryQuestion(
-    string Path, string? Base, string? BelowHash, string? CommitHash, bool CanAnswer, string? Merged = null);
+    string Path, string? Base, string? BelowHash, string? CommitHash, bool CanAnswer, string? Merged = null)
+{
+    /// <summary>There is a remembered answer, and the user wanted the question all the same.</summary>
+    public bool Remembered { get; init; }
+}

@@ -21,6 +21,10 @@ internal sealed class HistoryDraftStore : IDisposable
     internal const int MaxVersions = 100;
     /// <summary>Characters, for all files the user wrote as answers in one draft; every preview reads them.</summary>
     internal const int MaxTexts = 4 * 1024 * 1024;
+    /// <summary>Remembered answers, for all repositories together.</summary>
+    internal const int MaxRemembered = 2000;
+    /// <summary>Characters in the texts of all of them.</summary>
+    internal const int MaxRememberedText = 16 * 1024 * 1024;
     private const int SchemaVersion = 1;
 
     private readonly object _lock = new();
@@ -87,6 +91,70 @@ internal sealed class HistoryDraftStore : IDisposable
     /// </summary>
     public void Forget(string root, string? branch, long version) =>
         Change(root, branch, version, _ => HistoryDraft.None);
+
+    /// <summary>The remembered answer to exactly this question, or null.</summary>
+    public HistoryAnswer? Remembered(string repository, HistoryAnswer question)
+    {
+        lock (_lock) return Use(db =>
+        {
+            using var read = Question(db, null, "SELECT take, text, at FROM remembered WHERE " + SameQuestion, repository, question);
+            using var row = read.ExecuteReader();
+            return !row.Read() ? null : question with
+            {
+                Take = row.GetString(0), Text = row.IsDBNull(1) ? null : row.GetString(1),
+                RememberedAt = DateTimeOffset.FromUnixTimeMilliseconds(row.GetInt64(2)),
+            };
+        });
+    }
+
+    /// <summary>Does what each answer says about remembering it; one that says nothing changes nothing.</summary>
+    public void Remember(string repository, IEnumerable<HistoryAnswer> answers)
+    {
+        lock (_lock) Use(db =>
+        {
+            using var tx = db.BeginTransaction();
+            foreach (var answer in answers.Where(a => a.Remember is not null && a.Take != HistoryAnswer.Ask))
+            {
+                using (var drop = Question(db, tx, "DELETE FROM remembered WHERE " + SameQuestion, repository, answer)) drop.ExecuteNonQuery();
+                if (answer.Remember != true) continue;
+                using var add = Question(db, tx,
+                    "INSERT INTO remembered(repository, path, base, below, own, take, text, at) VALUES ($r, $p, $a, $b, $c, $t, $x, $n)", repository, answer);
+                add.Parameters.AddWithValue("$t", answer.Take);
+                add.Parameters.AddWithValue("$x", (object?)answer.Text ?? DBNull.Value);
+                add.Parameters.AddWithValue("$n", _time.GetUtcNow().ToUnixTimeMilliseconds());
+                add.ExecuteNonQuery();
+            }
+            using var trim = db.CreateCommand();
+            trim.Transaction = tx;
+            trim.CommandText = """
+                DELETE FROM remembered WHERE rowid IN (SELECT id FROM (
+                    SELECT rowid AS id, row_number() OVER newest AS place, sum(length(coalesce(text, ''))) OVER newest AS size
+                    FROM remembered WINDOW newest AS (ORDER BY at DESC, rowid DESC))
+                WHERE place > $n OR size > $s)
+                """;
+            trim.Parameters.AddWithValue("$n", MaxRemembered);
+            trim.Parameters.AddWithValue("$s", MaxRememberedText);
+            if (trim.ExecuteNonQuery() is > 0 and var gone) ServerLog.Log($"history drafts: too many remembered answers; forgot the {gone} oldest");
+            tx.Commit();
+            return true;
+        });
+    }
+
+    private const string SameQuestion = "repository = $r AND path = $p AND base = $a AND below = $b AND own = $c";
+
+    /// <summary>A side that does not have the file is kept as an empty name.</summary>
+    private static SqliteCommand Question(SqliteConnection db, SqliteTransaction? tx, string sql, string repository, HistoryAnswer question)
+    {
+        var command = db.CreateCommand();
+        command.Transaction = tx;
+        command.CommandText = sql;
+        command.Parameters.AddWithValue("$r", repository);
+        command.Parameters.AddWithValue("$p", question.Path);
+        command.Parameters.AddWithValue("$a", question.Base ?? "");
+        command.Parameters.AddWithValue("$b", question.BelowHash ?? "");
+        command.Parameters.AddWithValue("$c", question.CommitHash ?? "");
+        return command;
+    }
 
     private (bool, HistoryDraft) Change(string root, string? branch, long version, Func<HistoryDraft, HistoryDraft?> change)
     {
@@ -244,6 +312,9 @@ internal sealed class HistoryDraftStore : IDisposable
             "at INTEGER NOT NULL, versions TEXT NOT NULL, PRIMARY KEY(root, branch))");
         Exec(db, "CREATE TABLE IF NOT EXISTS draft_texts(root TEXT NOT NULL, branch TEXT NOT NULL, id TEXT NOT NULL, " +
             "text TEXT NOT NULL, PRIMARY KEY(root, branch, id))");
+        Exec(db, "CREATE TABLE IF NOT EXISTS remembered(repository TEXT NOT NULL, path TEXT NOT NULL, base TEXT NOT NULL, " +
+            "below TEXT NOT NULL, own TEXT NOT NULL, take TEXT NOT NULL, text TEXT, at INTEGER NOT NULL, " +
+            "PRIMARY KEY(repository, path, base, below, own))");
         Exec(db, $"PRAGMA user_version = {SchemaVersion}");
     }
 

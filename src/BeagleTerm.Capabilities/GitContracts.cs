@@ -13,8 +13,11 @@ public sealed record GitBlameRequest(string Cwd, string Path, int? StartLine = n
 public sealed record GitIndexRequest(string Cwd, int? Index = null, string? Hash = null) : GitCwdRequest(Cwd);
 public sealed record GitStashPushRequest(string Cwd, string? Message = null, bool IncludeUntracked = false) : GitCwdRequest(Cwd);
 public sealed record GitCountRequest(string Cwd, int Count = 50) : GitCwdRequest(Cwd);
-/// <summary><c>Onto</c>: the branch, tag or commit to replay onto; without it the host picks the main branch.</summary>
-public sealed record GitHistoryPreviewRequest(string Cwd, string? Onto = null) : GitCwdRequest(Cwd);
+/// <summary>
+/// <c>Onto</c>: the branch, tag or commit to replay onto; without it the host picks the main branch.
+/// <c>Remembers</c>: the window can show and change remembered answers; without it they are not used.
+/// </summary>
+public sealed record GitHistoryPreviewRequest(string Cwd, string? Onto = null, bool Remembers = false) : GitCwdRequest(Cwd);
 /// <summary>
 /// The commits the branch should become, oldest first, each as the hashes it is made of, and the ones taken out.
 /// <c>Branch</c> (null for a detached HEAD) and <c>Version</c> are the ones the preview gave; an edit on an older
@@ -29,16 +32,19 @@ public sealed record GitHistoryEditRequest(string Cwd, long Version, string Name
 public sealed record GitHistoryMessage(string Hash, string Text);
 /// <summary>
 /// For the file <c>Path</c> and the three objects the question named (null: that side has no such file). <c>Take</c> is
-/// "below" (the file as the result has it so far), "commit" (the commit's own) or "text", with the whole file in <c>Text</c>.
+/// "below" (the file as the result has it so far), "commit" (the commit's own), "text", with the whole file in <c>Text</c>, or
+/// "ask", to be asked although there is a remembered answer. Apply remembers the answer when <c>Remember</c> is true, and
+/// forgets the one it remembered before when it is false.
 /// </summary>
-public sealed record GitHistoryAnswer(string Path, string? Base, string? BelowHash, string? CommitHash, string Take, string? Text = null);
+public sealed record GitHistoryAnswer(string Path, string? Base, string? BelowHash, string? CommitHash, string Take, string? Text = null, bool? Remember = null);
 /// <summary><c>At</c>: 0 is the branch as it is, n the n-th version of its draft.</summary>
 public sealed record GitHistoryGoToRequest(string Cwd, long Version, int At, string? Branch = null) : GitCwdRequest(Cwd);
 /// <summary>
-/// Make the result on screen real. <c>Head</c>, <c>OntoHash</c> and <c>Version</c> are the ones its preview gave;
+/// Make the result on screen real. <c>Head</c>, <c>OntoHash</c>, <c>Version</c> and <c>Remembered</c> are the ones its preview gave;
 /// when any of them is not the same any more, nothing happens.
 /// </summary>
-public sealed record GitHistoryApplyRequest(string Cwd, string Head, string OntoHash, long Version, string? Onto = null) : GitCwdRequest(Cwd);
+public sealed record GitHistoryApplyRequest(string Cwd, string Head, string OntoHash, long Version, string? Onto = null,
+    string? Remembered = null) : GitCwdRequest(Cwd);
 /// <summary>Put the branch back on the commits of <c>RestorePoint</c>, if it is still at <c>Head</c>.</summary>
 public sealed record GitHistoryGoBackRequest(string Cwd, string RestorePoint, string Head) : GitCwdRequest(Cwd);
 /// <summary>
