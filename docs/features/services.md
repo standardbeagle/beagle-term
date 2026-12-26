@@ -23,9 +23,10 @@ service, and a copy that runs goes on as it was until `bctl service restart`.
 ## In the window
 
 All services of the hosts the window is connected to are one grey line at the bottom of the dock: `Background · 14 running`.
+While there is no dock on screen, the line is in the status bar.
 There is no ring, motion or clock while they are well. The line opens the list: what each says it is doing (or its state),
-when it last started, **Restart** and **Stop**, or **Start** for one you stopped. A service that an outside supervisor
-restarts has no buttons, because that supervisor starts and stops it.
+when it last started, **Show** for its terminal, **Restart** and **Stop**, or **Start** for one you stopped. A service that an outside supervisor
+restarts has only **Show**, because that supervisor starts and stops it.
 
 A paired phone has the same line under its terminals. Start, Stop and Restart there need "Start agents" or "Full terminal".
 
@@ -91,8 +92,8 @@ On a host whose tman can restart a program (`tman list --json` names the feature
   live run any more. A stop that did not work is asked again every 30 seconds, and the service reads `stopping` until then.
   When tman does not answer, the terminal is closed instead, and the program has 2 seconds to leave.
 
-A service with `booking #false`, or whose command books its own work (`fleet-run`, `tman`), does not run under tman, so the
-session server restarts it. So it does for every service on a host with an older tman or none. The states are drawn in
+A service with `booking #false`, one whose command books its own work (`fleet-run`, `tman`), and one that is an agent (`claude`)
+do not run under tman, so the session server restarts them. So it does for every service on a host with an older tman or none. The states are drawn in
 [states/service-under-tman](../states/service-under-tman.md).
 
 ## One that something else restarts
@@ -111,7 +112,10 @@ that is shown. It can say more with [program status](program-status.md) (OSC 750
 |---|---|
 | nothing, `idle`, `working` or `done` | its state and its words in the list; never a notice, a ring or a sound |
 | `blocked` | it waits for you: it is under Needs you, with its message |
-| `error` | one notice with its message, taken back when it reports something else |
+| `error` | one notice with its newest message, taken back when it has reported something else for a minute |
+
+When parts of a program report (`id=`), one that is `blocked` counts first, then one in `error`, then the program as a whole. A
+`working` that is not repeated is dropped after 12 hours. What a program said goes when it is restarted.
 
 ## For program authors
 

@@ -3,7 +3,8 @@
  * Services in the window (docs/features/services.md, "In the window"), against the real session server: programs meant to
  * stay on are one quiet line at the bottom of the dock, not a ring and a clock each.
  *
- * - Fourteen healthy ones add one line, `Background · N running`, and no item of background work.
+ * - Fourteen healthy ones add one line, `Background · N running`, and no item of background work: in the dock, or in the
+ *   status bar while no dock is drawn.
  * - One that keeps crashing stands under Needs you in the Inbox, and first in the list the line opens.
  * - Stop and Restart work from that list: a stopped one stays stopped, a restarted one is another process.
  */
@@ -48,10 +49,16 @@ test('fourteen healthy services are one line; a crashing one needs you; Stop and
     await expect.poll(async () => (await mine()).filter((s) => s.state === 'running').length, { timeout: 60_000 }).toBe(14);
 
     // ---- one line, and nothing else ----------------------------------------------------------------------
+    // Nothing is docked, so there is no dock: the status bar has the line.
+    const line = page.getByTestId('services-line');
+    await expect(line).toHaveCount(1, { timeout: 30_000 });
+    await expect(line).toBeVisible();
+    await expect(line).toContainText('14 running', { timeout: 30_000 });
+    await shot('0-no-dock');
     await showDock(page);
     await unfoldDock(page);
-    const line = page.getByTestId('services-line');
     await expect(line).toHaveCount(1);
+    await expect(line).toBeVisible();
     await expect(line).toContainText(/14( running)?$/, { timeout: 30_000 });
     // Past the grace a new terminal is given to be placed (10 s) and the time an item takes to be drawn.
     const ids = (await mine()).map((s) => s.processId);

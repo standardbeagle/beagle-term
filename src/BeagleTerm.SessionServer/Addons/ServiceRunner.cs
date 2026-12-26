@@ -10,10 +10,8 @@ internal interface IServiceRunner
     bool Restarts { get; }
     /// <summary>It answered a listing and can restart, and only its first poll is still out: a start waits that moment for it.</summary>
     bool RestartsSoon { get; }
-    /// <summary>Whether a program started now goes under it: false for one that books its own work, which is started directly.</summary>
+    /// <summary>Whether a program started now goes under it: false for one that is started directly (it books its own work, or is an agent).</summary>
     bool Takes(string command, IReadOnlyList<string> args);
-    /// <summary>It answered last time it was looked for.</summary>
-    bool Here { get; }
     /// <summary>This host has no tman now. A run it was given may live all the same, so only the user's own start goes past that.</summary>
     bool Missing { get; }
     /// <summary>The name a service's run has: this instance's, so two instances never meet.</summary>

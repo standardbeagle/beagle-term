@@ -10,17 +10,27 @@ vi.mock('svelte', async () => {
 });
 
 type Reply = { ok: boolean; value?: unknown; error?: { message: string; payload?: unknown } };
-const host = vi.hoisted(() => ({ calls: [] as [string, Record<string, unknown>][], answer: (_type: string): unknown => ({ ok: true, value: {} }) }));
+const host = vi.hoisted(() => ({ calls: [] as [string, Record<string, unknown>][], answer: (_type: string, _via?: string): unknown => ({ ok: true, value: {} }) }));
 vi.mock('$lib/stores/rpc', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/stores/rpc')>()),
   tryRequest: (type: string, payload: Record<string, unknown>) => {
     host.calls.push([type, payload]);
-    return Promise.resolve(host.answer(type));
+    return Promise.resolve(host.answer(type, payload.sessionManagerId as string | undefined));
   },
 }));
 vi.mock('$lib/stores/messages', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/stores/messages')>()),
   on: () => () => {}, send: vi.fn(), onConnectionChange: () => () => {}, discardQueued: vi.fn(),
+}));
+
+const links = vi.hoisted(() => ({ all: [] as { connectionKey: string; hostLabel?: string }[] }));
+vi.mock('$lib/stores/host-links.svelte', () => ({
+  hostLinks: { get all() { return links.all; }, routeTo: (h: string) => (h === 'local' ? null : `host:${h}`), onLinked: () => () => {}, onGone: () => () => {} },
+}));
+const shown = vi.hoisted(() => ({ ids: [] as string[] }));
+vi.mock('$lib/stores/show-terminal', () => ({
+  showTerminal: (id: string) => { shown.ids.push(id); return id !== 'gone'; },
+  pressShowTerminal: async (_id: string, show: () => boolean) => (show() ? null : 'It has just ended.'),
 }));
 
 import { mount, unmount, flushSync, tick } from 'svelte';
@@ -41,7 +51,7 @@ async function render(tight = false) {
 const line = () => document.querySelector<HTMLButtonElement>('[data-testid="services-line"]');
 const row = (name: string) => document.querySelector<HTMLElement>(`[data-testid="service-row"][data-name="${name}"]`)!;
 
-beforeEach(() => { host.calls.length = 0; services.reset(); });
+beforeEach(() => { host.calls.length = 0; links.all = []; shown.ids = []; services.reset(); });
 afterEach(async () => { if (mounted) await unmount(mounted); mounted = null; document.body.innerHTML = ''; });
 
 describe('ServicesLine', () => {
@@ -54,8 +64,16 @@ describe('ServicesLine', () => {
   });
 
   it('is not there without services, nor for a daemon that knows none', async () => {
-    host.answer = () => ({ ok: false, error: { message: 'older', payload: { code: 'unsupported' } } });
+    host.answer = () => list([]);
     await render();
+    expect(line()).toBeNull();
+    host.answer = () => list(healthy(2));
+    await services.refresh();
+    await settle();
+    expect(line()).not.toBeNull();
+    host.answer = () => ({ ok: false, error: { message: 'older', payload: { code: 'unsupported' } } });
+    await services.refresh();
+    await settle();
     expect(line()).toBeNull();
   });
 
@@ -78,13 +96,56 @@ describe('ServicesLine', () => {
     expect(row('zz').textContent).toContain('Stopped: keeps crashing');
     expect(row('zz').textContent).toContain('exit 3');
     expect(row('svc-00').textContent).toContain('Started just now');
-    expect(row('lanes').querySelector('button')).toBeNull();
+    expect(row('lanes').querySelector('button')).toBeNull(); // no terminal, and not ours to stop
 
     row('zz').querySelector<HTMLButtonElement>('[data-testid="service-restart"]')!.click();
     await settle();
     row('svc-00').querySelector<HTMLButtonElement>('[data-testid="service-stop"]')!.click();
     await settle();
     expect(host.calls.filter(([t]) => t !== 'service:list')).toEqual([['service:restart', { name: 'zz' }], ['service:stop', { name: 'svc-00' }]]);
+  });
+
+  it('does not wait for a slow host with the services of another', async () => {
+    links.all = [{ connectionKey: 'slow', hostLabel: 'slow' }];
+    let state = 'running';
+    host.answer = (type, via) => {
+      if (via) return new Promise(() => {});
+      if (type === 'service:stop') state = 'stopped';
+      return list([{ ...healthy(1)[0], state, enabled: state === 'running' }]);
+    };
+    await render();
+    line()!.click();
+    await settle();
+    row('svc-00').querySelector<HTMLButtonElement>('[data-testid="service-stop"]')!.click();
+    await settle();
+    expect(row('svc-00').dataset.state).toBe('stopped');
+    expect(row('svc-00').querySelector<HTMLButtonElement>('[data-testid="service-start"]')!.disabled).toBe(false);
+  });
+
+  it('shows a terminal, and says when it cannot', async () => {
+    host.answer = () => list([healthy(1)[0], { ...healthy(1)[0], name: 'over', processId: 'gone' }]);
+    await render();
+    line()!.click();
+    await settle();
+    row('over').querySelector<HTMLButtonElement>('[data-testid="service-show"]')!.click();
+    await settle();
+    expect(row('over').querySelector('[role="alert"]')!.textContent).toBe('It has just ended.');
+    row('svc-00').querySelector<HTMLButtonElement>('[data-testid="service-show"]')!.click();
+    await settle();
+    expect(shown.ids).toEqual(['gone', 'p0']);
+    expect(document.querySelector('[data-testid="services-panel"]')).toBeNull();
+  });
+
+  it('keeps an open list open when its last service goes, and says so', async () => {
+    host.answer = () => list(healthy(1));
+    await render();
+    line()!.click();
+    await settle();
+    host.answer = () => list([]);
+    await services.refresh();
+    await settle();
+    expect(line()).toBeNull();
+    expect(document.querySelector('[data-testid="services-panel"]')!.textContent).toContain('No services are left.');
   });
 
   it('says why a press was refused, beside the service', async () => {

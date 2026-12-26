@@ -1,21 +1,24 @@
 <script lang="ts">
   /**
    * Every service on every connected host, beside the dock and clear of the command bar: how each is doing in its own
-   * words, when it last started, Restart and Stop. Closing it (✕, Escape) ends nothing. One that an outside supervisor
+   * words, when it last started, Show, Restart and Stop. Closing it (✕, Escape) ends nothing. One that an outside supervisor
    * runs is only shown: that supervisor starts and stops it.
    */
   import { onMount, tick } from 'svelte';
   import { portal } from '$lib/actions/portal';
   import { services, type PlacedService, type ServiceAction } from '$lib/stores/services.svelte';
   import { inTrouble, lastStartWords, serviceActions, servicesLine, serviceWords } from '$lib/utils/services';
+  import { pressShowTerminal, showTerminal } from '$lib/stores/show-terminal';
   import { hostLabelOf } from '$lib/utils/host-name';
 
   interface Props {
     dock: () => DOMRect | undefined;
     onClose: () => void;
+    /** Closes it too, and leaves the keyboard in the terminal that was shown. */
+    onShown: () => void;
   }
 
-  let { dock, onClose }: Props = $props();
+  let { dock, onClose, onShown }: Props = $props();
 
   const LABEL: Record<ServiceAction, string> = { start: 'Start', restart: 'Restart', stop: 'Stop' };
   const manyHosts = $derived(new Set(services.list.map((s) => s.host)).size > 1 || services.list.some((s) => s.host !== 'local'));
@@ -36,6 +39,13 @@
     busy = null;
     await tick();
     if (document.activeElement === el && pressed instanceof HTMLElement && el?.contains(pressed)) pressed.focus({ preventScroll: true });
+  }
+
+  async function show(service: PlacedService, id: string) {
+    refused = null;
+    const why = await pressShowTerminal(id, () => showTerminal(id), service.name);
+    if (why) refused = { key: service.key, text: why };
+    else onShown();
   }
 
   const facts = (s: PlacedService): string => [
@@ -94,6 +104,10 @@
           {#if inTrouble(s) && s.lastError}<span class="facts">{s.lastError}</span>{/if}
           {#if refused?.key === s.key}<span class="refused" role="alert">{refused.text}</span>{/if}
         </div>
+        {#if s.processId}
+          {@const id = s.processId}
+          <button type="button" data-testid="service-show" aria-label="Show the terminal of {s.name}" onclick={() => void show(s, id)}>Show</button>
+        {/if}
         {#each serviceActions(s) as action (action)}
           <button type="button" disabled={busy !== null} data-testid="service-{action}" aria-label="{LABEL[action]} {s.name}"
             onclick={() => void press(s, action)}>{LABEL[action]}</button>

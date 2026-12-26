@@ -158,6 +158,8 @@ function createDockStore() {
   let hidden = $state(false);
   /** The user asked to see the rail while it was empty. */
   let openedEmpty = $state(false);
+  /** The rail has room on screen now: neither put away nor empty, and a desktop is open. */
+  let drawn = $state(false);
   /** What the user put in the rail on the active desktop: docked processes and tasks (it shows while there are any, unless hidden). */
   let dockedCount = $state(0);
   const placementListeners = new Set<PlacementListener>();
@@ -859,6 +861,7 @@ function createDockStore() {
     dockedCount = 0;
     hidden = false;
     openedEmpty = false;
+    drawn = false;
     lastDocked.clear();
     focusRequest = null;
     returnTo = null;
@@ -874,6 +877,13 @@ function createDockStore() {
     },
     get visible() {
       return isVisible();
+    },
+    /** Said by the rail: what it cannot show now has its place in the status bar. */
+    get drawn() {
+      return drawn;
+    },
+    setDrawn(next: boolean) {
+      drawn = next;
     },
     /** The user put the rail away (persisted; only the user's own asks bring it back). */
     get hidden() {
