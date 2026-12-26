@@ -72,7 +72,9 @@
     host's binaries in ptyhost/ beside itself, from where PtyHostRouting copies them to a stable
     directory before starting one. Build order only: nothing of the host is loaded into the daemon.
     SelfContained is not passed on, so a self-contained server payload never drags in a second
-    runtime; the host is copied only into framework-dependent outputs, the only ones that run it.
+    runtime; the host is copied only into framework-dependent outputs. A Windows package carries the
+    runtime and runs the host, from a copy outside the package: scripts/publish-windows.ps1 and
+    scripts/build.sh publish it there with a runtime of its own.
   -->
   <ItemGroup>
     <Compile Include="..\BeagleTerm.PtyHost\Protocol\PtyHostProtocol.cs" Link="PtyHost\PtyHostProtocol.cs" />

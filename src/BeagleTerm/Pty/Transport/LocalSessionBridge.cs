@@ -616,8 +616,8 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
     /// Checks (in order):
     ///   1. Sibling SessionServer project's build output (dev: avoids assembly conflicts),
     ///      this binary's own configuration first
-    ///   2. Framework-dependent DLL in app directory (production)
-    ///   3. Self-contained apphost in app directory (production)
+    ///   2. Self-contained apphost in app directory (production)
+    ///   3. Framework-dependent DLL in app directory (production)
     /// </summary>
     internal static string? FindServerBinary()
     {
@@ -645,7 +645,8 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
 
         // Production: DLL alongside the main binary — on Windows, started from the install's server image
         // (ServerImage): a daemon run from the install directory pins it, and an install could then never swap
-        // it with the daemon running, which is what a live upgrade needs.
+        // it with the daemon running, which is what a live upgrade needs. A Windows package carries the runtime too:
+        // ServerImage then names the image's BeagleTerm.SessionServer.exe instead of the dll.
         var dll = Path.Combine(baseDir, "BeagleTerm.SessionServer.dll");
         var apphost = Path.Combine(baseDir, "BeagleTerm.SessionServer");
 
@@ -692,8 +693,9 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
     {
         try
         {
+            // The dll beside an apphost: only the dll carries a version on every platform.
             return FindServerBinary() is { } path
-                ? System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductVersion is { Length: > 0 } v ? v : null
+                ? System.Diagnostics.FileVersionInfo.GetVersionInfo(VersionedFile(path)).ProductVersion is { Length: > 0 } v ? v : null
                 : null;
         }
         catch (Exception ex)
@@ -701,6 +703,13 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
             DiagnosticLog.Log($"[LocalSessionBridge] Could not read the local server's version: {ex.Message}");
             return null;
         }
+    }
+
+    /// <summary>The file that says which version the server at <paramref name="serverPath"/> is: its dll, when there is one.</summary>
+    internal static string VersionedFile(string serverPath)
+    {
+        var dll = Path.Combine(Path.GetDirectoryName(serverPath) ?? "", "BeagleTerm.SessionServer.dll");
+        return File.Exists(dll) ? dll : serverPath;
     }
 
     /// <summary>

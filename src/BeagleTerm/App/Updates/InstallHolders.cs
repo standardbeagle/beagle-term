@@ -28,7 +28,7 @@ internal static class InstallHolders
 
     /// <summary>
     /// Whether <paramref name="pid"/> has a file under <paramref name="installDir"/> loaded. A process that cannot be asked is
-    /// taken to hold it: the user is asked, and it is stopped. The updater does not end it (its program is dotnet.exe, outside
+    /// taken to hold it: the user is asked, and it is stopped. The updater does not end one started through dotnet (its program is outside
     /// the install), so a wrong no would leave the old version in place.
     /// </summary>
     internal static bool Holds(int pid, string installDir, Func<int, IReadOnlyList<string>?> modulesOf, Action<string> log)
