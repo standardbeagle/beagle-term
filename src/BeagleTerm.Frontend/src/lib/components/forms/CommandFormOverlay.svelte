@@ -20,7 +20,9 @@
 
   async function notDone(line: string, what: string) {
     const { desktopStore } = await import('$lib/stores/desktop.svelte');
-    desktopStore.addSystemError(line, `${what}: the session this form was opened for is no longer connected.`);
+    // "Run" was a command the user gave; "Insert" only fills the entry.
+    const say = what === 'Not run' ? desktopStore.addCommandError : desktopStore.addSystemError;
+    say(line, `${what}: the session this form was opened for is no longer connected.`);
   }
 
   function onKey(e: KeyboardEvent) {

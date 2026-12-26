@@ -250,7 +250,7 @@ import type { Execution } from '$lib/types';
    * The confirmation lands in the tab the command was typed into, before the switch.
    */
   function bringTileForward(command: string, ref: TileRef) {
-    desktopStore.addSystemInfo(command, `Foregrounded "${ref.tile.name}"`);
+    desktopStore.addCommandInfo(command, `Foregrounded "${ref.tile.name}"`);
     desktopStore.setActiveDesktop(ref.desktopId);
     desktopStore.foregroundProcess(ref.desktopId, ref.tile.id);
   }
@@ -275,7 +275,7 @@ import type { Execution } from '$lib/types';
     switch (cmd) {
       case '/help': {
         const helpText = slashHelpText();
-        desktopStore.addSystemInfo(command, helpText);
+        desktopStore.addCommandInfo(command, helpText);
         return true;
       }
 
@@ -283,14 +283,14 @@ import type { Execution } from '$lib/types';
       case '/ls': {
         const all = desktopStore.ptyProcesses;
         if (all.length === 0) {
-          desktopStore.addSystemInfo(command, 'No sessions');
+          desktopStore.addCommandInfo(command, 'No sessions');
         } else {
           const lines = all.map((p, i) => {
             const active = p.id === desktopStore.activePtyProcess?.id ? ' *' : '';
             const host = getHostname(p.sessionManagerId) ? ` [${getHostname(p.sessionManagerId)}]` : '';
             return `  ${i}: ${p.name} (${p.state})${host} pid=${p.pid ?? 'N/A'}${active}`;
           });
-          desktopStore.addSystemInfo(command, lines.join('\n'));
+          desktopStore.addCommandInfo(command, lines.join('\n'));
         }
         return true;
       }
@@ -302,25 +302,25 @@ import type { Execution } from '$lib/types';
       case '/detach': {
         const ref = activeTile();
         if (!ref) {
-          desktopStore.addSystemError(command, 'No active PTY session to detach');
+          desktopStore.addCommandError(command, 'No active PTY session to detach');
           return true;
         }
         // Detaching keeps the process running and takes it off screen. A legacy pty:* session
         // is detached in its own id-space; a tile is backgrounded, which is the same act.
         if (ref.tile.sessionId) desktopStore.detachPtySession(ref.tile.sessionId);
         else desktopStore.dockProcess(ref.desktopId, ref.tile.id);
-        desktopStore.addSystemInfo(command, `Detached "${ref.tile.name}"`);
+        desktopStore.addCommandInfo(command, `Detached "${ref.tile.name}"`);
         return true;
       }
 
       case '/attach': {
         if (!rest) {
-          desktopStore.addSystemInfo(command, 'Usage: /attach <name|id>');
+          desktopStore.addCommandInfo(command, 'Usage: /attach <name|id>');
           return true;
         }
         const resolved = resolveTileTarget(desktopStore.desktops, rest);
         if (!resolved.ok) {
-          desktopStore.addSystemError(command, resolved.error);
+          desktopStore.addCommandError(command, resolved.error);
           return true;
         }
         bringTileForward(command, resolved.ref);
@@ -329,34 +329,34 @@ import type { Execution } from '$lib/types';
 
       case '/kill': {
         if (!rest) {
-          desktopStore.addSystemInfo(command, 'Usage: /kill <name|id>');
+          desktopStore.addCommandInfo(command, 'Usage: /kill <name|id>');
           return true;
         }
         const resolved = resolveTileTarget(desktopStore.desktops, rest);
         if (!resolved.ok) {
-          desktopStore.addSystemError(command, resolved.error);
+          desktopStore.addCommandError(command, resolved.error);
           return true;
         }
         // killProcess ends the tile's daemon process (by its session manager), releases its
         // session, and removes the tile.
         desktopStore.killProcess(resolved.ref.desktopId, resolved.ref.tile.id);
-        desktopStore.addSystemInfo(command, `Killed session "${resolved.ref.tile.name}"`);
+        desktopStore.addCommandInfo(command, `Killed session "${resolved.ref.tile.name}"`);
         return true;
       }
 
       case '/rename': {
         if (!rest) {
-          desktopStore.addSystemInfo(command, 'Usage: /rename <new-name>');
+          desktopStore.addCommandInfo(command, 'Usage: /rename <new-name>');
           return true;
         }
         const ref = activeTile();
         if (!ref) {
-          desktopStore.addSystemError(command, 'No active PTY session to rename');
+          desktopStore.addCommandError(command, 'No active PTY session to rename');
           return true;
         }
         if (ref.tile.sessionId) desktopStore.renamePtySession(ref.tile.sessionId, rest);
         else desktopStore.renameProcess(ref.desktopId, ref.tile.id, rest);
-        desktopStore.addSystemInfo(command, `Renamed session to "${rest}"`);
+        desktopStore.addCommandInfo(command, `Renamed session to "${rest}"`);
         return true;
       }
 
@@ -364,12 +364,12 @@ import type { Execution } from '$lib/types';
         const desktopId = desktopStore.activeDesktopId;
         const url = normalizeBrowserAddress(rest);
         if (!desktopId || !url) {
-          desktopStore.addSystemInfo(command, 'Usage: /browser <url>   e.g. /browser localhost:5173');
+          desktopStore.addCommandInfo(command, 'Usage: /browser <url>   e.g. /browser localhost:5173');
           return true;
         }
         browserPanelStore.open(desktopId, url).then(
-          (panel) => desktopStore.addSystemInfo(command, `Opened ${panel.url}`),
-          (e) => desktopStore.addSystemError(command, e instanceof Error ? e.message : 'Could not open the page')
+          (panel) => desktopStore.addCommandInfo(command, `Opened ${panel.url}`),
+          (e) => desktopStore.addCommandError(command, e instanceof Error ? e.message : 'Could not open the page')
         );
         return true;
       }
@@ -395,14 +395,14 @@ import type { Execution } from '$lib/types';
           // /workspace with no args: show connected workspaces
           const connections = ptyStore.workspaceConnections;
           if (connections.size === 0) {
-            desktopStore.addSystemInfo(command, 'No workspace connections. Usage: /workspace user@host');
+            desktopStore.addCommandInfo(command, 'No workspace connections. Usage: /workspace user@host');
           } else {
             const lines: string[] = [];
             connections.forEach((conn, host) => {
               const sessionCount = conn.sessions.length;
               lines.push(`  ${host} (${conn.status}) - ${sessionCount} session${sessionCount !== 1 ? 's' : ''}`);
             });
-            desktopStore.addSystemInfo(command, lines.join('\n'));
+            desktopStore.addCommandInfo(command, lines.join('\n'));
           }
           return true;
         }
@@ -420,7 +420,7 @@ import type { Execution } from '$lib/types';
       }
 
       case '/bg': {
-        desktopStore.addSystemInfo(command, 'PTY sessions are now inline. Use the collapse button to minimize a block.');
+        desktopStore.addCommandInfo(command, 'PTY sessions are now inline. Use the collapse button to minimize a block.');
         return true;
       }
 
@@ -434,7 +434,7 @@ import type { Execution } from '$lib/types';
           const autoSm = activeProc?.sessionManagerId ? sessionManagerStore.getSessionManager(activeProc.sessionManagerId) : undefined;
           const autoHost = autoSm?.connectionKind === 'wsl' ? autoSm.connectionUri ?? undefined : undefined;
           if (!autoHost) {
-            desktopStore.addSystemInfo(command, 'Usage: /doctor <host>\nExample: /doctor workspace://user@host or /doctor wsl://Ubuntu');
+            desktopStore.addCommandInfo(command, 'Usage: /doctor <host>\nExample: /doctor workspace://user@host or /doctor wsl://Ubuntu');
             return true;
           }
           doctorHost = autoHost;
@@ -446,7 +446,7 @@ import type { Execution } from '$lib/types';
           }
           doctorHost = host;
         }
-        desktopStore.addSystemInfo(command, `Running diagnostics for ${doctorHost}...`);
+        desktopStore.addCommandInfo(command, `Running diagnostics for ${doctorHost}...`);
         return true;
       }
 
@@ -464,13 +464,13 @@ import type { Execution } from '$lib/types';
         // The text as typed, not `rest`: that is re-joined from a whitespace split.
         const arg = parseSinglePathArgument(trimmed.slice(cmd.length), 'Usage: /view <filepath>');
         if (!arg.ok) {
-          desktopStore.addSystemInfo(command, arg.error);
+          desktopStore.addCommandInfo(command, arg.error);
           return true;
         }
         // The console the command was typed in, held across the wait for the host's answer.
         const target = desktopStore.captureExecutionTarget();
         void missingFileLine(arg.path, getActiveContext().sessionManagerId).then((missing) => {
-          if (missing) desktopStore.addSystemError(command, missing, target ?? undefined);
+          if (missing) desktopStore.addCommandError(command, missing, target ?? undefined);
           else onViewRequest?.(arg.path, target?.processId);
           flushSync();
         });
@@ -480,7 +480,7 @@ import type { Execution } from '$lib/types';
       case '/db': {
         const arg = parseSinglePathArgument(trimmed.slice(cmd.length), 'Usage: /db <path-to-sqlite-file>');
         if (!arg.ok) {
-          desktopStore.addSystemInfo(command, arg.error);
+          desktopStore.addCommandInfo(command, arg.error);
           return true;
         }
         // Routed to the foreground session — the one this prompt runs commands on — so a WSL/SSH
@@ -489,7 +489,7 @@ import type { Execution } from '$lib/types';
         const ctx = getActiveContext();
         const path = resolveHostPath(arg.path, sessionManagerStore.getCwd(ctx.sessionManagerId));
         if (!path) {
-          desktopStore.addSystemError(command, `Cannot resolve "${arg.path}": the session's working directory is not known yet. Use an absolute path.`);
+          desktopStore.addCommandError(command, `Cannot resolve "${arg.path}": the session's working directory is not known yet. Use an absolute path.`);
           return true;
         }
         onDatabaseRequest?.(path, ctx.sessionManagerId ?? null, ctx.process?.id ?? null);
@@ -500,7 +500,7 @@ import type { Execution } from '$lib/types';
         if (rest) {
           const resolved = resolveTileTarget(desktopStore.desktops, rest);
           if (!resolved.ok) {
-            desktopStore.addSystemError(command, resolved.error);
+            desktopStore.addCommandError(command, resolved.error);
             return true;
           }
           bringTileForward(command, resolved.ref);
@@ -510,7 +510,7 @@ import type { Execution } from '$lib/types';
         // tile with no legacy session id, which is every current one.
         const first = ptyTiles(desktopStore.desktops).find((r) => r.tile.state === 'backgrounded');
         if (!first) {
-          desktopStore.addSystemInfo(command, 'No backgrounded sessions');
+          desktopStore.addCommandInfo(command, 'No backgrounded sessions');
           return true;
         }
         bringTileForward(command, first);
@@ -536,12 +536,12 @@ import type { Execution } from '$lib/types';
         });
         if (!result) return false;
         if (!result.ok) {
-          desktopStore.addSystemError(command, result.error, target ?? undefined);
+          desktopStore.addCommandError(command, result.error, target ?? undefined);
           return true;
         }
         const { type: msgType, ...payload } = result.payload;
         const verb = cmd === '/download' ? 'Download' : cmd === '/upload' ? 'Upload' : 'Sync';
-        desktopStore.addSystemInfo(command, `${verb}ing...`, target ?? undefined);
+        desktopStore.addCommandInfo(command, `${verb}ing...`, target ?? undefined);
         followTransfer(command, verb, msgType, payload, target ?? undefined);
         return true;
       }
@@ -558,25 +558,25 @@ import type { Execution } from '$lib/types';
     const smId = proc?.sessionManagerId;
     const eligibilityError = getDropEligibilityError(smId);
     if (eligibilityError) {
-      desktopStore.addSystemInfo(command, eligibilityError, target);
+      desktopStore.addCommandInfo(command, eligibilityError, target);
       return;
     }
     const cwd = sessionManagerStore.getCwd(smId);
     if (!cwd) {
-      desktopStore.addSystemError(command,
+      desktopStore.addCommandError(command,
         "The session's working directory is not known yet. Use /upload <local-path> <remote-path>.", target);
       return;
     }
     const picked = await pickLocalPaths(kind);
     if (!picked.ok) {
-      desktopStore.addSystemError(command, picked.error, target);
+      desktopStore.addCommandError(command, picked.error, target);
       return;
     }
     if (picked.paths.length === 0) {
-      desktopStore.addSystemInfo(command, 'Nothing chosen', target);
+      desktopStore.addCommandInfo(command, 'Nothing chosen', target);
       return;
     }
-    desktopStore.addSystemInfo(command, `Uploading ${picked.paths.length} item${picked.paths.length > 1 ? 's' : ''} to ${cwd}...`, target);
+    desktopStore.addCommandInfo(command, `Uploading ${picked.paths.length} item${picked.paths.length > 1 ? 's' : ''} to ${cwd}...`, target);
     followTransfer(command, 'Upload', 'transfer:uploadTree',
       { localPaths: picked.paths, targetDir: cwd, sessionManagerId: smId }, target);
   }
@@ -650,7 +650,7 @@ import type { Execution } from '$lib/types';
     if (!dir.ok) {
       // In the transcript, under the line that asked: a folder that is not there starts nothing, and says so where the
       // user is looking (a blocking alert took the keyboard from the bar).
-      desktopStore.addSystemError(line, dir.error, target ?? undefined);
+      desktopStore.addCommandError(line, dir.error, target ?? undefined);
       return;
     }
     // The line named the folder, so nothing is asked; it is still the session's latest launch.
@@ -762,7 +762,7 @@ import type { Execution } from '$lib/types';
   async function openPtyTile(command: string, tile: TileArgv, target: ExecutionTarget | null): Promise<void> {
     const desktopId = target?.desktopId ?? desktopStore.activeDesktopId;
     if (!desktopId) {
-      desktopStore.addSystemError(command, 'No desktop to open the tile on');
+      desktopStore.addCommandError(command, 'No desktop to open the tile on');
       return;
     }
     const { sessionManagerId } = getContextFor(target);
@@ -775,7 +775,7 @@ import type { Execution } from '$lib/types';
       ? await launchFrom(target, command.trim().slice('/tile'.length).trim())
       : tile;
     if ('error' in run) {
-      desktopStore.addSystemError(command, run.error, target ?? undefined);
+      desktopStore.addCommandError(command, run.error, target ?? undefined);
       return;
     }
     desktopStore.createPtyProcess(desktopId, run.command, run.args, undefined, {
@@ -792,7 +792,7 @@ import type { Execution } from '$lib/types';
    */
   async function startTaskFromCommand(command: string, task: TaskCommand | string, target: ExecutionTarget | null): Promise<void> {
     if (typeof task === 'string') {
-      desktopStore.addSystemError(command, task);
+      desktopStore.addCommandError(command, task);
       return;
     }
     // Everything after the awaits uses what was captured at the keypress, not whatever is in front.
@@ -800,20 +800,20 @@ import type { Execution } from '$lib/types';
     const { sessionManagerId } = getContextFor(target);
     const cwd = sessionManagerStore.getCwd(sessionManagerId);
     if (!target || !desktopId || !sessionManagerId || !cwd) {
-      desktopStore.addSystemError(command, 'No session to start a task in');
+      desktopStore.addCommandError(command, 'No session to start a task in');
       return;
     }
     // The process it was typed in owns the task: its durable binding to the host (tasks.svelte.ts).
     const started = await taskStore.startFromCwd(desktopId, sessionManagerId, cwd, task.title, task.base, target.processId);
     if ('error' in started) {
-      desktopStore.addSystemError(command, started.error, target);
+      desktopStore.addCommandError(command, started.error, target);
       return;
     }
     // Expanded where it will run: the worktree is the directory a glob in it means.
     const run = await launchFrom(target, task.line, started.task.worktreePath);
     if ('error' in run) {
       // The worktree exists by now: running /task again would cut a second one.
-      desktopStore.addSystemError(command,
+      desktopStore.addCommandError(command,
         `The task's worktree is ready at ${started.task.worktreePath}, but its command was not started: the session this was typed in has ended, so BeagleTerm could not check what the command runs.`, target);
       return;
     }
@@ -861,7 +861,7 @@ import type { Execution } from '$lib/types';
     // The ssh and docker clients, on this tab's host: the argv names the far end, so it cannot be lost.
     const remote = remoteTerminalCommand(command);
     if (remote) {
-      if ('error' in remote) desktopStore.addSystemError(command, remote.error);
+      if ('error' in remote) desktopStore.addCommandError(command, remote.error);
       else createInlinePtyExecution(command, { command: remote.command, args: remote.args }, target);
       return true;
     }
@@ -979,7 +979,7 @@ import type { Execution } from '$lib/types';
   async function startShellCommand(command: string, parsed: ParsedPtyCommand, target: ExecutionTarget | null): Promise<void> {
     const run = await launchFrom(target, stripShellPrefix(command));
     if ('error' in run) {
-      desktopStore.addSystemError(command, run.error, target ?? undefined);
+      desktopStore.addCommandError(command, run.error, target ?? undefined);
       return;
     }
     createInlinePtyExecution(command, { ...parsed, command: run.command, args: run.args }, target);
@@ -1011,7 +1011,7 @@ import type { Execution } from '$lib/types';
       const hint = unknown.suggestions.length
         ? `Did you mean ${unknown.suggestions.join(', ')}?`
         : 'Type / to see available commands.';
-      desktopStore.addSystemError(command, `Unknown command: ${unknown.name}. ${hint}`);
+      desktopStore.addCommandError(command, `Unknown command: ${unknown.name}. ${hint}`);
       return true;
     }
 
@@ -2010,8 +2010,8 @@ import type { Execution } from '$lib/types';
     const added = addToActiveConsole(other);
     if (!added) return false;
     void added.then((r) => {
-      if ('message' in r) desktopStore.addSystemError(command, r.message);
-      else desktopStore.addSystemInfo(command, `Connecting to ${other.label} in the background. A command you run now waits for it.`);
+      if ('message' in r) desktopStore.addCommandError(command, r.message);
+      else desktopStore.addCommandInfo(command, `Connecting to ${other.label} in the background. A command you run now waits for it.`);
     });
     return true;
   }
@@ -3127,11 +3127,11 @@ import type { Execution } from '$lib/types';
       {#if browserInFront}<BrowserHost processId={foregroundId!} {desktopId} />{/if}
       {#if viewerInFront}<ViewerHost processId={foregroundId!} />{/if}
       {#if panelInFront}<PanelHost processId={foregroundId!} />{/if}
-      {#if cliPlan && cliPlan.earlier.length > 0 && !listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
+      {#if cliPlan && cliPlan.earlier.length > 0 && !listAtTop}{@render earlierFold(cliPlan.earlierCommands)}{/if}
       <!-- A terminal tile with panels beside it has the pane, as in a split: its tab is not a card in a transcript. -->
       {#each cliRowsShown as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked,
         !parked && cliRowsShown.length === 1 && !!desktopId && paneTabs.hasTabs(desktopId, processId) && fillsPane(processId, execution), processId)}{/each}
-      {#if cliPlan && cliPlan.earlier.length > 0 && listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
+      {#if cliPlan && cliPlan.earlier.length > 0 && listAtTop}{@render earlierFold(cliPlan.earlierCommands)}{/if}
       {#if listAtTop}{@render paneNotices()}{/if}
       {#if !agentInFront && !browserInFront && !viewerInFront && !panelInFront && renderedExecutions.length === 0}
         {#if startPageShown}

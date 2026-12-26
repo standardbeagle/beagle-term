@@ -64,6 +64,8 @@ export interface ListPlan<T> {
   rows: T[];
   /** Folded under `▸ N earlier commands` (shown only when the user has not opened the fold). */
   earlier: T[];
+  /** The commands among `earlier`: what the fold's label counts. */
+  earlierCommands: number;
   /** Finished rows shown collapsed. */
   collapsed: Set<string>;
   /** Two or more machines: every row shows its machine. */
@@ -73,9 +75,9 @@ export interface ListPlan<T> {
 /**
  * The list's shape:
  * - a finished row collapses once a newer command has started, unless the user opened it; the newest finished one
- *   stays open until then;
+ *   stays open until then. A message from the app (`Execution.notice`) is not a command;
  * - a failed row collapses like any other but keeps its tail (`failureTail`);
- * - past {@link EARLIER_FOLD_AFTER} finished rows on the far side of the oldest live one, the oldest go under the
+ * - past {@link EARLIER_FOLD_AFTER} finished commands on the far side of the oldest live one, the oldest go under the
  *   Earlier fold;
  * - nothing live is ever collapsed or folded.
  */
@@ -89,7 +91,7 @@ export function planList<T extends { execution: Execution }>(
   for (let i = 0; i < ordered.length; i++) {
     const e = ordered[i].execution;
     if (!isFinished(e) || userOpened.has(e.id)) continue;
-    const newerStarted = ordered.slice(i + 1).some((r) => !!r.execution.startTime);
+    const newerStarted = ordered.slice(i + 1).some((r) => !r.execution.notice && !!r.execution.startTime);
     if (newerStarted) collapsed.add(e.id);
   }
 
@@ -99,8 +101,10 @@ export function planList<T extends { execution: Execution }>(
     const firstLive = ordered.findIndex((r) => !isFinished(r.execution));
     const head = firstLive < 0 ? ordered : ordered.slice(0, firstLive);
     const finishedHead = head.filter((r) => isFinished(r.execution));
-    if (finishedHead.length > EARLIER_FOLD_AFTER) {
-      const fold = new Set(finishedHead.slice(0, finishedHead.length - EARLIER_FOLD_AFTER).map((r) => r.execution.id));
+    const commands = finishedHead.filter((r) => !r.execution.notice);
+    if (commands.length > EARLIER_FOLD_AFTER) {
+      const firstKept = finishedHead.indexOf(commands[commands.length - EARLIER_FOLD_AFTER]);
+      const fold = new Set(finishedHead.slice(0, firstKept).map((r) => r.execution.id));
       earlier = ordered.filter((r) => fold.has(r.execution.id));
       kept = ordered.filter((r) => !fold.has(r.execution.id));
     }
@@ -112,6 +116,7 @@ export function planList<T extends { execution: Execution }>(
   return {
     rows: opts.entryAtTop ? [...kept].reverse() : kept,
     earlier,
+    earlierCommands: earlier.filter((r) => !r.execution.notice).length,
     collapsed,
     machineColumn: machines.size > 1
   };

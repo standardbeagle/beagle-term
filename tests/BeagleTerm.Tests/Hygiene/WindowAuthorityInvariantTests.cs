@@ -52,6 +52,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "backlog.add: whose hold it is, so that an agent can't let go on what the user held back"),
         [Ss + "Backlog/BacklogRpcHandler.cs::var (outcome, item) = Service.Update(id, priority, title, prompt, client.IsWindow);"] =
             (Needs.Any, "backlog.update: an agent must not drop the user's open question with another task"),
+        [Ss + "Capabilities/GitRpcHandler.cs::if (!CallerIdentity.Of(client, request).IsWindow)"] =
+            (Needs.Any, "git.history edit/goto/apply/goback/forget: the user's draft and branch are the user's to change, from any of their windows; an agent is refused"),
         // ---- local window only ------------------------------------------------------------------
         [Ss + "Secrets/SecretRpcHandler.Backup.cs::var windows = _clients?.Values.Where(c => c.IsLocalWindow).ToArray() ?? [];"] =
             (Needs.Local, "who is told that the vault changed (without a name): the windows on this computer lend its secrets to the other hosts"),
