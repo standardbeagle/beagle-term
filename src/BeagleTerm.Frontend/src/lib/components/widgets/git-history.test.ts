@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   asItIs, barCells, extractHistory, fateText, findCommits, foldRuns, hasColumns, isRun, layout, outcomeText, refusalText, textsOf, title, type HistoryPreview,
 } from './git-history';
-import { applyRefusalText, blockedText } from './history-apply';
+import { appliedText, applyRefusalText, blockedText, extractApplied, type Applied } from './history-apply';
 
 const row = (hash: string, outcome: string, extra: Record<string, unknown> = {}) =>
   ({ hash, subject: hash, author: 'A', outcome, conflictFiles: [], branches: [], onRemote: false, ...extra });
@@ -10,7 +10,22 @@ const make = (extra: Record<string, unknown>): HistoryPreview =>
   extractHistory({ branch: 'feature', onto: 'main', newOnBase: 2, commitCount: 3, rows: [], ...extra })!;
 const cell = (p: HistoryPreview, id: string) => barCells(p).find((c) => c.id === id)?.value;
 
+describe('appliedText', () => {
+  it('says when the remembered answers could not be saved', () => {
+    const reply = { branch: 'feature', restorePoint: 'r', commitsBefore: 1, commitsAfter: 1 };
+    const said = (extra: object) => appliedText(extractApplied({ ...reply, ...extra }) as Applied, false);
+    expect(said({})).toBe('Applied to feature: 1 commit.');
+    expect(said({ answersNotSaved: true })).toContain('your remembered answers could not be saved');
+  });
+});
+
 describe('extractHistory', () => {
+  it('leaves out the wish to be asked for a host that would refuse it', () => {
+    const answers = [{ path: 'a', take: 'ask' }, { path: 'b', take: 'below' }];
+    expect(make({ answers }).plan.answers!.map((a) => a.path)).toEqual(['b']);
+    expect(make({ answers, canRemember: true }).plan.answers).toHaveLength(2);
+  });
+
   it('is null before a reply', () => expect(extractHistory({})).toBeNull());
 
   it('never shows an outcome it does not know as a clean one', () => {
@@ -157,6 +172,9 @@ describe('long branches', () => {
 
   it('never hides a conflict, a changed commit or a move', () => {
     expect(foldRuns(layout(long((n) => (n === 'c6' ? 'conflict' : 'same'))), none).after).toHaveLength(20);
+    const answered = long();
+    answered.rows.find((r) => r.hash === 'c6')!.answered = [{ path: 'a', base: null, belowHash: null, commitHash: null, take: 'below', text: null }];
+    expect(foldRuns(layout(answered), none).after).toHaveLength(20);
     const steps = names.map((n) => [n]);
     const moved = long(undefined, { steps: [steps[1], steps[0], ...steps.slice(2)] });
     expect(lines(foldRuns(layout(moved), none).after)).toEqual([...newest, 'c12…c3', 'c1', 'c2']);
