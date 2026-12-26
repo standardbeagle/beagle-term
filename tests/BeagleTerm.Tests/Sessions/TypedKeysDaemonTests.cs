@@ -282,6 +282,73 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
         Assert.NotEqual(first, managed.TypingPlace("block-1"));
     }
 
+    /// <summary>A terminal whose screen shows a dialog all the time, whatever is reported, and that prints once more when <paramref name="more"/> is there.</summary>
+    private static async Task<(DaemonWireClient Window, string Id, ManagedProcess Managed, string Place)> StartDialogAsync(Daemon server, TestTempDir temp, string more)
+    {
+        var shown = Path.Combine(temp.Path, "shown");
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-c",
+            "stty -echo; until [ -e \"$0\" ]; do sleep 0.05; done; printf 'a dialog'; until [ -e \"$1\" ]; do sleep 0.05; done; printf ', another'; sleep 30",
+            shown, more);
+        Assert.True(server.ProcessHandlerForTests.TryGetLiveProcess(id, out var managed));
+        managed.MatchPrompt = (_, _, _) => new ActivityClassifier.Verdict(ActivityClassifier.NeedsInput, "Do you want to proceed?");
+        await File.WriteAllTextAsync(shown, "");
+        return (window, id, managed, await UntilAsksAsync(window, id, "a dialog"));
+    }
+
+    /// <summary>Claude says "working" between two permission questions, and the screen was never seen without a dialog.</summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheNextQuestion_IsAnotherPlace_WhenWorkWasReportedBetweenTheTwo(bool answeredHere)
+    {
+        SkipUnlessLinux();
+        using var temp = TestTempDir.Create("work");
+        var more = Path.Combine(temp.Path, "more");
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id, managed, first) = await StartDialogAsync(server, temp, more);
+        await using var _ = window;
+        void Says(string state, string source, string? evidence = null) => managed.ReportLifecycle(state, source, evidence, DateTime.UtcNow);
+
+        Says(ActivityClassifier.NeedsInput, "hook:PermissionRequest", "Permission: Bash");
+        Assert.Equal(first, managed.TypingPlace("block-1"));
+        if (answeredHere) Assert.Equal(1, TypedOf(await TypeAsync(window, id, "1", 1, place: first)).GetProperty("through").GetInt64());
+        Says(ActivityClassifier.Working, "hook:PostToolUse");
+        Says(ActivityClassifier.Working, "hook:PreToolUse");
+        // A reminder of the first one, late: it is no other question.
+        if (!answeredHere) Says(ActivityClassifier.NeedsInput, ManagedProcess.NotificationHookSource, "Claude needs your permission to use Bash");
+        Says(ActivityClassifier.Working, "hook:PreToolUse");
+        Assert.Equal(ActivityClassifier.NeedsInput, managed.HandedState);
+        Assert.Equal(first, managed.TypingPlace("block-1"));
+        if (!answeredHere)
+        {
+            await File.WriteAllTextAsync(more, "");
+            await UntilPrintedAsync(window, id, ", another");
+        }
+
+        Says(ActivityClassifier.NeedsInput, "hook:PermissionRequest", "Permission: Bash");
+        Assert.NotEqual(first, managed.TypingPlace("block-1"));
+        Assert.Equal("typed-elsewhere", CodeOf(await TypeAsync(window, id, "1", answeredHere ? 2 : 1, place: first)));
+    }
+
+    /// <summary>A key ended what was reported, the screen still shows a dialog, and the same words are reported again.</summary>
+    [SkippableFact]
+    public async Task TheNextReport_IsAnotherPlace_OnceAKeyAnsweredTheFirst()
+    {
+        SkipUnlessLinux();
+        using var temp = TestTempDir.Create("report");
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id, managed, first) = await StartDialogAsync(server, temp, Path.Combine(temp.Path, "more"));
+        await using var _ = window;
+
+        managed.ReportActivity(ActivityClassifier.NeedsInput, "Go on?", DateTime.UtcNow);
+        Assert.Equal(first, managed.TypingPlace("block-1"));
+        Assert.Equal(1, TypedOf(await TypeAsync(window, id, "1", 1, place: first)).GetProperty("through").GetInt64());
+        Assert.Equal(ActivityClassifier.NeedsInput, managed.HandedState);
+        Assert.Equal(first, managed.TypingPlace("block-1"));
+        managed.ReportActivity(ActivityClassifier.NeedsInput, "Go on?", DateTime.UtcNow);
+        Assert.NotEqual(first, managed.TypingPlace("block-1"));
+    }
+
     /// <summary>The dialog is known before its hook arrives: that hook says nothing new.</summary>
     [SkippableFact]
     public async Task AHookThatArrivesAfterItsQuestionIsKnown_IsTheSameQuestion()

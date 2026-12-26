@@ -422,7 +422,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private readonly object _activityLock = new();
     private long _activityForTicks = -1;
     /// <summary>Reads a screen (<see cref="ActivityClassifier.MatchPrompt"/>). Test seam.</summary>
-    internal Func<string?, string?, string?, ActivityClassifier.Verdict> MatchPrompt { get; init; } = ActivityClassifier.MatchPrompt;
+    internal Func<string?, string?, string?, ActivityClassifier.Verdict> MatchPrompt { get; set; } = ActivityClassifier.MatchPrompt;
     private ActivityClassifier.Verdict _activityMatch = ActivityClassifier.Verdict.UnknownVerdict;
     private string? _activityForProgram;
     // The last verdict the screen classifier gave (never a reported one): a prompt that is still on
