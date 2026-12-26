@@ -55,7 +55,7 @@
   import { connectionStore, formatFailureReason, processConnectionKey } from '$lib/stores/connection.svelte';
   import NodeRow from './NodeRow.svelte';
   import HostNoteRow from './HostNoteRow.svelte';
-  import {
+  import { asksFirst,
     hostLabelOf,
     hostNote,
     hostReconnect,
@@ -544,8 +544,9 @@
     onMenu?.(x, y, hostMenuItems(row.desktopId, row.hostKey, row.note));
   }
 
-  /** Enter on a host note: its first act, unless that act is already running. */
+  /** Enter on a host note: its first act, unless that act is already running; its menu when the user has to choose. */
   function runPrimary(row: Extract<Row, { kind: 'host' }>) {
+    if (asksFirst(row.note)) { openHostMenu(row); return; }
     const primary = row.note.acts[0];
     if (primary && !primary.disabled) hostAct(row.desktopId, row.hostKey, primary.act);
   }

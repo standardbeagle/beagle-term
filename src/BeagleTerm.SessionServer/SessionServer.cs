@@ -589,6 +589,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             && !_holderScanDue && NothingLeft && _heldElsewhere.IsEmpty;
         _messageHandler.Settled = _noticeHandler.Store.Settled = follow.Settled;
         _messageHandler.StillRunning = () => LeftRunning.StillRunning;
+        _messageHandler.Hold = _noticeHandler.Hold = new TakeOverHold { Leaving = () => Volatile.Read(ref _upgrading) == 1 || Volatile.Read(ref _disposed) == 1 };
         follow.OnSettled = () =>
         {
             _messageHandler.StartDeliveries();
@@ -596,6 +597,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             _noticeHandler.Store.PutAwayReadQuestions();
             // A terminal that ended while no daemon ran, or before this rule: what it asked is told so now.
             foreach (var pid in _noticeHandler.Store.GonePosters()) PosterGone(pid);
+            // What the user put off until a time that passed while no daemon ran.
+            _noticeHandler.Store.WakeDue();
         };
         void PosterGone(string pid)
         {
@@ -1141,14 +1144,15 @@ public sealed partial class SessionServer : IAsyncDisposable
             // Not terminals, cut off all the same: PowerShell commands still running, and agent chats.
             () => [.. _smHandler.RunningWork(), .. _acpHandler.LiveChats()],
             // What a live upgrade would hand over: the plan waits for nothing that keeps running (LiveUpgradeReadiness).
-            ReadinessForLiveUpgrade, _hostNotices.Shutdown, moved => SaveBeforeUpdateAsync(moved)), ledger: ledger);
+            ReadinessForLiveUpgrade, _hostNotices.Shutdown, moved => SaveBeforeUpdateAsync(moved),
+            () => _restartScreens.IsWanted, SavesTextOf), ledger: ledger);
         // A plan lives only in its daemon's memory: a shutdown notice an earlier daemon left behind is about one that is over.
         _hostNotices.ClearStale();
         _shutdownHandler = new Shutdown.ShutdownRpcHandler(_shutdown);
         // A pending upgrade (or any shutdown plan) holds every chat's prompt queue at turn end, so a busy queue
         // never starves it; the queue drains when the plan is cancelled. Read through the field: tests swap it.
-        _acpHandler.UpgradeHolds = () => _shutdown?.HasPlan == true;
-        _processHandler.QueueUpgradeHolds = () => _shutdown?.HasPlan == true;
+        _acpHandler.UpgradeHolds = () => _shutdown?.HoldsQueues == true;
+        _processHandler.QueueUpgradeHolds = () => _shutdown?.HoldsQueues == true;
         _processHandler.Bus = _events;
         _operationHandler.Bus = _events;
         _messageHandler.Bus = _events;
@@ -1557,9 +1561,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A chat started in a project (acp.create {project}) starts where the project's terminals do.
         _acpHandler.ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key));
         var dir = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
-        // Off until the window can show it (docs/design/backlog/READY.md): an item that waits for a plan must not look stuck.
-        var plansFirst = Environment.GetEnvironmentVariable("BEAGLE_BACKLOG_PLANS") == "on";
-        var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), plansFirst: plansFirst)
+        // This host's own choice (backlog.kdl); without one no plans, two agents at once.
+        var (plansFirst, maxRunning) = Backlog.BacklogSettings.Read(dir, Environment.GetEnvironmentVariable, m => ServerLog.Log(m, "backlog"));
+        var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), maxRunning: maxRunning, plansFirst: plansFirst)
         {
             Main = plansFirst ? new Backlog.BacklogMain() : null,
             BranchesOf = item => item.ProcessId is { } pid
@@ -1913,6 +1917,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             _follow.Freeze();
             _messageHandler.Mailboxes.KeepAll();
         }
+        _noticeHandler.Store.StopAlarm();
         // A daemon that handed its terminals on must not write its now-empty session list over the
         // one its successor keeps (docs/design/live-upgrade.md).
         if (!HandedOver)
@@ -2697,6 +2702,11 @@ public sealed partial class SessionServer : IAsyncDisposable
     private async Task ChooseShutdownAsync(string action, Shutdown.ShutdownNotice plan)
     {
         if (action == Posts.HostNotices.ActCancel) { _shutdown.Cancel(plan.Id, "window", null); return; }
+        if (plan.Question is { } asked && action == Posts.HostNotices.ActGoOn(asked))
+        {
+            await _shutdown.GoOnWithoutAsync(plan.Id, [.. asked.Shells.Select(t => t.ProcessId)]).ConfigureAwait(false);
+            return;
+        }
         if (action is not (Posts.HostNotices.ActNow or Posts.HostNotices.ActIdle)) return;
         // Never starts a plan: a press that lands after the plan ended does nothing.
         if (_shutdown.Current() is not { State: Shutdown.ShutdownPlanner.StatePending } current || current.Id != plan.Id) return;
@@ -3038,6 +3048,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
         // Before anything is taken down: a hand-over under way decides whose the terminals are.
         await HandoverDecidedAsync().ConfigureAwait(false);
+        _noticeHandler.Store.StopAlarm();
         _messageHandler.StopDeliveries();
 
         _acceptCts?.Cancel();

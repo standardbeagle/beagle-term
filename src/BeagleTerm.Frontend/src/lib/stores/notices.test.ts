@@ -519,4 +519,49 @@ describe('a listing older than a change', () => {
     await settle();
     expect(mockTryRequest.mock.calls.filter(([m]) => m === 'post:list')).toHaveLength(1);
   });
+
+  describe('snooze', () => {
+    const until = Date.parse('2026-12-02T09:00:00Z');
+    const ask = { question: { options: [], recommended: [], multiple: false, freeText: true }, answerable: true, needsYou: true, cleared: false, snoozable: true };
+
+    it('takes a question off the lists at once, and lists it under what was put off', async () => {
+      await listed('sm', null, [wire('later', ask), wire('a', ask), wire('old', { ...ask, snoozable: undefined })]);
+      mockTryRequest.mockResolvedValue({ ok: true, value: {} });
+      const all = notices.forProject('origin:github.com/acme/app');
+      const by = (id: string) => all.find((n) => n.id === id)!;
+
+      // A daemon that knows no snooze offers none, and is asked for none.
+      expect(await notices.snooze([by('later'), by('old')], until + 60_000)).toBeNull();
+      await notices.snooze([by('a')], until);
+      expect(mockTryRequest).toHaveBeenCalledWith('post:snooze', { sessionManagerId: 'sm', ids: ['later'], until: '2026-12-02T09:01:00.000Z' });
+      expect(notices.snoozed.map((n) => [n.id, n.needsYou, n.cleared, n.readAt !== null])).toEqual([['a', false, true, true], ['later', false, true, true]]);
+      expect(notices.listsFor('origin:github.com/acme/app').current.map((n) => n.id)).toEqual(['old']);
+
+      await notices.snooze([notices.snoozed[0]], null);
+      expect(mockTryRequest).toHaveBeenLastCalledWith('post:snooze', { sessionManagerId: 'sm', ids: ['a'], until: null });
+      expect(notices.snoozed.map((n) => n.id)).toEqual(['later']);
+
+      // "Mark read" says it is not to come back.
+      await notices.clear(notices.snoozed);
+      expect(notices.snoozed).toEqual([]);
+    });
+
+    it('stands where it did when the daemon refuses', async () => {
+      await listed('sm', null, [wire('a', ask)]);
+      mockTryRequest.mockResolvedValue({ ok: false, error: { message: 'That time has passed. Pick a later one' } });
+      expect(await notices.snooze(notices.forProject('origin:github.com/acme/app'), until)).toContain('has passed');
+      expect(notices.snoozed).toEqual([]);
+      expect(notices.forProject('origin:github.com/acme/app')[0]).toMatchObject({ readAt: null, cleared: false, needsYou: true });
+    });
+
+    it('keeps what the daemon said when only its reply was lost', async () => {
+      await listed('sm', null, [wire('a', ask)]);
+      mockTryRequest.mockImplementation(async () => {
+        await listed('sm', null, [wire('a', { ...ask, needsYou: false, cleared: true, readAt: '2026-12-01T10:00:00Z', snoozedUntil: '2026-12-02T09:00:00Z' })]);
+        return { ok: false, error: { message: 'timed out' } };
+      });
+      await notices.snooze(notices.forProject('origin:github.com/acme/app'), until);
+      expect(notices.snoozed.map((n) => n.id)).toEqual(['a']);
+    });
+  });
 });

@@ -68,6 +68,16 @@ internal sealed class ProjectMessageHandler : IMessageHandler
         register("post:get", p => RelayAsync("post:get", "post.get", p,
             q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id, ["pages"] = true } : null));
         register("post:read", p => RelayAsync("post:read", "post.read", p, ReadArgs));
+        // Until when: the page works out the moment in the user's own time zone; none takes it back. The daemon judges it.
+        register("post:snooze", p => RelayAsync("post:snooze", "post.snooze", p, q =>
+        {
+            if (NoticeSetArgs(q) is not { } args) return null;
+            if (!q.TryGetProperty("until", out var given) || given.ValueKind == JsonValueKind.Null) return args;
+            // Anything else that is no time would read as "back now".
+            if (Str(q, "until", 40) is not { } until) return null;
+            args["until"] = until;
+            return args;
+        }));
         register("post:dismiss", p => RelayAsync("post:dismiss", "post.dismiss", p, q => SetArgs(q, "closed")));
         register("post:action", p => RelayAsync("post:action", "post.action", p,
             ActionArgs));

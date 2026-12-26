@@ -2009,7 +2009,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         try
         {
             outcome = await Input.WriteAsync(managed, command ? InputPayload.Line(DecodedText(data), submit: true)
-                    : InputPayload.Raw(data, turnStart) with { Typist = typist, Answers = AnswersOf(client, request) },
+                    : InputPayload.Raw(data, turnStart) with { Typist = typist, Answers = AnswersOf(client, request), Meant = turn.Meant },
                 command ? InputPolicy.CommandAtPrompt(policy) : policy, caller, cancellationToken);
         }
         catch (OperationCanceledException)
@@ -2028,6 +2028,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         {
             case null:
                 break;
+            case InputRefusalCodes.TypedElsewhere:
+                await turn.RefuseAsync(client, request, managed, InputRefusalCodes.TypedElsewhere, cancellationToken);
+                return;
             case InputOutcome.ReadOnly:
                 // Keystrokes from the window are notifications and get no reply; a request is told why.
                 if (!request.IsNotification)

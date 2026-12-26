@@ -43,7 +43,7 @@ const pageOf = (s: { kind: string; data: Record<string, unknown> | null } | null
 
 function postItem(p: Post, asks: boolean): PanelItem {
   const paged = p.hasHtml || !!p.page || pageOf(p.surface);
-  const what = asks && p.answerable ? askingWhat(p.surface?.data, paged) : paged ? 'page' : 'to read';
+  const what = p.snoozedUntil ? 'snoozed' : asks && p.answerable ? askingWhat(p.surface?.data, paged) : paged ? 'page' : 'to read';
   return {
     key: postItemKey(p), kind: 'post', asks, title: noticeHeadline(p),
     detail: words([p.from.name ?? p.from.agent, p.projectName, what]), what, paged, since: Date.parse(p.updatedAt), post: p
@@ -67,8 +67,11 @@ const unread = (p: Post) => p.state === 'open' && !p.cleared && !p.answerWaits;
 /** Whether an item still wants something of the user: an answer, or to be read. */
 export const wantsUser = (i: PanelItem): boolean => i.asks || (i.kind === 'post' && unread(i.post));
 
-/** `keep`: what the user looked at since the panel opened stays in the list, read or answered, so nothing moves away under them. */
-export function panelItems(asking: readonly QuestionItem[], posts: readonly Post[], keep: (key: string) => boolean): PanelItem[] {
+/**
+ * `keep`: what the user looked at since the panel opened stays in the list, read or answered, so nothing moves away under them. What
+ * they put off goes at once, except while it is the one on screen (`shown`).
+ */
+export function panelItems(asking: readonly QuestionItem[], posts: readonly Post[], keep: (key: string) => boolean, shown: string | null = null): PanelItem[] {
   const out: PanelItem[] = asking.map((q): PanelItem => {
     if (q.kind === 'post') return postItem(q.post, true);
     const row = { key: q.key, title: q.title, since: q.since };
@@ -83,22 +86,30 @@ export function panelItems(asking: readonly QuestionItem[], posts: readonly Post
   const listed = new Set(out.map((i) => i.key));
   for (const p of posts) {
     const key = postItemKey(p);
-    if (!listed.has(key) && ((unread(p) && postSection(p) !== null) || keep(key))) out.push(postItem(p, false));
+    if (!listed.has(key) && ((unread(p) && postSection(p) !== null) || key === shown || (!p.snoozedUntil && keep(key)))) out.push(postItem(p, false));
   }
   return out;
 }
 
 /**
  * The questions that arrived since the last look, of hosts this window had already heard: they open the panel. What a host holds when
- * it is first heard was waiting before, and only counts on the edge.
+ * it is first heard was waiting before, and only counts in the status bar. One that comes back by itself after a snooze arrives again;
+ * one the user woke has been seen.
  */
 export function createArrivals() {
   const seen = new Set<string>();
   const heard = new Set<string>();
+  const putOff = new Set<string>();
   return function arrived(posts: readonly Post[], listed: readonly string[]): Post[] {
     const fresh: Post[] = [];
     for (const p of posts) {
       const as = askedAs(p);
+      if (p.snoozedUntil) {
+        seen.add(as);
+        putOff.add(as);
+        continue;
+      }
+      if (putOff.delete(as) && p.readAt === null) seen.delete(as);
       if (seen.has(as)) continue;
       seen.add(as);
       if (heard.has(p.hostKey)) fresh.push(p);

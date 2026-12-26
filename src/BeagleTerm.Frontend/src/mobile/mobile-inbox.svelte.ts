@@ -1422,6 +1422,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     markRead(p: Post): Promise<string | null> {
       return act(p, 'post:read', { ids: [p.id], clear: true });
     },
+    /** Puts it off until a moment, or brings it back now (null). */
+    snooze(p: Post, until: number | null): Promise<string | null> {
+      return act(p, 'post:snooze', { ids: [p.id], until: until === null ? null : new Date(until).toISOString() });
+    },
     /** Never raise this terminal's asks again, or raise them again. Resolves to the refusal, or null. */
     async ignore(a: TerminalActivity, ignored: boolean, rowKey?: string): Promise<string | null> {
       if (rowKey) setRow(rowKey, { busy: true, error: null });

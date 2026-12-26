@@ -155,7 +155,7 @@ func waitNoticeQuestion(id string, d time.Duration, getenv func(string) string, 
 		return 0, true
 	case "open":
 		if !asJSON {
-			fmt.Fprintln(errOut, "bctl: no answer before the timeout")
+			fmt.Fprintln(errOut, "bctl: no answer before the timeout"+snoozedWords(r.SnoozedUntil, time.Now()))
 		}
 		return exitTimedOut, true
 	default:
@@ -164,6 +164,15 @@ func waitNoticeQuestion(id string, d time.Duration, getenv func(string) string, 
 		}
 		return noticeExitEnded, true
 	}
+}
+
+// snoozedWords is what a wait that ran out adds when the user put the question off: the time in their own form, or nothing.
+func snoozedWords(until string, now time.Time) string {
+	at, err := time.Parse(time.RFC3339, until)
+	if err != nil {
+		return ""
+	}
+	return "; the user snoozed it until " + clockText(at, now)
 }
 
 // roundUnknown: the protocol knows no such round of this terminal's. It answers the same for another terminal's, on purpose;
@@ -209,7 +218,12 @@ func roundWaitWire(r *pqRound, options []noticeOption) (string, error) {
 		b, _ := json.Marshal(out)
 		return string(b), nil
 	case "open":
-		return `{"timedOut":true}`, nil
+		out := map[string]any{"timedOut": true}
+		if r.SnoozedUntil != "" {
+			out["snoozedUntil"] = r.SnoozedUntil
+		}
+		b, err := json.Marshal(out)
+		return string(b), err
 	default:
 		return "", fmt.Errorf("the question was %s", r.State)
 	}

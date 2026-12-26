@@ -87,6 +87,19 @@ const build = (posts: Post[] = [], activity: TerminalActivity[] = []) =>
   buildMobileInbox({ posts, activity, hosts: [], now: NOW });
 
 describe('buildMobileInbox', () => {
+  it('lists what was put off by when it comes back, off Needs you, and its waiting terminal with it', () => {
+    const off = (id: string, hours: number) => asked({
+      id, cleared: true, needsYou: false, readAt: iso(0), snoozable: true, snoozedUntil: new Date(NOW + hours * 3_600_000).toISOString()
+    });
+    const waiting = act({ processId: 'p-claude', state: 'needs-input', evidence: 'Waiting for your answer: Ship the migration?' });
+    const inbox = build([off('later', 20), off('soon', 1), asked({ id: 'here' })], [waiting]);
+    expect(inbox.needs.map((r) => r.key)).toEqual(['post:here']);
+    expect(inbox.snoozed.map((r) => [r.key, r.section])).toEqual([['post:soon', 'snoozed'], ['post:later', 'snoozed']]);
+    expect(build([off('soon', 1)], [waiting]).needs).toEqual([]);
+    const ended = act({ processId: 'p-claude', state: 'idle', outcome: { kind: 'asked', at: NOW, said: 'Ship the migration?' } });
+    expect(build([off('soon', 1)], [ended]).needs).toEqual([]);
+  });
+
   it('lists a question an agent waits on under Needs you, then under Done once answered', () => {
     expect(build([asked()]).needs.map((r) => r.key)).toEqual(['post:n-1']);
 

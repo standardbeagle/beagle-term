@@ -452,16 +452,24 @@ The window shows "not saved" for it rather than losing it silently.
   `one-panel`). Questions, interviews, cards and pages of every terminal and host are one list, the chosen one is
   below it, and there is one way to answer. A question that arrives opens the panel by itself and does nothing else:
   the keyboard stays where it is, and an item that is open stays on screen. × closes it in one press and answers
-  nothing; a tab on the window's edge then says how many wait. Pop out puts the same panel over the window, to be
+  nothing; the count in the status bar says how many wait, and a press on it (or on ≡ beside it) opens the panel. Pop out puts the same panel over the window, to be
   moved and resized by pointer, touch or arrow keys; it remembers its place and always fits inside the window
   (`utils/floating-rect.ts`). A surface posted with `placement: "overlay"` is shown in the panel too.
+
+  **Snooze** puts any item off: an hour, this evening, tomorrow morning or a picked time, on the reader's own clock
+  (`utils/snooze-choices.ts`, `posts/SnoozeControl.svelte`, the same control on the phone). It leaves Needs you and every
+  count on every device, stands under "Snoozed" in the Inbox (window and phone) with the time it comes back, and can be
+  woken there. The daemon keeps the time with the post (`post.snooze {ids, until}`, `Post.SnoozedUntil`) and brings it
+  back as new, also when the time passed while no daemon ran. A correction by its sender does not wake it; answering,
+  dismissing, withdrawing and "Mark read" end it. A wait on it goes on, and says `snoozedUntil` each time it is asked
+  again. Model [`snoozed-comes-back`](../states/snoozed-comes-back.md).
 
   An interview is never drawn in a pane. The strip (terminal pane and /claude chat), the process's dock card and the
   Inbox carry a button (`InterviewChip`: "Questions · round 2 · 3 to answer" in the needs-you accent, "Sent — waiting
   for the agent", "the agent is working", "summary to confirm"), and each opens it in the panel with the keyboard;
   closing gives the keyboard back to the button. Drafts stay. On a host from before posts the surface itself is the
-  item (`SurfaceCard bare`), with its own Dismiss (`surface:dismiss`); it opens no panel by itself, and the edge tab
-  counts it. An answer that only stands because it was recommended is counted as "recommended answer chosen", not
+  item (`SurfaceCard bare`), with its own Dismiss (`surface:dismiss`); it opens no panel by itself, and the status
+  bar counts it. An answer that only stands because it was recommended is counted as "recommended answer chosen", not
   as answered; Send works either way.
   An option `preview` is the one piece of agent HTML it draws: in a frame sandboxed without
   `allow-scripts` and a CSP allowing inline style and `data:` images only — never a shadow root in

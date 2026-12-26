@@ -106,6 +106,24 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
     internal static RestartScreens In(string directory, string dataDirectory, bool forTests = false) => new(directory, Path.Combine(dataDirectory, SettingsFileName),
         OperatingSystem.IsWindows() ? new DpapiKeyProtector(KeyFileName) : OperatingSystem.IsLinux() && !forTests ? MemoryKeyProtector.ForThisUser() : null, () => OrganizationPolicy.Read(PolicyValue));
 
+    /// <summary>
+    /// Saving is switched on, by the user or by default, and no administrator forbids it. True also while it does not work (no key, a
+    /// setting that cannot be read): whoever left it on expects the text to be there.
+    /// </summary>
+    public bool IsWanted
+    {
+        get
+        {
+            lock (_gate)
+            {
+                if (_protector is null) return false;
+                AskPolicyLocked();
+                AskAgainLocked();
+                return _policy != PolicyAnswer.Off && (OnLocked() || _settingUnreadable);
+            }
+        }
+    }
+
     public SavedScreensState State
     {
         get

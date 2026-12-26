@@ -422,7 +422,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private readonly object _activityLock = new();
     private long _activityForTicks = -1;
     /// <summary>Reads a screen (<see cref="ActivityClassifier.MatchPrompt"/>). Test seam.</summary>
-    internal Func<string?, string?, string?, ActivityClassifier.Verdict> MatchPrompt { get; init; } = ActivityClassifier.MatchPrompt;
+    internal Func<string?, string?, string?, ActivityClassifier.Verdict> MatchPrompt { get; set; } = ActivityClassifier.MatchPrompt;
     private ActivityClassifier.Verdict _activityMatch = ActivityClassifier.Verdict.UnknownVerdict;
     private string? _activityForProgram;
     // The last verdict the screen classifier gave (never a reported one): a prompt that is still on
@@ -487,17 +487,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The one place the state in force changes. Under <c>_activityLock</c>.</summary>
     private void RecordLocked(string state, bool stated = false)
     {
-        if (_handedState == state) return;
+        var had = _handedState;
+        if (had == state) return;
         lock (_answeredBy)
         {
-            if (state == ActivityClassifier.NeedsInput)
-            {
-                _asks++;
-                _answered = 0;
-                _answeredBy.Clear();
-            }
+            if (state == ActivityClassifier.NeedsInput) AnotherQuestionLocked();
             Volatile.Write(ref _handedState, state);
         }
+        // What a daemon before this one handed over is of the state it handed over, which is recorded here first.
+        if (had is not null) (_lastAsk, _reportAsked) = (null, false);
         _activityChanges = new(_activityChanges.All + 1, _activityChanges.Stated + (stated ? 1 : 0));
         SignalActivityChange();
     }
@@ -515,7 +513,56 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     /// <param name="questionOver">A question the daemon held open has just ended. That state is over whatever the unread screen shows:
     /// it is unknown until the next reading, so that another question before it is a change.</param>
-    private void CountStatementLocked(DateTime utcNow, bool questionOver = false)
+    /// <param name="asks">The program has just stated another question than the one it stated last. It changes no state where that one
+    /// was still in force, and a key that waited for it is not for this one all the same (<see cref="TypingPlace"/>).</param>
+    private void CountStatementLocked(DateTime utcNow, bool questionOver = false, bool asks = false)
+    {
+        var before = _asks;
+        RecordStatementLocked(utcNow, questionOver);
+        if (asks && _asks == before && _handedState == ActivityClassifier.NeedsInput) AnotherPlaceLocked();
+        CardOverLocked(utcNow, before);
+    }
+
+    /// <summary>Another question, though the state is needs-input as it was: no change of it tells the window. Under <c>_activityLock</c>.</summary>
+    private void AnotherPlaceLocked()
+    {
+        lock (_answeredBy) AnotherQuestionLocked();
+        _typedEcho?.PlaceMayHaveMoved();
+    }
+
+    // Whether a card's question was open when the state was last recorded. The wait on it may have run out since, and nobody said so.
+    private bool _cardAsked;
+
+    /// <summary>Whether a card's open question has the terminal asking, whatever its program does. Under <c>_activityLock</c>.</summary>
+    private bool CardAsksLocked(DateTime utcNow) => _cardAsked || UserWaitLocked(utcNow).Open;
+
+    /// <summary>
+    /// After the state was recorded: the card's question is over and the terminal still asks, so a dialog came up beside it. What
+    /// was meant for the card's place is not for that one. One the program stated is another place already. Under <c>_activityLock</c>.
+    /// </summary>
+    /// <param name="before">The questions counted before the state was recorded.</param>
+    private void CardOverLocked(DateTime utcNow, long before)
+    {
+        var open = UserWaitLocked(utcNow).Open;
+        var over = _cardAsked && !open;
+        _cardAsked = open;
+        if (over && _asks == before && _handedState == ActivityClassifier.NeedsInput && !HasStatedAskLocked()) AnotherPlaceLocked();
+    }
+
+    /// <summary>Whether the program, or its agent's hook, has stated the question in force: it said nothing else since, and no key has answered it. Under <c>_activityLock</c>.</summary>
+    private bool HasStatedAskLocked() =>
+        (_lastAsk is not null && _lifecycle is { State: ActivityClassifier.NeedsInput } said && AnswersReadLocked <= said.AnswerMark)
+        || SpokenLocked(_pump.LastOutputAt, settle: false).Verdict?.State == ActivityClassifier.NeedsInput;
+
+    /// <summary>Under <c>_activityLock</c> and <c>_answeredBy</c>.</summary>
+    private void AnotherQuestionLocked()
+    {
+        _asks++;
+        _answered = 0;
+        _answeredBy.Clear();
+    }
+
+    private void RecordStatementLocked(DateTime utcNow, bool questionOver)
     {
         if (Model.State == ProcessModelState.Exited || Feed is { IsEnded: true }) return;
         if (UserWaitLocked(utcNow).Open)
@@ -850,6 +897,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // Output within this long of a report is the program drawing the very prompt it reported.
     private static readonly TimeSpan ReportGrace = TimeSpan.FromSeconds(1);
     private (string State, string? Evidence, DateTime At)? _reported;
+    // A report has asked since the state in force became needs-input; it may be settled by now (SettleReported) and the state the same.
+    private bool _reportAsked;
     // The last input that answered nothing (an arrow, a focus event). What the program prints right after it is that
     // key's effect — the choice redrawn one line down — not the program moving on from what it reported.
     // Being resumed counts as one too: what follows is the program drawing itself again.
@@ -879,8 +928,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         lock (_activityLock)
         {
+            // The first one may only say what the screen has shown already; the same words with nothing printed since are the same question.
+            var asks = state == ActivityClassifier.NeedsInput && (_reported is { State: ActivityClassifier.NeedsInput } had
+                ? had.Evidence != evidence || _pump.LastOutputAt > had.At : _reportAsked || CardAsksLocked(now));
             _reported = (state, evidence, now);
-            CountStatementLocked(now);
+            CountStatementLocked(now, asks: asks);
+            _reportAsked |= state == ActivityClassifier.NeedsInput && _handedState == state;
         }
         SignalActivityChange();
     }
@@ -888,6 +941,26 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // The agent's lifecycle, as its own hooks report it (AgentLifecycle): held until the next report, never
     // expired by output or input. Null until the agent reports one; then it is the authority on this terminal.
     private LifecycleReport? _lifecycle;
+
+    // The hook's report that stated the question in force, not a repeat of it. It outlives a "working" that changes no state (the
+    // screen shows a dialog, or was not read since: Claude reports one between any two of its permission questions), and ends
+    // with the state: what a hook asked before that says nothing about the question that is in force now.
+    private LifecycleReport? _lastAsk;
+
+    /// <summary>
+    /// Whether a hook that asks states another question than the one in force. With none stated by a hook yet, the screen may have
+    /// shown its dialog before the hook arrived; but where a card's open question is what the terminal waits for, this one is the
+    /// program's own. Under <c>_activityLock</c>.
+    /// </summary>
+    private bool AsksAnotherLocked(string source, string? evidence, DateTime now) =>
+        _lastAsk is { } had ? !RepeatsLocked(had, source, evidence) : CardAsksLocked(now);
+
+    /// <summary>After a hook's report was counted: remembers the one that stated the question in force. Under <c>_activityLock</c>.</summary>
+    private void RememberAskLocked(bool another)
+    {
+        if (_lifecycle is { State: ActivityClassifier.NeedsInput } && _handedState == ActivityClassifier.NeedsInput && (another || _lastAsk is null))
+            _lastAsk = _lifecycle;
+    }
 
     /// <summary>
     /// The agent's lifecycle hook says where its turn is (<c>hook:Stop</c> → idle, <c>hook:UserPromptSubmit</c> →
@@ -903,8 +976,26 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         int? wakeUps = null, bool? asked = null)
     {
         lock (_activityLock)
-            if (ReportLifecycleLocked(state, source, evidence, now, fired, wakeUps, asked)) CountStatementLocked(now);
+        {
+            var asks = state == ActivityClassifier.NeedsInput && AsksAnotherLocked(source, evidence, now);
+            if (ReportLifecycleLocked(state, source, evidence, now, fired, wakeUps, asked))
+            {
+                CountStatementLocked(now, asks: asks);
+                RememberAskLocked(asks);
+            }
+        }
         SignalActivityChange();
+    }
+
+    /// <summary>
+    /// Whether a hook that asks speaks of the question in force, <paramref name="had"/>: Claude's reminder of the dialog it showed a
+    /// moment ago, or the same words with nothing printed since. Not once a key has answered it. Under <c>_activityLock</c>.
+    /// </summary>
+    private bool RepeatsLocked(LifecycleReport had, string source, string? evidence)
+    {
+        if (had.AnswerMark != Draft.AnswerSeq) return false;
+        var sameWords = had.Source == source && had.Evidence == evidence;
+        return source == NotificationHookSource ? had.Source != source || sameWords : sameWords && !(_pump.LastOutputAt > had.At);
     }
 
     /// <summary>
@@ -1618,7 +1709,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
         verdict = OverUserWaitLocked(WithBackground(verdict, utcNow), utcNow);
         LogTransitionLocked(verdict, source);
-        return HandedLocked(verdict, out changes);
+        var before = _asks;
+        verdict = HandedLocked(verdict, out changes);
+        CardOverLocked(utcNow, before);
+        return verdict;
     }
 
     /// <summary>The feeder said it is done: a statement, though it is recorded by whoever looks first.</summary>
@@ -1921,7 +2015,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             return;
         }
         if (OscSignals.Parse(payload) is not { } signal) return;
-        var statusChanged = false;
+        var (statusChanged, asks) = (false, false);
         lock (_activityLock)
         {
             switch (signal)
@@ -1960,6 +2054,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     // lifecycle statement, held until the next one rather than until the program next prints.
                     if (AgentLifecycle.StateOf(s.Value) is { } lifecycleState)
                     {
+                        asks = lifecycleState == ActivityClassifier.NeedsInput && (_lastAsk is not null || CardAsksLocked(StatusClock.GetUtcNow().UtcDateTime));
                         ReportLifecycleLocked(lifecycleState, "hook:beagle-state", s.Evidence, DateTime.UtcNow);
                         statusChanged = true;
                     }
@@ -1972,6 +2067,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     ReplyToStatusQuery();
                     return;
                 case OscSignals.ProgramStatus { Parsed: ProgramStatusProtocol.Report report }:
+                    // In doubt it is another one: what was printed between the two is not known here.
+                    asks = report.State == ProgramStatusProtocol.Blocked
+                        && (_programStatus.Snapshot.Any(known => known.Record.State == ProgramStatusProtocol.Blocked)
+                            || CardAsksLocked(StatusClock.GetUtcNow().UtcDateTime));
                     statusChanged = _programStatus.Apply(report, StatusClock.GetUtcNow().UtcDateTime);
                     break;
                 case OscSignals.PromptStart:
@@ -1979,7 +2078,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     Volatile.Write(ref _promptMark, Draft.LineSeq);
                     break;
             }
-            if (statusChanged) CountStatementLocked(StatusClock.GetUtcNow().UtcDateTime);
+            if (statusChanged) CountStatementLocked(StatusClock.GetUtcNow().UtcDateTime, asks: asks);
+            if (signal is OscSignals.State) RememberAskLocked(asks);
         }
         // A changed record is pushed on an early tick (bounded by ActivityPublisher.MinNudgeSpacing, which is
         // also what rate-limits anything a record causes outside the terminal).
@@ -2538,9 +2638,26 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// Null when all of it was written; otherwise what was not (<see cref="InputOutcome.ProgramStopped"/>).
     /// </summary>
     /// <param name="answers">The question this answers, when it is a window's automatic reply. Only the first reply to it is written.</param>
-    internal InputOutcome? WriteInput(string base64Data, bool fromUser = false, string? typist = null, AnswerName? answers = null)
+    /// <param name="meant">The only place it may be typed into (<see cref="TypingPlace"/>), for a key that waited. Asked again here,
+    /// with the terminal's input held: what was in front, or asked, when the key was let through may be over.</param>
+    internal InputOutcome? WriteInput(string base64Data, bool fromUser = false, string? typist = null, AnswerName? answers = null, string? meant = null)
     {
-        if (answers is not { } name) return WriteInputUnless(null, base64Data, fromUser, typist);
+        if (answers is not { } name)
+        {
+            if (meant is null || typist is null) return WriteInputUnless(null, base64Data, fromUser, typist);
+            long? began = null;
+            while (true)
+            {
+                var outcome = WriteInputUnless(() => IsStillAt(meant, typist) ? null : InputOutcome.Refused(InputRefusalCodes.TypedElsewhere), base64Data, fromUser, typist);
+                if (outcome is not { Reason: InputOutcome.DraftPresent }) return outcome;
+                // Another input is under way, and what it leaves the program asking is known in a moment.
+                // Counted from here: the wait for the terminal's input to be free is not part of it.
+                began ??= System.Diagnostics.Stopwatch.GetTimestamp();
+                var left = OtherInputWait - System.Diagnostics.Stopwatch.GetElapsedTime(began.Value);
+                if (left <= TimeSpan.Zero || !SpinWait.SpinUntil(() => Volatile.Read(ref _inputsUnderWay) == 0, left))
+                    return InputOutcome.Refused(InputRefusalCodes.TypedElsewhere);
+            }
+        }
         lock (_answeredQuestions)
         {
             if (!_answeredQuestions.Take(name)) return null;
@@ -2560,13 +2677,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
     }
 
+    /// <summary>How long a key that waited lets another input finish before its user is asked where it goes.</summary>
+    private static readonly TimeSpan OtherInputWait = TimeSpan.FromSeconds(1);
+
     private readonly AnsweredQuestions _answeredQuestions = new();
 
     /// <summary>The questions so far, and who has typed how many answering keys since the last one began (<see cref="TypingPlace"/>).</summary>
     private readonly Dictionary<string, long> _answeredBy = new(StringComparer.Ordinal);
     private long _asks, _answered;
 
-    private void ObserveKeys(ReadOnlySpan<byte> bytes, bool fromUser, string? typist)
+    /// <param name="asked">Whether a question was in force before they were written; its program may have read them since.</param>
+    private void ObserveKeys(ReadOnlySpan<byte> bytes, bool fromUser, string? typist, bool asked)
     {
         lock (_answeredBy)
         {
@@ -2574,11 +2695,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (fromUser) Draft.ObserveUser(bytes);
             else Draft.ObserveOther(bytes);
             var answers = Draft.AnswerSeq - before;
+            var own = typist is null ? 0 : _answeredBy.GetValueOrDefault(typist);
+            // Nothing was asked, and it was not they who ended the last question: these are for the program that goes on.
+            var towards = asked || _handedState == ActivityClassifier.NeedsInput || (own > 0 && own == _answered);
             _answered += answers;
-            if (typist is null || answers == 0) return;
+            if (typist is null || answers == 0 || !towards) return;
             // Forgotten, a block's own keys count as another's: it is asked, and nothing goes astray.
             if (_answeredBy.Count >= TypedKeys.MaxTypists && !_answeredBy.ContainsKey(typist)) _answeredBy.Clear();
-            _answeredBy[typist] = _answeredBy.GetValueOrDefault(typist) + answers;
+            _answeredBy[typist] = own + answers;
         }
     }
 
@@ -2626,6 +2750,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (!named) _pump.NoteTyped(bytes);
         // What was in force before the key: a question the program asks in reply to it is a new one, and stays.
         var (reported, records) = ReportedNow();
+        var asked = HandedState == ActivityClassifier.NeedsInput;
         var at = StatusClock.GetUtcNow().UtcDateTime;
         if (WriteBytes(bytes, out var written, typist, refuse) is { } refused) return refused;
         // A key a stopped program never got answered nothing and cleared no line. Pressing it was still an act.
@@ -2644,13 +2769,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var (answers, interrupts) = (Draft.AnswerSeq, Draft.InterruptSeq);
         if (!fromUser)
         {
-            ObserveKeys(bytes, fromUser: false, typist);
+            ObserveKeys(bytes, fromUser: false, typist, asked);
             if (Draft.InterruptSeq != interrupts) _pump.StopWaitingForBacklog();
             SettleReported(reported, records, Draft.AnswerSeq != answers, waits ? at : null);
             return partly;
         }
         var before = Draft.UserInputSeq;
-        ObserveKeys(bytes, fromUser: true, typist);
+        ObserveKeys(bytes, fromUser: true, typist, asked);
         if (Draft.InterruptSeq != interrupts) _pump.StopWaitingForBacklog();
         SettleReported(reported, records, Draft.AnswerSeq != answers, waits ? at : null);
         if (Draft.UserInputSeq == before || UserTyped is not { } typed) return partly;
@@ -2929,15 +3054,23 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>
     /// Whether a key meant for <paramref name="meant"/> may be typed now. A question is only reported once it has stood for a moment;
-    /// one that is on the screen already keeps the key back too.
+    /// one that is on the screen already keeps the key back too. So does one the screen shows beside a card's open question: that card
+    /// has the terminal asking whatever the program draws.
     /// </summary>
     internal bool IsStillAt(string meant, string typist)
     {
         // Nobody has looked since this daemon took the terminal over.
         if (HandedState is null) CurrentActivity(StatusClock.GetUtcNow().UtcDateTime);
         // Read before the place: a question reported in between then changes the place or is found on the screen.
-        var reported = HandedState == ActivityClassifier.NeedsInput;
+        var reported = HandedState == ActivityClassifier.NeedsInput && !OnlyACardAsks();
         return TypingPlace(typist) == meant && (reported || !AsksUnreported());
+    }
+
+    /// <summary>Whether a card's question is open, and the program has stated none of its own.</summary>
+    private bool OnlyACardAsks()
+    {
+        lock (_activityLock)
+            return CardAsksLocked(StatusClock.GetUtcNow().UtcDateTime) && !HasStatedAskLocked();
     }
 
     private bool AsksUnreported()
@@ -3939,6 +4072,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (state.Lifecycle is { } lc && !string.IsNullOrEmpty(lc.State))
                 _lifecycle = new LifecycleReport(lc.State, lc.Source ?? "handover", Clip(lc.Evidence), lc.At, InputCount - Math.Max(0, lc.InputSinceMark), lc.Fired,
                     Draft.AnswerSeq - Math.Max(0, lc.AnswersSinceMark ?? lc.InputSinceMark));
+            if (_lifecycle is { State: ActivityClassifier.NeedsInput }) _lastAsk = _lifecycle;
             _work.Restore(state.Tools?.Select(t => (t.Id, t.What, t.Since)), state.Subagents?.Select(t => (t.Id, t.What, t.Since)),
                 state.LastHookAt, state.TurnEndedAt, state.Announced, state.EndedSubagents?.Select(e => (e.Id, e.At)));
             if (state.SessionEndedAt is { } ended) _sessionEndedAt = ended;

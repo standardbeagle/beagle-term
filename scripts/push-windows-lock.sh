@@ -2,6 +2,7 @@
 #
 #   push_lock_acquire <host> <wait-seconds>   # 0 = held; 1 = timed out or could not reach the host
 #   push_lock_held                            # 0 = still held, as far as this side can tell
+#   push_lock_guard                           # prints the shell line that starts every write on the target
 #   push_lock_release                         # idempotent; push-windows.sh calls it from its EXIT trap
 #
 # Without it two pushes to one machine both `rsync --delete` into the same .incoming folder and the
@@ -19,31 +20,44 @@
 #
 # The script itself never opens the FIFO, so nothing it starts (rsync, the install's ssh) inherits it.
 #
+# The lock and the files go over separate connections, so the one that holds the lock can end while an rsync
+# goes on. Looking at the lock on this side only narrows that gap. So the target decides: every command that
+# writes there, and the install that reads what was written, starts with push_lock_guard, which takes a second lock (<name>.write) for as long as that command
+# lives and then checks that the owner written down is still this push. Whoever takes the main lock writes its own
+# name first and then waits for the write lock once: a write that had begun is over by then, and no later one of
+# the former owner passes its check.
+#
 # Where on the target: /mnt/wsl when the user can write there — WSL2 shares that tmpfs between every
 # distro on the machine, and two distros of one machine install into the same %USERPROFILE% — else
 # ~/.local/state of the distro the push logs into. BEAGLE_PUSH_LOCK_DIR in the target's environment
 # overrides both (the tests use it).
 
 PUSH_LOCK_NAME="beagle-term-push-windows"
-PL_DIR=""; PL_KEEPER=""; PL_HOLDER=""
+PL_DIR=""; PL_KEEPER=""; PL_HOLDER=""; PL_WHO=""
+# On the target: f = the lock file. One line, for push_lock_guard.
+PL_FILE='d="${BEAGLE_PUSH_LOCK_DIR:-}"; if [ -z "$d" ]; then if [ -d /mnt/wsl ] && [ -w /mnt/wsl ]; then d=/mnt/wsl; else d="$HOME/.local/state"; fi; fi; f="$d/'"$PUSH_LOCK_NAME"'.lock"'
 
 push_lock_acquire() {
-    local host="$1" wait="${2:-1200}" owner="$$" said=0 alive deadline remote who
-    who="$(hostname 2>/dev/null || echo '?') pid $$ since $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    local host="$1" wait="${2:-1200}" owner="$$" said=0 alive deadline remote
     PL_DIR=$(mktemp -d) && mkfifo "$PL_DIR/in" || { echo "ERROR: cannot make the push lock's fifo" >&2; return 1; }
+    # The random end keeps two owners apart whatever their machine's name, pid and second.
+    PL_WHO="$(hostname 2>/dev/null || echo '?') pid $$ since $(date -u +%Y-%m-%dT%H:%M:%SZ) ${PL_DIR##*.}"
     remote=$(cat <<REMOTE
-d="\${BEAGLE_PUSH_LOCK_DIR:-}"
-if [ -z "\$d" ]; then
-    if [ -d /mnt/wsl ] && [ -w /mnt/wsl ]; then d=/mnt/wsl; else d="\$HOME/.local/state"; fi
-fi
-f="\$d/$PUSH_LOCK_NAME.lock"
+$PL_FILE
 mkdir -p "\$d" || exit 1
-exec 8>>"\$f" || exit 1
+exec 8>>"\$f" 9>>"\$f.write" || exit 1
 if ! flock -n 8; then
     echo "PUSH_LOCK_WAIT \$(cat "\$f.owner" 2>/dev/null)"
     flock -w $wait 8 || { echo PUSH_LOCK_TIMEOUT; exit 1; }
 fi
-printf '%s\n' '$who' > "\$f.owner"
+was=\$(cat "\$f.owner" 2>/dev/null)
+printf '%s\n' '$PL_WHO' > "\$f.owner" || exit 1
+if ! flock -n 9; then
+    echo "PUSH_LOCK_WAIT \$was"
+    left=\$(($wait - SECONDS)); [ "\$left" -gt 0 ] || left=0
+    flock -w "\$left" 9 || { echo PUSH_LOCK_TIMEOUT; exit 1; }
+fi
+exec 9>&-
 echo PUSH_LOCK_HELD
 read -r _ || true
 REMOTE
@@ -82,11 +96,18 @@ REMOTE
 # The holder is the ssh whose remote shell has the lock: when it has ended, the lock is gone.
 push_lock_held() { [ -n "$PL_HOLDER" ] && kill -0 "$PL_HOLDER" 2>/dev/null; }
 
+# The start of a command on the target that writes there: `ssh host "$(push_lock_guard) && ..."`, and rsync's
+# --rsync-path. What follows keeps fd 9, and with it the write lock, until it ends. The wait is for this push's own
+# last write to be gone, or for a new owner that is just looking.
+push_lock_guard() {
+    printf '%s' "$PL_FILE; exec 9>>\"\$f.write\" && flock -w 60 9 && { [ \"\$(cat \"\$f.owner\")\" = '$PL_WHO' ] || { echo 'another push has the lock now' >&2; false; }; }"
+}
+
 push_lock_release() {
     # Safe under set -e: an already-gone keeper or a holder that exited nonzero is not an error here.
     if [ -n "$PL_KEEPER" ]; then kill "$PL_KEEPER" 2>/dev/null || true; fi
     if [ -n "$PL_HOLDER" ]; then wait "$PL_HOLDER" 2>/dev/null || true; fi
     if [ -n "$PL_DIR" ]; then rm -rf "$PL_DIR"; fi
-    PL_DIR=""; PL_KEEPER=""; PL_HOLDER=""
+    PL_DIR=""; PL_KEEPER=""; PL_HOLDER=""; PL_WHO=""
     return 0
 }

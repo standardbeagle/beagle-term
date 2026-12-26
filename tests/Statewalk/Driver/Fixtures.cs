@@ -21,18 +21,24 @@ static class Fixtures
     }
 
     /// <summary>Finds the drivers. Called before the first request, so that a driver that cannot be found ends the program with its name.</summary>
-    public static void Find()
+    /// <param name="layer">The way into the product the drivers bind (a binder of tests/Statewalk/binders): a driver's <c>const string Layer</c>. None: the daemon's handlers.</param>
+    public static void Find(string? layer = null)
     {
         var found = new Dictionary<string, ConstructorInfo>(StringComparer.Ordinal);
         foreach (var type in typeof(Fixtures).Assembly.GetTypes().Where(t => t is { IsClass: true, IsAbstract: false } && t.IsAssignableTo(typeof(IScenarioDriver))))
         {
-            var fixture = type.GetField("Fixture", BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly)?.GetRawConstantValue() as string
+            if (Const(type, "Layer") != layer) continue;
+            var fixture = Const(type, "Fixture")
                 ?? throw new InvalidOperationException($"{type.Name} drives no model: it needs `public const string Fixture`, the fixture its model names.");
             var make = type.GetConstructor([typeof(string)]) ?? type.GetConstructor([])
                 ?? throw new InvalidOperationException($"{type.Name} needs a public constructor that takes its scenario's directory, or nothing.");
             if (!found.TryAdd(fixture, make))
                 throw new InvalidOperationException($"{type.Name} and {found[fixture].DeclaringType!.Name} both name the fixture '{fixture}'.");
         }
+        if (found.Count == 0) throw new InvalidOperationException($"no driver binds the layer '{layer}'.");
         s_drivers = found;
     }
+
+    private static string? Const(Type type, string name) =>
+        type.GetField(name, BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly)?.GetRawConstantValue() as string;
 }

@@ -17,7 +17,14 @@
   import SettingGroup from './kit/SettingGroup.svelte';
 
   interface Status {
-    tailscale: { state: 'missing' | 'stopped' | 'running'; dnsName: string | null; serving: boolean; url: string | null };
+    tailscale: {
+      state: 'missing' | 'stopped' | 'running';
+      dnsName: string | null;
+      serving: boolean;
+      /** Published, but no web host runs. */
+      unanswered?: boolean;
+      url: string | null;
+    };
     host: {
       running: boolean;
       port: number | null;
@@ -316,6 +323,8 @@
         <dd>
           {#if status.tailscale.serving}
             Published at <code>{status.tailscale.url}</code>
+          {:else if status.tailscale.unanswered}
+            <span data-testid="remote-unanswered">Published at <code>{status.tailscale.url}</code>, but the web host is not running, so phones cannot reach BeagleTerm there. Press Start the web host.</span>
           {:else}
             Not published
           {/if}

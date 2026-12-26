@@ -7,8 +7,9 @@
 #
 # What it proves: two pushes to one host never interleave their sync and install (the second waits,
 # says so, then goes); a push that fails or is interrupted releases the lock; a holder killed with
-# SIGKILL — no trap runs — releases it too; a bounded wait gives up with a clear error; and a push that lost
-# the lock while it synced installs nothing.
+# SIGKILL — no trap runs — releases it too; a bounded wait gives up with a clear error; a push that lost
+# the lock while it synced installs nothing; and what such a push still sends never gets into the package of the
+# push that has the lock now (this one with the real rsync, through the fake ssh).
 set -euo pipefail
 set -m   # each background job its own process group, so a "Ctrl-C" can be sent to one push's group
 
@@ -52,12 +53,14 @@ shift   # the host
 cmd="${*//\/mnt\/fake-profile/$FAKE_HOME/profile}"
 case "$cmd" in
     *USERPROFILE*) echo /mnt/fake-profile ;;
-    "mkdir -p "*) : ;;
     *push-windows-apply.ps1*)
+        # What comes before the search for Windows is real: the check that the push still has the lock.
+        HOME="$FAKE_HOME" BEAGLE_PUSH_LOCK_DIR="$FAKE_HOME/lock" exec bash -c "${cmd%%for s in *}"'
         echo "install-start ${PUSH_TAG:-?}" >> "$LOG"
         sleep "${FAKE_INSTALL_SECS:-1}"
+        if [ -n "${TAKE_FILES:-}" ]; then rm -rf "$FAKE_HOME/installed"; cp -r "$FAKE_HOME/profile/.local/opt/beagle-term.incoming" "$FAKE_HOME/installed"; fi
         echo "install-end ${PUSH_TAG:-?}" >> "$LOG"
-        exit "${FAKE_INSTALL_EXIT:-0}" ;;
+        exit "${FAKE_INSTALL_EXIT:-0}"' ;;
     *) HOME="$FAKE_HOME" BEAGLE_PUSH_LOCK_DIR="$FAKE_HOME/lock" exec bash -c "$cmd" ;;
 esac
 FAKE
@@ -66,7 +69,7 @@ cat > "$work/bin/rsync" <<'FAKE'
 echo "rsync-start ${PUSH_TAG:-?}" >> "$LOG"
 sleep "${FAKE_RSYNC_SECS:-0.5}"
 # The connection that holds the lock is the push's own child, like this one.
-if [ -n "${FAKE_LOSE_LOCK:-}" ]; then kill $(pgrep -P "$PPID" -f beagle-term-push-windows); sleep 0.5; fi
+if [ -n "${FAKE_LOSE_LOCK:-}" ]; then kill $(pgrep -P "$PPID" -f PUSH_LOCK_HELD); sleep 0.5; fi
 echo "rsync-end ${PUSH_TAG:-?}" >> "$LOG"
 FAKE
 chmod +x "$work/bin/ssh" "$work/bin/rsync"
@@ -141,5 +144,62 @@ if PUSH_TAG=A FAKE_LOSE_LOCK=1 push > "$work/a.out" 2>&1; then fail "a push that
 grep -q "lost fakehost's push lock" "$work/a.out" || fail "no clear error for a lost lock: $(cat "$work/a.out")"
 ! grep -q install-start "$LOG" || fail "a push that lost its lock reached the install"
 ok "a push that lost its lock during the sync installs nothing"
+
+# --- 7. the lock is lost while the sync goes on: the next push installs its own files only -------------------
+# The real rsync from here on. Its far side is started by the fake ssh, finds this wrapper on PATH, and A's stands
+# still in the middle of the push, until B installs or 5 seconds have gone by.
+real_rsync="$(PATH="${PATH#"$work/bin:"}" command -v rsync)" || fail "rsync is not installed"
+export real_rsync
+cat > "$work/bin/rsync" <<'FAKE'
+#!/usr/bin/env bash
+if [ "$1" = --server ]; then
+    echo "write-start ${PUSH_TAG:-?}" >> "$LOG"
+    if [ "${PUSH_TAG:-}" = A ] && [ ! -e "$LOG.stood" ]; then
+        : > "$LOG.stood"
+        for _ in $(seq 50); do grep -q "install-start B" "$LOG" && break; sleep 0.1; done
+    fi
+    "$real_rsync" "$@"; rc=$?
+    echo "write-end ${PUSH_TAG:-?}" >> "$LOG"
+    exit "$rc"
+fi
+exec "$real_rsync" "$@"
+FAKE
+export TAKE_FILES=1   # the install takes what is in the folder a moment after it started
+cp -r "$repo" "$work/repo-b"
+for f in one two three; do
+    echo "from A" > "$repo/publish/win-x64/$f"
+    echo "from build B" > "$work/repo-b/publish/win-x64/$f"
+done
+echo "from A" > "$repo/publish/win-x64/only-in-a"
+for f in install-windows verify-package push-windows-apply windows-gui-close windows-appdir-processes; do
+    echo "# A" > "$repo/scripts/$f.ps1"
+    echo "# build B" > "$work/repo-b/scripts/$f.ps1"
+done
+: > "$LOG"
+PUSH_TAG=A push_bg > "$work/a.out" 2>&1 & a=$!; pids+=("$a")
+wait_for "$LOG" "write-start A" 10 || fail "push A never started syncing: $(cat "$work/a.out")"
+kill $(pgrep -P "$a" -f PUSH_LOCK_HELD)   # the connection that holds the lock, not the one that sends
+PUSH_TAG=B FAKE_INSTALL_SECS=3 bash "$work/repo-b/scripts/push-windows.sh" --no-build fakehost > "$work/b.out" 2>&1 \
+    || fail "push B failed: $(cat "$work/b.out")"
+if wait "$a"; then fail "push A reported success without its lock: $(cat "$work/a.out")"; fi
+diff -r "$work/repo-b/publish/win-x64" "$work/home/installed" || fail "push B installed files that are not its own"
+diff -r --exclude='*.sh' --exclude=tests "$work/repo-b/scripts" "$work/home/profile/.local/opt/beagle-term.push-tools" || fail "push B used install scripts that are not its own"
+grep -q "lost fakehost's push lock" "$work/a.out" || fail "no clear error for a lost lock: $(cat "$work/a.out")"
+! grep -q "install-start A" "$LOG" || fail "push A reached the install"
+# Once B writes, A does not write again.
+! awk '/write-start B/ { b = 1 } b && /write-start A/ { found = 1 } END { exit !found }' "$LOG" || fail "push A wrote after push B had begun"
+ok "what a push without its lock still sends is not in the next push's package"
+
+# --- 8. the lock is lost while the install runs: the next push does not change the folder under it ------------
+: > "$LOG"
+PUSH_TAG=A FAKE_INSTALL_SECS=3 push_bg > "$work/a.out" 2>&1 & a=$!; pids+=("$a")
+wait_for "$LOG" "install-start A" 10 || fail "push A never reached the install: $(cat "$work/a.out")"
+kill $(pgrep -P "$a" -f PUSH_LOCK_HELD)
+PUSH_TAG=B bash "$work/repo-b/scripts/push-windows.sh" --no-build fakehost > "$work/b.out" 2>&1 \
+    || fail "push B failed: $(cat "$work/b.out")"
+wait "$a" || fail "push A failed: $(cat "$work/a.out")"
+awk '/install-end A/ { ended = 1 } /write-start B/ && !ended { early = 1 } END { exit early }' "$LOG" || fail "push B wrote while push A installed from the folder"
+diff -r "$work/repo-b/publish/win-x64" "$work/home/installed" || fail "push B installed files that are not its own"
+ok "a push waits for an install that still takes files from the folder"
 
 echo "all push-windows lock tests passed"

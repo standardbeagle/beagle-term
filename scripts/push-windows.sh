@@ -24,7 +24,7 @@
 # (push-windows-lock.sh), so a second push waits for the first to finish installing — up to
 # BEAGLE_PUSH_LOCK_WAIT seconds (1200), then fails having sent nothing — instead of both rsyncing
 # --delete into the same .incoming folder and installing a mix of two builds. The lock covers the
-# target only: the build reads this checkout, so pushes run from one shared checkout still race on it.
+# target only, and the target enforces it for every write (push-windows-lock.sh): the build reads this checkout, so pushes run from one shared checkout still race on it.
 # Push a given commit from a worktree of its own:
 #   wt=$(mktemp -d) && git worktree add --detach "$wt" <commit> && (cd "$wt" && tman push-win <host>); git worktree remove --force "$wt"
 #
@@ -144,21 +144,25 @@ step "Syncing $pkg -> $host:$incoming"
 # check finds the changed files without reading the 460 MB already there (by checksum: 16s on a tablet), and
 # -z compresses what does go. drvfs has no Unix owners or modes, so none are copied.
 deploy_stamp_content_times "$pkg"
-ssh -o BatchMode=yes "$host" "mkdir -p '$incoming' '$tools' && rm -f '$incoming/$PUSH_COMMIT_FILE'"
-rsync -rltz --delete --no-perms --no-owner --no-group --exclude '*.pdb' --exclude "/$PUSH_COMMIT_FILE" --info=stats1 \
+# Each write is let through on the target only while this push has its lock, and the next push waits for one that has
+# begun (push_lock_guard): this push's own look at the lock, below, is too late for what an rsync does meanwhile.
+guard="$(push_lock_guard)"
+# sent <command...>: one write; when it fails because the lock is gone, says that instead of rsync's protocol error.
+lost_lock() { echo "ERROR: lost $host's push lock during the sync; nothing was installed. Push again" >&2; exit 1; }
+sent() { local rc=0; "$@" || rc=$?; [ "$rc" = 0 ] || { push_lock_held || lost_lock; exit "$rc"; }; }
+sent ssh -o BatchMode=yes "$host" "$guard && mkdir -p '$incoming' '$tools' && rm -f '$incoming/$PUSH_COMMIT_FILE'"
+sent rsync --rsync-path="$guard && rsync" -rltz --delete --no-perms --no-owner --no-group --exclude '*.pdb' --exclude "/$PUSH_COMMIT_FILE" --info=stats1 \
     "$pkg/" "$host:$incoming/"
-rsync -rt --no-perms --no-owner --no-group \
+sent rsync --rsync-path="$guard && rsync" -rt --no-perms --no-owner --no-group \
     "$REPO_ROOT/scripts/install-windows.ps1" "$REPO_ROOT/scripts/verify-package.ps1" \
     "$REPO_ROOT/scripts/push-windows-apply.ps1" "$REPO_ROOT/scripts/windows-gui-close.ps1" \
     "$REPO_ROOT/scripts/windows-appdir-processes.ps1" "$host:$tools/"
 
-rsync -t --no-perms --no-owner --no-group "$pkg/$PUSH_COMMIT_FILE" "$host:$incoming/"
+sent rsync --rsync-path="$guard && rsync" -t --no-perms --no-owner --no-group "$pkg/$PUSH_COMMIT_FILE" "$host:$incoming/"
 
-# Without the lock another push may be writing into .incoming too, and a sync can take minutes.
-if ! push_lock_held; then
-    echo "ERROR: lost $host's push lock during the sync; nothing was installed. Push again" >&2
-    exit 1
-fi
+# Without the lock another push may have the folder by now. The install starts with the guard too: it takes the files
+# from the folder, so a push that has the lock next waits until it is done.
+push_lock_held || lost_lock
 step "Installing and restarting on $host"
-ssh -o BatchMode=yes "$host" "$interop; \$PS -NoProfile -ExecutionPolicy Bypass -File \"\$(wslpath -w '$tools/push-windows-apply.ps1')\" -Source \"\$(wslpath -w '$incoming')\" -ExpectInstalled $PC_INSTALLED -ExpectSource $PC_COMMIT 2>&1 | tr -d '\r'; exit \${PIPESTATUS[0]}" |
+ssh -o BatchMode=yes "$host" "$guard || exit 1; $interop; \$PS -NoProfile -ExecutionPolicy Bypass -File \"\$(wslpath -w '$tools/push-windows-apply.ps1')\" -Source \"\$(wslpath -w '$incoming')\" -ExpectInstalled $PC_INSTALLED -ExpectSource $PC_COMMIT 2>&1 | tr -d '\r'; exit \${PIPESTATUS[0]}" |
     while IFS= read -r line; do printf '[%ss] %s\n' "$(step_elapsed)" "$line"; done

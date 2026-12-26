@@ -84,6 +84,21 @@ public sealed class ShutdownRelayRouteTests
         Assert.Equal("server.shutdownStatus", Assert.Single(rig.Bridge.Requests).Method);
     }
 
+    [Fact]
+    public async Task GoingOnWithoutText_NamesThePlanAndTheTerminalsTheUserRead()
+    {
+        var rig = new Rig();
+        rig.Registry.Register("sm-local", new LocalTransportConfig());
+        rig.Bridge.On("server.replaceWithoutText", """{"accepted":true}""");
+
+        var (type, _) = await rig.SendAsync("shutdown:goOn", """{"correlationId":"c4","sessionId":"sm-local","id":"sd-1","processIds":["a","b"]}""");
+
+        Assert.Equal("shutdown:goOn:result", type);
+        var sent = Assert.Single(rig.Bridge.Requests).Params;
+        Assert.Contains("\"id\":\"sd-1\"", sent);
+        Assert.Contains("\"processIds\":[\"a\",\"b\"]", sent);
+    }
+
     // -- Stubs ----------------------------------------------------------------
 
     private sealed class ScriptBridge : ISessionBridge

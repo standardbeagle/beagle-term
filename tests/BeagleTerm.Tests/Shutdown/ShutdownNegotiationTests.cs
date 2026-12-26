@@ -90,6 +90,73 @@ public sealed class ShutdownNegotiationTests
         Assert.True(await Run(d));
     }
 
+    private const string Asks = """{"pending":true,"plan":{"remainingMs":0,"askUnsaved":true,"unsaved":[{"processId":"a"}]}}""";
+
+    /// <summary>The question has no deadline: this side used to replace 30 s after the plan's own.</summary>
+    [Fact]
+    public async Task WhileTheDaemonAsksAboutUnsavedText_NoTimeIsAGoAhead()
+    {
+        var d = new Daemon([Ok("""{"pending":true,"remainingMs":0,"plan":{"askUnsaved":true}}"""),
+            .. Enumerable.Repeat(Ok(Asks), 120), Ok("""{"pending":false,"proceeding":false}""")]);
+        Assert.False(await Run(d));
+        Assert.Equal(122, d.Methods.Count);
+    }
+
+    /// <summary>"When idle", chosen after "now": the plan has no deadline any more, and asks nothing yet.</summary>
+    [Fact]
+    public async Task APlanSwitchedToIdle_IsWaitedForAsLongAsItTakes()
+    {
+        var d = new Daemon([Ok("""{"pending":true,"remainingMs":30000,"plan":{"askUnsaved":true}}"""),
+            .. Enumerable.Repeat(Ok("""{"pending":true,"plan":{"askUnsaved":true,"untilIdle":true,"working":1}}"""), 200),
+            Ok("""{"pending":false,"proceeding":false}""")]);
+        Assert.False(await Run(d));
+    }
+
+    /// <summary>A lost reply says nothing about the plan: the server is asked what it holds.</summary>
+    [Theory]
+    [InlineData("""{"pending":true,"plan":{"askUnsaved":true}}""", false)] // it took it, and was cancelled later
+    [InlineData("""{"pending":false,"proceeding":false}""", false)] // it did not take it
+    [InlineData(null, true)] // it answers nothing at all: replaced, as before
+    public async Task WhenTheReplyToTheAnnouncementIsLost_TheServerSaysWhatItHolds(string? status, bool replaces)
+    {
+        var asked = 0;
+        Task<JsonRpcResponse> Send(string method, object? args, CancellationToken ct)
+        {
+            if (method == "server.announceShutdown" || status is null) throw new IOException("lost");
+            return Task.FromResult(Ok(asked++ == 0 ? status : """{"pending":false,"proceeding":false}"""));
+        }
+        Assert.Equal(replaces, await ShutdownNegotiation.WaitForGoAheadAsync(Send, "r", TimeSpan.FromMilliseconds(1), null, CancellationToken.None));
+    }
+
+    /// <summary>The bridge ends a request that takes too long as cancelled, though nobody cancelled the wait.</summary>
+    [Theory]
+    [InlineData("server.announceShutdown")]
+    [InlineData("server.shutdownStatus")]
+    public async Task ARequestThatTakesTooLong_ReplacesNothing_AndEndsThePlan(string slow)
+    {
+        var methods = new List<string>();
+        Task<JsonRpcResponse> Send(string method, object? args, CancellationToken ct)
+        {
+            methods.Add(method);
+            if (method == slow) throw new TaskCanceledException();
+            return Task.FromResult(Ok(method == "server.announceShutdown" ? """{"pending":true,"remainingMs":30000,"plan":{"id":"sd-1","askUnsaved":true}}"""
+                : """{"pending":false,"proceeding":false}"""));
+        }
+        Assert.False(await ShutdownNegotiation.WaitForGoAheadAsync(Send, "r", TimeSpan.FromMilliseconds(1), null, CancellationToken.None));
+        Assert.Equal(slow == "server.shutdownStatus", methods.Contains("server.cancelShutdown"));
+    }
+
+    /// <summary>The question can be open unseen when the bridge breaks, so from a daemon that may ask silence is no go-ahead.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADaemonThatMayAsk_AndStopsAnswering_IsNotReplaced(bool seen)
+    {
+        var d = new Daemon([Ok("""{"pending":true,"remainingMs":30000,"plan":{"id":"sd-1","askUnsaved":true}}"""), .. seen ? [Ok(Asks)] : Array.Empty<JsonRpcResponse>(), Err()]);
+        Assert.False(await Run(d));
+        Assert.Equal("server.cancelShutdown", d.Methods[^1]); // or it would go on asking for nothing
+    }
+
     /// <summary>The window ends the plan it started when its upgrade does not come, by its id; a plan it only joined is another's.</summary>
     [Theory]
     [InlineData(false)]

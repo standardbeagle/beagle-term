@@ -280,7 +280,7 @@ internal static partial class DeviceGate
         {
             "surface:action", "surface:dismiss",
             "notice:answer", "notice:action", "notice:dismiss", "notice:read",
-            "post:answer", "post:action", "post:dismiss", "post:read",
+            "post:answer", "post:action", "post:dismiss", "post:read", "post:snooze",
             // One choice of the question an agent's own screen shows (process.answerPrompt): less than screen:input, which can
             // type it. The session server checks that the same question still stands there.
             "project:answerPrompt",

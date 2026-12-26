@@ -457,6 +457,9 @@
       {#if inbox.idle.length}
         <InboxSection {store} {focusKey} id="idle" title="Idle" rows={inbox.idle} />
       {/if}
+      {#if inbox.snoozed.length}
+        <InboxSection {store} {focusKey} id="snoozed" title="Snoozed" rows={inbox.snoozed} />
+      {/if}
       <IgnoredTerminals {store} />
     {/if}
   </main>

@@ -197,7 +197,10 @@ test('a phone pairs with a code, is allowed on the desktop, and a revoked phone 
     await expect(phoneFingerprint).toHaveText(/^[0-9A-Z]{4}-[0-9A-Z]{4}$/, { timeout: 15_000 });
     const card = desktop.getByTestId('web-device-approval');
     await expect(card).toBeVisible({ timeout: 15_000 });
-    await expect(desktop.getByTestId('web-device-fingerprint')).toHaveText((await phoneFingerprint.textContent())!);
+    const fingerprint = (await phoneFingerprint.textContent())!;
+    await expect(desktop.getByTestId('web-device-fingerprint')).toHaveText(fingerprint);
+    // This phone's row, whatever other phone an earlier spec left paired.
+    const row = desktop.getByTestId('remote-device').filter({ hasText: fingerprint });
     await desktop.getByTestId('web-device-allow').click();
     await expect(card).toHaveCount(0);
 
@@ -244,7 +247,7 @@ test('a phone pairs with a code, is allowed on the desktop, and a revoked phone 
       for (let at = 0; at < size; at += 1024 * 1024) writeSync(fd, `at ${at}`, at);
       writeSync(fd, 'last!', size);
       closeSync(fd);
-      await desktop.getByTestId('remote-device').filter({ hasText: 'iPhone' }).getByTestId('remote-files').check();
+      await row.getByTestId('remote-files').check();
       await phone.getByTestId('mobile-terminal-card').filter({ hasText: 'node' }).first().tap();
       await phone.getByTestId('terminal-files').tap();
       const sheet = phone.getByTestId('mobile-files-sheet');
@@ -336,7 +339,6 @@ test('a phone pairs with a code, is allowed on the desktop, and a revoked phone 
         })
     );
 
-    const row = desktop.getByTestId('remote-device').filter({ hasText: 'iPhone' });
     await expect(row).toBeVisible({ timeout: 15_000 });
     await row.getByTestId('remote-revoke').click();
     expect(await phone.evaluate(() => (window as any).__closed)).toBe(4403);

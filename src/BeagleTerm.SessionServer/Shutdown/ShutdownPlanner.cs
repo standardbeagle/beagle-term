@@ -20,6 +20,9 @@ internal sealed record ShutdownTerminal(string ProcessId, string? PaneId, string
     /// </summary>
     public bool Chat { get; init; }
 
+    /// <summary>A shell whose text is saved for the one opened in its place (the host's one rule): the only kind a replace asks about.</summary>
+    public bool SavesText { get; init; }
+
     /// <summary>For a <see cref="Chat"/>: its conversation can be resumed (a recorded resume identity).</summary>
     public bool Resumable { get; init; }
 
@@ -110,6 +113,12 @@ internal interface IShutdownHost
     Task<IReadOnlySet<string>> SaveScreensAsync(IReadOnlySet<string>? moved) => Task.FromResult<IReadOnlySet<string>>(new HashSet<string>());
 
     /// <summary>
+    /// Whether what shells show is saved here at all. False when it is switched off, by the user or an administrator: that the text
+    /// goes is known then, and no replace asks about it.
+    /// </summary>
+    bool SavesScreens => true;
+
+    /// <summary>
     /// The plan's notice for the user, in the host's own queue (<see cref="Posts.HostNotices"/>): said when the plan begins
     /// and when it changes, taken back when it ends. The daemon decides what the notice is; the window only renders it.
     /// </summary>
@@ -123,8 +132,19 @@ internal interface IShutdownHost
 /// </summary>
 internal sealed record ShutdownNotice(string Id, string State, string Action, string Reason, bool Live, bool UntilIdle)
 {
+    /// <summary>The plan's open question (<see cref="UnsavedQuestion"/>), or null.</summary>
+    public UnsavedQuestion? Question { get; init; }
+
     internal const string Cancelled = "cancelled";
 }
+
+/// <summary>
+/// What a replace asks before it ends these shells: what they show could not be saved. Open until the user goes on or cancels the
+/// plan, or the text is saved after all; no deadline ends it (tests/Statewalk/models/checked/replace-asks-unsaved.kdl).
+/// </summary>
+/// <param name="CutsWork">The replace does not wait for idle: going on also ends what still works.</param>
+/// <param name="Number">Another one each time other shells are named, so that an answer is only ever about the ones the user read.</param>
+internal sealed record UnsavedQuestion(long Number, IReadOnlyList<ShutdownTerminal> Shells, bool CutsWork = false);
 
 /// <summary>What a requester asks for (<c>server.announceShutdown</c>, or <c>server.shutdown</c> without <c>immediately</c>).</summary>
 /// <param name="Action"><see cref="ShutdownPlanner.ActionStop"/>: the daemon ends itself when the plan proceeds. <see cref="ShutdownPlanner.ActionReplace"/>: it only says so; the replacer ends it.</param>
@@ -140,8 +160,23 @@ internal sealed record ShutdownNotice(string Id, string State, string Action, st
 /// <c>BEAGLE_LIVE_UPGRADE=off</c>). A fact from the requester; whether it CAN is this daemon's answer
 /// (<see cref="IShutdownHost.LiveUpgrade"/>). When both hold the plan is live: it waits only for what will not move.
 /// </param>
+/// <param name="AskUnsaved">
+/// Of a replace the user asked for, by a replacer that waits while the plan asks (<see cref="UnsavedQuestion"/>). Only who starts the plan
+/// says so: a replacer that does not know the question would stop waiting, and replace.
+/// </param>
 internal sealed record ShutdownRequest(string Action, string Reason, TimeSpan Grace, bool WhenIdle, bool Immediately,
-    string? ReplaceWith, string RequestedBy, bool UntilIdle = false, bool LiveUpgrade = false, TimeSpan? AskAfter = null);
+    string? ReplaceWith, string RequestedBy, bool UntilIdle = false, bool LiveUpgrade = false, TimeSpan? AskAfter = null,
+    bool AskUnsaved = false)
+{
+    /// <summary>
+    /// Whether the replacer that asked is gone (its connection ended). Nobody would carry out a plan that asks then, and the user would
+    /// be asked for nothing.
+    /// </summary>
+    public Func<bool>? RequesterGone { get; init; }
+
+    /// <summary>The replacer's next connection takes up a plan that waits for idle, so that one outlives its connection.</summary>
+    public bool Resumes { get; init; }
+}
 
 /// <summary>A plan as a client reads it.</summary>
 /// <remarks>An until-idle plan has no deadline: <see cref="Deadline"/> and <see cref="RemainingMs"/> are -1 and the wire omits them.</remarks>
@@ -153,11 +188,17 @@ internal sealed record ShutdownPlanView(string Id, string Action, string Reason,
     /// <summary>How many of <see cref="Terminals"/> (and of the counts) are busy agent chats rather than terminals.</summary>
     public int BusyChats { get; init; }
 
+    /// <summary>The plan asks before it ends a shell whose text is not saved (<see cref="ShutdownRequest.AskUnsaved"/>).</summary>
+    public bool AskUnsaved { get; init; }
+
+    /// <summary>The question it asks now, or null.</summary>
+    public UnsavedQuestion? Question { get; init; }
+
     /// <summary>
     /// A pending until-idle plan drains: new work is refused until it proceeds or is cancelled (<see cref="DrainPolicy"/>).
     /// A live plan does not: a new terminal moves with the others, so there is nothing to hold it for.
     /// </summary>
-    public bool Draining => UntilIdle && !Live && State == ShutdownPlanner.StatePending;
+    public bool Draining => UntilIdle && !Live && State == ShutdownPlanner.StatePending && Question is null;
 
     public object Wire(bool update = false) => new
     {
@@ -184,6 +225,11 @@ internal sealed record ShutdownPlanView(string Id, string Action, string Reason,
         moving = Moving,
         // An until-idle plan the requester asked to hear back from (askAfterSeconds): the wait has gone on that long.
         overdue = Overdue,
+        // It proceeds only once the text of every shell it ends is saved, or the user goes on without: `unsaved` names those it asks about.
+        askUnsaved = AskUnsaved,
+        unsaved = Question?.Shells.Select(t => t.Wire()).ToArray(),
+        // Going on ends what works too: this replace does not wait for idle.
+        cutsWork = Question?.CutsWork,
         update,
         instanceId = SessionServer.InstanceId,
         terminals = Terminals.Select(t => t.Wire()).ToArray(),
@@ -360,6 +406,9 @@ internal sealed class ShutdownPlanner : IDisposable
     internal static readonly TimeSpan TickEvery = TimeSpan.FromMilliseconds(500);
     internal static readonly TimeSpan MaxGrace = TimeSpan.FromHours(1);
 
+    /// <summary>How often an open <see cref="UnsavedQuestion"/> tries again to save the text: one try can take ten seconds.</summary>
+    internal static readonly TimeSpan SaveAgainEvery = TimeSpan.FromSeconds(15);
+
     /// <summary>How long a proceeding plan is held: a replacer that never came, or a stop that did not end the process, is not a state to keep for ever.</summary>
     internal static readonly TimeSpan ProceedingHold = TimeSpan.FromMinutes(2);
 
@@ -396,6 +445,18 @@ internal sealed class ShutdownPlanner : IDisposable
         public readonly HashSet<string> Mailed = new(StringComparer.Ordinal);
         public string LastSignature = "";
         public int Refused;
+        public bool AskUnsaved;
+        public Func<bool>? RequesterGone;
+        public bool Resumes;
+        /// <summary>Another one when the user chooses to wait for idle: what ended the wait before that no longer counts.</summary>
+        public int Wait;
+        /// <summary>What it asks now, and what ended its wait: that is what goes on once the question is over.</summary>
+        public UnsavedQuestion? Question;
+        public string? HeldTrigger;
+        public long Asked;
+        public DateTimeOffset SaveAgainAt;
+        /// <summary>The shells the user goes on without the text of.</summary>
+        public readonly HashSet<string> GoOnWithout = new(StringComparer.Ordinal);
         /// <summary>
         /// The announcement is still telling the terminals (guarded by _gate). The tick leaves the plan alone until it is
         /// done: the announcer decides whether nothing is left to wait for, and runs the final stop after its reply. A
@@ -436,7 +497,8 @@ internal sealed class ShutdownPlanner : IDisposable
         lock (_gate)
         {
             plan = _plan;
-            if (plan is null || plan.State != StatePending || !plan.UntilIdle || plan.Live) return null;
+            // While it asks, nobody knows when the answer comes: work goes on, and once it is there the plan waits for idle again.
+            if (plan is null || plan.State != StatePending || !plan.UntilIdle || plan.Live || plan.Question is not null) return null;
         }
         var terminals = _host.Terminals();
         var chats = BusyChats();
@@ -634,10 +696,13 @@ internal sealed class ShutdownPlanner : IDisposable
         return cuts;
     }
 
-    /// <summary>A plan is in force (pending or proceeding). Cheap: what the prompt queue asks at every turn end.</summary>
-    public bool HasPlan
+    /// <summary>
+    /// A plan is in force (pending or proceeding) and does not wait for an answer about unsaved text, which can take all night. Cheap:
+    /// what the prompt queue asks at every turn end.
+    /// </summary>
+    public bool HoldsQueues
     {
-        get { lock (_gate) return _plan is not null; }
+        get { lock (_gate) return _plan is { Question: null }; }
     }
 
     /// <summary>The plan in force, or null. For the health reply, which lists no terminals.</summary>
@@ -675,6 +740,9 @@ internal sealed class ShutdownPlanner : IDisposable
                     WhenIdle = request.WhenIdle,
                     UntilIdle = request.UntilIdle && !request.Immediately,
                     Live = request.LiveUpgrade && request.Action == ActionReplace && SafeReadiness().Available,
+                    AskUnsaved = request.AskUnsaved && request.Action == ActionReplace,
+                    RequesterGone = request.RequesterGone,
+                    Resumes = request.Resumes,
                     AskAfter = request.UntilIdle && request.AskAfter is { } after && after > TimeSpan.Zero ? Clamp(after) : null,
                     ReplaceWith = request.ReplaceWith is { } w ? Clean(w) : null,
                     Announcing = true,
@@ -685,6 +753,9 @@ internal sealed class ShutdownPlanner : IDisposable
             {
                 // The deadline goes: the user chose to wait for every terminal, however long that is.
                 _plan.UntilIdle = true;
+                // It would go on by the deadline that is gone. Once everybody is idle it asks again.
+                _plan.Question = null;
+                _plan.Wait++;
                 switchedToIdle = true;
                 liftedDeadline = true;
             }
@@ -848,6 +919,87 @@ internal sealed class ShutdownPlanner : IDisposable
             "Read it again any time: bctl shutdown status.";
     }
 
+    // ---- the question about unsaved text --------------------------------------------------------------------
+
+    /// <summary>
+    /// The user goes on although what these shells show is not saved. Holds for the ones named and no other: a replace that would
+    /// end one more asks again. Only for the plan named, and only while it asks: an answer never starts or hurries a plan.
+    /// </summary>
+    public async Task<bool> GoOnWithoutAsync(string planId, IReadOnlyCollection<string> processIds)
+    {
+        Plan plan;
+        string trigger;
+        int wait;
+        lock (_gate)
+        {
+            if (_plan is not { State: StatePending, Question: not null, HeldTrigger: { } held } current || current.Id != planId) return false;
+            plan = current;
+            trigger = held;
+            wait = plan.Wait;
+            plan.GoOnWithout.UnionWith(processIds);
+        }
+        ServerLog.Log($"shutdown plan {plan.Id}: the user goes on without the text of {processIds.Count} terminal(s)");
+        // A replace has no final step of its own to hand back.
+        await ProceedAsync(plan, trigger, wait).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
+    /// Saves what the shells show that the plan ends, and finds those it could not be saved of. One that opened while the others were
+    /// saved gets its turn before it is called unsaved.
+    /// </summary>
+    private async Task<IReadOnlyList<ShutdownTerminal>> SaveAsync(Plan plan)
+    {
+        for (var again = false; ; again = true)
+        {
+            var readiness = plan.Live ? SafeReadiness() : null;
+            var before = _host.Terminals().Select(t => t.ProcessId).ToHashSet(StringComparer.Ordinal);
+            var saved = await _host.SaveScreensAsync(readiness is { Available: true } r ? r.Moving : null).ConfigureAwait(false);
+            if (!plan.AskUnsaved || !_host.SavesScreens) return [];
+            // A shell with an agent in it comes back with that agent's conversation.
+            var unsaved = CutTerminals(plan, _host.Terminals())
+                .Where(t => t.SavesText && string.IsNullOrEmpty(t.Agent) && !saved.Contains(t.ProcessId)).ToList();
+            if (again || unsaved.All(t => before.Contains(t.ProcessId))) return unsaved;
+        }
+    }
+
+    /// <summary>
+    /// Ends the plan's wait, or finds what still holds it, in one step: whether it is in force, and whether the user has to be asked about
+    /// <paramref name="unsaved"/> first.
+    /// </summary>
+    private bool TryEndWait(Plan plan, string trigger, int wait, IReadOnlyList<ShutdownTerminal> unsaved, bool idle, out bool asks)
+    {
+        asks = false;
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_plan, plan) || plan.State != StatePending) return false;
+            // Saving takes seconds, and the user may have chosen meanwhile to wait for idle.
+            if (plan.Wait != wait || trigger == "deadline" && plan.UntilIdle) return false;
+            var had = plan.Question;
+            if (!idle)
+            {
+                plan.Question = null;
+                asks = had is not null;
+                return false;
+            }
+            var open = unsaved.Where(t => !plan.GoOnWithout.Contains(t.ProcessId)).ToList();
+            if (open.Count > 0)
+            {
+                plan.HeldTrigger = trigger;
+                plan.SaveAgainAt = _time.GetUtcNow() + SaveAgainEvery;
+                var cutsWork = trigger is not ("idle" or "nothing-running");
+                asks = had is null || had.CutsWork != cutsWork || !had.Shells.Select(t => t.ProcessId).ToHashSet(StringComparer.Ordinal).SetEquals(open.Select(t => t.ProcessId));
+                if (asks) plan.Question = new UnsavedQuestion(++plan.Asked, open, cutsWork);
+                return false;
+            }
+            plan.Question = null;
+            plan.State = StateProceeding;
+            plan.Trigger = trigger;
+            plan.ProceededAt = _time.GetUtcNow();
+            return true;
+        }
+    }
+
     // ---- cancel -------------------------------------------------------------------------------------------
 
     /// <summary>Ends a pending plan. A plan already proceeding is not cancellable: the stop is under way.</summary>
@@ -932,6 +1084,26 @@ internal sealed class ShutdownPlanner : IDisposable
                 if (!current) { ForgetRecorded(plan, told: true); return; }
                 terminals = _host.Terminals();
             }
+
+            bool alone;
+            lock (_gate) alone = plan.AskUnsaved && !(plan.UntilIdle && plan.Resumes);
+            if (alone && plan.RequesterGone?.Invoke() == true)
+            {
+                Cancel(plan.Id, "daemon", "the window that asked for it is gone");
+                return;
+            }
+
+            string? held;
+            bool saveAgain;
+            int wait;
+            lock (_gate)
+            {
+                wait = plan.Wait;
+                held = plan.Question is null ? null : plan.HeldTrigger;
+                saveAgain = held is not null && now >= plan.SaveAgainAt;
+            }
+            if (saveAgain) await ProceedAsync(plan, held!, wait).ConfigureAwait(false);
+            if (held is not null) return;
 
             bool due;
             lock (_gate) due = !plan.UntilIdle && now >= plan.Deadline;
@@ -1022,26 +1194,37 @@ internal sealed class ShutdownPlanner : IDisposable
     /// <summary>
     /// The wait is over. Emits <c>server.shutdownProceeding</c>; a stop's final step is RETURNED for the caller to run
     /// (a request handler runs it after its reply; the tick runs it at once). Null, and nothing happens, when the plan was
-    /// cancelled or its deadline lifted since the caller looked (tests/Statewalk/models/checked/shutdown-plan.kdl).
+    /// cancelled or its deadline lifted since the caller looked (tests/Statewalk/models/checked/shutdown-plan.kdl), or when the user has
+    /// to be asked first (<see cref="UnsavedQuestion"/>).
     /// </summary>
-    private async Task<Func<Task>?> ProceedAsync(Plan plan, string trigger)
+    /// <param name="wait">The <see cref="Plan.Wait"/> that ended, when the caller looked earlier; else the one now.</param>
+    private async Task<Func<Task>?> ProceedAsync(Plan plan, string trigger, int? wait = null)
     {
+        int ended;
+        lock (_gate) ended = wait ?? plan.Wait;
         // Before the plan says that it proceeds: a replacer ends this server on that word. A stop saves them in its final step, and a
-        // live upgrade those of what it does not hand over.
-        if (plan is { Action: ActionReplace, Live: false })
+        // live upgrade those of what it does not hand over, unless this plan has to ask about them.
+        IReadOnlyList<ShutdownTerminal> unsaved = [];
+        var idle = true;
+        if (plan.Action == ActionReplace && (!plan.Live || plan.AskUnsaved))
         {
-            await _host.SaveScreensAsync(null).ConfigureAwait(false);
+            unsaved = await SaveAsync(plan).ConfigureAwait(false);
             // That can take seconds, and an agent may be at work again: the tick goes on waiting then.
             var terminals = _host.Terminals();
-            if (trigger == "idle" && !IsIdle(plan, terminals) || trigger == "nothing-running" && Waited(plan, terminals).Count > 0) return null;
+            idle = trigger switch
+            {
+                "idle" => IsIdle(plan, terminals),
+                "nothing-running" => Waited(plan, terminals).Count == 0,
+                _ => true,
+            };
         }
-        lock (_gate)
+        if (!TryEndWait(plan, trigger, ended, unsaved, idle, out var changed))
         {
-            if (!ReferenceEquals(_plan, plan) || plan.State != StatePending) return null;
-            if (trigger == "deadline" && plan.UntilIdle) return null;
-            plan.State = StateProceeding;
-            plan.Trigger = trigger;
-            plan.ProceededAt = _time.GetUtcNow();
+            if (!changed) return null;
+            ServerLog.Log($"shutdown plan {plan.Id}: " + (idle ? $"asks about {unsaved.Count} terminal(s) whose text is not saved" : "waits for idle again"));
+            Update(plan);
+            NoticeIfPending(plan);
+            return null;
         }
         ServerLog.Log($"shutdown plan {plan.Id} proceeding ({trigger})");
         // What ended during the wait was stopped, not cut off: it must not come back.
@@ -1102,7 +1285,7 @@ internal sealed class ShutdownPlanner : IDisposable
     private void Notice(Plan plan, string state)
     {
         ShutdownNotice notice;
-        lock (_gate) notice = new ShutdownNotice(plan.Id, state, plan.Action, plan.Reason, plan.Live, plan.UntilIdle);
+        lock (_gate) notice = new ShutdownNotice(plan.Id, state, plan.Action, plan.Reason, plan.Live, plan.UntilIdle) { Question = plan.Question };
         try { _host.PlanNotice(notice); }
         catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: its notice was not written: {ex.GetType().Name}"); }
     }
@@ -1138,7 +1321,10 @@ internal sealed class ShutdownPlanner : IDisposable
                 untilIdle ? working + needsInput == 0 : working == 0,
                 terminals.OrderByDescending(t => t.IsWorking).ThenByDescending(t => t.NeedsInput).ThenBy(t => t.Name, StringComparer.Ordinal)
                     .Take(MaxTerminalsListed).ToArray(),
-                untilIdle, needsInput, plan.Refused, plan.Live, plan.Live ? all - cut.Count : 0, overdue) { BusyChats = chats.Count };
+                untilIdle, needsInput, plan.Refused, plan.Live, plan.Live ? all - cut.Count : 0, overdue)
+            {
+                BusyChats = chats.Count, AskUnsaved = plan.AskUnsaved, Question = plan.Question,
+            };
         }
     }
 
