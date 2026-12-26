@@ -521,6 +521,11 @@ Model: [choices-saved-later](../states/choices-saved-later.md).
 | The donor dies after `serving` | nothing: the adopter holds every master |
 | The donor dies before `serving` (killed) | its masters close; the adopter, if it has `released`, holds its own copies and keeps them. Before `released` the adopter has not bound anything and exits; the terminals die with the donor — exactly today's kill, and the ledger, written at announce time when a plan exists, brings them back |
 
+Until it has said `serving`, the adopter sends nothing by itself to what it was handed: the queues of `/claude` chats and the lines
+that resume an agent go on only then (`SessionServer.GoOnWithWhatWasTakenOver`). A donor that takes the chats back sends their
+queued prompts itself, and one the adopter had sent already would arrive twice
+([chat-queue-handover](../states/chat-queue-handover.md)).
+
 The adopter never kills a terminal it was handed: on any failure it only closes its copies. The
 donor never forgets a terminal before `serving`. The non-movers of §4 are written to the ledger
 before the endpoint is released, so they are never silently gone either.

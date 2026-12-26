@@ -1093,8 +1093,15 @@ public sealed partial class SessionServer
         }
     }
 
-    /// <summary>Lines that resume an agent, held by the last server: waited on again. Once this one serves.</summary>
-    internal void StartHeldResumes() => _processHandler.StartHeldResumes();
+    /// <summary>
+    /// What was taken over and acts by itself goes on, once this server serves: the queues of chats, and lines that resume an agent,
+    /// held by the last server.
+    /// </summary>
+    internal void GoOnWithWhatWasTakenOver()
+    {
+        _processHandler.ContinueQueuesTakenOver();
+        _processHandler.StartHeldResumes();
+    }
 
     /// <summary>Before this daemon starts: what it is handed is running, whatever the ledger says of it.</summary>
     internal void ExpectHandover(HandoverManifest manifest)
