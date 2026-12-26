@@ -312,7 +312,13 @@ test('the panel is taken out as a pane like any other, and put back', async () =
   const bar = pane.getByTestId('panel-host-bar');
   for (const width of [350, 260]) {
     await pane.evaluate((el, w) => { el.style.width = el.style.maxWidth = `${w}px`; }, width);
-    const [head, back, move, close] = [await box(bar), await box(pane.getByTestId('panel-put-back')), await box(pane.getByTestId('panel-move')), await box(pane.getByTestId('panel-host-close'))];
+    await still(pane);
+    // All at one moment: read one after another, a pane that still moves makes two buttons that never touch overlap.
+    const { head, back, move, close } = await bar.evaluate((el) => {
+      const at = (of: Element) => { const { x, width, height } = of.getBoundingClientRect(); return { x, width, height }; };
+      const button = (id: string) => at(el.querySelector(`[data-testid="${id}"]`)!);
+      return { head: at(el), back: button('panel-put-back'), move: button('panel-move'), close: button('panel-host-close') };
+    });
     expect(head.width, 'the pane did not get narrow').toBeCloseTo(width, 0);
     expect(head.height, `the bar is more than one line at ${width}`).toBeLessThan(34);
     for (const b of [back, move, close]) {

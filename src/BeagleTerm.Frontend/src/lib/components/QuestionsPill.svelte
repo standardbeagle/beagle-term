@@ -54,7 +54,9 @@
   function isCard(q: QuestionItem): boolean {
     return q.kind === 'post' || q.kind === 'surface' || isPlan(q);
   }
-  const isPlan = (q: QuestionItem): q is QuestionItem & { kind: 'listed' } => q.kind === 'listed' && q.item.itemId !== null;
+  function isPlan(q: QuestionItem): q is QuestionItem & { kind: 'listed' } {
+    return q.kind === 'listed' && q.item.itemId !== null;
+  }
 
   function press(e: MouseEvent & { currentTarget: HTMLElement }) {
     const next = opens && card ? card : nextNeedsYou(questions.items, last?.key ?? null, last?.since ?? null);
