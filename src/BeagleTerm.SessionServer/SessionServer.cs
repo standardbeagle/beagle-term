@@ -1555,6 +1555,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (allocations is not null) _machineOutlookHandler.Source = new Fleet.FleetMachineOutlook(allocations);
         allocations?.StartOveruseCheck(_processHandler, _messageHandler, _surfaceHandler, _events);
         allocations?.StartProvenance(_provenanceHandler);
+        allocations?.StartRestCheck(RestFactsOf, pid => _processHandler.TryGetLiveProcess(pid, out _));
     }
 
     /// <summary>
@@ -1581,7 +1582,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             IsLive = _processHandler.RunsOrEndIsUntold,
             ActivityOf = _processHandler.ActivityStateOf,
             WhyOf = _processHandler.BacklogWhyOf,
-            FactsOf = pid => _processHandler.BacklogFactsOf(pid) is { } facts ? facts with { OpenQuestion = HasOpenQuestion(pid) } : null,
+            FactsOf = RestFactsOf,
             ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key)),
             Worktrees = new Backlog.GitBacklogWorktrees(),
             AgentFolders = () => _processHandler.AgentFolders().Concat(_acpHandler.AgentFolders()),
@@ -1631,6 +1632,10 @@ public sealed partial class SessionServer : IAsyncDisposable
                 _processHandler.AttentionOf?.Invoke(id) is { } a && (a.Cleared || a.Ignored));
         })], _backlogHandler.Service.AskingUser());
     }
+
+    /// <summary>What is known about an agent's rest, its open questions included: one account for every count of agents.</summary>
+    private Backlog.BacklogAgentFacts? RestFactsOf(string processId) =>
+        _processHandler.BacklogFactsOf(processId) is { } facts ? facts with { OpenQuestion = HasOpenQuestion(processId) } : null;
 
     /// <summary>Whether a question or a review a terminal posted still waits for the user.</summary>
     private bool HasOpenQuestion(string processId) =>

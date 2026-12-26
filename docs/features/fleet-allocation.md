@@ -460,6 +460,14 @@ Efficiency section (`fleet:stats`) render it.
   a replace cut off). The window's claim is unverified (security requirement 6): a same-user process posing as the window
   could skip the wait. A caller cannot claim the user's rule: a
   token marks its connection a terminal's, which is never a window.
+- **A resting agent books nothing** (`FleetAllocations.Rest.cs`, model `spawn-admission`). A slot counts work that uses
+  this host, by the backlog's rule (`BacklogSlot`, backlog DESIGN.md §5.2): an agent that says its turn is over with
+  nothing left gives its slot back after 2 minutes, one that waits for the user after 15, one that waits for quiet work
+  after 5; one whose rest cannot be judged (no hooks) keeps it. It holds for every agent terminal, whoever started it, as a
+  terminal can outlive its backlog item. The daemon looks every 15 seconds. When the agent goes on it is never held up:
+  its slot is booked again (`--running`) and stands in tman's line until one frees, so the host may go over its slots
+  meanwhile and the work agents launch waits behind it. Only a slot given back this way is booked again, not one the
+  user cancelled. After a live upgrade the successor books a resting agent's slot and gives it back after its own look.
 - **A slot names where its terminal came from.** Each agent hold carries an `origin=<host>/<processId>`
   label (`OriginStamp`): the spawning terminal its token proves, else the tab the command was typed in
   (its session manager's key). The snapshot's trace of the hold reads it, so `fleet top` names the

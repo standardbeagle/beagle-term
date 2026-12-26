@@ -420,6 +420,7 @@ internal sealed partial class FleetAllocations : IDisposable
     {
         _sessions.TryRemove(processId, out _);
         ForgetSlotToBook(processId);
+        ForgetRest(processId);
         foreach (var (k, v) in _wrapped) if (v == processId) _wrapped.TryRemove(k, out _);
         Holds.OnProcessGone(processId);
         MarkDirty();
@@ -920,6 +921,7 @@ internal sealed partial class FleetAllocations : IDisposable
 
     public void Dispose()
     {
+        _restTimer?.Dispose();
         _lostQuestions?.Dispose();
         AwayRuns?.Dispose();
         _diskQuestions?.Dispose();
