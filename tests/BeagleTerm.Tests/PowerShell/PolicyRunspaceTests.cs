@@ -99,7 +99,7 @@ public sealed class PolicyRunspaceTests : IDisposable
     [Theory]
     [InlineData("Add-Type -TypeDefinition 'public class BeaglePolicyProbe { }'")]
     [InlineData("New-Object System.Net.WebClient")]
-    [InlineData("[System.IO.Path]::GetTempPath()")]
+    [InlineData("[System.IO.Path]::GetRandomFileName()")]
     [InlineData("$ExecutionContext.SessionState.LanguageMode = 'FullLanguage'")]
     public async Task WhatPowerShellRefusesInLimitedMode_IsRefusedInASession(string command)
     {
@@ -151,10 +151,10 @@ public sealed class PolicyRunspaceTests : IDisposable
         Assert.False(await RunAsync(host, "Start-Job { 1 }"));
         Assert.Contains("follow this computer's script policy", string.Join(" ", _errors));
 
-        var file = Path.Combine(Path.GetTempPath(), $"it's Andy\u2019s {Guid.NewGuid():N}.ps1");
-        File.WriteAllText(file, "[System.IO.Path]::GetTempPath()");
-        try { Assert.Equal(1, await BeagleTerm.SessionServer.ScriptRunner.RunAsync(file, jsonOutput: true)); }
-        finally { File.Delete(file); }
+        using var dir = TestTempDir.Create("policy");
+        var file = dir.File("it's Andy\u2019s.ps1");
+        File.WriteAllText(file, "[System.IO.Path]::GetRandomFileName()");
+        Assert.Equal(1, await BeagleTerm.SessionServer.ScriptRunner.RunAsync(file, jsonOutput: true));
     }
 
     [Fact]
