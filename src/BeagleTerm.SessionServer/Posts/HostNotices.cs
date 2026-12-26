@@ -44,6 +44,9 @@ internal sealed class HostNotices
     internal const string ActIdle = "idle";
     internal const string ActCancel = "cancel";
 
+    /// <summary>"Replace anyway", for one question: a press on an earlier one names an action this notice does not have.</summary>
+    internal static string ActGoOn(UnsavedQuestion question) => $"go-on-{question.Number}";
+
     /// <summary>A busy daemon refuses many notifications in a row: one write per method this often, at most.</summary>
     internal static readonly TimeSpan BusyEvery = TimeSpan.FromSeconds(10);
 
@@ -83,6 +86,8 @@ internal sealed class HostNotices
             else _plan = notice;
         }
         if (notice.State != ShutdownPlanner.StatePending) { Withdraw(ShutdownKey); return; }
+
+        if (notice.Question is { } question) { AskUnsaved(question); return; }
 
         var replace = notice.Action == ShutdownPlanner.ActionReplace;
         var what = replace ? (notice.Live ? "upgraded" : "replaced") : "stopped";
@@ -372,6 +377,19 @@ internal sealed class HostNotices
             catch (Exception ex) { PressFailed(post, pressed.ActionId, ex); }
         });
         return true;
+    }
+
+    /// <summary>The plan's question, where a phone sees it too. To wait is to press nothing: the server goes on trying to save.</summary>
+    private void AskUnsaved(UnsavedQuestion question)
+    {
+        const int named = 5;
+        var names = string.Join(", ", question.Shells.Take(named).Select(t => t.Cwd is { } cwd ? $"{t.Name} in {cwd}" : t.Name));
+        if (question.Shells.Count > named) names += $" and {question.Shells.Count - named} more";
+        var again = question.Shells.Count == 1 ? "the shell opens again in the same folder" : "the shells open again in the same folders";
+        Write(ShutdownKey, "warning", "decide", $"{_hostName}: replace the server without earlier output?",
+            $"On {_hostName}, BeagleTerm could not save the earlier output of {names}. Replacing the server loses only that output: {again}. " +
+            "Nothing is replaced until you answer or the output is saved.",
+            [new PostAction(ActGoOn(question), "Replace and lose output", "event"), new PostAction(ActCancel, "Keep older server", "event")]);
     }
 
     internal const string PressFailedKey = "beagleterm.server.press-failed";

@@ -51,6 +51,8 @@ export interface ShutdownPlan {
    */
   live: boolean;
   moving: number;
+  /** The shells whose text the daemon could not save: it asks before it ends them. Empty when it asks nothing. */
+  unsaved: ShutdownTerminal[];
 }
 
 const STATES: readonly ShutdownTerminalState[] = ['working', 'needs-input', 'idle', 'unknown'];
@@ -102,7 +104,8 @@ export function parseShutdownPlan(raw: unknown, now: number): ShutdownPlan | nul
     terminals,
     instanceId: typeof r.instanceId === 'string' && r.instanceId !== '' ? r.instanceId : null,
     live: r.liveUpgrade === true,
-    moving: typeof r.moving === 'number' && Number.isFinite(r.moving) && r.moving > 0 ? Math.floor(r.moving) : 0
+    moving: typeof r.moving === 'number' && Number.isFinite(r.moving) && r.moving > 0 ? Math.floor(r.moving) : 0,
+    unsaved: parseTerminals(r.unsaved)
   };
 }
 
@@ -196,16 +199,30 @@ export function busyPhrase(working: number, needsInput: number): string | null {
  * one value, never separately:
  *
  * - `choose`: the daemon is waiting (a deadline, or until-idle with something still busy) — Now / When idle / Cancel;
+ * - `ask`: the daemon could not save the text of some shells and asks before it ends them - go on / keep trying / Cancel;
  * - `going`: the wait is over — the daemon is proceeding, or an until-idle plan has nothing left to wait for and proceeds
  *   on its next tick. Progress only: offering "Replace now" or "Keep older server" here is offering a choice that has
  *   already been made, which is what read as "will be replaced now" beside three buttons.
  */
-export type AlertPhase = 'choose' | 'going';
+export type AlertPhase = 'choose' | 'ask' | 'going';
 
-export function alertPhase(plan: Pick<ShutdownPlan, 'state' | 'untilIdle' | 'working' | 'needsInput'>): AlertPhase {
+export function alertPhase(
+  plan: Pick<ShutdownPlan, 'state' | 'untilIdle' | 'working' | 'needsInput'> & Partial<Pick<ShutdownPlan, 'unsaved'>>
+): AlertPhase {
   if (plan.state === 'proceeding') return 'going';
+  if (plan.unsaved?.length) return 'ask';
   if (plan.untilIdle && plan.working === 0 && plan.needsInput === 0) return 'going';
   return 'choose';
+}
+
+/** The question about shells whose text is not saved, or, once the user chose to wait, what goes on. */
+export function unsavedSummary(plan: Pick<ShutdownPlan, 'unsaved' | 'live'>, hostLabel: string, waits: boolean): string {
+  const n = plan.unsaved.length;
+  const what = `earlier output from ${n} ${n === 1 ? 'terminal' : 'terminals'} on ${hostLabel}`;
+  const verb = plan.live ? 'Upgrade' : 'Replace';
+  return waits
+    ? `Still trying to save ${what}. ${plan.live ? 'Upgrades' : 'Replaces'} the server once it is saved.`
+    : `Could not save ${what}. Still trying. ${verb} the server anyway?`;
 }
 
 /** The daemon's default reason for a replace: the summary already says it, so the alert does not repeat it. */

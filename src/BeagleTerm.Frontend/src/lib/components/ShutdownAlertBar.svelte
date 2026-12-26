@@ -9,11 +9,12 @@
    *
    * The words and the buttons come from one value, the plan's phase (`alertPhase`): the choices while the daemon waits,
    * progress and nothing to press once the wait is over — including an until-idle replace with nothing left to wait for,
-   * which proceeds on the daemon's next tick.
+   * which proceeds on the daemon's next tick. In between the daemon may ask (`ask`): it could not save what some shells
+   * show, names them, and ends nothing until the user goes on or the text is saved after all.
    */
   import { shutdownAlerts } from '$lib/stores/shutdown-alerts.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { alertPhase, alertSummary, labelsFor, shownReason, terminalGroups, terminalLine } from '$lib/utils/shutdown-alert';
+  import { alertPhase, alertSummary, labelsFor, shownReason, terminalGroups, terminalLine, unsavedSummary } from '$lib/utils/shutdown-alert';
 
   // The countdown redraws once a second while anything is pending; nothing ticks otherwise.
   let now = $state(Date.now());
@@ -31,6 +32,8 @@
   {@const host = hostLabelOf(alert.hostKey)}
   {@const phase = alertPhase(alert)}
   {@const reason = shownReason(alert)}
+  {@const waits = phase === 'ask' && alert.unsaved.every((t) => alert.waitsFor.includes(t.processId))}
+  {@const listed = phase === 'ask' ? alert.unsaved : alert.terminals}
   <div
     class="shutdown-bar"
     role="alert"
@@ -40,7 +43,33 @@
     data-phase={phase}
   >
     <span class="icon" aria-hidden="true">!</span>
-    <span class="summary" data-testid="shutdown-summary">{alertSummary(alert, host, now)}</span>
+    <span class="summary" data-testid="shutdown-summary">{phase === 'ask' ? unsavedSummary(alert, host, waits) : alertSummary(alert, host, now)}</span>
+    {#if phase === 'ask'}
+      <button
+        type="button"
+        class:primary={!waits}
+        data-testid="shutdown-go-on"
+        disabled={alert.busy !== null}
+        title="The shells open again in the same folder, without what they show now"
+        onclick={() => shutdownAlerts.choose(alert.hostKey, 'goOn')}
+      >{labels.verb} and lose output</button>
+      {#if !waits}
+        <button
+          type="button"
+          data-testid="shutdown-keep-trying"
+          disabled={alert.busy !== null}
+          title="Wait: the server goes on by itself once the output is saved"
+          onclick={() => shutdownAlerts.keepTrying(alert.hostKey)}
+        >Keep trying</button>
+      {/if}
+      <button
+        type="button"
+        data-testid="shutdown-cancel"
+        disabled={alert.busy !== null}
+        title="Cancel: keep the session server and everything running on it"
+        onclick={() => shutdownAlerts.choose(alert.hostKey, 'cancel')}
+      >{labels.cancel}</button>
+    {/if}
     {#if phase === 'choose'}
       <button
         type="button"
@@ -74,11 +103,11 @@
     {#if reason}
       <span class="reason" title="Why">{reason}</span>
     {/if}
-    {#if alert.terminals.length > 0}
-      <details class="terminals" open={alert.working > 0}>
-        <summary aria-label="Show terminals">Terminals ({alert.terminals.length})</summary>
+    {#if listed.length > 0}
+      <details class="terminals" open={phase === 'ask' || alert.working > 0}>
+        <summary aria-label="Show terminals">Terminals ({listed.length})</summary>
         <ul>
-          {#each terminalGroups(alert.terminals) as group (group.state)}
+          {#each terminalGroups(listed) as group (group.state)}
             {#each group.terminals as t (t.processId)}
               <li class="terminal {group.state}" data-testid="shutdown-terminal" data-state={t.state}>
                 <span class="name" title={terminalLine(t)}>{t.name}{#if t.cwd}<span class="cwd">{` in ${t.cwd}`}</span>{/if}</span>

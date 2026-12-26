@@ -90,6 +90,28 @@ public sealed class ShutdownNegotiationTests
         Assert.True(await Run(d));
     }
 
+    private const string Asks = """{"pending":true,"plan":{"remainingMs":0,"askUnsaved":true,"unsaved":[{"processId":"a"}]}}""";
+
+    /// <summary>The question has no deadline: this side used to replace 30 s after the plan's own.</summary>
+    [Fact]
+    public async Task WhileTheDaemonAsksAboutUnsavedText_NoTimeIsAGoAhead()
+    {
+        var d = new Daemon([Ok("""{"pending":true,"remainingMs":0,"plan":{"askUnsaved":true}}"""),
+            .. Enumerable.Repeat(Ok(Asks), 120), Ok("""{"pending":false,"proceeding":false}""")]);
+        Assert.False(await Run(d));
+        Assert.Equal(122, d.Methods.Count);
+    }
+
+    /// <summary>The question can be open unseen when the bridge breaks, so from a daemon that may ask silence is no go-ahead.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADaemonThatMayAsk_AndStopsAnswering_IsNotReplaced(bool seen)
+    {
+        var d = new Daemon([Ok("""{"pending":true,"remainingMs":30000,"plan":{"askUnsaved":true}}"""), .. seen ? [Ok(Asks)] : Array.Empty<JsonRpcResponse>(), Err()]);
+        Assert.False(await Run(d));
+    }
+
     /// <summary>The window ends the plan it started when its upgrade does not come, by its id; a plan it only joined is another's.</summary>
     [Theory]
     [InlineData(false)]

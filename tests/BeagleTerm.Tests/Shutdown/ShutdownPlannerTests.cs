@@ -43,6 +43,12 @@ public sealed class ShutdownPlannerTests
         /// <summary>The terminals whose screen gets saved, and what happens while that takes its time.</summary>
         public readonly HashSet<string> Saves = [];
         public Action? WhileSaving;
+        public bool SavesScreens { get; set; } = true;
+        public void Shell(string id, string state = "idle")
+        {
+            Set(id, state);
+            Live[^1] = Live[^1] with { Record = new LedgerTerminal(id, state, null, "bash", false) { PlainShell = true } };
+        }
         public Task<IReadOnlySet<string>> SaveScreensAsync(IReadOnlySet<string>? moved)
         {
             WhileSaving?.Invoke();
@@ -177,6 +183,140 @@ public sealed class ShutdownPlannerTests
         Assert.Equal(new Dictionary<string, bool?> { ["a"] = true, ["b"] = false }, items);
         Assert.All(planner.Preview().Items, i => Assert.Null(i.TextSaved));
         Assert.Null(planner.Current());
+    }
+
+    // ---- the question about unsaved text ---------------------------------------------------------------------
+
+    private static ShutdownRequest Asking(bool immediately = false, bool untilIdle = false)
+        => Req(ShutdownPlanner.ActionReplace, immediately: immediately, untilIdle: untilIdle) with { AskUnsaved = true };
+
+    private static string? Asked(ShutdownPlanner planner)
+        => planner.Current()!.Question is { } q ? string.Join(",", q.Shells.Select(t => t.ProcessId).Order(StringComparer.Ordinal)) : null;
+
+    /// <summary>Whatever ends the wait, a shell whose text is not saved is asked about first, and no time that passes is an answer.</summary>
+    [Theory]
+    [InlineData("immediately")]
+    [InlineData("deadline")]
+    [InlineData("idle")]
+    public async Task AReplaceThatAsks_EndsNoUnsavedShell_UntilTheUserGoesOn(string by)
+    {
+        var (planner, host, time) = Make();
+        host.Shell("a");
+        host.Shell("b");
+        host.Saves.Add("b");
+        await planner.AnnounceAsync(Asking(by == "immediately", by == "idle"));
+        if (by == "deadline") { time.Advance(TimeSpan.FromSeconds(31)); await planner.TickAsync(); }
+        Assert.Equal("a", Asked(planner));
+
+        for (var i = 0; i < 5; i++) { time.Advance(TimeSpan.FromHours(1)); await planner.TickAsync(); }
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+        Assert.Contains("\"unsaved\":[{\"processId\":\"a\"", Json(planner.Current()!.Wire()));
+
+        Assert.True(await planner.GoOnWithoutAsync(planner.Current()!.Id, ["a"]));
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+    }
+
+    [Fact]
+    public async Task TheAnswer_HoldsForTheShellsNamed_AndAnotherOneIsAskedAbout()
+    {
+        var (planner, host, _) = Make();
+        host.Shell("a");
+        await planner.AnnounceAsync(Asking(immediately: true));
+        var first = planner.Current()!.Question!.Number;
+        host.Shell("b");
+
+        Assert.True(await planner.GoOnWithoutAsync(planner.Current()!.Id, ["a"]));
+
+        Assert.Equal("b", Asked(planner));
+        Assert.NotEqual(first, planner.Current()!.Question!.Number);
+        Assert.False(await planner.GoOnWithoutAsync("sd-other", ["b"]));
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+    }
+
+    [Fact]
+    public async Task TextThatIsSavedAfterAll_LetsTheReplaceGoOnWithoutAnAnswer()
+    {
+        var (planner, host, time) = Make();
+        host.Shell("a");
+        await planner.AnnounceAsync(Asking(immediately: true));
+        host.Saves.Add("a");
+        await planner.TickAsync();
+        Assert.Equal("a", Asked(planner)); // not at every tick: one try can take ten seconds
+
+        time.Advance(ShutdownPlanner.SaveAgainEvery);
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+        Assert.False(await planner.GoOnWithoutAsync(planner.Current()!.Id, ["a"]));
+    }
+
+    [Theory]
+    [InlineData("not asked for")]
+    [InlineData("switched off")]
+    [InlineData("an agent")]
+    [InlineData("a command")]
+    [InlineData("saved")]
+    public async Task NoQuestion(string why)
+    {
+        var (planner, host, _) = Make();
+        if (why == "a command") host.Set("a", "idle"); else host.Shell("a");
+        if (why == "an agent") host.Live[0] = host.Live[0] with { Agent = "claude" };
+        if (why == "saved") host.Saves.Add("a");
+        host.SavesScreens = why != "switched off";
+        await planner.AnnounceAsync(Asking(immediately: true) with { AskUnsaved = why != "not asked for" });
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+    }
+
+    /// <summary>The answer can take all night: meanwhile work goes on, and once it is there the plan waits for idle again.</summary>
+    [Fact]
+    public async Task WhileItAsks_NothingIsHeld_AndAnAnswerCutsNoWorkOff()
+    {
+        var (planner, host, _) = Make();
+        host.Shell("a");
+        host.Set("b", "idle");
+        await planner.AnnounceAsync(Asking(untilIdle: true));
+        Assert.Null(planner.Draining());
+        Assert.False(planner.HoldsQueues);
+
+        host.Set("b", "working");
+        Assert.True(await planner.GoOnWithoutAsync(planner.Current()!.Id, ["a"]));
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+        Assert.Null(Asked(planner));
+        Assert.True(planner.HoldsQueues);
+
+        host.Set("b", "idle");
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+    }
+
+    [Fact]
+    public async Task APlanThatAsks_CanBeCancelled_AndSwitchedToIdle()
+    {
+        var (planner, host, _) = Make();
+        host.Shell("a");
+        host.Set("b", "working");
+        await planner.AnnounceAsync(Asking(immediately: true));
+        await planner.AnnounceAsync(UntilIdle());
+        Assert.Null(Asked(planner));
+        host.Set("b", "idle");
+        await planner.TickAsync();
+        Assert.Equal("a", Asked(planner));
+
+        Assert.True(planner.Cancel(null, "window", null).Cancelled);
+        Assert.Null(planner.Current());
+    }
+
+    [Fact]
+    public async Task AShellOpenedWhileTheOthersAreSaved_IsSavedToo_NotAskedAbout()
+    {
+        var (planner, host, _) = Make();
+        host.Shell("a");
+        host.Saves.Add("a");
+        host.WhileSaving = () =>
+        {
+            if (host.Live.Any(t => t.ProcessId == "b")) host.Saves.Add("b"); else host.Shell("b");
+        };
+        await planner.AnnounceAsync(Asking(immediately: true));
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
     }
 
     // ---- the dry run --------------------------------------------------------------------------------------

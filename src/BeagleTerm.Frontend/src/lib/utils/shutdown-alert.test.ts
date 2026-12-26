@@ -9,7 +9,8 @@ import {
   remainingSeconds,
   shownReason,
   terminalGroups,
-  terminalLine
+  terminalLine,
+  unsavedSummary
 } from './shutdown-alert';
 
 const wire = {
@@ -48,6 +49,24 @@ describe('parseShutdownPlan', () => {
   it('counts the working terminals itself when the daemon sent no count', () => {
     const { working: _w, ...rest } = wire;
     expect(parseShutdownPlan(rest, 0)!.working).toBe(1);
+  });
+});
+
+describe('the question about unsaved text', () => {
+  const asking = parseShutdownPlan({ ...wire, untilIdle: true, working: 0, unsaved: [{ processId: 'p2', name: 'bash', state: 'idle' }] }, 0)!;
+
+  it('is a phase of its own, also when nothing is left to wait for, and ends with the wait', () => {
+    expect(alertPhase(asking)).toBe('ask');
+    expect(alertPhase({ ...asking, state: 'proceeding' })).toBe('going');
+    expect(alertPhase({ ...asking, unsaved: [], needsInput: 0 })).toBe('going');
+    expect(parseShutdownPlan(wire, 0)!.unsaved).toEqual([]);
+  });
+
+  it('says what is lost, or that it goes on trying', () => {
+    expect(unsavedSummary(asking, 'devbox', false)).toBe(
+      'Could not save earlier output from 1 terminal on devbox. Still trying. Replace the server anyway?');
+    expect(unsavedSummary({ live: true, unsaved: [...asking.unsaved, ...asking.unsaved] }, 'devbox', true)).toBe(
+      'Still trying to save earlier output from 2 terminals on devbox. Upgrades the server once it is saved.');
   });
 });
 

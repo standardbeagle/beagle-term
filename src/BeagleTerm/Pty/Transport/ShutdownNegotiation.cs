@@ -14,6 +14,10 @@ namespace BeagleTerm.Pty.Transport;
 /// is the case this exists for, once there is one that does), a bridge that broke, a status that stops answering: the
 /// replacement the user asked for goes ahead as it always did. Only a cancelled plan stops it.
 /// </para>
+/// <para>
+/// <b>Except where the daemon asks.</b> One that says <c>askUnsaved</c> holds its plan while the user is asked about shells whose text
+/// it could not save. There a broken bridge is no go-ahead, since the question can be open unseen, and no deadline runs while it is.
+/// </para>
 /// </summary>
 internal static class ShutdownNegotiation
 {
@@ -40,7 +44,7 @@ internal static class ShutdownNegotiation
         try
         {
             announce = await send("server.announceShutdown",
-                new { action = "replace", reason, liveUpgrade }, ct).ConfigureAwait(false);
+                new { action = "replace", reason, liveUpgrade, askUnsaved = true }, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -54,6 +58,13 @@ internal static class ShutdownNegotiation
         }
         ReportPlan(result, onPlan);
         if (!IsPending(result, out var remaining)) return true;
+        var mayAsk = result.TryGetProperty("plan", out var announced) && announced.ValueKind == JsonValueKind.Object && Flag(announced, "askUnsaved");
+        bool Lost(string how)
+        {
+            if (!mayAsk) return true;
+            log?.Invoke($"lost the session server while it warned its terminals ({how}); nothing replaced");
+            return false;
+        }
 
         var giveUp = time.GetUtcNow() + remaining + Slack;
         var every = pollEvery ?? PollEvery;
@@ -62,8 +73,8 @@ internal static class ShutdownNegotiation
             await Task.Delay(every, time, ct).ConfigureAwait(false);
             JsonRpcResponse status;
             try { status = await send("server.shutdownStatus", null, ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is not OperationCanceledException) { return true; }
-            if (status.IsError || status.Result is not { } s) return true;
+            catch (Exception ex) when (ex is not OperationCanceledException) { return Lost(ex.GetType().Name); }
+            if (status.IsError || status.Result is not { } s) return Lost("no answer");
             // No plan any more: it was cancelled (or never took). Anything else that is not pending is the go-ahead.
             // (The wire omits nulls, so "no plan" is a missing property as often as a null one.)
             var hasPlan = s.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object;
@@ -72,7 +83,9 @@ internal static class ShutdownNegotiation
                 log?.Invoke("the shutdown was cancelled; the session server stays");
                 return false;
             }
-            if (!IsPending(s, out _)) return true;
+            if (!IsPending(s, out remaining)) return true;
+            if (hasPlan && plan.TryGetProperty("unsaved", out var unsaved) && unsaved.ValueKind == JsonValueKind.Array)
+                giveUp = time.GetUtcNow() + remaining + Slack;
         }
         return true;
     }
@@ -120,9 +133,11 @@ internal static class ShutdownNegotiation
     /// for an older daemon): the Drain phase of the window's replace flow (<see cref="ReplaceFlows"/>).
     /// </param>
     /// <param name="onPlan">Told the id of a plan this announce STARTED, for <see cref="GiveUpAsync"/>; not of one it joined.</param>
+    /// <param name="askUnsaved">The user asked for it: the daemon asks them before it ends a shell whose text it could not save.</param>
     internal static async Task<IdleWaitOutcome> WaitUntilIdleAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
         string reason, TimeSpan? pollEvery, Action<string>? log, CancellationToken ct, TimeProvider? time = null,
-        Action<string?, int, int, bool>? onDrain = null, bool liveUpgrade = false, TimeSpan? askAfter = null, Action<string>? onPlan = null)
+        Action<string?, int, int, bool>? onDrain = null, bool liveUpgrade = false, TimeSpan? askAfter = null, Action<string>? onPlan = null,
+        bool askUnsaved = false)
     {
         time ??= TimeProvider.System;
         var every = pollEvery ?? IdlePollEvery;
@@ -145,7 +160,7 @@ internal static class ShutdownNegotiation
             announce = askAfter is { } after
                 ? await send("server.announceShutdown", new { action = "replace", reason, untilIdle = true, liveUpgrade,
                     askAfterSeconds = (int)Math.Ceiling(after.TotalSeconds) }, ct).ConfigureAwait(false)
-                : await send("server.announceShutdown", new { action = "replace", reason, untilIdle = true, liveUpgrade }, ct).ConfigureAwait(false);
+                : await send("server.announceShutdown", new { action = "replace", reason, untilIdle = true, liveUpgrade, askUnsaved }, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

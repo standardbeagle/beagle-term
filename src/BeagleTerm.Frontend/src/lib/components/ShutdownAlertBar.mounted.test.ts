@@ -12,13 +12,15 @@ vi.mock('svelte', async () => {
 
 const h = vi.hoisted(() => ({
   alerts: [] as Array<Record<string, unknown>>,
-  choose: vi.fn()
+  choose: vi.fn(),
+  keepTrying: vi.fn()
 }));
 
 vi.mock('$lib/stores/shutdown-alerts.svelte', () => ({
   shutdownAlerts: {
     get alerts() { return h.alerts; },
-    choose: (...a: unknown[]) => h.choose(...a)
+    choose: (...a: unknown[]) => h.choose(...a),
+    keepTrying: (...a: unknown[]) => h.keepTrying(...a)
   }
 }));
 vi.mock('$lib/utils/host-name', () => ({ hostLabelOf: (k: string) => k }));
@@ -56,6 +58,7 @@ afterEach(() => {
   host = null;
   h.alerts = [];
   h.choose.mockClear();
+  h.keepTrying.mockClear();
 });
 
 describe('ShutdownAlertBar', () => {
@@ -70,6 +73,33 @@ describe('ShutdownAlertBar', () => {
     expect(el.querySelector('[data-testid="shutdown-summary"]')!.textContent).toMatch(/devbox will be replaced in 0:2\d - 1 still working/);
     const rows = [...el.querySelectorAll('[data-testid="shutdown-terminal"]')];
     expect(rows.map((r) => r.getAttribute('data-state'))).toEqual(['working', 'idle']);
+  });
+
+  it('asks about the shells whose text is not saved: names them, and offers to go on, to keep trying or to keep the server', () => {
+    const unsaved = [{ processId: 'p2', paneId: null, name: 'bash', cwd: '~/work', state: 'idle' }];
+    h.alerts = [alert({ unsaved, waitsFor: [] })];
+    const el = render();
+    const press = (id: string) => el.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click();
+    expect([...el.querySelectorAll('[data-testid="shutdown-terminal"] .name')].map((n) => n.textContent)).toEqual(['bash in ~/work']);
+    expect(el.querySelector('details')!.open).toBe(true);
+    expect(el.querySelector('[data-testid="shutdown-now"]')).toBeNull();
+    expect(el.querySelector('[data-testid="shutdown-idle"]')).toBeNull();
+    press('shutdown-go-on');
+    press('shutdown-cancel');
+    expect(h.choose.mock.calls).toEqual([['devbox', 'goOn'], ['devbox', 'cancel']]);
+    press('shutdown-keep-trying');
+    expect(h.keepTrying).toHaveBeenCalledWith('devbox');
+  });
+
+  it('asks again when a shell the user did not choose to wait for is not saved either', () => {
+    const shell = (id: string) => ({ processId: id, paneId: null, name: id, cwd: null, state: 'idle' });
+    h.alerts = [
+      alert({ hostKey: 'waits', unsaved: [shell('a')], waitsFor: ['a'] }),
+      alert({ hostKey: 'asks', unsaved: [shell('a'), shell('b')], waitsFor: ['a'] })
+    ];
+    const el = render();
+    const has = (host: string) => el.querySelector(`[data-host="${host}"] [data-testid="shutdown-keep-trying"]`) !== null;
+    expect([has('waits'), has('asks')]).toEqual([false, true]);
   });
 
   it('offers Replace now (saying what it stops), Replace when idle and Keep older server, each sent for that host', () => {
