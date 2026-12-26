@@ -28,7 +28,7 @@ internal static class LaunchBooking
     /// </summary>
     internal sealed record Service(string Name, double? Cores, int? MemoryMb)
     {
-        private static readonly System.Text.RegularExpressions.Regex NamePattern = new("^[A-Za-z0-9][A-Za-z0-9._-]{0,47}\z");
+        private static readonly System.Text.RegularExpressions.Regex NamePattern = new(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}\z");
 
         /// <summary>The tman run name, scoped to this daemon's instance so two instances never replace each other's.</summary>
         internal string RunName(string instance) => $"beagleterm-{instance}-{Name}";
