@@ -313,7 +313,7 @@ public sealed class PsRemoteManagerTests : IAsyncLifetime
         var refused = await Assert.ThrowsAsync<PsRemoteException>(() =>
             sm.ExecuteAsync("$global:here = 1; 'ran'", _ => ran = true, _ => ran = true, _ => ran = true));
         await Assert.ThrowsAsync<PsRemoteException>(() => sm.RunInternalAsync("1", _ => ran = true, _ => ran = true, TimeSpan.Zero));
-        await Assert.ThrowsAsync<PsRemoteException>(() => sm.SpawnProcessAsync("pwsh", [], 80, 24));
+        await Assert.ThrowsAsync<PsRemoteException>(() => sm.SpawnProcessAsync("pwsh", [], 80, 24, null));
         Assert.Contains("srv01", refused.Message);
         Assert.False(ran);
         // Below every guard: the stand-in's runspace is closed for good.
