@@ -47,6 +47,8 @@ internal sealed class PostStore
     internal const int MaxPosts = 3000;
     internal const long MaxBytes = 192L * 1024 * 1024;
     internal const int SchemaVersion = 1;
+    /// <summary>A notice page up to this size is in its row, as every build wrote it; a larger one is in <c>pages</c>.</summary>
+    internal const int MaxPageInRow = 1024 * 1024;
     private const string ImportedMarker = "imported-legacy";
 
     internal static readonly JsonSerializerOptions Json = new()
@@ -123,6 +125,12 @@ internal sealed class PostStore
 
     /// <summary>An add-on that does not work: reading that mends nothing.</summary>
     private static bool StillBroken(Post n) => n.InQueue && n.State == Post.Open && n.Resolved is null && HostNotices.IsAddonFault(n);
+
+    /// <summary>
+    /// Whether a post is one of the user's "Needs you": <see cref="Capabilities.ProjectWork.NeedsYou"/>'s word on it, for a client that reads
+    /// posts and not that list (the phone), and not put away.
+    /// </summary>
+    internal bool NeedsYou(Post n) => Capabilities.ProjectWork.NeedsYou.Of(n) is { } kind && kind != BeagleTerm.Capabilities.AttentionKinds.Notice && !Cleared(n);
 
     /// <summary>
     /// A call to act that nobody has seen to: by what it says it asks, else by its kind. News that says its terminal is blocked asks
@@ -263,23 +271,32 @@ internal sealed class PostStore
     private void Load()
     {
         using var db = Open();
-        using (var read = db.CreateCommand())
-        {
-            read.CommandText = "SELECT post_json FROM posts ORDER BY seq";
-            using var r = read.ExecuteReader();
-            while (r.Read())
-                if (Parse(r.GetString(0)) is { } p)
-                {
-                    _posts.Add(p);
-                    _fromDisk.Add(p.Id);
-                }
-        }
         using (var pages = db.CreateCommand())
         {
             pages.CommandText = "SELECT hash, body FROM pages";
             using var r = pages.ExecuteReader();
             while (r.Read()) _pages[r.GetString(0)] = r.GetString(1);
         }
+        using (var read = db.CreateCommand())
+        {
+            read.CommandText = "SELECT post_json, page_hash FROM posts ORDER BY seq";
+            using var r = read.ExecuteReader();
+            while (r.Read())
+                if (Parse(r.GetString(0)) is { } p)
+                {
+                    // A row with a page and no surface is a notice whose page was too large for the row.
+                    if (p.Surface is null && p.Html is null && !r.IsDBNull(1) && _pages.TryGetValue(r.GetString(1), out var html))
+                        p = p with { Html = html };
+                    // An older daemon, back for a while, drops such a page from the file and leaves the copy written for the viewer.
+                    // One with a body has no page: a file beside it is a left-over.
+                    else if (p.Surface is null && p.Html is null && p.Body is null && ReadPage(p.Id) is { } kept)
+                        p = p with { Html = kept };
+                    _posts.Add(p);
+                    _fromDisk.Add(p.Id);
+                }
+        }
+        // Held by their notices now, not twice.
+        DropUnusedPagesLocked();
         _posts.Sort((a, b) => a.CreatedAt.CompareTo(b.CreatedAt));
     }
 
@@ -476,6 +493,13 @@ internal sealed class PostStore
         return JsonSerializer.SerializeToElement(obj);
     }
 
+    /// <summary>The page with this hash, when a post shows it: a surface's, or a notice's own (<c>page.read</c>).</summary>
+    internal string? PageOf(string hash)
+    {
+        lock (_lock)
+            return _pages.TryGetValue(hash, out var page) ? page : _posts.FirstOrDefault(p => p.HtmlHash == hash)?.Html;
+    }
+
     // ---- writes ----------------------------------------------------------------------------------
 
     /// <summary>
@@ -612,6 +636,11 @@ internal sealed class PostStore
 
     /// <summary>Test seam: the bytes counted against <see cref="MaxBytes"/>.</summary>
     internal long TotalBytes { get { lock (_lock) return TotalBytesLocked(); } }
+
+    private int? PageBytes(string hash)
+    {
+        lock (_lock) return _pages.TryGetValue(hash, out var p) ? Encoding.UTF8.GetByteCount(p) : null;
+    }
 
     private void DropUnusedPagesLocked()
     {
@@ -1054,7 +1083,10 @@ internal sealed class PostStore
 
     private void WriteRow(SqliteConnection db, SqliteTransaction tx, Post n)
     {
-        if (_table == "posts" && n.Surface?.PageHash is { } hash && _pages.TryGetValue(hash, out var page))
+        // A large notice page is kept once in `pages`, not rewritten into the row each time the notice is read or answered.
+        var ownPage = _table == "posts" && n.HtmlBytes > MaxPageInRow;
+        var pageHash = ownPage ? n.HtmlHash : n.Surface?.PageHash;
+        if (_table == "posts" && pageHash is { } hash && (ownPage ? n.Html : _pages.GetValueOrDefault(hash)) is { } page)
         {
             using var p = db.CreateCommand();
             p.Transaction = tx;
@@ -1070,8 +1102,8 @@ internal sealed class PostStore
                 ? "INSERT INTO posts(id, post_json, page_hash) VALUES ($i, $j, $h) ON CONFLICT(id) DO UPDATE SET post_json = excluded.post_json, page_hash = excluded.page_hash"
                 : $"INSERT INTO {_table}(id, {_column}) VALUES ($i, $j) ON CONFLICT(id) DO UPDATE SET {_column} = excluded.{_column}";
             cmd.Parameters.AddWithValue("$i", n.Id);
-            cmd.Parameters.AddWithValue("$j", JsonSerializer.Serialize(n, Json));
-            if (_table == "posts") cmd.Parameters.AddWithValue("$h", (object?)n.Surface?.PageHash ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$j", JsonSerializer.Serialize(ownPage ? n with { Html = null } : n, Json));
+            if (_table == "posts") cmd.Parameters.AddWithValue("$h", (object?)pageHash ?? DBNull.Value);
             cmd.ExecuteNonQuery();
         }
         if (_table == "posts")
@@ -1125,6 +1157,18 @@ internal sealed class PostStore
         }
     }
 
+    private string? ReadPage(string id)
+    {
+        if (_pagesDir is null) return null;
+        var file = Path.Combine(_pagesDir, id + ".html");
+        try { return File.Exists(file) ? File.ReadAllText(file, Encoding.UTF8) : null; }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"post store: page of {id} not read ({ex.GetType().Name})");
+            return null;
+        }
+    }
+
     private void DeletePage(string id)
     {
         if (_pagesDir is null) return;
@@ -1152,6 +1196,8 @@ internal sealed class PostStore
         body = n.Body,
         html = withHtml ? n.Html : null,
         hasHtml = n.Html is not null,
+        // Which page it is, for a window that fetches it in parts and keeps it while it is the same.
+        page = n.HtmlHash is { } hash ? new { hash, bytes = n.HtmlBytes } : null,
         htmlPath = PagePathOf(n),
         actions = n.Actions.Where(a => Offers(n, a)).Select(a => new { id = a.Id, label = a.Label, effect = a.Effect }).ToArray(),
         from = new { processId = n.From.ProcessId, name = n.From.Name, agent = n.From.Agent, paneId = n.From.PaneId, owner = n.From.Owner?.Name },
@@ -1181,7 +1227,8 @@ internal sealed class PostStore
         {
             id = s.Id, kind = s.Kind, placement = s.Placement,
             data = !withData ? (JsonElement?)null : withHtml ? DataWithPage(s) : s.Data,
-            hasPage = s.PageHash is not null,
+            hasPage = s.HasPageToRead,
+            page = s.PageHash is { } h && PageBytes(h) is { } size ? new { hash = h, bytes = size } : null,
             actions = s.Actions,
         } : null,
         // The daemon's verdict: the window offers a reply box on this post.
@@ -1192,6 +1239,8 @@ internal sealed class PostStore
         waits = Waits(n),
         // Whether it is off the user's lists: read, for one that only informs; answered or put away, for one that asks.
         cleared = Cleared(n),
+        // Whether it is counted and listed as "Needs you", on every client.
+        needsYou = NeedsYou(n),
         // Its agent has ended and can be resumed: an answer is kept for it, and nobody hears it until then.
         awaitsResume = n.From.ProcessId is { } poster && TakesAnswer(n) && AwaitsResume(poster) ? true : (bool?)null,
         cwd = n.Cwd,

@@ -18,7 +18,6 @@
   import { tick, untrack } from 'svelte';
   import { notices, type Notice } from '$lib/stores/posts.svelte';
   import { noticeColumn } from '$lib/stores/notice-column.svelte';
-  import { desktopStore } from '$lib/stores/desktop.svelte';
   import { railClock } from '$lib/stores/rail.svelte';
   import { ago } from '$lib/utils/review-list';
   import { callsToAct, kindWord, noticeHeadline, noticeTldr } from '$lib/utils/notice-acts';
@@ -38,8 +37,8 @@
   /** The read ones, behind one quiet line; closed each time the queue opens. */
   let showEarlier = $state(false);
   const unread = $derived(list.filter((n) => !n.readAt));
-  /** The notice the active desktop's column shows, marked on its row. */
-  const shownRef = $derived(desktopStore.activeDesktopId ? noticeColumn.refOf(desktopStore.activeDesktopId) : undefined);
+  /** The notice the panel shows, marked on its row. */
+  const shownRef = $derived(noticeColumn.ref);
   let error = $state<string | null>(null);
   let root: HTMLElement | undefined = $state();
 
@@ -57,11 +56,10 @@
     if (!n) return;
     focused = true;
     untrack(() => {
-      if (!n.readAt) void notices.markRead([n]).then(report);
+      void notices.markRead([n]).then(report);
     });
     void tick().then(() => {
-      const desktopId = desktopStore.activeDesktopId;
-      if (desktopId) noticeColumn.open(desktopId, n);
+      noticeColumn.open(n);
       root?.querySelector(`[data-notice="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
     });
   });
@@ -70,15 +68,10 @@
     error = refused;
   }
 
-  /** Reads the notice in the active desktop's column, at a readable width; opening another switches it. */
+  /** Reads the notice in the panel, at a readable width; opening another switches it. */
   function openBeside(n: Notice) {
-    const desktopId = desktopStore.activeDesktopId;
-    if (!desktopId) {
-      error = 'No desktop is open to show it beside.';
-      return;
-    }
-    noticeColumn.open(desktopId, n);
-    if (!n.readAt) void notices.markRead([n]).then(report);
+    noticeColumn.open(n);
+    void notices.markRead([n]).then(report);
   }
 
   function fromOf(n: Notice): string {

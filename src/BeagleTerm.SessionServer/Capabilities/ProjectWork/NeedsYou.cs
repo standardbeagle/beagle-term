@@ -126,7 +126,7 @@ internal static class NeedsYou
     }
 
     /// <summary>What an open notice is; null when it asks for nothing any more, or never did.</summary>
-    private static string? Of(Post n)
+    internal static string? Of(Post n)
     {
         if (!n.InQueue || n.Resolved is not null || n.State != Post.Open) return null;
         // An unanswered question stays one however often it was read.

@@ -23,9 +23,11 @@
     live?: boolean;
     overlays?: EditRoundHost;
     onError?: (message: string | null) => void;
+    /** False where the holder draws the card's one button (`main`) in its own row. */
+    ownRow?: boolean;
   }
 
-  let { post, live = true, overlays, onError = () => {} }: Props = $props();
+  let { post, live = true, overlays, onError = () => {}, ownRow = true }: Props = $props();
 
   const round = $derived(post.round as PostRound);
   const takesAnswer = $derived(live && post.answerable && round.state === 'open');
@@ -51,6 +53,19 @@
   }
   /** The file itself, from the diff (the viewer at the offer's line), where the card has a desktop to open it on. */
   const openFromDiff = $derived(overlays ? () => onError(editRounds.view(post, overlays)) : undefined);
+
+  const act = $derived.by(() => {
+    if (round.protocol === 'question') return takesAnswer ? { label: 'Answer', testid: 'post-round-send', disabled: !answer.canSend, run: () => void submit() } : null;
+    if (isDiff && live && (takesAnswer || round.state === 'opened')) {
+      return { label: takesAnswer ? 'Show diff' : 'Show diff again', testid: 'post-round-open', disabled: takesAnswer && !answer.armed, run: openDiff };
+    }
+    return takesAnswer ? { label: round.protocol === 'edit' ? 'Open in editor' : 'Open', testid: 'post-round-open', disabled: !answer.armed, run: openFile } : null;
+  });
+
+  /** The one thing to press here now: what answers the round, or opens its file. */
+  export function main() {
+    return act;
+  }
 </script>
 
 <section class="round" data-testid="post-round" data-round-id={round.id} data-protocol={round.protocol} data-round-state={round.state}>
@@ -58,12 +73,6 @@
 
   {#if round.protocol === 'question'}
     <RoundQuestions {post} {answer} {takesAnswer} />
-    {#if takesAnswer}
-      <div class="acts">
-        <button type="button" class="primary" data-testid="post-round-send" disabled={!answer.canSend}
-          onclick={() => void submit()}>Answer</button>
-      </div>
-    {/if}
   {:else}
     <p class="file" data-testid="post-round-path" title={round.path ?? ''}>
       <code>{round.path}</code>{#if round.line}{' '}· line {round.line}{/if}
@@ -71,22 +80,14 @@
     {#if isDiff}
       <p class="muted against" data-testid="post-round-against">Compared with <code>{againstLabel(round)}</code></p>
     {/if}
-    {#if isDiff && live && (takesAnswer || round.state === 'opened')}
-      <div class="acts">
-        <button type="button" class="primary" data-testid="post-round-open" disabled={takesAnswer && !answer.armed} onclick={openDiff}>
-          {takesAnswer ? 'Show diff' : 'Show diff again'}
-        </button>
-      </div>
-    {:else if takesAnswer}
-      <div class="acts">
-        <button type="button" class="primary" data-testid="post-round-open" disabled={!answer.armed} onclick={openFile}>
-          {round.protocol === 'edit' ? 'Open in editor' : 'Open'}
-        </button>
-      </div>
-      {#if round.protocol === 'edit'}
-        <p class="muted hint">{program} waits until you close the editor. Saving writes the file; closing without saving cancels. If the file changes underneath you, you choose: overwrite it, reload it, or cancel the edit and keep your draft.</p>
-      {/if}
+    {#if takesAnswer && round.protocol === 'edit'}
+      <p class="muted hint">{program} waits until you close the editor. Saving writes the file; closing without saving cancels. If the file changes underneath you, you choose: overwrite it, reload it, or cancel the edit and keep your draft.</p>
     {/if}
+  {/if}
+  {#if ownRow && act}
+    <div class="acts">
+      <button type="button" class="primary" data-testid={act.testid} disabled={act.disabled} onclick={act.run}>{act.label}</button>
+    </div>
   {/if}
   {#if ending}
     <p class="ended muted" data-testid="post-round-ended">{ending}</p>
