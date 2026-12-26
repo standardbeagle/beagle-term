@@ -17,7 +17,7 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
     private const string Thread = "thread-1";
 
     private readonly TestTempDir _dir = TestTempDir.Create("chat-thread");
-    private readonly FakeTimeProvider _time = new();
+    private readonly WatchedTime _time = new();
     private readonly FakeAgent _agent = new();
     private readonly FakeHost _host = new();
     private TranscriptStore _store = null!;
@@ -43,6 +43,16 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
             ThreadHost = _host,
             ThreadStore = new ChatThreadStore(_store),
         };
+
+    private sealed class WatchedTime : FakeTimeProvider
+    {
+        public Action<TimeSpan>? TimerMade;
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            TimerMade?.Invoke(dueTime);
+            return base.CreateTimer(callback, state, dueTime, period);
+        }
+    }
 
     private sealed class FakeAgent : IChatQueueAgent
     {
@@ -498,6 +508,20 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
         var q = _svc.Snapshot(Chat);
         Assert.Equal(["b:queued"], Lines(q));
         Assert.Equal("not in git", q.Paused);
+    }
+
+    [Fact]
+    public async Task AFolderIsShown_OnlyOnceItsTimeLimitRuns()
+    {
+        await MoveFirstAsync(ready: false);
+        var shownBefore = new List<bool>();
+        _time.TimerMade = due =>
+        {
+            if (due == _svc.ThreadStartTimeout) shownBefore.Add(_svc.Snapshot(Chat).Items[0]["thread"] is not null);
+        };
+        _host.Ready();
+        await Until(() => _svc.Snapshot(Chat).Items[0]["thread"] is not null);
+        Assert.Equal([false], shownBefore);
     }
 
     [Fact]
