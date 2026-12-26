@@ -35,7 +35,7 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
             new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
         _sm = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index));
         _store = TempStore.Create();
-        _desktops = new DesktopRpcHandler(new LayoutService(_store))
+        _desktops = new DesktopRpcHandler(new LayoutService(_store, keepsAWindowTab: false))
         {
             WorkStop = new DesktopWorkStop(_sm, acp: null, localHost: true),
         };
@@ -328,7 +328,7 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
     [Fact]
     public async Task Shutdown_OnARemoteDaemon_ARecordTheCallerRoutedHere_IsThisHostsToEnd()
     {
-        var remote = new DesktopRpcHandler(new LayoutService(_store))
+        var remote = new DesktopRpcHandler(new LayoutService(_store, keepsAWindowTab: false))
         {
             WorkStop = new DesktopWorkStop(_sm, acp: null, localHost: false),
         };
@@ -414,7 +414,7 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
         await Desktop("desktop.create", new { id = "d1" });
         await AddProcess("d1", new { id = "far", name = "pwsh", type = "powershell", sourceKind = "workspace", sourceUri = "workspace://me@h:22" });
 
-        var bare = new DesktopRpcHandler(new LayoutService(_store));
+        var bare = new DesktopRpcHandler(new LayoutService(_store, keepsAWindowTab: false));
         var refused = await Call(bare, "desktop.shutdown", new { id = "d1" });
         Assert.Equal("work-running", refused.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
 
@@ -435,7 +435,7 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
 
     private async Task<JsonElement> ShutDownOnAReplacedDaemon(OwnHostProof own, string sourceUri, string? daemonInstanceId = null)
     {
-        var replaced = new DesktopRpcHandler(new LayoutService(_store))
+        var replaced = new DesktopRpcHandler(new LayoutService(_store, keepsAWindowTab: false))
         {
             WorkStop = new DesktopWorkStop(_sm, acp: null, localHost: false, own: own),
         };

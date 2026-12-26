@@ -66,7 +66,7 @@ public sealed class OversizedFrameTests : IAsyncDisposable
     {
         await using var client = new ServerClient(new StreamReader(new MemoryStream()),
             new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
-        var desktops = new DesktopRpcHandler(new LayoutService(_store)) { MaxDesktopPayloadBytes = 200 };
+        var desktops = new DesktopRpcHandler(new LayoutService(_store, keepsAWindowTab: false)) { MaxDesktopPayloadBytes = 200 };
 
         async Task<JsonElement> Call(string method, object payload)
         {
