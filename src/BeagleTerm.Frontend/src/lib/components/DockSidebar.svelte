@@ -52,6 +52,7 @@
   import TaskPanel from './TaskPanel.svelte';
   import DockWorkItem from './DockWorkItem.svelte';
   import WorkOutputPanel from './WorkOutputPanel.svelte';
+  import ServicesLine from './ServicesLine.svelte';
   import { taskStore } from '$lib/stores/tasks.svelte';
   import { clearActionFor } from '$lib/stores/process-clear';
   import { endProcess } from '$lib/stores/process-close';
@@ -892,6 +893,10 @@
       </section>
     {/if}
   </div>
+  {#if !dropOnly}
+    <!-- Programs meant to stay on: one line, under everything and never counted with it. -->
+    <ServicesLine tight={narrow || sole?.column.type === 'compact'} dock={() => asideEl?.getBoundingClientRect()} />
+  {/if}
 </aside>
 
 {#snippet workList(entries: WorkEntry[], label: string, column: DockColumn, collapsedCol: boolean)}

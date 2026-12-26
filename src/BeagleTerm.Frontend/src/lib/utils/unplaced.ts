@@ -27,6 +27,8 @@ export interface UnplacedProcess {
   title?: string | null;
   /** A read-only terminal (process.createReadonly): its feeder streams into it; nobody types. */
   readonly?: boolean;
+  /** A service's terminal: listed with the services, not as background work. Absent from an older daemon. */
+  service?: boolean;
   /** The agent CLI the daemon found running in it (its process tree: an alias or a wrapper counts); null for none. */
   agent?: string | null;
   /** The window title its program set (OSC 0/2): Claude Code's session title. */

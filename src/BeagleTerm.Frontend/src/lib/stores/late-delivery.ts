@@ -63,7 +63,7 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
   'history:recent', 'host:resources', 'hosts:list', 'listBackgroundProcesses', 'listJobs',
   'modules:list', 'modules:search', 'notice:list', 'notification:list', 'objects:style-check', 'plugins:list',
   'goal:history', 'goal:list', 'plan:accounts', 'plan:attention', 'plan:backlog', 'plan:machines', 'plan:overview', 'plan:work',
-  'post:get', 'post:list', 'post:roundDiff',
+  'post:get', 'post:list', 'post:roundDiff', 'service:list',
   'process:listActivity', 'process:look', 'process:messages', 'process:place', 'process:preview',
   'process:resolve-path', 'process:unplaced', 'process:describe-work', 'process:thread-diff', 'process:thread-hint',
   'profile:detect-docker', 'profile:detect-wsl', 'profile:list', 'project:identify', 'project:list', 'project:summary',
