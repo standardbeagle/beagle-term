@@ -139,14 +139,27 @@ public sealed class ServiceSupervisorTests : IDisposable
     }
 
     [Fact]
+    public async Task A_stop_with_nobody_to_ask_goes_on_at_once()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(RestartRules.Never), replace: false);
+        Assert.True(s.LeaveAsync().IsCompleted);
+    }
+
+    [Fact]
     public async Task A_slow_start_costs_the_others_no_time_to_leave()
     {
         using var s = NewServer();
         await s.AddAsync(Lane(), replace: false);
         _host.SpawnGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var adding = s.AddAsync(Lane() with { Name = "slow" }, replace: false);
-        var leaving = s.LeaveAsync();
         var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+        while (_host.Folders.Count < 2)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the slow one was not started");
+            await Task.Delay(10);
+        }
+        var leaving = s.LeaveAsync();
         while (_host.AskedToLeave.Count == 0)
         {
             Assert.True(DateTime.UtcNow < deadline, "the running one was not asked");

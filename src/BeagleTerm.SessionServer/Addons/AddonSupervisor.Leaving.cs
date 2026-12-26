@@ -36,10 +36,21 @@ internal sealed partial class AddonSupervisor
     /// The server is about to stop: every service that comes back is asked to leave, and the task ends when they have, those
     /// asked before included. The declarations stand, so the next server starts them, or this one after <see cref="Stay"/>.
     /// </summary>
-    public async Task LeaveAsync()
+    public Task LeaveAsync()
     {
         int turn;
-        lock (_leaveLock) (turn, _leaving) = (++_leaveTurn, true);
+        bool pending;
+        lock (_leaveLock)
+        {
+            (turn, _leaving) = (++_leaveTurn, true);
+            pending = _left.Count > 0;
+        }
+        // With nobody to ask the stop goes on at once.
+        return pending || Leavers().Count > 0 ? LeaveAsync(turn) : Task.CompletedTask;
+    }
+
+    private async Task LeaveAsync(int turn)
+    {
         await Task.Yield(); // the caller may hold a lock, and this writes to the disk
         var noted = await _gate.WaitAsync(NoteWait, _cts.Token).ConfigureAwait(false);
         try
