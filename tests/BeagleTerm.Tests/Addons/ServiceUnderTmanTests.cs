@@ -89,30 +89,30 @@ public sealed class ServiceUnderTmanTests : IDisposable
         Assert.Single(_host.Spawns);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Nothing_is_started_while_tman_does_not_say_what_runs(bool mute)
+    [Fact]
+    public async Task Nothing_is_started_while_tman_does_not_say_what_runs()
     {
-        if (mute) _tman.Silent = true; else _tman.Mode = RunnerMode.Unknown;
+        _tman.Silent = true;
         using var s = NewServer();
         Assert.Equal(AddonStates.Waiting, (await s.AddAsync(Lane(), replace: false)).State);
         Assert.Equal(AddonStates.Waiting, (await PassAsync(s, TimeSpan.FromMinutes(1))).State);
         Assert.Empty(_host.Spawns);
-        (_tman.Silent, _tman.Mode) = (false, RunnerMode.Ready);
-        Assert.Equal(AddonStates.Running, (await PassAsync(s, TimeSpan.FromMinutes(1))).State);
+        _tman.Silent = false;
+        var view = await PassAsync(s, TimeSpan.FromMinutes(1));
+        Assert.Equal((AddonStates.Running, null), (view.State, view.LastError));
         Assert.Single(_host.Spawns);
     }
 
     [Fact]
     public async Task A_host_whose_tman_does_not_restart_leaves_it_to_the_supervisor()
     {
-        _tman.Mode = RunnerMode.None;
+        _tman.Restarts = false;
         using var s = NewServer();
         await s.AddAsync(Lane(), replace: false);
         Assert.Null(Assert.Single(_host.Spawns).Booking!.Restart);
         _host.Exit((await ViewAsync(s)).ProcessId!, 1, "x");
         Assert.Equal(AddonStates.Backoff, (await SeenAsync(s)).State);
+        Assert.Equal(0, _tman.Listed); // no wait for tman, and no question to it
     }
 
     [Theory]
@@ -153,7 +153,7 @@ public sealed class ServiceUnderTmanTests : IDisposable
             Assert.Equal(AddonStates.Stopping, (await PassAsync(next)).State);
             _tman.Silent = false;
             _tman.End("r1", null, "stopped", cut: true);
-            Assert.Equal(AddonStates.Disabled, (await PassAsync(next)).State);
+            Assert.Equal(AddonStates.Disabled, (await PassAsync(next, AddonSupervisor.QuietFor)).State);
         }
         using var third = NewServer();
         await third.ReconcileAsync();
@@ -242,6 +242,217 @@ public sealed class ServiceUnderTmanTests : IDisposable
         _tman.Started("lane");
         Assert.Equal(AddonStates.Running, (await PassAsync(s)).State);
         Assert.Equal(["r2"], _tman.Asked);
+        Assert.Single(_host.Spawns);
+    }
+
+    /// <summary>The next server hears nothing of what tman can do, or tman lost it: that a run may live is known all the same.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_run_that_may_live_is_looked_for_whatever_tman_can_do_now(bool silent)
+    {
+        using (var s = NewServer()) await s.AddAsync(Lane(), replace: false);
+        TerminalsGone();
+        (_tman.Restarts, _tman.Silent) = (false, silent);
+        using var next = NewServer();
+        await next.ReconcileAsync();
+        for (var i = 0; i < 5; i++) await PassAsync(next, TimeSpan.FromMinutes(1));
+        Assert.Equal(silent ? AddonStates.Waiting : AddonStates.Running, (await ViewAsync(next)).State);
+        Assert.Single(_host.Spawns);
+        if (silent)
+        {
+            Assert.Equal(AddonStates.Stopping, (await next.SetEnabledAsync("lane", false)).State); // not said before it is known
+            _tman.Silent = false;
+        }
+        else await next.SetEnabledAsync("lane", false);
+        Assert.Equal(AddonStates.Disabled, (await PassAsync(next, TimeSpan.FromMinutes(1))).State);
+        Assert.Equal(["r1"], _tman.Asked);
+
+        // None lives now: this tman does not restart, so the supervisor does.
+        Assert.Equal(AddonStates.Running, (await next.SetEnabledAsync("lane", true)).State);
+        Assert.Null(_host.Spawns[^1].Booking!.Restart);
+        _host.Exit((await ViewAsync(next)).ProcessId!, 1, "x");
+        Assert.Equal(AddonStates.Backoff, (await SeenAsync(next)).State);
+    }
+
+    [Fact]
+    public async Task An_end_nobody_can_explain_yet_is_decided_when_tman_answers_or_restarts_no_more()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        _tman.Silent = true;
+        _tman.End("r1", 3, "crash-looping", loop: true);
+        Assert.Equal(AddonStates.Waiting, (await SeenAsync(s)).State); // it does not go on as running
+        _tman.Restarts = false;
+        Assert.Equal(AddonStates.Waiting, (await PassAsync(s, TimeSpan.FromMinutes(2))).State);
+        _tman.Silent = false;
+        Assert.Equal(AddonStates.CrashLoop, (await PassAsync(s, TimeSpan.FromMinutes(2))).State);
+        Assert.Single(_host.Spawns);
+    }
+
+    [Fact]
+    public async Task A_stop_that_was_not_done_is_asked_again()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        TerminalsGone();
+        _tman.FailsToStop = true;
+        Assert.Equal(AddonStates.Stopping, (await s.RestartAsync("lane")).State);
+        Assert.Equal(AddonStates.Stopping, (await PassAsync(s, TimeSpan.FromSeconds(5))).State);
+        Assert.Equal(["r1"], _tman.Asked);
+        _tman.FailsToStop = false;
+        await PassAsync(s, AddonRules.StopRetry);
+        Assert.Equal(["r1", "r1"], _tman.Asked);
+        Assert.Equal(AddonStates.Running, (await PassAsync(s)).State);
+        Assert.Equal(2, _host.Spawns.Count);
+    }
+
+    [Fact]
+    public async Task Turned_off_and_on_again_by_hand_it_runs_again_also_when_a_server_went_away_between()
+    {
+        var file = Path.Combine(_dir.Path, "services.kdl");
+        using (var s = NewServer())
+        {
+            await s.AddAsync(Lane(), replace: false);
+            var on = File.ReadAllText(file);
+            await s.SetEnabledAsync("lane", false);
+            File.WriteAllText(file, on);
+            Assert.Equal(AddonStates.Running, (await PassAsync(s)).State);
+            // The next server finds the run that this one asked to stop, and starts the service all the same.
+            _tman.SlowStop = true;
+            await s.RestartAsync("lane");
+        }
+        TerminalsGone();
+        _tman.End("r2", null, "stopped", cut: true);
+        using var next = NewServer();
+        await next.ReconcileAsync();
+        Assert.Equal(AddonStates.Running, (await PassAsync(next)).State);
+        Assert.Equal(3, _host.Spawns.Count);
+        Assert.Equal(0, Raised);
+    }
+
+    [Fact]
+    public async Task A_tman_that_hangs_is_asked_once_for_all_and_then_left_alone_for_a_while()
+    {
+        _tman.Silent = true;
+        using var s = NewServer();
+        foreach (var name in new[] { "a", "b", "c" }) await s.AddAsync(Lane() with { Name = name }, replace: false);
+        _time.Advance(TimeSpan.FromHours(1));
+        _tman.Listed = 0;
+        await s.ReconcileAsync();
+        _time.Advance(TimeSpan.FromSeconds(31));
+        await s.ReconcileAsync();
+        Assert.Equal(1, _tman.Listed);
+    }
+
+    [Theory]
+    [InlineData(RestartRules.OnFailure, 0, AddonStates.Ended)]
+    [InlineData(RestartRules.OnFailure, 4, AddonStates.Backoff)]
+    [InlineData(RestartRules.Never, 0, AddonStates.Ended)]
+    public async Task A_run_that_tman_does_not_restart_ends_by_the_rule_and_its_exit_code(string rule, int code, string state)
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(rule), replace: false);
+        _tman.Set("r1", r => r with { Supervised = null });
+        _tman.End("r1", code);
+        _tman.Set("r1", r => r with { Supervised = null });
+        var view = await SeenAsync(s);
+        Assert.Equal((state, $"exited with code {code}"), (view.State, view.LastError));
+        Assert.Equal(0, Raised);
+    }
+
+    [Fact]
+    public async Task An_entry_changed_while_the_old_one_keeps_crashing_is_what_starts_next()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        _tman.Set("r1", r => r with { Supervised = new SupervisedRun("waiting-to-restart", _time.GetUtcNow() + TimeSpan.FromMinutes(5), 2, _time.GetUtcNow(), 3, "boom") });
+        await PassAsync(s);
+        await s.AddAsync(Lane() with { Args = ["--fixed"] }, replace: true);
+        Assert.Equal(["r1"], _tman.Asked);
+        Assert.Equal(AddonStates.Running, (await PassAsync(s)).State);
+        Assert.Equal(["--fixed"], _host.Spawns[^1].Args);
+        Assert.Equal((2, 0), (_host.Spawns.Count, Raised));
+
+        // One that ran out its crash loop as the old entry stops only that one.
+        await s.AddAsync(Lane() with { Args = ["--again"] }, replace: true);
+        _tman.End("r2", 1, "crash-looping", loop: true);
+        Assert.Equal(AddonStates.Backoff, (await SeenAsync(s)).State);
+        Assert.Equal(0, Raised);
+    }
+
+    [Fact]
+    public async Task Each_end_is_decided_on_once()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        _tman.End("r1", null, cut: true);
+        Assert.Equal(AddonStates.Backoff, (await SeenAsync(s)).State);
+        await PassAsync(s, AddonRules.Backoff(1));
+        _tman.End("r2", null, cut: true);
+        Assert.Equal(AddonStates.Backoff, (await SeenAsync(s)).State);
+        Assert.Equal(AddonStates.Backoff, (await PassAsync(s, TimeSpan.FromSeconds(1))).State);
+        Assert.Equal(2, _host.Spawns.Count);
+    }
+
+    [Fact]
+    public async Task A_half_saved_file_ends_no_run_that_outlived_its_server()
+    {
+        using (var s = NewServer()) await s.AddAsync(Lane(RestartRules.Never), replace: false);
+        TerminalsGone();
+        using var next = NewServer();
+        await next.ReconcileAsync();
+        var file = Path.Combine(_dir.Path, "services.kdl");
+        var whole = File.ReadAllText(file);
+        File.WriteAllText(file, "");
+        await next.ReconcileAsync();
+        File.WriteAllText(file, whole);
+        Assert.Equal(AddonStates.Running, (await PassAsync(next)).State);
+        Assert.Empty(_tman.Asked);
+        Assert.Single(_host.Spawns);
+    }
+
+    [Fact]
+    public async Task A_start_waits_for_the_first_poll_of_a_tman_that_restarts()
+    {
+        using (var s = NewServer()) await s.AddAsync(Lane(), replace: false);
+        _tman.End("r1", null, cut: true);
+        (_tman.Restarts, _tman.RestartsSoon) = (false, true);
+        using var next = NewServer();
+        await next.ReconcileAsync();
+        Assert.Equal(AddonStates.Waiting, (await ViewAsync(next)).State);
+        (_tman.Restarts, _tman.RestartsSoon) = (true, false);
+        Assert.Equal(AddonStates.Running, (await PassAsync(next)).State);
+        Assert.Equal(RestartRules.Always, _host.Spawns[^1].Booking!.Restart);
+    }
+
+    [Fact]
+    public async Task With_tman_gone_only_the_users_own_start_goes_past_a_run_that_may_live()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        TerminalsGone();
+        (_tman.Silent, _tman.Restarts) = (true, false);
+        Assert.Equal(AddonStates.Waiting, (await SeenAsync(s)).State);
+        Assert.Equal("no-answer", (await Assert.ThrowsAsync<AddonRefusal>(() => s.RestartAsync("lane"))).Reason);
+        _tman.Missing = true;
+        Assert.Equal(AddonStates.Waiting, (await PassAsync(s, TimeSpan.FromMinutes(5))).State);
+        Assert.Single(_host.Spawns);
+        var view = await s.RestartAsync("lane");
+        Assert.Equal((AddonStates.Running, null), (view.State, view.LastError));
+        Assert.Equal(2, _host.Spawns.Count);
+    }
+
+    [Fact]
+    public async Task With_its_records_lost_a_live_run_is_still_looked_for()
+    {
+        using (var s = NewServer()) await s.AddAsync(Lane(), replace: false);
+        TerminalsGone();
+        File.WriteAllText(Path.Combine(_dir.Path, "services-state.json"), "{");
+        _tman.Restarts = false;
+        using var next = NewServer();
+        await next.ReconcileAsync();
+        Assert.Equal(AddonStates.Running, (await PassAsync(next)).State);
         Assert.Single(_host.Spawns);
     }
 }

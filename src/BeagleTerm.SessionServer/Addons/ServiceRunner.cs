@@ -1,29 +1,23 @@
 namespace BeagleTerm.SessionServer.Addons;
 
-/// <summary>Whether a program on this host keeps services running itself.</summary>
-internal enum RunnerMode
-{
-    /// <summary>No: the supervisor restarts them.</summary>
-    None,
-    /// <summary>Not heard yet. A copy of an earlier server's may run under it, so nothing is started now.</summary>
-    Unknown,
-    /// <summary>Yes: it starts a service again inside one run, and says what became of the run.</summary>
-    Ready,
-}
-
 /// <summary>
 /// tman, where it restarts services (<c>tman run --service --restart</c>): the supervisor decides when a run is started and
 /// stopped, tman everything in between (docs/states/service-under-tman.md).
 /// </summary>
 internal interface IServiceRunner
 {
-    RunnerMode Mode { get; }
+    /// <summary>Whether a service started now is restarted by it. Once it has said so it stands: no answer takes nothing back.</summary>
+    bool Restarts { get; }
+    /// <summary>It answered a listing and can restart, and only its first poll is still out: a start waits that moment for it.</summary>
+    bool RestartsSoon { get; }
+    /// <summary>This host has no tman now. A run it was given may live all the same, so only the user's own start goes past that.</summary>
+    bool Missing { get; }
     /// <summary>The name a service's run has: this instance's, so two instances never meet.</summary>
     string RunName(string service);
     /// <summary>This host's service runs, those that ended in the last day too; null: no answer, which says nothing about what runs.</summary>
     Task<IReadOnlyList<ServiceRun>?> ListAsync(CancellationToken ct);
-    /// <summary>Asks a run to stop and waits (bounded) for it; the program gets its grace first.</summary>
-    Task StopAsync(string runId, CancellationToken ct);
+    /// <summary>Asks a run to stop and waits (bounded) for it; the program gets its grace first. False when that was not done.</summary>
+    Task<bool> StopAsync(string runId, CancellationToken ct);
 }
 
 /// <summary>One run of a service, as its runner tells it.</summary>

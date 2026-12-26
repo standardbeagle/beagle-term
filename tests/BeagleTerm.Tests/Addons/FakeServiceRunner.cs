@@ -12,7 +12,13 @@ internal sealed class FakeServiceRunner(FakeAddonHost host, FakeTimeProvider tim
     private readonly Dictionary<string, string> _terminals = [];
     private int _next;
 
-    public RunnerMode Mode { get; set; } = RunnerMode.Ready;
+    public bool Restarts { get; set; } = true;
+    public bool RestartsSoon { get; set; }
+    public bool Missing { get; set; }
+    /// <summary>How often it was asked what runs.</summary>
+    public int Listed;
+    /// <summary>It is asked to stop a run and does not.</summary>
+    public bool FailsToStop;
     /// <summary>It does not answer.</summary>
     public bool Silent;
     /// <summary>A stop that is still going on when the call returns.</summary>
@@ -45,12 +51,17 @@ internal sealed class FakeServiceRunner(FakeAddonHost host, FakeTimeProvider tim
         if (_terminals.Remove(id, out var terminal)) host.Exit(terminal, code, "tman's own words");
     }
 
-    public Task<IReadOnlyList<ServiceRun>?> ListAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<ServiceRun>?>(Silent ? null : Runs.ToList());
+    public Task<IReadOnlyList<ServiceRun>?> ListAsync(CancellationToken ct)
+    {
+        Listed++;
+        return Task.FromResult<IReadOnlyList<ServiceRun>?>(Silent ? null : Runs.ToList());
+    }
 
-    public Task StopAsync(string runId, CancellationToken ct)
+    public Task<bool> StopAsync(string runId, CancellationToken ct)
     {
         Asked.Add(runId);
+        if (FailsToStop) return Task.FromResult(false);
         if (!SlowStop) End(runId, null, "stopped", cut: true);
-        return Task.CompletedTask;
+        return Task.FromResult(true);
     }
 }

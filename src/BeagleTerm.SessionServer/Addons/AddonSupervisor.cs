@@ -228,6 +228,7 @@ internal sealed partial class AddonSupervisor : IDisposable
     private async Task ReconcileLockedAsync(bool force, CancellationToken ct)
     {
         if (_cts.IsCancellationRequested) return;
+        _pass++;
         while (_exits.TryDequeue(out var exited)) OnExit(exited.ProcessId, exited.Exit);
 
         var stamp = AddonConfigFile.Stamp(_configPath);
@@ -307,7 +308,8 @@ internal sealed partial class AddonSupervisor : IDisposable
         foreach (var entry in config.Entries)
         {
             seen.Add(entry.Name);
-            if (_records.TryGetValue(entry.Name, out var old) && old.Removed) _records.Remove(entry.Name);
+            // Back under its name: a new one, except that a run of the old one may still live.
+            if (_records.TryGetValue(entry.Name, out var old) && old.Removed) _records[entry.Name] = new AddonRecord { RunsSince = old.RunsSince, DoneRuns = old.DoneRuns };
             SayIfAddedOutside(entry);
             Runtime? rt;
             lock (_addons) _addons.TryGetValue(entry.Name, out rt);
@@ -319,6 +321,8 @@ internal sealed partial class AddonSupervisor : IDisposable
                 if (record.NotifiedFingerprint != entry.Fingerprint) TakeBackNotice(entry.Name, record);
                 // Nobody can say whether it had its one run: the user starts it.
                 if (recordsLost && entry.Restart == RestartRules.Never) record.RanFingerprint = entry.Fingerprint;
+                // Nor whether tman was given a run of it that still lives.
+                if (recordsLost && _kind.HasRules && _host.Runner is { Missing: false }) record.RunsSince = _time.GetUtcNow();
                 rt = new Runtime(entry, record);
                 // A stop the last server made for this very configuration stands: it waits for a change, as before.
                 if (record.StoppedFingerprint == entry.Fingerprint && AddonStates.WaitsForUser(record.State))
@@ -332,7 +336,7 @@ internal sealed partial class AddonSupervisor : IDisposable
                 // From an outside supervisor to this one: what was shown was that one's terminal, and none of ours runs.
                 if (AddonStates.WaitsForUser(rt.State) || (rt.Entry.Outside && !entry.Outside)) StartOver(rt);
                 // The copy that runs, or is being started, is the one run of the changed entry too.
-                else if (entry.Restart == RestartRules.Never && (rt.ProcessId is not null || rt.StartUnderWay))
+                else if (entry.Restart == RestartRules.Never && (rt.ProcessId is not null || rt.Record.RunsSince is not null || rt.StartUnderWay))
                     rt.Record.RanFingerprint = entry.Fingerprint;
                 rt.Entry = entry;
                 // A running copy keeps running what it was started as until the entry is restarted (Settings, bctl addon restart).
@@ -348,7 +352,7 @@ internal sealed partial class AddonSupervisor : IDisposable
         {
             ServerLog.Log($"{_kind.Log}: {rt.Entry.Name}: removed from {Path.GetFileName(_configPath)}");
             lock (_addons) _addons.Remove(rt.Entry.Name);
-            if (Runner is null) _records.Remove(rt.Entry.Name);
+            if (RunnerOf(rt.Record) is null) _records.Remove(rt.Entry.Name);
             else rt.Record.Removed = true;
             _host.Notice(rt.Entry.Name, null, "");
             _host.Mark(rt.Entry.Name, null, null, null);
@@ -398,7 +402,7 @@ internal sealed partial class AddonSupervisor : IDisposable
     {
         if (!config.Usable) return false;
         lock (_addons)
-            return _addons.Values.Any(rt => rt.ProcessId is not null && !config.Declares(rt.Entry.Name));
+            return _addons.Values.Any(rt => (rt.ProcessId is not null || rt.Record.RunsSince is not null) && !config.Declares(rt.Entry.Name));
     }
 
     /// <summary>Back to pending with a clean slate: the user's act (enable, restart, a changed entry) after a stop.</summary>
@@ -412,7 +416,7 @@ internal sealed partial class AddonSupervisor : IDisposable
         rt.OutsideProcessId = null;
         rt.EndedUnseen = null;
         rt.RunCrashes = null;
-        rt.Record.RunsSince = null;
+        if (rt.Record.RunsSince is not null) rt.Record.RunsSince = _time.GetUtcNow(); // one may live still; how an older one ended is past
         rt.Record.StoppedFingerprint = null;
         rt.Record.RanFingerprint = null;
         // The notice goes with this, so the same trouble after it is said again.
@@ -444,7 +448,15 @@ internal sealed partial class AddonSupervisor : IDisposable
             rt.State = await EndAllAsync(rt).ConfigureAwait(false) ? AddonStates.Disabled : AddonStates.Stopping;
             return;
         }
-        if (Runner is { } runner && await StepRunAsync(rt, runner, ct).ConfigureAwait(false)) return;
+        if (RunnerOf(rt.Record) is { } runner)
+        {
+            if (await StepRunAsync(rt, runner, ct).ConfigureAwait(false)) return;
+        }
+        else if (rt.EndedUnseen is { } ended)
+        {
+            rt.EndedUnseen = null; // tman restarts nothing here any more: it is this supervisor's to decide
+            Crashed(rt, HowItEnded(ended.ExitCode), ended.Tail, ended.ExitCode);
+        }
         switch (rt.State)
         {
             case AddonStates.Running:
@@ -476,7 +488,7 @@ internal sealed partial class AddonSupervisor : IDisposable
         TakeBackNotice(rt.Entry.Name, rt.Record);
         rt.StartUnderWay = false;
         rt.ProcessId = null;
-        if (Runner is not null || _host.Tagged(_kind.Tag(rt.Entry.Name)).Count > 0) await EndAllAsync(rt).ConfigureAwait(false);
+        if (RunnerOf(rt.Record) is not null || _host.Tagged(_kind.Tag(rt.Entry.Name)).Count > 0) await EndAllAsync(rt).ConfigureAwait(false);
         // The newest: a supervisor that replaces one names the new terminal while the old one may still be going.
         var now = _host.Tagged(SupervisedKind.OutsideTag(rt.Entry.Name)) is [.., var newest] ? newest : null;
         rt.State = now is null ? AddonStates.Ended : AddonStates.Running;
@@ -558,11 +570,26 @@ internal sealed partial class AddonSupervisor : IDisposable
             EndedForGood(rt, "was running, or may have been, when the session server went away, and is not in a terminal of this one", null, failed: true);
             return;
         }
-        var byRunner = entry.Service && Runner is not null;
+        var byRunner = _kind.HasRules && entry.Service && _host.Runner is { Restarts: true };
+        if (!byRunner && _kind.HasRules && entry.Service && _host.Runner is { RestartsSoon: true })
+        {
+            rt.State = AddonStates.Waiting;
+            rt.RetryAt = _time.GetUtcNow() + TimeSpan.FromSeconds(2);
+            return;
+        }
         if (byRunner)
         {
+            // Written before the start: a server that goes away right after leaves word that a run may live.
             rt.Record.RunsSince ??= _time.GetUtcNow();
-            Save();
+            rt.Record.RunId = null;
+            rt.Record.RunFor = entry.Fingerprint;
+            if (!Save())
+            {
+                rt.State = AddonStates.Waiting;
+                rt.RetryAt = _time.GetUtcNow() + AddonRules.DrainRetry;
+                SetError(rt, "not started: this host could not write down that it ran (is its disk full?)");
+                return;
+            }
         }
         var args = entry.Args.ToArray();
         var cwd = entry.Cwd is null ? null : AddonRules.ExpandHome(entry.Cwd, _host.Home);
@@ -589,6 +616,7 @@ internal sealed partial class AddonSupervisor : IDisposable
             rt.State = AddonStates.Running;
             rt.RetryAt = null;
             rt.Adopted = false;
+            ForgetNoWord(rt);
             rt.Record.ProcessId = pid;
             ServerLog.Log($"{_kind.Log}: {entry.Name}: started as {pid}{(booking is null ? "" : " (service booking)")}: {CommandLog.Name(program, args)}");
             Save(); // which process it is, before anything can end this server
@@ -681,7 +709,7 @@ internal sealed partial class AddonSupervisor : IDisposable
             rt.State = AddonStates.Pending;
             return;
         }
-        if (Runner is not null) rt.EndedUnseen = exit; // decided in this pass, with what tman says of the run
+        if (RunnerOf(rt.Record) is not null) rt.EndedUnseen = exit; // decided in this pass, with what tman says of the run
         else Crashed(rt, HowItEnded(exit.ExitCode), exit.Tail, exit.ExitCode);
     }
 
@@ -761,11 +789,16 @@ internal sealed partial class AddonSupervisor : IDisposable
         rt.StartedAt = null;
         rt.EndedUnseen = null;
         rt.RunCrashes = null;
-        // tman first, which gives the program its time to leave; the terminal goes with the run.
-        var noRun = await EndRunsAsync(rt.Entry.Name).ConfigureAwait(false);
+        // tman first, which gives the program its time to leave: the terminal goes with the run, and is not cut off under it.
+        var noRun = await EndRunsAsync(rt.Entry.Name, rt.Record).ConfigureAwait(false);
+        if (noRun == false)
+        {
+            LetGo(_host.Tagged(tag));
+            return false;
+        }
         foreach (var p in _host.Tagged(tag))
             await EndAsync(p.ProcessId).ConfigureAwait(false);
-        return noRun && _host.Tagged(tag).Count == 0;
+        return noRun == true && _host.Tagged(tag).Count == 0;
     }
 
     /// <summary>Asks a process to end, at most once per <see cref="AddonRules.StopRetry"/>, and waits (bounded) for it.</summary>
@@ -839,8 +872,13 @@ internal sealed partial class AddonSupervisor : IDisposable
             if (rt is null) return;
             if (!rt.Entry.Enabled) throw new AddonRefusal("disabled", $"{_kind.Title} '{name}' is turned off; turn it on to start it");
             RefuseOutside(rt.Entry);
-            if (Runner is { } runner && await RunsAsync(runner, fresh: true, ct).ConfigureAwait(false) is null)
-                throw new AddonRefusal("no-answer", $"tman does not say now whether '{name}' runs; try again");
+            ForgetRuns();
+            if (RunnerOf(rt.Record) is { } runner && await RunsAsync(runner, fresh: true, ct).ConfigureAwait(false) is null)
+            {
+                if (!runner.Missing) throw new AddonRefusal("no-answer", $"tman does not say now whether '{name}' runs; try again");
+                // The user's own word, where nobody can say more: tman is gone, and this one is started without it.
+                (rt.Record.RunsSince, rt.Record.RunId) = (null, null);
+            }
             await EndAllAsync(rt).ConfigureAwait(false);
             StartOver(rt);
         }, ct);

@@ -338,7 +338,7 @@ public sealed class FleetAllocationRpcTests : IDisposable
         var service = LaunchBooking.Service.From(System.Text.Json.JsonSerializer.SerializeToElement(new { name = "service-lane", restart = "on-failure" }));
         var flags = alloc.WrapForQueue("/bin/lane", ["run"], null, null, "tok1", longLived: true, service)!.Value.Args.TakeWhile(a => a != "--").ToArray();
         Assert.Equal(told ? ["--restart", "on-failure", "--stop-grace", "10s"] : ["--replace"], flags.SkipWhile(f => f != "--name").Skip(2));
-        Assert.Equal(told ? BeagleTerm.SessionServer.Addons.RunnerMode.Ready : BeagleTerm.SessionServer.Addons.RunnerMode.None, new FleetServiceRuns(alloc).Mode);
+        Assert.Equal(told, new FleetServiceRuns(alloc).Restarts);
     }
 
     [Fact]
@@ -366,7 +366,10 @@ public sealed class FleetAllocationRpcTests : IDisposable
         Assert.Equal(["list --all --json --label owner=beagleterm", "kill r1 --reason stopped in BeagleTerm"], asked);
 
         // Whatever is not a listing is no answer: read as "nothing runs", it would start a second copy.
-        foreach (var bad in new[] { new TmanResult(1, answer.Stdout, "", false, false), new TmanResult(0, "", "", true, false), new TmanResult(0, "{}", "", false, false), new TmanResult(0, "{\"runs\":[", "", false, false) })
+        foreach (var bad in new[] { new TmanResult(1, answer.Stdout, "", false, false), new TmanResult(0, "", "", true, false), new TmanResult(0, "{}", "", false, false), new TmanResult(0, "{\"runs\":[", "", false, false),
+            // Live, and not to be told apart or dated; and text that is no Unicode.
+            new TmanResult(0, """{"runs":[{"id":"r9","name":"beagleterm-x-service-lane","state":"running"}]}""", "", false, false),
+            new TmanResult(0, """{"runs":[{"id":"\ud800","name":"beagleterm-x-service-lane","state":"running"}]}""", "", false, false) })
         {
             answer = bad;
             Assert.Null(await runs.ListAsync(CancellationToken.None));

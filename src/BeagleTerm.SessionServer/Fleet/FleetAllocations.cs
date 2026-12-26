@@ -745,7 +745,7 @@ internal sealed partial class FleetAllocations : IDisposable
         if (FleetHolds.Word(token) is { } t) { wrapped.Add("--label"); wrapped.Add("btop=" + t); }
         if (longLived)
         {
-            var restarts = service?.Restart is not null && caps.RunService && caps.Restart;
+            var restarts = service?.Restart is not null && FleetServiceRuns.CanRestart(caps);
             // What the supervisor keeps running has no end and may be silent for days. Unsaid, tman ends a run that is quiet for
             // 30 minutes, or at the time limit the .tman.kdl of its folder sets for builds; it has no word for "no limit".
             if (service is not null) wrapped.AddRange(["--max-time", NoLimit, "--stall", NoLimit]);

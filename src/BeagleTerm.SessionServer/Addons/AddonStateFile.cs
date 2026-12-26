@@ -23,10 +23,17 @@ internal sealed class AddonRecord
     /// before the start, so a server or a computer that goes away under it cannot make it run twice.
     /// </summary>
     public string? RanFingerprint { get; set; }
-    /// <summary>When this configuration was first started under tman: an older run of its name says nothing about it.</summary>
+    /// <summary>
+    /// Set: a tman run of it may live, so nothing is started before tman has said that none does. A run started before this time
+    /// says nothing about the service.
+    /// </summary>
     public DateTimeOffset? RunsSince { get; set; }
-    /// <summary>The tman run whose end was decided on.</summary>
-    public string? SettledRun { get; set; }
+    /// <summary>The tman run that was last shown as the service.</summary>
+    public string? RunId { get; set; }
+    /// <summary>The last runs whose end has no word on the service any more: decided on, or asked for by a server.</summary>
+    public List<string>? DoneRuns { get; set; }
+    /// <summary>The configuration (<see cref="AddonEntry.Fingerprint"/>) the last tman run was started with.</summary>
+    public string? RunFor { get; set; }
     /// <summary>The file does not name it any more; kept until tman names no live run of it.</summary>
     public bool Removed { get; set; }
     /// <summary>The process the daemon last ran it as: the next one takes the record its shutdown left for it.</summary>
