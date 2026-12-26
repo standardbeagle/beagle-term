@@ -216,13 +216,15 @@ export function alertPhase(
 }
 
 /** The question about shells whose text is not saved, or, once the user chose to wait, what goes on. */
-export function unsavedSummary(plan: Pick<ShutdownPlan, 'unsaved' | 'live'>, hostLabel: string, waits: boolean): string {
+export function unsavedSummary(plan: Pick<ShutdownPlan, 'unsaved' | 'live' | 'working' | 'untilIdle'>, hostLabel: string, waits: boolean): string {
   const n = plan.unsaved.length;
   const what = `earlier output from ${n} ${n === 1 ? 'terminal' : 'terminals'} on ${hostLabel}`;
   const verb = plan.live ? 'Upgrade' : 'Replace';
+  // A plan that does not wait for idle also ends what works, and the list below names only the unsaved ones.
+  const cuts = !plan.untilIdle && plan.working > 0 ? ` ${plan.working} still working.` : '';
   return waits
-    ? `Still trying to save ${what}. ${plan.live ? 'Upgrades' : 'Replaces'} the server once it is saved.`
-    : `Could not save ${what}. Still trying. ${verb} the server anyway?`;
+    ? `Still trying to save ${what}. ${plan.live ? 'Upgrades' : 'Replaces'} the server once it is saved.${cuts}`
+    : `Could not save ${what}. Still trying.${cuts} ${verb} the server anyway?`;
 }
 
 /** The daemon's default reason for a replace: the summary already says it, so the alert does not repeat it. */

@@ -47,7 +47,7 @@ public sealed class ShutdownPlannerTests
         public void Shell(string id, string state = "idle")
         {
             Set(id, state);
-            Live[^1] = Live[^1] with { Record = new LedgerTerminal(id, state, null, "bash", false) { PlainShell = true } };
+            Live[^1] = Live[^1] with { SavesText = true };
         }
         public Task<IReadOnlySet<string>> SaveScreensAsync(IReadOnlySet<string>? moved)
         {
@@ -303,6 +303,44 @@ public sealed class ShutdownPlannerTests
 
         Assert.True(planner.Cancel(null, "window", null).Cancelled);
         Assert.Null(planner.Current());
+    }
+
+    /// <summary>A try to save takes seconds. What ended the wait before the user chose "when idle" does not end the new one.</summary>
+    [Fact]
+    public async Task ChoosingToWaitForIdle_WhileATryToSaveRuns_IsKept()
+    {
+        var (planner, host, time) = Make();
+        host.Shell("a");
+        host.Set("b", "working");
+        await planner.AnnounceAsync(Asking(immediately: true));
+        host.WhileSaving = () =>
+        {
+            host.WhileSaving = null;
+            host.Saves.Add("a");
+            Assert.True(planner.AnnounceAsync(UntilIdle()).IsCompletedSuccessfully);
+        };
+        time.Advance(ShutdownPlanner.SaveAgainEvery);
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+        Assert.Null(Asked(planner));
+    }
+
+    /// <summary>Nobody would replace the server, so nobody is asked. A plan that waits for idle is taken up by the next connection.</summary>
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    public async Task APlanThatAsks_EndsWithTheWindowThatWantedIt(bool asks, bool untilIdle, bool ends)
+    {
+        var (planner, host, _) = Make();
+        host.Shell("a", "working");
+        var gone = false;
+        await planner.AnnounceAsync(Asking(untilIdle: untilIdle) with { AskUnsaved = asks, RequesterGone = () => gone });
+        await planner.TickAsync();
+        Assert.NotNull(planner.Current());
+        gone = true;
+        await planner.TickAsync();
+        Assert.Equal(ends, planner.Current() is null);
     }
 
     [Fact]

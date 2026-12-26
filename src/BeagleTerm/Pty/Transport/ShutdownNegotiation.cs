@@ -16,7 +16,8 @@ namespace BeagleTerm.Pty.Transport;
 /// </para>
 /// <para>
 /// <b>Except where the daemon asks.</b> One that says <c>askUnsaved</c> holds its plan while the user is asked about shells whose text
-/// it could not save. There a broken bridge is no go-ahead, since the question can be open unseen, and no deadline runs while it is.
+/// it could not save. There only its own word is a go-ahead: a broken bridge is none, since the question can be open unseen, and no time
+/// that passes is, since the user may have chosen to wait for idle.
 /// </para>
 /// </summary>
 internal static class ShutdownNegotiation
@@ -48,8 +49,19 @@ internal static class ShutdownNegotiation
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            log?.Invoke($"shutdown announce failed ({ex.GetType().Name}); replacing without a warning");
-            return true;
+            // The server may have taken it all the same, and asks. One that answers nothing at all is replaced, as its user wants.
+            try { announce = await send("server.shutdownStatus", null, ct).ConfigureAwait(false); }
+            catch (Exception again) when (again is not OperationCanceledException) { announce = new JsonRpcResponse(0, null, null); }
+            if (announce.IsError || announce.Result is null)
+            {
+                log?.Invoke($"shutdown announce failed ({ex.GetType().Name}); replacing without a warning");
+                return true;
+            }
+            if (!(announce.Result.Value.TryGetProperty("plan", out var taken) && taken.ValueKind == JsonValueKind.Object))
+            {
+                log?.Invoke($"shutdown announce failed ({ex.GetType().Name}) and the session server holds no plan; nothing replaced");
+                return false;
+            }
         }
         if (announce.IsError || announce.Result is not { } result)
         {
@@ -59,22 +71,25 @@ internal static class ShutdownNegotiation
         ReportPlan(result, onPlan);
         if (!IsPending(result, out var remaining)) return true;
         var mayAsk = result.TryGetProperty("plan", out var announced) && announced.ValueKind == JsonValueKind.Object && Flag(announced, "askUnsaved");
-        bool Lost(string how)
+        async Task<bool> LostAsync(string how)
         {
             if (!mayAsk) return true;
             log?.Invoke($"lost the session server while it warned its terminals ({how}); nothing replaced");
+            // Or it would go on asking about a replace that does not come. Over a broken bridge the server finds that out itself.
+            try { await GiveUpAsync(send, Text(announced, "id"), "the window that asked for it lost the server", ct).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { log?.Invoke($"ending the plan failed ({ex.GetType().Name})"); }
             return false;
         }
 
         var giveUp = time.GetUtcNow() + remaining + Slack;
         var every = pollEvery ?? PollEvery;
-        while (time.GetUtcNow() < giveUp)
+        while (mayAsk || time.GetUtcNow() < giveUp)
         {
             await Task.Delay(every, time, ct).ConfigureAwait(false);
             JsonRpcResponse status;
             try { status = await send("server.shutdownStatus", null, ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is not OperationCanceledException) { return Lost(ex.GetType().Name); }
-            if (status.IsError || status.Result is not { } s) return Lost("no answer");
+            catch (Exception ex) when (ex is not OperationCanceledException) { return await LostAsync(ex.GetType().Name).ConfigureAwait(false); }
+            if (status.IsError || status.Result is not { } s) return await LostAsync("no answer").ConfigureAwait(false);
             // No plan any more: it was cancelled (or never took). Anything else that is not pending is the go-ahead.
             // (The wire omits nulls, so "no plan" is a missing property as often as a null one.)
             var hasPlan = s.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object;
@@ -83,9 +98,7 @@ internal static class ShutdownNegotiation
                 log?.Invoke("the shutdown was cancelled; the session server stays");
                 return false;
             }
-            if (!IsPending(s, out remaining)) return true;
-            if (hasPlan && plan.TryGetProperty("unsaved", out var unsaved) && unsaved.ValueKind == JsonValueKind.Array)
-                giveUp = time.GetUtcNow() + remaining + Slack;
+            if (!IsPending(s, out _)) return true;
         }
         return true;
     }

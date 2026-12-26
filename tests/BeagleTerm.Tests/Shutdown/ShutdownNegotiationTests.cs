@@ -102,14 +102,41 @@ public sealed class ShutdownNegotiationTests
         Assert.Equal(122, d.Methods.Count);
     }
 
+    /// <summary>"When idle", chosen after "now": the plan has no deadline any more, and asks nothing yet.</summary>
+    [Fact]
+    public async Task APlanSwitchedToIdle_IsWaitedForAsLongAsItTakes()
+    {
+        var d = new Daemon([Ok("""{"pending":true,"remainingMs":30000,"plan":{"askUnsaved":true}}"""),
+            .. Enumerable.Repeat(Ok("""{"pending":true,"plan":{"askUnsaved":true,"untilIdle":true,"working":1}}"""), 200),
+            Ok("""{"pending":false,"proceeding":false}""")]);
+        Assert.False(await Run(d));
+    }
+
+    /// <summary>A lost reply says nothing about the plan: the server is asked what it holds.</summary>
+    [Theory]
+    [InlineData("""{"pending":true,"plan":{"askUnsaved":true}}""", false)] // it took it, and was cancelled later
+    [InlineData("""{"pending":false,"proceeding":false}""", false)] // it did not take it
+    [InlineData(null, true)] // it answers nothing at all: replaced, as before
+    public async Task WhenTheReplyToTheAnnouncementIsLost_TheServerSaysWhatItHolds(string? status, bool replaces)
+    {
+        var asked = 0;
+        Task<JsonRpcResponse> Send(string method, object? args, CancellationToken ct)
+        {
+            if (method == "server.announceShutdown" || status is null) throw new IOException("lost");
+            return Task.FromResult(Ok(asked++ == 0 ? status : """{"pending":false,"proceeding":false}"""));
+        }
+        Assert.Equal(replaces, await ShutdownNegotiation.WaitForGoAheadAsync(Send, "r", TimeSpan.FromMilliseconds(1), null, CancellationToken.None));
+    }
+
     /// <summary>The question can be open unseen when the bridge breaks, so from a daemon that may ask silence is no go-ahead.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ADaemonThatMayAsk_AndStopsAnswering_IsNotReplaced(bool seen)
     {
-        var d = new Daemon([Ok("""{"pending":true,"remainingMs":30000,"plan":{"askUnsaved":true}}"""), .. seen ? [Ok(Asks)] : Array.Empty<JsonRpcResponse>(), Err()]);
+        var d = new Daemon([Ok("""{"pending":true,"remainingMs":30000,"plan":{"id":"sd-1","askUnsaved":true}}"""), .. seen ? [Ok(Asks)] : Array.Empty<JsonRpcResponse>(), Err()]);
         Assert.False(await Run(d));
+        Assert.Equal("server.cancelShutdown", d.Methods[^1]); // or it would go on asking for nothing
     }
 
     /// <summary>The window ends the plan it started when its upgrade does not come, by its id; a plan it only joined is another's.</summary>

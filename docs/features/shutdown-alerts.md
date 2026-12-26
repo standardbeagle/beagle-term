@@ -44,15 +44,18 @@ Before a replace proceeds, the server saves what its plain shells show. When the
 - No deadline ends the question. While it is open nothing drains and no chat queue is held; after the answer a when-idle plan waits
   for idle again.
 - The window takes neither time nor a lost connection for a go-ahead from a server that says `askUnsaved`.
-- Not asked about: agents (their conversation is resumed), commands (they do not come back), and everything when saving is switched
-  off, by the user or an administrator. Automatic upgrades and the CLI do not send `askUnsaved`.
+- If the window that asked for the replace is gone, the plan ends and the older server stays. A when-idle plan waits for the next
+  connection instead.
+- Asked about: exactly the shells whose text the server saves (`SavesTextOf`). Agents are not (their conversation is resumed), nor
+  commands (they do not come back), nor a PowerShell session on another computer, whose text is never saved.
+- Nothing is asked when saving is switched off, by the user or an administrator. Automatic upgrades and the CLI do not send
+  `askUnsaved`.
 
 The alert shows the question with **Replace and lose output**, **Keep trying** and **Keep older server**; the host's notice carries it
 to a phone. Model: `replace-asks-unsaved`.
 
 **Not covered:** a live upgrade asks only about shells that cannot move. If the host then falls back to a restart, the shells that were
-to move get the short save of a stop. If the connection breaks during the question, the server stays, and the replace has to be
-started again.
+to move get the short save of a stop.
 
 ## Stop paths through the announcement
 

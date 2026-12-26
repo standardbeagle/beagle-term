@@ -387,7 +387,8 @@ internal sealed class HostNotices
         if (question.Shells.Count > named) names += $" and {question.Shells.Count - named} more";
         var again = question.Shells.Count == 1 ? "the shell opens again in the same folder" : "the shells open again in the same folders";
         Write(ShutdownKey, "warning", "decide", $"{_hostName}: replace the server without earlier output?",
-            $"On {_hostName}, BeagleTerm could not save the earlier output of {names}. Replacing the server loses only that output: {again}. " +
+            $"On {_hostName}, BeagleTerm could not save the earlier output of {names}. If you replace the server, that output is lost: {again}. " +
+            (question.CutsWork ? "Work that is still running and cannot move to the new server ends too. " : "") +
             "Nothing is replaced until you answer or the output is saved.",
             [new PostAction(ActGoOn(question), "Replace and lose output", "event"), new PostAction(ActCancel, "Keep older server", "event")]);
     }

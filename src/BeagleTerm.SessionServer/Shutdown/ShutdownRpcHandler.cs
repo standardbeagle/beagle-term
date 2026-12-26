@@ -86,7 +86,8 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
             GraceOf(request) ?? ShutdownPlanner.DefaultGrace,
             Flag(request, "whenIdle"), Flag(request, "immediately"),
             request.GetStringParam("replaceWith"), by, UntilIdle: Flag(request, "untilIdle"),
-            LiveUpgrade: Flag(request, "liveUpgrade"), AskAfter: AskAfterOf(request), AskUnsaved: Flag(request, "askUnsaved")), ct);
+            LiveUpgrade: Flag(request, "liveUpgrade"), AskAfter: AskAfterOf(request), AskUnsaved: Flag(request, "askUnsaved"))
+            { RequesterGone = () => !client.IsLiveHolder }, ct);
         if (!request.IsNotification)
             await client.ReplyAsync(request, WithFlags(announced.Plan, announced.AlreadyPending), ct);
         // After the reply: the final step of a stop ends the run loop the reply is written through.

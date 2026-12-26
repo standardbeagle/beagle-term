@@ -73,6 +73,16 @@ machine "Plan" {
         move from="Asking" to="Cancelled"
         roles "user"
     }
+    action "waitForIdle" description="Drain, then replace: the wait has no deadline any more" {
+        move from="Asking" to="Waiting"
+        roles "user"
+    }
+    action "nobodyToReplace" description="the window that asked for it is gone" {
+        move from="Waiting" to="Cancelled"
+        move from="Asking" to="Cancelled"
+        roles "daemon"
+        requires "w is GaveUp" bound=#true
+    }
 }
 
 machine "Window" {
