@@ -176,9 +176,9 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
     private bool _dropPending;
 
     /// <summary>
-    /// What the window is still to be told about the connection, in the order it happened. A change of the published bridge
-    /// that is told (a loss, a replacement) and its place in this queue are one step under <see cref="_sayLock"/>, and one
-    /// thread at a time tells (<see cref="Say"/>). Each thread used to raise its own events: a server lost while a reconnect
+    /// What the window is still to be told about the connection, in the order it happened. A loss is queued in the
+    /// step that takes the bridge away, a replacement only while it is still the published bridge, both under
+    /// <see cref="_sayLock"/>, and one thread at a time tells (<see cref="Say"/>). Each thread used to raise its own events: a server lost while a reconnect
     /// was about to say "connected" had its "left stopped" told first, and the window kept showing a connection.
     /// Model: tests/Statewalk/models/checked/local-connection-said-in-order.kdl.
     /// </summary>
@@ -371,7 +371,9 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
                 : ")"));
 
         RaiseState(ConnectionStateKind.Connected);
-        BridgeReconnected?.Invoke(this, new SessionBridgeReconnectedEventArgs(LocalKey, bridge));
+        // Lost while it waited its turn: nobody is handed a dead bridge. Its loss is queued, and what replaces it is told.
+        if (ReferenceEquals(Volatile.Read(ref _bridge), bridge))
+            BridgeReconnected?.Invoke(this, new SessionBridgeReconnectedEventArgs(LocalKey, bridge));
     }
 
     public async Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
