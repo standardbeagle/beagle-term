@@ -49,7 +49,20 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Func<string, string?>? _hostWorkRefusalOf;
 
     private string? HeldHostWorkRefusal(string sessionManagerId)
-        => _managerRegistry.TryGet(sessionManagerId, out var sm) ? sm.Remote?.Config.HostWorkRefusal : null;
+    {
+        // One still to be rebuilt first: it is published before it leaves the pending ones.
+        if (_pendingManagers.TryGetValue(sessionManagerId, out var pending))
+            return pending.ConnectionKind != nameof(BeagleTerm.Sessions.ConnectionKind.PsRemote) ? null
+                : BeagleTerm.Pty.Transport.TransportConfig.Parse(pending.ConnectionUri)?.HostWorkRefusal ?? OnAnotherComputerRefusal;
+        if (_managerRegistry.TryGet(sessionManagerId, out var sm)) return sm.Remote?.Config.HostWorkRefusal;
+        // Its session was not handed to this server, but its terminals say where they are.
+        return _processHandler.LiveProcesses().Any(p => p.Model.SessionManagerId == sessionManagerId && OnAnotherComputer(p))
+            ? OnAnotherComputerRefusal : null;
+    }
+
+    private const string OnAnotherComputerRefusal =
+        "This tab's terminal runs on another computer. BeagleTerm can't open files, folders, repositories or agents there this way, " +
+        "and nothing on this computer was used instead.";
 
     /// <summary>
     /// Identifies THIS daemon process. Regenerated every start, because everything above is

@@ -168,6 +168,8 @@ public sealed class RemoteTerminalUpgradeTests : IAsyncLifetime
         await _donor.DisposeAsync();
 
         Assert.Empty(_successor.ManagersToHand([_managerId]));
+        // Nor is a path of the other computer opened on this one.
+        Assert.Contains("another computer", _successor.HostWorkRefusalOf(_managerId));
         await using (var client = await DaemonWireClient.ConnectAsync(_successor))
         {
             await AttachAsync(client);
