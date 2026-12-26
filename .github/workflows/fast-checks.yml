@@ -184,6 +184,8 @@ jobs:
         run: bash scripts/tests/push-windows-lock.test.sh
       - name: push-windows.sh never goes back by accident
         run: bash scripts/tests/push-windows-commit.test.sh
+      - name: deploy.sh windows is a push to this machine
+        run: bash scripts/tests/deploy-windows.test.sh
       - name: deploy build cache
         run: bash scripts/tests/deploy-cache.test.sh
       - name: verify-package.ps1 reads a package to the end

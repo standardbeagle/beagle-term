@@ -1,4 +1,5 @@
-// Two pushes of the Windows app to one machine (scripts/push-windows.sh): one built from an older commit of main, one from a
+// Two pushes of the Windows app to one machine (scripts/push-windows.sh, from another machine or, as scripts/deploy.sh
+// windows, inside that machine's own WSL): one built from an older commit of main, one from a
 // newer. A build takes minutes, so the push that started first can be the one that installs last, and the older build then
 // goes over the newer one. The package carries its commit, and a push compares it with the installed one
 // (scripts/push-windows-commit.sh) while it holds the machine's lock. That lock ends with the push, cut off or not, while the
@@ -25,7 +26,7 @@
 // keeps such a window from coming back by accident.
 //
 // Checked only: scripts/tests/push-windows-commit.test.sh drives the comparison through push-windows.sh itself, two pushes at
-// once included, push-windows-lock.test.sh the lock lost during the sync, and InstallWindowsScriptTests the install's own look and its lock.
+// once included, push-windows-lock.test.sh the lock lost during the sync, deploy-windows.test.sh the push from inside the machine, and InstallWindowsScriptTests the install's own look and its lock.
 model "push-windows-order"
 
 actor "older" role="older"

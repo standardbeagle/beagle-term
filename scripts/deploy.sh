@@ -41,66 +41,43 @@ deploy_wsl() {
     fi
 }
 
-# Deploy Windows (win-x64) from WSL
+# Deploy Windows (win-x64) from WSL: a push to this machine. push-windows.sh takes the machine's push lock, compares the
+# package's commit with the installed one, and lets install-windows.ps1 stage, verify and swap; it closes the running
+# window and starts the new one. A build with uncommitted changes, one that is not on main, or an older one is refused
+# without --allow-older.
 deploy_windows() {
-    local src_dir="$PUBLISH_DIR/win-x64"
-    local src_bin="$src_dir/BeagleTerm.exe"
-
-    if [ ! -f "$src_bin" ]; then
-        echo "ERROR: win-x64 binary not found at $src_bin"
+    if [ ! -f "$PUBLISH_DIR/win-x64/BeagleTerm.exe" ]; then
+        echo "ERROR: win-x64 binary not found at $PUBLISH_DIR/win-x64/BeagleTerm.exe"
         echo "       Run scripts/build.sh first"
         return 1
     fi
-
-    # Resolve Windows home via wslpath
-    local win_home
-    win_home="$(wslpath "$(cmd.exe /C 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")"
-
-    if [ -z "$win_home" ] || [ ! -d "$win_home" ]; then
-        echo "ERROR: Could not resolve Windows home directory"
-        return 1
-    fi
-
-    local app_dir="$win_home/.local/opt/$APP_NAME"
-    local bin_dir="$win_home/.local/bin"
-
-    # Install full app directory (binary + wwwroot + runtimes)
-    rm -rf "$app_dir"
-    mkdir -p "$app_dir"
-    cp -a "$src_dir"/. "$app_dir"/
-    rm -f "$app_dir/BeagleTerm.pdb"
-
-    # Create .cmd launcher in bin (remove any stale .exe copy first)
-    local win_app_dir
-    win_app_dir="$(wslpath -w "$app_dir")"
-    mkdir -p "$bin_dir"
-    rm -f "$bin_dir/$APP_NAME.exe"
-    printf '@"%s\\BeagleTerm.exe" %%*\r\n' "$win_app_dir" > "$bin_dir/$APP_NAME.cmd"
-
-    local size
-    size=$(du -sh "$app_dir" | cut -f1)
-    echo "Windows: installed $app_dir ($size)"
-    echo "         launcher $bin_dir/$APP_NAME.cmd"
-
-    local win_bin_dir
-    win_bin_dir="$(wslpath -w "$bin_dir")"
-    echo "  NOTE: Ensure $win_bin_dir is in your Windows PATH"
-    echo "    PowerShell (admin): [Environment]::SetEnvironmentVariable('PATH', \$env:PATH + ';$win_bin_dir', 'User')"
+    bash "$REPO_ROOT/scripts/push-windows.sh" --no-build --here "$@"
 }
 
-case "${1:-all}" in
+usage() { echo "Usage: $0 [wsl|windows|all] [--allow-older]" >&2; exit 1; }
+
+target=""
+windows_options=()
+for arg in "$@"; do
+    case "$arg" in
+        --allow-older) windows_options+=("$arg") ;;
+        -*) usage ;;
+        *) [ -z "$target" ] || usage; target="$arg" ;;
+    esac
+done
+
+case "${target:-all}" in
     wsl|linux)
         deploy_wsl
         ;;
     win|windows)
-        deploy_windows
+        deploy_windows ${windows_options[@]+"${windows_options[@]}"}
         ;;
     all)
         deploy_wsl
-        deploy_windows
+        deploy_windows ${windows_options[@]+"${windows_options[@]}"}
         ;;
     *)
-        echo "Usage: $0 [wsl|windows|all]"
-        exit 1
+        usage
         ;;
 esac
