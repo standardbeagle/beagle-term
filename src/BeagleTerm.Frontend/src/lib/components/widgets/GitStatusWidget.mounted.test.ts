@@ -183,6 +183,12 @@ describe('GitStatusWidget rendering', () => {
     expect(el.querySelectorAll('.file-row')).toHaveLength(0);
   });
 
+  it('says what became of an Apply that stopped halfway', async () => {
+    const Recovered = { outcome: 'went-back', branch: 'feature' };
+    const el = mountStatus({ data: { ...psStatus(), Recovered }, client: { call: vi.fn(async () => silent()), abortAll: () => {} } });
+    await waitFor(() => !!el.textContent?.includes('It was undone: feature and your files are as they were before.'), 'what recovery did');
+  });
+
   it('a stage that succeeds re-reads status and hands the normalised reply to the panel', async () => {
     const call = vi.fn(async (method: string) => {
       if (method === 'git:stage') return { ok: true as const, value: { success: true } };

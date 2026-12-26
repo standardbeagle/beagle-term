@@ -34,6 +34,14 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private readonly GitRestorePointService _restorePoints;
     private readonly TaskWorktreeRegistry _taskWorktrees;
     private readonly HistoryDraftStore _drafts;
+    /// <summary>
+    /// What recovery did, by the repository's shared git folder, the oldest first. Every reply tells it until the user closes it:
+    /// a reply can be dropped for a newer one, and a panel can be closed before anybody read it.
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Immutable.ImmutableList<HistoryRecoveryNote>> _recovered = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<Task<HistoryRecoveryNote?>>> _looking = new(StringComparer.Ordinal);
+    /// <summary>How long a status or preview waits for recovery before it goes on without it.</summary>
+    internal TimeSpan RecoveryWait { get; init; } = TimeSpan.FromSeconds(10);
     private readonly Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> _writeFile;
     private readonly Func<string, CancellationToken, Task<GitCwdAuthority?>> _authorizeCwd;
 
@@ -133,7 +141,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         GitCapabilityMethods.BranchCreate, GitCapabilityMethods.BranchDelete, GitCapabilityMethods.Dag,
         GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryEdit, GitCapabilityMethods.HistoryGoTo,
         GitCapabilityMethods.HistoryApply, GitCapabilityMethods.HistoryGoBack,
-        GitCapabilityMethods.HistoryRestorePoints, GitCapabilityMethods.HistoryForget
+        GitCapabilityMethods.HistoryRestorePoints, GitCapabilityMethods.HistoryForget, GitCapabilityMethods.HistorySeen
     ];
 
     internal static IReadOnlyList<string> ValidatedMethods { get; } = AllMethods;
@@ -188,7 +196,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.Unstage => Basic(await _git.UnstageFiles(P<GitPathsRequest>(parameters).Cwd, P<GitPathsRequest>(parameters).Paths, ct)),
             var m when m == GitCapabilityMethods.StageHunk => Basic(await _git.StageHunk(P<GitPatchRequest>(parameters).Cwd, P<GitPatchRequest>(parameters).Patch, ct)),
             var m when m == GitCapabilityMethods.Commit => await Commit(parameters, ct),
-            var m when m == GitCapabilityMethods.Status => await _git.GetStatus(P<GitCwdRequest>(parameters).Cwd, ct),
+            var m when m == GitCapabilityMethods.Status => await Status(P<GitCwdRequest>(parameters).Cwd, ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.Diff => await Diff(parameters, ct),
             var m when m == GitCapabilityMethods.Blame => await Blame(parameters, ct),
             var m when m == GitCapabilityMethods.Dag => await Dag(parameters, ct),
@@ -223,6 +231,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.HistoryGoBack => await HistoryGoBack(P<GitHistoryGoBackRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryRestorePoints => await RestorePoints(P<GitCwdRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryForget => await ForgetRestorePoint(P<GitHistoryForgetRequest>(parameters), ct).ConfigureAwait(false),
+            var m when m == GitCapabilityMethods.HistorySeen => HistorySeen(P<GitHistorySeenRequest>(parameters)),
             var m when m == GitCapabilityMethods.ConflictFile => await Conflict(parameters, ct),
             var m when m == GitCapabilityMethods.Merge => await Merge(parameters, ct),
             var m when m == GitCapabilityMethods.MergeAbort => await CwdBasic(parameters, _git.MergeAbort, ct),
@@ -398,6 +407,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.HistoryGoBack => P<GitHistoryGoBackRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryRestorePoints => P<GitCwdRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryForget => P<GitHistoryForgetRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistorySeen => P<GitHistorySeenRequest>(parameters),
             var m when m is GitCapabilityMethods.StashShow or GitCapabilityMethods.StashPop
                 or GitCapabilityMethods.StashDrop or GitCapabilityMethods.StashApply => P<GitIndexRequest>(parameters),
             var m when m == GitCapabilityMethods.StashPush => P<GitStashPushRequest>(parameters),
@@ -780,6 +790,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             case GitHistoryApplyRequest p: Required(p.Cwd, "cwd"); FullHash(p.Head, "head"); FullHash(p.OntoHash, "ontoHash"); break;
             case GitHistoryGoBackRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Head, "head"); break;
             case GitHistoryForgetRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Hash, "hash"); break;
+            case GitHistorySeenRequest p: Required(p.Cwd, "cwd"); Required(p.Id, "id"); break;
             case GitHistoryEditRequest p: Required(p.Cwd, "cwd"); HistoryEditIsValid(p); break;
             case GitCwdRequest p: Required(p.Cwd, "cwd"); break;
         }
@@ -950,8 +961,90 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private async Task<object> HistoryPreview(JsonElement? x, CancellationToken ct)
     {
         var p = P<GitHistoryPreviewRequest>(x);
-        return await _history.PreviewAsync(p.Cwd, p.Onto, ct, branch => _drafts.Get(p.Cwd, branch)).ConfigureAwait(false)
-            with { CanApply = _apply.WorksHere };
+        var recovered = await Recover(p.Cwd, ct).ConfigureAwait(false);
+        var preview = await _history.PreviewAsync(p.Cwd, p.Onto, ct, branch => _drafts.Get(p.Cwd, branch)).ConfigureAwait(false);
+        return preview with { CanApply = _apply.WorksHere, CanChangeFiles = _apply.CanChangeFiles, Recovered = recovered };
+    }
+
+    /// <summary>A dead Apply also leaves git's index.lock, so the first look at the repository ends it, before anybody commits.</summary>
+    private async Task<object> Status(string cwd, CancellationToken ct)
+    {
+        var recovered = await Recover(cwd, ct).ConfigureAwait(false);
+        return await _git.GetStatus(cwd, ct).ConfigureAwait(false) with { Recovered = recovered };
+    }
+
+    /// <summary>
+    /// Asks the disk first: a status is read often, and nearly always there is nothing to recover. Looks that come together
+    /// share one recovery, so each of them tells what it did. It is not stopped with the request that began it, and a git or a
+    /// hook of the user's that hangs in it does not take the status along.
+    /// </summary>
+    /// <returns>What to tell the user: a recovery that cannot end yet, else the oldest one they have not closed.</returns>
+    private async Task<HistoryRecoveryNote?> Recover(string cwd, CancellationToken ct)
+    {
+        if (CommonDir(cwd) is not { } common) return null;
+        HistoryRecoveryNote? pending = null;
+        if (GitHistoryFileMove.HasLeft(common))
+        {
+            var look = _looking.GetOrAdd(common, _ => new(() => LookAndRecover(common, cwd)));
+            try
+            {
+                pending = await look.Value.WaitAsync(RecoveryWait, ct).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                pending = new("busy");
+            }
+        }
+        return pending ?? (_recovered.TryGetValue(common, out var notes) ? notes[0] : null);
+    }
+
+    /// <returns>The note when it could not end. One that did end is kept until the user closes it.</returns>
+    private async Task<HistoryRecoveryNote?> LookAndRecover(string common, string cwd)
+    {
+        await Task.Yield();
+        try
+        {
+            if (await _apply.RecoverAsync(cwd, CancellationToken.None).ConfigureAwait(false) is not { } note) return null;
+            ServerLog.Log($"history: an unfinished Apply was looked at: {note.Outcome}{(note.Kept is null ? "" : ", copies kept")}");
+            if (!note.HasEnded) return note;
+            note = note with { Id = Guid.NewGuid().ToString("N") };
+            _recovered.AddOrUpdate(common, [note], (_, notes) => notes.Add(note));
+            return null;
+        }
+        catch (Exception ex)
+        {
+            // The status itself can still be read.
+            ServerLog.Log($"history: recovery failed ({ex.GetType().Name}: {ex.Message})");
+            return new("busy");
+        }
+        finally
+        {
+            _looking.TryRemove(common, out _);
+        }
+    }
+
+    private object HistorySeen(GitHistorySeenRequest p)
+    {
+        if (CommonDir(p.Cwd) is { } common)
+            while (_recovered.TryGetValue(common, out var notes))
+            {
+                var rest = notes.RemoveAll(n => n.Id == p.Id);
+                if (rest.IsEmpty ? _recovered.TryRemove(new(common, notes)) : _recovered.TryUpdate(common, rest, notes)) break;
+            }
+        return new { success = true };
+    }
+
+    /// <summary>The git folder all worktrees of the repository share, or null when it cannot be told.</summary>
+    private static string? CommonDir(string cwd)
+    {
+        try
+        {
+            return RepoIdentityResolver.Locate(cwd)?.GitDir is { } gitDir ? RepoIdentityResolver.CommonDirOf(gitDir) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     private object HistoryEdit(GitHistoryEditRequest p) =>
@@ -977,12 +1070,16 @@ internal sealed class GitRpcHandler : CapabilityHandler
         await _apply.GoBackAsync(p.Cwd, p.RestorePoint, p.Head, ct).ConfigureAwait(false);
 
     private async Task<object> RestorePoints(GitCwdRequest p, CancellationToken ct) =>
-        await _restorePoints.ListAsync(p.Cwd, ct).ConfigureAwait(false) with { CanGoBack = _apply.WorksHere };
+        await _restorePoints.ListAsync(p.Cwd, ct).ConfigureAwait(false) with { CanGoBack = _apply.WorksHere, CanChangeFiles = _apply.CanChangeFiles };
 
-    private async Task<object> ForgetRestorePoint(GitHistoryForgetRequest p, CancellationToken ct) =>
-        await _restorePoints.DeleteAsync(p.Cwd, p.RestorePoint, p.Hash, p.OnlyHere, ct).ConfigureAwait(false)
-            ? new { success = true }
-            : new { success = false, error = "Nothing was deleted: the restore point is gone or something about it has changed. Look at the list again." };
+    private async Task<object> ForgetRestorePoint(GitHistoryForgetRequest p, CancellationToken ct)
+    {
+        if (!await _restorePoints.DeleteAsync(p.Cwd, p.RestorePoint, p.Hash, p.OnlyHere, ct).ConfigureAwait(false))
+            return new { success = false, error = "Nothing was deleted: the restore point is gone or something about it has changed. Look at the list again." };
+        return p.Copies && await _restorePoints.DeleteCopiesAsync(p.Cwd, p.RestorePoint).ConfigureAwait(false) is { } left
+            ? new { success = false, error = $"The restore point is deleted, but not all copies of files. The rest is in {left}." }
+            : new { success = true };
+    }
 
     private static object DraftReply((bool Accepted, HistoryDraft Draft) r) => new { accepted = r.Accepted, draft = r.Draft.State };
 

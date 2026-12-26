@@ -488,7 +488,7 @@ internal static class DispatchOrdering
         Add(Unordered, WebDeviceRpcHandler.HostRegister, WebDeviceRpcHandler.HostList, WebDeviceRpcHandler.HostCall,
             WebDeviceRpcHandler.HostReply);
 
-        // Git: writes per worktree, reads unordered (they own no state).
+        // Git: writes per worktree, reads unordered (they own no state; the recovery a status can start has its own lock).
         Add(GitWrite,
             G.Stage, G.Unstage, G.StageHunk, G.Commit,
             G.StashPush, G.StashPop, G.StashDrop, G.StashApply,
@@ -506,7 +506,7 @@ internal static class DispatchOrdering
             G.CommitDetail, G.BisectStatus, G.Branches, G.Log, G.MergeState, G.RebaseState,
             G.ConflictFile, G.DiffSinceBase, G.ChangesSinceBase, G.WorktreeList, G.WorktreeStatus, G.Dag,
             // A draft edit names the version it was made on, which decides the order.
-            G.HistoryPreview, G.HistoryEdit, G.HistoryGoTo, G.HistoryRestorePoints);
+            G.HistoryPreview, G.HistoryEdit, G.HistoryGoTo, G.HistoryRestorePoints, G.HistorySeen);
 
         // Stateless capability reads.
         Add(Unordered,

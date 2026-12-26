@@ -60,7 +60,7 @@ machine "Apply" {
         move from="Planned" to="Returning"
         roles "daemon"
         requires "server is Up" bound=#true
-        requires "index is Theirs" bound=#true
+        requires "index in (Theirs, Unlocked)" bound=#true
     }
     action "stepped" environment=#true description="the last files" {
         move from="Stepping" to="Stepped"
@@ -82,7 +82,7 @@ machine "Apply" {
         roles "daemon"
         requires "server is Up" bound=#true
         requires "own is Elsewhere" bound=#true
-        requires "index is Theirs" bound=#true
+        requires "index in (Theirs, Unlocked)" bound=#true
     }
     action "check" environment=#true description="the lock is ours and the index is the one in the plan" {
         move from="Stepped" to="Checked"
@@ -90,11 +90,11 @@ machine "Apply" {
         requires "server is Up" bound=#true
         requires "index is Old" bound=#true
     }
-    action "checkFindsTheirs" environment=#true description="somebody deleted the lock and staged something" {
+    action "checkFindsTheirs" environment=#true description="somebody deleted the lock, and can have staged something" {
         move from="Stepped" to="Returning"
         roles "daemon"
         requires "server is Up" bound=#true
-        requires "index is Theirs" bound=#true
+        requires "index in (Theirs, Unlocked)" bound=#true
     }
     action "move" environment=#true description="one transaction, the old value checked" {
         move from="Checked" to="Moved"
@@ -115,6 +115,13 @@ machine "Apply" {
         requires "server in (Up, Back)" bound=#true
         requires "index is Old" bound=#true
         effect instance="index" from="Old" to="New"
+    }
+    action "swapUnlocked" environment=#true description="the lock is gone, the index is still the one in the plan: the lock is taken again and the prepared index goes in" {
+        move from="Moved" to="Applied"
+        roles "daemon"
+        requires "server in (Up, Back)" bound=#true
+        requires "index is Unlocked" bound=#true
+        effect instance="index" from="Unlocked" to="New"
     }
     action "swapLeavesTheirs" environment=#true description="somebody's newer index stays; ours is kept beside it, and the user is told" {
         move from="Moved" to="Applied"
@@ -246,11 +253,17 @@ machine "OwnText" {
 
 machine "Index" {
     state "Old" initial=#true terminal=#true observe="the index in the plan"
+    state "Unlocked" terminal=#true observe="still the index in the plan, but somebody deleted index.lock"
     state "New" terminal=#true observe="the prepared index"
     state "Theirs" terminal=#true observe="somebody staged something since the plan"
     state "TheirsLost" terminal=#true observe="what they staged is gone"
     instance "index"
 
+    action "otherDeletesLock" environment=#true description="rm index.lock in another terminal, and nothing more yet" {
+        move from="Old" to="Unlocked"
+        roles "daemon"
+        requires "apply in (Planned, Stepping, Stepped, Returning, Moved)" bound=#true
+    }
     action "otherDeletesLockAndStages" environment=#true description="rm index.lock, then git add, in another terminal" {
         move from="Old" to="Theirs"
         roles "daemon"
