@@ -994,11 +994,15 @@ internal sealed class GitRpcHandler : CapabilityHandler
             {
                 // Only what the result used: the draft can still hold answers to questions that it no longer asks.
                 var answers = draft.Plan?.Answers.Where(a => a.Remember is not null && applied.Answered.Contains(a with { Text = null })).ToList();
-                if (answers is { Count: > 0 }
-                    && await _history.RepositoryOf(p.Cwd, CancellationToken.None).ConfigureAwait(false) is { } repository)
-                    _drafts.Remember(repository, answers);
+                if (answers is { Count: > 0 })
+                    _drafts.Remember(await _history.RepositoryOf(p.Cwd, CancellationToken.None).ConfigureAwait(false)
+                        ?? throw new InvalidOperationException("git does not name the repository"), answers);
             }
-            catch (Exception ex) { ServerLog.Log($"history drafts: answers could not be remembered ({ex.GetType().Name}: {ex.Message})"); }
+            catch (Exception ex)
+            {
+                applied = applied with { AnswersNotSaved = true };
+                ServerLog.Log($"history drafts: answers could not be remembered ({ex.GetType().Name}: {ex.Message})");
+            }
             try { _drafts.Forget(p.Cwd, applied.Branch, p.Version); }
             catch (Exception ex) { ServerLog.Log($"history drafts: an applied draft could not be forgotten ({ex.GetType().Name}: {ex.Message})"); }
         }

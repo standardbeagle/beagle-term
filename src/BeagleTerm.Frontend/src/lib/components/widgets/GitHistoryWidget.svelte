@@ -17,7 +17,7 @@
   import HistoryFind from './HistoryFind.svelte';
   import HistoryQuestion from './HistoryQuestion.svelte';
   import { dateText } from '$lib/utils/formats.svelte';
-  import { answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
+  import { type Answer, answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
   import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import {
     asItIs, barCells, baseName, count, extractHistory, fateText, fileStatus, findCommits, foldRuns, hasColumns, inPlace, isRun, layout,
@@ -168,7 +168,22 @@
     if (take === 'text') typing.delete(keyOf(question));
     // The button that was used goes, and the keys act on the focused commit.
     if (selected) void focusRow(selectedResult ? 'after' : 'before', selectedResult?.hash ?? selected);
+    answeredIn = selected;
   }
+
+  function askAgain(given: Answer): void {
+    if (typeof given.remember === 'boolean') ticked.set(keyOf(given), given.remember);
+    answerQuestion(given);
+  }
+
+  /** The commit whose answer is still being worked out. When nothing is left of it, its line on the right goes with the focus. */
+  let answeredIn: string | null = null;
+  $effect(() => {
+    if (draft.updating || !answeredIn) return;
+    const hash = answeredIn;
+    answeredIn = null;
+    if (selected === hash && !selectedResult && document.activeElement === document.body) void focusRow('before', hash);
+  });
 
   /** The whole selection when the commit is part of it. */
   const targets = (hash: string): string[] => (chosen.includes(hash) ? chosen : [hash]);
@@ -621,7 +636,7 @@
           after={result.after.length}
           busy={loading || draft.updating}
           writing={writing !== null && order.includes(writing)}
-          onSettled={() => void load(wanted)}
+          onSettled={(applied) => { if (applied) ticked.clear(); void load(wanted); }}
         />
       {:else}
         <p class="note">Preview only: nothing has been changed.</p>
@@ -724,7 +739,7 @@
                       You answered the conflict in <code>{given.path}</code>.{given.remember ? ' Apply remembers the answer.' : given.remember === false ? ' Apply forgets the earlier answer.' : ''}
                     {/if}
                   </span>
-                  <button type="button" disabled={!canEdit} onclick={() => answerQuestion(given)}>{given.rememberedAt ? 'Change' : 'Ask again'}</button>
+                  <button type="button" disabled={!canEdit} onclick={() => askAgain(given)}>{given.rememberedAt ? 'Change' : 'Ask again'}</button>
                 </div>
               {/each}
             {/each}

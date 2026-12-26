@@ -58,6 +58,8 @@ public sealed record HistoryApplied
     public string? LeftOut { get; init; }
     /// <summary>Files that differ between the two versions and are not as the new one has them, although git moved the branch.</summary>
     public IReadOnlyList<string> NotWritten { get; init; } = [];
+    /// <summary>Applied, but what the user wanted remembered or forgotten could not be saved.</summary>
+    public bool AnswersNotSaved { get; init; }
     /// <summary>The answers that the result used, without their texts. Not for the window.</summary>
     [JsonIgnore]
     public IReadOnlyList<HistoryAnswer> Answered { get; init; } = [];

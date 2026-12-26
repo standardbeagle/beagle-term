@@ -664,6 +664,15 @@ describe('answering a conflict', () => {
     await settled();
     expect(h.state.versions.at(-1)!.answers).toMatchObject([{ take: 'commit', remember: true }]);
     expect(text()).toContain('Apply remembers the answer.');
+    // Another window has only the draft to know the tick from.
+    await unmount(mounted!);
+    host!.remove();
+    render(h);
+    after()[1].click();
+    await waitFor(() => text().includes('Apply remembers the answer.'), 'the answer');
+    button('Ask again').click();
+    await settled();
+    expect(box().checked).toBe(true);
   });
 
   it('says that an answer was remembered, and Apply names it', async () => {
@@ -699,6 +708,7 @@ describe('answering a conflict', () => {
     expect(after()).toHaveLength(2);
     expect(host!.textContent).toContain('nothing left of it after your answer, left out');
     expect(host!.textContent).not.toContain('already in main');
+    await waitFor(() => (document.activeElement as HTMLElement).dataset.hash === B, 'the focus on the left');
     button('Ask again').click();
     await settled();
     expect(host!.querySelector('.question')).not.toBeNull();

@@ -2,13 +2,22 @@ import { describe, expect, it } from 'vitest';
 import {
   asItIs, barCells, extractHistory, fateText, findCommits, foldRuns, hasColumns, isRun, layout, outcomeText, refusalText, textsOf, title, type HistoryPreview,
 } from './git-history';
-import { applyRefusalText, blockedText } from './history-apply';
+import { appliedText, applyRefusalText, blockedText, extractApplied, type Applied } from './history-apply';
 
 const row = (hash: string, outcome: string, extra: Record<string, unknown> = {}) =>
   ({ hash, subject: hash, author: 'A', outcome, conflictFiles: [], branches: [], onRemote: false, ...extra });
 const make = (extra: Record<string, unknown>): HistoryPreview =>
   extractHistory({ branch: 'feature', onto: 'main', newOnBase: 2, commitCount: 3, rows: [], ...extra })!;
 const cell = (p: HistoryPreview, id: string) => barCells(p).find((c) => c.id === id)?.value;
+
+describe('appliedText', () => {
+  it('says when the remembered answers could not be saved', () => {
+    const reply = { branch: 'feature', restorePoint: 'r', commitsBefore: 1, commitsAfter: 1 };
+    const said = (extra: object) => appliedText(extractApplied({ ...reply, ...extra }) as Applied, false);
+    expect(said({})).toBe('Applied to feature: 1 commit.');
+    expect(said({ answersNotSaved: true })).toContain('your remembered answers could not be saved');
+  });
+});
 
 describe('extractHistory', () => {
   it('leaves out the wish to be asked for a host that would refuse it', () => {
