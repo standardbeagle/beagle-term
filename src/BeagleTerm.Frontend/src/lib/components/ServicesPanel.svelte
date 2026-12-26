@@ -4,7 +4,7 @@
    * words, when it last started, Restart and Stop. Closing it (✕, Escape) ends nothing. One that an outside supervisor
    * runs is only shown: that supervisor starts and stops it.
    */
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { portal } from '$lib/actions/portal';
   import { services, type PlacedService, type ServiceAction } from '$lib/stores/services.svelte';
   import { inTrouble, lastStartWords, serviceActions, servicesLine, serviceWords } from '$lib/utils/services';
@@ -26,11 +26,16 @@
 
   async function press(service: PlacedService, action: ServiceAction) {
     if (busy) return;
+    // A disabled button drops the focus out of the list, and Escape with it: the list holds it meanwhile.
+    const pressed = document.activeElement;
+    el?.focus({ preventScroll: true });
     busy = service.key;
     refused = null;
     const why = await services.act(service, action);
     if (why) refused = { key: service.key, text: why };
     busy = null;
+    await tick();
+    if (document.activeElement === el && pressed instanceof HTMLElement && el?.contains(pressed)) pressed.focus({ preventScroll: true });
   }
 
   const facts = (s: PlacedService): string => [
@@ -39,7 +44,7 @@
 
   const GAP = 14;
   /** Room left under it for the command bar. */
-  const FOOT = 70;
+  const FOOT = 84;
   const WIDTH = 460;
   /** Below this there is no room beside the dock: it takes the window's width, over the dock. */
   const LEAST = 300;
