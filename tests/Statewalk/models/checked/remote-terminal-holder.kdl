@@ -1,0 +1,297 @@
+// Terminals on another computer over PowerShell remoting, held by a program of their own (the holder), so that they outlive the
+// session server. One connection of one user, one terminal in it, one key on its way, and two session servers: the one that
+// runs, and the next one after an update or a crash.
+//
+// The holder owns the remoting session and the terminal in it. A session server only attaches, over a local pipe whose name is
+// made from the user and the connection, so the next server finds the holder without being told.
+//
+// Safety: one connection never has two holders (`one-holder`), and never two servers that write to its terminal
+// (`one-server-drives`). The holder does not end under a terminal (`a-terminal-has-its-holder`). A key reaches the program once, also when it is
+// sent again after a silence (`a-key-counts-once`). What the window shows as running is the session it was opened in
+// (`live-is-the-same-session`), a silent connection is said (`a-silent-link-is-said`), a lost terminal is said to be lost
+// (`a-lost-terminal-is-said`), and so is output that was too much to keep (`a-gap-is-said`).
+//
+// Not modelled: how long the other computer keeps the session while the connection is silent; several terminals in one
+// holder; the window's own connection to its server; the password, which the holder has in memory only.
+// Checked only.
+model "remote-terminal-holder"
+fixture "a-connection-without-a-terminal"
+
+actor "user" role="user"
+actor "server" role="server"
+actor "holder" role="holder"
+actor "target" role="target"
+
+machine "Holder" {
+    state "None" initial=#true terminal=#true observe="no holder runs for this connection"
+    state "Up" terminal=#true observe="it serves the pipe"
+    state "Going" observe="it has decided to end, and opens nothing more"
+    instance "h"
+
+    action "start" description="a server finds no holder and starts one, which makes the pipe" {
+        move from="None" to="Up"
+        roles "server"
+        requires "o is Driving or n is Driving"
+        requires "not (x is Up)"
+    }
+    action "decide" description="nothing needs it: asked under the lock that opening a terminal takes too" {
+        move from="Up" to="Going"
+        roles "holder"
+        requires "not (t is Opening)"
+        requires "not (t is Running)"
+    }
+    action "end" description="the process ends, and the pipe with it" {
+        move from="Going" to="None"
+        roles "holder"
+    }
+    action "die" environment=#true description="it crashes, is killed, or the computer restarts: the terminal goes with it" {
+        move from="Up" to="None"
+        roles "holder"
+        effect machine="Terminal" from="Opening" to="Lost"
+        effect machine="Terminal" from="Running" to="Lost"
+        effect machine="Session" from="Alive" to="None"
+        effect machine="Session" from="Gone" to="None"
+        effect machine="Window" from="Live" to="SaysLost"
+        effect machine="Window" from="Paused" to="SaysLost"
+        effect machine="Window" from="Nothing" to="SaysLost"
+        effect machine="Key" from="Sent" to="Idle"
+        effect machine="Key" from="Applied" to="Idle"
+    }
+}
+
+machine "Rival" {
+    state "None" initial=#true terminal=#true observe="there is no second one"
+    state "Asking" observe="a second one was started at the same moment, and tries to make the pipe"
+    state "Up" terminal=#true observe="the second one serves the pipe"
+    instance "x"
+
+    action "start" environment=#true description="another server found no holder either, and starts one" {
+        move from="None" to="Asking"
+        roles "server"
+        requires "h is None"
+    }
+    action "win" description="the name is free: it makes the pipe" {
+        move from="Asking" to="Up"
+        roles "holder"
+        requires "h is None"
+    }
+    action "lose" description="the name is taken: it ends, and its server connects to the first" {
+        move from="Asking" to="None"
+        roles "holder"
+        requires "not (h is None)"
+    }
+    action "end" description="nothing needs it" {
+        move from="Up" to="None"
+        roles "holder"
+    }
+}
+
+machine "Old" {
+    state "Silent" terminal=#true observe="it is not attached, or no longer"
+    state "Driving" initial=#true terminal=#true observe="it is attached: keys and closing go through it"
+    instance "o"
+
+    action "leave" environment=#true description="it stops, crashes or is updated: the terminal goes on" {
+        move from="Driving" to="Silent"
+        roles "server"
+    }
+}
+
+machine "New" {
+    state "Silent" initial=#true terminal=#true observe="it has not attached, or no longer"
+    state "Driving" terminal=#true observe="it is attached: keys and closing go through it"
+    instance "n"
+
+    action "attach" description="it takes the terminal over; the holder tells the old one, and takes nothing more from it" {
+        move from="Silent" to="Driving"
+        roles "server"
+        effect machine="Old" from="Driving" to="Silent"
+        effect machine="Output" from="Cut" to="Told"
+    }
+    action "leave" environment=#true description="it stops, crashes or is updated: the terminal goes on" {
+        move from="Driving" to="Silent"
+        roles "server"
+    }
+}
+
+machine "Terminal" {
+    state "None" initial=#true terminal=#true observe="none was opened"
+    state "Opening" observe="the holder starts it on the other computer"
+    state "Running" terminal=#true observe="its program runs there"
+    state "Ended" terminal=#true observe="the user closed it, or its program ended"
+    state "Lost" terminal=#true observe="its holder or its session is gone, and the program with it"
+    instance "t"
+
+    action "open" description="the user opens one: asked under the lock that ending the holder takes too" {
+        move from="None" to="Opening"
+        move from="Ended" to="Opening"
+        move from="Lost" to="Opening"
+        roles "user"
+        requires "h is Up"
+        requires "o is Driving or n is Driving"
+        effect machine="Window" from="SaysLost" to="Nothing"
+        effect machine="Output" from="Cut" to="Whole"
+        effect machine="Output" from="Told" to="Whole"
+    }
+    action "opened" description="the other computer has started it" {
+        move from="Opening" to="Running"
+        roles "holder"
+        requires "l is Up"
+        effect machine="Session" from="None" to="Alive"
+        effect machine="Window" from="Nothing" to="Live"
+    }
+    action "refused" environment=#true description="the other computer refuses it, or does not answer" {
+        move from="Opening" to="Ended"
+        roles "target"
+    }
+    action "close" description="the user closes it, or its program ends" {
+        move from="Running" to="Ended"
+        roles "user"
+        effect machine="Session" from="Alive" to="None"
+        effect machine="Session" from="Gone" to="None"
+        effect machine="Window" from="Live" to="Nothing"
+        effect machine="Window" from="Paused" to="Nothing"
+        effect machine="Key" from="Sent" to="Idle"
+        effect machine="Key" from="Applied" to="Idle"
+    }
+    action "learnLost" description="the connection answers again, and the other computer no longer knows the session" {
+        move from="Running" to="Lost"
+        roles "holder"
+        requires "l is Up and r is Gone"
+        effect machine="Session" from="Gone" to="None"
+        effect machine="Window" from="Paused" to="SaysLost"
+        effect machine="Key" from="Sent" to="Idle"
+        effect machine="Key" from="Applied" to="Idle"
+    }
+}
+
+machine "Link" {
+    state "Up" initial=#true terminal=#true observe="the other computer answers"
+    state "Down" terminal=#true observe="it does not"
+    instance "l"
+
+    action "drop" environment=#true description="the network goes, or stalls" {
+        move from="Up" to="Down"
+        roles "target"
+        effect machine="Window" from="Live" to="Paused"
+    }
+    action "back" environment=#true description="it answers again" {
+        move from="Down" to="Up"
+        roles "target"
+    }
+}
+
+machine "Session" {
+    state "None" initial=#true terminal=#true observe="there is none on the other computer"
+    state "Alive" terminal=#true observe="the other computer keeps it"
+    state "Gone" terminal=#true observe="the other computer has ended it, and the holder does not know yet"
+    instance "r"
+
+    action "expire" environment=#true description="the connection was silent for too long" {
+        move from="Alive" to="Gone"
+        roles "target"
+        requires "l is Down"
+    }
+}
+
+machine "Window" {
+    state "Nothing" initial=#true terminal=#true observe="no terminal is shown"
+    state "Live" terminal=#true observe="the terminal, as running"
+    state "Paused" terminal=#true observe="the terminal, with the words that its computer does not answer and how long it can last"
+    state "SaysLost" terminal=#true observe="the terminal has ended, with the reason, and a new one is offered"
+    instance "w"
+
+    action "resume" description="the same session answers again" {
+        move from="Paused" to="Live"
+        roles "holder"
+        requires "l is Up"
+        requires "r is Alive"
+    }
+}
+
+machine "Key" {
+    state "Idle" initial=#true terminal=#true observe="none is on its way"
+    state "Sent" terminal=#true observe="it has its number and was sent; the program has not got it"
+    state "Applied" terminal=#true observe="the program has it; the holder has not heard so"
+    state "Twice" terminal=#true observe="the program got it two times"
+    instance "k"
+
+    action "press" description="the user presses it" {
+        move from="Idle" to="Sent"
+        roles "user"
+        requires "t is Running and (o is Driving or n is Driving)"
+    }
+    action "land" description="it arrives" {
+        move from="Sent" to="Applied"
+        roles "target"
+        requires "l is Up and r is Alive"
+    }
+    action "sendAgain" description="no answer came, so the holder sends it again under the same number: the other computer has that one already" {
+        move from="Applied" to="Applied"
+        roles "holder"
+        requires "l is Up and r is Alive"
+    }
+    action "heard" description="the answer comes" {
+        move from="Applied" to="Idle"
+        roles "holder"
+        requires "l is Up and r is Alive"
+    }
+}
+
+machine "Output" {
+    state "Whole" initial=#true terminal=#true observe="everything the terminal wrote is there"
+    state "Cut" terminal=#true observe="more came than the holder keeps while no server was there: the oldest is gone"
+    state "Told" terminal=#true observe="the screen says that a part is missing"
+    instance "g"
+
+    action "overflow" environment=#true description="the program writes on while no server is attached" {
+        move from="Whole" to="Cut"
+        move from="Told" to="Cut"
+        roles "holder"
+        requires "t is Running and o is Silent and n is Silent"
+    }
+}
+
+invariant "one-holder" "not (h in (Up, Going) and x is Up)"
+invariant "one-server-drives" "not (o is Driving and n is Driving)"
+invariant "a-terminal-has-its-holder" "t in (Opening, Running) => h is Up"
+invariant "a-key-counts-once" "not (k is Twice)"
+invariant "live-is-the-same-session" "w is Live => (t is Running and r is Alive)"
+invariant "a-silent-link-is-said" "w is Live => l is Up"
+invariant "a-lost-terminal-is-said" "t is Lost => w is SaysLost"
+invariant "a-gap-is-said" "(o is Driving or n is Driving) => not (g is Cut)"
+
+variant "unprotected" expect="a-terminal-has-its-holder" description="the holder ends when it has had no server for a while, whatever runs in it" {
+    remove "Holder.decide" "requires" from="not (t is Running)"
+}
+
+variant "ends-while-opening" expect="a-terminal-has-its-holder" description="the holder counts its terminals without the lock, and misses the one that is being opened" {
+    remove "Holder.decide" "requires" from="not (t is Opening)"
+}
+
+variant "any-pipe-name" expect="one-holder" description="the pipe's name does not decide: each holder makes one of its own" {
+    remove "Rival.win" "requires" from="h is None"
+}
+
+variant "old-server-goes-on" expect="one-server-drives" description="the next server attaches, and the old one is not cut off" {
+    remove "New.attach" "effect" machine="Old" from="Driving"
+}
+
+variant "new-number" expect="a-key-counts-once" description="a key that is sent again gets a new number" {
+    remove "Key.sendAgain" "move" from="Applied"
+    add "Key.sendAgain" {
+        move from="Applied" to="Twice"
+    }
+}
+
+variant "new-session-as-the-old" expect="live-is-the-same-session" description="the holder opens a new session when the old one is gone, and the window shows it as the same terminal" {
+    remove "Window.resume" "requires" from="r is Alive"
+}
+
+variant "silent-drop" expect="a-silent-link-is-said" description="nothing is said while the other computer does not answer" {
+    remove "Link.drop" "effect" machine="Window" from="Live"
+}
+
+variant "silent-gap" expect="a-gap-is-said" description="the next server shows what is left as if it were all" {
+    remove "New.attach" "effect" machine="Output" from="Cut"
+}
