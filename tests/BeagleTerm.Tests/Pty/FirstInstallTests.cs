@@ -67,6 +67,43 @@ public sealed class FirstInstallTests
     }
 
     [Fact]
+    public async Task AYes_ForAHostThatIsConnected_IsSpentByTheNextConnect()
+    {
+        FakeHostConnection? last = null;
+        using var manager = new FakeHostManager { Host = c => { last = c; return Task.CompletedTask; } };
+        await ConnectAsync(manager);
+
+        // A second window still shows the question; its retry gets the connection that is there.
+        manager.SetInstallAllowed("box", true);
+        await ConnectAsync(manager);
+        Assert.False(last!.MayInstall!());
+    }
+
+    [Fact]
+    public async Task LeavingAReconnect_StopsItsInstall_AndTakesTheYesBack()
+    {
+        FakeHostConnection? last = null;
+        var sending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var manager = new FakeHostManager { Host = c =>
+        {
+            last = c;
+            if (!c.MayInstall!()) return Fresh(c);
+            sending.TrySetResult();
+            return Task.Delay(Timeout.Infinite); // the upload; the fake's bootstrap ends it with the attempt's token
+        } };
+        await Assert.ThrowsAsync<ConnectionFailedException>(() => ConnectAsync(manager));
+        manager.SetInstallAllowed("box", true);
+        Assert.True(manager.ReconnectNow("box"));
+        await sending.Task.WaitAsync(TestTimeouts.Hang);
+
+        Assert.False(manager.CancelConnect("box")); // it reaches first connects only
+        manager.CancelReconnect("box");
+        await manager.Loop("box").WaitAsync(TestTimeouts.Hang);
+        Assert.False(last!.MayInstall!());
+        Assert.False(manager.IsPublished("box", last));
+    }
+
+    [Fact]
     public void AHostThisManagerNeverServed_HasNoAnswer()
     {
         using var manager = new FakeHostManager();

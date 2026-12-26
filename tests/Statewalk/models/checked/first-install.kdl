@@ -1,14 +1,21 @@
-// An SSH host that has no session server, and a window that would like to put one there. A connect used to send it at once,
+// An SSH host that has no session server, and windows that would like to put one there. A connect used to send it at once,
 // tens of megabytes onto somebody's server and a program that goes on running there. Now such a connect ends before it has
 // written anything, the window shows what would be sent, and only the user's yes lets the next connect send it. The yes is
-// kept by the window's process, not on the host: it outlives a connect that broke off, and ends once the server is there, when
-// the user takes plain SSH instead, or when they leave the host. A host that is set up again from scratch is asked about again.
+// kept by the window's process, not on the host: it outlives a connect that broke off, and ends once a connect finds the server
+// there, when the user takes plain SSH instead, or when they cancel the connect or leave the host.
 //
-// Safety: the server gets onto a host only after a yes (`nothing-is-sent-unasked`). Unprotected, `install` does not ask for the
-// yes, and statewalk check finds the old connect: the host has nothing, a window connects, the server is there.
+// Two orders matter besides the plain one. A yes can come late, from a second window that still shows the question after the
+// first one has connected: the next connect spends it, or it would hold for a host that is set up again from scratch. And a
+// connect in flight has to end with the yes, whether it is a first connect or an attempt of the reconnect loop. Once the host
+// puts the server in place (`Placing`) nothing stops it any more, so the window no longer offers plain SSH then.
+//
+// Safety: nothing is on its way to a host without a yes that still holds (`nothing-is-sent-unasked`). Unprotected in either of
+// two ways, statewalk check finds the fault: `unprotected`, the old connect, which did not ask; `loop-goes-on`, a yes taken
+// back while the reconnect loop's attempt went on sending.
 //
 // Checked only: the decision is one function over one probe of the host (RemoteConnectionBase.RequireInstallAllowedAsync), which
-// RemoteBootstrapSequenceTests drives; FirstInstallTests drives how long a yes holds, over the real connection manager.
+// RemoteBootstrapSequenceTests drives; FirstInstallTests drives how long a yes holds and what ends a sending, over the real
+// connection manager.
 model "first-install"
 
 actor "user" role="user"
@@ -20,48 +27,74 @@ machine "Server" {
     state "Installed" terminal=#true observe="the session server is on the host"
     instance "server"
 
-    action "install" environment=#true description="a connect sends the session server and starts it" {
+    action "placed" environment=#true description="the host puts the files that were sent in place and starts the server" {
         move from="Absent" to="Installed"
-        roles "window"
-        requires "answer is Yes" bound=#true
+        roles "host"
+        requires "connect is Placing" bound=#true
+    }
+    action "fromElsewhere" environment=#true description="another of the user's computers installs it, or it was there before" {
+        move from="Absent" to="Installed"
+        roles "host"
     }
     action "wipe" environment=#true description="the host is set up again from scratch, or the server's files are deleted" {
         move from="Installed" to="Absent"
         roles "host"
-        requires "answer is Spent" bound=#true
+        requires "connect is Idle" bound=#true
     }
 }
 
 machine "Answer" {
-    state "Open" initial=#true terminal=#true observe="the user has not said how to connect: a connect ends with the question"
+    state "Open" initial=#true terminal=#true observe="no yes holds: a connect to a host without the server ends with the question"
     state "Yes" terminal=#true observe="the user agreed: the next connect may send the session server"
-    state "Spent" terminal=#true observe="a connect came through after the yes"
     instance "answer"
 
-    action "agree" environment=#true description="the user presses Install helper and connect" {
+    action "agree" environment=#true description="the user presses Install helper and connect, in whichever window shows the question" {
         move from="Open" to="Yes"
         roles "user"
-        requires "server is Absent" bound=#true
     }
-    action "takeBack" environment=#true description="the user takes plain SSH instead, cancels the connect or disconnects the host" {
+    action "takeBack" environment=#true description="the user takes plain SSH instead, cancels the connect or leaves the host; a sending in flight ends first" {
         move from="Yes" to="Open"
         roles "user"
-        requires "server is Absent" bound=#true
+        requires "not (connect is Sending)" bound=#true
     }
-    action "connected" environment=#true description="the connect the yes was given for comes through" {
-        move from="Yes" to="Spent"
+    action "spend" environment=#true description="a connect comes through: the server is there" {
+        move from="Yes" to="Open"
         roles "window"
-        requires "server is Installed" bound=#true
-    }
-    action "askAgain" environment=#true description="a window connects to the host that lost its server, and ends with the question" {
-        move from="Spent" to="Open"
-        roles "window"
-        requires "server is Absent" bound=#true
+        requires "server is Installed and connect is Idle" bound=#true
     }
 }
 
-invariant "nothing-is-sent-unasked" "server is Installed => not (answer is Open)"
+machine "Connect" {
+    state "Idle" initial=#true terminal=#true observe="nothing is on its way to the host"
+    state "Sending" observe="the session server is being sent, beside whatever the host has"
+    state "Placing" observe="everything is there: the host puts it in place, whatever happens to the connection"
+    instance "connect"
 
-variant "unprotected" expect="nothing-is-sent-unasked" description="`install` does not require the user's yes" {
-    remove "Server.install" "requires" from="answer is Yes"
+    action "send" environment=#true description="a connect, the first one or the reconnect loop's, finds no server and sends it" {
+        move from="Idle" to="Sending"
+        roles "window"
+        requires "answer is Yes and server is Absent" bound=#true
+    }
+    action "stop" environment=#true description="the sending breaks off or is cancelled; what was sent so far is removed" {
+        move from="Sending" to="Idle"
+        roles "window"
+    }
+    action "sent" environment=#true description="all of it arrived" {
+        move from="Sending" to="Placing"
+        roles "window"
+    }
+    action "done" environment=#true description="the server runs" {
+        move from="Placing" to="Idle"
+        roles "window"
+        requires "server is Installed" bound=#true
+    }
+}
+
+invariant "nothing-is-sent-unasked" "connect is Sending => answer is Yes"
+
+variant "unprotected" expect="nothing-is-sent-unasked" description="`send` does not require the user's yes" {
+    remove "Connect.send" "requires" from="answer is Yes and server is Absent"
+}
+variant "loop-goes-on" expect="nothing-is-sent-unasked" description="taking the yes back does not end a sending in flight" {
+    remove "Answer.takeBack" "requires" from="not (connect is Sending)"
 }

@@ -1247,7 +1247,8 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
 
             // 4. Swap and start.
             await StopOrphanDaemonsSshAsync(ct).ConfigureAwait(false);
-            step.Progress?.Report(new ConnectionProgress(DeployStage, "Deploying session server..."));
+            // A stage of its own: from here on a cancel no longer keeps the server off the host.
+            step.Progress?.Report(new ConnectionProgress("bootstrap:start", "Deploying session server..."));
             var result = await RunWithStageTimeoutAsync(ct, DaemonStartTimeoutMs, "bootstrap:deploy",
                 c => RunCommandAsync(BuildSwapAndStartScript(layout, token, tarWord, server.UseFd, BuildDaemonStart(),
                     LiveUpgradeEnabled ? StagedDeploy.LiveUpgradeCommand(layout, server.UseFd, PosixShell.Quote(_dotnetPath ?? "dotnet")) : null,

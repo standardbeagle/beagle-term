@@ -416,6 +416,8 @@ internal sealed class ConnectionHandler : IMessageHandler
         }
         _transportResolver?.SetInstallAllowed(connectionKey, false);
         var cancelled = _transportResolver?.CancelConnect(connectionKey) ?? false;
+        // A host that was connected before is brought back by its reconnect loop, which CancelConnect does not reach.
+        _transportResolver?.CancelReconnect(connectionKey);
         _sender.Reply("connection:plainSsh", ids, new Dictionary<string, object?>
         {
             ["connectionKey"] = connectionKey,

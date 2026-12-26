@@ -166,12 +166,15 @@ internal static class HostTerminal
 
     private static IReadOnlyList<string>? Ssh(WorkspaceTransportConfig ssh)
     {
-        // The alias by itself when there is one: OpenSSH then reads its port, user and keys as the user's own `ssh box` does.
+        // The alias when there is one, so OpenSSH reads its proxy and other options as the user's own `ssh box` does. The
+        // user, port and keys BeagleTerm connects with are said too: the address or the profile may name others than the alias.
         var to = ssh.HostAlias ?? (ssh.Username is { Length: > 0 } user ? $"{user}@{ssh.Hostname}" : ssh.Hostname);
         if (to.StartsWith('-')) return null;
-        return ssh.HostAlias is not null || ssh.PortIsDefaulted
-            ? ["ssh", "-t", to]
-            : ["ssh", "-t", "-p", ssh.Port.ToString(System.Globalization.CultureInfo.InvariantCulture), to];
+        var argv = new List<string> { "ssh", "-t" };
+        if (!ssh.PortIsDefaulted) argv.AddRange(["-p", ssh.Port.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+        foreach (var key in ssh.IdentityFiles ?? []) argv.AddRange(["-i", key]);
+        if (ssh is { HostAlias: not null, Username.Length: > 0 }) argv.AddRange(["-l", ssh.Username]);
+        return [.. argv, to];
     }
 }
 

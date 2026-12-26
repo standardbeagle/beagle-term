@@ -1016,6 +1016,8 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// </summary>
     public virtual void CancelReconnect(string connectionKey)
     {
+        // A yes to the first install ends with the attempts it was given for.
+        if (!string.IsNullOrEmpty(connectionKey)) _installAllowed.TryRemove(connectionKey, out _);
         CancelReconnectLoop(connectionKey, LoopCancel.GaveUp);
         StopSetupWatch(connectionKey);
     }
@@ -1491,6 +1493,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         if (Connections.TryGetValue(key, out var existing) && IsUsable(existing))
         {
             ThrowIfReuseConflicts(existing, config);
+            _installAllowed.TryRemove(key, out _); // another window's yes, for a server that is there by now
             return existing;
         }
 
@@ -1590,6 +1593,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             if (Connections.TryGetValue(key, out existing) && IsUsable(existing))
             {
                 ThrowIfReuseConflicts(existing, config);
+                _installAllowed.TryRemove(key, out _);
                 return existing;
             }
 
