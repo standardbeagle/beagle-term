@@ -143,7 +143,7 @@ public sealed class PolicyRunspaceTests : IDisposable
         Assert.False(await RunAsync(host, "Start-Job { 1 }"));
         Assert.Contains("follow this computer's script policy", string.Join(" ", _errors));
 
-        var file = Path.Combine(Path.GetTempPath(), $"it's {Guid.NewGuid():N}.ps1");
+        var file = Path.Combine(Path.GetTempPath(), $"it's Andy\u2019s {Guid.NewGuid():N}.ps1");
         File.WriteAllText(file, "[System.IO.Path]::GetTempPath()");
         try { Assert.Equal(1, await BeagleTerm.SessionServer.ScriptRunner.RunAsync(file, jsonOutput: true)); }
         finally { File.Delete(file); }

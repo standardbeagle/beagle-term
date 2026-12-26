@@ -802,7 +802,7 @@ public sealed class PowerShellHost : IDisposable
 
     internal const string BashInLimitedMode =
         "This is a bash command. BeagleTerm runs those with full PowerShell, and this session runs in the limited mode (Constrained Language Mode). " +
-        "Use a PowerShell command or a program instead.";
+        "Switch the input from bash to PS and use the PowerShell command.";
 
     /// <summary>
     /// Pure transpilation without runtime module check. Used by callers that

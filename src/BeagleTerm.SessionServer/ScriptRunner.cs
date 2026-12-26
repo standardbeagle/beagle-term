@@ -1,3 +1,4 @@
+using System.Management.Automation.Language;
 using System.Text.Json;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
@@ -25,14 +26,14 @@ internal static class ScriptRunner
 
         // Under a script policy PowerShell judges the file itself: a refused one doesn't run, an approved one isn't limited.
         if (host.LanguageLimit is not null && Path.GetExtension(scriptPath).Equals(".ps1", StringComparison.OrdinalIgnoreCase))
-            scriptContent = $"& '{Path.GetFullPath(scriptPath).Replace("'", "''")}'";
+            scriptContent = $"& '{CodeGeneration.EscapeSingleQuotedStringContent(Path.GetFullPath(scriptPath))}'";
 
         // Set location to the script's directory so relative paths work
         var scriptDir = Path.GetDirectoryName(Path.GetFullPath(scriptPath));
         if (!string.IsNullOrEmpty(scriptDir))
         {
             await host.ExecuteAsync(
-                $"Set-Location -LiteralPath '{scriptDir.Replace("'", "''")}'",
+                $"Set-Location -LiteralPath '{CodeGeneration.EscapeSingleQuotedStringContent(scriptDir)}'",
                 _ => { }, _ => { }, _ => { });
         }
 
