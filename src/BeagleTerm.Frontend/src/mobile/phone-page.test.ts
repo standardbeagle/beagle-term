@@ -128,19 +128,25 @@ describe('a localhost page on the phone', () => {
   });
 
   it('an answer from before the page opened does not take it away', async () => {
-    let answer!: (r: Response) => void;
+    const looks: Array<(r: Response) => void> = [];
+    const list = (...open: unknown[]) => new Response(JSON.stringify({ available: true, pages: open }));
     const pages = createPhonePage({
       fetch: (path) => path.endsWith('/open')
         ? Promise.resolve(new Response(JSON.stringify(opened.body)))
-        : new Promise((done) => (answer = done)),
+        : new Promise((done) => looks.push(done)),
       signIn: async () => 'ok',
       openTab: () => {}
     });
     const stop = pages.watch();
     await pages.openLink(from);
-    answer(new Response(JSON.stringify({ available: true, pages: [] })));
+    // The one asked by watch(), and the one asked after the page opened.
+    expect(looks).toHaveLength(2);
+    looks[0](list());
     await settle();
-    expect(pages.open[0]?.id).toBe('pg_1');
+    expect(pages.open.map((p) => p.id)).toEqual(['pg_1']);
+    looks[1](list({ id: 'pg_1', computer: 'box', port: 5173 }, { id: 'pg_0', computer: 'box', port: 3000 }));
+    await settle();
+    expect(pages.open.map((p) => p.id)).toEqual(['pg_1', 'pg_0']);
     stop();
   });
 
