@@ -9,8 +9,8 @@ namespace BeagleTerm.SessionServer;
 /// <summary>
 /// A question a press typed a key at, followed on the screen until it is gone for good: off the screen for
 /// <see cref="ProcessRpcHandler.PromptAwayFor"/> without a break, by the program's own doing. A resize alone takes a question off
-/// the screen too, so the program must have printed since it was last seen. Nor is it away while the terminal's agent is not
-/// known, as at first after a live upgrade: no question is read then. Only its watch calls <see cref="Look"/>.
+/// the screen too, so the program must have printed since it was last seen. Nor is it away before anybody has looked which agent
+/// runs in the terminal, as at first after a live upgrade: no question is read then. An agent that has quit took its question along. Only its watch calls <see cref="Look"/>.
 /// </summary>
 /// <param name="printedAt">When the program had last printed as the question was seen for the key.</param>
 internal abstract class FollowedPrompt(string fingerprint, DateTime? printedAt)
@@ -29,6 +29,7 @@ internal abstract class FollowedPrompt(string fingerprint, DateTime? printedAt)
     {
         // Before the look: output that lands after it then counts as printed since.
         var printed = process.LastOutputAt?.Ticks ?? 0;
+        var lookedUp = process.AgentLookedUp;
         var agent = process.DetectedAgent;
         var read = agent is not null && process.WatchFrame(styles: false) is { } screen ? PromptReader.Read(agent, screen.Frame) : null;
         if (read?.Fingerprint == fingerprint)
@@ -37,7 +38,7 @@ internal abstract class FollowedPrompt(string fingerprint, DateTime? printedAt)
             Volatile.Write(ref _awaySince, 0);
             return (read, false);
         }
-        if (agent is null || printed == _seenAt) Volatile.Write(ref _awaySince, 0);
+        if (!lookedUp || printed == _seenAt) Volatile.Write(ref _awaySince, 0);
         else if (_awaySince == 0) Volatile.Write(ref _awaySince, now.UtcTicks);
         return (null, _awaySince != 0 && now.UtcTicks - _awaySince >= ProcessRpcHandler.PromptAwayFor.Ticks);
     }

@@ -228,7 +228,12 @@ public sealed partial class SessionServer
         {
             Process = p with
             {
-                Activity = p.Activity is { } activity ? activity with { LastOutputAt = null } : null,
+                Activity = p.Activity is { } activity ? activity with
+                {
+                    LastOutputAt = null,
+                    Arrow = activity.Arrow is { } arrow ? arrow with { OutputAt = null } : null,
+                    Answer = activity.Answer is { } answer ? answer with { OutputAt = null } : null,
+                } : null,
                 Turn = p.Turn is { } turn ? turn with { LastNeedsInputAt = null } : null,
                 PipeState = p.PipeState is { } pipe ? pipe with { LastOutputAt = null } : null,
             },

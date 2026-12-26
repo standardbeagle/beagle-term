@@ -28,6 +28,8 @@ public sealed class PromptAnswerTests : IDisposable
     private ManagedProcess _term;
     private readonly (ServerClient Client, WireCapture Wire) _window;
     private long _id;
+    /// <summary>The claude under a shell has ended; the shell runs on.</summary>
+    private volatile bool _agentQuit;
     /// <summary>
     /// Time passes only in <see cref="RunUntilAsync"/> and while a press is answered, and not while the daemon has yet to read what
     /// the program drew. A slow machine therefore never uses up the time the daemon gives the program.
@@ -50,7 +52,8 @@ public sealed class PromptAnswerTests : IDisposable
             Name = "claude", StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
         }, _program, onExited: null, hasScreen: true)
         {
-            ProcessTable = () => command == "claude" ? [] : [new(Program.ShellPid, 1, command, []), new(Program.ShellPid + 1, Program.ShellPid, "claude", [])],
+            ProcessTable = () => command == "claude" ? [] : _agentQuit ? [new(Program.ShellPid, 1, command, [])]
+                : [new(Program.ShellPid, 1, command, []), new(Program.ShellPid + 1, Program.ShellPid, "claude", [])],
             StatusClock = _clock,
         });
 
@@ -341,9 +344,10 @@ public sealed class PromptAnswerTests : IDisposable
     /// <summary>The daemon reads the terminal as waiting on the user, knows its agent, and offers no buttons all the while.</summary>
     private Task StaysWithoutButtonsAsync() => RunUntilAsync(() =>
     {
+        var asks = OnScreen() && _term.CurrentActivity(_clock.GetUtcNow().UtcDateTime)?.State == ActivityClassifier.NeedsInput
+            && _term.DetectedAgent is not null;
         Assert.Null(Shown());
-        return OnScreen() && _term.DetectedAgent is not null
-            && _term.CurrentActivity(_clock.GetUtcNow().UtcDateTime)?.State == ActivityClassifier.NeedsInput;
+        return asks;
     });
 
     /// <summary>
@@ -436,6 +440,26 @@ public sealed class PromptAnswerTests : IDisposable
         _program.DrawAgain();
         await StaysWithoutButtonsAsync();
         Assert.Equal("answered", await PressAsync(first, "Yes"));
+    }
+
+    /// <summary>
+    /// The answer made claude quit, and the shell it ran under was seen without it before the question had been away for long. The
+    /// next claude asks in the same words, which is a new question.
+    /// </summary>
+    [Fact]
+    public async Task TheSameQuestionFromTheNextAgentUnderAShell_IsOffered()
+    {
+        await UpgradeAsync("bash");
+        Assert.Null(await PressAsync(await AskAsync(), "No"));
+        _agentQuit = true;
+        _term.RunsAnotherAgentThan("claude", _clock.GetUtcNow().UtcDateTime); // looks now
+        Assert.Null(_term.DetectedAgent);
+        Assert.False(_term.AnsweredPrompt!.Left);
+        await RunUntilAsync(() => _term.AnsweredPrompt!.Left);
+
+        _agentQuit = false;
+        Assert.Null(await PressAsync(await AskAsync(), "Yes"));
+        Assert.Equal([("make release", "No"), ("make release", "Yes")], _program.Heard);
     }
 
     /// <summary>The user answered in the terminal after a refused press; later the program asks in the same words.</summary>
