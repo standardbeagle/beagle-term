@@ -548,7 +548,9 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Git("branch", "-f", "main");
         Git("checkout", "-q", "-f", "feature");
 
-        await NothingToAnswer();
+        try { await NothingToAnswer(); }
+        // .NET cannot name the file, and so not delete the folder either.
+        finally { RunShell("rm -f ./caf*"); }
     }
 
     private async Task NothingToAnswer()
