@@ -81,6 +81,9 @@ try {
         @([ordered]@{ 'T.C.A(x: 1)' = $pass; 'T.C.A(x: 2)' = $fail }, [ordered]@{ 'T.C.A(x: 1)' = $pass; 'T.C.A(x: 2)' = $fail }) $false @() 2
     Test-Case 'a third row fails only in the last try: red' @([ordered]@{ 'T.C.A(x: 1)' = $fail; 'T.C.A(x: 2)' = $pass; 'T.C.A(x: 3)' = $pass }) `
         @([ordered]@{ 'T.C.A(x: 1)' = $pass; 'T.C.A(x: 2)' = $fail; 'T.C.A(x: 3)' = $pass }, [ordered]@{ 'T.C.A(x: 1)' = $pass; 'T.C.A(x: 2)' = $pass; 'T.C.A(x: 3)' = $fail }) $false @() 2
+    $rows = [ordered]@{}; $worse = [ordered]@{}; 1..6 | ForEach-Object { $rows["T.C.A(x: $_)"] = $pass; $worse["T.C.A(x: $_)"] = $fail }
+    $rows['T.C.A(x: 0)'] = $fail; $worse['T.C.A(x: 0)'] = $pass
+    Test-Case 'six more rows fail when it is run again: too many' @($rows) @($worse, @{ 'T.C.A(x: 0)' = $pass }) $false @() 1
     Test-Case 'no results of the second run: once more' @(@{ 'T.C.A' = $fail }) @($null, @{ 'T.C.A' = $pass }) $true @('T.C.A') 2
     Test-Case 'skipped twice is not passed' @(@{ 'T.C.A' = $fail }) @(@{ 'T.C.A' = $skip }, @{ 'T.C.A' = $skip }) $false @() 2
     Test-Case 'a filter that finds nothing is not passed' @(@{ 'T.C.A' = $fail }) @(@{ 'T.C.B' = $pass }, @{ 'T.C.B' = $pass }) $false @() 2

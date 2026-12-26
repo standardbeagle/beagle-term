@@ -89,7 +89,7 @@ if (-not $failures) { 'Every test passed.'; exit 0 }
 if ($failures.Count -gt $Most) { Stop-Red "$($failures.Count) tests failed, and more than $Most are no rare failures" $red }
 if ($failures | Where-Object { -not $_.Method }) { Stop-Red 'a failed test has no method in the results' $red }
 
-$flakes = @(); $still = @(); $n = 0
+$flakes = @(); $still = @(); $n = 0; $count = $failures.Count
 foreach ($g in $failures | Group-Object Method) {
     $open = @($g.Group); $seen = @($open | ForEach-Object Name)
     foreach ($try in 1, 2) {
@@ -117,6 +117,8 @@ foreach ($g in $failures | Group-Object Method) {
         $new = @($again.Rows | Where-Object { $_.Failed -and $_.Name -cnotin $seen })
         $seen += @($new | ForEach-Object Name)
         $open = @($left) + $new
+        $count += $new.Count
+        if ($count -gt $Most) { Write-Host "$count tests have failed by now, and more than $Most are no rare failures"; $still += $open }
         if (-not $open -or $still) { break }
     }
     $still += $open
