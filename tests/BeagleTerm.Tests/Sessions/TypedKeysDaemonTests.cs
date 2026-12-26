@@ -403,6 +403,31 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
         Assert.Equal(dialog, managed.TypingPlace("block-1"));
     }
 
+    /// <summary>A card's question is open, and the program draws a dialog without a word about it.</summary>
+    [SkippableFact]
+    public async Task AKeyMeantForTheCardsPlace_DoesNotAnswerADialogThatOnlyTheScreenShows()
+    {
+        SkipUnlessLinux();
+        using var temp = TestTempDir.Create("card");
+        var shown = Path.Combine(temp.Path, "shown");
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-c",
+            "stty -echo; echo ready; until [ -e \"$0\" ]; do sleep 0.05; done; printf 'a dialog'; sleep 30", shown);
+        await using var _ = window;
+        await UntilPrintedAsync(window, id, "ready");
+        Assert.True(server.ProcessHandlerForTests.TryGetLiveProcess(id, out var managed));
+        managed.MatchPrompt = (_, tail, _) => tail?.Contains("a dialog", StringComparison.Ordinal) == true
+            ? new ActivityClassifier.Verdict(ActivityClassifier.NeedsInput, "Do you want to proceed?") : ActivityClassifier.Verdict.UnknownVerdict;
+        managed.BeginUserWait("card-1", "Which one?");
+        var card = managed.TypingPlace("block-1")!;
+
+        // The card alone keeps nothing back.
+        Assert.Equal(1, TypedOf(await TypeAsync(window, id, "1", 1, place: card)).GetProperty("through").GetInt64());
+        await File.WriteAllTextAsync(shown, "");
+        await UntilPrintedAsync(window, id, "a dialog");
+        Assert.Equal("typed-elsewhere", CodeOf(await TypeAsync(window, id, "1", 2, place: card)));
+    }
+
     /// <summary>The dialog is known before its hook arrives: that hook says nothing new.</summary>
     [SkippableFact]
     public async Task AHookThatArrivesAfterItsQuestionIsKnown_IsTheSameQuestion()
