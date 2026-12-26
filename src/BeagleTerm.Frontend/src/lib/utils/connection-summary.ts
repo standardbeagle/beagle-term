@@ -558,12 +558,16 @@ export type HostReconnect = ReturnType<typeof createHostReconnect>;
 
 // --- The app's instance ----------------------------------------------------------------------------
 
-/** The managers this page's open desktops hold on a key, in desktop and process order. */
+/**
+ * The managers this page's open desktops hold on a key, in desktop and process order. Not a retired one: asking it to
+ * reconnect is only refused.
+ */
 function heldManagersOn(key: string): string[] {
   const out: string[] = [];
   for (const d of desktopStore.desktops) {
     for (const p of d.processes) {
       if (!p.sessionManagerId || out.includes(p.sessionManagerId)) continue;
+      if (sessionManagerStore.getSessionManager(p.sessionManagerId)?.state === 'retired') continue;
       if (processConnectionKey(p) === key) out.push(p.sessionManagerId);
     }
   }

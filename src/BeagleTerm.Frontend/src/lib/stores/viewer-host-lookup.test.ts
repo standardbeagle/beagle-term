@@ -10,8 +10,9 @@ const { managers } = vi.hoisted(() => ({
 }));
 vi.mock('./session-manager.svelte', () => ({
   sessionManagerStore: {
+    get sessionManagers() { return new Map(managers.map((m) => [m.id, m])); },
     getSessionManager: (id: string) => managers.find((m) => m.id === id),
-    managersOn: (key: string) => managers.filter((m) => (m.connectionKind === 'local' ? 'local' : m.connectionKey) === key)
+    managersOn: (key: string) => managers.filter((m) => m.state !== 'retired' && (m.connectionKind === 'local' ? 'local' : m.connectionKey) === key)
   }
 }));
 vi.mock('$lib/utils/host-name', () => ({
@@ -24,6 +25,12 @@ import { viewerOwnerState } from '$lib/utils/viewer-owner';
 describe('viewerSourceForHostKey', () => {
   it('names the calling host as the source a viewer row records, from a manager that knows its URI', () => {
     expect(viewerSourceForHostKey('me@hub:22')).toEqual({ kind: 'workspace', uri: 'workspace://me@hub' });
+  });
+
+  it('names a host whose only manager was retired with its server, never this machine', () => {
+    managers.push({ id: 'sm-retired', state: 'retired', connectionKind: 'ssh', connectionKey: 'me@lab:22', connectionUri: 'workspace://me@lab' });
+    expect(viewerSourceForHostKey('me@lab:22')).toEqual({ kind: 'ssh', uri: 'workspace://me@lab' });
+    managers.pop();
   });
 
   it('this machine, and a host this page holds no manager for, record no host', () => {

@@ -7,7 +7,11 @@ import type { RepoIdentity } from './terminal';
 
 export type ConnectionKind = 'local' | 'ssh' | 'wsl' | 'docker' | 'psremote';
 
-export type SessionManagerState = 'connected' | 'reconnecting' | 'disconnected' | 'failed';
+/**
+ * `retired`: its daemon was replaced (`sm:retired`), so its id reaches nothing and never will again. The model stays
+ * readable by id, because a tab names its host from it until the tab has connected again; it is no session on its host.
+ */
+export type SessionManagerState = 'connected' | 'reconnecting' | 'disconnected' | 'failed' | 'retired';
 
 export type ProcessKind = 'pty' | 'job' | 'console';
 

@@ -222,7 +222,11 @@ function createPortForwardStore() {
 
     // ...and a closed one stops. Its ports are on a host this session no longer reaches.
     unsubscribes.push(
-      onSessionManagerGone(stopWatching)
+      onSessionManagerGone(stopWatching),
+      // A replaced daemon's session is as gone: the new one is watched under its own id.
+      on<{ sessionManagerId?: string }>('sm:retired', (p) => {
+        if (p?.sessionManagerId) stopWatching(p.sessionManagerId);
+      })
     );
   }
 

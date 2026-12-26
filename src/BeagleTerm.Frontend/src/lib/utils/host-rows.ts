@@ -158,7 +158,7 @@ export function appHostFacts(view: (key: string) => HostActView | undefined): Ho
   const labels = new Map<string, string>();
   for (const key of connectionStore.connectionStates.keys()) keys.add(key);
   for (const sm of sessionManagerStore.sessionManagers.values()) {
-    if (sm.connectionKind === 'local') continue;
+    if (sm.connectionKind === 'local' || sm.state === 'retired') continue;
     const key = managerConnectionKey(sm);
     if (!key) continue;
     keys.add(key);

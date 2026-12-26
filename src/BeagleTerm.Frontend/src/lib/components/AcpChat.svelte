@@ -340,10 +340,10 @@
     if (allow) respondPermission(allow.optionId);
   }
 
-  /** Set while the chat's computer is away. */
+  /** Set while the chat's computer is away. A retired session is not that: its computer answers, on a new server. */
   function awayWord(): string | null {
     const sm = sessionManagerId ? sessionManagerStore.getSessionManager(sessionManagerId) : undefined;
-    return sm?.connectionKey && sm.connectionKey !== 'local' && sm.state !== 'connected' ? notSentAway(hostLabelOf(sm.connectionKey)) : null;
+    return sm?.connectionKey && sm.connectionKey !== 'local' && sm.state !== 'connected' && sm.state !== 'retired' ? notSentAway(hostLabelOf(sm.connectionKey)) : null;
   }
 
   function respondPermission(optionId: string | null, answer?: { action: string; content?: Record<string, unknown> }) {

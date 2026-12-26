@@ -307,7 +307,9 @@
       exitCode: execution.exitCode ?? null,
       exitKnown: execution.exitCode !== undefined,
       outcome: execution.outcome,
-      disconnected: !execution.endTime && !!sm && sm.state !== 'connected',
+      // A retired session is no lost connection: a terminal that outlived it is held by the new one, and one that did
+      // not is ended by its own report.
+      disconnected: !execution.endTime && !!sm && sm.state !== 'connected' && sm.state !== 'retired',
       agent: !!activity?.agent,
       now: activityClock.now
     });
