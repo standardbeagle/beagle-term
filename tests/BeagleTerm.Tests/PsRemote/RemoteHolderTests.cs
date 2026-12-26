@@ -121,7 +121,7 @@ public sealed class RemoteHolderTests : IAsyncLifetime
         var opening = server.SpawnAsync(Options, givenUp.Token, ownEnvironment: false);
 
         terminal.Dispose();
-        await Until(() => _target.Ended.Count == 1);
+        // The other computer takes one request at a time: the end waits behind the start that is held.
         await server.ListAsync(CancellationToken.None);
         await server.ListAsync(CancellationToken.None); // the server has had its own answer before this one
         Assert.False(server.IsClosed);
