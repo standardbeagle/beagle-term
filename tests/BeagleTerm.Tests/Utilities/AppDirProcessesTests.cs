@@ -19,7 +19,7 @@ public sealed class AppDirProcessesTests : IDisposable
     /// </summary>
     [SkippableFact]
     public void AWindowWithTheNumberOfAnEndedAncestor_IsFound() =>
-        Assert.Equal("700", Found(windowStarted: "2026-01-01T10:00:00"));
+        Assert.Equal("700000001", Found(windowStarted: "2026-01-01T10:00:00"));
 
     /// <summary>A real ancestor is left out, though its command line names the directory; so is one started in the same instant.</summary>
     [SkippableTheory]
@@ -27,7 +27,10 @@ public sealed class AppDirProcessesTests : IDisposable
     [InlineData("2026-01-01T08:00:00")]
     public void WhatStartedTheInstall_IsNotFound(string started) => Assert.Equal("", Found(windowStarted: started));
 
-    /// <summary>The ids found where 700 is a BeagleTerm.exe, 800 names it as its parent, and 800 started this script.</summary>
+    /// <summary>
+    /// The ids found where 700000001 is a BeagleTerm.exe, 800000001 names it as its parent, and 800000001 started this script:
+    /// numbers that no real process has, this script included.
+    /// </summary>
     private string Found(string windowStarted)
     {
         var pwsh = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
@@ -48,9 +51,9 @@ public sealed class AppDirProcessesTests : IDisposable
             "    [pscustomobject]@{ ProcessId = $Id; ParentProcessId = $Parent; Name = $Name; ExecutablePath = $Path; CommandLine = $Path; CreationDate = [datetime]$Started }",
             "}",
             "function Get-AllProcesses {",
-            $@"    Row 700 4 'BeagleTerm.exe' 'C:\u\beagle-term\BeagleTerm.exe' '{windowStarted}'",
-            @"    Row 800 700 'cmd.exe' 'C:\Windows\cmd.exe' '2026-01-01T08:00:00'",
-            @"    Row $PID 800 'pwsh.exe' 'C:\pwsh\pwsh.exe' '2026-01-01T11:00:00'",
+            $@"    Row 700000001 4 'BeagleTerm.exe' 'C:\u\beagle-term\BeagleTerm.exe' '{windowStarted}'",
+            @"    Row 800000001 700000001 'cmd.exe' 'C:\Windows\cmd.exe' '2026-01-01T08:00:00'",
+            @"    Row $PID 800000001 'pwsh.exe' 'C:\pwsh\pwsh.exe' '2026-01-01T11:00:00'",
             "}",
             @"'found:' + (@(Get-ProcessesUnderDir 'C:\u\beagle-term' | ForEach-Object { $_.ProcessId }) -join ',')",
         ]);
