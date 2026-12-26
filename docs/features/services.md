@@ -88,10 +88,15 @@ On a host whose tman can restart a program (`tman list --json` names the feature
 
 - The rule above goes to `tman run --service --restart`. tman waits, starts the program again and stops after a crash loop.
   `service.list` shows what tman's record says.
-- A run lives on when the session server goes away. The next server finds it and shows it, without a terminal of its own.
+- A run may live on when the session server goes away. The next server finds it and shows it, without a terminal of its own.
+  A run that went with the server is started again.
 - Before each start tman is asked for a live run. When it does not answer, nothing is started, because a copy may be running.
+  The service reads `waiting` and says why. If tman is gone from the host, start the service yourself when no copy runs.
+- When you change an entry, the program that runs goes on until you restart it. If tman is waiting to start the old program
+  again, that run is stopped and the changed one is started.
 - A stop asks the program to leave, gives it 10 seconds, and then ends it. The service reads `stopped` when tman names no
-  live run any more.
+  live run any more. A stop that did not work is asked again every 30 seconds, and the service reads `stopping` until then.
+  When tman does not answer, the terminal is closed instead, and the program has 2 seconds to leave.
 
 A service with `booking #false`, or whose command books its own work (`fleet-run`, `tman`), does not run under tman, so the
 session server restarts it. So it does for every service on a host with an older tman or none. The states are drawn in

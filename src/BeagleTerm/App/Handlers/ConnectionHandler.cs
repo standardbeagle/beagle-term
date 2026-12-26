@@ -297,7 +297,8 @@ internal sealed class ConnectionHandler : IMessageHandler
             _sender.ReplyError("connection:cancelReplace", ids, "connection:cancelReplace requires connectionKey");
             return;
         }
-        var cancelled = _transportResolver?.CancelPendingReplace(connectionKey) ?? false;
+        var planId = payload.TryGetProperty("planId", out var pi) ? pi.GetString() : null;
+        var cancelled = _transportResolver?.CancelPendingReplace(connectionKey, planId) ?? false;
         DiagnosticLog.Log($"[ConnectionHandler] connection:cancelReplace for '{connectionKey}': {(cancelled ? "cancelled" : "nothing waiting")}");
         _sender.Reply("connection:cancelReplace", ids,
             new Dictionary<string, object?> { ["connectionKey"] = connectionKey, ["cancelled"] = cancelled });

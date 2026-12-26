@@ -10,13 +10,23 @@ export interface QuestionKey { path: string; base: string | null; belowHash: str
 /** `below`: the file as the result has it so far. `commit`: the commit's own. `text`: the whole file, written here. */
 export type Take = 'below' | 'commit' | 'text';
 
-export interface Answer extends QuestionKey { take: Take; text: string | null }
+export interface Answer extends QuestionKey {
+  /** `ask`: no answer, ask although there is a remembered one. */
+  take: Take | 'ask';
+  text: string | null;
+  /** What Apply does: true remembers it, false forgets the one remembered before. */
+  remember?: boolean | null;
+  /** For one the host remembered: when. */
+  rememberedAt?: string | null;
+}
 
 export interface Question extends QuestionKey {
   /** False when git ties it to other paths, as for a file renamed two ways. */
   canAnswer: boolean;
   /** The file with git's marks around each conflict, or null when only a whole side can be taken. */
   merged: string | null;
+  /** There is a remembered answer, and the user wanted the question all the same. */
+  remembered?: boolean;
 }
 
 const text = (v: unknown): string | null => (typeof v === 'string' ? v : null);
@@ -25,11 +35,12 @@ const key = (v: Record<string, unknown>): QuestionKey =>
   ({ path: text(v.path) ?? '', base: text(v.base), belowHash: text(v.belowHash), commitHash: text(v.commitHash) });
 
 export const extractQuestion = (v: Record<string, unknown>): Question =>
-  ({ ...key(v), canAnswer: v.canAnswer === true, merged: text(v.merged) });
+  ({ ...key(v), canAnswer: v.canAnswer === true, merged: text(v.merged), remembered: v.remembered === true });
 
 /** Null for a kind of answer this window does not know. */
 export function extractAnswer(v: Record<string, unknown>): Answer | null {
-  return v.take === 'below' || v.take === 'commit' || v.take === 'text' ? { ...key(v), take: v.take, text: text(v.text) } : null;
+  if (v.take !== 'below' && v.take !== 'commit' && v.take !== 'text' && v.take !== 'ask') return null;
+  return { ...key(v), take: v.take, text: text(v.text), remember: typeof v.remember === 'boolean' ? v.remember : null, rememberedAt: text(v.rememberedAt) };
 }
 
 export const keyOf = (q: QuestionKey): string => JSON.stringify([q.path, q.base, q.belowHash, q.commitHash]);
@@ -42,7 +53,7 @@ export const MAX_TEXT = 512 * 1024;
  * The plan with this answer in place of an earlier one to the same question; without `take` the question is open again.
  * When there are too many, the oldest go that nothing `used` lately: they would be asked again only if their texts came back.
  */
-export function answer(plan: Plan, question: QuestionKey, take?: Take, written: string | null = null, used: QuestionKey[] = []): Plan {
+export function answer(plan: Plan, question: QuestionKey, take?: Answer['take'], written: string | null = null, used: QuestionKey[] = [], remember: boolean | null = null): Plan {
   const { path, base, belowHash, commitHash } = question;
   const others = (plan.answers ?? []).filter((a) => keyOf(a) !== keyOf(question));
   const needed = new Set(used.map(keyOf));
@@ -54,7 +65,7 @@ export function answer(plan: Plan, question: QuestionKey, take?: Take, written: 
     if (at < 0) break;
     others.splice(at, 1);
   }
-  return { ...plan, answers: take ? [...others, { path, base, belowHash, commitHash, take, text: take === 'text' ? written : null }] : others };
+  return { ...plan, answers: take ? [...others, { path, base, belowHash, commitHash, take, text: take === 'text' ? written : null, remember }] : others };
 }
 
 /** Short and on one line, for the name of a version. */

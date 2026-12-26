@@ -184,6 +184,11 @@ Nothing is chosen for you, and the file on disk stays as it is until you choose 
 - An answer is a change like the others: **Undo** takes it back, and **Ask again** on that commit does so later.
 - It counts only for the exact texts you saw. When one of them changes, because of a new order or a newer base, you are
   asked again. Back in the old order, your earlier answer is used again.
+- Tick **Remember my answer** to be asked only once: from **Apply** on, the same conflict in the same file of this
+  repository is answered that way, in all its worktrees. The commit then says "answered as before", with the date and
+  **Change**. To forget it, choose **Change**, take the tick away, answer and apply. The answers are kept on the
+  repository's host (`history-drafts.db`, the latest 2000, fewer when they are very long). An answer that the result
+  does not use, for example because you dropped its commit, is not remembered. Git's own `rerere` is not used or changed.
 - A file that is not plain text, is longer than 256 KB, mixes two kinds of line ends or has lines that look like
   conflict marks (a heading underlined with seven `=` at the conflict, for example) can only be taken whole. The same goes for a file that one side deleted.
 - A file that both sides renamed differently, two files renamed to one name, a file where one side has a folder, and a

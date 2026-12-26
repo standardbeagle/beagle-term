@@ -6,7 +6,9 @@
 // remembers the choice (KeptServers) until the user asks for the upgrade. No upgrade begins meanwhile, and the next connection ends the
 // plan that the server still holds, which would otherwise hold the chats' queues.
 //
-// Left out: the button on the shutdown alert, which cancels the server's plan and is not remembered; why an upgrade waits or fails (upgrade-waits-for-save.kdl), another window's plan, and a swap that has begun: a choice made
+// The button on the host's row and the one on the shutdown alert are the same choice (shutdown-alerts.test.ts).
+//
+// Left out: why an upgrade waits or fails (upgrade-waits-for-save.kdl), another window's plan, and a swap that has begun: a choice made
 // then is too late.
 // The unprotected variant: variant `unprotected` forgets a choice made while the host is away.
 model "kept-older-server"

@@ -268,8 +268,8 @@ The sequence is written once (`AutoLiveUpgrade.RunAsync`) and filled per transpo
   has started again. "Keep older server" on the host's own row (`connection:cancelReplace`) holds the same way, until the user asks for the upgrade
   ([kept-older-server](../states/kept-older-server.md)). Chosen while the host is reconnecting, it is told to
   the server on the next connection, which ends the plan that waits there; chosen just after the go-ahead, it
-  stops the upgrade as long as nothing was replaced. The button on the shutdown alert only cancels the server's
-  plan (`shutdown:cancel`): the next connection starts the upgrade again.
+  stops the upgrade as long as nothing was replaced. The button on the shutdown alert is the same choice and
+  goes the same way; for this computer's own daemon, and for a stop, it cancels the daemon's plan (`shutdown:cancel`).
 - **Local.** `LocalSessionBridgeManager` compares the daemon's `server.capabilities` version with the
   server binary the app would start; a different build runs the same sequence, upgrading with
   `server.upgrade {program}` (no stop fallback exists there). A handover that fails and takes the connection
@@ -520,6 +520,11 @@ Model: [choices-saved-later](../states/choices-saved-later.md).
 | The donor is stopped before `serving` (a signal, `server.shutdown`) | it records everything that runs, the moving terminals too. Before `released` the hand-over is called off at once. After it the donor waits up to 3 s for the outcome (`HandoverStopBound`) before it ends anything. Handed over: both sides drop the records of what moved. Still undecided: the donor ends the adopter first, so that it cannot take over terminals that are dying, and the records stay for the next daemon. An adopter that cannot be ended is left the terminals; it drops the records when it adopts them |
 | The donor dies after `serving` | nothing: the adopter holds every master |
 | The donor dies before `serving` (killed) | its masters close; the adopter, if it has `released`, holds its own copies and keeps them. Before `released` the adopter has not bound anything and exits; the terminals die with the donor — exactly today's kill, and the ledger, written at announce time when a plan exists, brings them back |
+
+Until it has said `serving`, the adopter sends nothing by itself to what it was handed: the queues of `/claude` chats and the lines
+that resume an agent go on only then (`SessionServer.GoOnWithWhatWasTakenOver`). A donor that takes the chats back sends their
+queued prompts itself, and one the adopter had sent already would arrive twice
+([chat-queue-handover](../states/chat-queue-handover.md)).
 
 The adopter never kills a terminal it was handed: on any failure it only closes its copies. The
 donor never forgets a terminal before `serving`. The non-movers of §4 are written to the ledger
