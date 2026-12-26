@@ -13,7 +13,7 @@ import { contributedRun, leaderGroups } from '$lib/leader/tree';
 import { addWork } from '$lib/stores/add-work.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { planView } from '$lib/stores/plan-view.svelte';
-import { projectPanel, projectSummaryStore } from '$lib/stores/project-summary.svelte';
+import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
 import { railStore } from '$lib/stores/rail.svelte';
 import type { ProjectView } from '$lib/types/project-summary';
 import { askNavView, registerNavView, stepIndex } from '$lib/stores/view-nav';
@@ -105,10 +105,9 @@ describe('the project commands', () => {
   });
   afterEach(() => { vi.restoreAllMocks(); });
 
-  it('open the page, not the panel, and go back to the project shown last', async () => {
+  it('open the page, and go back to the project shown last', async () => {
     await run('project:open');
     expect(planView.page).toBe('project');
-    expect(projectPanel.isOpen).toBe(false);
     expect(notificationStore.showToast).toHaveBeenCalledWith('No project is known for this terminal: showing another one', '', 'info');
     planView.open('project', { projectKey: 'b' });
     planView.close();

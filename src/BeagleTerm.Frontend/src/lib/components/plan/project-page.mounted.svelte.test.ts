@@ -21,7 +21,7 @@ vi.mock('$lib/stores/messages', () => ({
 
 const { world, opened } = vi.hoisted(() => ({
   world: { asked: [] as string[], answer: null as null | ((type: string, payload: Record<string, unknown>) => unknown) },
-  opened: { pages: [] as unknown[], terminals: [] as string[], refuse: null as string | null, on: null as string | null, place: null as string | null }
+  opened: { pages: [] as unknown[], terminals: [] as string[], refuse: null as string | null, on: null as string | null, place: null as string | null, route: (_hostKey: string): string | null => null }
 }));
 vi.mock('$lib/stores/rpc', () => ({
   tryRequest: async (type: string, payload: Record<string, unknown> = {}) => {
@@ -38,7 +38,7 @@ vi.mock('$lib/stores/show-terminal', () => ({
   wouldPlaceOn: () => opened.place
 }));
 vi.mock('$lib/stores/unplaced.svelte', () => ({ unplacedStore: { start: () => () => {} } }));
-vi.mock('$lib/stores/ui-actions-wiring', () => ({ actionRoute: () => null }));
+vi.mock('$lib/stores/ui-actions-wiring', () => ({ actionRoute: (hostKey: string) => opened.route(hostKey), runAt: vi.fn() }));
 
 import axe from 'axe-core';
 import { flushSync, mount, tick, unmount } from 'svelte';
@@ -54,8 +54,12 @@ import { notices } from '$lib/stores/posts.svelte';
 import { projectGoalsStore } from '$lib/stores/project-goals.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
 import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
+import { runAt } from '$lib/stores/ui-actions-wiring';
+import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
 import { windowKeyOf } from '$lib/utils/rail-projects';
 import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
+
+const NEW_AGENT = { id: 'new-agent', title: 'New agent here', targets: ['project'], when: 'any', source: 'bundled' };
 
 let host: HTMLElement;
 let page: Record<string, unknown> | null = null;
@@ -76,6 +80,7 @@ async function show(scene: SceneName | PlanScene, key: string, summary: unknown 
   world.answer = (type, payload) => {
     if (type.startsWith('plan:') || type.startsWith('goal:')) return answerPlan(s, type, payload);
     if (type === 'project:summary') return summaryFor(summary, payload);
+    if (type === 'action:list') return { daemonInstanceId: 'd', actions: [{ ...NEW_AGENT, applicable: payload.target === 'project' && payload.path === '/home/mira/orchard' }] };
     throw new Error(`Not asked of: ${type}`);
   };
   planView.open('project', { projectKey: key });
@@ -86,7 +91,7 @@ async function show(scene: SceneName | PlanScene, key: string, summary: unknown 
 beforeEach(() => {
   useFormats({ locale: 'en-GB', timeZone: 'UTC', hourCycle: 'h23', firstDay: 1 });
   host = document.body.appendChild(document.createElement('div'));
-  Object.assign(opened, { pages: [], terminals: [], refuse: null, on: null, place: null });
+  Object.assign(opened, { pages: [], terminals: [], refuse: null, on: null, place: null, route: () => null });
   world.asked = [];
 });
 afterEach(async () => {
@@ -452,6 +457,26 @@ describe('a project', () => {
     expect(says('asked-by')).toBe('claude, on branch feat/passkeys');
     expect(says('asked-in')).toBe('Working in /home/mira/orchard');
     expect(says('asked-where')).toBe('Opens on Desktop 2.');
+  });
+
+  it("offers the project's actions at its root on each host that has one, and runs one there", async () => {
+    uiActionsStore.reset();
+    const s = scenes.normal();
+    const summary = summaryOf(s) as Reply;
+    const { hostKey } = summary.hosts[0];
+    const tree = (root: string, isLinkedWorktree: boolean) => ({ root, branch: 'main', isLinkedWorktree, agents: 1, terminals: 1, lastCommit: null });
+    // Only a host whose main tree is known has a root; a linked worktree alone is none.
+    summary.hosts.forEach((h, i) => {
+      for (const p of h.summary!.projects) Object.assign(p, { features: [tree('/home/mira/orchard-wt', true), ...(i === 0 ? [tree('/home/mira/orchard', false)] : [])] });
+    });
+    opened.route = (key) => `host:${key}`;
+    for (const h of summary.hosts) uiActionsStore.changed({ sessionManagerId: `host:${h.hostKey}`, daemonInstanceId: `d ${h.hostKey}`, actions: [NEW_AGENT] });
+    await show(s, ORCHARD, summary);
+    const buttons = all('.places [data-testid="ui-action-button"]');
+    expect(buttons.map(words)).toEqual(['New agent here']);
+    press(buttons[0]);
+    expect(runAt).toHaveBeenCalledWith({ sessionManagerId: `host:${hostKey}`, target: 'project', path: '/home/mira/orchard' }, expect.objectContaining({ id: 'new-agent' }));
+    uiActionsStore.reset();
   });
 
   it('says on the folded line how many checks failed', async () => {

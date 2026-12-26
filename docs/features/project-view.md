@@ -5,8 +5,7 @@ sidebar (one line per project) and a page for each project. A project's
 name, in the dock's line, the Projects lens or on the page All projects, opens its page, and so do **Project summary**
 in the lens row's menu and the leader's project commands ([leader-key.md](leader-key.md)): the next step,
 what waits for you, its pieces of work with a detail beside them, pull requests, issues, tasks, runs,
-checks and BeagleTerm's own backlog of it. The detail panel from before (`ProjectPanel`) is still in the code, and nothing
-opens it.
+checks and BeagleTerm's own backlog of it.
 
 ## Where the data comes from
 
@@ -366,7 +365,7 @@ key}` it asks one host for one project in detail. The page merges hosts by the w
 `lib/utils/project-summary.ts`. States use the shared activity vocabulary (`activity-state.ts`,
 `StateRing`).
 
-**What waits on the user is said once, first.** The panel used to say "needs you" five times and never what was asked.
+**What waits on the user is said once, first**, with what is asked.
 The question is `why.detail`, decided by the daemon and never worked out by a view; the dock's project line carries the
 same text in its tooltip (`waitingReason`).
 
@@ -452,8 +451,8 @@ before it is read again. The lists carry deleted goals too: a host that is away 
 that it is gone. A change made by another computer's window reaches this one's other hosts at their next
 connect. A paired device reads all of it and is refused every change, so its pages say why and have no buttons for it.
 
-Components (`lib/components/project/`): `ProjectDockLines`, `ProjectRunSparkline`, `ProjectPanel`,
-and one component per section (`ProjectWaitingSection`, `ProjectTimingSection`, `ProjectAgentsSection`,
+Components (`lib/components/project/`): `ProjectDockLines`, `ProjectRunSparkline`, and one component
+per section behind the page's fold (`ProjectMore`): `ProjectTimingSection`,
 `ProjectResourcesSection`, `ProjectChecksSection`, `ProjectFeaturesSection`,
 `ProjectPromptsSection`), each taking a merged `ProjectView` so another client can reuse them.
 
