@@ -9,7 +9,8 @@
 // (`one-server-drives`). The holder does not end under a terminal (`a-terminal-has-its-holder`). A key reaches the program once, also when it is
 // sent again after a silence (`a-key-counts-once`). What the window shows as running is the session it was opened in
 // (`live-is-the-same-session`), a silent connection is said (`a-silent-link-is-said`), a lost terminal is said to be lost
-// (`a-lost-terminal-is-said`), and so is output that was too much to keep (`a-gap-is-said`).
+// (`a-lost-terminal-is-said`), and so is output that was too much to keep (`a-gap-is-said`). A password that was refused is not
+// tried again before the user gives one (`no-account-is-locked`).
 //
 // Not modelled: how long the other computer keeps the session while the connection is silent; several terminals in one
 // holder; the window's own connection to its server; the password, which the holder has in memory only.
@@ -44,7 +45,7 @@ machine "Holder" {
         move from="Going" to="None"
         roles "holder"
     }
-    action "die" environment=#true description="it crashes, is killed, or the computer restarts: the terminal goes with it" {
+    action "die" environment=#true description="it crashes, is killed, or the computer restarts: nothing can reach the terminal any more, and its program runs on there until that computer's idle limit" {
         move from="Up" to="None"
         roles "holder"
         effect machine="Terminal" from="Opening" to="Lost"
@@ -206,6 +207,35 @@ machine "Window" {
         roles "holder"
         requires "l is Up"
         requires "r is Alive"
+        requires "p is Good"
+    }
+}
+
+machine "Password" {
+    state "Good" initial=#true terminal=#true observe="the other computer takes the password the holder has"
+    state "Old" terminal=#true observe="it was changed there, and the holder does not know yet"
+    state "Refused" terminal=#true observe="it was refused: the terminal says so, and waits for the user"
+    state "Locked" terminal=#true observe="it was tried so often that the account is locked"
+    instance "p"
+
+    action "change" environment=#true description="the password is changed" {
+        move from="Good" to="Old"
+        roles "target"
+    }
+    action "refuse" description="the holder signs in again after a cut, and is refused" {
+        move from="Old" to="Refused"
+        roles "target"
+        requires "l is Up and w is Paused"
+    }
+    action "waitForUser" description="time passes: nothing is tried by itself" {
+        move from="Refused" to="Refused"
+        roles "holder"
+    }
+    action "give" description="the user connects again with the new one, which takes the old one's place" {
+        move from="Refused" to="Good"
+        move from="Old" to="Good"
+        roles "user"
+        requires "o is Driving or n is Driving"
     }
 }
 
@@ -259,6 +289,7 @@ invariant "a-key-counts-once" "not (k is Twice)"
 invariant "live-is-the-same-session" "w is Live => (t is Running and r is Alive)"
 invariant "a-silent-link-is-said" "w is Live => l is Up"
 invariant "a-lost-terminal-is-said" "t is Lost => w is SaysLost"
+invariant "no-account-is-locked" "not (p is Locked)"
 invariant "a-gap-is-said" "(o is Driving or n is Driving) => not (g is Cut)"
 
 variant "unprotected" expect="a-terminal-has-its-holder" description="the holder ends when it has had no server for a while, whatever runs in it" {
@@ -294,4 +325,11 @@ variant "silent-drop" expect="a-silent-link-is-said" description="nothing is sai
 
 variant "silent-gap" expect="a-gap-is-said" description="the next server shows what is left as if it were all" {
     remove "New.attach" "effect" machine="Output" from="Cut"
+}
+
+variant "keeps-trying" expect="no-account-is-locked" description="the holder signs in again and again with the password that was refused" {
+    remove "Password.waitForUser" "move" from="Refused"
+    add "Password.waitForUser" {
+        move from="Refused" to="Locked"
+    }
 }

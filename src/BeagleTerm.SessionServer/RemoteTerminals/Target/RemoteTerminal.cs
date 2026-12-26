@@ -20,8 +20,7 @@ public sealed class BeagleRemoteTerminal1
     const int RingBytes = 8 * 1024 * 1024;   // kept while the connection is silent
     const int Window = 256 * 1024;           // sent ahead of what the reader has taken
     const int Record = 32 * 1024;
-    const int LeaseMs = 10000;               // how long a reader counts as there after it was last heard from
-    const int PaceMs = 3000;                 // how long the program waits for a reader that has gone quiet
+    const int LeaseMs = 10000;               // how long a reader counts as there after it was last heard from; the program waits as long
     const int MaxInput = 1024 * 1024;        // typed and not yet taken by the program
 
     static readonly Dictionary<string, BeagleRemoteTerminal1> Table = new Dictionary<string, BeagleRemoteTerminal1>();
@@ -109,12 +108,12 @@ public sealed class BeagleRemoteTerminal1
 
     // Sends the output from an offset on, as events of the session: they go out at once, where a command's output waits half a second.
     // A later call ends the one before it.
-    public static bool Send(string id, long from, Action<string, string> events)
+    public static bool Send(string id, long from, long taken, Action<string, string> events)
     {
         BeagleRemoteTerminal1 t = Find(id);
         if (t == null) return false;
         int mine;
-        lock (t.gate) { mine = ++t.epoch; t.acked = from; t.Hear(from); }
+        lock (t.gate) { mine = ++t.epoch; t.acked = taken; t.Hear(taken); }
         Spawn(delegate { t.SendLoop(id, from, mine, events); });
         return true;
     }
@@ -140,7 +139,8 @@ public sealed class BeagleRemoteTerminal1
                     if (epoch != mine) return;
                     bool over = exited && drained && at >= end;
                     if (!HeardWithin(LeaseMs) || at - acked >= Window || (at >= end && !over)) { Monitor.Wait(gate, 1000); continue; }
-                    if (at < start) { record = "gap " + start; at = start; }
+                    // What is gone counts as taken: nobody will ever say so, and the sending would wait for it.
+                    if (at < start) { record = "gap " + start; at = start; if (acked < start) acked = start; }
                     else if (over) record = "exit " + code + " " + end;
                     else
                     {
@@ -176,7 +176,7 @@ public sealed class BeagleRemoteTerminal1
                 lock (gate)
                 {
                     // The program waits for a reader that is there, and never for one that is gone.
-                    while (!exited && !closed && HeardWithin(PaceMs) && end + n - acked > RingBytes) Monitor.Wait(gate, 250);
+                    while (!exited && !closed && HeardWithin(LeaseMs) && end + n - acked > RingBytes) Monitor.Wait(gate, 250);
                     for (int i = 0; i < n; )
                     {
                         int p = (int)((end + i) % RingBytes); int c = Math.Min(n - i, RingBytes - p);

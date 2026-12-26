@@ -21,7 +21,9 @@ internal static class RemoteHolderKey
     {
         var said = string.Join('\n', BeagleTermPaths.InstanceName, Environment.UserName, config.Hostname.ToLowerInvariant(),
             config.EffectivePort, config.EffectiveTransport, config.UseSsl, config.SkipCaCheck, config.SkipCnCheck, config.SkipRevocationCheck,
-            config.ConfigurationName?.ToLowerInvariant(), config.Authentication, config.Proxy, (credentialUser ?? config.Username)?.ToLowerInvariant());
+            config.ConfigurationName?.ToLowerInvariant(), config.Authentication, config.Proxy, config.Username?.ToLowerInvariant(),
+            // Without a credential Windows signs in as this user, whatever name the address has.
+            credentialUser is null ? "own logon" : "credential:" + credentialUser.ToLowerInvariant());
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(said)))[..16].ToLowerInvariant();
     }
 
@@ -38,6 +40,9 @@ internal static class RemoteHolderKey
 internal static class RemoteHolderMain
 {
     public const string Mode = "--remote-host";
+
+    /// <summary>The exit code of one that found another holder of its connection.</summary>
+    internal const int Taken = 3;
 
     internal static readonly string[] Features =
         [PtyHostProtocol.Features.List, PtyHostProtocol.Features.KillTree, PtyHostProtocol.Features.Detach, PtyHostProtocol.Features.Note,
@@ -70,7 +75,7 @@ internal static class RemoteHolderMain
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             log.Write("another holder has this connection; exiting");
-            return 3;
+            return Taken;
         }
 
         await using (only.ConfigureAwait(false))
@@ -145,26 +150,50 @@ internal static class RemoteHolderLauncher
         var dir = await Task.Run(Copies.Value.EnsureInstalled, ct).ConfigureAwait(false);
         var settings = Copies.Value.Settings;
         Directory.CreateDirectory(settings.LogDir);
-        // Each running holder has its lock file there, and Windows takes it away with the process.
-        if (Directory.EnumerateFiles(settings.LogDir, "remote-*.lock").Count() >= MaxHolders)
+        var lockPath = Path.Combine(settings.LogDir, $"remote-{key}.lock");
+        if (RunningHolders(settings.LogDir, lockPath) >= MaxHolders)
             throw new RemoteTerminalRefusedException("TooManyConnections",
                 $"Terminals are open on {MaxHolders} remote connections, the most BeagleTerm holds. Close those of one of them first.");
         await Task.Run(() => RunspaceHostLauncher.PruneCopies(settings, keep: dir), ct).ConfigureAwait(false);
 
-        var process = RunspaceHostLauncher.StartProcess(settings,
+        Process Start() => RunspaceHostLauncher.StartProcess(settings,
             [.. RunspaceHostLauncher.Program(dir), RemoteHolderMain.Mode, "--pipe", pipe, "--key", key,
-                "--lock", Path.Combine(settings.LogDir, $"remote-{key}.lock"), "--log", Path.Combine(settings.LogDir, $"pshost-remote-{key}-terminals.log")],
+                "--lock", lockPath, "--log", Path.Combine(settings.LogDir, $"pshost-remote-{key}-terminals.log")],
             $"pshost-remote-{key}.log");
+        var process = Start();
         var waited = Stopwatch.StartNew();
         while (waited.Elapsed < RunspaceHostLauncher.StartTimeout)
         {
             // Also when this one has ended: then another session server's holder was first, and answers.
+            var refused = process.HasExited && process.ExitCode == RemoteHolderMain.Taken;
             if (await FindAsync(pipe, ct).ConfigureAwait(false) is { } started) return started;
-            await Task.Delay(50, ct).ConfigureAwait(false);
+            await Task.Delay(refused ? 500 : 50, ct).ConfigureAwait(false);
+            // The one that has the lock answers no more: it is ending, and makes room for a new one.
+            if (refused) process = Start();
         }
         throw new IOException(process.HasExited
             ? $"the holder of remote terminals ended at its start ({process.ExitCode})"
             : "the holder of remote terminals did not open its pipe");
+    }
+
+    /// <summary>
+    /// Each running holder keeps its lock file open; one that can be opened was left by a crash or a power cut, and does not count.
+    /// Two servers that ask at once may go one over the bound, which is there against holders without end.
+    /// </summary>
+    internal static int RunningHolders(string folder, string own)
+    {
+        return Directory.EnumerateFiles(folder, "remote-*.lock").Count(file => file != own && IsHeld(file));
+
+        static bool IsHeld(string file)
+        {
+            try
+            {
+                using var free = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                return false;
+            }
+            catch (FileNotFoundException) { return false; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return true; }
+        }
     }
 
     private static async Task<PtyHostClient?> FindAsync(string pipe, CancellationToken ct)

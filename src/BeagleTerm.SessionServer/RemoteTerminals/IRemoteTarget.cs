@@ -1,3 +1,4 @@
+using System.Management.Automation;
 using System.Text.Json.Nodes;
 
 namespace BeagleTerm.SessionServer.RemoteTerminals;
@@ -18,6 +19,9 @@ internal interface IRemoteTarget : IAsyncDisposable
     /// <summary>Opens the session and makes it ready for terminals.</summary>
     Task<RemoteTargetInfo> OpenAsync(CancellationToken ct);
 
+    /// <summary>What the user gave last is what the next sign-in is made with. False when it is what is used already. From any thread.</summary>
+    bool SignInWith(PSCredential? credential);
+
     /// <summary>Picks the same session up again. False when the other computer no longer has it; throws when it does not answer.</summary>
     Task<bool> ReattachAsync(CancellationToken ct);
 
@@ -25,7 +29,8 @@ internal interface IRemoteTarget : IAsyncDisposable
     Task<int> StartAsync(string id, string commandLine, string? folder, int cols, int rows, CancellationToken ct);
 
     /// <summary>Sends output from an offset on, in place of an earlier call's. False when the terminal is not known there.</summary>
-    Task<bool> SendFromAsync(string id, long offset, CancellationToken ct);
+    /// <param name="taken">Up to where the reader has taken it: how far ahead is sent counts from there.</param>
+    Task<bool> SendFromAsync(string id, long offset, long taken, CancellationToken ct);
 
     /// <summary>One numbered input. Gives the number of the last one taken, or -1 when the terminal is not known there.</summary>
     Task<long> InputAsync(string id, long number, byte[] data, CancellationToken ct);

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Management.Automation;
 using BeagleTerm.PowerShell.Remoting;
 using BeagleTerm.Utilities;
 
@@ -13,7 +14,8 @@ internal readonly record struct RemoteLink(DateTimeOffset? SilentSince, string? 
 ///
 /// <para>A request that fails is made again: a start by the terminal's id, an input by its number, so neither is carried out
 /// twice. While the other computer is silent, that is said (<see cref="Link"/>) and nothing ends. When it answers and no longer
-/// has the session, the terminals are lost and say so; a new session is never passed off as the old one.</para>
+/// has the session, the terminals are lost and say so; a new session is never passed off as the old one. A refused sign-in is not
+/// tried again by itself, which could lock the account: it waits for the user's next connect.</para>
 ///
 /// <para>Model: tests/Statewalk/models/checked/remote-terminal-holder.kdl.</para>
 /// </summary>
@@ -58,6 +60,10 @@ internal sealed class RemoteTerminalConnection : IAsyncDisposable
     private long _lastEndAt;
     private int _failures;
     private bool _pickUpAgain;
+    // Under _linkLock: a new password that comes while the old one is being refused must not be left unused.
+    private string? _signInRefused;
+    private int _signInNo;
+    private TaskCompletionSource? _pickedUp;
 
     private sealed record Opening(RemotePtyConnection Terminal, string CommandLine, string? Folder, int Cols, int Rows)
     {
@@ -81,13 +87,39 @@ internal sealed class RemoteTerminalConnection : IAsyncDisposable
     /// <summary>A closed terminal's program may still run there: worth staying for, for a while.</summary>
     public bool Busy => !_ends.IsEmpty && _clock.GetElapsedTime(Volatile.Read(ref _lastEndAt)) < EndsTriedFor;
 
-    /// <summary>Opens the session with <paramref name="dial"/>, or gives what is known of the one that is open.</summary>
-    public async Task<RemoteTargetInfo> ConnectAsync(Func<IRemoteTarget> dial, CancellationToken ct)
+    /// <summary>
+    /// Opens the session with <paramref name="dial"/>, or gives what is known of the one that is open. One whose sign-in was refused
+    /// is tried once more, with <paramref name="credential"/>, and the outcome waited for.
+    /// </summary>
+    public async Task<RemoteTargetInfo> ConnectAsync(Func<IRemoteTarget> dial, PSCredential? credential, CancellationToken ct)
+    {
+        while (true)
+        {
+            var (info, pickedUp) = await ConnectOrFindAsync(dial, credential, ct).ConfigureAwait(false);
+            if (info is not null) return info;
+            await pickedUp!.WaitAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<(RemoteTargetInfo? Info, Task? PickedUp)> ConnectOrFindAsync(Func<IRemoteTarget> dial, PSCredential? credential, CancellationToken ct)
     {
         await _connecting.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (Volatile.Read(ref _target) is not null && _info is { } known) return known;
+            if (Volatile.Read(ref _target) is { } open && _info is { } known)
+            {
+                Task pickedUp;
+                lock (_linkLock)
+                {
+                    if (open.SignInWith(credential)) _signInNo++;
+                    if (_signInRefused is null) return (known, null);
+                    _signInRefused = null;
+                    _pickedUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    pickedUp = _pickedUp.Task;
+                }
+                Kick();
+                return (null, pickedUp);
+            }
             var target = dial();
             try
             {
@@ -101,7 +133,7 @@ internal sealed class RemoteTerminalConnection : IAsyncDisposable
             }
             Volatile.Write(ref _target, target);
             Kick();
-            return _info;
+            return (_info, null);
         }
         finally
         {
@@ -113,6 +145,7 @@ internal sealed class RemoteTerminalConnection : IAsyncDisposable
     public async Task<RemotePtyConnection> OpenAsync(string commandLine, string? folder, int cols, int rows, CancellationToken ct)
     {
         if (Volatile.Read(ref _target) is null) throw new RemoteTerminalRefusedException("NotConnected", $"There is no connection to {HostLabel}.");
+        if (SignInRefused is { } refused) throw new RemoteTerminalRefusedException(nameof(PsRemoteFailure.AuthFailed), refused);
         var terminal = new RemotePtyConnection(this, Guid.NewGuid().ToString("N"), cols, rows);
         var opening = new Opening(terminal, commandLine, folder, cols, rows);
         _terminals[terminal.Id] = terminal; // before it starts: its first output may come before the answer
@@ -132,6 +165,8 @@ internal sealed class RemoteTerminalConnection : IAsyncDisposable
             throw;
         }
     }
+
+    private string? SignInRefused { get { lock (_linkLock) return _signInRefused; } }
 
     // ── left for the worker ──
 
@@ -182,6 +217,11 @@ internal sealed class RemoteTerminalConnection : IAsyncDisposable
                 if (Volatile.Read(ref _target) is not { } target)
                 {
                     await WaitForWorkAsync(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
+                    continue;
+                }
+                if (SignInRefused is not null)
+                {
+                    await _work.WaitAsync(ct).ConfigureAwait(false);
                     continue;
                 }
                 if (_pickUpAgain || !target.IsOpen)
@@ -273,7 +313,7 @@ internal sealed class RemoteTerminalConnection : IAsyncDisposable
         try
         {
             await AskAsync(c => target.StartAsync(opening.Terminal.Id, opening.CommandLine, opening.Folder, opening.Cols, opening.Rows, c), ct).ConfigureAwait(false);
-            await AskAsync(c => target.SendFromAsync(opening.Terminal.Id, 0, c), ct).ConfigureAwait(false);
+            await AskAsync(c => target.SendFromAsync(opening.Terminal.Id, 0, 0, c), ct).ConfigureAwait(false);
             opening.Terminal.Started = true;
             opening.Done.TrySetResult();
         }
@@ -295,7 +335,7 @@ internal sealed class RemoteTerminalConnection : IAsyncDisposable
                 await AskAsync(c => target.ResizeAsync(terminal.Id, size.Cols, size.Rows, c), ct).ConfigureAwait(false);
                 return true;
             case RemotePtyConnection.Work.SendFrom from:
-                if (!await AskAsync(c => target.SendFromAsync(terminal.Id, from.Offset, c), ct).ConfigureAwait(false)) terminal.Lose(GoneText);
+                if (!await AskAsync(c => target.SendFromAsync(terminal.Id, from.Offset, from.Taken, c), ct).ConfigureAwait(false)) terminal.Lose(GoneText);
                 return true;
             case RemotePtyConnection.Work.Input input:
                 var taken = await AskAsync(c => target.InputAsync(terminal.Id, input.Number, input.Data, c), ct).ConfigureAwait(false);
@@ -334,6 +374,8 @@ internal sealed class RemoteTerminalConnection : IAsyncDisposable
     {
         SaySilent(null);
         bool same;
+        int signInNo;
+        lock (_linkLock) signInNo = _signInNo;
         // A step of it that is never answered must not hold up the next try.
         using var limit = new CancellationTokenSource(GiveUpAfter, _clock);
         using var either = CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
@@ -346,7 +388,15 @@ internal sealed class RemoteTerminalConnection : IAsyncDisposable
             _log($"{HostLabel} could not be reached again: {ex.GetType().Name}");
             // Composed for people (PsRemoteException): a changed password is worth knowing.
             SaySilent((ex as PsRemoteException)?.Message);
-            await PauseAsync(ct).ConfigureAwait(false);
+            TaskCompletionSource? waiting;
+            lock (_linkLock)
+            {
+                if (ex is PsRemoteException { Reason: PsRemoteFailure.AuthFailed } && signInNo == _signInNo) _signInRefused = ex.Message;
+                (waiting, _pickedUp) = (_pickedUp, null);
+            }
+            _pickUpAgain = true;
+            waiting?.TrySetException(ex as PsRemoteException ?? new RemoteTerminalRefusedException("Unreachable", $"{HostLabel} does not answer."));
+            if (SignInRefused is null) await PauseAsync(ct).ConfigureAwait(false);
             return;
         }
         _pickUpAgain = false;
@@ -356,6 +406,7 @@ internal sealed class RemoteTerminalConnection : IAsyncDisposable
             // What was sent meanwhile is lost; each terminal goes on from the last byte it has.
             foreach (var terminal in _terminals.Values) terminal.AskAgain();
             _heardAt = 0;
+            SayPickedUp();
             return;
         }
         _log($"{HostLabel} no longer has the session");
@@ -374,6 +425,14 @@ internal sealed class RemoteTerminalConnection : IAsyncDisposable
         foreach (var terminal in _terminals.Values) terminal.Lose(GoneText);
         Answered();
         await target.DisposeAsync().ConfigureAwait(false);
+        SayPickedUp(); // who waits for it then opens a new session
+    }
+
+    private void SayPickedUp()
+    {
+        TaskCompletionSource? waiting;
+        lock (_linkLock) (waiting, _pickedUp) = (_pickedUp, null);
+        waiting?.TrySetResult();
     }
 
     // ── whether it answers ──

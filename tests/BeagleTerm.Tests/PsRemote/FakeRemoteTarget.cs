@@ -1,3 +1,4 @@
+using System.Management.Automation;
 using System.Text;
 using BeagleTerm.SessionServer.RemoteTerminals;
 
@@ -37,6 +38,10 @@ internal sealed class FakeRemoteTarget : IRemoteTarget
     /// <summary>What <see cref="ReattachAsync"/> finds: true the session, false none, null no answer.</summary>
     public bool? Found = true;
     public Exception? RefuseOpen;
+    /// <summary>Set: the password in use is refused, until another one comes.</summary>
+    public Exception? RefuseSignIn;
+    public int Reattached;
+    public string? Password;
 
     public Action<string, string>? Output { private get; set; }
     public bool IsOpen => !Broken;
@@ -49,8 +54,18 @@ internal sealed class FakeRemoteTarget : IRemoteTarget
         return RefuseOpen is { } no ? Task.FromException<RemoteTargetInfo>(no) : Task.FromResult(new RemoteTargetInfo("5.1", 26100, 7200));
     }
 
+    public bool SignInWith(PSCredential? credential)
+    {
+        var given = credential?.GetNetworkCredential().Password;
+        if (given == Password) return false;
+        (Password, RefuseSignIn) = (given, null);
+        return true;
+    }
+
     public Task<bool> ReattachAsync(CancellationToken ct)
     {
+        Interlocked.Increment(ref Reattached);
+        if (RefuseSignIn is { } no) return Task.FromException<bool>(no);
         if (Found is not { } found) return Task.FromException<bool>(new IOException("no answer"));
         if (found) Broken = false;
         return Task.FromResult(found);
@@ -73,7 +88,7 @@ internal sealed class FakeRemoteTarget : IRemoteTarget
         return 4711;
     });
 
-    public Task<bool> SendFromAsync(string id, long offset, CancellationToken ct) => RequestAsync("send", () =>
+    public Task<bool> SendFromAsync(string id, long offset, long taken, CancellationToken ct) => RequestAsync("send", () =>
     {
         if (!Terminals.TryGetValue(id, out var t)) return false;
         t.Sent = (int)offset;

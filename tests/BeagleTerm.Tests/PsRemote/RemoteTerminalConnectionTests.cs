@@ -1,4 +1,7 @@
+using System.Management.Automation;
+using System.Security;
 using System.Text;
+using BeagleTerm.PowerShell.Remoting;
 using BeagleTerm.SessionServer.RemoteTerminals;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.CodeAnalysis;
@@ -28,7 +31,7 @@ public sealed class RemoteTerminalConnectionTests : IAsyncLifetime
 
     private async Task<RemotePtyConnection> OpenAsync()
     {
-        await _connection.ConnectAsync(() => _target, CancellationToken.None);
+        await _connection.ConnectAsync(() => _target, null, CancellationToken.None);
         return await _connection.OpenAsync("cmd.exe", null, 80, 24, CancellationToken.None);
     }
 
@@ -132,10 +135,66 @@ public sealed class RemoteTerminalConnectionTests : IAsyncLifetime
         await Until(() => _target.Disposed);
 
         var next = new FakeRemoteTarget();
-        await _connection.ConnectAsync(() => next, CancellationToken.None);
+        await _connection.ConnectAsync(() => next, null, CancellationToken.None);
         var second = await _connection.OpenAsync("cmd.exe", null, 80, 24, CancellationToken.None);
         Assert.NotEqual(terminal.Id, second.Id);
         Assert.Equal("up", second.State!["link"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task ARefusedSignIn_IsNotRepeated_AndTheNextPasswordIsTaken()
+    {
+        var terminal = await OpenAsync();
+        _target.RefuseSignIn = new PsRemoteException(PsRemoteFailure.AuthFailed, "host refused the password.");
+        _target.Broken = true;
+        await Type(terminal, "k");
+        await Until(() => terminal.State!["silentBecause"]?.GetValue<string>() == "host refused the password.");
+        await Task.Delay(TimeSpan.FromSeconds(2)); // 20 s of the connection's time: it would have tried four times more
+        Assert.Equal(1, _target.Reattached);
+        var no = await Assert.ThrowsAsync<RemoteTerminalRefusedException>(() => _connection.OpenAsync("cmd.exe", null, 80, 24, CancellationToken.None));
+        Assert.Equal("host refused the password.", no.Message);
+        // The same one again is one more try, and its refusal is told to who asked.
+        await Assert.ThrowsAsync<PsRemoteException>(() => _connection.ConnectAsync(() => new FakeRemoteTarget(), null, CancellationToken.None));
+        Assert.Equal(2, _target.Reattached);
+
+        await _connection.ConnectAsync(() => throw new InvalidOperationException("the session is still there"), Credential("new"), CancellationToken.None);
+        await Until(() => _target.Only.Typed.ToString() == "k" && terminal.State!["link"]!.GetValue<string>() == "up");
+        Assert.Null(terminal.LostBecause);
+    }
+
+    [Fact]
+    public async Task ASessionThatIsGoneByTheNextPassword_IsReplacedByANewOne()
+    {
+        var terminal = await OpenAsync();
+        _target.RefuseSignIn = new PsRemoteException(PsRemoteFailure.AuthFailed, "host refused the password.");
+        _target.Broken = true;
+        await Type(terminal, "k");
+        await Until(() => terminal.State!["silentBecause"] is not null);
+        _target.Found = false;
+        var next = new FakeRemoteTarget();
+        await Until(() => _target.Reattached == 1);
+        await _connection.ConnectAsync(() => next, Credential("new"), CancellationToken.None);
+        Assert.Equal("lost", terminal.State!["link"]!.GetValue<string>());
+        Assert.Equal(1, next.Opened);
+    }
+
+    private static PSCredential Credential(string word)
+    {
+        var password = new SecureString();
+        foreach (var c in word) password.AppendChar(c);
+        return new PSCredential("user", password);
+    }
+
+    [Fact]
+    public async Task WhatWasNotKeptThere_CountsAsTaken()
+    {
+        var terminal = await OpenAsync();
+        _target.Only.KeptFrom = 6;
+        _target.Write("0123456789");
+        await Until(() => terminal.State!["missing"]!.GetValue<long>() == 6);
+        Assert.Equal(6, terminal.Taken); // the four that came are unread; without this the other computer waits for the six for ever
+        await ReadAsync(terminal, 4);
+        Assert.Equal(10, terminal.Taken);
     }
 
     [Fact]
@@ -169,7 +228,7 @@ public sealed class RemoteTerminalConnectionTests : IAsyncLifetime
     {
         var clock = new FakeTimeProvider();
         await using var connection = new RemoteTerminalConnection("host", _ => { }, clock);
-        await connection.ConnectAsync(() => _target, CancellationToken.None);
+        await connection.ConnectAsync(() => _target, null, CancellationToken.None);
         var terminal = await connection.OpenAsync("cmd.exe", null, 80, 24, CancellationToken.None);
         var answer = new TaskCompletionSource();
         _target.Hold = ("input", answer.Task);

@@ -23,14 +23,14 @@ internal sealed class RemotePtyConnection : IPtyConnection, ITerminalWithState
 
     private readonly RemoteTerminalConnection _owner;
     private readonly object _lock = new();
-    private readonly Queue<(byte[] Data, long End)> _output = new();
+    private readonly Queue<byte[]> _output = new();
     private readonly SemaphoreSlim _arrived = new(0);
     private readonly ManualResetEventSlim _exited = new(false);
     private readonly Queue<byte[]> _input = new();
     private TaskCompletionSource? _inputRoom;
     private int _headAt;
     private long _next;
-    private long _taken;
+    private int _unread;
     private long _missing;
     private bool _eof;
     private bool _disposed;
@@ -123,6 +123,7 @@ internal sealed class RemotePtyConnection : IPtyConnection, ITerminalWithState
             _eof = true;
             _output.Clear();
             _headAt = 0;
+            _unread = 0;
             _inputRoom?.TrySetResult();
         }
         _arrived.Release();
@@ -155,7 +156,8 @@ internal sealed class RemotePtyConnection : IPtyConnection, ITerminalWithState
                 case RemoteRecord.Kind.Bytes when record.Number + record.Data.Length > _next:
                     var skip = (int)(_next - record.Number);
                     _next = record.Number + record.Data.Length;
-                    _output.Enqueue((skip == 0 ? record.Data : record.Data[skip..], _next));
+                    _output.Enqueue(skip == 0 ? record.Data : record.Data[skip..]);
+                    _unread += record.Data.Length - skip;
                     break;
                 case RemoteRecord.Kind.Exit:
                     ExitCode = record.ExitCode;
@@ -200,8 +202,8 @@ internal sealed class RemotePtyConnection : IPtyConnection, ITerminalWithState
 
     internal bool IsOver { get { lock (_lock) return _eof; } }
 
-    /// <summary>Up to where the output was read here, and how much more has come: what the other computer is told.</summary>
-    internal long Taken { get { lock (_lock) return _taken; } }
+    /// <summary>Up to where the output was read here: what the other computer is told. What it no longer had counts as read.</summary>
+    internal long Taken { get { lock (_lock) return _next - _unread; } }
 
     /// <summary>It is known at the other computer. The worker's.</summary>
     internal bool Started { get; set; }
@@ -220,7 +222,7 @@ internal sealed class RemotePtyConnection : IPtyConnection, ITerminalWithState
         {
             if (_eof) return null;
             if (_kill) { _kill = false; return new Work.End(); }
-            if (_askAgain) { _askAgain = false; return new Work.SendFrom(_next); }
+            if (_askAgain) { _askAgain = false; return new Work.SendFrom(_next, _next - _unread); }
             if (_size is { } size) { _size = null; return new Work.Size(size.Cols, size.Rows); }
             if (_repaint)
             {
@@ -267,7 +269,7 @@ internal sealed class RemotePtyConnection : IPtyConnection, ITerminalWithState
     internal abstract record Work
     {
         internal sealed record End : Work;
-        internal sealed record SendFrom(long Offset) : Work;
+        internal sealed record SendFrom(long Offset, long Taken) : Work;
         internal sealed record Size(int Cols, int Rows) : Work;
         internal sealed record Input(long Number, byte[] Data) : Work;
     }
@@ -294,12 +296,12 @@ internal sealed class RemotePtyConnection : IPtyConnection, ITerminalWithState
             {
                 if (_output.TryPeek(out var head))
                 {
-                    var n = Math.Min(buffer.Length, head.Data.Length - _headAt);
-                    head.Data.AsSpan(_headAt, n).CopyTo(buffer.Span);
+                    var n = Math.Min(buffer.Length, head.Length - _headAt);
+                    head.AsSpan(_headAt, n).CopyTo(buffer.Span);
                     _headAt += n;
-                    _taken = head.End - (head.Data.Length - _headAt);
-                    if (_headAt == head.Data.Length) { _output.Dequeue(); _headAt = 0; }
-                    _owner.TookOutput(this, _taken);
+                    _unread -= n;
+                    if (_headAt == head.Length) { _output.Dequeue(); _headAt = 0; }
+                    _owner.TookOutput(this, _next - _unread);
                     return n;
                 }
                 if (_eof) return 0;

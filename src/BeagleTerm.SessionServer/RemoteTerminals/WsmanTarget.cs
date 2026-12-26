@@ -38,18 +38,27 @@ internal sealed class WsmanTarget : IRemoteTarget
 
     // The event sink is its own small type: it alone needs PowerShell's assembly, and naming references changes the defaults in PowerShell 7.
     // The compiler of 5.1 names its files itself: eight characters and a known ending, and the linker's CSC*.TMP and RES*.tmp.
-    // Nothing else is removed, no folder of a running process, and no folder that still has something in it.
+    // A folder with anything else in it is not touched at all, nor one of a running process, nor a link to another place: it is looked
+    // at again right before, so that nothing put in its place meanwhile is emptied.
+    internal const string ClearScript = """
+            param($folder)
+            try {
+                $folder.Refresh()
+                if ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+                $files = $folder.GetFileSystemInfos()
+                foreach ($file in $files) {
+                    if ($file -isnot [IO.FileInfo] -or $file.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+                    if ($file.Name -notmatch '^([a-z0-9_-]{8}\.(0\.cs|cmdline|out|err|dll|pdb|tmp)|(CSC|RES)[0-9A-F]+\.tmp)$') { return }
+                }
+                foreach ($file in $files) { $file.Delete() }
+                $folder.Delete()
+            } catch { }
+        """;
+
     private const string SetupScript = """
         param($terminal, $source, $prefix)
         $clear = {
-            param($folder)
-            try {
-                if ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
-                foreach ($file in $folder.GetFiles()) {
-                    if ($file.Name -match '^([a-z0-9_-]{8}\.(0\.cs|cmdline|out|err|dll|pdb|tmp)|(CSC|RES)[0-9A-F]+\.tmp)$') { $file.Delete() }
-                }
-                $folder.Delete()
-            } catch { }
+        """ + "\n" + ClearScript + "\n" + """
         }
         $tmp = $env:TMP; $temp = $env:TEMP; $own = $null
         try {
@@ -86,9 +95,10 @@ internal sealed class WsmanTarget : IRemoteTarget
         """;
 
     private const string SendScript =
-        "param($id, $from, $source) [BeagleRemoteTerminal1]::Send($id, $from, [BeagleRemoteTerminalEvents1]::To([runspace]::DefaultRunspace.Events, $source))";
+        "param($id, $from, $taken, $source) [BeagleRemoteTerminal1]::Send($id, $from, $taken, [BeagleRemoteTerminalEvents1]::To([runspace]::DefaultRunspace.Events, $source))";
 
-    private readonly PSCredential? _credential;
+    private PSCredential? _credential;
+    private PSCredential? _signedInWith;
     private readonly bool _mayCompile;
     private readonly EventSubscriptionTracker _tracker = new(m => ServerLog.Log(m, "remote-host"));
     private PsRemoteTransportConfig _config;
@@ -105,6 +115,14 @@ internal sealed class WsmanTarget : IRemoteTarget
 
     public Action<string, string>? Output { private get; set; }
 
+    public bool SignInWith(PSCredential? credential)
+    {
+        var used = Volatile.Read(ref _credential);
+        if (credential?.UserName == used?.UserName && credential?.GetNetworkCredential().Password == used?.GetNetworkCredential().Password) return false;
+        Volatile.Write(ref _credential, credential);
+        return true;
+    }
+
     public bool IsOpen => _runspace?.RunspaceStateInfo.State == RunspaceState.Opened;
 
     private static string Source { get; } = ReadSource();
@@ -120,6 +138,7 @@ internal sealed class WsmanTarget : IRemoteTarget
     public async Task<RemoteTargetInfo> OpenAsync(CancellationToken ct)
     {
         if (PsRemoteTerminalBlock.For(_config, languageMode: null, commandsOnly: false, windowsBuild: null) is { } known) throw Refused(known);
+        _signedInWith = _credential;
         _runspace = await OpenSessionAsync(ct).ConfigureAwait(false);
         PSObject? found = null;
         try { found = (await RunAsync(ProbeScript, ct).ConfigureAwait(false)).FirstOrDefault(); }
@@ -149,11 +168,14 @@ internal sealed class WsmanTarget : IRemoteTarget
             return runspace;
         }
         // Unknown: a Windows in another language says in its own words that the endpoint is missing.
-        catch (PsRemoteException ex) when (ex.Reason is PsRemoteFailure.EndpointUnavailable or PsRemoteFailure.Unknown)
+        catch (PsRemoteException ex) when ((ex.Reason is PsRemoteFailure.EndpointUnavailable or PsRemoteFailure.Unknown) && !IsBlocked(ex.Detail))
         {
             return await PsRemoteConnector.OpenAsync(_config, _credential, ct).ConfigureAwait(false);
         }
     }
+
+    /// <summary>The endpoint is there, and its host process was not let start: a rule may forbid it, so no other way is tried.</summary>
+    internal static bool IsBlocked(string? detail) => detail?.Contains("could not launch a host process", StringComparison.OrdinalIgnoreCase) == true;
 
     /// <summary>Whether compiling writes files there: Windows PowerShell does. A version that is not known counts as one.</summary>
     internal static bool WritesFiles(string? psVersion) =>
@@ -201,29 +223,33 @@ internal sealed class WsmanTarget : IRemoteTarget
     public async Task<bool> ReattachAsync(CancellationToken ct)
     {
         var runspace = _runspace!;
-        switch (runspace.RunspaceStateInfo.State)
+        var credential = Volatile.Read(ref _credential);
+        var state = runspace.RunspaceStateInfo.State;
+        try
         {
-            case RunspaceState.Opened:
-                // A request was never answered, though the session looks open: leave it and come back.
-                await Task.Run(runspace.Disconnect, ct).WaitAsync(ct).ConfigureAwait(false);
+            // A request was never answered, though the session looks open: leave it and come back.
+            if (state == RunspaceState.Opened) await Task.Run(runspace.Disconnect, ct).WaitAsync(ct).ConfigureAwait(false);
+            // This one signs in with what it was made with, so a new password needs a new one.
+            if ((state is RunspaceState.Opened or RunspaceState.Disconnected) && ReferenceEquals(credential, _signedInWith))
+            {
                 await Task.Run(runspace.Connect, ct).WaitAsync(ct).ConfigureAwait(false);
-                break;
-            case RunspaceState.Disconnected:
-                await Task.Run(runspace.Connect, ct).WaitAsync(ct).ConfigureAwait(false);
-                break;
-            default:
-                try
-                {
-                    var (again, running) = await PsRemoteConnector.ReattachAsync(_config, _credential, runspace.InstanceId, ct).ConfigureAwait(false);
-                    _runspace = again;
-                    if (running is not null) await EndCutOffAsync(running, ct).ConfigureAwait(false);
-                    runspace.Dispose();
-                }
-                catch (PsRemoteException ex) when (ex.Reason == PsRemoteFailure.SessionNotFound)
-                {
-                    return false;
-                }
-                break;
+            }
+            else
+            {
+                var (again, running) = await PsRemoteConnector.ReattachAsync(_config, credential, runspace.InstanceId, ct).ConfigureAwait(false);
+                (_runspace, _signedInWith) = (again, credential);
+                if (running is not null) await EndCutOffAsync(running, ct).ConfigureAwait(false);
+                // One that is only disconnected is left alone: closing it could end the session that was just picked up.
+                if (runspace.RunspaceStateInfo.State is RunspaceState.Broken or RunspaceState.Closed) runspace.Dispose();
+            }
+        }
+        catch (PsRemoteException ex) when (ex.Reason == PsRemoteFailure.SessionNotFound)
+        {
+            return false;
+        }
+        catch (Exception ex) when (ex is not (PsRemoteException or OperationCanceledException or TimeoutException))
+        {
+            throw PsRemoteConnector.Classify(ex, _config, credential);
         }
         await PrepareAsync(ct).ConfigureAwait(false);
         return true;
@@ -251,8 +277,8 @@ internal sealed class WsmanTarget : IRemoteTarget
         throw new RemoteTerminalRefusedException("StartFailed", $"{_config.HostLabel} could not start the program: {said}");
     }
 
-    public async Task<bool> SendFromAsync(string id, long offset, CancellationToken ct) =>
-        One(await RunAsync(SendScript, ct, id, offset, EventSource).ConfigureAwait(false)) is true;
+    public async Task<bool> SendFromAsync(string id, long offset, long taken, CancellationToken ct) =>
+        One(await RunAsync(SendScript, ct, id, offset, taken, EventSource).ConfigureAwait(false)) is true;
 
     public async Task<long> InputAsync(string id, long number, byte[] data, CancellationToken ct) =>
         One(await RunAsync("param($id, $number, $data) [BeagleRemoteTerminal1]::Input($id, $number, $data)", ct, id, number,

@@ -3,7 +3,13 @@
 For administrators. The window does not offer these terminals yet; this describes the part that will carry them.
 
 A terminal over WinRM runs in a PowerShell remoting session of the user who signed in, with that user's rights. BeagleTerm installs
-nothing there: no service, no scheduled task, no program. Closing the last terminal ends the session and every program in it.
+nothing there: no service, no scheduled task, no program. Closing a terminal ends its program. The session ends when it has had no
+terminal and no BeagleTerm session server for a minute.
+
+If BeagleTerm is killed or uninstalled, or the user's own computer restarts, nothing tells the other computer. Programs in open
+terminals then run on there until the session's idle limit, for which BeagleTerm asks 24 hours; a lower limit set there applies.
+
+A sign-in that is refused, for example after a password change, is not tried again until the user connects again.
 
 ## The helper
 
@@ -17,8 +23,8 @@ sends it as C# source, and PowerShell compiles it with `Add-Type`:
 
 Windows PowerShell 5.1 runs Windows' own compiler (`csc.exe`), which works with files, a DLL among them. They are in one folder in the
 temp folder of the signed-in user, `BeagleTerm-remote-terminal-<process id>-<number>`, and are removed as soon as the helper is
-compiled. If the session crashes in that moment, the next connection of the same user removes them. BeagleTerm removes only files with
-the compiler's own kinds of names in folders with that name, and leaves a folder that holds anything else.
+compiled. If the session crashes in that moment, the next connection of the same user removes them. BeagleTerm clears only
+folders with that name that hold nothing but files with the compiler's own kinds of names, and leaves any other as it is.
 
 A security program may report `wsmprovhost.exe` starting `csc.exe`. That is this step.
 

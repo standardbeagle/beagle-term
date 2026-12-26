@@ -191,6 +191,7 @@ public sealed class PsRemoteWsmanIntegrationTests
         var named = Directory.CreateDirectory(Path.Combine(temp, WsmanTarget.FolderPrefix + "notes"));
         await File.WriteAllTextAsync(Path.Combine(left.FullName, "abcd1234.dll"), "", cts.Token);
         await File.WriteAllTextAsync(Path.Combine(foreign.FullName, "letter.docx"), "", cts.Token);
+        await File.WriteAllTextAsync(Path.Combine(foreign.FullName, "abcd1234.dll"), "", cts.Token);
         var made = new System.Collections.Concurrent.ConcurrentQueue<string>();
         using var watch = new FileSystemWatcher(temp) { IncludeSubdirectories = true, InternalBufferSize = 64 * 1024 };
         FileSystemEventHandler note = (_, e) => made.Enqueue(e.Name ?? "");
@@ -216,7 +217,7 @@ public sealed class PsRemoteWsmanIntegrationTests
             Assert.All(sources, n => Assert.StartsWith(WsmanTarget.FolderPrefix, n));
             Assert.Equal([foreign.FullName, named.FullName],
                 Directory.GetDirectories(temp, WsmanTarget.FolderPrefix + "*").Order(StringComparer.Ordinal));
-            Assert.True(File.Exists(Path.Combine(foreign.FullName, "letter.docx")));
+            Assert.Equal(2, foreign.GetFiles().Length);
         }
         finally
         {

@@ -55,8 +55,11 @@ public sealed class RemoteHolderTests : IAsyncLifetime
         foreach (var id in _target.Terminals.Keys.ToList()) await _target.KillAsync(id, CancellationToken.None);
         if (!_running.IsCompleted && await PtyHostClient.ConnectAsync(Pipe, TimeSpan.FromSeconds(1), CancellationToken.None) is { } last)
             await using (last)
+            {
                 foreach (var s in await last.ListAsync(CancellationToken.None))
                     last.SendControl(new JsonObject { ["op"] = "close", ["session"] = s.Session });
+                await last.ListAsync(CancellationToken.None); // answered after them: leaving at once would take them back
+            }
         await _running.WaitAsync(TestTimeouts.Hang);
         await _source.DisposeAsync();
         _log.Dispose();
@@ -210,13 +213,78 @@ public sealed class RemoteHolderTests : IAsyncLifetime
     public void TheName_TellsConnectionsApart()
     {
         var key = RemoteHolderKey.For(Config, "user");
-        Assert.Equal(key, RemoteHolderKey.For(Config with { Hostname = "HOST.example", OpenTimeoutSeconds = 5 }, null));
+        Assert.Equal(key, RemoteHolderKey.For(Config with { Hostname = "HOST.example", OpenTimeoutSeconds = 5 }, "USER"));
+        // Without a credential it is the signed-in user who comes, whatever name the address has.
+        Assert.NotEqual(key, RemoteHolderKey.For(Config, null));
         PsRemoteTransportConfig[] others =
         [
             Config with { Hostname = "other.example" }, Config with { Port = 1 }, Config with { UseSsl = true }, Config with { SkipCaCheck = true },
             Config with { SkipCnCheck = true }, Config with { SkipRevocationCheck = true }, Config with { ConfigurationName = "Other" }, Config with { Username = "x" },
         ];
-        Assert.Equal(others.Length + 1, others.Select(o => RemoteHolderKey.For(o, null)).Append(key).Distinct().Count());
+        Assert.Equal(others.Length + 1, others.Select(o => RemoteHolderKey.For(o, "user")).Append(key).Distinct().Count());
         Assert.DoesNotContain("host", RemoteHolderKey.PipeName(key));
+    }
+
+    [Fact]
+    public void OnlyRunningHolders_Count()
+    {
+        string Lock(string key) => Path.Combine(_temp.Path, $"remote-{key}.lock");
+        File.WriteAllText(Lock("left"), "");
+        using var own = new FileStream(Lock("own"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        using var other = new FileStream(Lock("other"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        Assert.Equal(1, RemoteHolderLauncher.RunningHolders(_temp.Path, Lock("own")));
+        Assert.True(File.Exists(Lock("left")));
+    }
+
+    [Fact]
+    public void ClearingAFolder_TakesOursAlone()
+    {
+        DirectoryInfo Folder(string name, params string[] files)
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(_temp.Path, name));
+            foreach (var file in files) File.WriteAllText(Path.Combine(folder.FullName, file), "");
+            return folder;
+        }
+        void Clear(DirectoryInfo folder)
+        {
+            using var ps = System.Management.Automation.PowerShell.Create();
+            ps.AddScript(WsmanTarget.ClearScript).AddArgument(folder).Invoke();
+            Assert.Empty(ps.Streams.Error);
+        }
+
+        var ours = Folder("ours", "abcd1234.0.cs", "abcd1234.dll", "CSC1A2B.TMP");
+        Clear(ours);
+        Assert.False(Directory.Exists(ours.FullName));
+
+        var foreign = Folder("foreign", "kernel32.dll", "letter.docx");
+        Clear(foreign);
+        Assert.Equal(2, foreign.GetFiles().Length);
+
+        var nested = Folder("nested", "abcd1234.dll");
+        nested.CreateSubdirectory("more");
+        Clear(nested);
+        Assert.Single(nested.GetFiles());
+
+        if (OperatingSystem.IsWindows()) return; // a link needs a right there
+        var place = Folder("place", "abcd1234.dll");
+        // Looked at while it was a folder of its own, and a link by the time it is cleared.
+        var swapped = Folder("swapped");
+        _ = swapped.Attributes;
+        Directory.Delete(swapped.FullName);
+        Directory.CreateSymbolicLink(swapped.FullName, place.FullName);
+        Clear(swapped);
+        Assert.Single(place.GetFiles());
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(1326)]
+    [InlineData(1330)]
+    [InlineData(unchecked((int)0x8009030C))]
+    public void ARefusedSignIn_IsKnownByItsNumber_InAnyLanguage(int code)
+    {
+        var refused = new System.Management.Automation.Remoting.PSRemotingTransportException("Der Benutzername oder das Kennwort ist falsch.") { ErrorCode = code };
+        Assert.Equal(BeagleTerm.PowerShell.Remoting.PsRemoteFailure.AuthFailed,
+            BeagleTerm.PowerShell.Remoting.PsRemoteConnector.Classify(refused, Config, Credential()).Reason);
     }
 }

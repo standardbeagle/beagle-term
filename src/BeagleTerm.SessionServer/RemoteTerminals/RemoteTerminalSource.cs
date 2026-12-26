@@ -61,7 +61,7 @@ internal sealed class RemoteTerminalSource : ITerminalSource, IAsyncDisposable
             RemoteTerminalConnection connection;
             lock (_lock) connection = _connection ??= new RemoteTerminalConnection(config.HostLabel, _log);
             var mayCompile = message["mayCompile"]?.GetValue<bool>() == true;
-            var info = await connection.ConnectAsync(() => _dial(config, credential, mayCompile), ct).ConfigureAwait(false);
+            var info = await connection.ConnectAsync(() => _dial(config, credential, mayCompile), credential, ct).ConfigureAwait(false);
             return new JsonObject { ["ok"] = true, ["info"] = info.ToJson() };
         }
         catch (RemoteTerminalRefusedException ex) { return Refusal(ex.Reason, ex.Message); }
