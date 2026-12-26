@@ -288,7 +288,8 @@ jobs:
           RUN_ID: ${{ inputs.run_id }}
         run: |
           # A tag may name a release from before the package carried the .NET runtime.
-          $expect = if ($env:RUN_ID) { @('-ExpectSelfContained') } else { @() }
+          # @() around the whole `if`: assigned from inside it, one switch is a plain string, and @expect passes its letters.
+          $expect = @(if ($env:RUN_ID) { '-ExpectSelfContained' })
           pwsh -NoProfile -File scripts/verify-package.ps1 -Path (Join-Path $env:LOCALAPPDATA 'BeagleTerm\current') -Rid win-x64 @expect
           if ($LASTEXITCODE -ne 0) { throw "the installed package is not whole (exit $LASTEXITCODE)" }
 
