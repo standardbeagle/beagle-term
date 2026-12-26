@@ -697,6 +697,7 @@ static async Task<int> RunLocalAsync(string[] args)
     {
         server.ReportReplacedDesktops(recovered);
         server.KeepDesktopCopies(DesktopStoreStart.DefaultPath);
+        server.ReportDataFolderPlace(DesktopStoreStart.DefaultPath);
     }
 
     Console.Error.WriteLine(

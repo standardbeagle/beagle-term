@@ -141,7 +141,8 @@ internal sealed record Post(
     ProgramQuestion.PostRound? Round = null,
     string? Scope = null,
     string? Demand = null,
-    DateTime? PostedAt = null)
+    DateTime? PostedAt = null,
+    bool Standing = false)
 {
     /// <summary>
     /// When the user took it off their lists without answering ("Mark read", "Clear"). Unlike <see cref="ReadAt"/>, which opening it
@@ -168,6 +169,12 @@ internal sealed record Post(
     /// from before it was kept.
     /// </summary>
     public DateTime? PostedAt { get; init; } = PostedAt;
+
+    /// <summary>
+    /// It says how things are, and its poster looks again at every start. Dismissed by the user it is kept, closed, as a post that asked
+    /// is: the poster finds it and does not say the same again. Withdrawn it goes, for it is no longer so.
+    /// </summary>
+    public bool Standing { get; init; } = Standing;
 
     /// <summary>The terminal it is about, when its poster named one; null: the poster's own.</summary>
     public PostTerminal? Terminal { get; init; }

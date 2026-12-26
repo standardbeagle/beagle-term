@@ -79,7 +79,7 @@ The complete list is in the documentation site under Reference, Environment vari
 Every folder BeagleTerm uses can be moved. This helps on machines where a default location doesn't work, for example:
 
 - TEMP or the user profile is so deep that a local socket path doesn't fit. A socket path is limited to 100 bytes, and when it doesn't fit the app can't start.
-- The profile is on a network share.
+- The profile is on a network share. The databases can be damaged there; on Windows BeagleTerm says so in a notice, with the folder to use instead.
 - A disk is full.
 
 To move a folder, either set an environment variable or add a line to `paths.conf`. A variable takes precedence over the file, and the file takes precedence over the default.
