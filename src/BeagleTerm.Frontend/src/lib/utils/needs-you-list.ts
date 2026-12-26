@@ -1,5 +1,6 @@
 /**
- * What waits for the user, as ONE list for every place that shows or counts it: the planning pages and the bar at the bottom.
+ * What waits for the user, as ONE list for every place that shows or counts it: the planning pages, the bar at the bottom, and
+ * the Inbox with its badge and Ctrl+Alt+J (`inbox-needs.ts`).
  *
  * Each daemon decides for its own host (`project.attention`, asked as `plan:attention`). The window adds to that only
  *   - what no daemon can know: its own dialogs, a question inside a chat panel, a terminal another window holds;
@@ -14,7 +15,7 @@ import { needsUser, type Post } from '$lib/stores/post-model';
 import type { Attention, PlanHost } from '$lib/types/project-plan';
 import { hostLabelOf } from './host-name';
 import { attentionFrom, from, type PlanAttentionItem, type PlanOverview, type PlanProject } from './project-plan';
-import type { QuestionItem } from './questions';
+import { isHeldElsewhere as isHeldEntry, type QuestionItem } from './questions';
 
 /** A host's answer, with the number of the ask it came to. */
 export type AskedAttention = Attention & { ask: number };
@@ -84,6 +85,8 @@ export interface NeedsYouSources {
   hostOf: (processId: string) => string | null;
   /** The question the window itself asks on this terminal's behalf (a secret's consent), by its id: no daemon knows. */
   holds: (processId: string) => string | null;
+  /** Whether the user put this wait away in this window, by its `waitKey`. */
+  isHidden?: (key: string) => boolean;
 }
 
 /** One wait, as a planning page lists it and as the questions queue shows it. */
@@ -96,6 +99,17 @@ export interface NeedsYouList {
   waits: Wait[];
   /** All of them: a host lists only its longest waiting. */
   total: number;
+  /** What the user put away here and still waits: in no count, and told of so that it can be brought back. */
+  hidden: Wait[];
+}
+
+/**
+ * Names ONE ask for being put away here: another question, or the same one asked anew, has another key and shows. What only the
+ * window sees may have no time of its own; its `since` is then the clock, which would show it again at once.
+ */
+export function waitKey({ item: i, question: q }: Wait): string {
+  const timeless = (q.kind === 'thread' || q.kind === 'request') && i.heldKey !== undefined && q.entry.since === undefined;
+  return `wait:${JSON.stringify([i.hostKey, i.noticeId, i.surfaceId, i.itemId, i.number, i.owner?.processId ?? null, i.heldKey ?? null, i.title, timeless ? null : i.since])}`;
 }
 
 /** The daemon's terminal an inbox entry is about; null for what is no terminal of a daemon. */
@@ -105,6 +119,7 @@ function terminalOf(q: QuestionItem): string | null {
   if (q.kind !== 'thread') return null;
   const it = q.entry.item;
   if (it.kind === 'unplaced') return it.daemonProcessId;
+  if (it.kind === 'return') return it.daemonProcessId ?? null;
   if (it.kind !== 'thread') return null;
   const n = it.node;
   return n.kind === 'process' || n.kind === 'terminal' ? n.activityId : n.kind === 'task' ? (n.workerActivityId ?? null) : null;
@@ -118,7 +133,9 @@ function isOwn(q: QuestionItem, holds: NeedsYouSources['holds']): boolean {
   return id === null || holds(id) !== null || isHeldElsewhere(q);
 }
 
-const isHeldElsewhere = (q: QuestionItem) => q.kind === 'thread' && q.entry.item.kind === 'thread' && q.entry.item.node.facts.interruption === 'held-elsewhere';
+function isHeldElsewhere(q: QuestionItem): boolean {
+  return q.kind === 'thread' && isHeldEntry(q.entry);
+}
 
 /** The entry tells the window's own question (a secret's consent), not the prompt the terminal is at: those are two. */
 function asksItself(q: QuestionItem, holds: NeedsYouSources['holds']): boolean {
@@ -145,7 +162,7 @@ function isOver(i: PlanAttentionItem, post: Post | undefined, seen: Seen, ask: n
     if (i.surfaceId !== null) return gone(surfaceAt(i.owner.processId, i.surfaceId));
     return gone((i.kind === 'question' ? turnAt : promptAt)(i.owner.processId));
   }
-  if (post.dismissedAt !== null || post.state !== 'open') return true;
+  if (post.dismissedAt !== null || post.state !== 'open' || post.cleared) return true;
   return (i.kind === 'question' || i.kind === 'decision') && (post.resolved !== null || post.pressed !== null || post.answerWaits === true);
 }
 
@@ -175,31 +192,38 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
   const askOf = new Map(answered.map((h) => [h.hostKey, h.result.ask]));
   const waits: Wait[] = [];
   const used = new Set<string>();
+  /** Terminals whose own waiting is listed, by one of the entries the window may have for each. */
+  const terminals = new Set<string>();
   let notListed = 0;
+  // Of two entries for one terminal the one that offers to take it over stands.
+  const held = [...src.held.filter(isHeldElsewhere), ...src.held.filter((q) => !isHeldElsewhere(q))];
 
   for (const h of answered) {
     notListed += Math.max(0, h.result.needsYouTotal - h.result.needsYou.length);
     const posts = src.posts.filter((p) => p.hostKey === h.hostKey);
-    const heldFor = (is: (q: QuestionItem) => boolean) => src.held.find((q) => !used.has(q.key) && is(q));
+    const heldFor = (is: (q: QuestionItem) => boolean) => held.find((q) => !used.has(q.key) && is(q));
     for (const item of attentionFrom(h.result.needsYou, from(h))) {
       const post = posts.find((p) => (item.noticeId !== null ? p.id === item.noticeId
         : item.surfaceId !== null && p.surface?.id === item.surfaceId && (item.owner === null || p.from.processId === item.owner.processId)));
       if (isOver(item, post, src.seen, h.result.ask, src.stopped.has(h.result.daemonInstanceId))) continue;
-      const held = post ? heldFor((q) => q.kind === 'post' && q.post.hostKey === post.hostKey && q.post.id === post.id)
+      const mine = post ? heldFor((q) => q.kind === 'post' && q.post.hostKey === post.hostKey && q.post.id === post.id)
         : item.surfaceId !== null ? heldFor((q) => q.kind === 'surface' && q.surface.id === item.surfaceId && (item.owner === null || q.surface.ownerProcessId === item.owner.processId))
         : item.itemId === null && item.noticeId === null && item.owner !== null ? heldFor((q) => q.kind === 'thread' && terminalOf(q) === item.owner!.processId && !asksItself(q, src.holds))
         : undefined;
-      const question = held ? { ...held, since: item.since } : asQuestion(item, post);
+      const question = mine ? { ...mine, since: item.since } : asQuestion(item, post);
       if (used.has(question.key)) continue;
       used.add(question.key);
+      if (item.owner !== null && item.noticeId === null && item.surfaceId === null && item.itemId === null) terminals.add(item.owner.processId);
       waits.push({ item, question });
     }
   }
 
   // A question about a host holds every terminal on it: that is one question.
   const asked = new Set<string>();
-  for (const q of src.held) {
+  for (const q of held) {
     if (used.has(q.key)) continue;
+    const waiter = q.kind === 'thread' && !asksItself(q, src.holds) ? terminalOf(q) : null;
+    if (waiter !== null && terminals.has(waiter)) continue;
     const id = q.kind === 'thread' && !isHeldElsewhere(q) ? terminalOf(q) : null;
     const hold = id === null ? null : src.holds(id);
     if (hold !== null && asked.has(hold)) continue;
@@ -208,11 +232,15 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
     const ask = host === null || isOwn(q, src.holds) ? undefined : askOf.get(host);
     // Its host was asked after this came up, and does not count it.
     if (ask !== undefined && ask > (src.seen.since.get(q.key) ?? -1)) continue;
+    if (waiter !== null) terminals.add(waiter);
     waits.push({ item: asItem(q, host ?? 'local'), question: q });
   }
 
   waits.sort((a, b) => a.question.since - b.question.since || (a.question.key < b.question.key ? -1 : a.question.key > b.question.key ? 1 : 0));
-  return { waits, total: waits.length + notListed };
+  const isHidden = (w: Wait) => src.isHidden?.(waitKey(w)) ?? false;
+  const hidden = waits.filter(isHidden);
+  const shown = hidden.length === 0 ? waits : waits.filter((w) => !isHidden(w));
+  return { waits: shown, total: shown.length + notListed, hidden };
 }
 
 /**
@@ -221,16 +249,17 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
  */
 export function withNeedsYou(o: PlanOverview, list: NeedsYouList): PlanOverview {
   const needsYou = list.waits.map((w) => w.item);
+  const hidden = list.hidden.map((w) => w.item);
   // As the daemon counts them: a project's own, and those in a terminal that works on one of its pieces.
-  const of = (p: PlanProject): number => {
+  const of = (p: PlanProject, items: readonly PlanAttentionItem[]): number => {
     const on = new Set(p.pieces.flatMap((x) => x.terminals.map((t) => t.processId)));
-    return needsYou.filter((i) => i.projectKey === p.key || (i.owner !== null && on.has(i.owner.processId))).length;
+    return items.filter((i) => i.projectKey === p.key || (i.owner !== null && on.has(i.owner.processId))).length;
   };
   // Where a host did not list them all, how many are of which project only its overview knows.
   const cut = list.total > needsYou.length;
   const projects = o.projects.map((p) => {
-    const n = of(p);
-    const count = cut ? Math.max(n, p.counts.needsYou) : n;
+    const n = of(p, needsYou);
+    const count = cut ? Math.max(n, p.counts.needsYou - of(p, hidden)) : n;
     return count === p.counts.needsYou ? p : { ...p, counts: { ...p.counts, needsYou: count } };
   });
   return { ...o, projects, needsYou, needsYouTotal: list.total };
@@ -242,6 +271,6 @@ export function withNeedsYou(o: PlanOverview, list: NeedsYouList): PlanOverview 
  */
 export function heldSignature(ids: readonly string[], posts: readonly Post[]): string {
   const told = new Set(posts.filter((p) => !needsUser(p) && !p.answerable).map((p) => noticeAt(p.hostKey, p.id)));
-  const waiting = posts.filter(needsUser).map((p) => `${noticeAt(p.hostKey, p.id)} ${p.readAt !== null} ${p.answerable}`);
+  const waiting = posts.filter(needsUser).map((p) => `${noticeAt(p.hostKey, p.id)} ${p.readAt !== null} ${p.cleared === true} ${p.answerable}`);
   return [...ids.filter((id) => !told.has(id)), ...waiting].sort().join('\n');
 }

@@ -120,6 +120,9 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
         // In this order: a thread that woke since the terminals were listed is in one of the two.
         var resting = Resting();
         var live = Live();
+        // Also for an answer without pieces: whose pull request it is that waits follows from them.
+        var held = Goals.Read();
+        var corrected = held.Corrections.ToLookup(c => c.Project, StringComparer.Ordinal);
         var works = new List<Project>(projects.Count);
         var notRead = 0;
         foreach (var (project, github, tasks, merges) in reads)
@@ -129,9 +132,9 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
             var mine = items[project.Key].ToList();
             var placed = Placed(everywhere, project.Key, mine);
             foreach (var at in placed.Where(t => !t.Elsewhere && !t.Terminal.PlacedEarlier)) Sightings.Record(at.Terminal, project.Key, at.Repo.Branch);
-            works.Add(new(project, github, tasks, mine, WorkPieces.Build(github ?? Unread, tasks ?? NoTasks, placed, mine, Sightings.Of(project.Key), live)) { Merges = merges });
+            works.Add(new(project, github, tasks, mine, WorkPieces.Build(github ?? Unread, tasks ?? NoTasks, placed, mine, Sightings.Of(project.Key), live, [.. corrected[project.Key]])) { Merges = merges });
         }
-        var goals = pieces ? Goals.Read() : GoalStore.Held.Nothing;
+        var goals = pieces ? held : GoalStore.Held.Nothing;
         Goals.Moved([.. works.SelectMany(w => GoalRules.Moves(w.Pieces, w.Entry.Key, goals))]);
         // Decided over the whole host, so a wait is one wait whichever project asks.
         var (user, agents) = NeedsYou.Decide(Asking(everywhere),

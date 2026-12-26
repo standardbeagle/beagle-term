@@ -493,6 +493,7 @@ how long the terminals were paused and how many requests were held.
 | Preflight (non-Linux, no pidfd, a terminal without cancellable reads, a `psremote` manager owning a terminal) | nothing has been touched; `{upgraded: false}`. The caller takes the ledger path |
 | The adopter does not start, does not say `hello`, speaks no common format | the donor deletes the socket and carries on; nothing was frozen |
 | A request under way does not finish within 5 s | nothing was frozen; the gate opens and the waiting requests are served here. Tried again when it has ended, three times in all (§5.6); then `stage: "requests"` |
+| The system gives no pidfd for a program that runs (too many open files) | thaw: without one the adopter would report the program as ended. Only "no such process" means that it has (or EINVAL, an older kernel's word for it). Tried again after 2 s, three times in all, counted together with the tries of §5.6; then `stage: "handles"`, a refusal like any other (§5.1b) |
 | A freeze times out | every frozen terminal is thawed (its read loop restarted); rollback |
 | Sending the manifest or fds fails; the adopter dies or rejects before `ready` | thaw; the adopter's copies of the fds close with it — the donor still holds every master, so no terminal sees a hangup |
 | The adopter dies after `released`, before `serving` | the donor re-binds its endpoint (`SessionServer.ReclaimEndpointAsync`), thaws every terminal and keeps serving. Bytes the adopter had read are lost (a program that redraws heals; this window is milliseconds) |
@@ -631,7 +632,7 @@ place that decides for a terminal, and `PipeProcessConnection.SpawnAsync` for a 
   unless `BEAGLE_PTY_HOST=on`; `BEAGLE_PTY_HOST=off` turns it off. An isolated test daemon never
   routes on its own.
 - **Never runs from the install directory.** The daemon copies `ptyhost/` to
-  `<data dir>/ptyhost/<content hash>/` and starts it from there, so an installer renaming the app
+  `<program copies>/ptyhost/<content hash>/` (`BeagleTermPaths.ProgramCopiesDirectoryFor`; its lock and log stay in `<data dir>/ptyhost`) and starts it from there, so an installer renaming the app
   directory never touches a running host, and a host binary that did not change between builds is
   reused (same hash, same running host).
 - **Single instance** per pipe, by a lock file beside the copies. It exits after an idle timeout
@@ -727,7 +728,7 @@ rename a directory while a process has a file in it mapped, and a daemon maps ev
 loaded: run as `dotnet <appDir>\BeagleTerm.SessionServer.dll`, it pinned the install, the swap was
 refused, and the installer fell back to stopping it — every time. The first real install test on a
 Windows box found this; every unit and CI test runs the daemon from a build output nobody renames.
-So on Windows the window starts an installed daemon from `<data>\server-images\<fingerprint>\`: a
+So on Windows the window starts an installed daemon from `%LOCALAPPDATA%\beagle-term\programs\server-images\<fingerprint>\`: a
 copy of the daemon's part of the install (all of it except `session-server\`, the remote-host
 payloads, and `wwwroot\`, about a fifth of the install), made once per build — staged, counted,
 then renamed into place — and named by its files' paths, sizes and write times. A live upgrade's
@@ -896,7 +897,7 @@ it has to live in a process the upgrade does not replace.
   `ExecuteAsync` calls with its exec gate, so `IsExecuting`, `HasLiveWork` and the abandonment
   sweep read the same facts as before.
 - **It never runs from the install directory.** As with the PTY host (§10.1), the session server's
-  files are copied to `<data dir>/pshost/<content hash>/` and the host starts from there. An
+  files are copied to `<program copies>/pshost/<content hash>/` and the host starts from there. An
   installer renaming the app directory, or a WSL/SSH redeploy swapping it, never touches a running
   host. That matters more here than for the PTY host: a runspace loads assemblies lazily (a
   module's DLL on first use, days later), and loading them from a directory that now holds the

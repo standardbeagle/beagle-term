@@ -282,7 +282,7 @@ export const usualWords = (u: WorkResult['usual']): string | null =>
 
 const PROOF: Record<string, string> = {
   itself: 'the piece is about this', branch: 'it is on this branch', terminal: 'the backlog started this terminal for it',
-  'pull-request': 'its pull request closes it', backlog: 'its backlog item came from it', seen: 'seen at work on this branch'
+  'pull-request': 'its pull request closes it', backlog: 'its backlog item came from it', seen: 'seen at work on this branch', user: 'you put it here'
 };
 export const proofWords = (by: LinkProof): string => PROOF[by] ?? 'how this is known is not said';
 

@@ -23,7 +23,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
-import { clearQuestions, questionQueue as queue } from '../fixtures/questions';
+import { clearQuestions, showQuestion, questionQueue as queue } from '../fixtures/questions';
 import { runLeader } from '../fixtures/leader';
 
 const active = '.desktop-content:not(.hidden)';
@@ -86,16 +86,6 @@ async function openWindow(page: Page): Promise<void> {
 
 const onScreen = (page: Page, text: string) => expect(queue(page).locator('[data-testid="post-card"]')).toContainText(text, { timeout: 15_000 });
 
-/** Opens the queue on the question titled `text` (stepping with Next). */
-async function showQuestion(page: Page, text: string): Promise<void> {
-  if (!(await queue(page).isVisible())) await page.getByTestId('questions-queue-open').click();
-  await expect(queue(page)).toBeVisible();
-  for (let i = 0; i < 12 && !(await queue(page).innerText()).includes(text); i++) {
-    await queue(page).getByTestId('question-queue-next').click();
-  }
-  await onScreen(page, text);
-}
-
 test.describe('question panels: the next one opens, and Skip', () => {
   test.setTimeout(240_000);
   test.afterEach(async () => {
@@ -115,12 +105,12 @@ test.describe('question panels: the next one opens, and Skip', () => {
     await expect(queue(page)).toBeVisible();
     await showQuestion(page, `Q1 ${t}`);
     // The dialog says the question once, and in a short window its Answer row is whole, above the footer.
-    await expect(queue(page).getByText(`Q1 ${t}`, { exact: true })).toHaveCount(1);
+    await expect(queue(page).locator('[data-testid="post-card"]').getByText(`Q1 ${t}`, { exact: true })).toHaveCount(1);
     const size = page.viewportSize()!;
     await page.setViewportSize({ width: 1280, height: 420 });
     const send = (await queue(page).getByTestId('post-send').boundingBox())!;
-    const skip = (await queue(page).getByTestId('question-queue-skip').boundingBox())!;
-    expect(send.y + send.height, 'the Answer row runs under the footer').toBeLessThanOrEqual(skip.y);
+    const panel = (await queue(page).boundingBox())!;
+    expect(send.y + send.height, 'the Answer row runs out of the panel').toBeLessThanOrEqual(panel.y + panel.height);
     await expect(queue(page).getByRole('heading', { name: `Q1 ${t}` }), 'the question scrolled away').toBeInViewport();
     await page.setViewportSize(size);
     const answer = async (label = 'Alpha') => {
@@ -134,16 +124,15 @@ test.describe('question panels: the next one opens, and Skip', () => {
     // Focus is on the new question's first option.
     await expect(page.locator(':focus')).toHaveAttribute('data-option', 'a');
 
-    await queue(page).getByTestId('question-queue-skip').click();
+    await queue(page).getByTestId('notice-column-skip').click();
     await onScreen(page, `Q3 ${t}`);
-    await expect(queue(page).getByTestId('question-queue-skipped')).toHaveText('1 skipped');
+    await expect(queue(page).getByTestId('notice-column-skipped')).toHaveText('1 skipped');
 
     await answer();
     await onScreen(page, `Q2 ${t}`);
-    await expect(queue(page).getByTestId('question-queue-again')).toBeVisible();
 
     await answer();
-    await expect(queue(page).getByTestId('question-queue-caught-up')).toContainText('All caught up');
+    await expect(queue(page).getByTestId('notice-column-caught-up')).toContainText('All caught up');
     await expect(queue(page), 'the queue never closed itself').toBeHidden({ timeout: 10_000 });
 
     // ---- dismiss -----------------------------------------------------------------------------
@@ -153,7 +142,7 @@ test.describe('question panels: the next one opens, and Skip', () => {
     await queue(page).locator('[data-testid="post-card"]').getByRole('button', { name: 'Dismiss' }).click();
     await onScreen(page, `D2 ${d}`);
     await queue(page).locator('[data-testid="post-card"]').getByRole('button', { name: 'Dismiss' }).click();
-    await expect(queue(page).getByTestId('question-queue-caught-up')).toBeVisible();
+    await expect(queue(page).getByTestId('notice-column-caught-up')).toBeVisible();
   });
 
   test('opened from inside a focused terminal it has the keyboard: nothing typed at it reaches the program', async ({ page }) => {
@@ -206,7 +195,7 @@ test.describe('question panels: the next one opens, and Skip', () => {
     await expect(page.locator(':focus')).toHaveAttribute('aria-pressed', 'true');
     await page.keyboard.press('Enter');
     await onScreen(page, `K2 ${t}`);
-    await expect(page.getByTestId('question-queue-announce')).toContainText('left');
+    await expect(page.getByTestId('notice-column-announce')).toContainText('left');
 
     // S skips: K3; Enter with nothing picked takes the recommended one (Bravo).
     await page.keyboard.press('s');
@@ -225,11 +214,11 @@ test.describe('question panels: the next one opens, and Skip', () => {
     await page.keyboard.press('Control+Alt+q');
     await onScreen(page, `K2 ${t}`);
     await page.keyboard.press('?');
-    await expect(page.getByTestId('question-queue-keys')).toBeVisible();
+    await expect(page.getByTestId('notice-column-keys')).toBeVisible();
     await page.keyboard.press('2');
     await page.keyboard.press('Enter');
-    await expect(page.getByTestId('question-queue-caught-up')).toBeVisible();
-    await expect(page.getByTestId('question-queue-announce')).toHaveText('All caught up');
+    await expect(page.getByTestId('notice-column-caught-up')).toBeVisible();
+    await expect(page.getByTestId('notice-column-announce')).toHaveText('All caught up');
   });
 });
 

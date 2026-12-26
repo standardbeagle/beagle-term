@@ -369,6 +369,7 @@ internal static class TmanExec
             CreateNoWindow = true,
             // Home, where tman ran when the daemon did: the daemon's own directory is / (LaunchDirectory.ForDaemon).
             WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
+            StandardInputEncoding = BeagleTerm.Utilities.ProcessRunner.StdinEncoding,
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };

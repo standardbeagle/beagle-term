@@ -633,6 +633,30 @@ public class BackgroundReportTests
     }
 
     [Fact]
+    public void AnAnsweredQuestion_IsToldAtOnce_NotAtTheNextTick()
+    {
+        var rig = Make();
+        var nudges = 0;
+        rig.Proc.ActivityNudge = () => nudges++;
+        rig.Proc.BeginUserWait("plan", "Waiting for your answer: Plan");
+        var before = nudges;
+
+        rig.Proc.SettleUserWait("another");
+        Assert.Equal(before, nudges);
+        rig.Proc.SettleUserWait("plan");
+        Assert.Equal(before + 1, nudges);
+        rig.Proc.SettleUserWait("plan");
+        Assert.Equal(before + 1, nudges);
+
+        // Its long-poll lapsed first and the question is held for the caller's next one: answered then, it is told too.
+        var lapsed = rig.Proc.BeginUserWait("plan", "Waiting for your answer: Plan");
+        rig.Proc.EndUserWait(lapsed, answered: false, DateTime.UtcNow);
+        before = nudges;
+        rig.Proc.SettleUserWait("plan");
+        Assert.Equal(before + 1, nudges);
+    }
+
+    [Fact]
     public async Task AnAnsweredQuestion_WithNothingRunning_IsWhatTheLifecycleSays()
     {
         var rig = Make();

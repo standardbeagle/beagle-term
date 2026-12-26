@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { checkSshFixture, checkWorkspaceServer, closeAllSessions, desktopSidebar, isWindows, sshFixtureSkipReason, waitForSession } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
 import { E2E_INSTANCE } from '../fixtures/remote-layout';
+import { pickOption } from '../fixtures/questions';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const HOST = 'workspace://testuser@beagle-test-ssh';
@@ -88,7 +89,7 @@ async function openFromInbox(page: Page, title: string): Promise<void> {
 async function answer(page: Page, title: string, choice: string): Promise<void> {
   const card = page.locator('[data-testid="post-card"]').filter({ hasText: title }).first();
   await expect(card).toBeVisible({ timeout: 15_000 });
-  await card.locator(`[data-testid="post-question"] [data-option="${choice}"]`).click();
+  await pickOption(card.locator(`[data-testid="post-question"] [data-option="${choice}"]`));
   await card.getByTestId('post-send').click();
 }
 

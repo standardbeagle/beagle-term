@@ -22,13 +22,13 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows } from '../fixtures';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
-import { clearQuestions } from '../fixtures/questions';
+import { clearQuestions, openFromMarker } from '../fixtures/questions';
 
 const active = '.desktop-content:not(.hidden)';
 const cliDir = resolve(__dirname, '../../../tools/bctl');
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 const processRows = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
-const panelOf = (page: Page) => page.locator(`${active} [data-testid="notice-column"]`);
+const panelOf = (page: Page) => page.locator(`[data-testid="notice-column"]`);
 
 /** The terminal's text (the inline PTY's xterm buffer). */
 const terminalText = (page: Page) => page.locator(`${active} .inline-pty .xterm`).last().evaluate((el) => {
@@ -40,7 +40,7 @@ const terminalText = (page: Page) => page.locator(`${active} .inline-pty .xterm`
 
 const SIZES = [
   { name: 'desktop', width: 1600, height: 900, placement: 'side', closeBy: 'escape' },
-  { name: 'phone', width: 390, height: 844, placement: 'top', closeBy: 'tap' }
+  { name: 'phone', width: 390, height: 844, placement: 'sheet', closeBy: 'tap' }
 ] as const;
 
 test.describe('the question panel goes with one act', () => {
@@ -102,7 +102,7 @@ test.describe('the question panel goes with one act', () => {
       const closeButton = panel.getByTestId('notice-column-close');
       try {
         // ---- 1. the question answered while the notice waits: the panel moves to the notice ----------------------------
-        await page.locator(active).getByTestId('post-marker').first().click();
+        await openFromMarker(page, page.locator(active).getByTestId('post-marker').first(), `Pick for one ${token}?`);
         await expect(card).toContainText(`Pick for one ${token}?`, { timeout: 15_000 });
         await expect(panel).toHaveAttribute('data-placement', size.placement);
         await panel.getByTestId('post-send').click();
@@ -128,7 +128,7 @@ test.describe('the question panel goes with one act', () => {
         expect(await terminalText(page), 'bctl refused the second question').not.toContain(`post-failed-${token}`);
         // The way to the terminal shows what it asks, though the terminal is in front already (terminal-press-shows-question).
         if (size.name === 'desktop') await processRows(page).last().click();
-        else await page.locator(active).getByTestId('post-marker').first().click();
+        else await openFromMarker(page, page.locator(active).getByTestId('post-marker').first(), `Pick for two ${token}?`);
         await expect(card, 'the press on the terminal did not show its question').toContainText(`Pick for two ${token}?`, { timeout: 15_000 });
         await panel.getByTestId('post-send').click();
         await expect(panel.getByTestId('notice-column-caught-up')).toBeVisible({ timeout: 15_000 });

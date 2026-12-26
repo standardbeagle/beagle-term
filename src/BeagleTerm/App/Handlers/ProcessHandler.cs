@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Services.Diagnostics;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.App.Handlers;
 
@@ -146,6 +147,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:describe-work", HandleDescribeWorkAsync);
         register("process:resolve-path", HandleResolvePathAsync);
         register("process:settle-outcome", HandleSettleOutcomeAsync);
+        register("process:open-url", HandleOpenUrlAsync);
         register("process:set-attention", HandleSetAttentionAsync);
         register("process:spawnInProject", HandleSpawnInProjectAsync);
         register("shell:list", HandleShellListAsync);
@@ -1245,6 +1247,30 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             ["path"] = result.TryGetProperty("path", out var rp) && rp.ValueKind == JsonValueKind.String ? rp.GetString() : null,
             ["exists"] = result.TryGetProperty("exists", out var ex) && ex.ValueKind == JsonValueKind.True,
         });
+    }
+
+    /// <summary>
+    /// <c>process:open-url {processId, url}</c>: a link a terminal printed, followed on a device that cannot reach the address, is
+    /// opened by the window that holds the terminal, and by no other (<c>process.followUrl</c>).
+    /// </summary>
+    private async Task HandleOpenUrlAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var scope = ReplyScope.ForMethod(_sender, "process:open-url", ids);
+        if (ProcessIdOf(payload) is not { Length: > 0 } processId
+            || !payload.TryGetProperty("url", out var u) || u.ValueKind != JsonValueKind.String || !Uri.TryCreate(u.GetString(), UriKind.Absolute, out var url))
+        {
+            scope.Error("Missing required 'processId' or 'url' parameter");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(SessionManagerIdOf(ids), "process.followUrl",
+            new Dictionary<string, object?> { ["processId"] = processId, ["url"] = url.AbsoluteUri }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+            scope.Error(reply.Refusal!.Code == JsonRpcProtocol.MethodNotFound
+                ? "BeagleTerm on that computer is too old for this. Update it there."
+                : reply.Refusal.Message ?? "process.followUrl failed");
+        else scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId });
     }
 
     /// <summary>

@@ -87,6 +87,12 @@ a fix that disappears on the next sync and never reaches upstream.
   go to `XTermTrace.Sink` (new, `XTermTrace.cs`), null by default, in which case nothing is formatted. The daemon wires
   it to its log when `BEAGLE_XTERM_TRACE=1`. Covered by `tests/BeagleTerm.Tests/SessionServer/XTermTraceTests.cs`.
 
+- **A height change keeps the cursor's line** (2026-12-25). `TerminalBuffer.Resize` moves the screen within the lines as
+  xterm.js does (`ChangeHeight`). Made lower with a full scrollback, it cut the newest lines, the prompt among them; with
+  room left, and when made taller, the cursor came to stand on another line. The place saved with DECSC moves along, and
+  `Trimmed` is raised for lines the scrollback gave up. Covered by
+  `tests/BeagleTerm.Tests/SessionServer/TerminalHeightChangeTests.cs`.
+
 - **A wrap mark ends** (2026-12-25). A line feed to a row, and an erase of it, clear `IsWrapped`, as xterm.js does
   (`Terminal.LineFeed`, `InputHandler.EraseInDisplay`, `EraseInLine`). The mark stayed, so a reflow joined two lines and moved
   the cursor. Covered by `tests/BeagleTerm.Tests/SessionServer/PtyScreenStaleWrapTests.cs`.

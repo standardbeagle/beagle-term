@@ -140,7 +140,7 @@ internal static class HandoverPolicy
     {
         // A terminal's stream belongs to the connection it was asked for on.
         "process.attach", "process.detach", "process.foreground", "process.background", "process.resume", "process.watch", "process.unwatch",
-        "process.createReadonly", "process.feed", "process.openUrl", "session.attach", "session.detach",
+        "process.createReadonly", "process.feed", "process.openUrl", "process.followUrl", "session.attach", "session.detach",
         // The successor answers for a chat this daemon cut off only once it has exited, so it can't wait for that answer.
         "process.transcript",
     };
@@ -161,6 +161,8 @@ internal static class HandoverPolicy
         "desktop.subscribe", "desktop.directory", "browser.watch", "browser.unwatch", "browser.telemetry", "filetree.watch", "filetree.unwatch",
         "net.watch", "net.unwatch", "notice.waitAction", "post.wait", "process.waitActivity", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock",
         "status.configure",
+        // A page on its way in is its connection's, and is sent again on the next one; a page read is a read.
+        "page.begin", "page.part", "page.read",
         // Read from the outbox's file on every call. Who carries mail and who watches the list is known by connection, and a window
         // says so again on the next one; a claim is its connection's, and none is granted once the mailboxes are frozen.
         "delivery.courier", "delivery.pending", "delivery.claim", "delivery.given",
@@ -172,7 +174,7 @@ internal static class HandoverPolicy
         WebDeviceRpcHandler.HostRegister, WebDeviceRpcHandler.HostList, WebDeviceRpcHandler.HostCall, WebDeviceRpcHandler.HostReply,
         // Files and repositories of the host, which are on disk once written.
         "file.write", "http.send", "http.request", "secret.backup.now", "secret.backup.hook.test",
-        "goal.create", "goal.edit", "goal.delete", "goal.restore", "goal.link", "goal.unlink", "goal.merge", "goal.suggest", "goal.take", "goal.refuse",
+        "goal.create", "goal.edit", "goal.delete", "goal.restore", "goal.link", "goal.unlink", "goal.merge", "goal.suggest", "goal.take", "goal.refuse", "piece.correct",
         // Reads.
         "template.list", "shell.list",
         "acp.list", "acp.agents", "acp.reviewRules", "acp.terminalRead", "ai.list", "copilot.transcript",

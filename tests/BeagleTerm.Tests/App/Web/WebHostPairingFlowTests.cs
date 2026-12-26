@@ -317,6 +317,7 @@ public sealed class WebHostPairingFlowTests : IAsyncLifetime
                      ("goal:unlink", new() { ["project"] = "web", ["piece"] = "pr:1", ["seen"] = null }),
                      ("goal:take", new() { ["suggestion"] = "s1", ["seen"] = null }),
                      ("goal:refuse", new() { ["suggestion"] = "s1" }),
+                     ("piece:correct", new() { ["project"] = "web", ["piece"] = "pr:1", ["part"] = "task:t1", ["belongs"] = true, ["seen"] = null }),
                  })
         {
             var (reply, refused) = await line.SendAsync(change, new(args) { ["hostKey"] = "local" });

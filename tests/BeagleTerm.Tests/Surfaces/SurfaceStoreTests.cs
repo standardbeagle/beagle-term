@@ -57,7 +57,7 @@ public class SurfaceStoreTests
         var store = new SurfaceStore();
         Assert.Equal(SurfaceStore.PutResult.TooLarge, store.Put(Record("p1", "m", SurfaceStore.MaxPayloadBytes + 1)));
         Assert.Equal(SurfaceStore.PutResult.Ok, store.Put(Record("p1", "f", SurfaceStore.MaxPayloadBytes + 1, kind: "frame")));
-        Assert.Equal(SurfaceStore.PutResult.TooLarge, store.Put(Record("p1", "g", SurfaceStore.MaxFrameBytes + 1, kind: "frame")));
+        Assert.Equal(SurfaceStore.PutResult.TooLarge, store.Put(Record("p1", "g", SurfaceStore.MaxPagedFrameBytes + 1, kind: "frame")));
     }
 
     [Fact]

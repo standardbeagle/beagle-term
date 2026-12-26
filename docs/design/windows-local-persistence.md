@@ -227,9 +227,9 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 |---|---|---|
 | `BeagleTerm.exe`, `bctl.exe`, `beagle-web.exe`, `program-ask.exe`, `tmux-shim\tmux.exe` | the per-user install folder | yes (every packed `.exe` and `.dll`, when the signing secrets are set) |
 | `Update.exe`, `Setup.exe` | the per-user install root | yes |
-| `dotnet.exe` running `BeagleTerm.SessionServer.dll` | a copy per build in `%USERPROFILE%\.config\beagleterm\server-images\<hash>\` | `dotnet.exe` by Microsoft; the DLLs as above |
-| `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\.config\beagleterm\ptyhost\<hash>\` | checked file by file (`scripts/check-signatures.ps1`): a signed release with an unsigned program or script in it fails |
-| `dotnet.exe` as a runspace host | `…\.config\beagleterm\pshost\<hash>\` | as above |
+| `dotnet.exe` running `BeagleTerm.SessionServer.dll` | a copy per build in `%LOCALAPPDATA%\beagle-term\programs\server-images\<hash>\` | `dotnet.exe` by Microsoft; the DLLs as above |
+| `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\programs\ptyhost\<hash>\` | checked file by file (`scripts/check-signatures.ps1`): a signed release with an unsigned program or script in it fails |
+| `dotnet.exe` as a runspace host | `…\programs\pshost\<hash>\` | as above |
 | The ps-bash module (`.psd1`, `.psm1`, `.ps1xml`) | the install's `psbash` folder (a build without it unpacks to `%TEMP%\ps-bash`) | yes, with the package |
 | BeagleTerm's own PowerShell functions | from inside the DLLs, as text | as their DLL |
 | WebView2 | Microsoft's install | Microsoft |
@@ -266,11 +266,21 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 
 ### 7.3 Profiles and folders
 
-- `%USERPROFILE%\.config\beagleterm` holds the databases, the transcripts **and about 100 MB per
-  build of program files**. It is outside `AppData\Local`, so a roaming profile copies all of it at every
-  sign-in and sign-out. The debug logs are in `%APPDATA%`, which roams and is often redirected to a
-  network share. Plan: program copies, databases and logs in `%LOCALAPPDATA%\BeagleTerm`, moved once, with the old place read until
-  the move is verified (PR K). Decision 6.
+- **Program copies: done.** About 100 MB per build, in `%LOCALAPPDATA%\beagle-term\programs`; the old ones in
+  `%USERPROFILE%\.config\beagleterm` go once nothing runs from them. Not `%LOCALAPPDATA%\BeagleTerm`, as this plan first
+  said: that is the installer's folder, and an uninstall deletes all of it.
+- **Logs: done** (but for the PTY host's own small `ptyhost.log`, which stays beside its lock in the data folder). The window's debug logs and `server.log` are in `%LOCALAPPDATA%\beagle-term\logs`. The debug logs were in
+  `%APPDATA%`, which a company may copy at every sign-in or keep on a network share, so every line could go over the network.
+  Logs in the earlier folders still end by the same age rule.
+- **Databases and transcripts stay in `%USERPROFILE%\.config\beagleterm`.** Decided by the user on 2026-12-24 (decision 6);
+  don't propose the move again unless one of these reasons changes:
+  - An ordinary profile is not copied anywhere, so the move gains nothing there.
+  - A roaming profile copies this folder at every sign-in and sign-out. Moving it saves that, and stops saved connections
+    and preferences from following the user to another PC.
+  - With the policy "Delete cached copies of roaming profiles", `AppData\Local` is gone after every sign-out, and the
+    desktops and history with it.
+
+  A company that wants them elsewhere can set `data` (`BEAGLE_DATA_DIR`).
 - OneDrive redirects Desktop, Documents and Pictures. We keep nothing there. The user's PowerShell profile
   lives in Documents; a profile that is slow or offline has to show as "loading your profile", not as a hang.
 - A SQLite database on a network share is not safe. **Done:** when the data folder resolves to one (through a drive letter or a link
@@ -279,9 +289,11 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 
 ### 7.4 Network, antivirus, install
 
-- **Proxies.** .NET uses the Windows proxy settings, but not the signed-in user's credentials for a
-  proxy that asks for them. Updates then fail with nothing said. Plan: offer the default credentials to
-  the configured proxy, and name the proxy in the failure (PR L).
+- **Proxies.** **Done** for updates (PR L, `SystemProxyHandler`). They go through the system's proxy. One that asks is offered the
+  signed-in user's Windows sign-in, but only when a proxy variable, the typed-in address or the named setup script gives its address,
+  the script only when it is fetched over https: Windows also takes a proxy from whatever network it is on, and that one (or one
+  whoever runs the network wrote into an http script) gets nothing, and the message says what to change. Each failure says what stood in the way:
+  the proxy, the server it refused, a certificate this computer does not trust and who signed it, or being offline.
 - **Antivirus and EDR.** Every new build is new files that start processes and own consoles. Signing is
   what helps. The crash-loop message names security software because that is the usual cause.
 - **No administrator rights** are needed for install, update or anything in this plan.
@@ -300,7 +312,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | H | Runspace hosts survive an upgrade and a crash | 4 days | no (still off) |
 | I | Warm spare runspace host; Windows memory and start-up measured | 2 days | no (still off) |
 | J | The file inventory as a test in the release (every file signed), and blocked starts explained | 2 days | no |
-| K | Program copies, databases and logs in `%LOCALAPPDATA%`; the ps-bash module shipped signed in the install | 4 days | 6 |
+| K | Program copies and logs in `%LOCALAPPDATA%` (done; databases and transcripts stay, decision 6); the ps-bash module shipped signed in the install | 4 days | 6 |
 | L | Proxy credentials for updates | 1 day | no |
 | **M** | The restart record on disk: shells, folders, programs | done, **open** | no |
 | N | Screens in the record, encrypted | 2 days | 3 |
@@ -324,8 +336,9 @@ About 45 working days in all. A to D and F are the ones a user feels in the firs
 5. **Stop overriding the machine's execution policy for the user's own scripts?** *Recommended: yes.* Keep
    `Bypass` to our own signed module. Someone on the Windows default will see their unsigned scripts
    refused in BeagleTerm as in any PowerShell window; the message has to say how to change it.
-6. **Move BeagleTerm's files from `.config` to `%LOCALAPPDATA%` on Windows?** *Recommended: yes, once, verified, with the
-   old folder kept for one release.* `BEAGLE_DATA_DIR` keeps working.
+6. **Move BeagleTerm's files from `.config` to `%LOCALAPPDATA%` on Windows?** **Decided 2026-12-24: only the program copies and
+   the logs. The databases and transcripts stay where they are.** This plan first recommended moving everything; 7.3 has the
+   three reasons against it. `BEAGLE_DATA_DIR` keeps working.
 7. **After a reboot, reopen shells by itself, or show the old desktop with a button per terminal?** *Recommended: reopen shells and resume
    chats without sending anything; ask for every command.* **Answered: yes**, 24 December 2026. A command is only shown, with
    Run again, a terminal that was one command included.

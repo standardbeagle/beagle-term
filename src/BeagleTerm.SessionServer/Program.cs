@@ -1005,6 +1005,7 @@ static void WarmPowerShellInBackground(bool runspaceHosts = false)
             // probe keeps running past this and applies its answer whenever it lands.
             shellEnvironment.Wait(TimeSpan.FromSeconds(15));
 
+            BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher.PruneFormerCopies();
             if (runspaceHosts && BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher.Current is { } launcher)
             {
                 // Sessions run in host processes: what is worth paying ahead here is the copy they

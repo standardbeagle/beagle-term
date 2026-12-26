@@ -71,7 +71,7 @@ export function updateItem(u: UpdateState): AppMenuItem | null {
   }
   switch (u.phase) {
     case 'available':
-      return { ...base, label: `Update to ${u.availableVersion ?? 'the new version'}`, detail: 'download now, restart when you choose', emphasis: true };
+      return { ...base, label: `Update to ${u.availableVersion ?? 'the new version'}`, detail: u.error ?? 'download now, restart when you choose', emphasis: true };
     case 'downloading':
       return { ...base, label: `Downloading ${u.progress ?? 0}%`, disabled: true };
     case 'ready':
@@ -89,7 +89,7 @@ export function updateItem(u: UpdateState): AppMenuItem | null {
     case 'checking':
       return { ...base, label: 'Checking for updates…', disabled: true };
     case 'error':
-      return { ...base, label: 'Check for updates', detail: 'the last check failed' };
+      return { ...base, label: 'Check for updates', detail: u.error ?? 'the last check failed' };
     case 'idle':
       return { ...base, label: 'Check for updates', detail: u.lastCheckedAt ? 'up to date' : undefined };
     default:
