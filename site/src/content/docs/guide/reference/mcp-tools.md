@@ -155,6 +155,7 @@ Tools for queueing project agent sessions (`claude` or `agy`) and connecting ext
 | `backlog_remove` | destructive | Remove an item from the backlog (a running agent keeps running). |
 | `backlog_reorder` | | Move a queued item above `before_id` or to `position` (`top` or `bottom`) of its priority. |
 | `backlog_set_plan` | | Give an entered item its plan (`commit`, `summary`, `touches`, `testedBy`, `questions`), which makes it ready to run when it fits the code and the other items. |
+| `backlog_plan` | read-only | When each queued and running item is likely to start and end, and what a move would make earlier and later. Changes nothing. |
 | `backlog_plan_now` | | Have an entered item's plan written before the others. |
 | `backlog_start` | | Start a ready item before the others, as soon as there is room. |
 | `backlog_hold` | | Put a ready item back to entered so that it doesn't start, or let it go on (`held=false`). |

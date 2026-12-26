@@ -1,13 +1,20 @@
 // How a run that a live upgrade found under way is reported to have ended (AdoptedPtyConnection, UnixHandles.PidfdExitStatus).
 // The new daemon is not the program's parent, so the ordinary way to learn its exit code is closed to it. It holds a pidfd, and
 // that says how the program ended to any holder, but only once the parent has collected it: the old daemon while it is there,
-// init after it. So the new daemon waits for that and does not report at the first word that the program is over.
+// init after it. So the new daemon waits for that and does not report at the first word that the program is over. A program the old
+// daemon has collected already has no pidfd to open: its code goes over instead, and the old daemon waits until it has heard it.
+// A pidfd that cannot be opened for another reason, too many open files, does not mean that the program is over: the old daemon keeps
+// it, and the upgrade is tried again.
 //
 // Safety: `a-run-keeps-its-result`: a run is never reported without its own code, whether it ends before the hand-over, between the
 // two daemons, after it, or after a hand-over that was called off. Unprotected variants: unprotected/exit-after-upgrade.kdl asks
-// only as a parent can; unprotected/exit-after-upgrade-too-soon.kdl asks the pidfd once, as soon as the program is over.
+// only as a parent can; unprotected/exit-after-upgrade-too-soon.kdl asks the pidfd once, as soon as the program is over;
+// unprotected/exit-after-upgrade-unheard.kdl hands over a collected program without waiting for its code;
+// unprotected/exit-after-upgrade-no-handle.kdl takes every program without a pidfd for one that is over.
 //
-// Checked only: LiveUpgradeExitCodeTests forces each moment over real processes, LiveUpgradeTwoProcessTests does it with two daemons.
+// Checked only: LiveUpgradeExitCodeTests forces each moment over real processes, LiveUpgradeTwoProcessTests does it with two daemons,
+// ManagedSessionExitTests and ProcessExitStatusTests pack a terminal whose end has not been heard yet.
+// LiveUpgradeRequestTests (AProgramWhoseHandleCannotBeOpened_IsNotTakenForEnded) calls an upgrade off for want of a pidfd, and counts the tries.
 // Not in the model, and still unknown: a Linux before 6.15, where the kernel tells only the parent; a program that ends and that
 // nobody collects in time.
 model "exit-after-upgrade"
@@ -38,16 +45,28 @@ machine "Run" {
     }
 }
 
+machine "Word" {
+    state "Unheard" initial=#true terminal=#true observe="the old daemon has not been told that the program is over"
+    state "Heard" terminal=#true observe="the old daemon knows the program's code"
+    instance "w"
+
+    action "hear" description="the exit event, or the question whether one was missed (UnheardExit)" {
+        move from="Unheard" to="Heard"
+        roles "daemon"
+        requires "not (u is Gone) and r is Collected" bound=#true
+    }
+}
+
 machine "Upgrade" {
     state "Old" initial=#true terminal=#true observe="the old daemon owns the run"
     state "HandedOver" observe="the new daemon holds the terminal and the pidfd; the old one has not left"
     state "Gone" terminal=#true observe="the old daemon has exited"
     instance "u"
 
-    action "handOver" description="the terminal goes over with its pidfd, or with the code the old daemon has" {
+    action "handOver" description="the terminal goes over with its pidfd, or with the code the old daemon has: a program already collected has no pidfd to open, so its code is waited for (PtyExitTracker.CodeToHand). A program that is not over and gets no pidfd calls the upgrade off (HandleIndexes)" {
         move from="Old" to="HandedOver"
         roles "daemon"
-        requires "o is Open" bound=#true
+        requires "o is Open and (h is Free or r is Collected) and (not (r is Collected) or w is Heard)" bound=#true
     }
     action "callOff" description="the hand-over fails or is stopped: the old daemon goes on and still owns the run" {
         move from="HandedOver" to="Old"
@@ -60,6 +79,20 @@ machine "Upgrade" {
     }
 }
 
+machine "Handles" {
+    state "Free" initial=#true terminal=#true observe="a pidfd can be opened"
+    state "Short" terminal=#true observe="it cannot: too many files are open"
+    instance "h"
+
+    action "runShort" environment=#true description="something else takes the last descriptors" {
+        move from="Free" to="Short"
+        requires "u is Old" bound=#true
+    }
+    action "freeAgain" environment=#true {
+        move from="Short" to="Free"
+    }
+}
+
 machine "Outcome" {
     state "Open" initial=#true observe="no result yet"
     state "Own" terminal=#true observe="operation.finished with the program's own code"
@@ -69,7 +102,7 @@ machine "Outcome" {
     action "reportByOld" description="the parent reads the status it collected" {
         move from="Open" to="Own"
         roles "daemon"
-        requires "u is Old and r is Collected" bound=#true
+        requires "u is Old and w is Heard" bound=#true
     }
     action "reportByNew" description="AdoptedPtyConnection asks the pidfd once the program is collected" {
         move from="Open" to="Own"

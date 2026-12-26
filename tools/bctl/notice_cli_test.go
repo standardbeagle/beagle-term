@@ -196,11 +196,11 @@ func TestNoticeParamsCarryTheSummary(t *testing.T) {
 func TestNoticeParamsBoundsHTMLSize(t *testing.T) {
 	p := noticePost{HTML: strings.Repeat("h", noticeMaxHTML+1)}
 	if _, err := p.params("/"); err == nil {
-		t.Fatal("an HTML page over 1 MB must be refused")
+		t.Fatal("an HTML page over the bound must be refused")
 	}
 	p.HTML = strings.Repeat("h", noticeMaxHTML)
 	if _, err := p.params("/"); err != nil {
-		t.Fatalf("exactly 1 MB is allowed: %v", err)
+		t.Fatalf("exactly the bound is allowed: %v", err)
 	}
 }
 

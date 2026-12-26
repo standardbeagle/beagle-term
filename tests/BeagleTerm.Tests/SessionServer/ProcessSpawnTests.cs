@@ -112,6 +112,19 @@ public class ProcessSpawnTests : IAsyncLifetime
         return response.Result!.Value.GetProperty("sessionManagerId").GetString()!;
     }
 
+    /// <summary>A command line its desktop could not keep is refused at the start, not found missing after a reload.</summary>
+    [Fact]
+    public async Task Spawn_ACommandLineOverTheLimit_IsRefusedAtOnce()
+    {
+        var half = new string('A', LaunchLimits.MaxCommandLineChars / 2);
+
+        var reply = await _bridge.SendRequestAsync("process.spawn",
+            new { sessionManagerId = await CreateSessionManagerAsync(), command = "x", args = new[] { half, half } });
+
+        Assert.True(reply.IsError);
+        Assert.Equal("command-too-long", reply.Error!.Data!.Value.GetProperty("reason").GetString());
+    }
+
     /// <summary>
     /// Spawns a process via process.spawn and returns the response result.
     /// </summary>

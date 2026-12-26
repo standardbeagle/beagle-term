@@ -2,14 +2,17 @@
  * The words and the grouping of the page "All projects" and of the sidebar's line per project, pure. What waits for whom,
  * what runs and when it is likely done are the daemon's; this puts them into sentences and lists.
  */
-import { hostInText } from './host-name';
+import { ASKS_UNKNOWN, askText } from './ask-text';
+import { hostInText, hostLabelOf } from './host-name';
 import { capitalized, joined, least, plural } from './plan-words';
 import { compareNames, count, upTo } from './formats.svelte';
 import {
   ageText, emptyRefillsAt, isLate, likelyText, OLD_AFTER_MS, rangeText, refillOf, spanText, whenText, type PlanAccount, type PlanAttentionItem, type PlanMachine, type PlanOverview, type PlanPiece,
   type PlanProject, type PlanSource, type PlanTone
 } from './project-plan';
+import { waitingTerminals } from './project-summary';
 import type { OverviewCounts } from '$lib/types/project-plan';
+import type { ProjectView } from '$lib/types/project-summary';
 
 // ---- counts that are only the least there is --------------------------------------------------------------------------------
 
@@ -94,6 +97,13 @@ export function cautions(o: PlanOverview, sources: PlanSource[]): string[] {
   return out;
 }
 
+/** Every project that can be opened, by name: the overview's, and those that only a host's summary tells of. */
+export function projectsKnown(...lists: ReadonlyArray<ReadonlyArray<{ key: string; name: string }>>): Array<{ key: string; name: string }> {
+  const byKey = new Map<string, { key: string; name: string }>();
+  for (const { key, name } of lists.flat()) if (!byKey.has(key)) byKey.set(key, { key, name });
+  return [...byKey.values()].sort((a, b) => compareNames(a.name, b.name));
+}
+
 // ---- one thing that waits ------------------------------------------------------------------------------------------------
 
 /** What the button on it does. `null`: this window has nowhere to go with it. */
@@ -115,20 +125,37 @@ export const lastKnown = (hostLabel: string): string => `as last known, ${hostIn
 /** None of the project's hosts answers now, so nothing of it is known to be so still. */
 export const isAway = (p: PlanProject): boolean => p.parts.length > 0 && p.parts.every((x) => x.old);
 
+/** What it is and from whom: "Permission from auth", "Question in a plan". */
+export function attentionKind(i: PlanAttentionItem): string {
+  const kind = KIND_WORDS[i.kind] ?? capitalized(i.kind.replace(/-/g, ' '));
+  return i.owner ? `${kind} from ${i.owner.name}` : i.itemId !== null ? `${kind} in a plan` : kind;
+}
+
+/** What is said of a wait that a model read off a screen. */
+export const GUESSED = 'a guess from what its screen shows';
+
 /** `title`: its own words, after the project's name; `why`: what it is, from whom, for how long. */
 export function attentionWords(i: PlanAttentionItem, now: number, manyHosts = false): { who: string; title: string; why: string } {
-  const kind = KIND_WORDS[i.kind] ?? capitalized(i.kind.replace(/-/g, ' '));
   const long = now - i.since >= 60_000 ? spanText(now - i.since) : null;
   const why = [
-    i.owner ? `${kind} from ${i.owner.name}` : i.itemId !== null ? `${kind} in a plan` : kind,
+    attentionKind(i),
     ...(i.number !== null ? [`pull request #${i.number}`] : []),
     // Whether it still waits is not known of a silent host, so no time is counted on.
     i.old ? `since ${whenText(i.since, now)}` : long ? (ASKS.has(i.kind) ? `waiting ${long}` : `for ${long}`) : 'just now',
     ...(i.old ? [lastKnown(i.hostLabel)] : manyHosts && i.number === null ? [onHost([i.hostLabel])] : []),
-    ...(i.guess ? ['a guess from what its screen shows'] : []),
+    ...(i.guess ? [GUESSED] : []),
     ...(i.readAt !== null && now - i.readAt > OLD_AFTER_MS ? [`as read ${ageText(i.readAt, now)}`] : [])
   ].join(', ');
   return { who: i.project ?? i.owner?.name ?? 'No project', title: i.title, why };
+}
+
+/** The terminals that wait for the user, as the summary of a project tells them. */
+export function waitingTerminalsAsItems(view: ProjectView, now: number): PlanAttentionItem[] {
+  return waitingTerminals(view).map((t) => ({
+    kind: 'waiting', title: t.prompt?.question ?? askText(t.why?.detail) ?? ASKS_UNKNOWN, since: t.stateSinceMs ?? now, key: null, project: view.name, projectKey: view.key,
+    guess: false, noticeId: null, surfaceId: null, itemId: null, number: null, url: null, readAt: null, owner: { processId: t.processId, name: t.name, agent: t.agent },
+    hostKey: t.hostKey, hostLabel: hostLabelOf(t.hostKey, t.hostLabel)
+  }));
 }
 
 export function attentionAct(i: PlanAttentionItem): { act: AttentionAct; label: string } {
@@ -140,8 +167,14 @@ export function attentionAct(i: PlanAttentionItem): { act: AttentionAct; label: 
   return { act: null, label: '' };
 }
 
-/** One of a list, for `{#each}` and for what is said about a press. What only this window sees may have no time of its own. */
-export const attentionId = (i: PlanAttentionItem) => [i.hostKey, i.kind, i.projectKey, i.surfaceId, i.noticeId, i.itemId, i.number, i.owner?.processId, i.heldKey ?? i.since].join(' ');
+/**
+ * One of a list, for `{#each}` and for what is said about a press. What a terminal itself waits for is that terminal's one
+ * entry: its next question keeps the row, and with it what came of the last press. What only this window sees may have no time of its own.
+ */
+export function attentionId(i: PlanAttentionItem): string {
+  const ofTerminal = i.owner !== null && i.surfaceId === null && i.noticeId === null && i.number === null;
+  return [i.hostKey, i.kind, i.projectKey, i.surfaceId, i.noticeId, i.itemId, i.number, i.owner?.processId, i.heldKey, ofTerminal || i.heldKey ? null : i.since].join(' ');
+}
 
 /** What waits on this piece of work: its own pull requests, backlog items and terminals. */
 export function waitsOn(piece: PlanPiece, project: PlanProject, o: PlanOverview): PlanAttentionItem[] {

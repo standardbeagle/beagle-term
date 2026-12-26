@@ -18,7 +18,7 @@ public sealed class GitRpcHandlerTests
     {
         // 45 migrated legacy operations, the version probe, the 7 worktree/branch methods, the
         // task review inventory (changesSinceBase), and the rebase preview with its draft (history.*).
-        Assert.Equal(58, GitRpcHandler.AllMethods.Count);
+        Assert.Equal(62, GitRpcHandler.AllMethods.Count);
         Assert.Contains(GitCapabilityMethods.Dag, GitRpcHandler.AllMethods);
         Assert.Equal(GitRpcHandler.AllMethods.Count, GitRpcHandler.AllMethods.Distinct().Count());
         Assert.Contains(GitCapabilityMethods.Status, GitRpcHandler.AllMethods);
@@ -1372,6 +1372,64 @@ public sealed class GitRpcHandlerTests
             var result = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(child));
 
             Assert.Equal(HistoryPreviewRefusal.NoCommits, result.GetProperty("refusal").GetString());
+        }
+        finally { DeleteTree(root); }
+    }
+
+    [SkippableFact]
+    public async Task HistoryApply_DoesTheDraftOnScreen_ForgetsIt_AndGoesBack()
+    {
+        InstalledGit.SkipUnlessItPreviews();
+        Skip.IfNot(OperatingSystem.IsLinux(), "Apply is on for Linux only");
+        using var rootTmp = TestTempDir.Create("git-history-apply");
+        var root = rootTmp.Path;
+        try
+        {
+            InitGit(root);
+            RunGit(root, "config user.name T");
+            RunGit(root, "config user.email t@example.com");
+            RunGit(root, "config commit.gpgsign false");
+            foreach (var name in new[] { "base", "one", "two" }) RunGit(root, $"commit -q --allow-empty -m {name}");
+            var handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
+            async Task<JsonElement> Look() => await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(root, "HEAD~2"));
+            var before = await Look();
+            var branch = before.GetProperty("branch").GetString();
+            var head = before.GetProperty("head").GetString()!;
+            var ontoHash = before.GetProperty("ontoHash").GetString()!;
+            var hashes = before.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("hash").GetString()!).ToArray();
+            var saved = await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit,
+                new GitHistoryEditRequest(root, 0, "Other way round", [[hashes[1]], [hashes[0]]], [], branch));
+            var version = saved.GetProperty("draft").GetProperty("version").GetInt64();
+            var apply = new GitHistoryApplyRequest(root, head, ontoHash, version, ontoHash);
+
+            var stale = await InvokeAsync(handler, GitCapabilityMethods.HistoryApply, apply with { Version = version - 1 });
+            var applied = await InvokeAsync(handler, GitCapabilityMethods.HistoryApply, apply);
+            var after = await Look();
+            var list = await InvokeAsync(handler, GitCapabilityMethods.HistoryRestorePoints, new GitCwdRequest(root));
+            var back = await InvokeAsync(handler, GitCapabilityMethods.HistoryGoBack,
+                new GitHistoryGoBackRequest(root, applied.GetProperty("restorePoint").GetString()!, applied.GetProperty("after").GetString()!));
+
+            Assert.True(before.GetProperty("canApply").GetBoolean());
+            Assert.Equal(HistoryApplyRefusal.DraftChanged, stale.GetProperty("refusal").GetString());
+            Assert.Equal(["two", "one"], after.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("subject").GetString()));
+            Assert.Empty(after.GetProperty("draft").GetProperty("versions").EnumerateArray());
+            Assert.True(after.GetProperty("draft").GetProperty("version").GetInt64() > version);
+            var point = Assert.Single(list.GetProperty("points").EnumerateArray());
+            Assert.Equal((true, true, applied.GetProperty("restorePoint").GetString(), head),
+                (list.GetProperty("canGoBack").GetBoolean(), point.GetProperty("sameFiles").GetBoolean(),
+                    point.GetProperty("name").GetString(), point.GetProperty("hash").GetString()));
+            var forget = new GitHistoryForgetRequest(root, point.GetProperty("name").GetString()!, head);
+            // After going back every commit of it is on the branch again, so a number too low is none.
+            Assert.False((await InvokeAsync(handler, GitCapabilityMethods.HistoryForget, forget with { OnlyHere = -1 })).GetProperty("success").GetBoolean());
+            Assert.True((await InvokeAsync(handler, GitCapabilityMethods.HistoryForget, forget with { OnlyHere = 0 })).GetProperty("success").GetBoolean());
+            Assert.False((await InvokeAsync(handler, GitCapabilityMethods.HistoryForget, forget)).GetProperty("success").GetBoolean());
+            Assert.Equal(head, back.GetProperty("after").GetString());
+            Assert.Equal(head, (await Look()).GetProperty("head").GetString());
+            foreach (var bad in new[] { "HEAD", "--output=x" })
+            {
+                var refused = await DispatchAsync(handler, GitCapabilityMethods.HistoryApply, apply with { Head = bad }, CancellationToken.None);
+                Assert.Equal(-32602, refused.GetProperty("error").GetProperty("code").GetInt32());
+            }
         }
         finally { DeleteTree(root); }
     }

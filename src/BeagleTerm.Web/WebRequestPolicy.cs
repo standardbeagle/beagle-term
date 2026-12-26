@@ -115,7 +115,8 @@ internal sealed partial class WebRequestPolicy
     /// <summary>Sent on every response, refusals included. Never a CORS header.</summary>
     public static readonly IReadOnlyList<KeyValuePair<string, string>> SecurityHeaders =
     [
-        new("Content-Security-Policy", "default-src 'self'"),
+        // data: a picture written into a message. It is fetched from nowhere, and as an image nothing in it runs.
+        new("Content-Security-Policy", "default-src 'self'; img-src 'self' data:"),
         new("Referrer-Policy", "no-referrer"),
         new("X-Frame-Options", "DENY"),
         new("X-Content-Type-Options", "nosniff"),
@@ -124,5 +125,27 @@ internal sealed partial class WebRequestPolicy
         new("Cross-Origin-Resource-Policy", "same-origin"),
         // A page that opened the app keeps no hold of its window: it cannot send the tab elsewhere later, or close it.
         new("Cross-Origin-Opener-Policy", "same-origin"),
+    ];
+
+    /// <summary>The empty page a program's own page is drawn in (public/frame.html), framed by the app.</summary>
+    public const string FramePagePath = "/frame.html";
+
+    /// <summary>Whether a request path leads to that page's file, in any spelling (<c>//frame.html</c>; another case where files have none).</summary>
+    public static bool IsFramePage(string wwwroot, string path) => string.Equals(
+        Path.GetFullPath(Path.Combine(wwwroot, path.TrimStart('/'))),
+        Path.GetFullPath(Path.Combine(wwwroot, FramePagePath.TrimStart('/'))), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// What takes the place of <see cref="SecurityHeaders"/> on that one page, whoever asks for it: an origin of its own, scripts and
+    /// styles written into it, no network, no address but the app's around it. It holds nothing and reads no session; the program's page
+    /// reaches it over a channel from the app. The policy is the one the page carries itself.
+    /// </summary>
+    public static readonly IReadOnlyList<KeyValuePair<string, string>> FramePageHeaders =
+    [
+        new("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"),
+        new("Referrer-Policy", "no-referrer"),
+        new("X-Frame-Options", "SAMEORIGIN"),
+        new("X-Content-Type-Options", "nosniff"),
+        new("Cache-Control", "no-store"),
     ];
 }

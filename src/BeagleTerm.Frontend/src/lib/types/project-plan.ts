@@ -52,16 +52,22 @@ export interface WorkFinish {
 }
 
 /** What proves that a part belongs to its piece. */
-export type LinkProof = Word<'itself' | 'branch' | 'terminal' | 'pull-request' | 'backlog' | 'seen'>;
+export type LinkProof = Word<'itself' | 'branch' | 'terminal' | 'pull-request' | 'backlog' | 'seen' | 'user'>;
 
 export interface PieceTerminal { processId: string; name: string; agent: string | null; state: string; startedAt: number; by: LinkProof }
 export interface PieceEarlierAgent {
   processId: string; name: string; agent: string; now: Word<'ended' | 'quit' | 'left'>;
   firstSeenAt: number; lastSeenAt: number; by: LinkProof;
 }
-export interface PieceBacklogItem { id: string; title: string; state: string; priority: string; by: LinkProof }
+/** `processId`: the terminal it runs in, which is one part with it. */
+export interface PieceBacklogItem { id: string; title: string; state: string; priority: string; by: LinkProof; processId: string | null }
 export interface PieceIssue { number: number; title: string; url: string | null; by: LinkProof }
 export interface PieceTask { id: string; title: string | null; status: string | null; by: LinkProof }
+
+/** The user's word on whether `part` (`pr:`, `item:`, `terminal:` or `task:` and an id) belongs to `piece`. Kept on one host. */
+export interface WorkCorrection { part: string; piece: string; belongs: boolean; at: number; version: string }
+/** What `piece:correct` did. */
+export interface WorkCorrectionChange { set: WorkCorrection | null; removed: WorkCorrection[] }
 
 export interface WorkPiece {
   id: string;
@@ -86,6 +92,8 @@ export interface WorkPiece {
   goal: WorkGoal | null;
   /** The user's last choice of a goal for it, by its version; there too where they chose none. Null: nobody chose. */
   goalChoice: string | null;
+  /** What the user corrected about its parts, on what they took away too. */
+  corrections: WorkCorrection[];
   /** The goals agents suggested for it, which the user has not answered. */
   suggestions: GoalSuggestion[];
 }
@@ -103,7 +111,7 @@ export interface WorkLate {
   milestone: string | null;
   /** By `date`: the goal whose day it is, where it is a goal's and not a milestone's. */
   goal: string | null;
-  missing: Word<'too-few-merged' | 'start-unknown' | 'start-not-read'> | null;
+  missing: Word<'too-few-merged' | 'merged-not-read' | 'start-unknown' | 'start-not-read'> | null;
   /** How long at least an agent on it waited for the user. Part of the time it has been open, and not taken off. */
   waitedMs: number | null;
   /** It closes more issues than were read: one of the others may have an earlier date. */

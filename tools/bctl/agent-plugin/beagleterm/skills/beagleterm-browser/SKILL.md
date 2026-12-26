@@ -1,6 +1,6 @@
 ---
 name: beagleterm-browser
-description: Show the user a web page from any BeagleTerm host - a dev server, a preview build, docs, a report page, a login or OAuth flow - in their own browser or in a browser panel inside the BeagleTerm window, with a remote localhost port forwarded automatically, then drive that panel (snapshot, click, type, eval, console, network) or watch its console, errors, network and navigations as they happen. Use when you started a dev server or preview and want the user to see it, are about to print "open http://localhost:5173" or ask the user to copy a URL, need a sign-in page opened, or want to test or debug a page in the window's browser panel.
+description: Show the user a web page from any BeagleTerm host - a dev server, a preview build, docs, a login or OAuth flow - in their own browser or in a browser panel inside the BeagleTerm window, with a remote localhost port forwarded automatically, then drive that panel (snapshot, click, type, eval, console, network) or watch its console, errors, network and navigations as they happen. Use when you started a dev server or preview and want the user to see it, are about to print "open http://localhost:5173" or ask the user to copy a URL, need a sign-in page opened, or want to test or debug a page in the window's browser panel.
 ---
 
 # Pages, the user's browser and browser panels
@@ -14,6 +14,9 @@ After: `bctl open http://localhost:5173` (or `--panel` to put it beside your ter
 it, MCP `ui {domain: "browser", cmd: "open", args: {url: "http://localhost:5173"}}`). The port is
 forwarded and the page opens where the user reads. Then watch its console instead of asking the user
 what it shows.
+
+This is for live web apps and sites. A report or design page you wrote as an HTML file goes to the panel
+with `notice_post {html_file}` (beagleterm-notices): never start a server for it.
 
 ## Start a project's dev server
 

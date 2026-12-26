@@ -17,13 +17,14 @@ Tests use `http://127.0.0.1:<port>` directly. Every rule below holds for both.
 | `/` | `302` to `/m/` |
 | `/m`, `/m/` | `mobile.html` from the wwwroot (W4 builds it; 404 until it exists) |
 | `/pair` | `pair.html` (W3): reads the code from `location.hash` (`#c=<code>`), pairs, then goes to `/m/` |
+| `/frame.html` | the empty page a program's page is drawn in ([surfaces](../../features/surfaces.md), Frames), with headers of its own |
 | `/assets/*`, other static files | the built frontend, as in W2 |
 | `/api/*` | §2 |
 | `/ws` | §3 |
 | `/session-file`, `/plugins/*` | always 404 |
 
-Headers on every response (W2): `Content-Security-Policy: default-src 'self'`, `Referrer-Policy: no-referrer`,
-`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`. **No CORS header, ever.**
+Headers on every response but `/frame.html` (W2): `Content-Security-Policy: default-src 'self'; img-src 'self' data:`,
+`Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`. **No CORS header, ever.**
 Under that CSP a page may not use inline `<script>`, inline `<style>`, or `style="…"` attributes set from markup
 (the CSSOM, `el.style.x = …`, is allowed). `connect-src` falls back to `'self'`, which covers same-host `wss:`.
 
@@ -102,7 +103,7 @@ private key is a non-extractable `CryptoKey`. To get a session:
 - `401 bad-signature` | `401 unknown-device` | `401 bad-nonce` (unknown, used or expired: ask for a new one).
 
 **`GET /api/session`** (the cookie rides along) → `200 { "deviceId", "label", "scopes", "expiresAt",
-"mayMovePlan" }` or `401 no-session`. `mayMovePlan` says whether the device gate lets this device send `plan:move` (the `agents` scope). A cookie is bound to its device: a revoked device's cookie stops working at once.
+"mayMovePlan", "mayAnswerPrompt" }` or `401 no-session`. `mayMovePlan` says whether the device gate lets this device send `plan:move` (the `agents` scope), and `mayAnswerPrompt` the same for `project:answerPrompt` (the `respond` scope). A cookie is bound to its device: a revoked device's cookie stops working at once.
 
 **`POST /api/session/end`** → `204`, the session is dropped and the cookie cleared.
 
@@ -252,6 +253,7 @@ refused whatever the device's scopes.
 | `process:listActivity` `{ needsInput? }` | every live terminal's activity now (§3.4); display fields only, no pid or command line |
 | `process:messages` `{ processId }` | the messages waiting unread in a terminal's mailbox, to look at; it cannot take one. Its reply goes to the asking socket only |
 | `surface:list`, `surface:listArchive`, `surface:getArchived` | agents' surfaces |
+| `page:read` `{ hash, offset }` | one part of a page a surface or a post shows |
 | `notice:list`, `notice:get`, `post:list`, `post:get`, `project:list` | the notice queue |
 | `screen:watch` `{ processId, sessionManagerId? }`, `screen:unwatch` `{ watchId }` | W5: a terminal's screen, read-only (§3.6) |
 | `backlog:list` `{ project?, sessionManagerId? }` | a host's agent backlog (queued, starting, running), and subscribes to its `backlog:*` pushes |

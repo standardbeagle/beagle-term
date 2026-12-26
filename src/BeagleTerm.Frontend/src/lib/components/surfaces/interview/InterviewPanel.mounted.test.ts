@@ -18,9 +18,9 @@ vi.mock('$lib/utils/markdown-renderer.svelte', () => ({
 
 import { mount, unmount, tick, flushSync } from 'svelte';
 import SurfaceStrip from '../SurfaceStrip.svelte';
-import InterviewPopup from './InterviewPopup.svelte';
+import NoticeColumn from '$lib/components/NoticeColumn.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
-import { interviewPopup } from '$lib/stores/interview-popup.svelte';
+import { noticeColumn, surfaceItemKey } from '$lib/stores/notice-column.svelte';
 import { interviewState } from './interview-state.svelte';
 import { performInboxAct } from '$lib/utils/inbox-open';
 
@@ -60,14 +60,14 @@ async function render(): Promise<HTMLElement> {
   const layer = document.createElement('div');
   host.append(pane, layer);
   mounts.push(mount(SurfaceStrip, { target: pane, props: { processId: 'p1' } }) as Record<string, unknown>);
-  mounts.push(mount(InterviewPopup, { target: layer }) as Record<string, unknown>);
+  mounts.push(mount(NoticeColumn, { target: layer }) as Record<string, unknown>);
   await settle();
   return host;
 }
 
 const $ = <T extends Element = HTMLElement>(sel: string) => document.querySelector<T>(sel);
 const chip = () => $<HTMLButtonElement>('.pane [data-testid="interview-chip"]');
-const popup = () => $('[data-testid="interview-popup"]');
+const popup = () => $('[data-testid="notice-column"]');
 const dismissCalls = () => mockTryRequest.mock.calls.filter((c) => c[0] === 'surface:dismiss');
 
 async function type(el: Element | null, value: string) {
@@ -79,7 +79,7 @@ async function type(el: Element | null, value: string) {
 
 beforeEach(() => {
   surfaces.reset();
-  interviewPopup.reset();
+  noticeColumn.reset();
   interviewState.reset();
   mockTryRequest.mockReset();
   mockTryRequest.mockResolvedValue({ ok: true, value: {} });
@@ -91,7 +91,7 @@ afterEach(() => {
   host = null;
 });
 
-describe('interview popup', () => {
+describe('an interview of a host from before posts, in the panel', () => {
   it('draws nothing of the interview in the pane: a button there, the other panels as before', async () => {
     surfaces.changed({ sessionId: 'sm', surface: interview() });
     surfaces.changed({ sessionId: 'sm', surface: note });
@@ -105,21 +105,19 @@ describe('interview popup', () => {
     expect(popup()).toBeNull();
   });
 
-  it('the button opens the popup, focus moves in, and Esc closes it without dismissing; focus returns', async () => {
+  it('the button opens the panel, focus moves in, and Esc closes it without dismissing; focus returns', async () => {
     surfaces.changed({ sessionId: 'sm', surface: interview() });
     await render();
     chip()!.focus();
     chip()!.click();
     await settle();
     expect(popup()).not.toBeNull();
-    expect(popup()!.getAttribute('role')).toBe('dialog');
-    expect(popup()!.getAttribute('aria-modal')).toBe('true');
     expect(chip()!.getAttribute('aria-expanded')).toBe('true');
     await vi.waitFor(() => expect(popup()!.querySelector('section[data-question="name"] textarea')).not.toBeNull());
     await settle();
     expect(popup()!.contains(document.activeElement)).toBe(true);
 
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     await settle();
     expect(popup()).toBeNull();
     expect(dismissCalls()).toHaveLength(0);
@@ -127,30 +125,15 @@ describe('interview popup', () => {
     expect(document.activeElement).toBe(chip());
   });
 
-  it('the backdrop and the × close it too, and neither dismisses', async () => {
+  it('the × closes it too, and does not dismiss', async () => {
     surfaces.changed({ sessionId: 'sm', surface: interview() });
     await render();
     chip()!.click();
     await settle();
-    $<HTMLElement>('[data-testid="interview-popup-backdrop"]')!.click();
-    await settle();
-    expect(popup()).toBeNull();
-    chip()!.click();
-    await settle();
-    $<HTMLButtonElement>('[data-testid="interview-popup-close"]')!.click();
+    $<HTMLButtonElement>('[data-testid="notice-column-close"]')!.click();
     await settle();
     expect(popup()).toBeNull();
     expect(dismissCalls()).toHaveLength(0);
-  });
-
-  it('a click inside the dialog does not close it', async () => {
-    surfaces.changed({ sessionId: 'sm', surface: interview() });
-    await render();
-    chip()!.click();
-    await settle();
-    popup()!.click();
-    await settle();
-    expect(popup()).not.toBeNull();
   });
 
   it('what was typed survives closing and reopening, and the button counts it', async () => {
@@ -160,7 +143,7 @@ describe('interview popup', () => {
     await settle();
     await vi.waitFor(() => expect(popup()!.querySelector('section[data-question="name"] textarea')).not.toBeNull());
     await type(popup()!.querySelector('section[data-question="name"] textarea'), 'Beagle');
-    $<HTMLButtonElement>('[data-testid="interview-popup-close"]')!.click();
+    $<HTMLButtonElement>('[data-testid="notice-column-close"]')!.click();
     await settle();
     expect(chip()!.textContent).toContain('1 to answer');
     chip()!.click();
@@ -169,19 +152,19 @@ describe('interview popup', () => {
     expect(popup()!.querySelector<HTMLTextAreaElement>('section[data-question="name"] textarea')!.value).toBe('Beagle');
   });
 
-  it('Dismiss is the explicit removal: the emitter is told and the popup goes with the surface', async () => {
+  it('Dismiss is the explicit removal: the emitter is told and the panel goes with the surface', async () => {
     surfaces.changed({ sessionId: 'sm', surface: interview() });
     await render();
     chip()!.click();
     await settle();
-    $<HTMLButtonElement>('[data-testid="interview-popup-dismiss"]')!.click();
+    $<HTMLButtonElement>('[data-testid="notice-column-dismiss"]')!.click();
     await settle();
     expect(dismissCalls()).toHaveLength(1);
     expect(popup()).toBeNull();
-    expect(interviewPopup.target).toBeNull();
+    expect(noticeColumn.isOpen).toBe(false);
   });
 
-  it('a new round changes the button and never opens the popup by itself', async () => {
+  it('a new round changes the button and never opens the panel by itself', async () => {
     surfaces.changed({ sessionId: 'sm', surface: interview() });
     await render();
     surfaces.changed({ sessionId: 'sm', surface: interview({ seq: 2 }, {
@@ -212,22 +195,98 @@ describe('interview popup', () => {
     expect(chip()!.dataset.tone).toBe('waiting');
   });
 
-  it("the Inbox's Answer opens the popup directly", async () => {
+  const choice = { questions: [{ id: 'look', title: 'Which look?', kind: 'choice', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }] };
+  const actCalls = () => mockTryRequest.mock.calls.filter((c) => c[0] === 'surface:action');
+  const inPanel = (label: string) =>
+    [...popup()!.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === label);
+  /** Marked by its host as waiting for the user: only then does the panel take its keys as a question's. */
+  const waits = { review: { state: 'pending', since: '2026-01-01T00:00:00Z' } };
+  const enter = () => new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+
+  it('Enter in the panel confirms no summary: only its own button does', async () => {
+    surfaces.changed({ sessionId: 'sm', surface: interview(waits, {
+      status: 'summary', questions: [], summary: { items: [{ id: 's1', text: 'Postgres' }] }
+    }) });
+    await render();
+    chip()!.click();
+    await vi.waitFor(async () => { await settle(); expect(inPanel('Looks right')?.disabled).toBe(false); });
+    expect(popup()!.dataset.asking).toBe('true');
+    popup()!.focus(); // not in a field of the summary, where Enter is a new line
+    expect(document.activeElement).toBe(popup());
+    popup()!.dispatchEvent(enter());
+    await settle();
+    expect(actCalls()).toHaveLength(0);
+    inPanel('Looks right')!.click();
+    await settle();
+    expect(actCalls()).toHaveLength(1);
+  });
+
+  it('Enter on an option is left to that option, and presses no other', async () => {
+    surfaces.changed({ sessionId: 'sm', surface: interview(waits, choice) });
+    await render();
+    chip()!.click();
+    const option = (id: string) => popup()!.querySelector<HTMLButtonElement>(`button[data-option="${id}"]`);
+    await vi.waitFor(async () => { await settle(); expect(option('b')).not.toBeNull(); });
+    expect(popup()!.dataset.asking).toBe('true');
+    option('b')!.focus();
+    const press = enter();
+    option('b')!.dispatchEvent(press);
+    await settle();
+    expect(press.defaultPrevented, "the browser's own press of the focused button").toBe(false);
+    expect(option('a')!.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('a refusal goes with its round, and one that comes after the next round says what it was about', async () => {
+    const round = (n: number) => interview({ seq: n }, { round: n, questions: [{ id: `q${n}`, title: `Question ${n}`, kind: 'text' }] });
+    const show = async (n: number) => {
+      surfaces.changed({ sessionId: 'sm', surface: round(n) });
+      await vi.waitFor(async () => { await settle(); expect(popup()!.querySelector(`section[data-question="q${n}"]`)).not.toBeNull(); });
+    };
+    const refusal = (message: string) => ({ ok: false, error: { message, payload: {} } });
+    const alerts = () => [...popup()!.querySelectorAll('[role="alert"]')].map((e) => e.textContent);
+    surfaces.changed({ sessionId: 'sm', surface: round(1) });
+    await render();
+    chip()!.click();
+    await show(1);
+    mockTryRequest.mockResolvedValueOnce(refusal('Not now.'));
+    inPanel('End interview')!.click();
+    await settle();
+    expect(alerts()).toEqual(['Not now.']);
+    await show(2);
+    expect(alerts()).toEqual([]);
+
+    let answer!: (outcome: unknown) => void;
+    mockTryRequest.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    inPanel('End interview')!.click();
+    await show(3);
+    answer(refusal('Too late.'));
+    await settle();
+    expect(alerts()).toEqual(['About the step before this one: Too late.']);
+    expect(inPanel('End interview')!.disabled).toBe(false);
+    // Silence is not a refusal: nobody knows whether that step arrived.
+    mockTryRequest.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    inPanel('End interview')!.click();
+    await show(4);
+    answer({ ok: false, error: { code: 'timeout', message: 'timed out', payload: undefined } });
+    await settle();
+    expect(alerts()).toEqual(['About the step before this one: Its computer has not confirmed it, so it may or may not have arrived']);
+  });
+
+  it("the Inbox's Answer opens the panel directly", async () => {
     surfaces.changed({ sessionId: 'sm', surface: interview() });
     await render();
     performInboxAct({ act: 'answer-interview', ownerProcessId: 'p1', surfaceId: 'iv-1' });
     await settle();
     expect(popup()).not.toBeNull();
-    expect(popup()!.dataset.surfaceId).toBe('iv-1');
+    expect(popup()!.dataset.itemKey).toBe(surfaceItemKey({ ownerProcessId: 'p1', id: 'iv-1' }));
   });
 
-  it('a Review row for an interview opens the popup instead of looking for a card', async () => {
+  it('a Review row for an interview opens the panel too', async () => {
     surfaces.changed({ sessionId: 'sm', surface: interview() });
     await render();
     performInboxAct({ act: 'open-review', ref: null, ownerProcessId: 'p1', surfaceId: 'iv-1' });
     await settle();
     expect(popup()).not.toBeNull();
-    expect(surfaces.focusRequest).toBeNull();
   });
 
   it('closes when the agent takes the interview away', async () => {
@@ -238,6 +297,6 @@ describe('interview popup', () => {
     surfaces.removed({ sessionId: 'sm', ownerProcessId: 'p1', id: 'iv-1' });
     await settle();
     expect(popup()).toBeNull();
-    expect(interviewPopup.target).toBeNull();
+    expect(noticeColumn.isOpen).toBe(false);
   });
 });

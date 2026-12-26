@@ -44,7 +44,7 @@
   }
 </script>
 
-<BottomSheet title="Files" {onclose} testid="mobile-files-sheet">
+<BottomSheet title="Files" {onclose} testid="mobile-files-sheet" padded>
   {#if !files.allowed}
     <p class="muted" data-testid="mobile-files-off">
       This phone may not transfer files. Turn on “Transfer files” for it in BeagleTerm › Settings › Remote access on your

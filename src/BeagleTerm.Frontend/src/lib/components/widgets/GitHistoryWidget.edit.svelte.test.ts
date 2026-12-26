@@ -54,6 +54,13 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
   const h = {
     state,
     calls: [] as string[],
+    sent: [] as [string, Record<string, unknown>][],
+    head: 'h1',
+    files: 0,
+    canApply: true,
+    /** What Apply and going back answer instead of doing it. */
+    refuse: null as string | null,
+    earlier: commits,
     failNext: false,
     /** Hold every answer until `go`. */
     hold() { const gate = new Promise<void>((r) => { release = r; }); h.gate = gate; },
@@ -64,7 +71,8 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     preview() {
       const now: Omit<Version, 'name'> = state.at ? state.versions[state.at - 1] : { steps: commits.map(([hash]) => [hash]), dropped: [] };
       return {
-        branch: 'feature', onto: 'main', mergeBase: '0'.repeat(40), newOnBase: 1, commitCount: commits.length, files: [], fileCount: 0,
+        branch: 'feature', onto: 'main', mergeBase: '0'.repeat(40), newOnBase: 1, commitCount: commits.length, files: [], fileCount: h.files,
+        head: h.head, ontoHash: 'base', canApply: h.canApply,
         rows: commits.map(([hash, subject]) => ({
           hash, subject, message: `${subject}\n\nWhy.`, author: 'A', outcome: now.dropped.includes(hash) ? 'dropped' : 'replayed', conflictFiles: [], branches: [], onRemote: false,
         })),
@@ -73,9 +81,22 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     },
     async call(method: string, p: Record<string, any>) {
       h.calls.push(method);
+      h.sent.push([method, p]);
       await h.gate;
       if (h.failNext) { h.failNext = false; return { ok: false, error: { code: 'x', message: 'Git command failed' } }; }
       if (method === 'git:historyPreview') return { ok: true, value: h.preview() };
+      if (method === 'git:historyApply' || method === 'git:historyGoBack') {
+        if (h.refuse) return { ok: true, value: { refusal: h.refuse, branch: 'feature' } };
+        const before = h.head;
+        h.head = method === 'git:historyApply' ? 'h2' : 'h1';
+        const commitsBefore = commits.length;
+        if (method === 'git:historyApply') {
+          h.earlier = commits;
+          commits = state.versions[state.at - 1].steps.map(([hash]) => [hash, 'Applied']);
+          Object.assign(state, { version: state.version + 1, at: 0, versions: [] });
+        } else commits = h.earlier;
+        return { ok: true, value: { branch: 'feature', before, after: h.head, restorePoint: `refs/${before}`, commitsBefore, commitsAfter: commits.length } };
+      }
       const accepted = p.version === state.version;
       if (accepted && method === 'git:historyEdit') h.save({ name: p.name, steps: p.steps, dropped: p.dropped, messages: p.messages });
       else if (accepted) { state.at = p.at; state.version++; }
@@ -449,5 +470,84 @@ describe('editing in GitHistoryWidget', () => {
     press('z', { ctrlKey: true });
     await tick();
     expect(h.calls.filter((c) => c !== 'git:branches')).toEqual([]);
+  });
+});
+
+describe('Apply in GitHistoryWidget', () => {
+  const applyButton = () => host!.querySelector<HTMLButtonElement>('.apply button')!;
+  const text = () => host!.textContent!.replace(/\s+/g, ' ');
+  async function fold(h: ReturnType<typeof fakeHost>) {
+    render(h);
+    after()[0].focus();
+    press('f');
+    await settled();
+  }
+
+  it('applies the result on screen, starts again from the new commits, and goes back', async () => {
+    const h = fakeHost();
+    await fold(h);
+    const version = h.state.version;
+    expect(applyButton().textContent).toBe('Apply: 3 commits become 2');
+    applyButton().click();
+    await waitFor(() => text().includes('Applied to feature: 3 commits became 2.'), 'the outcome');
+    await settled();
+    expect(h.sent.find(([m]) => m === 'git:historyApply')![1]).toEqual({ head: 'h1', ontoHash: 'base', version, onto: 'main' });
+    // The saved plan was for commits that are gone: the view must not hold on to it.
+    expect(subjects()).toEqual(['Applied', 'Applied']);
+    expect(host!.querySelector('.versions')).toBeNull();
+
+    button('Go back to the earlier commits').click();
+    await waitFor(() => text().includes('feature is back on its earlier commits.'), 'the way back');
+    expect(h.sent.find(([m]) => m === 'git:historyGoBack')![1]).toEqual({ restorePoint: 'refs/h1', head: 'h2' });
+    await settled();
+    expect(subjects()).toEqual(['Explain it', 'Sort list', 'Add filter']);
+    expect(button('Apply it again').disabled).toBe(false);
+  });
+
+  it('says why nothing was applied, and shows the branch as it is now', async () => {
+    const h = fakeHost();
+    await fold(h);
+    h.refuse = 'branch-moved';
+    const before = h.calls.filter((m) => m === 'git:historyPreview').length;
+    applyButton().click();
+    await waitFor(() => !!host!.querySelector('[role=alert]'), 'the reason');
+    expect(text()).toContain('Your branch has changed since this was worked out.');
+    expect(h.calls.filter((m) => m === 'git:historyPreview').length).toBe(before + 1);
+  });
+
+  it('does not go back over newer commits', async () => {
+    const h = fakeHost();
+    await fold(h);
+    applyButton().click();
+    await waitFor(() => !!button('Go back to the earlier commits'), 'the outcome');
+    await settled();
+    expect(button('Go back to the earlier commits').disabled).toBe(false);
+    h.head = 'h3';
+    after()[0].focus();
+    press('j', { altKey: true, code: 'KeyJ' });
+    await settled();
+    expect(button('Go back to the earlier commits').disabled).toBe(true);
+  });
+
+  it.each([
+    ['files would change', (h: ReturnType<typeof fakeHost>) => { h.files = 2; }, 'This would change 2 files on disk, which Apply cannot do yet. To only tidy up your commits, choose “Where it started”.'],
+    ['the host cannot', (h: ReturnType<typeof fakeHost>) => { h.canApply = false; }, 'Apply does not work on this host yet.'],
+  ])('is off with the reason when %s', async (_what, change, why) => {
+    const h = fakeHost();
+    change(h);
+    await fold(h);
+    expect(applyButton().disabled).toBe(true);
+    expect(text()).toContain(why);
+  });
+
+  it('waits for a message that is being written', async () => {
+    const h = fakeHost();
+    await fold(h);
+    press('r');
+    await waitFor(() => !!host!.querySelector('textarea'), 'the message field');
+    expect(applyButton().disabled).toBe(true);
+    button('Cancel').click();
+    await tick();
+    expect(applyButton().disabled).toBe(false);
   });
 });

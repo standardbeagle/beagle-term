@@ -376,8 +376,8 @@ export function renderSurfaceMarkdown(content: string): string {
 }
 
 /**
- * Puts each table in its own horizontal scroller (`.md-table`), so a table wider than the pane
- * scrolls by itself while the text around it keeps its measure. Runs on sanitized output, where a
+ * Puts each table in a box of its own (`.md-table`), so a table may be wider than the text around it, which
+ * keeps its measure. Runs on sanitized output, where a
  * `<table` can only be one markdown drew: raw HTML was escaped to text before it got here.
  */
 export function wrapTables(html: string): string {

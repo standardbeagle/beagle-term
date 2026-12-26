@@ -25,6 +25,26 @@ func TestReportEnvResolvesSelfAndIgnoresEmpty(t *testing.T) {
 	}
 }
 
+func TestAnOperationSaysThatAnAgentStartedIt(t *testing.T) {
+	for _, v := range append([]string{startedByEnv}, agentVars...) {
+		t.Setenv(v, "")
+	}
+	if inAgent() || byAgent(nil, inAgent()) != nil {
+		t.Fatal("a person's command must not be marked as an agent's")
+	}
+	for name, value := range map[string]string{"CLAUDECODE": "1", "CODEX_THREAD_ID": "t1", startedByEnv: "agent"} {
+		t.Setenv(name, value)
+		if !inAgent() {
+			t.Fatalf("%s must mark an agent", name)
+		}
+		t.Setenv(name, "")
+	}
+	env := byAgent(reportEnv("p1"), true)
+	if env[startedByEnv] != "agent" || env[reportToEnv] != "p1" {
+		t.Fatalf("env %v", env)
+	}
+}
+
 func TestLinkLineOnlySpeaksForInterruptingStatesAndIsSanitized(t *testing.T) {
 	if linkLine("working", "x", "c") != "" {
 		t.Fatal("working must stay quiet")

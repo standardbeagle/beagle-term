@@ -78,6 +78,14 @@ internal sealed record PostSurface(string Id, string Kind, string Placement, Jso
     /// <summary>Whether <paramref name="other"/> shows the same, wherever it is placed.</summary>
     internal bool Shows(PostSurface other) => Kind == other.Kind && PageHash == other.PageHash
         && Data.GetRawText() == other.Data.GetRawText() && Actions.GetRawText() == other.Actions.GetRawText();
+
+    /// <summary>
+    /// Whether it has a page to read. A surface the window draws itself (<c>data.app</c>) also sends one, for the builds that cannot:
+    /// that is none, a report beside it (<c>data.report</c>) is.
+    /// </summary>
+    internal bool HasPageToRead => PageHash is not null && !(Data.ValueKind == JsonValueKind.Object
+        && Data.TryGetProperty("app", out var app) && app.ValueKind == JsonValueKind.String
+        && !(Data.TryGetProperty("report", out var report) && report.ValueKind == JsonValueKind.True));
 }
 
 /// <summary>
@@ -141,7 +149,8 @@ internal sealed record Post(
     ProgramQuestion.PostRound? Round = null,
     string? Scope = null,
     string? Demand = null,
-    DateTime? PostedAt = null)
+    DateTime? PostedAt = null,
+    bool Standing = false)
 {
     /// <summary>
     /// When the user took it off their lists without answering ("Mark read", "Clear"). Unlike <see cref="ReadAt"/>, which opening it
@@ -168,6 +177,12 @@ internal sealed record Post(
     /// from before it was kept.
     /// </summary>
     public DateTime? PostedAt { get; init; } = PostedAt;
+
+    /// <summary>
+    /// It says how things are, and its poster looks again at every start. Dismissed by the user it is kept, closed, as a post that asked
+    /// is: the poster finds it and does not say the same again. Withdrawn it goes, for it is no longer so.
+    /// </summary>
+    public bool Standing { get; init; } = Standing;
 
     /// <summary>The terminal it is about, when its poster named one; null: the poster's own.</summary>
     public PostTerminal? Terminal { get; init; }
@@ -230,11 +245,13 @@ internal sealed record Post(
     {
         if (ReferenceEquals(this, asked)) return true;
         if (State != asked.State || (Asks && Resolved is null != asked.Resolved is null)) return false;
-        return Said(this) == Said(asked);
+        // The page is compared by itself: it can be 16 MB, and need not be written out twice to see it is the same.
+        return Html == asked.Html && Said(this) == Said(asked);
 
         string Said(Post p) => JsonSerializer.Serialize(p with
         {
-            From = asked.From, ReadAt = null, ClearedAt = null, UpdatedAt = default, PostedAt = null, Pressed = null, Resolved = null, DismissedAt = null,
+            Html = null, From = asked.From, ReadAt = null, ClearedAt = null, UpdatedAt = default, PostedAt = null, Pressed = null, Resolved = null,
+            DismissedAt = null,
             Terminal = null, Actions = [.. p.Actions.Select(a => a.Effect.StartsWith(TerminalReference.Effect, StringComparison.Ordinal) ? a with { Effect = TerminalReference.Effect } : a)],
             Answer = null, Cwd = null, Repo = null, Routing = null, AskedBefore = null,
             Surface = p.Surface is null ? null : p.Surface with { Placement = "" },
@@ -245,9 +262,26 @@ internal sealed record Post(
         }, PostStore.Json);
     }
 
+    private sealed record PageFacts(string Hash, int Bytes);
+    /// <summary>By the page's own string, so a post copied with a new state does not hash 16 MB again, and one with a new page does.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<string, PageFacts> Facts = [];
+    private static PageFacts FactsOf(string html) => Facts.GetValue(html, static h =>
+    {
+        var utf8 = Encoding.UTF8.GetBytes(h);
+        return new PageFacts(Pages.PageUploads.HashOf(utf8), utf8.Length);
+    });
+
+    /// <summary>SHA-256 of <see cref="Html"/>: what a window asks for the page by (<c>page.read</c>).</summary>
+    [JsonIgnore]
+    public string? HtmlHash => Html is null ? null : FactsOf(Html).Hash;
+
+    /// <summary>The size of <see cref="Html"/> in UTF-8 bytes.</summary>
+    [JsonIgnore]
+    public int HtmlBytes => Html is null ? 0 : FactsOf(Html).Bytes;
+
     /// <summary>What it costs the store's byte bound (a surface's page is counted once per page, by the store).</summary>
     [JsonIgnore]
-    public int Bytes => Encoding.UTF8.GetByteCount(Body ?? "") + Encoding.UTF8.GetByteCount(Html ?? "")
+    public int Bytes => Encoding.UTF8.GetByteCount(Body ?? "") + HtmlBytes
         + Encoding.UTF8.GetByteCount(Title ?? "") + Encoding.UTF8.GetByteCount(Summary ?? "")
         + (Ask?.Options.Sum(o => o.Bytes) ?? 0)
         + (Surface is { } s ? Encoding.UTF8.GetByteCount(s.Data.GetRawText()) + Encoding.UTF8.GetByteCount(s.Actions.GetRawText()) : 0)

@@ -263,12 +263,15 @@ internal static partial class DeviceGate
             "process:listActivity",
             // What waits unread in a terminal's mailbox, to look at; it cannot take one (the daemon's msg.waiting).
             "process:messages",
-            "surface:list", "surface:listArchive", "surface:getArchived",
+            "surface:list", "surface:listArchive", "surface:getArchived", "page:read",
             "notice:list", "notice:get", "post:list", "post:get", "project:list",
             // The project view's data (each host's project.summary), for the mobile project screen.
             "project:summary",
             // The planning pages' reads. Making a move (plan:move) is the agents scope's.
-            "plan:overview", "plan:attention", "plan:work", "plan:machines", "plan:accounts", "plan:backlog",
+            "plan:overview", "plan:attention", "plan:work", "plan:machines", "plan:accounts", "plan:backlog", "plan:fit",
+            // The user's goals to look at. No scope lists a change of one (goal:create, edit, delete, restore, link, unlink, take, refuse):
+            // those are made in the window on the user's computer, and the daemon takes them from no other.
+            "goal:list", "goal:history",
             // What the user gave for a host that is away, and what became of it (answers only: the daemon gives a phone no settings).
             "delivery:given",
         }.Concat(RemoteHostReads).Concat(TerminalViewReads).Concat(BacklogReads).Concat(PromptReads).Concat(AddonReads)
@@ -287,6 +290,8 @@ internal static partial class DeviceGate
             // Reading an agent's ended turn (the inbox's "Finished its turn" row): the same clear the desktop window
             // makes, so a row cleared on the phone is gone there too and after a reload. It changes no terminal.
             "process:settle-outcome",
+            // A localhost link a terminal printed: the phone cannot reach it, the window at the computer opens it (RefuseOpenUrl).
+            "process:open-url",
             // Clearing a terminal's ask, or ignoring the terminal, as the desktop window does. It answers and changes no terminal.
             "process:set-attention",
         }.Concat(AgentInput).ToFrozenSet(StringComparer.Ordinal),
@@ -318,6 +323,7 @@ internal static partial class DeviceGate
             if (id is null || id.StartsWith(DaemonQuestionNamespace, StringComparison.Ordinal)) return "approve";
         }
         if (type == "backlog:add") return RefuseAgentStart(payload);
+        if (type == "process:open-url") return RefuseOpenUrl(payload);
         if (type == "plan:move") return RefuseMove(payload);
         if (BacklogReady.Contains(type))
             return payload.ValueKind == JsonValueKind.Object && payload.EnumerateObject().All(f => BacklogReadyFields.Contains(f.Name)) ? null : "agents";
@@ -325,6 +331,20 @@ internal static partial class DeviceGate
         if (FileEdit.Contains(type) && !scopes.Contains(Terminal)) return "scope";
         if (type is "chat:start" or "chat:resume") return RefuseChatStart(scopes, type, payload);
         return null;
+    }
+
+    /// <summary>
+    /// A device's <c>process:open-url</c> names the terminal the link is from and a page on that terminal's own computer: any other
+    /// page the device opens itself.
+    /// </summary>
+    private static string? RefuseOpenUrl(JsonElement payload)
+    {
+        static string? Str(JsonElement o, string name) =>
+            o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        return Str(payload, "processId") is { Length: > 0 } && Str(payload, "url") is { Length: <= 2048 } url
+            && Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is ("http" or "https") && uri.UserInfo.Length == 0
+            && uri.Host.ToLowerInvariant() is var host
+            && (host is "localhost" or "127.0.0.1" or "[::1]" or "0.0.0.0" || host.EndsWith(".localhost", StringComparison.Ordinal)) ? null : "address";
     }
 
     /// <summary>Whether an <c>acp:setPermission</c> asks for Allow all or reviews: levels at which commands run with nobody looking.</summary>

@@ -218,6 +218,13 @@ public sealed class FleetAllocationRpcTests : IDisposable
     [InlineData("sh", new[] { "-c", "cd /w && rc=0; FOO=1 fleet-run --host b -- 'tman push-win t'; rc=$?; fleet-run done --name t; exit $rc" }, true)]
     [InlineData("/bin/bash", new[] { "-lc", "bt-e2e abc123 --where linux" }, true)]
     [InlineData("bash", new[] { "-c", "exec tman gate" }, true)]
+    // env only sets names for the client (2026-12-25: wrapped, it was ended by the folder's max-time while it waited).
+    [InlineData("/usr/bin/env", new[] { "BY=agent", "/home/u/bin/fleet-run", "--name", "t", "--", "tman gate" }, true)]
+    [InlineData("env", new[] { "A=1", "bash", "-c", "env B=2 fleet-run -- 'tman gate'" }, true)]
+    [InlineData("env", new[] { "A=1", "make" }, false)]
+    [InlineData("env", new[] { "-S", "make all", "fleet-run" }, false)]
+    [InlineData("env", new[] { "A=1" }, false)]
+    [InlineData("bash", new[] { "-c", "env A=1 make; fleet-run -- 'tman gate'" }, false)]
     // Anything that does its own work here is still booked: a build beside the client, a command substitution (it runs
     // here before fleet-run sees it), a script file, an interactive shell, a script with no client at all.
     [InlineData("bash", new[] { "-c", "make && fleet-run -- 'tman gate'" }, false)]
