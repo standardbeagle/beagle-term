@@ -87,7 +87,7 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
             Flag(request, "whenIdle"), Flag(request, "immediately"),
             request.GetStringParam("replaceWith"), by, UntilIdle: Flag(request, "untilIdle"),
             LiveUpgrade: Flag(request, "liveUpgrade"), AskAfter: AskAfterOf(request), AskUnsaved: Flag(request, "askUnsaved"))
-            { RequesterGone = () => !client.IsLiveHolder }, ct);
+            { RequesterGone = () => !client.IsLiveHolder, Resumes = Flag(request, "resumes") }, ct);
         if (!request.IsNotification)
             await client.ReplyAsync(request, WithFlags(announced.Plan, announced.AlreadyPending), ct);
         // After the reply: the final step of a stop ends the run loop the reply is written through.

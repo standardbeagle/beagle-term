@@ -53,6 +53,8 @@ export interface ShutdownPlan {
   moving: number;
   /** The shells whose text the daemon could not save: it asks before it ends them. Empty when it asks nothing. */
   unsaved: ShutdownTerminal[];
+  /** Going on also ends what still works: the replace does not wait for idle. */
+  cutsWork: boolean;
 }
 
 const STATES: readonly ShutdownTerminalState[] = ['working', 'needs-input', 'idle', 'unknown'];
@@ -105,7 +107,8 @@ export function parseShutdownPlan(raw: unknown, now: number): ShutdownPlan | nul
     instanceId: typeof r.instanceId === 'string' && r.instanceId !== '' ? r.instanceId : null,
     live: r.liveUpgrade === true,
     moving: typeof r.moving === 'number' && Number.isFinite(r.moving) && r.moving > 0 ? Math.floor(r.moving) : 0,
-    unsaved: parseTerminals(r.unsaved)
+    unsaved: parseTerminals(r.unsaved),
+    cutsWork: r.cutsWork === true
   };
 }
 
@@ -216,12 +219,12 @@ export function alertPhase(
 }
 
 /** The question about shells whose text is not saved, or, once the user chose to wait, what goes on. */
-export function unsavedSummary(plan: Pick<ShutdownPlan, 'unsaved' | 'live' | 'working' | 'untilIdle'>, hostLabel: string, waits: boolean): string {
+export function unsavedSummary(plan: Pick<ShutdownPlan, 'unsaved' | 'live' | 'working' | 'cutsWork'>, hostLabel: string, waits: boolean): string {
   const n = plan.unsaved.length;
   const what = `earlier output from ${n} ${n === 1 ? 'terminal' : 'terminals'} on ${hostLabel}`;
   const verb = plan.live ? 'Upgrade' : 'Replace';
-  // A plan that does not wait for idle also ends what works, and the list below names only the unsaved ones.
-  const cuts = !plan.untilIdle && plan.working > 0 ? ` ${plan.working} still working.` : '';
+  // The list below names only the unsaved ones.
+  const cuts = plan.cutsWork && plan.working > 0 ? ` ${plan.working} still working.` : '';
   return waits
     ? `Still trying to save ${what}. ${plan.live ? 'Upgrades' : 'Replaces'} the server once it is saved.${cuts}`
     : `Could not save ${what}. Still trying.${cuts} ${verb} the server anyway?`;

@@ -44,8 +44,8 @@ Before a replace proceeds, the server saves what its plain shells show. When the
 - No deadline ends the question. While it is open nothing drains and no chat queue is held; after the answer a when-idle plan waits
   for idle again.
 - The window takes neither time nor a lost connection for a go-ahead from a server that says `askUnsaved`.
-- If the window that asked for the replace is gone, the plan ends and the older server stays. A when-idle plan waits for the next
-  connection instead.
+- If the window that asked for the replace is gone, the plan ends and the older server stays. A when-idle plan on a
+  remote host waits for the next connection instead (`resumes`).
 - Asked about: exactly the shells whose text the server saves (`SavesTextOf`). Agents are not (their conversation is resumed), nor
   commands (they do not come back), nor a PowerShell session on another computer, whose text is never saved.
 - Nothing is asked when saving is switched off, by the user or an administrator. Automatic upgrades and the CLI do not send

@@ -619,7 +619,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 // that cannot warn is replaced as before. A cancelled shutdown keeps the server the user was told is older.
                 if (mode != ServerReplaceMode.Immediately
                     && !await ShutdownNegotiation.WaitForGoAheadAsync(attached, "replaced by a newer build", null, Log, CancellationToken.None,
-                        liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled, onPlan: id => _ownPlans[connectionKey] = id).ConfigureAwait(false))
+                        liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled, onPlan: id => _ownPlans[connectionKey] = id, resumes: true).ConfigureAwait(false))
                 {
                     ReportOlderServer(connectionKey, attached, actOnAnswer: false);
                     return;

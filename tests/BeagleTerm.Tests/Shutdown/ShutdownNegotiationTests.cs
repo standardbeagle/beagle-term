@@ -128,6 +128,24 @@ public sealed class ShutdownNegotiationTests
         Assert.Equal(replaces, await ShutdownNegotiation.WaitForGoAheadAsync(Send, "r", TimeSpan.FromMilliseconds(1), null, CancellationToken.None));
     }
 
+    /// <summary>The bridge ends a request that takes too long as cancelled, though nobody cancelled the wait.</summary>
+    [Theory]
+    [InlineData("server.announceShutdown")]
+    [InlineData("server.shutdownStatus")]
+    public async Task ARequestThatTakesTooLong_ReplacesNothing_AndEndsThePlan(string slow)
+    {
+        var methods = new List<string>();
+        Task<JsonRpcResponse> Send(string method, object? args, CancellationToken ct)
+        {
+            methods.Add(method);
+            if (method == slow) throw new TaskCanceledException();
+            return Task.FromResult(Ok(method == "server.announceShutdown" ? """{"pending":true,"remainingMs":30000,"plan":{"id":"sd-1","askUnsaved":true}}"""
+                : """{"pending":false,"proceeding":false}"""));
+        }
+        Assert.False(await ShutdownNegotiation.WaitForGoAheadAsync(Send, "r", TimeSpan.FromMilliseconds(1), null, CancellationToken.None));
+        Assert.Equal(slow == "server.shutdownStatus", methods.Contains("server.cancelShutdown"));
+    }
+
     /// <summary>The question can be open unseen when the bridge breaks, so from a daemon that may ask silence is no go-ahead.</summary>
     [Theory]
     [InlineData(false)]

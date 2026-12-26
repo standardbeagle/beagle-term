@@ -327,20 +327,34 @@ public sealed class ShutdownPlannerTests
 
     /// <summary>Nobody would replace the server, so nobody is asked. A plan that waits for idle is taken up by the next connection.</summary>
     [Theory]
-    [InlineData(true, false, true)]
-    [InlineData(true, true, false)]
-    [InlineData(false, false, false)]
-    public async Task APlanThatAsks_EndsWithTheWindowThatWantedIt(bool asks, bool untilIdle, bool ends)
+    [InlineData(true, false, true, true)]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, true, false, true)] // this computer's own server: no later connection takes it up
+    [InlineData(false, false, false, false)]
+    public async Task APlanThatAsks_EndsWithTheWindowThatWantedIt(bool asks, bool untilIdle, bool resumes, bool ends)
     {
         var (planner, host, _) = Make();
         host.Shell("a", "working");
         var gone = false;
-        await planner.AnnounceAsync(Asking(untilIdle: untilIdle) with { AskUnsaved = asks, RequesterGone = () => gone });
+        await planner.AnnounceAsync(Asking(untilIdle: untilIdle) with { AskUnsaved = asks, RequesterGone = () => gone, Resumes = resumes });
         await planner.TickAsync();
         Assert.NotNull(planner.Current());
         gone = true;
         await planner.TickAsync();
         Assert.Equal(ends, planner.Current() is null);
+    }
+
+    /// <summary>"Replace now" on a plan that asks and waited for idle: from then on a yes ends working agents, and the question says so.</summary>
+    [Fact]
+    public async Task ReplaceNow_WhileItAsks_AsksAgain_ThatWorkEndsToo()
+    {
+        var (planner, host, _) = Make();
+        host.Shell("a");
+        await planner.AnnounceAsync(Asking(untilIdle: true));
+        Assert.Contains("\"cutsWork\":false", Json(planner.Current()!.Wire()));
+        await planner.AnnounceAsync(Asking(immediately: true));
+        Assert.Equal("a", Asked(planner));
+        Assert.Contains("\"cutsWork\":true", Json(planner.Current()!.Wire()));
     }
 
     [Fact]

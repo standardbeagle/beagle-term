@@ -67,7 +67,7 @@ describe('the question about unsaved text', () => {
       'Could not save earlier output from 1 terminal on devbox. Still trying. Replace the server anyway?');
     expect(unsavedSummary({ ...asking, live: true, unsaved: [...asking.unsaved, ...asking.unsaved] }, 'devbox', true)).toBe(
       'Still trying to save earlier output from 2 terminals on devbox. Upgrades the server once it is saved.');
-    expect(unsavedSummary({ ...asking, untilIdle: false, working: 2 }, 'devbox', false)).toContain('Still trying. 2 still working. Replace');
+    expect(unsavedSummary({ ...asking, cutsWork: true, working: 2 }, 'devbox', false)).toContain('Still trying. 2 still working. Replace');
   });
 });
 

@@ -170,9 +170,12 @@ internal sealed record ShutdownRequest(string Action, string Reason, TimeSpan Gr
 {
     /// <summary>
     /// Whether the replacer that asked is gone (its connection ended). Nobody would carry out a plan that asks then, and the user would
-    /// be asked for nothing. Not looked at while the plan waits for idle, which the next connection takes up again.
+    /// be asked for nothing.
     /// </summary>
     public Func<bool>? RequesterGone { get; init; }
+
+    /// <summary>The replacer's next connection takes up a plan that waits for idle, so that one outlives its connection.</summary>
+    public bool Resumes { get; init; }
 }
 
 /// <summary>A plan as a client reads it.</summary>
@@ -225,6 +228,8 @@ internal sealed record ShutdownPlanView(string Id, string Action, string Reason,
         // It proceeds only once the text of every shell it ends is saved, or the user goes on without: `unsaved` names those it asks about.
         askUnsaved = AskUnsaved,
         unsaved = Question?.Shells.Select(t => t.Wire()).ToArray(),
+        // Going on ends what works too: this replace does not wait for idle.
+        cutsWork = Question?.CutsWork,
         update,
         instanceId = SessionServer.InstanceId,
         terminals = Terminals.Select(t => t.Wire()).ToArray(),
@@ -442,6 +447,7 @@ internal sealed class ShutdownPlanner : IDisposable
         public int Refused;
         public bool AskUnsaved;
         public Func<bool>? RequesterGone;
+        public bool Resumes;
         /// <summary>Another one when the user chooses to wait for idle: what ended the wait before that no longer counts.</summary>
         public int Wait;
         /// <summary>What it asks now, and what ended its wait: that is what goes on once the question is over.</summary>
@@ -736,6 +742,7 @@ internal sealed class ShutdownPlanner : IDisposable
                     Live = request.LiveUpgrade && request.Action == ActionReplace && SafeReadiness().Available,
                     AskUnsaved = request.AskUnsaved && request.Action == ActionReplace,
                     RequesterGone = request.RequesterGone,
+                    Resumes = request.Resumes,
                     AskAfter = request.UntilIdle && request.AskAfter is { } after && after > TimeSpan.Zero ? Clamp(after) : null,
                     ReplaceWith = request.ReplaceWith is { } w ? Clean(w) : null,
                     Announcing = true,
@@ -980,8 +987,9 @@ internal sealed class ShutdownPlanner : IDisposable
             {
                 plan.HeldTrigger = trigger;
                 plan.SaveAgainAt = _time.GetUtcNow() + SaveAgainEvery;
-                asks = had is null || !had.Shells.Select(t => t.ProcessId).ToHashSet(StringComparer.Ordinal).SetEquals(open.Select(t => t.ProcessId));
-                if (asks) plan.Question = new UnsavedQuestion(++plan.Asked, open, trigger is not ("idle" or "nothing-running"));
+                var cutsWork = trigger is not ("idle" or "nothing-running");
+                asks = had is null || had.CutsWork != cutsWork || !had.Shells.Select(t => t.ProcessId).ToHashSet(StringComparer.Ordinal).SetEquals(open.Select(t => t.ProcessId));
+                if (asks) plan.Question = new UnsavedQuestion(++plan.Asked, open, cutsWork);
                 return false;
             }
             plan.Question = null;
@@ -1078,7 +1086,7 @@ internal sealed class ShutdownPlanner : IDisposable
             }
 
             bool alone;
-            lock (_gate) alone = plan is { AskUnsaved: true, UntilIdle: false };
+            lock (_gate) alone = plan.AskUnsaved && !(plan.UntilIdle && plan.Resumes);
             if (alone && plan.RequesterGone?.Invoke() == true)
             {
                 Cancel(plan.Id, "daemon", "the window that asked for it is gone");

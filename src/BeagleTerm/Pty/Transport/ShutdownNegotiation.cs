@@ -31,27 +31,38 @@ internal static class ShutdownNegotiation
     /// The replace will be tried live first (the deploy's <c>--upgrade-daemon</c>; <see cref="RemoteConnectionBase.LiveUpgradeEnabled"/>).
     /// Passed to the daemon as a fact: whether it CAN, and so what its plan waits for and tells each terminal, is its answer.
     /// </param>
+    /// <param name="resumes">The caller's next connection takes up a plan that waits for idle (<see cref="ResumeUntilIdleAsync"/>).</param>
     public static Task<bool> WaitForGoAheadAsync(ISessionBridge bridge, string reason, TimeSpan? pollEvery,
-        Action<string>? log, CancellationToken ct, TimeProvider? time = null, bool liveUpgrade = false, Action<string>? onPlan = null)
-        => WaitForGoAheadAsync((method, args, token) => bridge.SendRequestAsync(method, args, token), reason, pollEvery, log, ct, time, liveUpgrade, onPlan);
+        Action<string>? log, CancellationToken ct, TimeProvider? time = null, bool liveUpgrade = false, Action<string>? onPlan = null,
+        bool resumes = false)
+        => WaitForGoAheadAsync((method, args, token) => bridge.SendRequestAsync(method, args, token), reason, pollEvery, log, ct, time, liveUpgrade, onPlan, resumes);
 
     /// <summary>The same, over any way of asking the daemon a question (the seam the tests use).</summary>
     internal static async Task<bool> WaitForGoAheadAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
         string reason, TimeSpan? pollEvery, Action<string>? log, CancellationToken ct, TimeProvider? time = null,
-        bool liveUpgrade = false, Action<string>? onPlan = null)
+        bool liveUpgrade = false, Action<string>? onPlan = null, bool resumes = false)
     {
+        // A request that takes too long ends as cancelled as well: only the caller's own token means that nobody waits any more.
         time ??= TimeProvider.System;
         JsonRpcResponse announce;
         try
         {
             announce = await send("server.announceShutdown",
-                new { action = "replace", reason, liveUpgrade, askUnsaved = true }, ct).ConfigureAwait(false);
+                new { action = "replace", reason, liveUpgrade, askUnsaved = true, resumes }, ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             // The server may have taken it all the same, and asks. One that answers nothing at all is replaced, as its user wants.
             try { announce = await send("server.shutdownStatus", null, ct).ConfigureAwait(false); }
-            catch (Exception again) when (again is not OperationCanceledException) { announce = new JsonRpcResponse(0, null, null); }
+            catch (Exception again) when (!ct.IsCancellationRequested)
+            {
+                if (ex is OperationCanceledException || again is OperationCanceledException)
+                {
+                    log?.Invoke("the session server took too long to answer the shutdown announcement; nothing replaced");
+                    return false;
+                }
+                announce = new JsonRpcResponse(0, null, null);
+            }
             if (announce.IsError || announce.Result is null)
             {
                 log?.Invoke($"shutdown announce failed ({ex.GetType().Name}); replacing without a warning");
@@ -77,7 +88,7 @@ internal static class ShutdownNegotiation
             log?.Invoke($"lost the session server while it warned its terminals ({how}); nothing replaced");
             // Or it would go on asking about a replace that does not come. Over a broken bridge the server finds that out itself.
             try { await GiveUpAsync(send, Text(announced, "id"), "the window that asked for it lost the server", ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is not OperationCanceledException) { log?.Invoke($"ending the plan failed ({ex.GetType().Name})"); }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { log?.Invoke($"ending the plan failed ({ex.GetType().Name})"); }
             return false;
         }
 
@@ -88,7 +99,7 @@ internal static class ShutdownNegotiation
             await Task.Delay(every, time, ct).ConfigureAwait(false);
             JsonRpcResponse status;
             try { status = await send("server.shutdownStatus", null, ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is not OperationCanceledException) { return await LostAsync(ex.GetType().Name).ConfigureAwait(false); }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { return await LostAsync(ex.GetType().Name).ConfigureAwait(false); }
             if (status.IsError || status.Result is not { } s) return await LostAsync("no answer").ConfigureAwait(false);
             // No plan any more: it was cancelled (or never took). Anything else that is not pending is the go-ahead.
             // (The wire omits nulls, so "no plan" is a missing property as often as a null one.)
@@ -173,7 +184,7 @@ internal static class ShutdownNegotiation
             announce = askAfter is { } after
                 ? await send("server.announceShutdown", new { action = "replace", reason, untilIdle = true, liveUpgrade,
                     askAfterSeconds = (int)Math.Ceiling(after.TotalSeconds) }, ct).ConfigureAwait(false)
-                : await send("server.announceShutdown", new { action = "replace", reason, untilIdle = true, liveUpgrade, askUnsaved }, ct).ConfigureAwait(false);
+                : await send("server.announceShutdown", new { action = "replace", reason, untilIdle = true, liveUpgrade, askUnsaved, resumes = askUnsaved }, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
