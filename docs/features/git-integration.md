@@ -276,6 +276,16 @@ puts back a file of yours itself.
 Apply is grey, with the reason beside it, when a conflict has no answer, or when you are not on a
 branch. It works on Linux hosts, WSL and SSH included. On Windows and macOS use `git rebase` for now.
 
+### For agents
+
+An agent in a BeagleTerm terminal can work out a clean-up with the MCP tool `history_draft`. It gives the tool the whole
+plan: which commits to keep, fold, reorder, reword or drop, and its answers to conflicts. It gets back what your preview
+shows: the new commits, each conflict with the file's text, and which files would end up different. An empty list of files
+means the branch ends with exactly the files it has now.
+
+Nothing is kept and nothing in the repository changes. The agent's plan never touches your own draft. The tool calls
+`git.history.try` on the session server.
+
 ## Panels follow the repository
 
 An open panel refreshes itself when the repository changes, whatever made the change: the panel,

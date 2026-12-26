@@ -18,7 +18,7 @@ public sealed class GitRpcHandlerTests
     {
         // 45 migrated legacy operations, the version probe, the 7 worktree/branch methods, the
         // task review inventory (changesSinceBase), and the rebase preview with its draft (history.*).
-        Assert.Equal(62, GitRpcHandler.AllMethods.Count);
+        Assert.Equal(63, GitRpcHandler.AllMethods.Count);
         Assert.Contains(GitCapabilityMethods.Dag, GitRpcHandler.AllMethods);
         Assert.Equal(GitRpcHandler.AllMethods.Count, GitRpcHandler.AllMethods.Distinct().Count());
         Assert.Contains(GitCapabilityMethods.Status, GitRpcHandler.AllMethods);
@@ -1527,9 +1527,9 @@ public sealed class GitRpcHandlerTests
     }
 
     [Fact]
-    public async Task EveryHistoryRequest_IsTheUsers_ExceptTheTwoThatLook()
+    public async Task EveryHistoryRequest_IsTheUsers_ExceptThoseThatLook()
     {
-        string[] looks = [GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryRestorePoints];
+        string[] looks = [GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryRestorePoints, GitCapabilityMethods.HistoryTry];
         var history = GitRpcHandler.ValidatedMethods.Where(m => m.StartsWith("git.history.", StringComparison.Ordinal)).ToArray();
         Assert.Equal(looks.Order(), history.Where(m => !GitCapabilityMethods.IsTheUsers(m)).Order());
 
@@ -1571,6 +1571,55 @@ public sealed class GitRpcHandlerTests
             }
         }
         finally { ProcessTokens.Revoke(terminal); }
+    }
+
+    [SkippableFact]
+    public async Task HistoryTry_WorksOutTheGivenPlan_AndLeavesTheDraftAndTheRepositoryAlone()
+    {
+        InstalledGit.SkipUnlessItPreviews();
+        using var rootTmp = TestTempDir.Create("git-history-try");
+        var root = rootTmp.Path;
+        try
+        {
+            InitGit(root);
+            foreach (var name in new[] { "base", "one", "two" })
+            {
+                File.WriteAllText(Path.Combine(root, name == "base" ? "a.txt" : name), name + "\n");
+                RunGit(root, "add -A");
+                RunGit(root, $"-c user.name=T -c user.email=t@example.com -c commit.gpgsign=false commit -q -m {name}");
+            }
+            var handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
+            async Task<JsonElement> Try(object request) =>
+                await DispatchRawAsync(handler, GitCapabilityMethods.HistoryTry, JsonSerializer.Serialize(request), CancellationToken.None, asWindow: false);
+            async Task<string> Refused(object request) => (await Try(request)).GetProperty("error").GetProperty("message").GetString()!;
+
+            var look = (await Try(new { cwd = root, onto = "HEAD~2" })).GetProperty("result");
+            string[] hashes = [.. look.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("hash").GetString()!)];
+            await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, new GitHistoryEditRequest(
+                root, 0, "The user's", [[hashes[1]], [hashes[0]]], [], look.GetProperty("branch").GetString()));
+            async Task<string> UsersView() => (await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(root, "HEAD~2"))).GetRawText();
+            var (view, refs) = (await UsersView(), ReadGit(root, "for-each-ref") + ReadGit(root, "count-objects -v"));
+
+            var folded = (await Try(new { cwd = root, onto = "HEAD~2", steps = new[] { hashes }, messages = new[] { new { hash = hashes[0], text = "Both" } } }))
+                .GetProperty("result");
+            var dropped = (await Try(new { cwd = root, onto = "HEAD~2", steps = new[] { new[] { hashes[0] } }, dropped = new[] { hashes[1] } })).GetProperty("result");
+
+            Assert.Equal(hashes, Assert.Single(folded.GetProperty("steps").EnumerateArray()).EnumerateArray().Select(h => h.GetString()!));
+            Assert.Equal("Both", Assert.Single(folded.GetProperty("messages").EnumerateArray()).GetProperty("text").GetString());
+            Assert.Equal(0, folded.GetProperty("files").GetArrayLength()); // the same files as now
+            Assert.Equal("two", Assert.Single(dropped.GetProperty("files").EnumerateArray()).GetProperty("path").GetString());
+            Assert.False(folded.TryGetProperty("draft", out _));
+
+            Assert.Contains(hashes[1], await Refused(new { cwd = root, onto = "HEAD~2", steps = new[] { new[] { hashes[0] } } }));
+            var elsewhere = new string('a', 40);
+            Assert.Contains(elsewhere, await Refused(new { cwd = root, onto = "HEAD~2", steps = new[] { hashes }, dropped = new[] { elsewhere } }));
+            Assert.Contains("'steps'", await Refused(new { cwd = root, onto = "HEAD~2", dropped = hashes }));
+            Assert.Contains("twice", await Refused(new { cwd = root, onto = "HEAD~2", steps = new[] { hashes, hashes } }));
+
+            Assert.Equal(view, await UsersView());
+            Assert.Equal(refs, ReadGit(root, "for-each-ref") + ReadGit(root, "count-objects -v"));
+        }
+        finally { DeleteTree(root); }
     }
 
     [SkippableFact]
@@ -2088,6 +2137,16 @@ public sealed class GitRpcHandlerTests
     }
 
     /// <summary>Runs a real git command in <paramref name="directory"/> and fails the test if it errors.</summary>
+    private static string ReadGit(string directory, string arguments)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo("git", arguments)
+            { WorkingDirectory = directory, RedirectStandardOutput = true, UseShellExecute = false };
+        using var git = System.Diagnostics.Process.Start(start)!;
+        var said = git.StandardOutput.ReadToEnd();
+        Assert.True(git.WaitForExit(TestTimeouts.Hang) && git.ExitCode == 0, arguments);
+        return said;
+    }
+
     private static void RunGit(string directory, string arguments)
     {
         using var process = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("git"), arguments)

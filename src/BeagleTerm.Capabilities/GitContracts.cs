@@ -28,6 +28,13 @@ public sealed record GitHistoryPreviewRequest(string Cwd, string? Onto = null, b
 public sealed record GitHistoryEditRequest(string Cwd, long Version, string Name, IReadOnlyList<IReadOnlyList<string>> Steps,
     IReadOnlyList<string> Dropped, string? Branch = null, IReadOnlyList<GitHistoryMessage>? Messages = null,
     IReadOnlyList<GitHistoryAnswer>? Answers = null) : GitCwdRequest(Cwd);
+/// <summary>
+/// A plan in the form of <see cref="GitHistoryEditRequest"/>, worked out and not kept. It names every commit of the
+/// branch, in <c>Steps</c> or in <c>Dropped</c>; without <c>Steps</c> it is the branch as it is.
+/// </summary>
+public sealed record GitHistoryTryRequest(string Cwd, string? Onto = null, IReadOnlyList<IReadOnlyList<string>>? Steps = null,
+    IReadOnlyList<string>? Dropped = null, IReadOnlyList<GitHistoryMessage>? Messages = null,
+    IReadOnlyList<GitHistoryAnswer>? Answers = null) : GitCwdRequest(Cwd);
 /// <summary><c>Text</c>: the whole message, title and body.</summary>
 public sealed record GitHistoryMessage(string Hash, string Text);
 /// <summary>
