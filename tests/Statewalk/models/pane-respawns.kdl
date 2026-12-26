@@ -5,7 +5,7 @@
 // The protection: each respawn holds the tile for itself, and the tile is let go with the last of them. Before, only the first
 // held it. When that one was over, the tile was free while the second one's program was still starting.
 //
-// Safety: `a-start-is-known`. Without the protection statewalk check finds it (unprotected/pane-respawns.kdl): respawn a,
+// Safety: `a-start-is-known`. Without the protection statewalk check finds it (variant `unprotected`): respawn a,
 // respawn b, takesPaneFirst a.
 //
 // Not in here: a desktop's shutdown (desktop-shutdown-race), and a window that asks for the tile (tile-start-race;
@@ -61,3 +61,12 @@ machine "Tile" {
 
 invariant "a-start-is-known" "count(Respawn, Starting) > 0 => tile is UnderWay"
 invariant "a-tile-is-let-go" "count(Respawn, Starting) == 0 => tile is Settled"
+
+variant "unprotected" expect="a-start-is-known" description="the first respawn holds the tile for both, so it is free when that one is over" {
+    add "Respawn.takesPaneFirst" {
+        effect instance="tile" from="UnderWay" to="Settled"
+    }
+    add "Respawn.comesToNothingFirst" {
+        effect instance="tile" from="UnderWay" to="Settled"
+    }
+}

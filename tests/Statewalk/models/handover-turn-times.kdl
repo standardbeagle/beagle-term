@@ -12,7 +12,7 @@
 //
 // Safety: a time is the turn's own or unknown, never the upgrade's (`no-time-is-made-up`); an unread outcome the donor
 // told of is kept (`unread-is-kept`).
-// The unprotected variant (unprotected/handover-turn-times.kdl) starts the new daemon with nothing, as it was:
+// The unprotected variant starts the new daemon with nothing, as it was:
 // statewalk check finds begins, handsOver.
 model "handover-turn-times"
 fixture "handed-agent-turns"
@@ -66,3 +66,11 @@ machine "Upgrade" {
 
 invariant "no-time-is-made-up" "not (t is MadeUp)"
 invariant "unread-is-kept" "not (t is Lost)"
+
+variant "unprotected" expect="no-time-is-made-up unread-is-kept" description="the donor says nothing of turns and the new daemon makes both up at its start" {
+    add "Upgrade.handsOver" {
+        effect instance="t" from="Running" to="MadeUp"
+        effect instance="t" from="RunningUnknown" to="MadeUp"
+        effect instance="t" from="Ended" to="Lost"
+    }
+}

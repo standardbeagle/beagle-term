@@ -7,7 +7,7 @@
 //
 // Safety: output the attached session server still wants is not written over (`wanted-output-is-kept`).
 // Not modelled: the sixty seconds after which the program runs on (host-output-flow.kdl).
-// Unprotected variant: unprotected/host-output-attach.kdl asks for room before it reads.
+// Unprotected variant: variant `unprotected` asks for room before it reads.
 //
 // Checked only: a read that ends just after an attach cannot be arranged from outside the host. RingRoomTests hold the rule.
 model "host-output-attach"
@@ -61,3 +61,10 @@ machine "Read" {
 }
 
 invariant "wanted-output-is-kept" "r is Written => (o is Taken or o is Gone)"
+
+variant "unprotected" expect="wanted-output-is-kept" description="the host asks for room before it reads, and writes what it read without asking again" {
+    add "Read.starts" {
+        requires "o is Taken" bound=#true
+    }
+    remove "Read.isWritten" "requires" from="o is Taken"
+}

@@ -120,3 +120,14 @@ invariant "the-user-never-waits" "not (u1 is Waiting)"
 invariant "an-agent-runs-only-when-admitted" "a1 is Running => h-a1 is Admitted"
 invariant "a-running-terminal-is-counted" "(u1 is Running => h-u1 in (Queued, Admitted)) and (a1 is Running => h-a1 in (Queued, Admitted))"
 invariant "an-exited-terminal-books-nothing" "(u1 is Exited => h-u1 is Released) and (a1 is Exited => h-a1 is Released)"
+
+variant "unprotected" expect="the-user-never-waits" description="the user's spawn waits for a slot like any other" {
+    add "UserSpawn" {
+        action "userWaits" environment=#true description="process.spawn from the window, the queue full: it waits like an agent's" {
+            move from="Typed" to="Waiting"
+            roles "daemon"
+            requires "agents is Full" bound=#true
+            effect instance="h-u1" from="None" to="Queued"
+        }
+    }
+}

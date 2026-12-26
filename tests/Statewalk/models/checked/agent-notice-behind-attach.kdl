@@ -8,7 +8,7 @@
 // then on it is held and follows the statement. With the window closed it is sent at once.
 //
 // Safety: no notice reaches the window ahead of the statement (`statement-first`), and one that was dropped is told by
-// the statement (`never-lost`). The unprotected variant (unprotected/agent-notice-behind-attach.kdl) is the old rule,
+// the statement (`never-lost`). The unprotected variant is the old rule,
 // a notice goes to whoever holds the chat: statewalk check finds it ahead of the statement, and of `acp.created`.
 //
 // What was addressed to an earlier attach and has not been written by then is not written any more, whoever held the
@@ -103,3 +103,13 @@ machine "Notice" {
 
 invariant "statement-first" "n is Delivered => not (s is Unwritten)"
 invariant "never-lost" "not (n is Dropped and s is SaysBefore)"
+
+variant "unprotected" expect="statement-first" description="a notice goes to whoever holds the chat" {
+    remove "Notice.drop"
+    remove "Notice.hold"
+    change "Notice.send" {
+        description "sent to whoever holds the chat, whatever the attach is doing"
+    }
+    remove "Notice.send" "requires" from="w is Live"
+    remove "Notice.flush"
+}

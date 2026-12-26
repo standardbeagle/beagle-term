@@ -92,3 +92,8 @@ machine "Command" {
 }
 
 invariant "a-lost-command-is-told" "not (p is Settled and c is Lost)"
+
+variant "unprotected" expect="deadlock a-lost-command-is-told" description="nobody asks what the new page has" {
+    remove "Page.judged" "requires" from="not (c is Lost)"
+    remove "Command.fails"
+}

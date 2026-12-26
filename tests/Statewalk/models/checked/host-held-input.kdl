@@ -10,7 +10,7 @@
 // Safety: keys reach the program in the order they were typed (`keys-stay-in-order`). A key or a Ctrl+C that waits with nothing
 // left that can happen is a deadlock, which the check reports. The five seconds are far longer than a key takes from the reserve
 // and than the session server takes to see a Ctrl+C, so they never pass first here: they must not be what lets either through.
-// Unprotected variants: unprotected/host-held-input.kdl has no reserve; unprotected/host-held-input-ctrl-c.kdl treats Ctrl+C as
+// Unprotected variants: variant `unprotected` has no reserve; variant `ctrl-c` treats Ctrl+C as
 // any other key.
 //
 // Checked only: the driver cannot hold a window still between two steps of the host.
@@ -142,3 +142,12 @@ machine "CtrlC" {
 }
 
 invariant "keys-stay-in-order" "b is Taken => a is Taken"
+
+variant "unprotected" expect="deadlock" description="the host keeps no reserve for input, so a key waits as long as its output is held up" {
+    remove "First.isTakenFromReserve"
+    remove "Second.isTakenFromReserve"
+}
+
+variant "ctrl-c" expect="deadlock" description="Ctrl+C is a key like any other, and waits with them once the reserve is used up" {
+    remove "Window.isPassedOver"
+}

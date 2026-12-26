@@ -7,7 +7,7 @@
 // their connections end with no answer (`bctl` reports that and does not ask again by itself); the old daemon serves.
 //
 // Safety: `no-answer-without-the-terminals`, and none waits once it is decided who serves (`nobody-waits-for-ever`). Without the
-// protection (unprotected/requests-before-adoption.kdl) statewalk check finds: askEarly.
+// protection (variant `unprotected`) statewalk check finds: askEarly.
 // Checked only: LiveUpgradeRequestTests asks a successor that is bound and has nothing yet, in a real hand-over. Not in the model: the
 // time between a failed take-over and the end of its connections, and a program's question, which has a socket of its own.
 model "requests-before-adoption"
@@ -61,3 +61,8 @@ machine "Request" {
 
 invariant "no-answer-without-the-terminals" "count(Request, AnsweredEmpty) == 0"
 invariant "nobody-waits-for-ever" "not (s in (Serving, Failed) and count(Request, Waiting) > 0)"
+
+variant "unprotected" expect="no-answer-without-the-terminals" description="a request is answered as soon as the path is bound" {
+    change "Request.askEarly" "move" from="Unsent" to="AnsweredEmpty"
+    remove "Request.leave"
+}

@@ -30,9 +30,10 @@ tier "models" {
     build "pnpm" "--dir" "src/BeagleTerm.Frontend" "install" "--frozen-lockfile"
     statewalk "gen" "tests/Statewalk/models/*.kdl" "--out" "{reports}/features/{model}"
     statewalk "gen" "tests/Statewalk/models/window/*.kdl" "--out" "{reports}/features/{model}"
-    statewalk "check" "tests/Statewalk/models/*.kdl"
-    statewalk "check" "tests/Statewalk/models/window/*.kdl"
-    statewalk "check" "tests/Statewalk/models/checked/*.kdl"
+    // --variants: each model is also checked with its protection taken out, and must then break the rule it names.
+    statewalk "check" "tests/Statewalk/models/*.kdl" "--variants"
+    statewalk "check" "tests/Statewalk/models/window/*.kdl" "--variants"
+    statewalk "check" "tests/Statewalk/models/checked/*.kdl" "--variants"
     // No --refusals: refusals.feature already tries every forbidden attempt once per reachable world, and probing
     // after every step lets one refusal that disagrees end every scenario that reaches its state.
     // --jobs: four drivers share a model's scenarios (each its own process, temp directory and clock); the report and the

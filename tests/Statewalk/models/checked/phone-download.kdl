@@ -189,3 +189,14 @@ invariant "a-kept-file-is-sent" "not (copy is Kept and not (download is Sent))"
 invariant "never-a-mix" "not (copy is Outdated and download in (Sending, AllHanded, Sent))"
 invariant "nothing-without-access" "not (access is Ended and download in (Ready, Sending, Interrupted, AllHanded))"
 invariant "a-part-is-never-left-as-if-it-went-on" "not (copy in (Part, Outdated) and download in (Ready, Sent, Stopped))"
+
+variant "unprotected" expect="deadlock a-part-is-never-left-as-if-it-went-on never-a-mix" description="the rest of a changed file is sent to go behind the old part" {
+    change "Download.startOver" {
+        description "the browser asks for the rest, and the file is another: the rest of the new one is sent"
+    }
+    remove "Download.startOver" "effect" instance="copy" from="Outdated"
+}
+
+variant "close-counts-as-lost" expect="a-kept-file-is-sent a-kept-file-is-whole" description="a close after the last byte counts as a lost connection" {
+    change "Download.closeAtOnce" "move" from="AllHanded" to="Interrupted"
+}

@@ -52,3 +52,8 @@ machine "Spinner" {
 }
 
 invariant "none-behind-an-enter" "(enter is Unread or enter is Read) => letters is Counted"
+
+variant "box-stands" expect="none-behind-an-enter" description="the box on the screen counts as proof although an Enter is on its way, so a password typed behind it may show" {
+    remove "Enter.typeEnter" "effect" instance="letters" from="MayShow"
+    remove "Enter.answers" "effect" instance="letters" from="Counted"
+}

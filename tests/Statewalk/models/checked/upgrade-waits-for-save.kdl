@@ -17,7 +17,7 @@
 // Left out: whatever else can stand in the way of an upgrade (AutoLiveUpgradeTests), the chats' queues, which go on meanwhile
 // (chat-queue-save.kdl), and time: a file the server only knows to be bad by trying is tried after a minute, then after twice as long
 // each time, up to half an hour.
-// The unprotected variants: unprotected/upgrade-waits-for-save.kdl refuses without a word on the tag, and -once does not try again: an
+// The unprotected variants: variant `unprotected` refuses without a word on the tag, and -once does not try again: an
 // old server then stays although everything is saved. -held.kdl leaves the queues held meanwhile, and
 // -again.kdl tries a failed upgrade on every connection.
 model "upgrade-waits-for-save"
@@ -145,3 +145,79 @@ invariant "a-wait-is-said" "upgrade is Waits => tag is SaysWhy"
 invariant "a-wait-holds-no-queue" "upgrade is Waits => queues is Go"
 invariant "a-server-that-stays-holds-no-queue" "upgrade is Kept => queues is Go"
 invariant "a-failed-upgrade-is-not-repeated" "not (attempt is FailedAgain)"
+
+variant "unprotected" expect="a-wait-is-said" description="the refusal is only logged" {
+    remove "Upgrade.Kept"
+    remove "Upgrade.upgrade" kind="action" "requires" from="queues is Go"
+    remove "Upgrade.upgrade" kind="action" "requires" from="attempt is None"
+    remove "Upgrade.wait-for-chats"
+    remove "Upgrade.upgrade-after-the-wait"
+    remove "Upgrade.refused-after-the-wait"
+    remove "Upgrade.refused" "requires" from="queues is Go"
+    remove "Upgrade.refused" "requires" from="attempt is None"
+    remove "Upgrade.refused" "effect" instance="tag" from="Plain"
+    remove "Upgrade.handover-fails"
+    remove "Upgrade.keep"
+    remove "Upgrade.keep-and-give-up"
+    remove "Upgrade.try-again" "effect" instance="tag" from="SaysWhy"
+    remove "Upgrade.connection-lost" "effect" instance="tag" from="SaysWhy"
+    remove "Upgrade.connection-lost-during-the-wait"
+    remove "Queues"
+    remove "Attempt"
+    remove "a-wait-holds-no-queue"
+    remove "a-server-that-stays-holds-no-queue"
+    remove "a-failed-upgrade-is-not-repeated"
+}
+
+variant "again" expect="a-failed-upgrade-is-not-repeated" description="a failed upgrade is tried again on every connection" {
+    remove "Upgrade.upgrade" kind="action" "requires" from="attempt is None"
+    remove "Upgrade.wait-for-chats" "requires" from="attempt is None"
+    remove "Upgrade.upgrade-after-the-wait" "requires" from="attempt is None"
+    remove "Upgrade.refused-after-the-wait" "requires" from="attempt is None"
+    remove "Upgrade.refused" "requires" from="attempt is None"
+    remove "Upgrade.handover-fails" "requires" from="attempt is None"
+    add "Upgrade" {
+        action "handover-fails-again" environment=#true description="the next connection's check told it again, with the same end" {
+            move from="Wanted" to="Unconnected"
+            requires "not (save is Failing)" bound=#true
+            effect instance="attempt" from="Failed" to="FailedAgain"
+        }
+    }
+}
+
+variant "held" expect="a-wait-holds-no-queue" description="the announced upgrade is not taken back, so the chats' queues are held while it waits for the save" {
+    remove "Upgrade.Kept"
+    remove "Upgrade.upgrade" kind="action" "requires" from="attempt is None"
+    remove "Upgrade.wait-for-chats" "requires" from="attempt is None"
+    remove "Upgrade.upgrade-after-the-wait" "requires" from="attempt is None"
+    change "Upgrade.refused-after-the-wait" "requires" from="attempt is None" to="queues is Held"
+    remove "Upgrade.refused-after-the-wait" "effect" instance="queues" from="Held"
+    remove "Upgrade.refused" "requires" from="attempt is None"
+    remove "Upgrade.handover-fails"
+    remove "Upgrade.keep"
+    remove "Upgrade.keep-and-give-up"
+    remove "Attempt"
+    remove "a-server-that-stays-holds-no-queue"
+    remove "a-failed-upgrade-is-not-repeated"
+}
+
+variant "once" expect="deadlock" description="a refused upgrade is not tried again" {
+    remove "Upgrade.Kept"
+    remove "Upgrade.upgrade" kind="action" "requires" from="queues is Go"
+    remove "Upgrade.upgrade" kind="action" "requires" from="attempt is None"
+    remove "Upgrade.wait-for-chats"
+    remove "Upgrade.upgrade-after-the-wait"
+    remove "Upgrade.refused-after-the-wait"
+    remove "Upgrade.refused" "requires" from="queues is Go"
+    remove "Upgrade.refused" "requires" from="attempt is None"
+    remove "Upgrade.handover-fails"
+    remove "Upgrade.keep"
+    remove "Upgrade.keep-and-give-up"
+    remove "Upgrade.try-again"
+    remove "Upgrade.connection-lost-during-the-wait"
+    remove "Queues"
+    remove "Attempt"
+    remove "a-wait-holds-no-queue"
+    remove "a-server-that-stays-holds-no-queue"
+    remove "a-failed-upgrade-is-not-repeated"
+}
