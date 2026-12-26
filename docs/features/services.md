@@ -79,8 +79,8 @@ On a host whose tman can restart a program (`tman list --json` names the feature
   live run any more. A stop that did not work is asked again every 30 seconds, and the service reads `stopping` until then.
   When tman does not answer, the terminal is closed instead, and the program has 2 seconds to leave.
 
-A service with `booking #false`, or whose command books its own work (`fleet-run`, `tman`), does not run under tman, so the
-session server restarts it. So it does for every service on a host with an older tman or none. The states are drawn in
+A service with `booking #false`, one whose command books its own work (`fleet-run`, `tman`), and one that is an agent (`claude`)
+do not run under tman, so the session server restarts them. So it does for every service on a host with an older tman or none. The states are drawn in
 [states/service-under-tman](../states/service-under-tman.md).
 
 ## One that something else restarts

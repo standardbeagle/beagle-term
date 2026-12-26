@@ -30,6 +30,7 @@ internal sealed class DaemonAddonHost(
     private readonly AddonStarts _starts = new();
 
     public IServiceRunner? Runner => processes.ServiceRuns;
+    public bool IsRun(string processId) => processes.IsTmanRun(processId);
 
     /// <summary>The record of the program as a whole, else the newest of its parts'.</summary>
     public ProgramStatusRecord? WordOf(string processId) =>

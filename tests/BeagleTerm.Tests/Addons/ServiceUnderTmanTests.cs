@@ -569,4 +569,39 @@ public sealed class ServiceUnderTmanTests : IDisposable
         var view = await PassAsync(next);
         Assert.Equal((AddonStates.Running, null), (view.State, view.LastError));
     }
+
+    /// <summary>The server goes away while the run it asked to stop has its grace: the next one carries the restart through.</summary>
+    [Theory]
+    [InlineData("stopping")]
+    [InlineData("running")]
+    public async Task A_restart_is_finished_by_the_next_server(string shown)
+    {
+        _tman.SlowStop = true;
+        using (var s = NewServer())
+        {
+            await s.AddAsync(Lane(), replace: false);
+            Assert.Equal(AddonStates.Stopping, (await s.RestartAsync("lane")).State);
+        }
+        TerminalsGone();
+        _tman.Set("r1", r => r with { Supervised = r.Supervised! with { State = shown } });
+        using var next = NewServer();
+        await next.ReconcileAsync();
+        Assert.Equal(AddonStates.Stopping, (await PassAsync(next)).State);
+        _tman.End("r1", null, "stopped", cut: true);
+        Assert.Equal(AddonStates.Running, (await PassAsync(next)).State);
+        Assert.Equal(2, _host.Spawns.Count);
+        Assert.Equal(0, Raised);
+    }
+
+    [Fact]
+    public async Task A_start_asks_again_before_it_believes_that_tman_is_gone()
+    {
+        using (var s = NewServer()) await s.AddAsync(Lane(), replace: false);
+        TerminalsGone();
+        (_tman.Restarts, _tman.Missing) = (false, true); // what its last poll said; it is back, and answers
+        using var next = NewServer();
+        await next.ReconcileAsync();
+        Assert.Equal(AddonStates.Running, (await next.SetEnabledAsync("lane", true)).State);
+        Assert.Single(_host.Spawns);
+    }
 }

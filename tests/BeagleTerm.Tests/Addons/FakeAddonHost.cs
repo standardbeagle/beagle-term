@@ -110,6 +110,8 @@ internal sealed class FakeAddonHost(FakeTimeProvider time) : IAddonHost
         return id;
     }
 
+    public bool IsRun(string processId) => Tman is { Here: true } && Spawns.Any(s => s.ProcessId == processId && s.Booking is not null);
+
     public Task<AddonExit> WaitForExitAsync(string processId, CancellationToken ct)
     {
         lock (_exits) return _exits[processId].Task.WaitAsync(ct);
