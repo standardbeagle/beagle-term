@@ -51,7 +51,7 @@ internal sealed class WebAuth : IDisposable
         Views?.Cut(deviceId);
     }
 
-    /// <summary>The dev server page a paired device has open, when this host relays them.</summary>
+    /// <summary>The dev server pages the paired devices have open, when this host relays them.</summary>
     internal WebPages? Pages { get; set; }
 
     /// <summary>
@@ -67,6 +67,8 @@ internal sealed class WebAuth : IDisposable
         CutFiles(deviceId);
         Pages?.Cut(deviceId);
         var cut = Hub.Cut(deviceId, DeviceSocketHub.ClosedRevoked, "revoked");
+        // It reads the table, so it comes after everything that ends the access.
+        Pages?.Forget();
         _ = CancelGivenAsync();
         if (revoked) DiagnosticLog.Log($"[WebAuth] revoked {deviceId}");
         return (revoked, cut);
@@ -106,6 +108,7 @@ internal sealed class WebAuth : IDisposable
                     Hub.Rescope(id, DeviceGate.Known(device.Scopes));
                 }
             Pages?.Sweep();
+            Pages?.Forget();
             _ = CancelGivenAsync();
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

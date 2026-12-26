@@ -56,7 +56,7 @@ public sealed class WebPagesApiTests : IAsyncLifetime
         {
             _asked.Add(id);
             return id == "unknown" ? null : new HostPort(id, "other-box", _ => throw new IOException("not dialled here"));
-        }, (_, port) => port == 9222), 0, Pages);
+        }, (_, port) => port == 9222), 0, [Pages]);
         using var hang = TestTimeouts.HangToken();
         await _relay.StartAsync(hang.Token);
     }
@@ -94,13 +94,33 @@ public sealed class WebPagesApiTests : IAsyncLifetime
         var id = opened.GetProperty("id").GetString();
         var (_, now) = await SendAsync(HttpMethod.Get, "/api/pages", cookie);
         Assert.True(now.GetProperty("available").GetBoolean());
-        Assert.Equal((id, "other-box"), (now.GetProperty("page").GetProperty("id").GetString(), now.GetProperty("page").GetProperty("computer").GetString()));
+        var page = Assert.Single(now.GetProperty("pages").EnumerateArray());
+        Assert.Equal((id, "other-box", 5173), (page.GetProperty("id").GetString(), page.GetProperty("computer").GetString(), page.GetProperty("port").GetInt32()));
 
         Assert.Equal(204, (await SendAsync(HttpMethod.Post, "/api/pages/close", cookie, new { id = "pg_other" })).Status);
-        Assert.NotNull(_auth.Pages!.Of(_id));
+        Assert.Single(_auth.Pages!.Of(_id));
         Assert.Equal(204, (await SendAsync(HttpMethod.Post, "/api/pages/close", cookie, new { id })).Status);
         (_, now) = await SendAsync(HttpMethod.Get, "/api/pages", cookie);
-        Assert.Equal(JsonValueKind.Null, now.GetProperty("page").ValueKind);
+        Assert.Equal(0, now.GetProperty("pages").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task APageInTheWay_IsNamed_AndOpenedOverWithItsId()
+    {
+        await ServePagesAsync();
+        var cookie = SignIn();
+        var (_, first) = await OpenAsync(cookie, new { port = 5173, path = "/" });
+        var ticket = first.GetProperty("link").GetString()!.Split('/')[^1];
+        _auth.Pages!.Shows(_auth.Pages.Redeem("https://" + Pages, ticket)!.Value.Page);
+
+        var (status, told) = await OpenAsync(cookie, new { port = 3000, path = "/" });
+        Assert.Equal((409, "closes"), (status, told.GetProperty("error").GetString()));
+        var over = told.GetProperty("over");
+        Assert.Equal(("other-box", 5173), (over.GetProperty("computer").GetString(), over.GetProperty("port").GetInt32()));
+        Assert.Equal(5173, Assert.Single(_auth.Pages.Of(_id)).Target.Port);
+
+        Assert.Equal(200, (await OpenAsync(cookie, new { port = 3000, path = "/", over = over.GetProperty("id").GetString() })).Status);
+        Assert.Equal(3000, Assert.Single(_auth.Pages.Of(_id)).Target.Port);
     }
 
     [Fact]
@@ -110,9 +130,9 @@ public sealed class WebPagesApiTests : IAsyncLifetime
         var cookie = SignIn();
         Assert.Equal(200, (await OpenAsync(cookie, new { port = 5173, path = "/" })).Status);
         Assert.Null(Assert.Single(_asked));
-        Assert.NotNull(_auth.Pages!.Of(_id));
+        Assert.Single(_auth.Pages!.Of(_id));
         Assert.Equal(204, (await SendAsync(HttpMethod.Post, "/api/session/end", cookie, new { })).Status);
-        Assert.Null(_auth.Pages.Of(_id));
+        Assert.Empty(_auth.Pages.Of(_id));
     }
 
     [Fact]
@@ -145,7 +165,7 @@ public sealed class WebPagesApiTests : IAsyncLifetime
         await ServePagesAsync();
         var (got, error) = await OpenAsync(SignIn(), JsonDocument.Parse(body).RootElement);
         Assert.Equal((status, code), (got, error.GetProperty("error").GetString()));
-        Assert.Null(_auth.Pages!.Of(_id));
+        Assert.Empty(_auth.Pages!.Of(_id));
     }
 
     /// <summary>A page's script cannot replace the sign-in cookie, but can set one that differs only in capitals.</summary>

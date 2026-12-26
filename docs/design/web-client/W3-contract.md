@@ -203,19 +203,20 @@ secret store is approved only by the local window.
 A dev server's page on a computer of the user, opened on the phone (DESIGN.md, "Localhost pages"). Every request needs the
 device cookie (`401 no-session`).
 
-**`GET /api/pages`** → `200 { "available": true, "page": { "id", "computer", "port" } | null }`. `available` is false where
-the host opens no pages and for a device without Full terminal. `page` is the one this device has open.
+**`GET /api/pages`** → `200 { "available": true, "pages": [{ "id", "computer", "port" }] }`. `available` is false where
+the host opens no pages and for a device without Full terminal. `pages` are those this device has open.
 
-**`POST /api/pages/open`** `{ "sessionManagerId": "host:…" | null, "port": 5173, "path": "/docs?a=b" }`
+**`POST /api/pages/open`** `{ "sessionManagerId": "host:…" | null, "port": 5173, "path": "/docs?a=b", "over"?: "pg_…" }`
 
 - `sessionManagerId`: the computer, as in §3.3.1; null or absent is the host's own. An id that is not known is refused,
   never answered with this computer: the same port there is another page.
 - `path`: path and query as the link had them, 2048 characters at most, without spaces or a backslash.
-- `200` → `{ "id", "link", "computer", "port", "closed": { "computer", "port" } | null }`. `link` works once, for 60 seconds. The page
-  that was open before closes; `closed` names it when it was another server's.
+- `200` → `{ "id", "link", "computer", "port" }`. `link` works once, for 60 seconds, at its own address.
+- `409 closes` with `"over": { "id", "computer", "port" }`: every address has had a page on this phone, and this one would get that
+  server's. Nothing was closed. The phone names it to the user, whose tab of it has to go, and asks again with `over` set to its `id`.
 - `400 bad-request`, `403 scope` (needs Full terminal), `404 not-found` (this host opens no pages), `409 port`
   (BeagleTerm's own, or a usual debugging port), `409 unreachable` (the computer is not known or not connected this way),
-  `409 closed` (it closed while it was being opened).
+  `409 closed` (it closed while it was being opened), `409 full` (16 pages are open on all phones together).
 
 **`POST /api/pages/close`** `{ "id": "pg_…" }` → `204`, also when it was closed already. A device closes its own only.
 
@@ -543,14 +544,14 @@ live device's scopes in case a write was missed.
 Settings → Remote access, over the desktop window's own transport. Each request is answered with
 `<type>:result` (the payload below) or `<type>:error` (`{ error }`, in words the page can show), as `rpc.ts`
 expects. `status` is `{ tailscale: { state: "missing"|"stopped"|"running", dnsName, serving, url }, host: { running,
-port, url }, pages: { state: "on"|"off"|"closed"|"broken"|"taken"|"unknown", serving, port } }`. `pages` is null until the app itself is published.
+port, url }, pages: { state: "on"|"off"|"closed"|"broken"|"taken"|"unknown", serving, port, open, more, lost } }`. `open` are the HTTPS ports pages have, `more` those that turning it on would add, `lost` those a page may still be given although something else uses them now (turning it on leaves them out). `pages` is null until the app itself is published.
 
 | Request | `:result` payload | |
 | --- | --- | --- |
 | `remote:status` | status | reads `tailscale status --json` and `web.json`; changes nothing |
 | `remote:start` | status | starts `beagle-web` (allowed host: the tailscale name with `:8443`, when there is one) |
 | `remote:serve` | status | runs `tailscale serve --bg --https=8443 http://127.0.0.1:<port>` — only on this click, and only when port 8443 of the tailnet address is free or already ours: it never replaces another share |
-| `remote:pagesOn` | status | paired phones may open this computer's localhost pages: starts the web host again with its pages, then runs `tailscale serve --bg --https=8444 http://127.0.0.1:<pages port>` — only on this click |
+| `remote:pagesOn` | status | paired phones may open this computer's localhost pages: starts the web host again with its pages, then runs `tailscale serve --bg --https=<port> http://127.0.0.1:<pages port>` for each free one of 8444 to 8447, and is refused when none is — only on this click. With the pages on it adds the free ones, without a new start |
 | `remote:pagesOff` | status | `tailscale serve --https=8444 off`, only when that share is ours; then the web host starts again without the pages |
 | `remote:pairCode` | `{ code, url, expiresAt }` | the QR is drawn from `url`; the code is in its fragment |
 | `remote:devices` | `{ devices: [{ id, label, fingerprint, scopes, createdAt, lastSeenAt, connected }] }` | active devices only |
@@ -590,7 +591,7 @@ real one), and `BEAGLE_WEB_PORT` the port a started host binds (default 5290).
 - Sockets: 3 per device. Sessions: 5 per device (the oldest is dropped), each 12 h.
 - Terminal views: 4 per device (web host), 64 per window connection, 256 per daemon (session server).
 - Connections: 256 to the app's listener, 128 of them WebSockets; 64 to the one for localhost pages, 16 of them WebSockets.
-- Localhost pages: 1 per host. Its ticket works once, for 60 s; the page closes after 15 min without a request and after 8 h.
+- Localhost pages: as many per phone as there are addresses (4), 16 per host. A ticket works once, for 60 s; a page closes after 15 min without a request and after 8 h.
 - Devices: 20 active. A revoked or expired device row is deleted 30 days later.
 - Push subscriptions: one per device, deleted with the device (revoke, expiry) and on a 404/410 from the push service.
 - WebAuthn: one credential per device (`web_device_credentials`, migration 18), deleted with the device. Open challenges

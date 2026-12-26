@@ -19,7 +19,10 @@ namespace BeagleTerm.Web;
 
 /// <summary>What <c>beagle-web</c> was asked for.</summary>
 /// <param name="PagesHost">The address of dev servers' pages, <c>name:port</c> as the browser sends it (<see cref="WebPageRelay"/>); null for none.</param>
-internal sealed record WebHostOptions(int Port, IReadOnlyList<string> AllowedHosts, string Wwwroot, string? PagesHost = null, int PagesPort = WebHostOptions.DefaultPagesPort)
+/// <param name="MorePagesHosts">Further addresses, so that several pages can be open.</param>
+/// <param name="PagesHostIsShared">Whether a phone reaches one of those now; null when all are.</param>
+internal sealed record WebHostOptions(int Port, IReadOnlyList<string> AllowedHosts, string Wwwroot, string? PagesHost = null, int PagesPort = WebHostOptions.DefaultPagesPort,
+    IReadOnlyList<string>? MorePagesHosts = null, Func<string, bool>? PagesHostIsShared = null)
 {
     public const int DefaultPort = 5290;
     public const int DefaultPagesPort = PhonePagesSwitch.DefaultPort;
@@ -337,7 +340,8 @@ internal sealed class WebHost : IAsyncDisposable
     /// The pages as the user chose them in Settings, unless the command line names an address. A choice that is no address of its own
     /// costs the pages and nothing else.
     /// </summary>
-    internal static WebHostOptions WithChosenPages(WebHostOptions options, PhonePagesChoice? choice)
+    /// <param name="choicePath">Where the choice is, with the records of the other addresses beside it; null for the one address.</param>
+    internal static WebHostOptions WithChosenPages(WebHostOptions options, PhonePagesChoice? choice, string? choicePath = null)
     {
         if (options.PagesHost is not null || choice is null or { Closed: true }) return options;
         try { WebPageRelay.CheckHost(choice.Host, options.AllowedHosts); }
@@ -346,19 +350,25 @@ internal sealed class WebHost : IAsyncDisposable
             DiagnosticLog.Log("[WebHost] the address chosen for dev servers' pages is not one of its own; none are served");
             return options;
         }
-        return options with { PagesHost = choice.Host, PagesPort = choice.Port };
+        options = options with { PagesHost = choice.Host, PagesPort = choice.Port };
+        return choicePath is null ? options : options with
+        {
+            MorePagesHosts = [.. choice.MoreHosts().Where(h => !options.AllowedHosts.Any(a => a.Trim().Equals(h, StringComparison.OrdinalIgnoreCase)))],
+            // Looked at for each page: Settings adds an address and takes one away while this host runs.
+            PagesHostIsShared = host => choice.IsShared(choicePath, host),
+        };
     }
 
     /// <summary>
     /// The address of dev servers' pages, where the options name one. A port that is taken costs the pages and nothing else: the app
     /// is served all the same, and answers that it has none.
     /// </summary>
-    internal static async Task<WebPageRelay?> StartPagesAsync(WebHostOptions options, WebAuth auth, HostPorts ports, int appPort, CancellationToken ct)
+    internal static async Task<WebPageRelay?> StartPagesAsync(WebHostOptions options, WebAuth auth, HostPorts ports, int appPort, CancellationToken ct, PagePlaces? places = null)
     {
         if (options.PagesHost is not { } name) return null;
         WebPageRelay? relay = null;
         relay = new WebPageRelay(new WebPages(auth, ports.Find,
-            (host, port) => WebPages.IsDebugging(port) || (host is null && (port == appPort || port == relay!.Port))), options.PagesPort, name);
+            (host, port) => WebPages.IsDebugging(port) || (host is null && (port == appPort || port == relay!.Port)), places), options.PagesPort, [name, .. options.MorePagesHosts ?? []], isShared: options.PagesHostIsShared);
         try
         {
             await relay.StartAsync(ct).ConfigureAwait(false);
@@ -392,7 +402,7 @@ internal sealed class WebHost : IAsyncDisposable
         WebHostEnd.Lock = hostLock;
         var choicePath = PhonePagesChoice.PathFor(settings);
         var chosen = PhonePagesChoice.Read(choicePath);
-        options = WithChosenPages(options, chosen);
+        options = WithChosenPages(options, chosen, choicePath);
 
         RestrictRemoteConnects();
         using var sessionManager = new SessionManager();
@@ -443,11 +453,12 @@ internal sealed class WebHost : IAsyncDisposable
                 return 1;
             }
 
-            await using var pages = await StartPagesAsync(options, auth, router.HostPorts, host.Port, ct).ConfigureAwait(false);
+            await using var pages = await StartPagesAsync(options, auth, router.HostPorts, host.Port, ct,
+                new PagePlaces(Path.Combine(Path.GetDirectoryName(choicePath)!, PagePlaces.FileName))).ConfigureAwait(false);
             // Nobody waits for it: tailscale may answer much later, and the app is served meanwhile.
             // A choice that could not be read is read again there.
-            if (chosen?.IsSharedWithout(pages?.Port) ?? (pages is null && File.Exists(choicePath)))
-                takeBack = PhonePagesSwitch.TakeBackAsync(new TailscaleCli(), choicePath, hubTime, homeStop.Token);
+            if (PhonePagesSwitch.MustTakeBack(choicePath, pages?.Port))
+                takeBack = PhonePagesSwitch.TakeBackAsync(new TailscaleCli(), choicePath, hubTime, homeStop.Token, pages?.Port);
 
             await using var control = new WebControlSocket(WebControlClient.PathFor(settings), auth.HandleControlAsync);
             try { control.Start(); }
@@ -464,7 +475,7 @@ internal sealed class WebHost : IAsyncDisposable
             homeLoop = home.RunAsync(homeStop.Token);
 
             hostLock.PublishInfo(BeagleTermPaths.WebInfoPathFor(instance, settings), host.Port, launchArgs,
-                pages is null ? null : (options.PagesHost!, pages.Port));
+                pages is null ? null : (options.PagesHost!, pages.Port), severalPages: options.PagesHostIsShared is not null);
             DiagnosticLog.Log($"[WebHost] serving on 127.0.0.1:{host.Port} for {options.AllowedHosts.Count} configured host name(s)");
             Console.WriteLine($"Serving http://127.0.0.1:{host.Port}/");
 
