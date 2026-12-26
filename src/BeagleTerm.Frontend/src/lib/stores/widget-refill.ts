@@ -44,7 +44,12 @@ export function panelArgs(kind: WidgetKind, data: Record<string, unknown>): Pane
     return { count: Math.min(count, 1000), all: data.All === true };
   }
   if (kind === 'gitHistory') {
-    return typeof data.requestedOnto === 'string' && data.requestedOnto ? { onto: data.requestedOnto } : null;
+    const args: PanelArgs = {};
+    if (typeof data.requestedOnto === 'string' && data.requestedOnto) args.onto = data.requestedOnto;
+    // A proposal that is on screen stays there through a refresh; one the host no longer has is not asked for again.
+    const offer = data.proposal as { shown?: unknown; summary?: { id?: unknown } } | null | undefined;
+    if (offer?.shown === true && typeof offer.summary?.id === 'string') args.proposal = offer.summary.id;
+    return Object.keys(args).length ? args : null;
   }
   if (kind === 'gitBlame') {
     if (typeof data.Path !== 'string' || !data.Path) return null;
@@ -68,7 +73,10 @@ export function refillRequest(kind: WidgetKind, args: PanelArgs | null | undefin
   }
   if (kind === 'gitHistory') {
     // Without a base the host picks the main branch.
-    return { method: 'git:historyPreview', params: { remembers: true, ...(typeof args?.onto === 'string' && args.onto ? { onto: args.onto } : {}) } };
+    const params: Record<string, unknown> = { remembers: true };
+    if (typeof args?.onto === 'string' && args.onto) params.onto = args.onto;
+    if (typeof args?.proposal === 'string' && args.proposal) params.proposal = args.proposal;
+    return { method: 'git:historyPreview', params };
   }
   if (kind === 'gitBlame') {
     if (!args || typeof args.path !== 'string' || !args.path) return null;

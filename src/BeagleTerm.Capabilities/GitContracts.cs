@@ -16,8 +16,9 @@ public sealed record GitCountRequest(string Cwd, int Count = 50) : GitCwdRequest
 /// <summary>
 /// <c>Onto</c>: the branch, tag or commit to replay onto; without it the host picks the main branch.
 /// <c>Remembers</c>: the window can show and change remembered answers; without it they are not used.
+/// <c>Proposal</c>: show this proposal, on its own base, in place of the user's draft. One that is gone shows the draft.
 /// </summary>
-public sealed record GitHistoryPreviewRequest(string Cwd, string? Onto = null, bool Remembers = false) : GitCwdRequest(Cwd);
+public sealed record GitHistoryPreviewRequest(string Cwd, string? Onto = null, bool Remembers = false, string? Proposal = null) : GitCwdRequest(Cwd);
 /// <summary>
 /// The commits the branch should become, oldest first, each as the hashes it is made of, and the ones taken out.
 /// <c>Branch</c> (null for a detached HEAD) and <c>Version</c> are the ones the preview gave; an edit on an older
@@ -32,10 +33,16 @@ public sealed record GitHistoryEditRequest(string Cwd, long Version, string Name
 /// A plan in the form of <see cref="GitHistoryEditRequest"/>, worked out and not kept. It names every commit of the
 /// branch, in <c>Steps</c> or in <c>Dropped</c>; without <c>Steps</c>, those not dropped stay as they are.
 /// </summary>
-public sealed record GitHistoryTryRequest(string Cwd, string? Onto = null, IReadOnlyList<IReadOnlyList<string>>? Steps = null,
+public record GitHistoryTryRequest(string Cwd, string? Onto = null, IReadOnlyList<IReadOnlyList<string>>? Steps = null,
     IReadOnlyList<string>? Dropped = null, IReadOnlyList<GitHistoryMessage>? Messages = null,
     IReadOnlyList<GitHistoryAnswer>? Answers = null) : GitCwdRequest(Cwd);
-/// <summary><c>Text</c>: the whole message, title and body.</summary>
+/// <summary>The same plan, for the user to decide on: <c>Title</c> says what it is for, <c>Reasons</c> why, per commit.</summary>
+public sealed record GitHistoryProposeRequest(string Cwd, string Title, IReadOnlyList<GitHistoryMessage>? Reasons = null, string? Onto = null,
+    IReadOnlyList<IReadOnlyList<string>>? Steps = null, IReadOnlyList<string>? Dropped = null, IReadOnlyList<GitHistoryMessage>? Messages = null,
+    IReadOnlyList<GitHistoryAnswer>? Answers = null) : GitHistoryTryRequest(Cwd, Onto, Steps, Dropped, Messages, Answers);
+/// <summary><c>Take</c>: put the proposal in the draft of its branch, as one more version. Either way it is then gone.</summary>
+public sealed record GitHistorySettleRequest(string Cwd, string Proposal, bool Take) : GitCwdRequest(Cwd);
+/// <summary><c>Text</c>: the whole message, title and body; in a proposal's reasons, one line.</summary>
 public sealed record GitHistoryMessage(string Hash, string Text);
 /// <summary>
 /// For the file <c>Path</c> and the three objects the question named (null or left out: that side has no such file). <c>Take</c> is

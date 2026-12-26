@@ -25,6 +25,7 @@ internal sealed class HistoryDraftStore : IDisposable
     internal const int MaxRemembered = 2000;
     /// <summary>Characters in the texts of all of them.</summary>
     internal const int MaxRememberedText = 16 * 1024 * 1024;
+    internal const int MaxProposals = 100;
     private const int SchemaVersion = 1;
 
     private readonly object _lock = new();
@@ -91,6 +92,68 @@ internal sealed class HistoryDraftStore : IDisposable
     /// </summary>
     public void Forget(string root, string? branch, long version) =>
         Change(root, branch, version, _ => HistoryDraft.None);
+
+    /// <summary>Keeps a proposal for its branch, in place of an earlier one.</summary>
+    public void Propose(string root, HistoryProposal proposal)
+    {
+        lock (_lock) Use(db =>
+        {
+            using var tx = db.BeginTransaction();
+            using (var write = Command(db, tx, "INSERT OR REPLACE INTO proposals(root, branch, id, at, proposal) VALUES ($r, $b, $i, $n, $j)", root, proposal.Branch))
+            {
+                write.Parameters.AddWithValue("$i", proposal.Summary.Id);
+                write.Parameters.AddWithValue("$n", _time.GetUtcNow().ToUnixTimeMilliseconds());
+                write.Parameters.AddWithValue("$j", JsonSerializer.Serialize(proposal));
+                write.ExecuteNonQuery();
+            }
+            using var trim = db.CreateCommand();
+            trim.Transaction = tx;
+            trim.CommandText = "DELETE FROM proposals WHERE rowid IN (SELECT rowid FROM proposals ORDER BY at DESC, rowid DESC LIMIT -1 OFFSET $n)";
+            trim.Parameters.AddWithValue("$n", MaxProposals);
+            if (trim.ExecuteNonQuery() is > 0 and var gone) ServerLog.Log($"history drafts: too many proposals; forgot the {gone} oldest");
+            tx.Commit();
+            return true;
+        });
+    }
+
+    /// <summary>What is proposed for this branch now, or null.</summary>
+    public HistoryProposal? Proposal(string root, string? branch) => ReadProposal(root, branch, null);
+
+    /// <summary>The proposal with this name, whatever its branch, while it is there.</summary>
+    public HistoryProposal? ProposalById(string root, string id) => ReadProposal(root, null, id);
+
+    /// <summary>
+    /// The proposal is decided on and goes. With <paramref name="take"/> it is added to the draft of its branch, after
+    /// the version on screen, so one step back is the user's own again. Not accepted when it is not there any more.
+    /// </summary>
+    public (bool Accepted, HistoryDraft Draft) Settle(string root, string id, bool take)
+    {
+        lock (_lock)
+        {
+            if (ProposalById(root, id) is not { } proposal) return (false, HistoryDraft.None);
+            var result = (Accepted: true, Draft: Get(root, proposal.Branch));
+            if (take) result = Edit(root, proposal.Branch, result.Draft.Version, new HistoryVersion("Proposal: " + proposal.Summary.Title, proposal.Plan));
+            // After the draft has it: a crash between the two leaves the offer, never neither.
+            if (result.Accepted)
+                Use(db =>
+                {
+                    using var drop = Command(db, null, "DELETE FROM proposals WHERE root = $r AND id = $i", root, null);
+                    drop.Parameters.AddWithValue("$i", id);
+                    return drop.ExecuteNonQuery();
+                });
+            return result;
+        }
+    }
+
+    private HistoryProposal? ReadProposal(string root, string? branch, string? id)
+    {
+        lock (_lock) return Use(db =>
+        {
+            using var read = Command(db, null, "SELECT proposal FROM proposals WHERE root = $r AND " + (id is null ? "branch = $b" : "id = $i"), root, branch);
+            read.Parameters.AddWithValue("$i", id ?? "");
+            return read.ExecuteScalar() is string json ? JsonSerializer.Deserialize<HistoryProposal>(json) : null;
+        });
+    }
 
     /// <summary>The remembered answer to exactly this question, or null.</summary>
     public HistoryAnswer? Remembered(string repository, HistoryAnswer question)
@@ -315,6 +378,9 @@ internal sealed class HistoryDraftStore : IDisposable
         Exec(db, "CREATE TABLE IF NOT EXISTS remembered(repository TEXT NOT NULL, path TEXT NOT NULL, base TEXT NOT NULL, " +
             "below TEXT NOT NULL, own TEXT NOT NULL, take TEXT NOT NULL, text TEXT, at INTEGER NOT NULL, " +
             "PRIMARY KEY(repository, path, base, below, own))");
+        // Beside the others, so an older daemon reads the file as before.
+        Exec(db, "CREATE TABLE IF NOT EXISTS proposals(root TEXT NOT NULL, branch TEXT NOT NULL, id TEXT NOT NULL, " +
+            "at INTEGER NOT NULL, proposal TEXT NOT NULL, PRIMARY KEY(root, branch))");
         Exec(db, $"PRAGMA user_version = {SchemaVersion}");
     }
 

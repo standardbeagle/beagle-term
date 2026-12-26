@@ -16,6 +16,7 @@
   import { foldAll, suggest, type Suggestion } from './history-suggest';
   import HistoryUnfinished from './HistoryUnfinished.svelte';
   import HistoryFind from './HistoryFind.svelte';
+  import HistoryProposal from './HistoryProposal.svelte';
   import HistoryQuestion from './HistoryQuestion.svelte';
   import { dateText } from '$lib/utils/formats.svelte';
   import { type Answer, answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
@@ -107,13 +108,39 @@
     });
   });
 
-  async function load(onto: string | null): Promise<void> {
+  /** The base of the user's own preview, from before a proposal was looked at. */
+  let ownBase: string | null = null;
+
+  async function look(id: string): Promise<void> {
+    ownBase = preview?.onto ?? null;
+    selected = anchor = folding = null;
+    await load(wanted, id);
+    root?.querySelector<HTMLElement>('.proposal button:not(.commit)')?.focus();
+  }
+
+  async function settle(take: boolean): Promise<void> {
+    const offer = preview?.proposal;
+    if (!offer || loading) return;
+    const mine = ++run;
+    loading = true;
+    loadError = null;
+    const outcome = await client.call<{ accepted?: boolean }>('git:historySettle', { proposal: offer.id, take });
+    if (mine !== run) return;
+    loading = false;
+    if (!outcome.ok) { loadError = outcome.error.message; return; }
+    // On the base the proposal was made for, so that what was looked at is what the draft now shows.
+    const accepted = outcome.value.accepted === true;
+    await load(accepted && take && offer.onto !== ownBase ? offer.onto : wanted);
+    if (!accepted) loadError ??= 'That proposal is no longer there. A newer one may have taken its place.';
+  }
+
+  async function load(onto: string | null, proposal?: string): Promise<void> {
     const mine = ++run;
     const asked = nextRead();
     wanted = onto;
     loading = true;
     loadError = null;
-    const args = panelArgs('gitHistory', { requestedOnto: onto });
+    const args = panelArgs('gitHistory', { requestedOnto: onto, proposal: proposal && { shown: true, summary: { id: proposal } } });
     const request = refillRequest('gitHistory', args)!;
     const outcome = await client.call<Record<string, unknown>>(request.method, request.params);
     if (mine !== run) return;
@@ -636,6 +663,17 @@
   {/if}
 
   {#if preview?.unfinished}<HistoryUnfinished unfinished={preview.unfinished} />{/if}
+  {#if preview?.proposal}
+    <HistoryProposal
+      proposal={preview.proposal}
+      disabled={!connected || loading || draft.updating}
+      subject={(hash) => texts.subject(hash)}
+      onLook={() => void look(preview.proposal!.id)}
+      onBack={() => void load(wanted)}
+      onSettle={(take) => void settle(take)}
+      onSelect={(hash) => { selected = hash; anchor = null; }}
+    />
+  {/if}
   {#if !preview}
     <div class="empty">Working out the result…</div>
   {:else if preview.refusal}
@@ -785,11 +823,16 @@
                   <span>
                     {#if given.rememberedAt}
                       The conflict in <code>{given.path}</code> is answered as on {dateText(Date.parse(given.rememberedAt))}.
+                    {:else if preview.proposal?.shown}
+                      The proposal answers the conflict in <code>{given.path}</code>{given.take === 'below' ? ' with the file as it was before this commit' : given.take === 'commit' ? ' with the file of this commit' : ', with this text:'}
+                      {#if given.take === 'text'}<pre>{given.text}</pre>{/if}
                     {:else}
                       You answered the conflict in <code>{given.path}</code>.{given.remember ? ' Apply remembers the answer.' : given.remember === false ? ' Apply forgets the earlier answer.' : ''}
                     {/if}
                   </span>
-                  <button type="button" disabled={!canEdit} onclick={() => askAgain(given)}>{given.rememberedAt ? 'Change' : 'Ask again'}</button>
+                  {#if preview.draft}
+                    <button type="button" disabled={!canEdit} onclick={() => askAgain(given)}>{given.rememberedAt ? 'Change' : 'Ask again'}</button>
+                  {/if}
                 </div>
               {/each}
             {/each}

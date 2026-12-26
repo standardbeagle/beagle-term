@@ -84,9 +84,11 @@ const ProcessTokenEnv = "BEAGLE_PROCESS_TOKEN"
 // does not back, so an old bctl that sends none acts as no terminal.
 var callerTokenMethods = []string{"msg.", "surface.", "process.", "pane.", "operation.", "window.", "events.", "fleet.", "http.request", "check."}
 
-// notice.* proves its poster the same way (notice_cli.go); browser.watch passes its caller to the window
+// git.history.propose says which terminal a proposed rebase comes from; notice.* proves its poster the same way (notice_cli.go); browser.watch passes its caller to the window
 // as window.call does (browser_watch.go).
-func init() { callerTokenMethods = append(callerTokenMethods, "notice.", "browser.") }
+func init() {
+	callerTokenMethods = append(callerTokenMethods, "notice.", "browser.", "git.history.propose")
+}
 
 func wantsCallerToken(method string) bool {
 	for _, p := range callerTokenMethods {

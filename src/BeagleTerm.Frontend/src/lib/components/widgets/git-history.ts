@@ -35,6 +35,26 @@ export interface Unfinished {
   stashName: string; stash: string | null;
 }
 
+/** A plan somebody else made for this branch, as it was worked out then. */
+export interface Proposal {
+  id: string;
+  /** The terminal it came from; null when that is not known. */
+  by: string | null;
+  title: string;
+  onto: string;
+  commits: number;
+  becomes: number;
+  conflicts: boolean;
+  /** Files that would end up different; null when a conflict leaves that open. */
+  fileCount: number | null;
+  answers: number;
+  /** False once the branch or its new base moved. */
+  current: boolean;
+  /** This preview is the proposal's, to look at only. */
+  shown: boolean;
+  reasons: { hash: string; text: string }[];
+}
+
 export interface HistoryPreview {
   refusal: string | null;
   branch: string | null;
@@ -62,6 +82,7 @@ export interface HistoryPreview {
   plan: Plan;
   /** Null from a host that cannot keep an edited plan: the view is then read-only. */
   draft: HistoryDraft | null;
+  proposal: Proposal | null;
 }
 
 const OUTCOMES: readonly string[] = ['same', 'replayed', 'known', 'already-there', 'dropped', 'empty', 'conflict', 'unknown'];
@@ -84,6 +105,26 @@ function extractUnfinished(value: unknown): Unfinished | null {
   return { branch: str(u.branch), restorePoint: str(u.restorePoint), fileCount: num(u.fileCount), files: strings(u.files), stashName: str(u.stashName), stash: str(u.stash) || null };
 }
 
+function extractProposal(value: unknown): Proposal | null {
+  const [offer] = records([value]);
+  const [s] = records([offer?.summary]);
+  if (!s || !str(s.id)) return null;
+  return {
+    id: str(s.id), by: str(s.by) || null, title: str(s.title), onto: str(s.onto), commits: num(s.commits), becomes: num(s.becomes),
+    conflicts: s.conflicts === true, fileCount: typeof s.fileCount === 'number' ? s.fileCount : null, answers: num(s.answers),
+    current: offer.current === true, shown: offer.shown === true,
+    reasons: records(offer.reasons).map((r) => ({ hash: str(r.hash), text: str(r.text) })),
+  };
+}
+
+/** What a proposal comes to, in one line. */
+export function proposalText(p: Proposal): string {
+  const files = p.conflicts ? 'It stops at a conflict.'
+    : p.fileCount === null ? '' : `Final files: ${p.fileCount === 0 ? 'the same' : `${count(p.fileCount, 'file')} different`}.`;
+  const becomes = p.becomes === p.commits ? `${count(p.commits, 'commit')}, changed` : `${count(p.commits, 'commit becomes', 'commits become')} ${p.becomes || 'none'}`;
+  return [`${becomes}.`, files, p.answers ? `${count(p.answers, 'conflict')} answered.` : ''].filter(Boolean).join(' ');
+}
+
 /** The reply as the view reads it, or null before the first one arrived. */
 export function extractHistory(data: Record<string, unknown>): HistoryPreview | null {
   if (!Array.isArray(data.rows) && !data.refusal) return null;
@@ -100,6 +141,7 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
       answers: answers(data.answers).filter((a) => a.take !== 'ask' || data.canRemember === true),
     },
     draft: extractDraft(data.draft),
+    proposal: extractProposal(data.proposal),
     refusal: str(data.refusal) || null,
     branch: str(data.branch) || null,
     head: str(data.head) || null,
@@ -170,7 +212,7 @@ export function baseName(p: HistoryPreview): string {
 }
 
 /** There is something to show beside the branch as it is, or something to edit. */
-export const hasColumns = (p: HistoryPreview): boolean => p.commitCount > 0 && (p.newOnBase > 0 || p.draft !== null);
+export const hasColumns = (p: HistoryPreview): boolean => p.commitCount > 0 && (p.newOnBase > 0 || p.draft !== null || p.proposal?.shown === true);
 
 export function title(p: HistoryPreview, plan: Plan = p.plan): string {
   const base = baseName(p);

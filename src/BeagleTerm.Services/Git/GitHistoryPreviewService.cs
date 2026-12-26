@@ -86,6 +86,7 @@ public sealed record HistoryPreview
     /// <summary>This host remembers answers.</summary>
     public bool CanRemember { get; init; }
     public HistoryDraftState? Draft { get; init; }
+    public HistoryProposalOffer? Proposal { get; init; }
     public IReadOnlyList<HistoryPreviewFile>? Files { get; init; }
     public int FileCount { get; init; }
     public int ChangedFiles { get; init; }

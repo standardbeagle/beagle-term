@@ -270,7 +270,7 @@ puts back a file of yours itself.
 - A commit with text or a date that git would change on the way is not rewritten: Apply says so and does nothing.
 - Other branches on the commits that are replaced stay where they are.
 - Only you do this, in a BeagleTerm window. The session server refuses a terminal or an agent that asks it to change your
-  draft, to apply it, to go back or to delete a restore point. That does not stop a program from
+  draft, to apply it, to go back, to settle a proposal or to delete a restore point. That does not stop a program from
   changing the branch in another way, for example by running `git` itself.
 
 Apply is grey, with the reason beside it, when a conflict has no answer, or when you are not on a
@@ -286,6 +286,21 @@ means the branch ends with exactly the files it has now. The reply also says whi
 Nothing is kept and nothing in the repository changes, except that git may download missing files in a partial clone. The
 agent's plan never touches your own draft, and your remembered answers are not used for it. The tool calls
 `git.history.try` on the session server.
+
+With `history_propose` the agent offers you such a plan, with a title and a reason for each change. The session server
+keeps it beside your draft, and the history view shows it as one line, such as "Claude proposes: Tidy up the search work.
+9 commits become 3. Final files: the same."
+
+- **Look at it** shows the proposal's result and its reasons. You can't change anything there.
+- **Work on from here** puts the plan into your draft as one more version. **Undo** brings your own back. If the proposal
+  is for another base, the view moves to that base.
+- **Back to mine** returns to your draft, and the proposal stays.
+- **Dismiss** deletes the proposal.
+
+To apply a proposal, choose **Work on from here** and then **Apply**. Only you can do that; an agent can't take over,
+apply or dismiss a proposal. A branch has one proposal at a time: a newer one replaces it. When your branch or the base has
+changed since, the line says so, and **Look at it** works the plan out again on what is there now. A proposal is no longer
+shown once none of its commits is on the branch. The name in the line is that of the terminal the proposal came from.
 
 ## Panels follow the repository
 

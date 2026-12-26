@@ -71,6 +71,8 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     canRemember: false,
     /** The answer the host remembers to it. */
     kept: null as Record<string, unknown> | null,
+    /** What an agent proposes, on the base it names. */
+    proposal: null as (Version & { onto: string; answers?: Record<string, unknown>[] }) | null,
     failNext: false,
     /** Hold every answer until `go`. */
     hold() { const gate = new Promise<void>((r) => { release = r; }); h.gate = gate; },
@@ -78,7 +80,24 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     gate: null as Promise<void> | null,
     save(v: Version) { state.versions = [...state.versions.slice(0, state.at), v]; state.at = state.versions.length; state.version++; },
     draft: () => ({ version: state.version, at: state.at, versions: state.versions.map((v) => v.name), gone: 0 }),
-    preview() {
+    offer(shown: boolean) {
+      const p = h.proposal;
+      return p && {
+        current: true, shown, ...(shown ? { reasons: [{ hash: B, text: 'It fixes the first' }] } : {}),
+        summary: { id: 'p1', by: 'Claude', title: p.name, onto: p.onto, commits: commits.length, becomes: p.steps.length, conflicts: false, fileCount: 0, answers: 0 },
+      };
+    },
+    preview(proposal?: string): Record<string, unknown> {
+      if (proposal && h.proposal) {
+        const p = h.proposal;
+        h.proposal = null;
+        const own = { at: state.at, versions: state.versions };
+        Object.assign(state, { at: 1, versions: [p] });
+        const { draft: _, ...rest } = h.preview();
+        Object.assign(state, own);
+        h.proposal = p;
+        return { ...rest, onto: p.onto, proposal: h.offer(true) };
+      }
       const now: Omit<Version, 'name'> = state.at ? state.versions[state.at - 1] : { steps: commits.map(([hash]) => [hash]), dropped: [] };
       const own = now.answers?.find((a) => a.path === h.question?.path);
       const given = own?.take === 'ask' ? undefined : own ?? h.kept;
@@ -91,7 +110,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
           ...(i !== 1 || !h.question ? {} : given ? { answered: [given], ...(given.take === 'below' ? { outcome: 'already-there' } : {}) }
             : { outcome: 'conflict', conflictFiles: [h.question.path], questions: [{ ...h.question, remembered: !!h.kept }] }),
         })),
-        steps: now.steps, messages: now.messages, draft: h.draft(),
+        steps: now.steps, messages: now.messages, draft: h.draft(), proposal: h.offer(false),
       };
     },
     async call(method: string, p: Record<string, any>) {
@@ -99,7 +118,13 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
       h.sent.push([method, p]);
       await h.gate;
       if (h.failNext) { h.failNext = false; return { ok: false, error: { code: 'x', message: 'Git command failed' } }; }
-      if (method === 'git:historyPreview') return { ok: true, value: h.preview() };
+      if (method === 'git:historyPreview') return { ok: true, value: h.preview(p.proposal) };
+      if (method === 'git:historySettle') {
+        const offered = h.proposal;
+        h.proposal = null;
+        if (offered && p.take) h.save({ ...offered, name: `Proposal: ${offered.name}` });
+        return { ok: true, value: { accepted: !!offered, draft: h.draft() } };
+      }
       if (method === 'git:historyApply' || method === 'git:historyGoBack') {
         if (h.refuse) return { ok: true, value: { refusal: h.refuse, message: h.message, branch: 'feature' } };
         const before = h.head;
@@ -840,5 +865,72 @@ describe('answering a conflict', () => {
     await open({ ...question, canAnswer: false });
     expect(host!.querySelectorAll('.question button')).toHaveLength(0);
     expect(host!.textContent).toContain('cannot be answered here yet');
+  });
+});
+
+describe('a proposal in GitHistoryWidget', () => {
+  const line = () => host!.querySelector('.proposal')?.textContent!.replace(/\s+/g, ' ');
+  const open = (onto = 'main') => {
+    const h = fakeHost();
+    h.save({ name: 'Mine', steps: [[B], [A], [C]], dropped: [] });
+    h.proposal = { name: 'Tidy up', steps: [[A, B], [C]], dropped: [], onto };
+    render(h);
+    return h;
+  };
+  const click = async (name: string) => { button(name).click(); await settled(); };
+
+  it('is one line beside the draft, and is looked at without changing anything', async () => {
+    const h = open();
+    expect(line()).toContain('Claude proposes: Tidy up 3 commits become 2. Final files: the same.');
+    expect(subjects()).toEqual(['Explain it', 'Add filter', 'Sort list']);
+    await click('Look at it');
+    expect(subjects()).toEqual(['Explain it', 'Add filter']);
+    expect(line()).toContain('Sort list: It fixes the first');
+    expect(document.activeElement!.textContent).toBe('Work on from here');
+    expect(button('Undo')).toBeUndefined();
+    expect(applyButton()).toBeNull();
+    after()[0].focus();
+    press('d');
+    await tick();
+    expect(subjects()).toEqual(['Explain it', 'Add filter']);
+    await click('Back to mine');
+    expect(subjects()).toEqual(['Explain it', 'Add filter', 'Sort list']);
+    expect(line()).toContain('Tidy up');
+    expect(h.calls).toEqual(['git:historyPreview', 'git:historyPreview']);
+  });
+
+  it('goes into the draft as one version, which Undo takes back', async () => {
+    const h = open();
+    await click('Look at it');
+    await click('Work on from here');
+    expect(line()).toBeUndefined();
+    expect(subjects()).toEqual(['Explain it', 'Add filter']);
+    expect(h.sent.at(-1)![1]).toEqual({ remembers: true });
+    await click('Undo');
+    expect(subjects()).toEqual(['Explain it', 'Add filter', 'Sort list']);
+  });
+
+  it('moves to the base the proposal was made for', async () => {
+    const h = open('dev');
+    await click('Look at it');
+    await click('Work on from here');
+    expect(h.sent.at(-1)).toEqual(['git:historyPreview', { remembers: true, onto: 'dev' }]);
+  });
+
+  it('is dismissed, or says that it is gone', async () => {
+    const h = open();
+    await click('Dismiss');
+    expect(line()).toBeUndefined();
+    expect(h.state.versions.map((v) => v.name)).toEqual(['Mine']);
+    h.proposal = { name: 'Again', steps: [[A, B, C]], dropped: [], onto: 'main' };
+    await unmount(mounted!);
+    mounted = null;
+    host!.remove();
+    render(h);
+    await click('Look at it');
+    h.proposal = null;
+    await click('Work on from here');
+    expect(text()).toContain('no longer there');
+    expect(subjects()).toEqual(['Explain it', 'Add filter', 'Sort list']);
   });
 });

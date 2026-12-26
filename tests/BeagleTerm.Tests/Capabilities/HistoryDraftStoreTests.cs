@@ -211,6 +211,55 @@ public sealed class HistoryDraftStoreTests : IDisposable
     }
 
     [Fact]
+    public void AProposal_IsBesideTheDraft_AndSurvivesARestart_UntilItIsSettled()
+    {
+        using (var store = new HistoryDraftStore(File, _time))
+        {
+            store.Edit("/r", "f", 0, Named("mine"));
+            store.Propose("/r", Proposed("p1", "f", "early"));
+            store.Propose("/r", Proposed("p2", "f", "late"));
+            store.Propose("/r", Proposed("p3", "g", "other"));
+        }
+
+        using var again = new HistoryDraftStore(File, _time);
+        Assert.Equal("p2", again.Proposal("/r", "f")!.Summary.Id); // the newer one took its place
+        Assert.Null(again.ProposalById("/r", "p1"));
+        Assert.Null(again.ProposalById("/elsewhere", "p2"));
+        Assert.Equal("late", again.ProposalById("/r", "p2")!.Plan.Steps[0][0]);
+        Assert.Equal([new HistoryReason("late", "Why")], again.Proposal("/r", "f")!.Reasons);
+        Assert.Equal(["mine"], again.Get("/r", "f").State.Versions);
+
+        Assert.False(again.Settle("/r", "p1", take: true).Accepted);
+        var taken = again.Settle("/r", "p2", take: true);
+        Assert.True(taken.Accepted);
+        Assert.Equal(["mine", "Proposal: Tidy"], taken.Draft.State.Versions);
+        Assert.Equal("late", again.Get("/r", "f").Plan!.Steps[0][0]);
+        Assert.Equal("mine", again.GoTo("/r", "f", taken.Draft.Version, 1).Draft.Plan!.Steps[0][0]);
+        Assert.Null(again.Proposal("/r", "f"));
+
+        Assert.True(again.Settle("/r", "p3", take: false).Accepted);
+        Assert.Null(again.Proposal("/r", "g"));
+        Assert.Equal(HistoryDraft.None, again.Get("/r", "g"));
+    }
+
+    [Fact]
+    public void TheOldestProposals_AreForgotten_WhenThereAreTooMany()
+    {
+        using var store = new HistoryDraftStore(File, _time);
+        for (var i = 0; i <= HistoryDraftStore.MaxProposals; i++)
+        {
+            store.Propose("/r", Proposed($"p{i}", $"b{i}", "one"));
+            _time.Advance(TimeSpan.FromSeconds(1));
+        }
+        Assert.Null(store.Proposal("/r", "b0"));
+        Assert.NotNull(store.Proposal("/r", "b1"));
+        Assert.NotNull(store.Proposal("/r", $"b{HistoryDraftStore.MaxProposals}"));
+    }
+
+    private static HistoryProposal Proposed(string id, string branch, string commit) =>
+        new(new(id, "Claude", "Tidy", "main", 2, 1, false, 0, 0), branch, "head", "onto", new HistoryPlan([[commit]], []), [new(commit, "Why")]);
+
+    [Fact]
     public void AFileThatIsNoDatabase_IsLeftAlone()
     {
         System.IO.File.WriteAllText(File, "not a database, but somebody's file");

@@ -203,6 +203,12 @@ internal sealed class CallerDirectory(ConcurrentDictionary<string, ServerClient>
     /// <summary>A live process's display name (pane title, else program), for a consent question.</summary>
     public Func<string, string?>? NameOf { get; set; }
 
+    public void TellWindows(string line)
+    {
+        foreach (var client in clients.Values)
+            if (client.IsWindow) _ = client.WriteLineAsync(line, CancellationToken.None);
+    }
+
     public ServerClient? Find(string? clientId) =>
         clientId is not null && clients.TryGetValue(clientId, out var c) ? c : null;
 
