@@ -504,6 +504,8 @@ public sealed class LocalSessionBridgeManagerReconnectTests
 
         Assert.True(manager.KeepsStopping);
         Assert.Equal(LocalSessionBridgeManager.MaxRestarts, Volatile.Read(ref built)); // the first, and one for each loss but the last
+        // The reconnect before the last loss may still be telling its "connected" on its own thread; the last word is this one.
+        Assert.True(await WaitFor(() => states.Any(s => s.State == ConnectionStateKind.Failed)), "never told that it is left stopped");
         var last = states.Last();
         Assert.Equal(ConnectionStateKind.Failed, last.State);
         Assert.Contains("stopped 5 times", last.Error);
@@ -514,6 +516,33 @@ public sealed class LocalSessionBridgeManagerReconnectTests
         // Not for ever: work that nobody is watching (an agent, an overnight build) gets its server back.
         clock.Advance(LocalSessionBridgeManager.RestartCoolDown);
         Assert.NotNull(await manager.GetOrCreateBridgeAsync(new LocalTransportConfig()));
+    }
+
+    /// <summary>
+    /// A server that is lost while the window is being told that it is connected. That "connected" was told last, after
+    /// "reconnecting" and "left stopped": the window showed a connection to a server that was gone, for good.
+    /// Model: tests/Statewalk/models/checked/local-connection-said-in-order.kdl.
+    /// </summary>
+    [Fact]
+    public async Task AServerLostWhileConnectedIsBeingTold_IsToldInThatOrder_AndLeftStoppedIsTheLastWord()
+    {
+        using var manager = NewManager(_ => Task.FromResult<ISessionBridge?>(new FakeBridge()));
+        // Hears of a connection first, and the server goes away before the next listener has heard of it.
+        manager.ConnectionStateChanged += (_, e) =>
+        {
+            if (e.State == ConnectionStateKind.Connected) ((FakeBridge)manager.CurrentBridge!).RaiseDisconnected();
+        };
+        var states = new System.Collections.Concurrent.ConcurrentQueue<ConnectionStateKind>();
+        manager.ConnectionStateChanged += (_, e) => states.Enqueue(e.State);
+        Assert.True(await manager.TryInitializeAsync());
+
+        ((FakeBridge)manager.CurrentBridge!).RaiseDisconnected();
+
+        // Each of the five losses, with the connection between two of them, and then that it is left stopped.
+        var told = Enumerable.Repeat(new[] { ConnectionStateKind.Reconnecting, ConnectionStateKind.Connected }, LocalSessionBridgeManager.MaxRestarts)
+            .SelectMany(s => s).SkipLast(1).Append(ConnectionStateKind.Failed).ToArray();
+        Assert.True(await WaitFor(() => states.Count >= told.Length), "not everything was told");
+        Assert.Equal(told, states);
     }
 
     /// <summary>

@@ -448,6 +448,49 @@ public sealed class PsRemoteWsmanIntegrationTests
         Assert.Contains("usable", string.Join("\n", said));
     }
 
+    /// <summary>
+    /// The host ended the session while the link was down (its time was over, or the host restarted). The connect of the
+    /// same session then fails every time, so a new one has to take its place.
+    /// </summary>
+    [SkippableFact]
+    public async Task ASessionThatEndedWhileTheLinkWasDown_IsReplaced()
+    {
+        RequireWsman();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(150));
+        var config = Config();
+        var channel = await PsRemoteChannel.OpenAsync(config, Cred, "wsman-ended", null, cts.Token);
+        var id = channel.InstanceId;
+        var process = 0;
+        await channel.Host.ExecuteAsync("$PID", o => int.TryParse(o.Content, out process), o => int.TryParse(o.DisplayName, out process),
+            _ => { }, cts.Token);
+        Assert.NotEqual(0, process);
+        Assert.NotEqual(Environment.ProcessId, process);
+
+        // Before a session manager listens, whose own recovery would connect it again before the host has ended it.
+        var runspace = channel.Host.GetRunspace();
+        runspace.Disconnect();
+        using (var there = System.Diagnostics.Process.GetProcessById(process))
+        {
+            there.Kill();
+            await there.WaitForExitAsync(cts.Token);
+        }
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try { _output.WriteLine($"first try: {await channel.RecoverAsync(mayReplaceHost: false, cts.Token)}"); }
+        catch (PsRemoteException ex) { _output.WriteLine($"first try: {ex.Reason}, {ex.Detail}"); }
+        _output.WriteLine($"after {clock.Elapsed.TotalSeconds:0.0} s the session is {runspace.RunspaceStateInfo.State}");
+
+        using var sm = new SessionManagerInstance(Guid.NewGuid().ToString("N"), "client-1", channel, config.Uri!);
+        sm.RetryRemoteIfDown();
+        while (channel.LinkDown && clock.Elapsed < TimeSpan.FromSeconds(60)) await Task.Delay(100, cts.Token);
+        _output.WriteLine($"after {clock.Elapsed.TotalSeconds:0.0} s the link is {(channel.LinkDown ? "still down" : "back")}");
+
+        Assert.False(channel.LinkDown, "the session that ended was never replaced");
+        Assert.NotEqual(id, channel.InstanceId);
+        var said = new List<string>();
+        await sm.ExecuteAsync("$x = 'usable'; $x", o => said.Add(o.Content), o => said.Add(o.DisplayName), _ => { }, cts.Token);
+        Assert.Contains("usable", string.Join("\n", said));
+    }
+
     /// <summary>What the host granted is what a connection reports, and what the listing shows after a disconnect.</summary>
     [SkippableFact]
     public async Task TheSessionIsKeptForADay_OrForAsLongAsTheHostAllows()
