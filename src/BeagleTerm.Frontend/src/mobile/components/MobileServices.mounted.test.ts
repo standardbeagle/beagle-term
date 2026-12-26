@@ -24,7 +24,8 @@ async function open(scopes: string[], here: object[], { slow = false, refuse = '
     if (refuse && method !== 'service:list') return { ok: false, error: { message: refuse } };
     return { ok: true, value: method === 'service:list' ? { services: args.sessionManagerId ? [service('far', { state: 'crash-loop' })] : here } : {} };
   };
-  mounted = mount(MobileServices, { target: document.body, props: { transport: { request } as any, scopes, remote: [{ via: 'host:b', key: 'b', label: 'box' }] } });
+  const page = document.body.appendChild(document.createElement('main'));
+  mounted = mount(MobileServices, { target: page, props: { transport: { request } as any, scopes, remote: [{ via: 'host:b', key: 'b', label: 'box' }] } });
   await settle();
   return calls;
 }
@@ -59,8 +60,7 @@ describe('services on the phone', () => {
 
   it('open outside the page, whose pull to refresh must not hear them', async () => {
     await open(['observe'], [service('a')]);
-    const page = document.createElement('main');
-    page.append(line());
+    expect(line().closest('main')).not.toBeNull();
     line().click();
     await settle();
     expect(document.querySelector('[data-testid="mobile-services"]')!.closest('main')).toBeNull();
