@@ -31,6 +31,8 @@ public enum HostSetupKind
     WinRm,
     /// <summary>The host is a Windows computer; the session server runs on Linux.</summary>
     WindowsHost,
+    /// <summary>The host could run the session server and has none: the user is asked before it is sent there.</summary>
+    FirstInstall,
 }
 
 /// <summary>
@@ -58,10 +60,13 @@ public sealed record HostSetupProblem(HostSetupKind Kind, string Reason, string?
     /// <summary>For <see cref="HostSetupKind.WindowsHost"/>: the same computer over PowerShell remoting.</summary>
     public string? PsRemoteUri { get; init; }
 
+    /// <summary>For <see cref="HostSetupKind.FirstInstall"/>: what would be sent, in the megabytes the upload counts in.</summary>
+    public long? SizeMb { get; init; }
+
     public string Wire => Kind.ToString().ToLowerInvariant();
 
     /// <summary>As the window receives it, on every path (a connection's state, a failed connect, the doctor).</summary>
-    public object ForClient() => new { kind = Wire, reason = Reason, command = Command, advice = Advice, terminal = Terminal, runOn = RunOn, opens = Opens, psRemoteUri = PsRemoteUri };
+    public object ForClient() => new { kind = Wire, reason = Reason, command = Command, advice = Advice, terminal = Terminal, runOn = RunOn, opens = Opens, psRemoteUri = PsRemoteUri, sizeMb = SizeMb };
 
     /// <summary>The whole instruction: the reason, then the command or the advice.</summary>
     public string Sentence(string host) =>
@@ -313,6 +318,17 @@ internal static partial class HostSetup
         PsRemoteUri = config is WorkspaceTransportConfig ssh
             ? $"psremote://{(string.IsNullOrEmpty(ssh.Username) ? "" : Uri.EscapeDataString(ssh.Username) + "@")}{(ssh.Hostname.Contains(':') ? $"[{ssh.Hostname}]" : ssh.Hostname)}"
             : null,
+    };
+
+    /// <summary>
+    /// Nothing is wrong with the host: BeagleTerm has not been there. The window shows its own card for this kind;
+    /// these words are for the places that show any problem as text (the phone, a log, a command line).
+    /// </summary>
+    internal static HostSetupProblem FirstInstall(TransportConfig? config, long? sizeMb) => new(HostSetupKind.FirstInstall,
+        "BeagleTerm's helper is not installed", null, "Decide at your computer whether to install it or use plain SSH.")
+    {
+        Terminal = HostTerminal.Plain(config),
+        SizeMb = sizeMb,
     };
 
     internal static HostSetupProblem DiskFull(string shortfall) => new(HostSetupKind.DiskFull, shortfall, null,

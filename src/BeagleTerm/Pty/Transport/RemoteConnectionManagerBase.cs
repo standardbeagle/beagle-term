@@ -163,8 +163,30 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         _configs[key] = config;
         var connection = CreateConnection(key, config);
         connection.ConnectPolicy = policy;
+        connection.MayInstall = () => InstallWithoutAsking || _installAllowed.ContainsKey(key);
         return connection;
     }
+
+    // ---- the first install on a host -----------------------------------------------------------------
+
+    /// <summary>Hosts the user agreed to put the session server on, until it is there (<see cref="SetInstallAllowed"/>).</summary>
+    private readonly ConcurrentDictionary<string, byte> _installAllowed = new(StringComparer.Ordinal);
+
+    /// <inheritdoc cref="ISessionBridgeManager.InstallWithoutAsking"/>
+    public bool InstallWithoutAsking { get; set; }
+
+    /// <inheritdoc cref="ISessionBridgeManager.SetInstallAllowed"/>
+    public bool SetInstallAllowed(string connectionKey, bool allowed)
+    {
+        if (string.IsNullOrEmpty(connectionKey) || !_configs.ContainsKey(connectionKey)) return false;
+        if (allowed) _installAllowed[connectionKey] = 0;
+        else _installAllowed.TryRemove(connectionKey, out _);
+        return true;
+    }
+
+    /// <inheritdoc cref="ISessionBridgeManager.PlainTerminal"/>
+    public IReadOnlyList<string>? PlainTerminal(string connectionKey) =>
+        !string.IsNullOrEmpty(connectionKey) && _configs.TryGetValue(connectionKey, out var config) ? HostTerminal.Plain(config) : null;
 
     // ---- hosts waiting for something to be installed ------------------------------------------------
 
@@ -193,8 +215,8 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     private void WatchSetup(string key, Exception? ex)
     {
         if (ex is ConnectionFailedException { Reason: ConnectionFailureReason.HostSetupNeeded } failure
-            // No install turns a Windows computer into a Linux one: nothing to wait for.
-            && failure.Setup?.Kind != HostSetupKind.WindowsHost
+            // No install turns a Windows computer into a Linux one, and a first install waits for the user: nothing to ask the host.
+            && failure.Setup?.Kind is not (HostSetupKind.WindowsHost or HostSetupKind.FirstInstall)
             && ConnectPolicy == RemoteConnectPolicy.Full && !IsDisposed && !IsDetachedByUser(key))
             SetupWatch.Start(key);
     }
@@ -1022,6 +1044,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         var heldBefore = _userDetached.ContainsKey(connectionKey);
         var id = string.IsNullOrEmpty(disconnectId) ? Guid.NewGuid().ToString("N") : disconnectId;
         _userDetached[connectionKey] = id;
+        _installAllowed.TryRemove(connectionKey, out _);
         HeldForTests?.Invoke();
         var served = _configs.ContainsKey(connectionKey);
         served |= CancelConnect(connectionKey);
@@ -1623,6 +1646,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                         RaiseBridgeConnected(config, connection);
                         ReportOlderServer(key, connection); // after Connected: the tab shows it until the next state
                         ReportEarlyBuild(key, connection);
+                        _installAllowed.TryRemove(key, out _); // it is there: the next question is about another install
                         return connection;
 
                     case PublishOutcome.Cancelled:
@@ -2359,6 +2383,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 }
                 ReportOlderServer(key, reconnected);
                 ReportEarlyBuild(key, reconnected);
+                _installAllowed.TryRemove(key, out _);
                 RaiseBridgeConnected(config, reconnected);
                 OnReconnected(key, reconnected);
                 // A host that was being replaced is back on its new server: the flow continues (a no-op otherwise).

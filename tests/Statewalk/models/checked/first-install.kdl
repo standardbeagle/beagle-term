@@ -1,0 +1,67 @@
+// An SSH host that has no session server, and a window that would like to put one there. A connect used to send it at once,
+// tens of megabytes onto somebody's server and a program that goes on running there. Now such a connect ends before it has
+// written anything, the window shows what would be sent, and only the user's yes lets the next connect send it. The yes is
+// kept by the window's process, not on the host: it outlives a connect that broke off, and ends once the server is there, when
+// the user takes plain SSH instead, or when they leave the host. A host that is set up again from scratch is asked about again.
+//
+// Safety: the server gets onto a host only after a yes (`nothing-is-sent-unasked`). Unprotected, `install` does not ask for the
+// yes, and statewalk check finds the old connect: the host has nothing, a window connects, the server is there.
+//
+// Checked only: the decision is one function over one probe of the host (RemoteConnectionBase.RequireInstallAllowedAsync), which
+// RemoteBootstrapSequenceTests drives; FirstInstallTests drives how long a yes holds, over the real connection manager.
+model "first-install"
+
+actor "user" role="user"
+actor "window" role="window"
+actor "host" role="host"
+
+machine "Server" {
+    state "Absent" initial=#true terminal=#true observe="the host has no session server"
+    state "Installed" terminal=#true observe="the session server is on the host"
+    instance "server"
+
+    action "install" environment=#true description="a connect sends the session server and starts it" {
+        move from="Absent" to="Installed"
+        roles "window"
+        requires "answer is Yes" bound=#true
+    }
+    action "wipe" environment=#true description="the host is set up again from scratch, or the server's files are deleted" {
+        move from="Installed" to="Absent"
+        roles "host"
+        requires "answer is Spent" bound=#true
+    }
+}
+
+machine "Answer" {
+    state "Open" initial=#true terminal=#true observe="the user has not said how to connect: a connect ends with the question"
+    state "Yes" terminal=#true observe="the user agreed: the next connect may send the session server"
+    state "Spent" terminal=#true observe="a connect came through after the yes"
+    instance "answer"
+
+    action "agree" environment=#true description="the user presses Install helper and connect" {
+        move from="Open" to="Yes"
+        roles "user"
+        requires "server is Absent" bound=#true
+    }
+    action "takeBack" environment=#true description="the user takes plain SSH instead, cancels the connect or disconnects the host" {
+        move from="Yes" to="Open"
+        roles "user"
+        requires "server is Absent" bound=#true
+    }
+    action "connected" environment=#true description="the connect the yes was given for comes through" {
+        move from="Yes" to="Spent"
+        roles "window"
+        requires "server is Installed" bound=#true
+    }
+    action "askAgain" environment=#true description="a window connects to the host that lost its server, and ends with the question" {
+        move from="Spent" to="Open"
+        roles "window"
+        requires "server is Absent" bound=#true
+    }
+}
+
+invariant "nothing-is-sent-unasked" "server is Installed => not (answer is Open)"
+
+variant "unprotected" expect="nothing-is-sent-unasked" description="`install` does not require the user's yes" {
+    remove "Server.install" "requires" from="answer is Yes"
+}

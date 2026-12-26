@@ -1132,6 +1132,12 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
     // by ServerDeployment.SelectEmbeddedServer in the shared sequence.
     private protected override void UseServerFlavor(bool frameworkDependent) => _useFd = frameworkDependent;
 
+    private protected override bool AsksBeforeFirstInstall => true;
+
+    private protected override long? InstallSizeMb(SelectedServer server) =>
+        Utilities.ServerDeployment.FindEmbeddedServerTar(server.Rid, server.UseFd) is { } tar
+            ? new FileInfo(tar).Length / 1024 / 1024 : null;
+
     private protected override Exception ServerNotFound(string rid) => new FileNotFoundException(
         $"Workspace server not found at {RemoteServerPath} on {Host} " +
         $"and no embedded server binaries for {rid} found in app directory. " +

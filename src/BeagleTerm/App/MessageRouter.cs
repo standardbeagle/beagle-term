@@ -687,13 +687,17 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         // "decision on the record" IServerReplacementConfirmer describes: auto-approve, set
         // only by fixtures that must always run the build under test. Never default it.
         IServerReplacementConfirmer replacementConfirmer = credentialPrompt;
-        if (Environment.GetEnvironmentVariable(AutoReplaceServerEnvVar) is "1" or "true")
+        var unattended = Environment.GetEnvironmentVariable(AutoReplaceServerEnvVar) is "1" or "true";
+        if (unattended)
         {
             DiagnosticLog.Log($"[MessageRouter] {AutoReplaceServerEnvVar} set: a running session server on a different build is replaced without asking");
             replacementConfirmer = AllowServerReplacement.Instance;
         }
         foreach (var manager in _services.BridgeManagers)
+        {
             manager.ReplacementConfirmer = replacementConfirmer;
+            manager.InstallWithoutAsking = unattended; // the same nobody would have to agree to a first install
+        }
 
         _dispatcher.RegisterHandler("auth:response", p =>
         {
