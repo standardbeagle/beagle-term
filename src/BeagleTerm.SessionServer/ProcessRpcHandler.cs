@@ -586,6 +586,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             ? false
             : true;
         var command = templated?.Expanded.Command ?? ResolveSpawnCommand(request.GetStringParam("command"), usePty);
+        // The bound its desktop keeps it by (DesktopRpcHandler): said now, not found missing after a reload.
+        if (!LaunchLimits.Fits(command, args))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "The command line is too long to start", new { reason = "command-too-long" }, cancellationToken);
+            return;
+        }
 
         // Optional working directory, so an operation can start somewhere other than where the session
         // happens to be. Absent keeps the session's cwd (every existing caller).

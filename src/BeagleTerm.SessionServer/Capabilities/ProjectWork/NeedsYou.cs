@@ -55,10 +55,20 @@ internal static class NeedsYou
         var terminals = facts.Terminals.ToDictionary(t => t.Live.ProcessId, StringComparer.Ordinal);
         // Terminals whose own card is up: their waiting is that card's.
         var asking = new HashSet<string>(StringComparer.Ordinal);
+        // Terminals whose question the user put away, and when: what they waited for by then is that question's.
+        var quieted = new Dictionary<string, DateTime>(StringComparer.Ordinal);
 
         foreach (var n in facts.Posts)
         {
             if (Of(n) is not { } kind) continue;
+            // Put away with its X: off every list. Its terminal's waiting is still this question's, and does not take its place,
+            // but what the terminal comes to wait for later is a new wait.
+            if (n.ClearedAt is { } clearedAt)
+            {
+                if (kind != AttentionKinds.Notice && n.From.ProcessId is { } quiet && (!quieted.TryGetValue(quiet, out var at) || at < clearedAt))
+                    quieted[quiet] = clearedAt;
+                continue;
+            }
             var poster = n.From.ProcessId is { } id ? terminals.GetValueOrDefault(id) : null;
             var ours = n.ProjectKey == Post.HostProjectKey;
             var item = new AttentionItem(kind, Short(n.Title ?? n.Summary) ?? "A notice", Ms(n.CreatedAt), ours ? null : n.ProjectKey,
@@ -81,8 +91,9 @@ internal static class NeedsYou
 
         foreach (var t in facts.Terminals)
         {
-            if (WaitOf(t, asking.Contains(t.Live.ProcessId)) is { } wait) user.Add(wait);
-            else if (!t.PutAway && t.Live.Agent is not null && t.Live.Why?.Level == ActivityWhy.Stuck && !asking.Contains(t.Live.ProcessId))
+            DateTime? quietedAt = quieted.TryGetValue(t.Live.ProcessId, out var when) ? when : null;
+            if (WaitOf(t, asking.Contains(t.Live.ProcessId), quietedAt) is { } wait) user.Add(wait);
+            else if (quietedAt is null && !t.PutAway && t.Live.Agent is not null && t.Live.Why?.Level == ActivityWhy.Stuck && !asking.Contains(t.Live.ProcessId))
                 agents.Add(In(t, AttentionKinds.Quiet, t.Live.Why.Headline, t.Live.Why.AgeFrom ?? t.Live.StartedAt));
         }
 
@@ -132,7 +143,7 @@ internal static class NeedsYou
     private static string? OfOurs(Post n)
     {
         if (HostNotices.PromptIdOf(n) is not null) return AttentionKinds.Permission;
-        if (n.Key?.StartsWith(HostNotices.AddonKeyPrefix + HostNotices.AddonState, StringComparison.Ordinal) == true) return AttentionKinds.Outage;
+        if (HostNotices.IsAddonFault(n)) return AttentionKinds.Outage;
         // Something was dropped once, long over when this is read.
         if (n.Key?.StartsWith(HostNotices.BusyKeyPrefix, StringComparison.Ordinal) == true || !InboxRule.IsOpen(n)) return null;
         return n.Demand switch
@@ -150,20 +161,26 @@ internal static class NeedsYou
 
     /// <summary>
     /// What a terminal waits on the user for. A prompt on its screen counts beside its card: answering the card does not
-    /// answer the prompt. Any other sign of waiting is the card's.
+    /// answer the prompt. Any other sign of waiting is the card's, or that of the card put away at <paramref name="quietedAt"/>
+    /// when it was there by then.
     /// </summary>
-    private static AttentionItem? WaitOf(Terminal t, bool hasCard)
+    private static AttentionItem? WaitOf(Terminal t, bool hasCard, DateTime? quietedAt)
     {
         var live = t.Live;
         var needsInput = live.State == ActivityClassifier.NeedsInput;
         if (needsInput && live.Prompt is { } prompt)
             return In(t, AttentionKinds.Permission, prompt.Question, live.Why?.AgeFrom ?? live.StartedAt);
         if (hasCard || t.PutAway) return null;
+        bool Quieted(DateTime since) => quietedAt is { } at && since <= at;
         if (needsInput)
-            return In(t, AttentionKinds.Waiting, live.Why?.Detail ?? live.Why?.Headline, live.Why?.AgeFrom ?? live.StartedAt);
-        if (t.Outcome is { Kind: ActivityPublisher.AskedKind } outcome)
+        {
+            var since = live.Why?.AgeFrom ?? live.StartedAt;
+            return Quieted(since) ? null : In(t, AttentionKinds.Waiting, live.Why?.Detail ?? live.Why?.Headline, since);
+        }
+        if (t.Outcome is { Kind: ActivityPublisher.AskedKind } outcome && !Quieted(outcome.At))
             return In(t, AttentionKinds.Question, outcome.Said, outcome.At);
-        if (t.Inferred is { State: StateSummary.InferredStatus.NeedsInput } guess)
+        // A guess is as old as the screen it was read off, not as what is asked there: the question put away may still stand on it.
+        if (quietedAt is null && t.Inferred is { State: StateSummary.InferredStatus.NeedsInput } guess)
             return In(t, AttentionKinds.Waiting, guess.Title, guess.At) with { Guess = true };
         return null;
     }

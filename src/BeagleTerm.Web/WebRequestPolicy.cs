@@ -115,7 +115,8 @@ internal sealed partial class WebRequestPolicy
     /// <summary>Sent on every response, refusals included. Never a CORS header.</summary>
     public static readonly IReadOnlyList<KeyValuePair<string, string>> SecurityHeaders =
     [
-        new("Content-Security-Policy", "default-src 'self'"),
+        // data: a picture written into a message. It is fetched from nowhere, and as an image nothing in it runs.
+        new("Content-Security-Policy", "default-src 'self'; img-src 'self' data:"),
         new("Referrer-Policy", "no-referrer"),
         new("X-Frame-Options", "DENY"),
         new("X-Content-Type-Options", "nosniff"),

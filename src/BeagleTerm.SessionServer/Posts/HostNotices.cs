@@ -173,6 +173,10 @@ internal sealed class HostNotices
             []);
     }
 
+    /// <summary>Whether a post says that an add-on does not work: it is taken back when the add-on works again.</summary>
+    internal static bool IsAddonFault(Post post) =>
+        IsOurs(post) && post.Key?.StartsWith(AddonKeyPrefix + AddonState, StringComparison.Ordinal) == true;
+
     /// <summary>The prompt id a prompt notice's key names, or null for any other post.</summary>
     internal static string? PromptIdOf(Post post) =>
         IsOurs(post) && post.Key is { } key && key.StartsWith(PromptKeyPrefix, StringComparison.Ordinal)

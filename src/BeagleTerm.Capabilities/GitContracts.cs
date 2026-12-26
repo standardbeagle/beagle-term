@@ -27,6 +27,13 @@ public sealed record GitHistoryEditRequest(string Cwd, long Version, string Name
 public sealed record GitHistoryMessage(string Hash, string Text);
 /// <summary><c>At</c>: 0 is the branch as it is, n the n-th version of its draft.</summary>
 public sealed record GitHistoryGoToRequest(string Cwd, long Version, int At, string? Branch = null) : GitCwdRequest(Cwd);
+/// <summary>
+/// Make the result on screen real. <c>Head</c>, <c>OntoHash</c> and <c>Version</c> are the ones its preview gave;
+/// when any of them is not the same any more, nothing happens.
+/// </summary>
+public sealed record GitHistoryApplyRequest(string Cwd, string Head, string OntoHash, long Version, string? Onto = null) : GitCwdRequest(Cwd);
+/// <summary>Put the branch back on the commits of <c>RestorePoint</c>, if it is still at <c>Head</c>.</summary>
+public sealed record GitHistoryGoBackRequest(string Cwd, string RestorePoint, string Head) : GitCwdRequest(Cwd);
 /// <summary>The commit graph: the last <c>Count</c> commits of HEAD, or of every ref when <c>All</c>.</summary>
 public sealed record GitDagRequest(string Cwd, int Count = 50, bool All = false) : GitCwdRequest(Cwd);
 public sealed record GitNameRequest(string Cwd, string Name) : GitCwdRequest(Cwd);

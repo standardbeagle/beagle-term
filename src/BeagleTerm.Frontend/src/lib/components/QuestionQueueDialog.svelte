@@ -27,8 +27,7 @@
   import { attentionAct, attentionWords } from '$lib/utils/plan-overview';
   import type { PlanAttentionItem } from '$lib/utils/project-plan';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
-  import { openPlanItem } from '$lib/stores/plan-item-open';
-  import { openAttention } from '$lib/stores/plan-open';
+  import { openWait } from '$lib/stores/plan-open';
   import { focusTrap } from '$lib/utils/focus-trap';
   import { matchPanelKey, isTextField, isOption, optionsIn, pickOptionN, moveOption, confirmQuestion, PANEL_BINDINGS } from '$lib/utils/panel-keys';
   import type { InboxAct } from '$lib/utils/inbox-items';
@@ -219,7 +218,7 @@
 
   /** Leaves the queue only once there is something to go to. */
   async function openListed(item: PlanAttentionItem) {
-    const why = attentionAct(item).act === 'item' ? openPlanItem(item) : await openAttention(item);
+    const why = await openWait(item);
     if (why) error = why;
     else close();
   }

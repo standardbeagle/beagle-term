@@ -21,6 +21,7 @@ import { tryRequest } from './rpc';
 import { editKeys, ownLayoutEdits } from './own-edits';
 import { hostDidNotAnswer } from './given-list.svelte';
 import { notificationStore } from './notifications.svelte';
+import { clipName } from '$lib/utils/clip-name';
 
 export type LayoutCommand =
   | 'desktop:create'
@@ -81,6 +82,28 @@ export function resetOwnEdits(): void {
   unanswered.clear();
 }
 
+/** What the user did, for the warning that it was not saved. */
+const DONE: Record<LayoutCommand, string> = {
+  'desktop:create': 'The new desktop',
+  'desktop:close': 'Closing the desktop',
+  'desktop:rename': "The desktop's new name",
+  'desktop:setHomeHost': "The desktop's home host",
+  'desktop:reorder': 'The order of the desktops',
+  'desktop:addProcess': 'The new terminal or panel',
+  'desktop:removeProcess': 'Taking it off the desktop',
+  'desktop:updateProcess': 'The change to a terminal or panel',
+  'desktop:recordAttachment': 'Something open on this desktop',
+  'desktop:setPlacement': 'The new place in the dock',
+  'desktop:setDockColumns': "The dock's column layout",
+  'desktop:moveProcess': 'The move to another desktop'
+};
+
+/** "“pwsh” was not saved": the thing by its own name when the command carries one, cut short: it can be a whole command line. */
+function whatWasRefused(type: LayoutCommand, payload: Record<string, unknown>): string {
+  const name = type === 'desktop:addProcess' ? (payload.process as { name?: unknown } | undefined)?.name : undefined;
+  return typeof name === 'string' && name.trim() !== '' ? `“${clipName(name.trim(), 60)}”` : DONE[type];
+}
+
 /**
  * @param away Called instead of the toast when the desktop's own host did not answer, with that host: the caller may keep the change for it.
  */
@@ -95,7 +118,7 @@ export function sendLayoutCommand(type: LayoutCommand, payload: Record<string, u
     if (away && typeof host === 'string' && hostDidNotAnswer(outcome.error)) return away(host);
     notificationStore.showToast(
       'Desktop layout not saved',
-      `${outcome.error.message}. This change may be gone after a reload.`,
+      `${whatWasRefused(type, payload)} was not saved. ${outcome.error.message}. This change may be gone after a reload.`,
       'warning',
       { groupKey: 'layout:not-saved' }
     );

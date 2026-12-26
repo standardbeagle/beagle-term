@@ -493,7 +493,8 @@ internal static class DispatchOrdering
             G.Rebase, G.RebaseContinue, G.RebaseAbort, G.RebaseSkip, G.RebaseEditTodo,
             G.CherryPick, G.CherryPickAbort, G.CherryPickContinue,
             G.ResolveFile, G.CheckoutConflict,
-            G.WorktreeAdd, G.WorktreeRemove, G.BranchCreate, G.BranchDelete);
+            G.WorktreeAdd, G.WorktreeRemove, G.BranchCreate, G.BranchDelete,
+            G.HistoryApply, G.HistoryGoBack);
         Add(Unordered,
             G.Version, G.Status, G.Diff, G.Blame, G.StashList, G.StashShow, G.Reflog, G.TagList,
             G.CommitDetail, G.BisectStatus, G.Branches, G.Log, G.MergeState, G.RebaseState,

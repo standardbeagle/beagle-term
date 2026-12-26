@@ -93,7 +93,7 @@
    */
   const LENSES = $derived<RailLens[]>([
     {
-      id: 'inbox', label: 'Inbox', icon: 'inbox', count: inbox.eligible.length,
+      id: 'inbox', label: 'Inbox', icon: 'inbox', count: inbox.count,
       tip: 'Inbox — what needs you, and what ended while you were not looking'
     },
     { id: 'sessions', label: 'Desktops', icon: 'sessions', tip: 'Desktops — what is open, and what runs on each' },
@@ -847,8 +847,9 @@
       {@const closed = desktopStore.detachedDesktops.length}
       <div class="scope-line" data-testid="inbox-scope">
         {#if closed > 0}
-          <span class="scope-long">Open here only · {closed} closed {closed === 1 ? 'desktop' : 'desktops'} not watched</span>
-          <span class="scope-short">Open here · {closed} not watched</span>
+          <!-- What needs the user comes from every desktop; what ended and what works, only from those open here. -->
+          <span class="scope-long">What ended and what works: open desktops only, {closed} closed</span>
+          <span class="scope-short">Open desktops only, {closed} closed</span>
           <button type="button" class="scope-view" onclick={() => selectLens('sessions')}>View</button>
         {:else}
           <span class="scope-long">Watching the desktops open here</span>
