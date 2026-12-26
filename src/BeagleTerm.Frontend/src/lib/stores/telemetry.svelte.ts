@@ -24,6 +24,10 @@ export interface TelemetryStatus {
   decidedAt: string | null;
   queued: number;
   schemaVersion: number;
+  /** The question was closed without an answer: `mode` stays `ask`, and it is not shown again. */
+  closed?: boolean;
+  /** Whether the question shows now: neither answered nor closed, and the person's first task has happened (the session server says). */
+  askNow?: boolean;
 }
 
 export interface TelemetryLogEntry {
@@ -70,12 +74,12 @@ async function refresh(): Promise<void> {
 
 export const telemetryStore = {
   get status() { return status; },
-  /** True when the first-run card should show: never asked, or asked again after a major version. */
-  get askNow() { return status?.mode === 'ask'; },
+  /** True when the card should show. The backend's answer, never worked out here. */
+  get askNow() { return status?.askNow === true; },
   /** Whether this build offers usage statistics at all. False until the backend has said so. */
   get offered() { return !!status && status.reason !== 'unavailable'; },
-  /** Whether the backend is counting (asking or after a yes); notes are not sent otherwise. */
-  get recording() { return status?.mode === 'ask' || status?.mode === 'on'; },
+  /** Whether the backend is counting (asking or after a yes, not once the question was closed); notes are not sent otherwise. */
+  get recording() { return !status?.closed && (status?.mode === 'ask' || status?.mode === 'on'); },
 
   /** Starts listening; returns the unsubscribe. Asks for the status now and after each reconnect. */
   start(): () => void {
@@ -94,6 +98,14 @@ export const telemetryStore = {
 
   async decide(allow: boolean): Promise<RpcOutcome<TelemetryStatus>> {
     const out = await tryRequest<TelemetryStatus>('telemetry:decide', { allow });
+    if (out.ok) apply(out.value);
+    return out;
+  },
+
+  /** The card's X. It goes at once, whatever becomes of the request; the backend keeps that it was closed. */
+  async close(): Promise<RpcOutcome<TelemetryStatus>> {
+    if (status) status = { ...status, askNow: false, closed: true };
+    const out = await tryRequest<TelemetryStatus>('telemetry:close', {});
     if (out.ok) apply(out.value);
     return out;
   },
