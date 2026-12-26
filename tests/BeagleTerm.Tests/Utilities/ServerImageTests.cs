@@ -137,6 +137,23 @@ public sealed class ServerImageTests : IDisposable
         Assert.Equal(Path.Combine(Install, "BeagleTerm.SessionServer.dll"), ServerImage.DaemonPathFor(Install));
     }
 
+    /// <summary>
+    /// A package with the runtime inside: <c>dotnet exec</c> refuses its dll, and the machine may have no dotnet. The image
+    /// has the runtime too, so the daemon starts from there as its own program.
+    /// </summary>
+    [Fact]
+    public void ProgramIn_WithTheRuntimeBesideIt_IsTheServersOwnProgram_AlsoInTheImage()
+    {
+        Write("BeagleTerm.SessionServer.exe", "apphost");
+        Assert.Equal(Path.Combine(Install, "BeagleTerm.SessionServer.dll"), ServerImage.ProgramIn(Install));
+
+        Write("coreclr.dll", "runtime");
+        Assert.Equal(Path.Combine(Install, "BeagleTerm.SessionServer.exe"), ServerImage.ProgramIn(Install));
+
+        var image = ServerImage.Prepare(Install, Images);
+        Assert.Equal(Path.Combine(image, "BeagleTerm.SessionServer.exe"), ServerImage.ProgramIn(image));
+    }
+
     [Fact]
     public void SourceOf_ADirectoryThatIsNotAnImage_IsNull()
     {

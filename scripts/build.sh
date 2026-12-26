@@ -6,6 +6,7 @@ PROJECT="$REPO_ROOT/src/BeagleTerm/BeagleTerm.csproj"
 SESSION_SERVER="$REPO_ROOT/src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj"
 # The optional web host add-on (beagle-web). BEAGLE_NO_WEB=1 leaves it out; the package is complete without it.
 WEB_HOST="$REPO_ROOT/src/BeagleTerm.Web/BeagleTerm.Web.csproj"
+PTY_HOST="$REPO_ROOT/src/BeagleTerm.PtyHost/BeagleTerm.PtyHost.csproj"
 PUBLISH_DIR="$REPO_ROOT/publish"
 # shellcheck source=deploy-steps.sh
 . "$REPO_ROOT/scripts/deploy-steps.sh"
@@ -172,14 +173,26 @@ export BEAGLE_COMMIT_DATE
 
 # BEAGLE_SELF_CONTAINED=1 publishes the app, its local session server and the web host add-on with the
 # .NET runtime (and, for beagle-web, ASP.NET Core) inside the package, so the machine needs no .NET at all.
-# scripts/release-unix.sh sets it for the Linux and macOS archives. Windows (publish-windows.ps1) stays
-# framework-dependent: Velopack installs the runtime there. The remote-host payloads below are unaffected,
-# they always ship both flavors.
+# scripts/release-unix.sh sets it for the Linux and macOS archives. A Windows package always carries it, as from
+# publish-windows.ps1. The remote-host payloads below are unaffected, they always ship both flavors.
 APP_SC_ARGS=()
-if [ "${BEAGLE_SELF_CONTAINED:-}" = "1" ]; then
+app_carries_runtime() { # <rid>: sets APP_SC_ARGS for the publishes of that RID
+    APP_SC_ARGS=()
+    case "$1" in win-*) ;; *) [ "${BEAGLE_SELF_CONTAINED:-}" = "1" ] || return 0 ;; esac
     APP_SC_ARGS=("-p:SelfContained=true")
-    echo "Self-contained app: the package carries the .NET runtime"
-fi
+    echo "Self-contained $1: the package carries the .NET runtime"
+    # What an earlier build without it left: the SDK writes these files again only when a package changed, not when
+    # SelfContained did, and would ship the old ones (verify-package: "mixed publish").
+    local name tree dir
+    for name in BeagleTerm BeagleTerm.SessionServer BeagleTerm.Web; do
+        for tree in bin obj; do
+            dir="$REPO_ROOT/src/$name/$tree/$CONFIGURATION/net10.0/$1"
+            if [ -d "$dir" ]; then
+                find "$dir" -maxdepth 1 -type f \( -name '*.deps.json' -o -name '*.runtimeconfig.json' -o -name '*.genruntimeconfig.cache' \) -delete
+            fi
+        done
+    done
+}
 
 # The commit a Windows package names in `build-commit` (push-windows-commit.sh compares it with the installed one). Read
 # before anything is built: a build writes into the checkout. Empty outside a git checkout: the package then names none.
@@ -230,6 +243,7 @@ step "Restoring packages..."
 dotnet restore "$PROJECT" "$PRECOMPILE_ARG"
 dotnet restore "$SESSION_SERVER" "$RESTORE_ARG"
 [ "${BEAGLE_NO_WEB:-}" = "1" ] || dotnet restore "$WEB_HOST"
+case " ${RIDS[*]} " in *" win-"*) dotnet restore "$PTY_HOST" -p:SelfContained=true ;; esac
 
 # Build frontend once upfront, then skip per-RID with SkipFrontend.
 #
@@ -323,6 +337,20 @@ publish_app() { # <rid>; publish_local_server has already filled "$LANE_LOGS/ser
         done
     )
     rm -rf "$local_srv_stage"
+
+    # The PTY host, with a runtime of its own: on Windows it runs from a copy outside the package and outlives the next
+    # install (PtyHostRouting.Install). Its own bin/obj, as the FD payload has: the server's publish has just built the
+    # host without a runtime, and the SDK would ship that build's deps.json.
+    case "$rid" in win-*)
+        step "Publishing the PTY host for $rid"
+        dotnet publish "$PTY_HOST" -c "$CONFIGURATION" -r "$rid" \
+            -p:OutputPath="bin/$CONFIGURATION-sc/$rid/" \
+            -p:IntermediateOutputPath="obj/$CONFIGURATION-sc/$rid/" \
+            -p:DebugType=none \
+            -o "$outdir/ptyhost" \
+            --no-restore \
+            --nologo -v:q ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"} "${APP_SC_ARGS[@]}"
+    ;; esac
 
     # The web host add-on, beside the app: an executable of its own because it alone needs the ASP.NET
     # Core runtime, so the app launches without it. Same copy rule as the local server: its own files
@@ -523,6 +551,7 @@ for server_rid in "${SERVER_RIDS[@]}"; do
     esac
 done
 for rid in "${RIDS[@]}"; do
+    app_carries_runtime "$rid"
     publish_local_server "$rid" "$LANE_LOGS/server-$rid"
     lane_join frontend
     publish_app "$rid"
@@ -573,7 +602,9 @@ step "Verifying packages"
 verify_failed=0
 for rid in "${RIDS[@]}"; do
     outdir="$PUBLISH_DIR/$rid"
-    if pwsh -NoProfile -File "$REPO_ROOT/scripts/verify-package.ps1" -Path "$outdir" -Rid "$rid" ${VERIFY_ARGS[@]+"${VERIFY_ARGS[@]}"}; then
+    rid_verify_args=()
+    case "$rid" in win-*) rid_verify_args=(-ExpectSelfContained) ;; esac
+    if pwsh -NoProfile -File "$REPO_ROOT/scripts/verify-package.ps1" -Path "$outdir" -Rid "$rid" ${rid_verify_args[@]+"${rid_verify_args[@]}"} ${VERIFY_ARGS[@]+"${VERIFY_ARGS[@]}"}; then
         echo "  $rid: ok"
     else
         verify_failed=1
