@@ -14,7 +14,8 @@
 # `build-commit` is one line: the full commit, and ` changed` after it when the checkout differed from it.
 #
 # Main is asked for at most once per push, and only when this checkout cannot answer: a fleet runner's
-# checkout has no remote at all, so it is asked at PUSH_COMMIT_MAIN_URL. No local branch moves.
+# checkout has no remote at all, so it is asked at PUSH_COMMIT_MAIN_URL. No local branch moves. A shallow checkout
+# gets its missing history with it: commits before its boundary are otherwise unknown, or without their ancestors.
 
 PUSH_COMMIT_FILE="build-commit"
 PUSH_COMMIT_MAIN_URL="${BEAGLE_PUSH_MAIN_URL:-https://github.com/standardbeagle/beagle-term.git}"
@@ -23,16 +24,18 @@ PC_COMMIT=""; PC_CHANGED=0; PC_INSTALLED=""; PC_MAIN=""; PC_ASKED=0
 pc_git() { git -C "$REPO_ROOT" "$@"; }
 pc_known() { pc_git cat-file -e "$1^{commit}" 2>/dev/null; }
 pc_ancestor() { pc_known "$1" && pc_known "$2" && pc_git merge-base --is-ancestor "$1" "$2"; }
+pc_shallow() { [ "$(pc_git rev-parse --is-shallow-repository)" = true ]; }
 pc_valid() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
 
 # Fetches main, once per push. Fails when it was already asked or cannot be reached.
 pc_ask_main() {
-    local from="$PUSH_COMMIT_MAIN_URL"
+    local from="$PUSH_COMMIT_MAIN_URL" limit=120 deepen=()
     [ "$PC_ASKED" = 0 ] || return 1
     PC_ASKED=1
     if pc_git remote get-url origin >/dev/null 2>&1; then from=origin; fi
+    if pc_shallow; then limit=600; deepen=(--unshallow); fi
     if ! GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}" \
-        timeout 120 git -C "$REPO_ROOT" fetch --quiet --no-tags "$from" refs/heads/main; then
+        timeout "$limit" git -C "$REPO_ROOT" fetch --quiet --no-tags ${deepen[@]+"${deepen[@]}"} "$from" refs/heads/main; then
         echo "WARNING: could not fetch main from $from" >&2
         return 1
     fi
@@ -91,6 +94,8 @@ push_commit_follows() {
         unreadable) return 1 ;;
     esac
     [ "$PC_INSTALLED" != "$PC_COMMIT" ] || return 0
-    pc_known "$PC_INSTALLED" || pc_ask_main || true
+    if ! pc_known "$PC_INSTALLED" || pc_shallow; then
+        pc_ancestor "$PC_INSTALLED" "$PC_COMMIT" || pc_ask_main || true
+    fi
     pc_ancestor "$PC_INSTALLED" "$PC_COMMIT"
 }
