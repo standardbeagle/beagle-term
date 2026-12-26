@@ -88,3 +88,16 @@ machine "Harm" {
 }
 
 invariant "only-its-own" "not (h is Taken)"
+
+variant "unprotected" expect="only-its-own" description="a notice belongs to whoever gives its owner's name" {
+    remove "Other.refused"
+    add "Other" {
+        action "takeByName" description="it gives the same name, and takes it" {
+            move from="Waits" to="Answered"
+            roles "other"
+            requires "n is Open"
+            effect instance="n" from="Open" to="TakenBack"
+            effect instance="h" from="None" to="Taken"
+        }
+    }
+}

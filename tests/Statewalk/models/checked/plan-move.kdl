@@ -6,8 +6,8 @@
 // daemon refuses it once the line is another. The page then looks again. And what the page shows after a move is not replaced by an
 // answer from before it (`the-move-stays`): it counts the changes it heard the outcome of, and asks again instead.
 //
-// Unprotected (unprotected/plan-move.kdl) the move goes out without the order and is made on a line nobody looked at.
-// Unprotected (unprotected/plan-move-old-answer.kdl) any answer is applied, and the moved item jumps back to its old place.
+// Unprotected the move goes out without the order and is made on a line nobody looked at.
+// Unprotected (variant `old-answer`) any answer is applied, and the moved item jumps back to its old place.
 //
 // Check and TLC only: the order of the answers is the page's own. plan-move.test.ts and project-plan.svelte.test.ts drive the cases;
 // the daemon's refusal is BacklogPlanTests'.
@@ -112,3 +112,22 @@ machine "Page" {
 
 invariant "made-as-shown" "not (move is Made and preview is OfAnOlderLine)"
 invariant "the-move-stays" "not (move is Made and page is ShowsBefore)"
+
+variant "unprotected" expect="made-as-shown" description="the move goes out without the order it was previewed on" {
+    remove "Move.Refused"
+    remove "Move.make" "requires" from="preview is OfThisLine"
+    remove "Move.refuse"
+    change "Read.show" "requires" from="move in (Previewed, Asking, Sent, Refused)" to="move in (Previewed, Asking, Sent)"
+}
+
+variant "old-answer" expect="the-move-stays" description="an answer from before a move is shown after it" {
+    remove "Read.askAgain"
+    add "Read" {
+        action "showOld" environment=#true description="the answer is shown, whatever was made since the page asked" {
+            move from="AnswerBefore" to="Done"
+            roles "page"
+            requires "move is Made" bound=#true
+            effect instance="page" from="ShowsAfter" to="ShowsBefore"
+        }
+    }
+}

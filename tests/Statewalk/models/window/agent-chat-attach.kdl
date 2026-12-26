@@ -8,10 +8,10 @@
 // the desktop forgets the agent only when the host says it has none (`record-kept`); and an agent ends only when the user
 // closes a chat that has it or is waiting for it (`only-close-ends-it`). Each protection has a variant without it, and
 // statewalk check finds the fault in each:
-//   unprotected/agent-chat-attach.kdl         what the agent says to a chat off screen is not kept for it
-//   unprotected/agent-chat-attach-retry.kdl   an answer to the first attach still binds after Retry sent a second
-//   unprotected/agent-chat-attach-refused.kdl any refusal forgets the desktop's record
-//   unprotected/agent-chat-attach-late.kdl    a late refusal of the first attach is taken for the second's
+//   variant `unprotected`         what the agent says to a chat off screen is not kept for it
+//   variant `retry`   an answer to the first attach still binds after Retry sent a second
+//   variant `refused` any refusal forgets the desktop's record
+//   variant `late`    a late refusal of the first attach is taken for the second's
 //
 // Driven against the window's own code (the lifecycle, the message bus, the deadlines, the interruptions) by the window
 // driver. The driver plays the host, and the part of the chat component that calls the lifecycle; that component is tested
@@ -207,3 +207,35 @@ invariant "shown-means-whole" "(ask is Attached and chat is Shown) => said is Wh
 invariant "record-kept" "count(Ask, RecordLost) == 0"
 invariant "still-waited-for" "count(Ask, GivenUp) == 0"
 invariant "only-close-ends-it" "agent is Ended => (chat is Closed and ask in (Waiting, Quiet, TakingOver, Attached))"
+
+variant "unprotected" expect="nothing-missing shown-means-whole" description="what the agent says to a chat off screen is not kept for it" {
+    change "Chat.show" "effect" instance="said" from="Behind" to="Missing"
+}
+
+variant "late" expect="still-waited-for" description="a late refusal of the first attach is taken for the answer to the second" {
+    add "First.firstRefusedLate" {
+        effect instance="ask" from="Waiting" to="GivenUp"
+        effect instance="ask" from="Quiet" to="GivenUp"
+    }
+}
+
+variant "refused" expect="record-kept" description="any refusal forgets the desktop's record" {
+    change "Ask.refusedUnsure" "move" from="Waiting" to="RecordLost"
+    change "Ask.refusedUnsure" "move" from="Quiet" to="RecordLost"
+}
+
+variant "retry" expect="nothing-twice shown-means-whole" description="an answer to the first attach still binds, after Retry sent a second, which is answered with the whole conversation too" {
+    change "First.firstAttachesLate" "requires" from="chat in (Shown, Hidden) and not (ask is Attached)" to="chat is Shown"
+    add "First.firstAttachesLate" {
+        effect instance="ask" from="Waiting" to="Attached"
+        effect instance="ask" from="Quiet" to="Attached"
+        effect instance="said" from="Nothing" to="Whole"
+    }
+    add "Said" {
+        action "secondIsAnsweredToo" environment=#true description="the host answers the second attach, with all the agent said" {
+            move from="Whole" to="Twice"
+            roles "daemon"
+            requires "chat is Shown and ask is Attached and first is LetBy" bound=#true
+        }
+    }
+}

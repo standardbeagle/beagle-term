@@ -3,7 +3,7 @@
 //
 // Safety: a read whose connection has ended is asked again on a new one, so a machine is unreachable only when ssh says so, and a login is
 // made only when no connection is held. If an ended connection were the answer, a machine that is up would be drawn as unreachable
-// (unprotected/fleet-held-shell.kdl).
+// (variant `unprotected`).
 //
 // Check and TLC only: driven by HeldSshShellTests.
 model "fleet-held-shell"
@@ -122,3 +122,24 @@ machine "Read" {
 invariant "a-machine-ssh-reaches-is-not-lost" "r is Lost => m is Away"
 invariant "a-login-only-when-none-is-held" "r is Login => sh is None"
 invariant "an-ssh-of-its-own-only-while-paused" "r is Own => not sh is Open"
+
+variant "unprotected" expect="a-machine-ssh-reaches-is-not-lost" description="a kept connection that has ended is the last word on the machine" {
+    remove "Shell.Paused"
+    remove "Shell.triesAgain"
+    remove "Read.Own"
+    remove "Read.Late"
+    change "Read.asks" "requires" from="sh is Open or sh is Dropped" to="not sh is None"
+    change "Read.findsDropped" {
+        description "the connection ended without the answer: the machine is unreachable"
+    }
+    change "Read.findsDropped" "move" from="Asked" to="Lost"
+    remove "Read.asksAlone"
+    remove "Read.answersAlone"
+    remove "Read.refusedAlone"
+    remove "Read.hangs"
+    remove "Read.slowLogin"
+    remove "Read.holdsNoShell"
+    remove "Read.next" "move" from="Late"
+    remove "Read.next" "move" from="Lost"
+    remove "an-ssh-of-its-own-only-while-paused"
+}

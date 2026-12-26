@@ -70,3 +70,14 @@ machine "Bridge" {
 }
 
 invariant "no-dead-bridge-is-kept" "bridge is Connected => link is Open"
+
+variant "unprotected" expect="no-dead-bridge-is-kept" description="the published bridge is not asked whether it has ended" {
+    remove "Bridge.asksAndItLives"
+    remove "Bridge.asksAndItEnded"
+    add "Bridge" {
+        action "takesItAsConnected" description="without asking" {
+            move from="Published" to="Connected"
+            roles "window"
+        }
+    }
+}

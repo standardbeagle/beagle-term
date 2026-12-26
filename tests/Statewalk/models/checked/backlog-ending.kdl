@@ -8,8 +8,8 @@
 // end an item for good.
 //
 // Safety: `no-start-is-recorded-on-an-ending-server` and `only-a-begun-agent-counts`. Without the first look
-// (unprotected/backlog-ending.kdl) statewalk check finds: take, stop, recordAnyway: the agent is killed at its start and its item is
-// over without having been worked on. Without the second rule (unprotected/backlog-ending-counted.kdl): take, stop, exit, requeue.
+// (variant `unprotected`) statewalk check finds: take, stop, recordAnyway: the agent is killed at its start and its item is
+// over without having been worked on. Without the second rule (variant `counted`): take, stop, exit, requeue.
 //
 // Left open on purpose: a stop between the record and the spawn (`spawn` while Ending). That agent is the shutdown ledger's matter,
 // like any that ran before the stop (shutdown-plan, terminal-let-go); when the ending server refuses the terminal, the item goes
@@ -113,3 +113,20 @@ machine "Tries" {
 
 invariant "no-start-is-recorded-on-an-ending-server" "not (i is RecordedLate)"
 invariant "only-a-begun-agent-counts" "i is Queued => n is None"
+
+variant "unprotected" expect="no-start-is-recorded-on-an-ending-server" description="a start never asks whether the server ends" {
+    add "Item.adopt" {
+        move from="RecordedLate" to="Running"
+    }
+    add "Item" {
+        action "recordAnyway" {
+            move from="Starting" to="RecordedLate"
+            roles "daemon"
+            requires "s is Ending" bound=#true
+        }
+    }
+}
+
+variant "counted" expect="only-a-begun-agent-counts" description="a start that a restart cut off counts as a try" {
+    remove "Item.requeue" "effect" instance="n" from="Counted"
+}

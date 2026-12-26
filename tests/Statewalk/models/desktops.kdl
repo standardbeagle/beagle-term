@@ -8,7 +8,7 @@
 // Two desktops, d1 and d2, empty (a desktop with work in it is DesktopShutdownRpcTests' and DesktopWorkStop's).
 // Observed through desktop.list: each desktop's row and its detachedAt, and how many rows the host has.
 //
-// Unprotected (unprotected/desktops.kdl), a host makes a desktop when its last tab is closed: statewalk check finds create, closeLast,
+// Unprotected, a host makes a desktop when its last tab is closed: statewalk check finds create, closeLast,
 // and a row that nobody asked for.
 //
 // Refusals are the driver's reading of desktop.reattach's answer, which is never an error: {reattached: false,
@@ -81,3 +81,18 @@ machine "Desktop" {
 }
 
 invariant "rows-are-counted" "host.rows == count(Desktop, Attached, Detached)"
+
+variant "unprotected" expect="rows-are-counted" description="the host makes a desktop of its own when its last tab is closed, as a window does" {
+    add "Desktop.close" {
+        requires "not (self is Attached) or count(Desktop, Attached) == 2" bound=#true
+    }
+    add "Desktop" {
+        action "closeLast" description="the same on the last tab, for which the host makes another" {
+            move from="Attached" to="Detached" {
+                add "host.rows" "1"
+            }
+            roles "user"
+            requires "count(Desktop, Attached) == 1" bound=#true
+        }
+    }
+}

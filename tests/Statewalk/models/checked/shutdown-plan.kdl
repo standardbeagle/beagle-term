@@ -6,7 +6,7 @@
 // lock, whether the plan is still the one in force.
 //
 // Safety: `a-cancelled-plan-stops-nothing` and `an-agent-at-work-is-not-stopped-as-idle`. Without the protection
-// (unprotected/shutdown-plan.kdl) statewalk check finds: tellLate, cancel, stopOnWhatItSaw.
+// (variant `unprotected`) statewalk check finds: tellLate, cancel, stopOnWhatItSaw.
 // Checked only: ShutdownPlannerTests forces the order by holding the note to a late terminal. Not in the model: an agent that goes to work
 // between the last look and the stop itself, and the deadline, which stops agents at work on purpose.
 model "shutdown-plan"
@@ -72,3 +72,25 @@ machine "Tick" {
 
 invariant "a-cancelled-plan-stops-nothing" "count(Plan, StoppedThoughCancelled) == 0"
 invariant "an-agent-at-work-is-not-stopped-as-idle" "count(Agent, CutOff) == 0"
+
+variant "unprotected" expect="a-cancelled-plan-stops-nothing an-agent-at-work-is-not-stopped-as-idle" description="the tick decides on what it saw before it told the late terminal" {
+    change "Tick.stop" {
+        description "nothing changed meanwhile"
+    }
+    remove "Tick.leaveIt"
+    add "Tick" {
+        action "stopOnWhatItSaw" description="the plan was cancelled meanwhile" {
+            move from="Telling" to="Resting"
+            roles "daemon"
+            requires "p is Cancelled" bound=#true
+            effect instance="p" from="Cancelled" to="StoppedThoughCancelled"
+        }
+        action "stopWhoWasIdle" description="the agent went to work meanwhile" {
+            move from="Telling" to="Resting"
+            roles "daemon"
+            requires "p is Pending and a is Working" bound=#true
+            effect instance="p" from="Pending" to="Stopping"
+            effect instance="a" from="Working" to="CutOff"
+        }
+    }
+}

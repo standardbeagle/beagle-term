@@ -13,8 +13,8 @@
 // Safety: an answer is given only to the question it was given for (`given-to-its-question`), one that was taken back is never given
 // (`taken-back-is-final`), what the user is told is true (`delivered-is-true`, `too-late-is-true`), and of two computers the terminal hears one
 // (`one-answer`, with `given-to-its-question`). Liveness: an answer always ends, also when every courier stops at the worst moment.
-// Without the check of the version, statewalk check finds an old answer given to a new question (unprotected/outbox-answer.kdl); without the
-// claim, one that was taken back and is given all the same (unprotected/outbox-answer-taken-back.kdl).
+// Without the check of the version, statewalk check finds an old answer given to a new question (variant `unprotected`); without the
+// claim, one that was taken back and is given all the same (variant `taken-back`).
 //
 // Driven: two sending daemons and one that asks, each over its own files, with the real post.answer behind delivery.accept. The couriers by hand.
 model "outbox-answer"
@@ -177,3 +177,15 @@ invariant "one-answer" "second is Delivered => question is Elsewhere"
 invariant "taken-back-is-final" "answer is TakenBack => memory is None"
 invariant "delivered-is-true" "answer is Delivered => memory is Given"
 invariant "too-late-is-true" "answer is TooLate => memory is Refused"
+
+variant "unprotected" expect="given-to-its-question" description="the daemon that asked gives an answer to whatever the question is now" {
+    change "Courier.handGiven" "requires" from="question is Open and memory is None" to="question in (Open, Changed) and memory is None"
+    change "Courier.handTooLate" "requires" from="question in (Changed, Withdrawn, Elsewhere) and memory is None" to="question in (Withdrawn, Elsewhere) and memory is None"
+}
+
+variant "taken-back" expect="taken-back-is-final" description="a courier that has read the list hands the answer over without a claim" {
+    change "Courier.claimLate" {
+        description "no claim: the courier goes on with what it read"
+    }
+    change "Courier.claimLate" "move" from="Listed" to="Claimed"
+}

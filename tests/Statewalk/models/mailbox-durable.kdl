@@ -29,7 +29,7 @@
 // process that never comes back (held by its process id, then dropped by age), broadcast, relay from another host, and a daemon
 // that ends while a reader still has mail of a mate that has ended.
 //
-// Unprotected (unprotected/mailbox-durable.kdl), what a reader was offered is not given back when its connection ends:
+// Unprotected, what a reader was offered is not given back when its connection ends:
 // statewalk check finds send, offer, readerGoes. Lost is reached there only; here it is what the look at the file would show.
 model "mailbox-durable"
 fixture "lead-and-mate-over-a-file"
@@ -196,3 +196,7 @@ machine "Message" {
 
 invariant "queued-mail-is-never-lost" "count(Message, Lost) == 0"
 invariant "no-mail-for-a-gone-mate" "mate is Exited => count(Message, Queued) == 0"
+
+variant "unprotected" expect="queued-mail-is-never-lost" description="what a reader was offered is not given back when its connection ends, so a reader that goes away takes it along" {
+    change "Mate.readerGoes" "effect" machine="Message" from="Offered" to="Lost"
+}

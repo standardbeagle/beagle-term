@@ -14,7 +14,7 @@
 // Safety: a terminal is closed only when nothing the loop started runs (`closed-ends-the-program`), and a job the user
 // disowned is never ended: no action leaves Disowned, because it was in the record. Progress: no state is stuck
 // short of Closed (`statewalk check` reports a deadlock otherwise).
-// The unprotected variant (unprotected/terminal-close.kdl) hangs up the terminal's process alone, as before.
+// The unprotected variant hangs up the terminal's process alone, as before.
 // Checked only: TerminalSessionLinuxTests makes the hangup arrive at each of these instants in a real bash, with and
 // without the parent, and TerminalSessionTests drives the rule on a made-up process table.
 model "terminal-close"
@@ -133,3 +133,24 @@ machine "Job" {
 }
 
 invariant "closed-ends-the-program" "terminal is Closed => (shell is Ended and (program is Absent or program is Ended))"
+
+variant "unprotected" expect="deadlock closed-ends-the-program" description="the terminal's process alone is hung up" {
+    change "Terminal.close" {
+        description "the terminal's process has ended"
+    }
+    change "Terminal.close" "requires" from="shell is Ended and (program is Absent or program is Ended) and not (parent is Waiting)" to="parent is Ended or (parent is None and shell is Ended)"
+    change "Parent.hangUpParent" {
+        description "the kernel passes its hangup to the foreground program only"
+    }
+    change "Parent.hangUpParent" "requires" from="terminal is HungUp and shell is Ended" to="terminal is HungUp"
+    change "Shell.actsOnTheHangup" "requires" from="terminal is HungUp" to="terminal is HungUp and parent is None"
+    remove "Program.hangUpForeground"
+    remove "Program.hangUpLate"
+    add "Program" {
+        action "hungUpByTheKernel" environment=#true description="the parent, whose session it is, has ended: SIGHUP to the foreground group" {
+            move from="Running" to="Ended"
+            roles "daemon"
+            requires "parent is Ended"
+        }
+    }
+}

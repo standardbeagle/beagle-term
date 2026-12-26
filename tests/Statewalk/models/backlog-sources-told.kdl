@@ -8,7 +8,7 @@
 //
 // The protection: the last word is forgotten when a window comes. It is also forgotten when a change finds nobody listening; that
 // alone is not enough, for a source that comes and goes around the arrival of a window is announced only once it is gone again
-// (unprotected/backlog-sources-told-late.kdl).
+// (variant `late`).
 //
 // Safety: once a change was announced, a window that listens shows the list as it is (`a-source-there-is-listed`,
 // `a-source-gone-is-not-listed`).
@@ -122,3 +122,59 @@ machine "Window" {
 
 invariant "a-source-there-is-listed" "(source is There and change is Quiet) => not (window is SeesNone)"
 invariant "a-source-gone-is-not-listed" "(source is None and change is Quiet) => not (window is SeesIt)"
+
+variant "unprotected" expect="a-source-gone-is-not-listed" description="the last word is kept whoever has heard it" {
+    change "Source.adds" {
+        description "a source is added"
+    }
+    change "Source.removes" {
+        description "the source is removed"
+    }
+    change "Change.saidNone" "requires" from="source is None and not (window is Away)" to="source is None and not (window is Away) and not (last is None)"
+    change "Change.saidToNobody" {
+        description "nobody listens"
+    }
+    change "Change.saidToNobody" "requires" from="window is Away and last is Nothing" to="window is Away"
+    remove "Change.forgotten"
+    add "Change" {
+        action "saidBefore" environment=#true description="that was the last word already: nothing is said" {
+            move from="Made" to="Quiet"
+            roles "daemon"
+            requires "not (window is Away) and source is None and last is None" bound=#true
+        }
+    }
+    change "Window.comesToNone" "requires" from="source is None and last is Nothing" to="source is None"
+    remove "Window.returnsToNone"
+    change "Window.comesToIt" "requires" from="source is There and last is Nothing" to="source is There"
+    remove "Window.returnsToIt"
+}
+
+variant "late" expect="a-source-gone-is-not-listed" description="the last word is forgotten when nobody listens, but not when a window comes" {
+    change "Source.adds" {
+        description "a source is added"
+    }
+    change "Source.removes" {
+        description "the source is removed"
+    }
+    change "Change.saidNone" "requires" from="source is None and not (window is Away)" to="source is None and not (window is Away) and not (last is None)"
+    change "Change.saidToNobody" {
+        description "nobody listens: the last word is forgotten"
+    }
+    change "Change.saidToNobody" "requires" from="window is Away and last is Nothing" to="window is Away"
+    add "Change.saidToNobody" {
+        effect instance="last" from="None" to="Nothing"
+        effect instance="last" from="There" to="Nothing"
+    }
+    remove "Change.forgotten"
+    add "Change" {
+        action "saidBefore" environment=#true description="that was the last word already: nothing is said" {
+            move from="Made" to="Quiet"
+            roles "daemon"
+            requires "not (window is Away) and source is None and last is None" bound=#true
+        }
+    }
+    change "Window.comesToNone" "requires" from="source is None and last is Nothing" to="source is None"
+    remove "Window.returnsToNone"
+    change "Window.comesToIt" "requires" from="source is There and last is Nothing" to="source is There"
+    remove "Window.returnsToIt"
+}
