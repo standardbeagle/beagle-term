@@ -37,7 +37,7 @@ internal sealed class FleetResourceFile
             var info = new FileInfo(path);
             if (!info.Exists) return [];
             if (info.Length > MaxBytes) { ServerLog.Log($"fleet: {path} is over {MaxBytes} bytes; ignored"); return []; }
-            var doc = JsonSerializer.Deserialize<Doc>(File.ReadAllText(path), Json);
+            var doc = JsonSerializer.Deserialize<Doc>(SharedFile.ReadAllText(path), Json); // read as empty, the next change would write the list away
             var list = new List<FleetResource>();
             foreach (var e in doc?.Resources ?? [])
             {

@@ -1,5 +1,4 @@
-// Checked only: UnsavedChoicesTests and HostNoticesTests drive the cases (AChoiceThatCouldNotBeSaved, NothingIsWrittenOnceHandedOver,
-// ChoicesNotSaved).
+// Checked only: UnsavedChoicesTests drives the cases (AChoiceThatCouldNotBeSaved, NothingIsWrittenOnceHandedOver, TheNotice_*).
 //
 // The user's own choices (which projects are trusted, an agent's permission level) apply at once and live in small files, written whole
 // (ChoiceFile). Windows can refuse a write for as long as another program holds the file, and a disk can stay full. The choice is then in
@@ -10,7 +9,7 @@
 // newer ones. A choice that stays unsaved holds an upgrade up for ten minutes, not for good: then it may be lost, which the next daemon says.
 //
 // Left out: a stop, which tries once more and tells, and then goes as the hand-over does; a daemon that is killed before the second try
-// (nobody is told); a second change meanwhile (the next try writes the choices as they are then).
+// (nobody is told); a write under way as the files are handed over, which is waited for; a second change meanwhile (the next try writes the choices as they are then).
 // The unprotected variants: nothing is said; -late tries on after the hand-over; -forgotten takes the notice for an old one.
 model "choices-saved-later"
 fixture "a-choice-that-cannot-be-saved"

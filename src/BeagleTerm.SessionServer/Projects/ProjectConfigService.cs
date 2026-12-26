@@ -379,7 +379,7 @@ internal sealed partial class ProjectConfigService
         }
         if (!saved)
             return PressOutcome.Refuse($"{(trusted ? "Trusted" : "Not trusted")} for now: the answer for {n.ProjectName} could not be saved to disk yet. "
-                + "BeagleTerm keeps trying. If its session server restarts first, you are asked again.");
+                + "If the session server restarts before it is, you are asked again.");
         return PressOutcome.Done(!trusted ? $"Not trusted: {n.ProjectName}. This is saved, and its config stays ignored until its files change."
             : recognizes ? $"Trusted: {n.ProjectName}. This is saved, and its results now show in Checks."
             : $"Trusted: {n.ProjectName}. This is saved.");

@@ -48,8 +48,10 @@ internal sealed class ChoiceFile
         lock (_gate)
         {
             // Inside the lock: once the next daemon may read the file, no write is under way (IsIdleWithin) and none begins.
+            if (_all.FilesAreAnothers()) return Failed("another session server has taken this one's place", null);
             if (_all.IsHeld) return Failed("BeagleTerm is being updated", null);
-            var tmp = _path + ".tmp";
+            // Its own name: a server that has not noticed yet that another took its place must not cut that one's file short.
+            var tmp = $"{_path}.{Environment.ProcessId}.tmp";
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
@@ -74,7 +76,7 @@ internal sealed class ChoiceFile
 
     private bool Failed(string problem, Exception? ex)
     {
-        if (_problem != problem) ServerLog.Log($"choices: {_path} could not be written ({ex?.GetType().Name ?? problem}); it is tried again");
+        if (_problem != problem) ServerLog.Log($"choices: {_path} could not be written ({ex?.GetType().Name ?? problem}); not saved");
         _problem = problem;
         return false;
     }

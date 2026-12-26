@@ -7,6 +7,7 @@ using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
+using Daemon = BeagleTerm.SessionServer.SessionServer;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -24,7 +25,7 @@ public sealed class UnsavedChoicesTests : IDisposable
     private readonly UnsavedChoices _unsaved;
     private readonly List<string[]> _told = [];
 
-    public UnsavedChoicesTests() => _unsaved = new UnsavedChoices(_time) { Tell = files => _told.Add([.. files.Select(f => f.What)]) };
+    public UnsavedChoicesTests() => _unsaved = new UnsavedChoices(_time) { Tell = (files, _) => _told.Add([.. files.Select(f => f.What)]) };
 
     public void Dispose()
     {
@@ -139,7 +140,29 @@ public sealed class UnsavedChoicesTests : IDisposable
         Assert.False(store.Record("/b", Hash, ProjectTrustStore.Trusted));
         _unsaved.SaveBeforeStop(TestTimeouts.Hang);
         Assert.Equal(ProjectTrustStore.Declined, new ProjectTrustStore(TrustPath).DecisionFor("/next", Hash));
-        Assert.Empty(_told);
+        Assert.Equal(displaced ? 1 : 0, _told.Count); // displaced, it goes on serving, and a choice made there is never saved
+    }
+
+    /// <summary>The next daemon takes a notice that is still there for a loss, and a failed upgrade leaves nothing that would take it back.</summary>
+    [Fact]
+    public async Task AWriteUnderWayAtTheHandOver_IsWaitedFor_AndTakesTheNoticeBack()
+    {
+        using var writing = new ManualResetEventSlim();
+        using var goOn = new ManualResetEventSlim();
+        var file = new ChoiceFile(TrustPath, "it", () => { writing.Set(); goOn.Wait(TestTimeouts.Hang); return "{}"u8.ToArray(); }, _unsaved);
+        Block();
+        file.Save();
+        _time.Advance(Soon);
+        Assert.Single(_told[^1]);
+        Unblock();
+
+        var save = Task.Run(file.Save);
+        Assert.True(writing.Wait(TestTimeouts.Hang));
+        Assert.NotNull(_unsaved.HoldWrites(TimeSpan.Zero)); // it could land on the next daemon's file
+        goOn.Set();
+        Assert.True(await save.WaitAsync(TestTimeouts.Hang));
+        Assert.Null(_unsaved.HoldWrites(TestTimeouts.Hang));
+        Assert.Empty(_told[^1]);
     }
 
     [Fact]
@@ -181,8 +204,21 @@ public sealed class UnsavedChoicesTests : IDisposable
         }
     }
 
-    private static Post? Shown(PostStore store) =>
-        store.List(Post.HostProjectKey).SingleOrDefault(p => p.InQueue && p.Key == HostNotices.ChoicesKey);
+    /// <summary>The server's own stores report to the one that its upgrades ask.</summary>
+    [Fact]
+    public async Task AServersUpgrade_AsksForTheChoices()
+    {
+        await using var server = Daemon.CreateIsolatedForTests();
+        Assert.Null(server.NotSavedForUpgrade());
+        // A folder with something in it where the file should be.
+        var path = Path.Combine(server.IsolatedStateRootForTests!, "project-trust.json");
+        Directory.CreateDirectory(Path.Combine(path, "full"));
+        Assert.False(server.HandlerForTests<ProjectRpcHandler>().Config!.TrustStore.Record("/a", Hash, ProjectTrustStore.Trusted));
+        Assert.StartsWith(UnsavedChoices.NotSavedWords, server.NotSavedForUpgrade());
+    }
+
+    private static Post? Shown(PostStore store, string key = HostNotices.ChoicesKey) =>
+        store.List(Post.HostProjectKey).SingleOrDefault(p => p.InQueue && p.Key == key);
 
     [Fact]
     public void TheNotice_IsSaidOnce_AndTheNextServerSaysThatTheChoiceMayBeLost()
@@ -206,17 +242,24 @@ public sealed class UnsavedChoicesTests : IDisposable
 
         var after = Open();
         new HostNotices(after, _time, "box").ChoicesMayBeLost();
-        var lost = Shown(after)!;
+        Assert.Null(Shown(after));
+        var lost = Shown(after, HostNotices.ChoicesLostKey)!;
         Assert.Equal("A choice you made may be lost", lost.Title);
         Assert.Contains("- which projects you trust", lost.Body);
+
+        // A choice that is saved after all takes only its own notice back.
+        var now = new HostNotices(after, _time, "box");
+        now.ChoicesNotSaved([new ChoiceFile(null, "another", () => [], _unsaved)], keepsTrying: true);
+        now.ChoicesNotSaved([], keepsTrying: true);
+        Assert.NotNull(Shown(after, HostNotices.ChoicesLostKey));
 
         // One start later it is still there to be read, and is not made again once it was.
         var third = Open();
         new HostNotices(third, _time, "box").ChoicesMayBeLost();
-        third.Dismiss([Shown(third)!.Id], null);
+        third.Dismiss([Shown(third, HostNotices.ChoicesLostKey)!.Id], null);
         var fourth = Open();
         new HostNotices(fourth, _time, "box").ChoicesMayBeLost();
-        Assert.Null(Shown(fourth));
+        Assert.Null(Shown(fourth, HostNotices.ChoicesLostKey));
     }
 
     [Fact]

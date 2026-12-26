@@ -34,8 +34,11 @@ internal sealed class UnsavedChoices(TimeProvider? time = null) : IHandoverParti
     private readonly object _tellLock = new();
     private bool _told;
 
-    /// <summary>Says what is not saved, or with an empty list that everything is. Called again at each failed try, so it must not repeat itself.</summary>
-    public Action<IReadOnlyList<ChoiceFile>>? Tell { get; set; }
+    /// <summary>
+    /// Says what is not saved, or with an empty list that everything is; and whether it is tried again. Called at each failed try, so it
+    /// must not repeat itself.
+    /// </summary>
+    public Action<IReadOnlyList<ChoiceFile>, bool>? Tell { get; set; }
 
     /// <summary>Whether another daemon has taken this one's place, and with it the files.</summary>
     public Func<bool> FilesAreAnothers { get; set; } = static () => false;
@@ -55,7 +58,8 @@ internal sealed class UnsavedChoices(TimeProvider? time = null) : IHandoverParti
     /// <summary>A file was written at the user's request, or could not be. The first failure is not told: a scanner holds a file for a moment.</summary>
     internal void Wrote(bool saved)
     {
-        if (saved) Report(triedAgain: false);
+        // With another daemon in this one's place there is no later try to wait for.
+        if (saved || FilesAreAnothers()) Report(triedAgain: !saved);
         else StillBehind();
     }
 
@@ -103,9 +107,10 @@ internal sealed class UnsavedChoices(TimeProvider? time = null) : IHandoverParti
             var behind = Behind();
             if (behind.Count == 0)
                 lock (_lock) (_behindSince, _retries) = (null, 0);
-            if (IsHeld || (behind.Count == 0 ? !_told : !(triedAgain || _told))) return;
+            // While the files are handed over only that all is saved is said: the next daemon would take the notice for a loss.
+            if (behind.Count == 0 ? !_told : _held || !(triedAgain || _told)) return;
             _told = behind.Count > 0;
-            Tell?.Invoke(behind);
+            Tell?.Invoke(behind, !FilesAreAnothers());
         }
     }
 

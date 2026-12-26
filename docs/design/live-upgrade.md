@@ -497,6 +497,8 @@ to a minute. From the second failure the window says which choice is not saved a
   daemon on. After that the choice may be lost, and the next daemon says so.
 - From the hand-over on, and once another daemon has its place, a daemon writes none of these files: a late try would put its old
   choices over newer ones. If the upgrade fails, it writes what is behind.
+- A choice made on a daemon that another one has displaced is not saved at all, and the window says that at once.
+- The ten minutes count from the first choice that failed, not from the last.
 - A daemon killed within the first 2 seconds after a failed write loses the choice without a word.
 - A remembered answer for reviews (`ReviewRuleStore`) is not kept this way: it is refused on the spot when it cannot be saved.
 
