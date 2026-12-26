@@ -126,3 +126,7 @@ machine "Lease" {
     invariant "asked-says-why" "self is Asked => escalated != ''"
     invariant "only-a-question-says-why" "escalated != '' => self is Asked"
 }
+
+variant "unprotected" expect="its-run-is-its-work" description="the rule judges the command's silence alone, and a run it waits on does not count" {
+    change "Lease.silence" "move" from="WaitingOnRun" to="Stuck"
+}

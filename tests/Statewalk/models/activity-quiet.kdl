@@ -12,7 +12,7 @@
 // Safety: never quiet while a hook says a tool or subagent runs (`never-quiet-while-something-runs`), never quiet at
 // rest (`rest-is-never-quiet`), and no change of the display without a change of evidence — a sign of life ends the
 // quiet, silence alone begins it (the transitions themselves; `quiet-needs-silence`).
-// The unprotected variant (unprotected/activity-quiet.kdl) calls any silence on a working terminal quiet, as the
+// The unprotected variant calls any silence on a working terminal quiet, as the
 // window did: statewalk check finds toolStarts, silenceBusy.
 model "activity-quiet"
 fixture "claude-quiet"
@@ -118,3 +118,9 @@ machine "Display" {
 invariant "never-quiet-while-something-runs" "(tool is Running or sub is Running) => display is Calm"
 invariant "rest-is-never-quiet" "turn is Rest => display is Calm"
 invariant "quiet-needs-silence" "display is Quiet => silent is Long"
+
+variant "unprotected" expect="never-quiet-while-something-runs" description="any silence on a working terminal is quiet, whatever its hooks say runs — the window's old rule over lastOutputAt" {
+    add "Silence.silenceBusy" {
+        effect instance="display" from="Calm" to="Quiet"
+    }
+}

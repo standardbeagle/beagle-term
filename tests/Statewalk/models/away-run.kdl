@@ -110,3 +110,31 @@ machine "Run" {
 invariant "told-means-lost" "not (r1 in (Told, Read) and not (t1 is Lost))"
 invariant "over-means-finished" "not (r1 is Over and not (t1 is Finished))"
 invariant "listed-means-runs" "not (r1 is Listed and not (t1 is Runs))"
+
+variant "unprotected" expect="told-means-lost" description="silence is taken for a loss" {
+    change "Run.goesSilent" "move" from="Listed" to="Told"
+}
+
+variant "any-end" expect="told-means-lost" description="every run that is not listed any more is called lost" {
+    change "Run.answersFinished" "move" from="Quiet" to="Told"
+    change "Run.answersFinished" "move" from="Away" to="Told"
+    change "Run.answersFinished" "move" from="Back" to="Told"
+}
+
+variant "blink" expect="over-means-finished" description="a run that went while a single answer was missing is passed over" {
+    change "Run.answersLost" "move" from="Quiet" to="Over"
+}
+
+variant "list-unread" expect="told-means-lost" description="a run list that could not be read is taken for one that lacks the run" {
+    change "Run.answersUnread" "move" from="Away" to="Told"
+}
+
+variant "passed-over" expect="over-means-finished" description="a run that is gone is just not shown any more" {
+    change "Run.answersLost" "move" from="Quiet" to="Over"
+    change "Run.answersLost" "move" from="Away" to="Over"
+    change "Run.answersLost" "move" from="Back" to="Over"
+}
+
+variant "twice" expect="told-once" description="the loss is said again after the next silence" {
+    change "Run.silentAgain" "move" from="Read" to="Told"
+}

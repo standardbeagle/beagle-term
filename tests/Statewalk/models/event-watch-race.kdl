@@ -65,3 +65,12 @@ machine "Request" {
 }
 
 invariant "nothing-is-left-behind" "(client is Gone and not (request is Registered)) => watch is None"
+
+variant "unprotected" expect="nothing-is-left-behind" description="the request does not look for the mark" {
+    remove "Request.Undone"
+    change "Request.answered" {
+        description "it is answered"
+    }
+    remove "Request.answered" "requires" from="client is Connected"
+    remove "Request.undone"
+}

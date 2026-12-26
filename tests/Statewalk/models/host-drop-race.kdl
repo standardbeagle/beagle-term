@@ -9,8 +9,8 @@
 // and holds only its place in the registry. The drop starts a loop of its own all the same (`dropped-is-tried`).
 //
 // Safety: after Disconnect the tab reads disconnected and no loop runs (`left-stays-left`), and what waited on the link
-// has been told (`nobody-waits-for-a-host-left`). The unprotected variant (unprotected/host-drop-race.kdl) is the old
-// rule, a press that finds nothing does nothing: statewalk check finds disconnect alone. unprotected/host-drop-race-ending.kdl
+// has been told (`nobody-waits-for-a-host-left`). The unprotected variant is the old
+// rule, a press that finds nothing does nothing: statewalk check finds disconnect alone. variant `ending`
 // takes the ending loop for one that still runs: deferToEnding alone, and nothing brings the host back.
 model "host-drop-race"
 fixture "host-link-dropping"
@@ -90,3 +90,23 @@ machine "Waiter" {
 invariant "dropped-is-tried" "(u is Idle and not (d is Evicted)) => d is Looping"
 invariant "left-stays-left" "u is Left => (w is Disconnected and not (d is Looping))"
 invariant "nobody-waits-for-a-host-left" "(u is Left and d is Ended) => q is Released"
+
+variant "unprotected" expect="left-stays-left" description="a Disconnect that finds nothing does nothing" {
+    change "Drop.startLoop" "requires" from="u is Idle" to="u in (Idle, Left)"
+    remove "Drop.giveWay"
+    change "Press.disconnect" {
+        description "Disconnect before the loop is started finds nothing to disconnect, and does nothing"
+    }
+    change "Press.disconnect" "move" from="Idle" to="Left"
+}
+
+variant "ending" expect="deadlock dropped-is-tried" description="a loop inside its end counts as one that runs" {
+    change "Drop.startLoop" "requires" from="u is Idle" to="(u is Idle and o is Gone)"
+    add "Drop" {
+        action "deferToEnding" environment=#true description="the drop finds the ending loop in the registry, and leaves the host to it" {
+            move from="Evicted" to="Ended"
+            roles "window"
+            requires "(u is Idle and o is Ending)" bound=#true
+        }
+    }
+}

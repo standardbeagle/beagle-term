@@ -104,3 +104,21 @@ machine "Told" {
 }
 
 invariant "given-up-only-while-it-runs" "not (t is Wrong)"
+
+variant "unprotected" expect="given-up-only-while-it-runs" description="the report that gives up does not ask whether the command has ended since it looked" {
+    change "OwnReport.alreadyReported" {
+        description "the command was given up before it ended: nothing more is reported"
+    }
+    change "OwnReport.alreadyReported" "requires" from="not (r is None)" to="r is GivenUp"
+    change "GivingUp.leaveIt" "requires" from="c is Over" to="r is Ended"
+    remove "GivingUp.reportEndForIt"
+    add "GivingUp" {
+        action "giveUpAnyway" description="the command ended meanwhile, and is reported as not ended" {
+            move from="Reading" to="Finished"
+            roles "daemon"
+            requires "r is None and c is Over"
+            effect instance="r" from="None" to="GivenUp"
+            effect instance="t" from="Nothing" to="Wrong"
+        }
+    }
+}

@@ -3,7 +3,7 @@
 // answered for, before its output is read, so a window can attach to it in between.
 //
 // Safety: a window that has attached has the terminal (`who-attached-has-it`): starting to read leaves the holder as it is.
-// The unprotected variant (unprotected/unheld-start.kdl) starts for nobody whoever is there, as before: statewalk check finds
+// The unprotected variant starts for nobody whoever is there, as before: statewalk check finds
 // attach, startUnderIt. The window showed a terminal that sent it nothing.
 //
 // Not covered: a window that starts a terminal for itself (spawn-holder.kdl).
@@ -50,3 +50,9 @@ machine "Read" {
 }
 
 invariant "who-attached-has-it" "not (w is Attached and hold is Nobody)"
+
+variant "unprotected" expect="who-attached-has-it" description="starting to read clears the holder" {
+    add "Read.startUnderIt" {
+        effect instance="hold" from="Window" to="Nobody"
+    }
+}

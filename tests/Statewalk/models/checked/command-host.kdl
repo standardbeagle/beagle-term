@@ -10,7 +10,7 @@
 //
 // Safety: the command never runs on another machine (`runs-where-the-badge-says`). Progress: a refused command is sent
 // again after the tab reconnects on its own host, so it runs (`statewalk check` reports a deadlock otherwise).
-// The unprotected variant (unprotected/command-host.kdl) sends an unknown id down the local route, as before.
+// The unprotected variant sends an unknown id down the local route, as before.
 // Checked only: SmExecRoutingTests (the refusal) and the page's own session-manager-gone retry drive it.
 model "command-host"
 fixture "one-remote-tab"
@@ -54,3 +54,10 @@ machine "Command" {
 }
 
 invariant "runs-where-the-badge-says" "not (c is RanElsewhere)"
+
+variant "unprotected" expect="runs-where-the-badge-says" description="an id the backend does not know takes the local route" {
+    change "Command.refuse" {
+        description "the id is not registered: the local route takes it, and this computer's daemon runs it"
+    }
+    change "Command.refuse" "move" from="Typed" to="RanElsewhere"
+}

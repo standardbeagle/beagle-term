@@ -19,7 +19,7 @@
 // record while the turn is in the background (needs-input outranks it), the aliases (OSC 9;4, BeagleState),
 // capacity eviction, a full reset and the shell's prompt mark, and an agent that comes back after quitting.
 //
-// Unprotected (unprotected/program-status.kdl), the records outlive the agent that wrote them: statewalk check finds
+// Unprotected, the records outlive the agent that wrote them: statewalk check finds
 // reportWorking, agentQuits: a shell that says "working" until the record lapses, 12 hours later.
 model "program-status"
 fixture "claude-under-bash"
@@ -149,3 +149,9 @@ machine "Task" {
 invariant "background-rests-on-a-task" "turn is Background => count(Task, Running) == 1"
 invariant "one-vouched" "count(Task, Running) <= 1"
 invariant "gone-leaves-only-results" "term is Gone => count(Task, Working, Running, Blocked) == 0"
+
+variant "unprotected" expect="gone-leaves-only-results" description="the records outlive the agent that wrote them, so its shell says \"working\" until the record lapses, 12 hours later" {
+    remove "Terminal.agentQuits" "effect" machine="Task" from="Working"
+    remove "Terminal.agentQuits" "effect" machine="Task" from="Running"
+    remove "Terminal.agentQuits" "effect" machine="Task" from="Blocked"
+}

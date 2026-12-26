@@ -8,7 +8,7 @@
 //
 // Safety: the window is never refused because of programs (`the-window-gets-in`), and neither is a program that asks
 // because of programs that wait (`a-call-gets-in`). The places stay counted (`waits-are-bounded`).
-// The unprotected variant (unprotected/client-places.kdl) is the old rule, one count for everybody: statewalk check finds
+// The unprotected variant is the old rule, one count for everybody: statewalk check finds
 // that a wait takes the last place and the window is refused.
 //
 // One place of each kind stands for the real numbers (32 windows, 32 calls, 64 waits, 32 arriving).
@@ -174,3 +174,54 @@ invariant "the-window-gets-in" "not (w is Refused)"
 invariant "a-call-gets-in" "not (c is Refused)"
 invariant "waits-are-bounded" "not (x is Waiting and y is Waiting) and not (c is Waits and (x is Waiting or y is Waiting))"
 invariant "who-is-served-holds-a-place" "not (calls is Free and (c is Served or c is WaitRefused))"
+
+variant "unprotected" expect="a-call-gets-in the-window-gets-in" description="one count of places for everybody, so a program that waits takes the last one and the user's window is refused" {
+    remove "WindowPlace"
+    remove "CallPlace"
+    remove "WaitPlace"
+    change "Window.windowGetsPlace" "requires" from="windows is Free" to="places is Free"
+    remove "Window.windowGetsPlace" "effect" instance="windows" from="Free"
+    add "Window.windowGetsPlace" {
+        effect instance="places" from="Free" to="Taken"
+    }
+    change "Window.windowRefused" "requires" from="not (windows is Free)" to="not (places is Free)"
+    remove "Window.windowGoes" "effect" instance="windows" from="Taken"
+    add "Window.windowGoes" {
+        effect instance="places" from="Taken" to="Free"
+    }
+    remove "Call.Waits"
+    remove "Call.WaitRefused"
+    change "Call.callGetsPlace" "requires" from="calls is Free" to="places is Free"
+    remove "Call.callGetsPlace" "effect" instance="calls" from="Free"
+    add "Call.callGetsPlace" {
+        effect instance="places" from="Free" to="Taken"
+    }
+    change "Call.callRefused" "requires" from="not (calls is Free)" to="not (places is Free)"
+    remove "Call.callGoes" "move" from="WaitRefused"
+    remove "Call.callGoes" "effect" instance="calls" from="Taken"
+    add "Call.callGoes" {
+        effect instance="places" from="Taken" to="Free"
+    }
+    remove "Call.callBeginsToWait"
+    remove "Call.callMayNotWait"
+    remove "Call.callWaitEnds"
+    change "Wait.waitGetsPlace" "requires" from="waits is Free" to="places is Free"
+    remove "Wait.waitGetsPlace" "effect" instance="waits" from="Free"
+    add "Wait.waitGetsPlace" {
+        effect instance="places" from="Free" to="Taken"
+    }
+    change "Wait.waitRefused" "requires" from="not (waits is Free)" to="not (places is Free)"
+    remove "Wait.waitEnds" "effect" instance="waits" from="Taken"
+    add "Wait.waitEnds" {
+        effect instance="places" from="Taken" to="Free"
+    }
+    change "waits-are-bounded" from="not (x is Waiting and y is Waiting) and not (c is Waits and (x is Waiting or y is Waiting))" to="not (x is Waiting and y is Waiting)"
+    remove "who-is-served-holds-a-place"
+    add {
+        machine "SharedPlace" {
+            state "Free" initial=#true terminal=#true observe="(a connection is accepted)"
+            state "Taken" terminal=#true observe="at capacity"
+            instance "places"
+        }
+    }
+}

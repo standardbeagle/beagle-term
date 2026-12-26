@@ -5,7 +5,7 @@
 // Safety: a line goes in only at an empty prompt. It never joins the user's unsent line (`user-line-stays-theirs`), and never
 // goes into a turn or a question its rules exclude (`no-line-into-a-turn`): the terminal is judged when the line's turn has
 // come, and what is typed follows that.
-// The unprotected variant (unprotected/typed-line-turn.kdl) judges before the wait only, as before: statewalk check finds look,
+// The unprotected variant judges before the wait only, as before: statewalk check finds look,
 // begins, typeBeside for the first, and look, ahead, typeIntoTurn for the second.
 //
 // Not covered: the moment between that look and the write, and a user's line left alone for the whole draft wait, which a
@@ -66,3 +66,21 @@ machine "Line" {
 
 invariant "user-line-stays-theirs" "count(Terminal, Joined) == 0"
 invariant "no-line-into-a-turn" "count(Terminal, Disturbed) == 0"
+
+variant "unprotected" expect="no-line-into-a-turn user-line-stays-theirs" description="the terminal is judged before the line waits its turn, never after" {
+    remove "Line.refuse"
+    add "Line" {
+        action "typeBeside" description="its turn has come: typed beside the user's line" {
+            move from="Waiting" to="Typed"
+            roles "daemon"
+            requires "terminal is UserLine"
+            effect instance="terminal" from="UserLine" to="Joined"
+        }
+        action "typeIntoTurn" description="its turn has come: typed into the agent's turn" {
+            move from="Waiting" to="Typed"
+            roles "daemon"
+            requires "terminal is Working"
+            effect instance="terminal" from="Working" to="Disturbed"
+        }
+    }
+}

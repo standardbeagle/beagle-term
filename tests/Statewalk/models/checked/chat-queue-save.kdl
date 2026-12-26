@@ -16,7 +16,7 @@
 // Left out: a second change while the first is unsaved (the retry writes the queue as it is then), a retry that fails (nothing
 // changes), a change while the chat's new file is not written yet, a new chat under the old id, a chat the user closes (which ends its
 // files), and the next prompts after "Send anyway", which go the same way until a save works.
-// The unprotected variants, each `unprotected/chat-queue-save*.kdl`: nothing is said; -old-file deletes the old file whether or not
+// The unprotected variants: nothing is said; -old-file deletes the old file whether or not
 // the new one was written; -close-old lets the closed chat take it along; -send sends while it is still there; -handover does not wait;
 // -blocked has no "Send anyway"; -called-off forgets the prompt saved during a hand-over that failed.
 model "chat-queue-save"
@@ -188,3 +188,65 @@ invariant "a-copy-stays-on-disk" "queue is Moved => old is Kept"
 invariant "a-sent-prompt-has-no-old-copy" "prompt is Sent => (old is None or old is Gone)"
 invariant "handed-on-is-saved" "server is HandedOn => queue is Saved"
 invariant "saved-is-sent" "(queue is Saved and server is Serving) => not (prompt is Blocked)"
+
+variant "unprotected" expect="unsaved-is-said" description="a failed write is only logged" {
+    remove "Queue.change-not-written" "effect" instance="notice" from="Quiet"
+    remove "Queue.write-again" "move" from="Behind"
+    add "Queue.write-again" {
+        move from="Behind" to="Saved"
+    }
+    remove "Queue.write-again-and-send" "move" from="Behind"
+    add "Queue.write-again-and-send" {
+        move from="Behind" to="Saved"
+    }
+}
+
+variant "blocked" expect="deadlock" description="a prompt that cannot be recorded waits for the save, however long that takes" {
+    remove "Prompt.SentUnsaved"
+    remove "Prompt.send-anyway"
+}
+
+variant "called-off" expect="saved-is-sent" description="after a hand-over that failed only what is still unsaved is looked at" {
+    remove "Server.call-off" "requires" from="not (prompt is Blocked) or not (queue is Saved)"
+    remove "Server.call-off-and-send"
+}
+
+variant "close-old" expect="a-copy-stays-on-disk" description="closing the replaced chat deletes its file" {
+    remove "OldChat.close-replaced-chat" "requires" from="old is Kept"
+    add "OldChat.close-replaced-chat" {
+        effect instance="old" from="Kept" to="Gone"
+    }
+}
+
+variant "handover" expect="handed-on-is-saved" description="the next daemon reads the files whatever they hold" {
+    remove "Server.hand-on" "requires" from="queue is Saved"
+}
+
+variant "old-file" expect="a-copy-stays-on-disk" description="the old file is deleted at once" {
+    remove "Queue.restart-chat-not-written" "move" from="Saved"
+    add "Queue.restart-chat-not-written" {
+        move from="Saved" to="Moved" {
+            effect instance="old" from="None" to="Gone"
+        }
+    }
+    remove "Queue.write-again" "move" from="Moved"
+    add "Queue.write-again" {
+        move from="Moved" to="Saved"
+    }
+    remove "Queue.write-again" "move" from="Twice"
+    add "Queue.write-again" {
+        move from="Twice" to="Saved"
+    }
+    remove "Queue.write-again-and-send" "move" from="Moved"
+    add "Queue.write-again-and-send" {
+        move from="Moved" to="Saved"
+    }
+    remove "Queue.write-again-and-send" "move" from="Twice"
+    add "Queue.write-again-and-send" {
+        move from="Twice" to="Saved"
+    }
+}
+
+variant "send" expect="a-sent-prompt-has-no-old-copy" description="a prompt is sent while the old file still lists it" {
+    remove "Prompt.send" "requires" from="queue is Saved"
+}

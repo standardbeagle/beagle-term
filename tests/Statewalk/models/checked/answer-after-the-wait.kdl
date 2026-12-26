@@ -13,7 +13,7 @@
 // (the copy goes) or lost (it is mail again).
 //
 // Safety: `an-answer-is-heard-or-mailed`: once the wait is over, an answer the user gave was given to the agent or is in its
-// mailbox. `an-answer-in-a-reply-is-not-mail-too`. Without the protection (unprotected/answer-after-the-wait.kdl) statewalk
+// mailbox. `an-answer-in-a-reply-is-not-mail-too`. Without the protection (variant `unprotected`) statewalk
 // check finds both broken. A wait that acknowledges (surface.waitEvent with ack) is not covered by the second: until its ack the
 // act is still offered, and so is its mail. And a reply counts as read once it is written: a connection that closes with the
 // reply in it, unread, has heard the answer as far as the daemon can tell.
@@ -124,3 +124,16 @@ machine "Answer" {
 
 invariant "an-answer-is-heard-or-mailed" "w is Over => a in (None, Heard, Mailed)"
 invariant "an-answer-in-a-reply-is-not-mail-too" "w is Giving => a is Queued"
+
+variant "unprotected" expect="deadlock an-answer-in-a-reply-is-not-mail-too an-answer-is-heard-or-mailed" description="a reply counts as heard whoever is there to read it, and a wait that timed out still counts as open until its reply is written. And the mailbox does not know that a wait is giving the answer" {
+    remove "Wait.giveMailed" "effect" instance="a" from="Mailed"
+    change "Wait.giveToNobody" "effect" instance="a" from="Queued" to="Lost"
+    change "Answer.answerClosingWait" "move" from="None" to="Queued"
+    add "Answer" {
+        action "mailLate" description="the daemon gets to mailing the answer after the wait it woke stopped counting as open" {
+            move from="Queued" to="Mailed"
+            roles "daemon"
+            requires "w is Giving" bound=#true
+        }
+    }
+}

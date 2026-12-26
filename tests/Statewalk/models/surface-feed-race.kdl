@@ -80,3 +80,13 @@ machine "Close" {
 
 invariant "what-is-there-is-shown" "(surface is There and not (drawing is Made) and not (close is Made)) => window is Shows"
 invariant "what-is-gone-is-not-shown" "(surface is Gone and not (drawing is Made) and not (close is Made)) => window is ShowsNot"
+
+variant "unprotected" expect="what-is-gone-is-not-shown what-is-there-is-shown" description="each announces its own change" {
+    change "Drawing.drawingSaid" {
+        description "the windows are told what the surface showed"
+    }
+    remove "Drawing.drawingSaid" "requires" from="surface is There"
+    remove "Drawing.drawingUnsaid"
+    remove "Close.closeSaid" "requires" from="surface is Gone"
+    remove "Close.closeUnsaid"
+}

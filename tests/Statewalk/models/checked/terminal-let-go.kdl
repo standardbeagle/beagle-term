@@ -6,7 +6,7 @@
 // the successor. Requests that cannot be sent on (attach, sm.*) are left unanswered instead, and are asked again.
 //
 // Safety: `no-key-is-refused`: what is typed into a terminal that runs reaches it. `nobody-waits-for-ever`. Without the protection
-// (unprotected/terminal-let-go.kdl) statewalk check finds: serve, forget, typeAfter.
+// (variant `unprotected`) statewalk check finds: serve, forget, typeAfter.
 // Checked only: HandoverGateTests forces both orders, LiveUpgradeRequestTests types after a real hand-over, and holds a
 // request to type at the gate during one. Not in the model: the 1 s bound on a key that cannot be written (an agent's Enter behind the
 // user's unfinished line), and a successor that cannot be reached, for which the client is told `upgrading`, or nothing.
@@ -72,3 +72,29 @@ machine "Key" {
 
 invariant "no-key-is-refused" "count(Key, Refused) == 0"
 invariant "nobody-waits-for-ever" "not (t is Forgotten and count(Key, Waiting) > 0)"
+
+variant "unprotected" expect="no-key-is-refused" description="the terminals are forgotten whatever is being typed, and later keys are looked for here" {
+    remove "Terminals.LettingGo"
+    remove "Terminals.letGo"
+    change "Terminals.forget" {
+        description "the terminals are forgotten"
+    }
+    remove "Terminals.forget" "move" from="LettingGo"
+    remove "Terminals.forget" "requires" from="count(Key, Writing) == 0"
+    remove "Terminals.forget" "effect" machine="Key" from="Waiting"
+    add "Terminals.forget" {
+        move from="Theirs" to="Forgotten"
+    }
+    remove "Key.typeMeanwhile"
+    change "Key.typeAfter" {
+        description "the same once they are forgotten: not found"
+    }
+    change "Key.typeAfter" "move" from="Unsent" to="Refused"
+    add "Key" {
+        action "writeLate" description="the terminal is not found" {
+            move from="Writing" to="Refused"
+            roles "daemon"
+            requires "t is Forgotten" bound=#true
+        }
+    }
+}
