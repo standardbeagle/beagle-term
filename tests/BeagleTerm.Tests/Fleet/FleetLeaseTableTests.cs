@@ -191,6 +191,107 @@ public class FleetLeaseTableTests
     }
 
     [Fact]
+    public void AResource_IsNotNarrowedBelowWhatIsHeldOnIt()
+    {
+        var t = new FleetLeaseTable(new FakeTimeProvider(), [new FleetResource("buildhost3", "linux", 3)]);
+        t.Request(A, "buildhost3", null);
+        t.Request(B, "buildhost3", null);
+        Assert.NotNull(t.AddResource(new FleetResource("buildhost3", "linux", 1)));
+        Assert.Equal(3, Assert.Single(t.Resources).Capacity);
+        Assert.Null(t.AddResource(new FleetResource("buildhost3", "linux", 2)));
+    }
+
+    [Fact]
+    public void OneHolder_HasAtMostItsShareOfLeases_AndOthersStillGetTheirs()
+    {
+        var t = Windows();
+        for (var i = 0; i < FleetLeaseTable.MaxLeasesPerHolder; i++)
+            Assert.Null(t.Request(A, "basebox-win", null).Error);
+        Assert.Equal("busy", t.Request(A, "basebox-win", null).Error);
+        Assert.Null(t.Request(B, "basebox-win", null).Error);
+    }
+
+    [Fact]
+    public void Renew_WithATtl_ChangesIt_AndWithoutOneKeepsIt()
+    {
+        var time = new FakeTimeProvider();
+        var t = Windows(time);
+        var lease = t.Request(A, "basebox-win", null).Lease!;
+        Assert.Equal(time.GetUtcNow() + TimeSpan.FromHours(1), t.Renew(lease.Id, A, TimeSpan.FromHours(1)).Lease!.ExpiresAt);
+        time.Advance(TimeSpan.FromMinutes(10));
+        Assert.Equal(time.GetUtcNow() + TimeSpan.FromHours(1), t.Renew(lease.Id, A).Lease!.ExpiresAt);
+    }
+
+    [Fact]
+    public void ReleaseOnly_GivesTheMachineToTheNextWaiter()
+    {
+        var t = Windows();
+        var held = t.Request(A, "basebox-win", null).Lease!;
+        var next = t.Request(B, "basebox-win", null).Lease!;
+        Assert.Equal(held.Id, t.ReleaseOnly(A, "released").Released!.Id);
+        Assert.Equal("held", t.Get(next.Id)!.State);
+    }
+
+    [Fact]
+    public void ShortenQueued_LeavesAHeldLease_AndOneThatEndsSooner_AsTheyAre()
+    {
+        var t = Windows();
+        var held = t.Request(A, "basebox-win", null).Lease!;
+        var endsSooner = t.Request(B, "basebox-win", null, FleetLeaseTable.MinTtl).Lease!;
+        Assert.False(t.ShortenQueued(held.Id, TimeSpan.FromSeconds(5)));
+        Assert.Equal(held.ExpiresAt, t.Get(held.Id)!.ExpiresAt);
+        Assert.True(t.ShortenQueued(endsSooner.Id, FleetLeaseTable.MinTtl * 2));
+        Assert.Equal(endsSooner.ExpiresAt, t.Get(endsSooner.Id)!.ExpiresAt);
+    }
+
+    [Fact]
+    public async Task WaitForGrant_ReturnsWhenTheLeaseEnds()
+    {
+        var t = Windows();
+        t.Request(A, "basebox-win", null);
+        var w = t.Request(B, "basebox-win", null).Lease!;
+        var waiting = t.WaitForGrantAsync(w.Id, TestTimeouts.Hang, CancellationToken.None);
+        Assert.False(waiting.IsCompleted);
+        t.Release(w.Id, B, byUser: false);
+        await waiting.WaitAsync(TestTimeouts.Hang);
+        Assert.Null(t.Get(w.Id));
+    }
+
+    [Fact]
+    public void ARestart_KeepsTheOrderAndTheGrantTime_AndHoldsNoMoreThanFits()
+    {
+        var time = new FakeTimeProvider();
+        var before = new FleetLeaseTable(time, [new FleetResource("buildhost3", "linux", 2), new FleetResource("gone", "mac")]);
+        var first = before.Request(A, "buildhost3", null).Lease!;
+        var second = before.Request(B, "buildhost3", null).Lease!;
+        var third = before.Request(C, "buildhost3", null).Lease!;
+        before.Request(C, "gone", null);
+        var written = before.Export();
+        Assert.Equal([first.Id, second.Id, third.Id], written.Take(3).Select(r => r.Id));
+
+        // The owner comes back later, with less room on one machine and without the other.
+        time.Advance(TimeSpan.FromSeconds(20));
+        var after = new FleetLeaseTable(time, [new FleetResource("buildhost3", "linux", 1)]);
+        Assert.Equal(3, after.Restore(written));
+        Assert.Equal(["held", "queued", "queued"], new[] { first, second, third }.Select(l => after.Get(l.Id)!.State));
+        Assert.Equal(first.GrantedAt, after.Get(first.Id)!.GrantedAt);
+        Assert.Equal([1, 2], new[] { second, third }.Select(l => after.Get(l.Id)!.Position!.Value));
+    }
+
+    [Fact]
+    public void ASubscriberThatThrows_StopsNeitherTheChangeNorTheNextOne()
+    {
+        var t = Windows();
+        var held = t.Request(A, "basebox-win", null).Lease!;
+        var next = t.Request(B, "basebox-win", null).Lease!;
+        var told = new List<string>();
+        t.Changed = c => { told.Add(c.Type); throw new InvalidOperationException("a subscriber's own fault"); };
+        Assert.Null(t.Release(held.Id, A, byUser: false).Error);
+        Assert.Equal(["fleet.released", "fleet.leased"], told);
+        Assert.Equal("held", t.Get(next.Id)!.State);
+    }
+
+    [Fact]
     public void AReason_IsOneBoundedLine()
     {
         var lease = Windows().Request(A, "e2e-windows", "line one\nline two\u0007" + new string('x', 500)).Lease!;
