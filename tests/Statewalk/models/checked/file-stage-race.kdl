@@ -100,3 +100,27 @@ machine "WriterA" {
 }
 
 invariant "file-never-torn" "file is Good"
+
+variant "unprotected" expect="deadlock file-never-torn" description="one shared stage name for both writers" {
+    remove "Stage.s_a"
+    remove "WriterA.aOpens" "effect" instance="s_a" from="Empty"
+    remove "WriterA.aOpens" "effect" instance="s_a" from="Whole"
+    add "WriterA.aOpens" {
+        effect instance="s_d" from="Empty" to="Partial"
+        effect instance="s_d" from="Whole" to="Partial"
+    }
+    remove "WriterA.aFinishes" "effect" instance="s_a" from="Partial"
+    add "WriterA.aFinishes" {
+        effect instance="s_d" from="Partial" to="Whole"
+    }
+    change "WriterA.aRenames" "requires" from="s_a is Whole" to="s_d is Whole"
+    remove "WriterA.aRenames" "effect" instance="s_a" from="Whole"
+    add "WriterA.aRenames" {
+        effect instance="s_d" from="Whole" to="Empty"
+    }
+    change "WriterA.aRenamesPartial" "requires" from="s_a is Partial" to="s_d is Partial"
+    remove "WriterA.aRenamesPartial" "effect" instance="s_a" from="Partial"
+    add "WriterA.aRenamesPartial" {
+        effect instance="s_d" from="Partial" to="Empty"
+    }
+}

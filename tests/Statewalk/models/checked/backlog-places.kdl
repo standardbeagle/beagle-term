@@ -12,7 +12,7 @@
 //
 // Safety: no terminal opens while the count is at the cap (`a-start-stays-under-the-cap`). That an agent that works is never
 // stopped to get there is in the moves: none leads from Works but its own.
-// The unprotected variant (unprotected/backlog-places.kdl) does not count again: statewalk check finds
+// The unprotected variant does not count again: statewalk check finds
 // rest-a, leave-a, weigh-b, go-on-a, count-b, open-b-over.
 model "backlog-places"
 fixture "one-place-three-items"
@@ -145,3 +145,8 @@ machine "Cap" {
 }
 
 invariant "a-start-stays-under-the-cap" "o is Kept"
+
+variant "unprotected" expect="a-start-stays-under-the-cap" description="a start does not count again before it opens the terminal" {
+    remove "Second.count-b" "requires" from="a is Away"
+    remove "Third.count-c" "requires" from="a is Away and b is Away"
+}

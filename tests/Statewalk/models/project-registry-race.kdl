@@ -209,3 +209,153 @@ invariant "pinned-stays-pinned" "(entry is Pinned and not (pin is Made) and not 
 invariant "there-is-shown" "(entry is Held and not (pin is Made) and not (leaving is Forgotten) and not (leaving is Retired) and not (opening is Made)) => window is Shows"
 invariant "pinned-is-shown" "(entry is Pinned and not (pin is Made) and not (leaving is Forgotten) and not (leaving is Retired) and not (opening is Made)) => window is ShowsPinned"
 invariant "gone-is-not-shown" "(entry is Gone and not (pin is Made) and not (leaving is Forgotten) and not (leaving is Retired) and not (opening is Made)) => window is ShowsNot"
+
+variant "unprotected" expect="gone-stays-gone pinned-stays-pinned there-stays-there" description="a save writes what its change knew when it was made" {
+    change "Pin.pinSaved" {
+        description "it comes to its save"
+    }
+    change "Pin.pinSavedGone" {
+        description "it comes to its save"
+    }
+    change "Pin.pinSavedGone" "effect" instance="file" from="Held" to="Pinned"
+    remove "Pin.pinSavedGone" "effect" instance="file" from="Pinned"
+    add "Pin.pinSavedGone" {
+        effect instance="file" from="Gone" to="Pinned"
+    }
+    change "Pin.pinSavedAnew" {
+        description "it comes to its save"
+    }
+    remove "Pin.pinSavedAnew" "effect" instance="file" from="Pinned"
+    change "Pin.pinSavedAnew" "effect" instance="file" from="Gone" to="Pinned"
+    add "Pin.pinSavedAnew" {
+        effect instance="file" from="Held" to="Pinned"
+    }
+    change "Leaving.leavingSaved" {
+        description "it comes to its save"
+    }
+    change "Leaving.forgottenSavedBack" {
+        description "it comes to its save"
+    }
+    change "Leaving.forgottenSavedBack" "effect" instance="file" from="Pinned" to="Gone"
+    remove "Leaving.forgottenSavedBack" "effect" instance="file" from="Gone"
+    add "Leaving.forgottenSavedBack" {
+        effect instance="file" from="Held" to="Gone"
+    }
+    change "Leaving.forgottenSavedBackPinned" {
+        description "it comes to its save"
+    }
+    change "Leaving.forgottenSavedBackPinned" "effect" instance="file" from="Held" to="Gone"
+    remove "Leaving.forgottenSavedBackPinned" "effect" instance="file" from="Gone"
+    add "Leaving.forgottenSavedBackPinned" {
+        effect instance="file" from="Pinned" to="Gone"
+    }
+    change "Leaving.retiredSavedBack" {
+        description "it comes to its save"
+    }
+    change "Leaving.retiredSavedBack" "effect" instance="file" from="Pinned" to="Gone"
+    remove "Leaving.retiredSavedBack" "effect" instance="file" from="Gone"
+    add "Leaving.retiredSavedBack" {
+        effect instance="file" from="Held" to="Gone"
+    }
+    change "Leaving.retiredSavedBackPinned" {
+        description "it comes to its save"
+    }
+    change "Leaving.retiredSavedBackPinned" "effect" instance="file" from="Held" to="Gone"
+    remove "Leaving.retiredSavedBackPinned" "effect" instance="file" from="Gone"
+    add "Leaving.retiredSavedBackPinned" {
+        effect instance="file" from="Pinned" to="Gone"
+    }
+    change "Opening.opens" "requires" from="entry is Held or entry is Pinned" to="entry is Held"
+    change "Opening.openingSaved" {
+        description "it comes to its save"
+    }
+    change "Opening.openingSavedPinned" {
+        description "it comes to its save"
+    }
+    remove "Opening.openingSavedPinned" "effect" instance="file" from="Held"
+    change "Opening.openingSavedPinned" "effect" instance="file" from="Gone" to="Held"
+    add "Opening.openingSavedPinned" {
+        effect instance="file" from="Pinned" to="Held"
+    }
+    change "Opening.openingSavedGone" {
+        description "it comes to its save"
+    }
+    remove "Opening.openingSavedGone" "effect" instance="file" from="Held"
+    change "Opening.openingSavedGone" "effect" instance="file" from="Pinned" to="Held"
+    add "Opening.openingSavedGone" {
+        effect instance="file" from="Gone" to="Held"
+    }
+}
+
+variant "said" expect="gone-is-not-shown pinned-is-shown there-is-shown" description="the row is written as the project stands, but the windows are told what the change knew when it was made" {
+    change "Pin.pinSaved" {
+        description "it comes to its save"
+    }
+    change "Pin.pinSavedGone" {
+        description "it comes to its save"
+    }
+    add "Pin.pinSavedGone" {
+        effect instance="window" from="Shows" to="ShowsPinned"
+        effect instance="window" from="ShowsNot" to="ShowsPinned"
+    }
+    change "Pin.pinSavedAnew" {
+        description "it comes to its save"
+    }
+    remove "Pin.pinSavedAnew" "effect" instance="window" from="ShowsPinned"
+    change "Pin.pinSavedAnew" "effect" instance="window" from="ShowsNot" to="ShowsPinned"
+    add "Pin.pinSavedAnew" {
+        effect instance="window" from="Shows" to="ShowsPinned"
+    }
+    change "Leaving.leavingSaved" {
+        description "it comes to its save"
+    }
+    change "Leaving.forgottenSavedBack" {
+        description "it comes to its save"
+    }
+    add "Leaving.forgottenSavedBack" {
+        effect instance="window" from="Shows" to="ShowsNot"
+        effect instance="window" from="ShowsPinned" to="ShowsNot"
+    }
+    change "Leaving.forgottenSavedBackPinned" {
+        description "it comes to its save"
+    }
+    add "Leaving.forgottenSavedBackPinned" {
+        effect instance="window" from="Shows" to="ShowsNot"
+        effect instance="window" from="ShowsPinned" to="ShowsNot"
+    }
+    change "Leaving.retiredSavedBack" {
+        description "it comes to its save"
+    }
+    change "Leaving.retiredSavedBack" "effect" instance="window" from="ShowsPinned" to="ShowsNot"
+    remove "Leaving.retiredSavedBack" "effect" instance="window" from="ShowsNot"
+    add "Leaving.retiredSavedBack" {
+        effect instance="window" from="Shows" to="ShowsNot"
+    }
+    change "Leaving.retiredSavedBackPinned" {
+        description "it comes to its save"
+    }
+    change "Leaving.retiredSavedBackPinned" "effect" instance="window" from="Shows" to="ShowsNot"
+    remove "Leaving.retiredSavedBackPinned" "effect" instance="window" from="ShowsNot"
+    add "Leaving.retiredSavedBackPinned" {
+        effect instance="window" from="ShowsPinned" to="ShowsNot"
+    }
+    change "Opening.opens" "requires" from="entry is Held or entry is Pinned" to="entry is Held"
+    change "Opening.openingSaved" {
+        description "it comes to its save"
+    }
+    change "Opening.openingSavedPinned" {
+        description "it comes to its save"
+    }
+    remove "Opening.openingSavedPinned" "effect" instance="window" from="Shows"
+    change "Opening.openingSavedPinned" "effect" instance="window" from="ShowsNot" to="Shows"
+    add "Opening.openingSavedPinned" {
+        effect instance="window" from="ShowsPinned" to="Shows"
+    }
+    change "Opening.openingSavedGone" {
+        description "it comes to its save"
+    }
+    add "Opening.openingSavedGone" {
+        effect instance="window" from="ShowsPinned" to="Shows"
+        effect instance="window" from="ShowsNot" to="Shows"
+    }
+}

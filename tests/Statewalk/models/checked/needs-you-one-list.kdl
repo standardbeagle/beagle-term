@@ -164,3 +164,21 @@ machine "Row" {
 
 invariant "ended-has-no-row" "not (seen is Ended and row is Shown)"
 invariant "asking-has-a-row" "not (question is Asking and seen is Asking and row is None)"
+
+variant "unprotected" expect="asking-has-a-row" description="an answer decides whenever it arrives, also about a question that came up after it was asked for" {
+    add "Ask.leavesOutWhatCameLater" {
+        effect instance="row" from="Shown" to="None"
+    }
+}
+
+variant "comes-back" expect="ended-has-no-row" description="an answer that was asked for before the end brings the question back" {
+    add "Ask.listsWhatHasEnded" {
+        effect instance="row" from="None" to="Shown"
+    }
+}
+
+variant "silent-host" expect="asking-has-a-row" description="a host that gives no answer counts as one that lists nothing" {
+    add "Ask.fails" {
+        effect instance="row" from="Shown" to="None"
+    }
+}

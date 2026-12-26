@@ -4,7 +4,7 @@
 //
 // Safety: a window that was told of its terminal holds it, or has let go of it itself (`who-is-told-holds-it`): the terminal
 // is held for it before the answer is written.
-// The unprotected variant (unprotected/spawn-holder.kdl) holds it after the answer, as before: statewalk check finds answer
+// The unprotected variant holds it after the answer, as before: statewalk check finds answer
 // alone. An acknowledgement in between was dropped, so the server never waited for that window; a detach was undone.
 //
 // Not covered: an answer that could not be written. The hold is taken back then, and the terminal is left for the next window.
@@ -45,3 +45,10 @@ machine "Answer" {
 }
 
 invariant "who-is-told-holds-it" "not (answer is Told and hold is Nobody)"
+
+variant "unprotected" expect="who-is-told-holds-it" description="the terminal is held for the window after the answer" {
+    add "Hold.hold" kind="action" {
+        requires "answer is Told"
+    }
+    remove "Answer.answer" kind="action" "requires" from="hold is Window"
+}

@@ -10,7 +10,7 @@
 // Left out: a removal while the lease is being given back, a write that fails (backlog-tracker-lease), the list's limit,
 // Retry (the item stays, so nothing is imported), several sources (they share the list), the last source of a kind being
 // removed (the list goes with it), and a good end the tracker was not told of: that one is noted too, which is the safe side.
-// The unprotected variant (unprotected/backlog-removed-import.kdl) notes only an item that never started, as before.
+// The unprotected variant notes only an item that never started, as before.
 model "backlog-removed-import"
 fixture "one-ready-task"
 
@@ -102,3 +102,8 @@ machine "Out" {
 }
 
 invariant "taken-out-stays-out" "out is Yes => not (item is Queued or item is Running)"
+
+variant "unprotected" expect="taken-out-stays-out" description="only an item that never started is noted" {
+    remove "Item.remove-running" "effect" instance="noted" from="No"
+    remove "Item.forget-failed" "effect" instance="noted" from="No"
+}

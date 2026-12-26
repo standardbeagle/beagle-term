@@ -144,3 +144,16 @@ machine "Letters" {
 
 invariant "nothing-lost" "count(Key, Lost) == 0"
 invariant "no-secret-shown" "count(Letters, SecretShown) == 0"
+
+variant "lost" expect="nothing-lost" description="a key typed while the link is away is refused and dropped" {
+    change "Key.typeWhileAway" "move" from="NotTyped" to="Lost"
+}
+
+variant "no-undo" expect="nothing-lost" description="Ctrl+C destroys what waits, a long prompt too" {
+    change "Key.throwAway" "move" from="Waiting" to="Lost"
+}
+
+variant "secret" expect="no-secret-shown" description="letters show whenever the last answer said the shell was at its prompt" {
+    change "Letters.countOnly" "move" from="Nothing" to="SecretShown"
+    change "Letters.countOnly" "requires" from="proof is None" to="terminal is AsksPassword"
+}

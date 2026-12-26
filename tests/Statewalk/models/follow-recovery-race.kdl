@@ -64,3 +64,15 @@ machine "Mail" {
 }
 
 invariant "mail-stays-with-the-one-that-runs" "recovery in (Unsettled, Back) => mail in (OnDisk, WithFirst)"
+
+variant "unprotected" expect="mail-stays-with-the-one-that-runs" description="a process the daemon does not have yet counts as ended" {
+    remove "Recovery.takenBack" "effect" machine="Resumed" from="Undecided"
+    change "Recovery.notThere" "requires" from="new is Undecided" to="new is Holding"
+    remove "Recovery.notThere" "effect" machine="Resumed" from="Undecided"
+    remove "Recovery.notThere" "effect" machine="Mail" from="OnDisk"
+    remove "Resumed.Undecided"
+    change "Resumed.resumeEarly" "move" from="NotStarted" to="Holding"
+    add "Resumed.resumeEarly" {
+        effect machine="Mail" from="OnDisk" to="WithResumed"
+    }
+}

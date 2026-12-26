@@ -74,3 +74,15 @@ machine "Said" {
 
 invariant "no-false-waiting" "count(Said, Waiting) == 0"
 invariant "yes-kept" "count(Yes, Dropped) == 0"
+
+variant "loses-yes" expect="deadlock yes-kept" description="a refusal ends the \"Type anyway\", so the second try goes without it" {
+    add "CtrlC.overtakes" {
+        effect instance="yes" from="Named" to="Dropped"
+    }
+}
+
+variant "says-waiting" expect="no-false-waiting" description="each refusal is told to the user as waiting, though the key goes again by itself" {
+    add "CtrlC.overtakes" {
+        effect instance="said" from="Nothing" to="Waiting"
+    }
+}

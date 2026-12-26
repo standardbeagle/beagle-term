@@ -9,7 +9,7 @@ Only a ready item starts. "Being planned" and the reason an item is not ready ar
 third status. The daemon decides both; every client shows what it says.
 
 The states, their moves and what must always hold are the statewalk model
-`tests/Statewalk/models/checked/backlog-ready.kdl`. Its four variants in `unprotected/` each leave one protection out and must fail.
+`tests/Statewalk/models/checked/backlog-ready.kdl`. Its variants, in the same file, each leave one protection out and must fail.
 
 ## The plan
 

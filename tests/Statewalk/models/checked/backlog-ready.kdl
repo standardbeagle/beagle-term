@@ -21,9 +21,9 @@
 // Safety: no two ready or working items share an area (`an-area-has-one-holder`), an agent works on the code its plan was checked
 // against (`an-agent-works-on-the-checked-code`), one start opens the terminal (`one-start-opens-it`),
 // and an item that was put back does not start (`what-is-held-back-waits`).
-// The unprotected variants: the write does not ask again (unprotected/backlog-ready.kdl); the copy is of what main is now
-// (-any-commit); the next daemon goes on with a start it finds (-kill); a second window starts what is taken (-two-windows);
-// the write does not mind that the item was put back meanwhile (-held).
+// The variants, each without one protection: the write does not ask again (`unprotected`); the copy is of what main is now
+// (`any-commit`); the next daemon goes on with a start it finds (`kill`); a second window starts what is taken (`two-windows`);
+// the write does not mind that the item was put back meanwhile (`held`).
 model "backlog-ready"
 fixture "two-entered-items-that-overlap"
 
@@ -210,3 +210,40 @@ invariant "an-area-has-one-holder" "(a is Ready or a is Taken or a is Running or
 invariant "an-agent-works-on-the-checked-code" "a is Running => k is OfChecked"
 invariant "one-start-opens-it" "not (s1 is Opening and s2 is Opening)"
 invariant "what-is-held-back-waits" "h is On => (a is Entered or a is Weighed)"
+
+variant "unprotected" expect="an-area-has-one-holder" description="the write does not ask again whether the area is free" {
+    change "Item.make-ready" "requires" from="h is Off and p is Fits and (b is Entered or b is Weighed or b is Landed)" to="h is Off and p is Fits"
+    change "Other.make-other-ready" "requires" from="a is Entered or a is Weighed or a is Landed" to="b is Weighed"
+}
+
+variant "any-commit" expect="an-agent-works-on-the-checked-code" description="the agent gets a copy of what main is by then" {
+    remove "Start.open" "effect" instance="k" from="None"
+}
+
+variant "held" expect="what-is-held-back-waits" description="the write does not ask again whether the item was put back" {
+    change "Item.make-ready" "requires" from="h is Off and p is Fits and (b is Entered or b is Weighed or b is Landed)" to="p is Fits and (b is Entered or b is Weighed or b is Landed)"
+}
+
+variant "kill" expect="an-agent-works-on-the-checked-code" description="the next daemon goes on with a start it finds, without weighing the item again" {
+    add "Item" {
+        action "go-on" description="the next daemon finds it starting, and opens a terminal on main as it is" {
+            move from="Taken" to="Running"
+            roles "daemon"
+            requires "s1 is Idle and s2 is Idle" bound=#true
+        }
+    }
+    change "Start.killed" {
+        description "the daemon is killed before the terminal opened"
+    }
+    remove "Start.killed" "effect" instance="a" from="Taken"
+}
+
+variant "two-windows" expect="deadlock one-start-opens-it" description="a second start does not mind that the item is taken" {
+    add "Start" {
+        action "take-again" description="a second window starts what the first has taken" {
+            move from="Looked" to="Opening"
+            roles "daemon"
+            requires "a is Taken" bound=#true
+        }
+    }
+}

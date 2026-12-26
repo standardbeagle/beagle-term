@@ -99,3 +99,21 @@ machine "Mate" {
 
 invariant "withdrawn-is-final" "note is Withdrawn => mate is None"
 invariant "arrived-is-true" "caller is ToldArrived => mate is One"
+
+variant "unprotected" expect="withdrawn-is-final" description="a courier hands the note over without a claim" {
+    remove "Courier.Claimed"
+    remove "Courier.Denied"
+    remove "Courier.claim"
+    remove "Courier.claimLate"
+    remove "Courier.hand" "move" from="Claimed"
+    add "Courier.hand" {
+        move from="Listed" to="Handed"
+    }
+    remove "Courier.report" "effect" machine="Note" from="Held"
+    add "Courier.report" {
+        effect machine="Note" from="Waiting" to="Arrived"
+    }
+    remove "Courier.goes" "move" from="Claimed"
+    remove "Courier.goes" "effect" machine="Note" from="Held"
+    remove "Courier.goes" "effect" machine="Caller" from="Waits"
+}

@@ -69,3 +69,16 @@ machine "Read" {
 }
 
 invariant "not-held-by-the-dead" "not (c is Cleaned and m is Offered)"
+
+variant "unprotected" expect="not-held-by-the-dead" description="the offer does not look at the connection" {
+    remove "Read.Empty"
+    remove "Read.offer"
+    remove "Read.offerNobody"
+    add "Read" {
+        action "offerToTheDead" environment=#true description="it looks: the message is offered to its connection" {
+            move from="Woken" to="Given"
+            roles "daemon"
+            effect instance="m" from="Unread" to="Offered"
+        }
+    }
+}

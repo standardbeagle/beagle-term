@@ -9,7 +9,7 @@
 //
 // Safety: no message reaches two agents (`sent-once`), none is gone from both queues unsent (`never-lost`), and one that still
 // waits or is on its way was sent by nobody (`waits-unsent`), which is what lets a restart put it back in the chat's queue.
-// The unprotected variant (unprotected/chat-thread-race.kdl) sends as soon as the thread's queue has it: statewalk check finds
+// The unprotected variant sends as soon as the thread's queue has it: statewalk check finds
 // ask, folderMade, claim, save, restart, resumeAndSend.
 model "chat-thread-race"
 fixture "chat-with-a-waiting-message"
@@ -192,3 +192,11 @@ machine "Message" {
 invariant "sent-once" "not (here is Has and there is Has)"
 invariant "never-lost" "(m1 is SentHere => here is Has) and (m1 is InThread => there is Has)"
 invariant "waits-unsent" "not (m1 in (SentHere, InThread)) => here is None and there is None"
+
+variant "unprotected" expect="sent-once waits-unsent" description="the thread's agent is given the message as soon as the thread's queue has it, before the chat's queue has let go" {
+    add "Message.save" {
+        effect instance="there" from="None" to="Has"
+    }
+    remove "Message.letGo" "effect" instance="there" from="None"
+    remove "Message.letGoAndRefuse" "effect" instance="there" from="None"
+}
