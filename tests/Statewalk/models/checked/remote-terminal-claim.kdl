@@ -1,0 +1,72 @@
+// A program being started on another computer, and the session server that asked for it (PtyHostServer.OpenFromSourceAsync).
+//
+// Opening may take minutes, and the server may go meanwhile: a crash, or a live upgrade that cuts the request off. Until the
+// server has read the terminal's number, nobody else knows of it, and no note names it: left alone it runs on over there, unseen,
+// and keeps its holder (`none-runs-unseen`). The holder hears late that the server has gone, so to look once when the program has
+// started is not enough: the server says that it has the number (`claim`), and until then the terminal ends with that server.
+//
+// Not modelled: a server that goes once it has the terminal (remote-terminal-recovery.kdl), and one that gives the start up and
+// stays, which ends the terminal itself (remote-holder-connection.kdl).
+// Checked only: the holder has no state of its own for a server that is gone and not noticed. RemoteHolderTests drives the product.
+model "remote-terminal-claim"
+fixture "a-server-and-its-holder"
+
+actor "server" role="server"
+actor "holder" role="holder"
+
+machine "Terminal" {
+    state "None" initial=#true terminal=#true observe="nobody has asked for it"
+    state "Asked" observe="the holder is starting its program"
+    state "Unclaimed" observe="its program runs, and its number is on its way to the server"
+    state "Claimed" terminal=#true observe="the server has said that it has it"
+    state "Ended" terminal=#true observe="its program has been ended"
+    instance "t"
+
+    action "ask" description="the user starts a program over there" {
+        move from="None" to="Asked"
+        roles "server"
+        requires "s is There"
+    }
+    action "open" description="the program runs, and the server is there as far as the holder knows" {
+        move from="Asked" to="Unclaimed"
+        roles "holder"
+        requires "s in (There, Gone)"
+    }
+    action "openTooLate" description="the program runs, and the holder knows that the server has left: it is ended" {
+        move from="Asked" to="Ended"
+        roles "holder"
+        requires "s is Noticed"
+    }
+    action "claim" description="the server reads the number and says so; only then is the terminal handed out" {
+        move from="Unclaimed" to="Claimed"
+        roles "server"
+        requires "s is There"
+    }
+}
+
+machine "Server" {
+    state "There" initial=#true terminal=#true observe="it is connected to the holder"
+    state "Gone" observe="its end of the pipe is closed, and the holder has not noticed"
+    state "Noticed" terminal=#true observe="the holder has let go of it"
+    instance "s"
+
+    action "goes" environment=#true description="a crash or a live upgrade" {
+        move from="There" to="Gone"
+        roles "server"
+    }
+    action "notice" description="the holder reads the end of the pipe, and ends what that server opened and never claimed" {
+        move from="Gone" to="Noticed"
+        roles "holder"
+        effect machine="Terminal" from="Unclaimed" to="Ended"
+    }
+}
+
+invariant "none-runs-unseen" "s is Noticed => not (t is Unclaimed)"
+
+variant "looks-once" expect="none-runs-unseen" description="the holder looks for the server only when the program has started" {
+    remove "Server.notice" "effect" machine="Terminal" from="Unclaimed"
+}
+
+variant "opens-for-nobody" expect="none-runs-unseen" description="a program that starts after its server was let go of is kept" {
+    change "Terminal.open" "requires" from="s in (There, Gone)" to="s in (There, Gone, Noticed)"
+}

@@ -165,6 +165,24 @@ public sealed class RemoteHolderTests : IAsyncLifetime
         Assert.Equal((1, 1), (_target.Starts, _target.Ended.Count));
     }
 
+    /// <summary>The program has started and its number is on its way, but the server goes before it reads it.</summary>
+    [Fact]
+    public async Task ATerminalWhoseServerNeverReadItsNumber_IsEnded()
+    {
+        await using var other = await ServerAsync();
+        var server = await ServerAsync();
+        await RemoteHolderLauncher.OpenConnectionAsync(server, Config, Credential(), mayCompile: false, CancellationToken.None);
+        server.ReadsHeldForTests = Task.Delay(Timeout.Infinite);
+        var opening = server.SpawnAsync(Options, CancellationToken.None, ownEnvironment: false);
+        using (var hang = TestTimeouts.HangToken())
+            while ((await other.ListAsync(hang.Token)).Count == 0) await Task.Delay(20, hang.Token);
+
+        await server.DisposeAsync();
+        await Assert.ThrowsAnyAsync<Exception>(() => opening);
+        await Until(() => _target.Ended.Count == 1);
+        Assert.Empty(await other.ListAsync(CancellationToken.None));
+    }
+
     [Fact]
     public async Task ALostTerminal_SaysWhy()
     {
