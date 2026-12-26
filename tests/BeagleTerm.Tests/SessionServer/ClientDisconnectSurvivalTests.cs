@@ -159,8 +159,9 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
                 s => s.GetProperty("sessionId").GetString() == "client-drop");
             Assert.False(session.GetProperty("exited").GetBoolean(), "the agent must still be running");
 
-            // The agent runs before its create is committed, and until then the daemon refuses an attach with
-            // "still being created; retry after creation finishes". Any other refusal is a failure at once.
+            // The disconnect cleanup waits 5 s for the create, then detaches the chat. A create that takes longer (a busy
+            // runner) is not committed yet, and the daemon refuses an attach with "still being created; retry after
+            // creation finishes". Any other refusal is a failure at once.
             var attached = await RequestAsync(second, "acp.attach",
                 new { sessionId = "client-drop", correlationId = "corr-reattach" });
             while (attached.TryGetProperty("error", out var refused) && DateTime.UtcNow < deadline
