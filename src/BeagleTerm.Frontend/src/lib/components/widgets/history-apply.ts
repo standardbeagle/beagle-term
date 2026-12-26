@@ -69,7 +69,7 @@ export function applyRefusalText(refusal: string): string {
     case 'nothing-to-apply': return 'Nothing to apply: your commits stay as they are.';
     case 'branch-moved': return 'Your branch has changed since this was worked out. Look at the new result, then apply it.';
     case 'base-moved': return 'The new base has changed since this was worked out. Look at the new result, then apply it.';
-    case 'draft-changed': return 'This draft was changed in another window. Look at the new result, then apply it.';
+    case 'draft-changed': return 'This draft, or an answer it uses, was changed in another window. Look at the new result, then apply it.';
     case 'in-progress': return 'A merge, rebase, cherry-pick or revert is in progress. Finish or abort it first.';
     case 'other-worktree': return 'This branch is also open in another worktree.';
     case 'no-identity': return 'git does not know your name and email address on this host. Set user.name and user.email first.';

@@ -96,7 +96,8 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
       steps,
       dropped: rows.map((r) => str(r.hash)).filter((h) => !kept.has(h)),
       messages: Object.fromEntries(records(data.messages).map((m) => [str(m.hash), str(m.text)]).filter(([hash, text]) => hash && text)),
-      answers: answers(data.answers),
+      // Kept from a newer session server; this one would refuse every edit that has it.
+      answers: answers(data.answers).filter((a) => a.take !== 'ask' || data.canRemember === true),
     },
     draft: extractDraft(data.draft),
     refusal: str(data.refusal) || null,
@@ -211,6 +212,8 @@ export function barCells(p: HistoryPreview): Cell[] {
   cells.push(conflicts
     ? { id: 'conflicts', label: 'Conflicts', value: later ? `At least ${conflicts}` : `${conflicts}`, tone: 'warn' }
     : { id: 'conflicts', label: 'Conflicts', value: 'None', tone: 'good' });
+  const before = p.rows.flatMap((r) => r.answered).filter((a) => a.rememberedAt).length;
+  if (before) cells.push({ id: 'remembered', label: 'Answered as before', value: `${before}`, tone: 'plain' });
   cells.push({
     id: 'files', label: 'Final files', tone: 'plain',
     value: p.files === null ? 'Known after the conflict' : p.fileCount === 0 ? (conflicts ? 'The same as now, whatever the answer' : 'The same as now') : `${count(p.fileCount, 'file')} changed`,
@@ -285,7 +288,7 @@ const LONGEST_SHOWN = 8;
 export function foldRuns(columns: Columns, stays: (hash: string) => boolean): { before: (HistoryRow | Run)[]; after: (ResultRow | Run)[]; joins: Join[] } {
   const place = new Map(columns.before.map((r, i) => [r.hash, i]));
   const untouched = (r: ResultRow): boolean =>
-    r.sources.length === 1 && !r.reworded && !r.sources[0].branches.length && r.outcome !== 'conflict'
+    r.sources.length === 1 && !r.reworded && !r.sources[0].branches.length && !r.sources[0].answered.length && r.outcome !== 'conflict'
     && place.get(r.hash)! >= ALWAYS_SHOWN && !stays(r.hash);
   const found: ResultRow[][] = [];
   let last: ResultRow | null = null;

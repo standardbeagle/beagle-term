@@ -11,6 +11,12 @@ const make = (extra: Record<string, unknown>): HistoryPreview =>
 const cell = (p: HistoryPreview, id: string) => barCells(p).find((c) => c.id === id)?.value;
 
 describe('extractHistory', () => {
+  it('leaves out the wish to be asked for a host that would refuse it', () => {
+    const answers = [{ path: 'a', take: 'ask' }, { path: 'b', take: 'below' }];
+    expect(make({ answers }).plan.answers!.map((a) => a.path)).toEqual(['b']);
+    expect(make({ answers, canRemember: true }).plan.answers).toHaveLength(2);
+  });
+
   it('is null before a reply', () => expect(extractHistory({})).toBeNull());
 
   it('never shows an outcome it does not know as a clean one', () => {
@@ -157,6 +163,9 @@ describe('long branches', () => {
 
   it('never hides a conflict, a changed commit or a move', () => {
     expect(foldRuns(layout(long((n) => (n === 'c6' ? 'conflict' : 'same'))), none).after).toHaveLength(20);
+    const answered = long();
+    answered.rows.find((r) => r.hash === 'c6')!.answered = [{ path: 'a', base: null, belowHash: null, commitHash: null, take: 'below', text: null }];
+    expect(foldRuns(layout(answered), none).after).toHaveLength(20);
     const steps = names.map((n) => [n]);
     const moved = long(undefined, { steps: [steps[1], steps[0], ...steps.slice(2)] });
     expect(lines(foldRuns(layout(moved), none).after)).toEqual([...newest, 'c12…c3', 'c1', 'c2']);

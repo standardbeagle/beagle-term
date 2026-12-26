@@ -54,6 +54,8 @@
 
   /** Answers being typed, by question, so that looking at another commit does not lose them. */
   const typing = new Map<string, string>();
+  /** Whether to remember an answer that is not given yet, by question. */
+  const ticked = new Map<string, boolean>();
 
   const preview = $derived(extractHistory(data));
   const draft = new DraftEditor(() => client, () => preview, () => void load(wanted), () => { run++; loading = false; });
@@ -160,7 +162,7 @@
 
   /** Without `take` the question is open again, also when the host remembers an answer. */
   function answerQuestion(question: QuestionKey, take?: Take, text?: string, remember: boolean | null = null): void {
-    const used = preview?.rows.flatMap((r) => r.answered);
+    const used = preview?.rows.flatMap((r) => [...r.answered, ...r.questions]);
     draft.edit({ name: `${take ? 'Answered' : 'Asked again'}: ${fileName(question.path)}`, plan: answer(plan, question, take ?? (preview?.canRemember ? 'ask' : undefined), text ?? null, used, remember) });
     // Kept with a whole side: after Undo the text is there again.
     if (take === 'text') typing.delete(keyOf(question));
@@ -708,7 +710,8 @@
                 <HistoryQuestion
                   {question} subject={source.subject} disabled={!canEdit} typed={typing.get(keyOf(question))}
                   onType={(text) => (text === null ? typing.delete(keyOf(question)) : typing.set(keyOf(question), text))}
-                  canRemember={preview.canRemember}
+                  canRemember={preview.canRemember} ticked={ticked.get(keyOf(question))}
+                  onTick={(on) => ticked.set(keyOf(question), on)}
                   onAnswer={(take, text, remember) => answerQuestion(question, take, text, remember)}
                 />
               {/each}
@@ -718,7 +721,7 @@
                     {#if given.rememberedAt}
                       The conflict in <code>{given.path}</code> is answered as on {dateText(Date.parse(given.rememberedAt))}.
                     {:else}
-                      You answered the conflict in <code>{given.path}</code>.{given.remember ? ' Apply remembers the answer.' : ''}
+                      You answered the conflict in <code>{given.path}</code>.{given.remember ? ' Apply remembers the answer.' : given.remember === false ? ' Apply forgets the earlier answer.' : ''}
                     {/if}
                   </span>
                   <button type="button" disabled={!canEdit} onclick={() => answerQuestion(given)}>{given.rememberedAt ? 'Change' : 'Ask again'}</button>

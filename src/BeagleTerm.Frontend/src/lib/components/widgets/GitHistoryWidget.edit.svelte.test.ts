@@ -646,6 +646,13 @@ describe('answering a conflict', () => {
     await waitFor(() => !!host!.querySelector('.question'), 'the question');
     const box = () => host!.querySelector<HTMLInputElement>('.remember input')!;
     expect(box().checked).toBe(false);
+    box().click();
+    after()[0].click();
+    await waitFor(() => !host!.querySelector('.question'), 'the other commit');
+    after()[1].click();
+    await waitFor(() => !!host!.querySelector('.question'), 'the question');
+    expect(box().checked).toBe(true);
+    box().click();
     button('Whole file from your commit').click();
     await settled();
     expect(h.state.versions.at(-1)!.answers).toMatchObject([{ take: 'commit', remember: null }]);
@@ -668,6 +675,7 @@ describe('answering a conflict', () => {
     after()[1].click();
     await waitFor(() => text().includes('is answered as on'), 'the remembered answer');
     expect(after()[1].textContent).toContain('answered as before');
+    expect(text()).toMatch(/Answered as before ?1/);
     button('Change').click();
     await settled();
     expect(host!.querySelector<HTMLInputElement>('.remember input')!.checked).toBe(true);
@@ -675,6 +683,7 @@ describe('answering a conflict', () => {
     button('Whole file from your commit').click();
     await settled();
     expect(h.state.versions.at(-1)!.answers).toMatchObject([{ take: 'commit', remember: false }]);
+    expect(text()).toContain('Apply forgets the earlier answer.');
     button('Undo').click();
     button('Undo').click();
     await settled();

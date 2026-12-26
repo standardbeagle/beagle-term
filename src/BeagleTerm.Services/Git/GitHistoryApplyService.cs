@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -57,6 +58,9 @@ public sealed record HistoryApplied
     public string? LeftOut { get; init; }
     /// <summary>Files that differ between the two versions and are not as the new one has them, although git moved the branch.</summary>
     public IReadOnlyList<string> NotWritten { get; init; } = [];
+    /// <summary>The answers that the result used, without their texts. Not for the window.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<HistoryAnswer> Answered { get; init; } = [];
     public int CommitsBefore { get; init; }
     public int CommitsAfter { get; init; }
 }
@@ -126,7 +130,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
         var preview = await _preview.PreviewAsync(cwd, onto, draftOf, async (p, result) =>
         {
             if (Changed(p, seen) is null)
-                applied = await ApplyResult(cwd, p, result, ct).ConfigureAwait(false);
+                applied = await ApplyResult(cwd, p, result, ct).ConfigureAwait(false) with { Answered = [.. p.Rows.SelectMany(r => r.Answered)] };
         }, ct, remembered).ConfigureAwait(false);
 
         return applied ?? Refused(

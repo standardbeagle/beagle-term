@@ -106,6 +106,22 @@ public sealed class HistoryDraftStoreTests : IDisposable
     }
 
     [Fact]
+    public void WithTooMuchRemembered_TheOldestAnswersGo()
+    {
+        using var store = new HistoryDraftStore(null, _time);
+        HistoryAnswer Answer(string path, string? text = null) =>
+            new(path, null, "1", "2", text is null ? HistoryAnswer.Commit : HistoryAnswer.Written, text, Remember: true);
+        bool Has(string path) => store.Remembered("/r", Answer(path)) is not null;
+
+        foreach (var path in new[] { "a", "b", "c" })
+            store.Remember("/r", [Answer(path, new string('x', HistoryDraftStore.MaxRememberedText / 2))]);
+        Assert.Equal((false, true, true), (Has("a"), Has("b"), Has("c")));
+
+        store.Remember("/r", Enumerable.Range(0, HistoryDraftStore.MaxRemembered - 1).Select(i => Answer($"n{i}")));
+        Assert.Equal((false, true, true), (Has("b"), Has("c"), Has("n0")));
+    }
+
+    [Fact]
     public void WithTooMuchText_TheOldestVersionsGo_AndTheLatestStays()
     {
         using var store = new HistoryDraftStore(null, _time);

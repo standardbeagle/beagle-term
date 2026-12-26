@@ -23,6 +23,8 @@ internal sealed class HistoryDraftStore : IDisposable
     internal const int MaxTexts = 4 * 1024 * 1024;
     /// <summary>Remembered answers, for all repositories together.</summary>
     internal const int MaxRemembered = 2000;
+    /// <summary>Characters in the texts of all of them.</summary>
+    internal const int MaxRememberedText = 16 * 1024 * 1024;
     private const int SchemaVersion = 1;
 
     private readonly object _lock = new();
@@ -124,9 +126,15 @@ internal sealed class HistoryDraftStore : IDisposable
             }
             using var trim = db.CreateCommand();
             trim.Transaction = tx;
-            trim.CommandText = "DELETE FROM remembered WHERE rowid IN (SELECT rowid FROM remembered ORDER BY at DESC, rowid DESC LIMIT -1 OFFSET $n)";
+            trim.CommandText = """
+                DELETE FROM remembered WHERE rowid IN (SELECT id FROM (
+                    SELECT rowid AS id, row_number() OVER newest AS place, sum(length(coalesce(text, ''))) OVER newest AS size
+                    FROM remembered WINDOW newest AS (ORDER BY at DESC, rowid DESC))
+                WHERE place > $n OR size > $s)
+                """;
             trim.Parameters.AddWithValue("$n", MaxRemembered);
-            if (trim.ExecuteNonQuery() is > 0 and var gone) ServerLog.Log($"history drafts: over {MaxRemembered} remembered answers; forgot the {gone} oldest");
+            trim.Parameters.AddWithValue("$s", MaxRememberedText);
+            if (trim.ExecuteNonQuery() is > 0 and var gone) ServerLog.Log($"history drafts: too many remembered answers; forgot the {gone} oldest");
             tx.Commit();
             return true;
         });

@@ -16,12 +16,15 @@
     /** Null when it is back at the start. */
     onType: (text: string | null) => void;
     canRemember: boolean;
+    /** The tick as it was left. */
+    ticked: boolean | undefined;
+    onTick: (on: boolean) => void;
     /** `remember`: null leaves what the host remembers as it is. */
     onAnswer: (take: Take, text?: string, remember?: boolean | null) => void;
   }
-  let { question, subject, disabled, typed, onType, canRemember, onAnswer }: Props = $props();
+  let { question, subject, disabled, typed, onType, canRemember, ticked, onTick, onAnswer }: Props = $props();
 
-  let remember = $state(untrack(() => question.remembered === true));
+  let remember = $state(untrack(() => ticked ?? question.remembered === true));
   const give = (take: Take, written?: string): void => onAnswer(take, written, remember || (question.remembered ? false : null));
 
   const start = untrack(() => editable(question));
@@ -90,7 +93,7 @@
     {/if}
     {#if canRemember}
       <label class="remember">
-        <input type="checkbox" bind:checked={remember} {disabled} />
+        <input type="checkbox" bind:checked={remember} onchange={() => onTick(remember)} {disabled} />
         Remember my answer. From Apply on, this same conflict in this file is answered that way.
       </label>
     {/if}

@@ -1460,18 +1460,20 @@ public sealed class GitRpcHandlerTests
             Commit("theirs");
             RunGit(root, "checkout -q work");
             var handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
-            async Task<JsonElement> Look() => await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(root, "base"));
+            async Task<JsonElement> Look(bool remembers = true, string? at = null) =>
+                await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(at ?? root, "base", remembers));
             // The wire leaves out what is null.
             static string? Text(JsonElement of, string name) => of.TryGetProperty(name, out var value) ? value.GetString() : null;
             JsonElement Row(JsonElement preview) => Assert.Single(preview.GetProperty("rows").EnumerateArray());
-            async Task Answer(string take, bool? remember)
+            async Task Answer(string take, bool? remember, bool drop = false)
             {
                 var now = await Look();
                 var row = Row(now);
                 var about = row.GetProperty("questions").EnumerateArray().Concat(row.GetProperty("answered").EnumerateArray()).Single();
                 string? Name(string side) => Text(about, side);
                 var saved = await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, new GitHistoryEditRequest(
-                    root, now.GetProperty("draft").GetProperty("version").GetInt64(), take, [[row.GetProperty("hash").GetString()!]], [], "work", null,
+                    root, now.GetProperty("draft").GetProperty("version").GetInt64(), take,
+                    drop ? [] : [[row.GetProperty("hash").GetString()!]], drop ? [row.GetProperty("hash").GetString()!] : [], "work", null,
                     [new GitHistoryAnswer("a.txt", Name("base"), Name("belowHash"), Name("commitHash"), take, take == "text" ? "both\n" : null, remember)]));
                 Assert.True(saved.GetProperty("accepted").GetBoolean());
             }
@@ -1493,13 +1495,24 @@ public sealed class GitRpcHandlerTests
             await InvokeAsync(handler, GitCapabilityMethods.HistoryGoTo, new GitHistoryGoToRequest(root, draft.GetProperty("version").GetInt64(), 0, "work"));
             Assert.Equal("conflict", Row(await Look()).GetProperty("outcome").GetString());
 
+            // Applied, but the commit with the conflict was dropped, so nobody saw the answer do anything.
+            await Answer("text", true, drop: true);
+            await ApplyAndGoBack();
+            Assert.Equal("conflict", Row(await Look()).GetProperty("outcome").GetString());
+
             await Answer("text", true);
             await ApplyAndGoBack();
             var again = await Look();
             Assert.Equal("replayed", Row(again).GetProperty("outcome").GetString());
             Assert.NotNull(Text(Assert.Single(Row(again).GetProperty("answered").EnumerateArray()), "rememberedAt"));
-            // Only with the remembered answers that were on screen.
-            Assert.Equal(HistoryApplyRefusal.DraftChanged, (await Apply(again, null)).GetProperty("refusal").GetString());
+            // Only with the remembered answers that were on screen, and an older window is asked as before.
+            Assert.Equal(HistoryApplyRefusal.OpenQuestion, (await Apply(again, null)).GetProperty("refusal").GetString());
+            Assert.Equal(HistoryApplyRefusal.DraftChanged, (await Apply(again, "others")).GetProperty("refusal").GetString());
+            Assert.Equal("conflict", Row(await Look(remembers: false)).GetProperty("outcome").GetString());
+            using var otherTmp = TestTempDir.Create("git-history-remember-worktree");
+            var other = Path.Combine(otherTmp.Path, "w");
+            RunGit(root, $"worktree add -q -b other \"{other}\" work");
+            Assert.Equal("replayed", Row(await Look(at: other)).GetProperty("outcome").GetString());
 
             await Answer("ask", null);
             var asked = Row(await Look());
