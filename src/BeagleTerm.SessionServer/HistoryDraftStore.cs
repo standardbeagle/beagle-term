@@ -19,6 +19,8 @@ internal sealed class HistoryDraftStore : IDisposable
 {
     internal const int MaxDrafts = 500;
     internal const int MaxVersions = 100;
+    /// <summary>Characters, for all files the user wrote as answers in one draft; every preview reads them.</summary>
+    internal const int MaxTexts = 4 * 1024 * 1024;
     private const int SchemaVersion = 1;
 
     private readonly object _lock = new();
@@ -71,6 +73,7 @@ internal sealed class HistoryDraftStore : IDisposable
         {
             HistoryVersion[] versions = [.. draft.Versions.Take(draft.At), edit];
             if (versions.Length > MaxVersions) versions = versions[^MaxVersions..];
+            while (versions.Length > 1 && Texts(versions).Values.Sum(t => (long)t.Length) > MaxTexts) versions = versions[1..];
             return draft with { At = versions.Length, Versions = versions };
         });
 
@@ -102,9 +105,10 @@ internal sealed class HistoryDraftStore : IDisposable
                 {
                     write.Parameters.AddWithValue("$v", next.Version);
                     write.Parameters.AddWithValue("$a", next.At);
-                    write.Parameters.AddWithValue("$j", JsonSerializer.Serialize(next.Versions));
+                    write.Parameters.AddWithValue("$j", JsonSerializer.Serialize(WithTexts(next.Versions, a => a with { Text = a.Text is null ? null : IdOf(a.Text) })));
                     write.ExecuteNonQuery();
                 }
+                KeepTexts(db, tx, root, branch, Texts(next.Versions));
                 Trim(db, tx);
                 tx.Commit();
                 return (true, next);
@@ -119,18 +123,72 @@ internal sealed class HistoryDraftStore : IDisposable
         trim.Transaction = tx;
         trim.CommandText = "DELETE FROM drafts WHERE rowid IN (SELECT rowid FROM drafts ORDER BY version DESC LIMIT -1 OFFSET $n) RETURNING root, branch";
         trim.Parameters.AddWithValue("$n", _maxDrafts);
-        using var gone = trim.ExecuteReader();
-        while (gone.Read())
-            ServerLog.Log($"history drafts: over {_maxDrafts}; forgot the oldest, {gone.GetString(1)} in {gone.GetString(0)}");
+        var any = false;
+        using (var gone = trim.ExecuteReader())
+            while (gone.Read())
+            {
+                any = true;
+                ServerLog.Log($"history drafts: over {_maxDrafts}; forgot the oldest, {gone.GetString(1)} in {gone.GetString(0)}");
+            }
+        if (!any) return;
+        using var texts = db.CreateCommand();
+        texts.Transaction = tx;
+        texts.CommandText = "DELETE FROM draft_texts WHERE NOT EXISTS (SELECT 1 FROM drafts d WHERE d.root = draft_texts.root AND d.branch = draft_texts.branch)";
+        texts.ExecuteNonQuery();
+    }
+
+    /// <summary>Every version repeats all answers of the one before, so each text is kept once, by its hash.</summary>
+    private static Dictionary<string, string> Texts(IEnumerable<HistoryVersion> versions) =>
+        versions.SelectMany(v => v.Plan.Answers).Select(a => a.Text).OfType<string>().Distinct(StringComparer.Ordinal)
+            .ToDictionary(IdOf, t => t, StringComparer.Ordinal);
+
+    // Over the UTF-16 itself: half a surrogate pair would share a hash with another text in UTF-8.
+    private static string IdOf(string text) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
+        System.Runtime.InteropServices.MemoryMarshal.AsBytes(text.AsSpan())));
+
+    private static HistoryVersion[] WithTexts(IEnumerable<HistoryVersion> versions, Func<HistoryAnswer, HistoryAnswer?> change) =>
+        [.. versions.Select(v => v with { Plan = v.Plan with { Answers = [.. v.Plan.Answers.Select(change).OfType<HistoryAnswer>()] } })];
+
+    private static void KeepTexts(SqliteConnection db, SqliteTransaction tx, string root, string? branch, Dictionary<string, string> texts)
+    {
+        var there = ReadTexts(db, tx, root, branch);
+        foreach (var id in there.Keys.Except(texts.Keys))
+        {
+            using var drop = Command(db, tx, "DELETE FROM draft_texts WHERE root = $r AND branch = $b AND id = $i", root, branch);
+            drop.Parameters.AddWithValue("$i", id);
+            drop.ExecuteNonQuery();
+        }
+        foreach (var id in texts.Keys.Except(there.Keys))
+        {
+            using var add = Command(db, tx, "INSERT INTO draft_texts(root, branch, id, text) VALUES ($r, $b, $i, $t)", root, branch);
+            add.Parameters.AddWithValue("$i", id);
+            add.Parameters.AddWithValue("$t", texts[id]);
+            add.ExecuteNonQuery();
+        }
+    }
+
+    private static Dictionary<string, string> ReadTexts(SqliteConnection db, SqliteTransaction? tx, string root, string? branch)
+    {
+        using var read = Command(db, tx, "SELECT id, text FROM draft_texts WHERE root = $r AND branch = $b", root, branch);
+        using var row = read.ExecuteReader();
+        var texts = new Dictionary<string, string>(StringComparer.Ordinal);
+        while (row.Read()) texts[row.GetString(0)] = row.GetString(1);
+        return texts;
     }
 
     private static HistoryDraft Read(SqliteConnection db, SqliteTransaction? tx, string root, string? branch)
     {
         using var read = Command(db, tx, "SELECT version, at, versions FROM drafts WHERE root = $r AND branch = $b", root, branch);
         using var row = read.ExecuteReader();
-        return row.Read()
-            ? new HistoryDraft(row.GetInt64(0), row.GetInt32(1), JsonSerializer.Deserialize<HistoryVersion[]>(row.GetString(2))!)
-            : HistoryDraft.None;
+        if (!row.Read()) return HistoryDraft.None;
+        var versions = JsonSerializer.Deserialize<HistoryVersion[]>(row.GetString(2))!;
+        if (versions.Any(v => v.Plan.Answers.Any(a => a.Text is not null)))
+        {
+            // Without its text an answer goes, and the question is asked again.
+            var texts = ReadTexts(db, tx, root, branch);
+            versions = WithTexts(versions, a => a.Text is null ? a : texts.TryGetValue(a.Text, out var text) ? a with { Text = text } : null);
+        }
+        return new HistoryDraft(row.GetInt64(0), row.GetInt32(1), versions);
     }
 
     /// <summary>A detached HEAD has no name, and git allows no empty one, so it is kept under that.</summary>
@@ -184,6 +242,8 @@ internal sealed class HistoryDraftStore : IDisposable
         }
         Exec(db, "CREATE TABLE IF NOT EXISTS drafts(root TEXT NOT NULL, branch TEXT NOT NULL, version INTEGER NOT NULL, " +
             "at INTEGER NOT NULL, versions TEXT NOT NULL, PRIMARY KEY(root, branch))");
+        Exec(db, "CREATE TABLE IF NOT EXISTS draft_texts(root TEXT NOT NULL, branch TEXT NOT NULL, id TEXT NOT NULL, " +
+            "text TEXT NOT NULL, PRIMARY KEY(root, branch, id))");
         Exec(db, $"PRAGMA user_version = {SchemaVersion}");
     }
 

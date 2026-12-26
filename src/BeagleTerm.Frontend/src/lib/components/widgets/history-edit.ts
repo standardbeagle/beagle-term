@@ -3,11 +3,14 @@
  * undone. The host keeps the plans (`git.history.edit`, `git.history.goto`) and works out the result.
  */
 
+import type { Answer } from './history-answers';
+
 /**
  * Oldest first. Each step becomes one commit, made of its hashes, with the first one's message. `messages` are
  * the ones the user wrote, by commit: they stay while that commit is folded or dropped, and count again after.
+ * `answers` stay too, also those that fit no question now.
  */
-export interface Plan { steps: string[][]; dropped: string[]; messages: Record<string, string> }
+export interface Plan { steps: string[][]; dropped: string[]; messages: Record<string, string>; answers?: Answer[] }
 
 /** An edit and what the Versions strip calls it. */
 export interface Edit { name: string; plan: Plan }
