@@ -51,3 +51,16 @@ machine "Screen" {
 
 invariant "the-first-screen-is-not-lost" "answer is OnItsWay or screen in (OnItsWay, Kept, Sent)"
 invariant "answer-before-screen" "not (screen is Sent and answer is OnItsWay)"
+
+variant "unprotected" expect="the-first-screen-is-not-lost" description="a screen that comes before its answer is dropped" {
+    remove "Screen.Kept"
+    change "Screen.overtake" {
+        description "it comes through before the answer: nobody's, and dropped"
+    }
+    change "Screen.overtake" "move" from="OnItsWay" to="Dropped"
+    remove "Screen.follow"
+    add "Screen" {
+        state "Dropped" terminal=#true observe="it is gone"
+    }
+    change "the-first-screen-is-not-lost" from="answer is OnItsWay or screen in (OnItsWay, Kept, Sent)" to="not (answer is Sent and screen is Dropped)"
+}

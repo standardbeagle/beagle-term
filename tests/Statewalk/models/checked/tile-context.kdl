@@ -4,7 +4,7 @@
 //
 // Safety: a request that names a connected manager is served (`a-connected-manager-is-served`): its context is made then,
 // once. A retired manager keeps no context (`a-retired-manager-has-no-context`), whichever of the two came first.
-// The unprotected variant (unprotected/tile-context.kdl) refuses a manager that has no context yet, as before: statewalk
+// The unprotected variant refuses a manager that has no context yet, as before: statewalk
 // check finds refuse alone, and the viewer waits for a host that was there all along.
 // Checked only: SessionContextManagerTests, GuiBackendGrowthTests and terminal-links.spec.ts drive it.
 model "tile-context"
@@ -64,3 +64,10 @@ machine "Request" {
 
 invariant "a-connected-manager-is-served" "not (m is Connected and (r1 is Refused or r2 is Refused))"
 invariant "a-retired-manager-has-no-context" "not (m is Retired and c is Made)"
+
+variant "unprotected" expect="a-connected-manager-is-served" description="a manager with no context is refused, connected or not" {
+    change "Request.refuse" {
+        description "the manager has no context"
+    }
+    change "Request.refuse" "requires" from="m is Retired" to="c in (None, Disposed)"
+}

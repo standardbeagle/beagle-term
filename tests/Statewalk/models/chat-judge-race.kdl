@@ -7,7 +7,7 @@
 // Safety: only a message that still waits as the judge read it is marked (`mark-is-for-what-was-read`). That a message is sent
 // once and never waits for the judge is held by the driver: `turnEnds` is taken with the question open, with its answer held,
 // and after it, and the message must be with the agent, once, each time.
-// The unprotected variant (unprotected/chat-judge-race.kdl) marks whatever has the message's id: statewalk check finds
+// The unprotected variant marks whatever has the message's id: statewalk check finds
 // edit, judgeAnswers, answerMarks.
 model "chat-judge-race"
 fixture "chat-being-judged"
@@ -93,3 +93,15 @@ machine "Message" {
 }
 
 invariant "mark-is-for-what-was-read" "mark is On => m1 is Waiting"
+
+variant "unprotected" expect="mark-is-for-what-was-read" description="the answer marks the message while it waits, whatever happened to it since the question" {
+    change "Question.answerMarks" {
+        description "the queue hears it: the message still waits"
+    }
+    change "Question.answerMarks" "requires" from="m1 is Waiting" to="m1 in (Waiting, Edited, Back)"
+    change "Question.answerDropped" "requires" from="not (m1 is Waiting)" to="m1 in (Moving, Sent)"
+    add "Message.turnEndsMarked" {
+        move from="Edited" to="Sent"
+        move from="Back" to="Sent"
+    }
+}

@@ -5,7 +5,7 @@
 // slow, was read a moment ago, or may be the start of a secret. While there is any, the shell counts as busy.
 //
 // Safety: the line never answers a question the session server had when it was judged (`no-question-is-answered-by-the-line`).
-// Unprotected variant: unprotected/resume-judges-after-output.kdl judges by the screen alone (arrives, pressTypesUnseen).
+// Unprotected variant: variant `unprotected` judges by the screen alone (arrives, pressTypesUnseen).
 //
 // Not modelled: a question that arrives after the write. Nothing here can know of it.
 // Checked only: HostHeldInputTests.WhileOutputWaitsBehindTheWindow_... and ProcessTokenRedactionTests drive the rule.
@@ -64,3 +64,14 @@ machine "Line" {
 }
 
 invariant "no-question-is-answered-by-the-line" "not (l is IntoTheQuestion)"
+
+variant "unprotected" expect="no-question-is-answered-by-the-line" description="the screen alone is asked, as before. The question has arrived and is not drawn; the line is typed into it" {
+    remove "Line.pressRefusedUnseen"
+    add "Line" {
+        action "pressTypesUnseen" description="the screen still shows a prompt, or nothing" {
+            move from="Waiting" to="IntoTheQuestion"
+            roles "daemon"
+            requires "q is Held" bound=#true
+        }
+    }
+}

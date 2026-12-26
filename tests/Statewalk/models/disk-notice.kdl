@@ -101,3 +101,19 @@ machine "Disk" {
     invariant "quiet-means-room" "self is Quiet => (room == 'room' and temp == 'room')"
     invariant "only-temp-means-room-at-home" "(self is ToldTemp or self is ReadTemp) => room == 'room'"
 }
+
+variant "unprotected" expect="only-temp-means-room-at-home quiet-means-room" description="a machine that does not answer is taken for one that has room again" {
+    change "Disk.silence" "move" from="Told" to="Quiet"
+}
+
+variant "at-the-bar" expect="only-temp-means-room-at-home quiet-means-room" description="the notice goes as soon as the disk is over the bar" {
+    change "Disk.aLittleRoom" "move" from="Told" to="Quiet"
+}
+
+variant "half-read" expect="quiet-means-room" description="a reading without the temporary folder is taken for one that has room there" {
+    change "Disk.tempUnread" "move" from="ToldTemp" to="Quiet"
+}
+
+variant "hidden" expect="only-temp-means-room-at-home" description="a notice the user has read stands for the whole machine, whatever runs short after it" {
+    change "Disk.fills" "move" from="ReadTemp" to="ReadTemp"
+}

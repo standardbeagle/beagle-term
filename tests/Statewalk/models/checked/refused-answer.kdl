@@ -87,3 +87,23 @@ machine "Answer" {
 
 invariant "no-dead-question" "dialog is First => first is Waiting"
 invariant "the-open-question-shows" "second is Waiting => dialog is Second"
+
+variant "unprotected" expect="no-dead-question the-open-question-shows" description="a refusal puts the question back whatever happened since" {
+    remove "Answer.refusedAndAskedAgain"
+    remove "Answer.refusedOnceOver"
+    remove "Answer.refusedAfterTheNext"
+    add "Answer" {
+        action "refused" description="the question comes back over nothing" {
+            move from="Sent" to="NotSent"
+            roles "window"
+            requires "dialog is None"
+            effect instance="dialog" from="None" to="First"
+        }
+        action "refusedOverTheNext" description="the question comes back over the next one" {
+            move from="Sent" to="NotSent"
+            roles "window"
+            requires "dialog is Second"
+            effect instance="dialog" from="Second" to="First"
+        }
+    }
+}

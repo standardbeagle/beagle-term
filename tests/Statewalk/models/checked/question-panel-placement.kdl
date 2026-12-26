@@ -166,3 +166,44 @@ invariant "no-jump-under-the-pointer" "h is OnTheSideEdge => p is Side"
 invariant "wide-means-side" "(h is Free and r is Wide) => not (p is Sheet)"
 invariant "narrow-means-sheet" "(h is Free and r is Narrow) => not (p is Side)"
 invariant "opens-where-the-room-puts-it" "s is AsOpened => (not (r is NearlyWide and p is Sheet) and not (r is NearlyNarrow and p is Side))"
+
+variant "unprotected" expect="narrow-means-sheet" description="letting go of the handle decides nothing" {
+    remove "Handle.letsGoInAWideRoom" "effect" instance="p" from="Sheet"
+    remove "Handle.letsGoInANarrowRoom" "effect" instance="p" from="Side"
+}
+
+variant "moves-while-held" expect="no-jump-under-the-pointer" description="the panel follows the room during a drag" {
+    add "Room.widensWhileHeld" {
+        effect instance="p" from="Sheet" to="Side"
+    }
+    add "Room.narrowsWhileHeld" {
+        effect instance="p" from="Side" to="Sheet"
+    }
+}
+
+variant "opens-where-it-was" expect="opens-where-the-room-puts-it" description="a panel opens where the margin last held it" {
+    change "Panel.opensAtTheSide" {
+        description "a question is opened in a wide room"
+    }
+    remove "Panel.opensAtTheSide" "move" from="Closed"
+    change "Panel.opensAtTheSide" "requires" from="r is Wide or r is NearlyWide" to="r is Wide"
+    change "Panel.opensAsSheet" {
+        description "a question is opened in a narrow room"
+    }
+    remove "Panel.opensAsSheet" "move" from="ClosedAsSheet"
+    change "Panel.opensAsSheet" "requires" from="r is Narrow or r is NearlyNarrow" to="r is Narrow"
+    add "Panel" {
+        action "opensAtTheSideAgain" description="a question is opened where the last one was" {
+            move from="Closed" to="Side"
+            roles "user"
+            requires "not (r is Narrow)" bound=#true
+            effect instance="s" from="Changed" to="AsOpened"
+        }
+        action "opensOnTopAgain" description="a question is opened where the last one was" {
+            move from="ClosedAsSheet" to="Sheet"
+            roles "user"
+            requires "not (r is Wide)" bound=#true
+            effect instance="s" from="Changed" to="AsOpened"
+        }
+    }
+}

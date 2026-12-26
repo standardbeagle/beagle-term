@@ -4,7 +4,7 @@
 //
 // Safety: once a server has written, its part stays (`no-part-written-over`). A server reads and writes back while it
 // holds restart-record.json.lock, and never from what it read earlier. The system frees the lock of a server that dies.
-// The unprotected variant (unprotected/restart-record-writers.kdl) has no lock, and one part is lost.
+// The unprotected variant has no lock, and one part is lost.
 // Checked only: the two writers are two processes. RestartRecordTests runs four writers at once on one file.
 model "restart-record-writers"
 fixture "two-servers-one-folder"
@@ -97,3 +97,31 @@ machine "WriterB" {
 }
 
 invariant "no-part-written-over" "not (a is Done and part_a is Absent) and not (b is Done and part_b is Absent)"
+
+variant "unprotected" expect="deadlock no-part-written-over" description="no lock between the read and the write, so the server that wrote first loses its part to the one that had read before" {
+    remove "Lock"
+    change "WriterA.aReadsAlone" {
+        description "without the lock file, server a reads the file; the other has not written yet"
+    }
+    remove "WriterA.aReadsAlone" "requires" from="lock is Free"
+    remove "WriterA.aReadsAlone" "effect" instance="lock" from="Free"
+    change "WriterA.aReadsBoth" {
+        description "without the lock file, server a reads the file with the other's part in it"
+    }
+    remove "WriterA.aReadsBoth" "requires" from="lock is Free"
+    remove "WriterA.aReadsBoth" "effect" instance="lock" from="Free"
+    remove "WriterA.aWritesOwn" "effect" instance="lock" from="Held"
+    remove "WriterA.aWritesBoth" "effect" instance="lock" from="Held"
+    change "WriterB.bReadsAlone" {
+        description "without the lock file, server b reads the file; the other has not written yet"
+    }
+    remove "WriterB.bReadsAlone" "requires" from="lock is Free"
+    remove "WriterB.bReadsAlone" "effect" instance="lock" from="Free"
+    change "WriterB.bReadsBoth" {
+        description "without the lock file, server b reads the file with the other's part in it"
+    }
+    remove "WriterB.bReadsBoth" "requires" from="lock is Free"
+    remove "WriterB.bReadsBoth" "effect" instance="lock" from="Free"
+    remove "WriterB.bWritesOwn" "effect" instance="lock" from="Held"
+    remove "WriterB.bWritesBoth" "effect" instance="lock" from="Held"
+}

@@ -6,9 +6,9 @@
 #   tman state-docs -Check       write nothing; exit 1 when a page differs from what its model generates now
 #
 # A page is what the model says: its header comment, one Mermaid diagram per machine (`statewalk check`), what each state
-# looks like from outside, the actions with their refusals and the rules (`statewalk contract`), and, for a model with an
-# `unprotected/` variant, the shortest way its rule breaks without the protection. A model that fails its check, or an
-# unprotected variant that passes, stops the run.
+# looks like from outside, the actions with their refusals and the rules (`statewalk contract`), and, for each variant the model
+# declares, the shortest way its rule breaks without the protection. A model that fails its check, or a variant that does not
+# break the rule it names, stops the run.
 #
 # Every page's first line records the model's hash and its own. StateDocsTests (fast gate) compares them without
 # statewalk, so an edited model with its old page, or a page edited by hand, fails there. The index lists no models: a
@@ -21,7 +21,7 @@ param([switch]$Check)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $root = Split-Path -Parent $PSScriptRoot
-# Each directory of models, as the repository spells it; each has its own unprotected/ variants.
+# Each directory of models, as the repository spells it.
 $modelDirs = @('tests/Statewalk/models', 'tests/Statewalk/models/window', 'tests/Statewalk/models/checked')
 $pagesDir = Join-Path $root 'docs/states'
 if (-not (Get-Command statewalk -ErrorAction SilentlyContinue)) {
@@ -65,7 +65,7 @@ function Get-Models([string]$directory) {
 
 function Invoke-Statewalk([string]$command, [string]$model) {
     $arguments = @($command, $model, '--json')
-    if ($command -eq 'check') { $arguments += @('--out', $temp) }
+    if ($command -eq 'check') { $arguments += @('--variants', '--out', $temp) }
     $json = (& statewalk @arguments 2>$null) -join "`n"
     if (-not $json) { throw "statewalk $command $model printed nothing (exit $LASTEXITCODE)" }
     $result = $json | ConvertFrom-Json
@@ -90,7 +90,7 @@ function Format-Refusal($refusal) {
     $text
 }
 
-function Format-Page([string]$dir, [IO.FileInfo]$file, $contract, $explored, [string[]]$diagrams, $unprotected) {
+function Format-Page([string]$dir, [IO.FileInfo]$file, $contract, $explored, [string[]]$diagrams) {
     $name = $file.BaseName
     $md = [Collections.Generic.List[string]]::new()
     $md.Add("# States: $name")
@@ -145,13 +145,20 @@ function Format-Page([string]$dir, [IO.FileInfo]$file, $contract, $explored, [st
         $md.AddRange([string[]]@('', '## What always holds', ''))
         foreach ($rule in $contract.invariants) { $md.Add("- ``$($rule.name)``: ``$($rule.text)``") }
     }
-    foreach ($u in $unprotected) {
+    if ($explored.variants) {
         $md.AddRange([string[]]@('', '## Without the protection', ''))
-        $md.Add("[``unprotected/$($u.File.Name)``](../../$dir/unprotected/$($u.File.Name)) is the same model with the protection taken out. statewalk finds the shortest way it goes wrong:")
-        $md.Add('')
+        $md.Add('The model declares what happens when a protection is taken out. statewalk finds the shortest way each of these goes wrong.')
+    }
+    foreach ($v in $explored.variants) {
+        # Where a rule breaks and the model also gets stuck, the rule says more.
+        $violation = @($v.violations | Where-Object { $_.kind -ne 'deadlock' -and $v.expect -contains $_.rule })[0]
+        if (-not $violation) { $violation = @($v.violations | Where-Object { $_.kind -eq 'deadlock' })[0] }
+        $rule = if ($violation.kind -eq 'deadlock') { 'deadlock' } else { $violation.rule }
+        $md.AddRange([string[]]@('', "### $($v.name)", ''))
+        if ($v.description) { $md.AddRange([string[]]@("$(Format-Text $v.description).", '')) }
         $n = 0
-        foreach ($step in $u.Violation.path) { $n++; $md.Add("$n. ``$step``") }
-        $md.AddRange([string[]]@('', "That breaks ``$($u.Violation.rule)``, in ``$($u.Violation.state)``."))
+        foreach ($step in $violation.path) { $n++; $md.Add("$n. ``$step``") }
+        $md.AddRange([string[]]@('', "That breaks ``$rule``, in ``$($violation.state)``."))
     }
     ($md -join "`n") + "`n"
 }
@@ -165,28 +172,16 @@ try {
     New-Item -ItemType Directory -Path $temp | Out-Null
     foreach ($dir in $modelDirs) {
         $modelsDir = Join-Path $root $dir
-        $unprotectedOf = @{}
-        $variantsDir = Join-Path $modelsDir 'unprotected'
-        foreach ($file in @(if (Test-Path $variantsDir) { Get-Models $variantsDir })) {
-            if ((Read-Text $file.FullName) -notmatch '^// UNPROTECTED VARIANT of (?:\.\./)?([\w-]+)\.kdl') { throw "$($file.Name): its first line does not name the model it is a variant of" }
-            $of = $Matches[1]
-            if (-not (Test-Path (Join-Path $modelsDir "$of.kdl"))) { throw "$dir/unprotected/$($file.Name): there is no model $of in $dir" }
-            $result = Invoke-Statewalk check $file.FullName
-            if ($result.ok -or -not $result.violations) { throw "$($file.Name) must break a rule of $of, and statewalk finds nothing wrong with it" }
-            $unprotectedOf[$of] = @($unprotectedOf[$of] | Where-Object { $_ }) + @([pscustomobject]@{ File = $file; Violation = $result.violations[0] })
-        }
         foreach ($file in Get-Models $modelsDir) {
             if ($pages.Contains("$($file.BaseName).md")) { throw "$dir/$($file.Name): another directory has a model of that name, and both would be docs/states/$($file.BaseName).md" }
             $explored = Invoke-Statewalk check $file.FullName
-            if (-not $explored.ok) { throw "$($file.Name) does not pass statewalk check; fix the model first" }
+            if (-not $explored.ok) { throw "$($file.Name) does not pass statewalk check --variants; fix the model first" }
             $contract = Invoke-Statewalk contract $file.FullName
             $mermaid = Read-Text (@($explored.files) -like '*.mmd' | Select-Object -First 1)
             $diagrams = @($mermaid -split '(?m)^(?=stateDiagram-v2)' | Where-Object { $_.Trim() })
             if ($diagrams.Count -ne $contract.machines.Count) { throw "$($file.Name): $($diagrams.Count) diagrams for $($contract.machines.Count) machines" }
-            $unprotected = @($unprotectedOf[$file.BaseName] | Where-Object { $_ })
-            $sources = @(Read-Text $file.FullName) + @($unprotected | ForEach-Object { Read-Text $_.File.FullName })
-            $body = Format-Page $dir $file $contract $explored $diagrams $unprotected
-            $pages["$($file.BaseName).md"] = Add-Stamp "$dir/$($file.Name)" (Get-Hash ($sources -join "`n")) $body
+            $body = Format-Page $dir $file $contract $explored $diagrams
+            $pages["$($file.BaseName).md"] = Add-Stamp "$dir/$($file.Name)" (Get-Hash (Read-Text $file.FullName)) $body
         }
     }
 }

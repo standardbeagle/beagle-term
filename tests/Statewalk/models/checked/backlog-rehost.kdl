@@ -16,8 +16,8 @@
 // user removes a copy whenever they like, so each daemon goes by its own clock: the host of the item takes it out for a move only
 // within 60 seconds of the hold, and the other host keeps the copy for 75 seconds after it came, which is after the hold.
 // A late removal of the copy is left out: it is refused after the same time, and until then the user is told to wait.
-// The unprotected variants, each of which breaks a rule, are in unprotected/backlog-rehost*.kdl:
-// - (none): the copy may start at once, as an older session server would do; one that does not know backlog.fit is refused first.
+// The variants at the end each take one protection out and break a rule:
+// - unprotected: the copy may start at once, as an older session server would do; one that does not know backlog.fit is refused first.
 // - any-state: the item is taken for removed without looking whether it has begun.
 // - left-held: the item stays held back when its removal is not saved.
 // - put-back-anyway: it goes on again when its removal is not saved, although the copy may have begun.
@@ -366,3 +366,43 @@ invariant "not-left-held-second" "not (n is TakenBack and h is HeldForN)"
 invariant "edit-not-lost" "not (h is Gone and e is Edited)"
 invariant "goes-on-first" "not (m is Done and c is Held)"
 invariant "goes-on-second" "not (n is Done and d is Held)"
+
+variant "unprotected" expect="one-agent-first one-agent-there" description="the copy is added as one that may start at once" {
+    change "HandOver.add-m" "effect" instance="c" from="Absent" to="Waiting"
+}
+
+variant "any-state" expect="one-agent-first one-agent-there" description="the item is taken for removed without looking whether it has begun" {
+    remove "HandOver.remove-here-m" "requires" from="h is HeldForM"
+}
+
+variant "copy-taken-early" expect="never-lost" description="the user may remove the copy while the item can still be taken out on its host" {
+    remove "Copy.remove-c" "requires" from="lm is Over"
+}
+
+variant "edit-lost" expect="edit-not-lost" description="the item is removed although its task was changed since the copy was made" {
+    remove "HandOver.remove-here-m" "requires" from="e is Same"
+}
+
+variant "last-copy" expect="never-lost" description="a move takes its copy back although the user let it go on" {
+    change "HandOver.drop-first-m" "requires" from="c is Held" to="c in (Held, Waiting)"
+    add "HandOver.drop-first-m" {
+        effect instance="c" from="Waiting" to="Absent"
+    }
+}
+
+variant "late-removal" expect="never-lost" description="its host takes the item out for a move that is long over" {
+    remove "HandOver.remove-here-m" "requires" from="lm is Open"
+    remove "HandOver.late-remove-m" "requires" from="lm is Open"
+}
+
+variant "left-held" expect="not-left-held-first" description="a removal that is not saved leaves the item held back" {
+    remove "HandOver.go-on-here-m" "effect" instance="h" from="HeldForM"
+}
+
+variant "no-name" expect="goes-on-second" description="a second move takes the first one's hold for the user's" {
+    remove "SecondHandOver.let-go-there-n" "effect" instance="d" from="Held"
+}
+
+variant "put-back-anyway" expect="one-agent-first" description="a removal that is not saved lets the item go on although the copy may have begun" {
+    change "HandOver.goes-on-there-m" "move" from="NotSaved" to="CopyGone"
+}

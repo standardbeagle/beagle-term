@@ -12,7 +12,7 @@
 // (`the-end-waits-for-the-output`).
 // Not modelled: a window that leaves and comes back while the program runs, which is given the last 500 lines by design; a repaint that holds every line (nothing is missing then, and nothing is said); how long the last screen is kept for a
 // window that is away (ten minutes, bounded in number and bytes), after which it is only told that the program has gone.
-// Unprotected variants: unprotected/last-output.kdl ends the reading two seconds after the exit; unprotected/last-output-silent.kdl
+// Unprotected variants: variant `unprotected` ends the reading two seconds after the exit; variant `silent`
 // repaints without saying what is missing.
 //
 // Checked only: the driver has no window that is slow to read. ExitDrainTests and LastOutputDeliveredTests hold each step.
@@ -139,3 +139,17 @@ machine "End" {
 
 invariant "nothing-is-cut-in-silence" "c is Reported => (o is Shown or o is ShownAsMissing)"
 invariant "the-end-waits-for-the-output" "o is InThePipe => (c is Runs or c is Known)"
+
+variant "unprotected" expect="nothing-is-cut-in-silence the-end-waits-for-the-output" description="the daemon stops reading a fixed time after the exit" {
+    change "End.reports" {
+        description "two seconds after the exit the reading stops and the end is reported"
+    }
+    change "End.reports" "requires" from="(o is Shown or o is ShownAsMissing) and (w is Reads or w is Stalled or w is Behind)" to="w is Reads or w is Stalled or w is Behind"
+}
+
+variant "silent" expect="nothing-is-cut-in-silence" description="a repaint without a word about the lines that were dropped" {
+    change "End.reports" {
+        description "the window has the last screen, and is told of the end; that earlier lines are missing is not said"
+    }
+    change "End.reports" "requires" from="(o is Shown or o is ShownAsMissing) and (w is Reads or w is Stalled or w is Behind)" to="(o is Shown or o is ShownAsMissing or o is Trimmed or o is Repainted) and (w is Reads or w is Stalled or w is Behind)"
+}

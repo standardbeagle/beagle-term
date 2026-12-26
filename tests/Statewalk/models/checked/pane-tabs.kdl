@@ -320,3 +320,65 @@ invariant "closing-a-view-never-kills" "not (c is Killed)"
 invariant "reload-keeps-the-placement" "not (w is Open and v is Tab and u is Out) and not (w is Open and v is Peeled and u is InTab)"
 invariant "one-header" "not (v is Tab and h is InBlock) and not (v is None and h is InTabRow)"
 invariant "reload-keeps-the-fold" "not (w is Open and p is Folded and r is InPane) and not (w is Open and p in (Pane, Docked) and r is InTabs)"
+
+variant "unprotected" expect="closing-a-view-never-kills one-header posted-panel-gets-the-space reload-keeps-the-fold reload-keeps-the-placement" description="a posted panel does not take the pane (it sits over the CLI, which stays in front, and the command keeps its header over its terminal under the tab row), closing the CLI's tab ends the command, a reload puts a peeled panel back in its tabs, and a docked page's record still folds it" {
+    remove "View.posts" "effect" instance="f" from="Cli"
+    remove "View.posts" "effect" instance="h" from="InBlock"
+    change "Command.closesCliTab" "move" from="Running" to="Killed"
+    remove "Page.docksPage" "effect" instance="r" from="InTabs"
+    add "Window.restores" {
+        effect instance="v" from="Peeled" to="Tab"
+    }
+}
+
+variant "last-writer" expect="both-folds-kept" description="each window records its whole copy of the desktop's tabs (last writer wins), so a window that folds before it has heard of the other's fold writes over it" {
+    change "FirstFolds.firstWindowFolds" {
+        description "the first window folds and writes its copy, which holds all the record does"
+    }
+    add "FirstFolds.firstWindowFolds" {
+        requires "ka is Current or hb is Not" bound=#true
+    }
+    add "FirstFolds" {
+        action "firstWindowFoldsStale" description="the first window folds and writes its copy, which lacks the second window's fold" {
+            move from="Out" to="Folded"
+            roles "user"
+            requires "ka is Behind and hb is Held" bound=#true
+            effect instance="ha" from="Not" to="Held"
+            effect instance="hb" from="Held" to="Not"
+        }
+    }
+    change "SecondFolds.secondWindowFolds" {
+        description "the second window folds and writes its copy, which holds all the record does"
+    }
+    add "SecondFolds.secondWindowFolds" {
+        requires "kb is Current or ha is Not" bound=#true
+    }
+    add "SecondFolds" {
+        action "secondWindowFoldsStale" description="the second window folds and writes its copy, which lacks the first window's fold" {
+            move from="Out" to="Folded"
+            roles "user"
+            requires "kb is Behind and ha is Held" bound=#true
+            effect instance="hb" from="Not" to="Held"
+            effect instance="ha" from="Held" to="Not"
+        }
+    }
+    remove "FirstPeel"
+    remove "SecondPeel"
+    remove "Tiles"
+    remove "one-tile-per-panel"
+}
+
+variant "two-peels" expect="one-tile-per-panel" description="each window gives a peeled panel's tile an id of its own, so two that peel before hearing of each other put the panel on screen twice" {
+    change "FirstPeel.firstWindowPeelsSame" {
+        description "the first window peels it before hearing that the other did: a row of its own"
+    }
+    add "FirstPeel.firstWindowPeelsSame" {
+        effect instance="n" from="One" to="Two"
+    }
+    change "SecondPeel.secondWindowPeelsSame" {
+        description "the second window peels it before hearing that the other did: a row of its own"
+    }
+    add "SecondPeel.secondWindowPeelsSame" {
+        effect instance="n" from="One" to="Two"
+    }
+}

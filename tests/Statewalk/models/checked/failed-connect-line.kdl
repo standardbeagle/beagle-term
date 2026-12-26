@@ -118,3 +118,11 @@ machine "Return" {
 
 invariant "no-line-runs-elsewhere" "not (line is RanElsewhere)"
 invariant "the-line-comes-back" "not (return is Done and target is Dead and line is Empty)"
+
+variant "unprotected" expect="no-line-runs-elsewhere" description="the answer is taken whatever was typed meanwhile" {
+    change "Return.answer" {
+        description "the daemon moved the target: the button names this computer, whatever is typed"
+    }
+    change "Return.answer" "requires" from="target is Dead and not (line is ForDead)" to="target is Dead"
+    remove "Return.answer-ignored"
+}

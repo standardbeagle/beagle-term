@@ -7,7 +7,7 @@
 // announced last does not matter then: it says how the row stands.
 //
 // Safety: `the-last-word-is-how-it-stands`: once both changes are announced, the window shows what is stored. With each change
-// announcing the row it made (unprotected/said-as-it-stands.kdl) statewalk check finds: makeFirst, makeSecond, saySecond, sayFirst.
+// announcing the row it made (variant `unprotected`) statewalk check finds: makeFirst, makeSecond, saySecond, sayFirst.
 // The second change may be the thing's end: the window then showed a desktop that was shut down.
 // Checked only: SaidAsItStandsTests forces the order for a desktop renamed, one shut down, and a post answered.
 model "said-as-it-stands"
@@ -88,3 +88,16 @@ machine "Window" {
 
 invariant "the-last-word-is-how-it-stands" "f is Said and s is Said and r is First => w is First"
 invariant "the-last-word-is-how-it-stands-second" "f is Said and s is Said and r is Second => w is Second"
+
+variant "unprotected" expect="the-last-word-is-how-it-stands the-last-word-is-how-it-stands-second" description="each change announces the row as it made it" {
+    change "FirstChange.sayFirst" {
+        description "announced, with the row as this change made it"
+    }
+    remove "FirstChange.sayFirst" "requires" from="r is First"
+    remove "FirstChange.sayFirstWithSecond"
+    remove "SecondChange.saySecondWithFirst"
+    change "SecondChange.saySecond" {
+        description "announced, with the row as this change made it"
+    }
+    remove "SecondChange.saySecond" "requires" from="r is Second"
+}

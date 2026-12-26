@@ -106,3 +106,10 @@ machine "Third" {
 
 invariant "none-is-left-behind" "not (third is OpenedBeside)"
 invariant "an-ended-session-is-not-looked-for" "tab is Ended => record is Nothing"
+
+variant "unprotected" expect="an-ended-session-is-not-looked-for none-is-left-behind" description="the record is written once and never again" {
+    remove "Tab.ends-first" "effect" instance="record" from="NamesFirst"
+    remove "Tab.ends-second" "effect" instance="record" from="NamesSecond"
+    remove "Tab.ends-while-lost" "effect" instance="record" from="NamesFirst"
+    remove "Second.takes-its-place" "effect" instance="record" from="NamesFirst"
+}

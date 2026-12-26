@@ -14,7 +14,7 @@
 // so a pane that finishes starting meanwhile is not ended with it.
 //
 // Safety: a forgotten desktop leaves no terminal behind (`nothing-left-behind`), and a shutdown never ends what another
-// desktop shows (`guest-survives`). Without the protection, statewalk check finds both (unprotected/).
+// desktop shows (`guest-survives`). Without the protection, statewalk check finds both.
 //
 // Driven with two pause points in the daemon: `session.stop.read`, where the stop has looked at what runs in the session and
 // has not decided, and `process.spawn.claimed`, where a start has the tile and nothing was started. A start that is under
@@ -117,3 +117,11 @@ machine "Guest" {
 
 invariant "nothing-left-behind" "demo is Gone => count(Tile, Starting, Unsaid, Running) == 0 and not (tile is Asked and guest is Running)"
 invariant "guest-survives" "not (guest is Killed)"
+
+variant "unprotected" expect="guest-survives nothing-left-behind" description="the stop ends what the desktop's rows name and forgets them, and the session is stopped on what an earlier look found in it" {
+    remove "Desktop.shutdown" "effect" machine="Tile" from="Unsaid"
+    remove "Desktop.forgets" "requires" from="count(Tile, Starting, Unsaid, Running) == 0 and not (guest is Starting) and not (tile is Asked and guest is Running)"
+    add "Desktop.forgets" {
+        effect machine="Guest" from="Running" to="Killed"
+    }
+}

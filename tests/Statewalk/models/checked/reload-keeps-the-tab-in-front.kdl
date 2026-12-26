@@ -67,3 +67,13 @@ machine "Restore" {
 
 invariant "the-tab-in-front-stays" "not (restore is Drawn and far is Connected and active is NearTab)"
 invariant "what-is-shown-is-remembered" "not (restore is Drawn and far is Dropped and active is FarTab)"
+
+variant "unprotected" expect="the-tab-in-front-stays" description="this computer's first tab stands in for any active tab it does not have" {
+    change "Restore.listHere" {
+        description "this computer is listed, and its first tab stands in for an active one it does not have"
+    }
+    add "Restore.listHere" {
+        effect instance="active" from="FarTab" to="NearTab"
+    }
+    remove "Restore.drawAlone" "effect" instance="active" from="FarTab"
+}

@@ -6,7 +6,7 @@
 // it heard the press. Before, each press was one more event and one more message, and the page showed nothing.
 //
 // Safety: `one-act-per-answer`: pressing the same button again sends the agent nothing.
-// Without it (unprotected/pressed-button.kdl) statewalk check finds: pressed, pressedAgain.
+// Without it (variant `unprotected`) statewalk check finds: pressed, pressedAgain.
 //
 // Driven (tests/Statewalk/Driver/Durable/PressedButtonDriver.cs). What the mailbox and its hooks do with the message is answer-is-heard.kdl.
 model "pressed-button"
@@ -107,3 +107,13 @@ machine "Acts" {
 }
 
 invariant "one-act-per-answer" "not (acts is Repeated)"
+
+variant "unprotected" expect="one-act-per-answer" description="the press is not kept, so each one is sent" {
+    change "Page.pressedAgain" {
+        description "surface.action again, the same button: one more act"
+    }
+    add "Page.pressedAgain" {
+        requires "acts is One" bound=#true
+        effect instance="acts" from="One" to="Repeated"
+    }
+}

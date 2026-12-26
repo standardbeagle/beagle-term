@@ -157,3 +157,13 @@ machine "Server" {
 }
 
 invariant "runs-once" "count(Command, RanTwice) == 0"
+
+variant "unprotected" expect="runs-once" description="every request starts the command, as before TileStarts" {
+    change "Window.meanwhile" {
+        description "it asks while the other's start is under way, and is started too"
+    }
+    change "Window.meanwhile" "move" from="Open" to="Shows"
+    add "Window.meanwhile" {
+        effect instance="command" from="Starting" to="RanTwice"
+    }
+}
