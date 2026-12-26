@@ -181,13 +181,34 @@ public sealed class GitHistoryFileMoveTests
         Assert.Null((await Apply(repo)).Refusal);
     }
 
+    /// <summary>Switched on by mistake where the safe moves are missing, it refuses before it changes anything.</summary>
+    [SkippableFact]
+    public async Task WhereItCannotMoveFiles_NothingIsTouched()
+    {
+        Skip.If(OperatingSystem.IsLinux(), "Linux can");
+        InstalledGit.SkipUnlessItPreviews();
+        using var repo = new ScratchRepo("history-files");
+        repo.Commit("one", ("edit.txt", "new\n"));
+        repo.Commit("two", ("edit.txt", "old\n"));
+        var (first, last) = (repo.Git("rev-parse", "HEAD~1"), repo.Git("rev-parse", "HEAD"));
+
+        Assert.Equal(HistoryApplyRefusal.CannotDoFiles, (await Apply(repo, plan: new HistoryPlan([[first]], [last]))).Refusal);
+
+        Assert.Equal(last, repo.Git("rev-parse", "feature"));
+        Assert.Empty(Status(repo));
+        Assert.Empty(repo.Git("for-each-ref", "refs/beagle"));
+        AssertNothingLeft(repo);
+        Directory.CreateDirectory(Path.Combine(repo.Path, ".git", GitHistoryFileMove.WorkFolder));
+        Assert.Equal(HistoryRecovery.Busy, await Recover(repo));
+    }
+
     /// <summary>The new tip is part of the old history then, so a branch that contains it need not have been moved by us.</summary>
     [SkippableTheory]
     [InlineData("stepped", HistoryRecovery.Asks)]
     [InlineData("moved", HistoryRecovery.Finished)]
     public async Task OnlyTheLastCommitDropped_SomebodysCommitIsNotTakenForOurs(string step, HistoryRecovery expected)
     {
-        using var repo = new ScratchRepo("history-files");
+        using var repo = Scratch();
         repo.Commit("one", ("edit.txt", "new\n"));
         repo.Commit("two", ("edit.txt", "old\n"), ("gone.txt", "old\n"));
         var last = repo.Git("rev-parse", "HEAD");
@@ -204,7 +225,7 @@ public sealed class GitHistoryFileMoveTests
     [SkippableFact]
     public async Task AfterADeadOne_NoBranchMoves_AlsoWhenNoFileWouldChange()
     {
-        using var repo = new ScratchRepo("history-files");
+        using var repo = Scratch();
         repo.Commit("one", ("edit.txt", "new\n"));
         repo.Commit("two", ("edit.txt", "old\n"));
         repo.Commit("three", ("three.txt", "three\n"));
@@ -524,7 +545,7 @@ public sealed class GitHistoryFileMoveTests
     [SkippableFact]
     public async Task SomebodyMovedTheBranchToTheSameCommit_IsNotTakenForOurs()
     {
-        using var repo = new ScratchRepo("history-files");
+        using var repo = Scratch();
         repo.Commit("one", ("a.txt", "1\n"), ("b.txt", "1\n"));
         repo.Commit("two", ("a.txt", "2\n"), ("b.txt", "2\n"));
         var plan = new HistoryPlan([[repo.Git("rev-parse", "HEAD~1")]], [repo.Git("rev-parse", "HEAD")]);
@@ -720,11 +741,16 @@ public sealed class GitHistoryFileMoveTests
         Assert.Equal(recovered != HistoryRecovery.WentBack, repo.Git("for-each-ref", GitHistoryApplyService.RestoreRefs).Length > 0);
     }
 
+    private static ScratchRepo Scratch()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "Apply that changes files is built for Linux first");
+        return new ScratchRepo("history-files");
+    }
+
     /// <summary><c>feature</c>, one commit on an older <c>main</c>. The rebase changes edit.txt, removes gone.txt and brings in new.env, which is ignored.</summary>
     private static ScratchRepo Repo(Action<ScratchRepo>? start = null, Action<ScratchRepo>? extra = null)
     {
-        Skip.IfNot(OperatingSystem.IsLinux(), "Apply that changes files is built for Linux first");
-        var repo = new ScratchRepo("history-files");
+        var repo = Scratch();
         repo.Git("checkout", "-q", "main");
         repo.Write("edit.txt", "old\n");
         repo.Write("gone.txt", "old\n");
