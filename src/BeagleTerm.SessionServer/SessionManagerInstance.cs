@@ -541,8 +541,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
             var outcome = await channel.ConnectAsync(credential, reattachTo, ct);
             _host = channel.Host;
             _helpReader = null;
-            _psVersion = channel.Endpoint.PsVersion;
-            ShellConfig = new ShellConfig { LoginShell = "pwsh", ShellVersion = _psVersion };
+            TakeShellVersion(channel);
             // Under the gate, which a stop takes too: nothing is recorded after a stop forgot it.
             if (channel.CanReattach && !IsStopping) RemoteSessionReplaced?.Invoke(channel.InstanceId);
             RefreshCwd();
@@ -550,6 +549,21 @@ internal sealed partial class SessionManagerInstance : IDisposable
             gateHandedOn = ReadOnUnderTheGate(channel);
         }
         finally { if (!gateHandedOn) _execGate.Release(); }
+    }
+
+    private void TakeShellVersion(PsRemote.PsRemoteChannel channel)
+    {
+        _psVersion = channel.Endpoint.PsVersion;
+        ShellConfig = new ShellConfig { LoginShell = "pwsh", ShellVersion = _psVersion };
+    }
+
+    /// <summary>
+    /// Asks a session that was found with a command running in it what it is. The caller holds the exec gate, and that
+    /// command has ended: nothing typed may run before, because what the endpoint allows decides how it is sent.
+    /// </summary>
+    private void AskWhatWasPutOff()
+    {
+        if (_remote is { } channel && channel.AskWhatWasPutOff()) TakeShellVersion(channel);
     }
 
     private void SayRecovered(PsRemote.PsRemoteRecovery outcome, PsRemote.PsRemoteChannel channel)
@@ -709,6 +723,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
             }
             _console.AppendComplete(code, executionId);
             RefreshCwd();
+            if (!IsStopping) AskWhatWasPutOff();
         }
         finally
         {
@@ -907,6 +922,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
                 }
                 return;
             }
+            AskWhatWasPutOff();
             if (_cwdUnread) RereadCwd();
             if (!string.IsNullOrEmpty(syncCwd) && syncCwd != Cwd)
             {

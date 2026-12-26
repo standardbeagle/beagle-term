@@ -47,8 +47,14 @@ internal sealed class PsRemoteChannel : IDisposable
     /// <summary>The host over the CURRENT runspace; replaced by <see cref="RecoverAsync"/> when a new one is opened.</summary>
     public PowerShellHost Host { get; private set; }
 
-    /// <summary>The remote side's identity, read once at open: user, machine, home, platform, PowerShell version.</summary>
+    /// <summary>
+    /// The remote side's identity, read once at open: user, machine, home, platform, PowerShell version. While
+    /// <see cref="AskWhatWasPutOff"/> has something to ask, what is known without asking.
+    /// </summary>
     public PsRemoteEndpoint Endpoint { get; private set; }
+
+    // The session has not been asked what it is: a command ran in it, or the link went before the answer.
+    private volatile bool _endpointUnasked = true;
 
     /// <summary>
     /// A command that was still running in a disconnected session this channel reattached to (a
@@ -181,7 +187,7 @@ internal sealed class PsRemoteChannel : IDisposable
         PowerShellHost host;
         try
         {
-            host = PowerShellHost.ForRemoteRunspace(runspace, BeagleServices.Converters, name);
+            host = PowerShellHost.ForRemoteRunspace(runspace, BeagleServices.Converters, name, busyIn: resumed is null ? null : "~");
         }
         catch (Exception ex)
         {
@@ -189,12 +195,13 @@ internal sealed class PsRemoteChannel : IDisposable
             throw PsRemoteConnector.Classify(ex, config, credential);
         }
 
-        var channel = new PsRemoteChannel(config, credential, host, ReadEndpoint(host, config), dialer)
+        var channel = new PsRemoteChannel(config, credential, host, UnknownEndpoint(config, null), dialer)
         {
             Reattached = reattached,
             ReplacedLostSession = lost,
         };
         channel._resumed = resumed;
+        if (resumed is null) channel.AskEndpoint();
         return channel;
     }
 
@@ -252,7 +259,8 @@ internal sealed class PsRemoteChannel : IDisposable
 
         var cwd = Host.GetCurrentDirectory();
         var old = Host;
-        var host = PowerShellHost.ForRemoteRunspace(fresh, BeagleServices.Converters, old.Name);
+        var host = PowerShellHost.ForRemoteRunspace(fresh, BeagleServices.Converters, old.Name, busyIn: resumedCommand is null ? null : cwd);
+        host.CommandsOnlyFor = old.CommandsOnlyFor; // the same endpoint, until it has been asked again
         _stateSubscription?.Dispose();
         Host = host;
         Interlocked.MemoryBarrier(); // the new host is visible before _disposed is read below
@@ -269,8 +277,8 @@ internal sealed class PsRemoteChannel : IDisposable
             LetGo();
             throw;
         }
-        Endpoint = ReadEndpoint(host, Config);
-        if (resumedCommand is not null) _resumed = resumedCommand;
+        if (resumedCommand is null) AskEndpoint();
+        else _resumed = resumedCommand; // the same session: what was known of it holds
         // A new session starts in the remote home; put it back where the user was.
         if (outcome == PsRemoteRecovery.Reopened && !string.IsNullOrEmpty(cwd) && cwd != "~")
             host.SetCurrentDirectory(cwd);
@@ -344,16 +352,27 @@ internal sealed class PsRemoteChannel : IDisposable
         catch (Exception ex) { ServerLog.Log($"psremote: drop handler failed: {ex.GetType().Name}", "psremote"); }
     }
 
-    /// <summary>The remote identity, in one round trip. Best effort: a field that cannot be read is the config's.</summary>
-    private static PsRemoteEndpoint ReadEndpoint(PowerShellHost host, PsRemoteTransportConfig config)
+    /// <summary>
+    /// Asks the session what it is, if that was put off because a command ran in it when it was found. The caller holds the
+    /// session's exec gate, and no command runs. True when <see cref="Endpoint"/> was read now.
+    /// </summary>
+    internal bool AskWhatWasPutOff() => _endpointUnasked && !_waiting && !LinkDown && AskEndpoint();
+
+    /// <summary>Reads <see cref="Endpoint"/>. False when the link went meanwhile: that says nothing of the endpoint.</summary>
+    private bool AskEndpoint()
     {
-        var endpoint = ProbeEndpoint(host, config);
+        var host = Host;
+        var endpoint = ProbeEndpoint(host, Config);
+        _endpointUnasked = LinkDown;
+        if (_endpointUnasked) return false;
         // From here on nothing sent to a commands-only endpoint is a script (PsRemoteCommandLine).
-        host.CommandsOnlyFor = endpoint.CommandsOnly ? config.HostLabel : null;
-        return endpoint;
+        host.CommandsOnlyFor = endpoint.CommandsOnly ? Config.HostLabel : null;
+        Endpoint = endpoint;
+        return true;
     }
 
     /// <summary>
+    /// The remote identity, in one round trip. Best effort: a field that cannot be read is the config's.
     /// The one script a connect sends, and the way a no-language endpoint is told apart: it has no
     /// command that reports its language mode, so the probe is a script, and NoLanguage refuses it at
     /// parse time — before anything runs, leaving the session as it was (the SDK's own

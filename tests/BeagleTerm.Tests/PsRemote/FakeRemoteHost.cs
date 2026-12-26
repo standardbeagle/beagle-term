@@ -22,6 +22,9 @@ internal sealed class FakeRemoteHost
     /// <summary>What still runs in the session it is asked for, which it then has; null: that session is gone.</summary>
     public volatile System.Management.Automation.PowerShell? StillRuns;
 
+    /// <summary>Called when something is run in the session that <see cref="StillRuns"/> is in.</summary>
+    public volatile Action? Asked;
+
     /// <summary>Every dial waits for this first.</summary>
     public volatile Task Answers = Task.CompletedTask;
 
@@ -46,6 +49,7 @@ internal sealed class FakeRemoteHost
             {
                 var kept = RunspaceFactory.CreateRunspace(InitialSessionState.CreateDefault2());
                 kept.Open();
+                kept.AvailabilityChanged += (_, e) => { if (e.RunspaceAvailability == RunspaceAvailability.Busy) Asked?.Invoke(); };
                 return (kept, running);
             }
             throw new PsRemoteException(PsRemoteFailure.SessionNotFound, "That session is no longer on the host");

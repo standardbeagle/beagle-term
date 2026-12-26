@@ -80,10 +80,12 @@ public sealed class PsRemoteManagerTests : IAsyncLifetime
 
     private static long s_nextId;
 
-    private async Task<JsonElement> CallAsync(Window window, string method, object payload)
+    private Task<JsonElement> CallAsync(Window window, string method, object payload) => CallAsync(_handler, window, method, payload);
+
+    private static async Task<JsonElement> CallAsync(SmRpcHandler server, Window window, string method, object payload)
     {
         var id = Interlocked.Increment(ref s_nextId);
-        await _handler.HandleAsync(method, window.Client,
+        await server.HandleAsync(method, window.Client,
             new JsonRpcRequest(id, method, JsonSerializer.SerializeToElement(payload)), CancellationToken.None)
             .WaitAsync(TestTimeouts.Hang);
         var reply = window.Lines.Single(l => l.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.Number && i.GetInt64() == id);
@@ -171,6 +173,52 @@ public sealed class PsRemoteManagerTests : IAsyncLifetime
         await typed.WaitAsync(TestTimeouts.Hang);
 
         Assert.True(readBefore);
+    }
+
+    /// <summary>
+    /// A session runs one thing at a time. Asked for its folder and its PowerShell as soon as it was found, it answered when
+    /// the command in it had ended, and the command's output came no sooner. By a drop, and by a restart of the server.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASessionFoundAgain_IsAskedNothing_BeforeItsCommandIsRead(bool serverRestarts)
+    {
+        await ConnectAsync(new Window());
+        var before = Manager;
+        var endpoint = before.Remote!.Endpoint;
+        var folder = before.Cwd;
+        using var running = System.Management.Automation.PowerShell.Create();
+        _host.StillRuns = running;
+        var tooEarly = 0;
+        var asked = 0;
+        _host.Asked = () =>
+        {
+            Interlocked.Increment(ref asked);
+            if (_managers.Values.SingleOrDefault() is not { } sm || !IsRead(sm)) Interlocked.Increment(ref tooEarly);
+        };
+
+        if (serverRestarts)
+        {
+            _managers.Clear();
+            before.Dispose();
+            // The record a stop forgets is what a server that only went away leaves.
+            PsRemoteLedger.In(_dir).Record(s_indexKey, Guid.NewGuid());
+            await CallAsync(NewServer(), new Window(), "sm.connect",
+                new { connectionKind = "psremote", connectionUri = Uri, sessionKey = Key });
+        }
+        else FakeRemoteHost.Drop(before.Remote);
+        await UntilAsync(() => _managers.Values.SingleOrDefault() is { IsExecuting: false } sm && IsRead(sm), "the command is read");
+
+        var after = Manager.Remote!;
+        Assert.Equal(0, tooEarly);
+        Assert.True(asked > 0, "the folder is read once the command has ended");
+        Assert.Equal(endpoint, after.Endpoint);
+        Assert.Equal(folder, Manager.Cwd);
+        Assert.False(after.AskWhatWasPutOff());
+
+        static bool IsRead(SessionManagerInstance sm) =>
+            sm.Console.GetHistory().Any(e => e is { Kind: HistoryEntryKind.Command, Data: string line } && line.Contains("(resumed)"));
     }
 
     /// <summary>The user ended the session: nothing is left on the host to look for.</summary>
