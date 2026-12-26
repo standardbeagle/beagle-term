@@ -85,9 +85,10 @@ internal sealed partial class ChatQueueService
             else
             {
                 used = true;
-                item.Place = place;
+                // The limit first: a snapshot shows the folder as soon as it is set, and the time to start its agent runs from then.
                 item.MoveTimer = _time.CreateTimer(_ => Fire(() => ReleaseThreadAsync(chatId, itemId, place, ChatQueuePauses.ThreadNotStarted)),
                     null, ThreadStartTimeout, Timeout.InfiniteTimeSpan);
+                item.Place = place;
             }
             Publish(st);
         });
