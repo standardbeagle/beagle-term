@@ -408,6 +408,7 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
     [InlineData("open")]
     [InlineData("answered")]
     [InlineData("ran out")]
+    [InlineData("open, and a question beside it was answered")]
     public async Task AKeyMeantForTheCardsPlace_DoesNotAnswerADialogThatOnlyTheScreenShows(string card)
     {
         SkipUnlessLinux();
@@ -424,6 +425,12 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
         var wait = managed.BeginUserWait("card-1", "Which one?");
         var place = managed.TypingPlace("block-1")!;
 
+        if (card.StartsWith("open, ", StringComparison.Ordinal))
+        {
+            managed.ReportLifecycle(ActivityClassifier.NeedsInput, "hook:PermissionRequest", "Permission: Bash", DateTime.UtcNow);
+            place = managed.TypingPlace("block-1")!;
+        }
+
         // The card alone keeps nothing back.
         Assert.Equal(1, TypedOf(await TypeAsync(window, id, "1", 1, place: place)).GetProperty("through").GetInt64());
         await File.WriteAllTextAsync(shown, "");
@@ -437,7 +444,7 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
 
         managed.CurrentActivity(DateTime.UtcNow.AddSeconds(5));
         Assert.Equal(ActivityClassifier.NeedsInput, managed.HandedState);
-        if (card != "open") Assert.NotEqual(place, managed.TypingPlace("block-1"));
+        if (card is "answered" or "ran out") Assert.NotEqual(place, managed.TypingPlace("block-1"));
     }
 
     /// <summary>The dialog is known before its hook arrives: that hook says nothing new.</summary>
