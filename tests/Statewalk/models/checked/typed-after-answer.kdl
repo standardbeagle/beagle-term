@@ -3,16 +3,23 @@
 // now (`process:typing`), and what is typed next is meant for that place.
 //
 // The session server types a key that waited only at the place it was meant for, and looks at the moment of typing
-// (`ManagedProcess.IsStillAt`). One meant for another place stays in the window, and the user is asked.
+// (`ManagedProcess.IsStillAt`). One meant for another place stays in the window, and the user is asked. An agent may state its next
+// question with no word between the two: the terminal asks all the time, and the place is another one all the same.
 //
 // Safety: what was typed never answers a question it was not meant for (`no-other-question-answered`), and what is typed once the
-// window was told is never held back while the program asks nothing (`not-held-for-nothing`). A key typed before the window
+// window was told is never held back while the program asks nothing (`not-held-for-nothing`), nor kept from the very question it
+// was typed at (`not-kept-from-its-question`). A key typed before the window
 // was told is kept and the user is asked: nobody can say which question it was for.
 // A window whose link was away when the question began was last told "nothing is asked". Told the same once more, when the
 // question is over, it must still ask: what it was told before the link went away counts no more.
 // The variants without it: `held` (the window is told and does not ask for the place, as before), `missed` (it takes that word
-// for one it knows already), `astray` (the session server types what waited wherever the program is by then) and `counted`
-// (the session server takes the line's own first key for an answer to the question that is over, and what waits behind it for lost).
+// for one it knows already), `astray` (the session server types what waited wherever the program is by then), `counted`
+// (the session server takes the line's own first key for an answer to the question that is over, and what waits behind it for lost),
+// `one-place` (two questions with nothing between them have the same place), `late-word` (a late word about the question that is
+// asked counts as another question) and `looked-before` (the session server looks at the
+// place when it lets the line through, and not again when it types).
+//
+// Not covered: two questions the session server knows only from the screen, the second drawn before it has read the screen again.
 //
 // What becomes of keys while a link is away, and another program in front, are typing-queue.kdl.
 // Check and TLC only: typing-queues.test.ts drives the window's own code through these steps.
@@ -33,6 +40,7 @@ machine "Question" {
         roles "user"
     }
     action "asksAgain" environment=#true description="the program asks something else" {
+        move from="Asked" to="Another"
         move from="Over" to="Another"
         roles "host"
     }
@@ -72,12 +80,13 @@ machine "Word" {
 
 machine "Line" {
     state "NotTyped" initial=#true terminal=#true observe="nothing typed yet"
-    state "ForAsked" observe="it waits in the window, meant for the question that is over"
+    state "ForAsked" observe="it waits in the window, meant for the first question"
     state "ForOver" observe="it waits in the window, meant for the program that goes on"
     state "ForAnother" observe="it waits in the window, meant for the new question"
     state "Arrived" terminal=#true observe="the program has it, where it was meant for"
     state "UserAsked" terminal=#true observe="in the window, until the user decides"
     state "HeldForNothing" terminal=#true observe="in the window until the user decides, though it was typed after the word and nothing is asked"
+    state "KeptFromItsQuestion" terminal=#true observe="in the window until the user decides, though the question it was typed at still stands"
     state "AnsweredAnother" terminal=#true observe="it was typed at a question it was not meant for"
     instance "line"
 
@@ -85,6 +94,11 @@ machine "Line" {
         move from="NotTyped" to="ForAsked"
         roles "user"
         requires "(word is KnowsAsked and question is Over) or (word is KnowsAsked and question is Another) or (word is FoundAsked and question is Over) or (word is FoundAsked and question is Another) or word is Told" bound=#true
+    }
+    action "typeAtAsked" environment=#true description="the user types at the first question, and it waits" {
+        move from="NotTyped" to="ForAsked"
+        roles "user"
+        requires "(word is KnowsAsked and question is Asked) or (word is FoundAsked and question is Asked)" bound=#true
     }
     action "typeOn" environment=#true description="the user types at the program that goes on" {
         move from="NotTyped" to="ForOver"
@@ -101,6 +115,11 @@ machine "Line" {
         roles "host"
         requires "question is Over" bound=#true
     }
+    action "arrivesAtAsked" environment=#true description="the session server types it at the first question, which still stands" {
+        move from="ForAsked" to="Arrived"
+        roles "host"
+        requires "question is Asked" bound=#true
+    }
     action "arrivesAtAnother" environment=#true description="the session server types it at the question it was meant for" {
         move from="ForAnother" to="Arrived"
         roles "host"
@@ -109,6 +128,7 @@ machine "Line" {
     action "isRefused" environment=#true description="another place than it was meant for: the user is asked" {
         move from="ForAsked" to="UserAsked"
         roles "host"
+        requires "question is Over or question is Another" bound=#true
     }
     action "cameTooLate" environment=#true description="another question came up meanwhile: the user is asked" {
         move from="ForOver" to="UserAsked"
@@ -119,6 +139,7 @@ machine "Line" {
 
 invariant "no-other-question-answered" "count(Line, AnsweredAnother) == 0"
 invariant "not-held-for-nothing" "count(Line, HeldForNothing) == 0"
+invariant "not-kept-from-its-question" "count(Line, KeptFromItsQuestion) == 0"
 
 variant "held" expect="not-held-for-nothing" description="the window is told and does not ask for the place" {
     change "Word.Told" {
@@ -173,6 +194,54 @@ variant "astray" expect="no-other-question-answered" description="the session se
     add "Line" {
         action "goesAstray" environment=#true description="another question came up meanwhile, and the line is typed at it" {
             move from="ForOver" to="AnsweredAnother"
+            roles "host"
+            requires "question is Another" bound=#true
+        }
+    }
+}
+
+variant "one-place" expect="no-other-question-answered" description="a question stated while another one is asked is taken for the same" {
+    add "Line" {
+        action "goesToTheNext" environment=#true description="the terminal asked all the time, and the line is typed at the next question" {
+            move from="ForAsked" to="AnsweredAnother"
+            roles "host"
+            requires "question is Another" bound=#true
+        }
+    }
+}
+
+variant "late-word" expect="not-kept-from-its-question" description="the agent's hook speaks late of the question that is asked, and is taken for another one" {
+    add "Line" {
+        action "losesItsPlace" environment=#true description="the question stands, but its hook's late word changed the place: the line is refused" {
+            move from="ForAnother" to="KeptFromItsQuestion"
+            roles "host"
+            requires "question is Another" bound=#true
+        }
+    }
+}
+
+variant "looked-before" expect="no-other-question-answered" description="the place is looked at when the line is let through, and not when it is typed" {
+    remove "Line.arrivesAtAsked"
+    add "Line" {
+        state "LetThrough" observe="its place was right, and it is not typed yet"
+        action "isLetThrough" environment=#true description="the first question still stands" {
+            move from="ForAsked" to="LetThrough"
+            roles "host"
+            requires "question is Asked" bound=#true
+        }
+        state "WentOn" terminal=#true observe="the program that goes on has it, though it was meant for the question"
+        action "isTyped" environment=#true description="typed, and nothing has changed since" {
+            move from="LetThrough" to="Arrived"
+            roles "host"
+            requires "question is Asked" bound=#true
+        }
+        action "isTypedAfterIt" environment=#true description="the question is over since, and the line is typed at the program that goes on" {
+            move from="LetThrough" to="WentOn"
+            roles "host"
+            requires "question is Over" bound=#true
+        }
+        action "isTypedTooLate" environment=#true description="another question came up since, and the line is typed at it" {
+            move from="LetThrough" to="AnsweredAnother"
             roles "host"
             requires "question is Another" bound=#true
         }
