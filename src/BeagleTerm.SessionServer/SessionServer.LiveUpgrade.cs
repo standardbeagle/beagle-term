@@ -644,7 +644,7 @@ public sealed partial class SessionServer
                 {
                     Id = s.Id, Name = s.Name, Command = s.Command, Cwd = s.Cwd, Pid = s.Pid,
                     MasterFd = master, Pidfd = pidfd, Cols = cols, Rows = rows,
-                    Screen = s.SnapshotForHandover(), ExitCode = s.CollectedExitCode, Host = host, WindowHeld = s.IsWindowHeld,
+                    Screen = s.SnapshotForHandover(), ExitCode = s.ExitCodeToHand(nobodyToAsk: host is null && pidfd < 0), Host = host, WindowHeld = s.IsWindowHeld,
                 });
             }
             var handedPipes = new List<HandedProcess>();

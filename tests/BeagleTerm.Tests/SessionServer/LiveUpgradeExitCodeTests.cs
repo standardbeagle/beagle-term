@@ -89,17 +89,25 @@ public sealed class LiveUpgradeExitCodeTests
 
         /// <remarks>The program also ends when its folder goes: <see cref="Dispose"/> can write and remove "go" between two looks.</remarks>
         /// <param name="parentStays">Its parent stays until <see cref="ParentLeaves"/> and never collects it. That parent is no shell:
-        /// a shell waiting for a command of its own collects every child that has ended, this program too.</param>
+        /// a shell collects every child that has ended, this program too, also after a command it runs itself (the echo). So it is
+        /// waited for until it is <c>cat</c>, which only that can answer with the line it was sent.</param>
         public static async Task<Orphan> StartAsync(string ending, bool parentStays)
         {
             var o = new Orphan();
             var start = new ProcessStartInfo("/bin/sh") { RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, WorkingDirectory = AppContext.BaseDirectory };
-            var after = parentStays ? "exec cat >/dev/null" : "exit 0";
+            var after = parentStays ? "exec cat" : "exit 0";
             foreach (var a in (string[])["-c", $"sh -c 'while [ -d \"${{1%/*}}\" ] && [ ! -e \"$1\" ]; do sleep 0.02; done; {ending}' sh \"$1\" >/dev/null </dev/null & echo $!; {after}", "sh", o.Go])
                 start.ArgumentList.Add(a);
             o._parent = Process.Start(start)!;
             o.Pid = int.Parse((await o._parent.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang))!);
-            if (!parentStays) await o._parent.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+            if (!parentStays)
+            {
+                await o._parent.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+                return o;
+            }
+            await o._parent.StandardInput.WriteLineAsync("there?");
+            await o._parent.StandardInput.FlushAsync();
+            Assert.Equal("there?", await o._parent.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang));
             return o;
         }
 

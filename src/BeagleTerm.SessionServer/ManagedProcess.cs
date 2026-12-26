@@ -3707,8 +3707,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The last cell size a window reported, for the manifest.</summary>
     internal CellPixelSize? CellSize => _cell;
 
-    /// <summary>The exit code already collected, for the manifest (null while it runs).</summary>
-    internal int? CollectedExitCode => PendingExitCode;
+    /// <summary>The exit code for the manifest (<see cref="PtyExitTracker.CodeToHand"/>).</summary>
+    internal int? ExitCodeToHand(bool nobodyToAsk) => NeverRan ? null : _exit.CodeToHand(_connection, nobodyToAsk);
 
     /// <summary>Whether its read loop is frozen for a handover.</summary>
     internal bool IsFrozen => Volatile.Read(ref _frozen) == 1;
