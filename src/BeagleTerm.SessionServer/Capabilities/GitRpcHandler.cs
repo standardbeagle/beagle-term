@@ -132,7 +132,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         GitCapabilityMethods.WorktreeList, GitCapabilityMethods.WorktreeStatus,
         GitCapabilityMethods.WorktreeAdd, GitCapabilityMethods.WorktreeRemove,
         GitCapabilityMethods.BranchCreate, GitCapabilityMethods.BranchDelete, GitCapabilityMethods.Dag,
-        GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryEdit, GitCapabilityMethods.HistoryGoTo,
+        GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryTry, GitCapabilityMethods.HistoryEdit, GitCapabilityMethods.HistoryGoTo,
         GitCapabilityMethods.HistoryApply, GitCapabilityMethods.HistoryGoBack,
         GitCapabilityMethods.HistoryRestorePoints, GitCapabilityMethods.HistoryForget
     ];
@@ -228,6 +228,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.MergeState => await MergeState(parameters, ct),
             var m when m == GitCapabilityMethods.RebaseState => await RebaseState(parameters, ct),
             var m when m == GitCapabilityMethods.HistoryPreview => await HistoryPreview(parameters, ct),
+            var m when m == GitCapabilityMethods.HistoryTry => await HistoryTry(P<GitHistoryTryRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryEdit => HistoryEdit(P<GitHistoryEditRequest>(parameters)),
             var m when m == GitCapabilityMethods.HistoryGoTo => HistoryGoTo(P<GitHistoryGoToRequest>(parameters)),
             var m when m == GitCapabilityMethods.HistoryApply => await HistoryApply(P<GitHistoryApplyRequest>(parameters), ct).ConfigureAwait(false),
@@ -403,6 +404,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.Blame => P<GitBlameRequest>(parameters),
             var m when m == GitCapabilityMethods.Dag => P<GitDagRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryPreview => P<GitHistoryPreviewRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryTry => P<GitHistoryTryRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryEdit => P<GitHistoryEditRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryGoTo => P<GitHistoryGoToRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryApply => P<GitHistoryApplyRequest>(parameters),
@@ -791,7 +793,17 @@ internal sealed class GitRpcHandler : CapabilityHandler
             case GitHistoryApplyRequest p: Required(p.Cwd, "cwd"); FullHash(p.Head, "head"); FullHash(p.OntoHash, "ontoHash"); break;
             case GitHistoryGoBackRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Head, "head"); break;
             case GitHistoryForgetRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Hash, "hash"); break;
-            case GitHistoryEditRequest p: Required(p.Cwd, "cwd"); HistoryEditIsValid(p); break;
+            case GitHistoryEditRequest p:
+                Required(p.Cwd, "cwd");
+                Required(p.Name, "name");
+                if (p.Name.Length > 200 || p.Name.Any(char.IsControl)) throw new GitRequestValidationException("'name' must be one short line");
+                if (p.Steps is null || p.Dropped is null) throw new GitRequestValidationException("'steps' must name the commits to keep");
+                PlanIsValid(p.Steps, p.Dropped, p.Messages, p.Answers);
+                break;
+            case GitHistoryTryRequest p:
+                Required(p.Cwd, "cwd");
+                PlanIsValid(p.Steps, p.Dropped ?? [], p.Messages, p.Answers);
+                break;
             case GitCwdRequest p: Required(p.Cwd, "cwd"); break;
         }
     }
@@ -804,16 +816,16 @@ internal sealed class GitRpcHandler : CapabilityHandler
     }
 
     /// <summary>Hashes only, each once: a plan never carries text that git could read as something else.</summary>
-    private static void HistoryEditIsValid(GitHistoryEditRequest p)
+    /// <param name="steps">Null when the plan does not say which commits it keeps.</param>
+    private static void PlanIsValid(IReadOnlyList<IReadOnlyList<string>>? steps, IReadOnlyList<string> dropped,
+        IReadOnlyList<GitHistoryMessage>? messages, IReadOnlyList<GitHistoryAnswer>? answers)
     {
-        Required(p.Name, "name");
-        if (p.Name.Length > 200 || p.Name.Any(char.IsControl)) throw new GitRequestValidationException("'name' must be one short line");
         // More than the preview handles, because the branch can lose commits after the draft was made.
         const int maxCommits = 2 * GitHistoryPreviewService.MaxCommits;
-        if (p.Steps is null || p.Dropped is null || p.Steps.Count > maxCommits || p.Steps.Any(s => s is not { Count: > 0 }))
+        if (steps?.Count > maxCommits || steps?.Any(s => s is not { Count: > 0 }) == true)
             throw new GitRequestValidationException("'steps' must name the commits to keep");
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var hash in p.Steps.SelectMany(s => s).Concat(p.Dropped))
+        foreach (var hash in (steps ?? []).SelectMany(s => s).Concat(dropped))
         {
             if (!IsFullHash(hash) || !seen.Add(hash) || seen.Count > maxCommits)
                 throw new GitRequestValidationException("a commit in 'steps' or 'dropped' is not a full hash, or is there twice");
@@ -821,10 +833,10 @@ internal sealed class GitRpcHandler : CapabilityHandler
         // Bounded because every version of a draft keeps its own copy.
         const int maxMessage = 64 * 1024, maxMessages = 256 * 1024;
         long length = 0;
-        foreach (var message in p.Messages ?? [])
+        var reworded = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var message in messages ?? [])
         {
-            // Each hash once: Remove fails for the second, and for one the plan does not name.
-            if (message?.Hash is null || !seen.Remove(message.Hash))
+            if (message?.Hash is null || !(steps is null ? IsFullHash(message.Hash) : seen.Contains(message.Hash)) || !reworded.Add(message.Hash))
                 throw new GitRequestValidationException("a commit in 'messages' is not in 'steps' or 'dropped', or is there twice");
             Required(message.Text, "text");
             if (message.Text.Contains('\0')) throw new GitRequestValidationException("a commit message cannot contain a NUL character");
@@ -834,8 +846,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
         const int maxAnswers = 500, maxAnswerText = 512 * 1024;
         length = 0;
         var answered = new HashSet<(string, string?, string?, string?)>();
-        if (p.Answers?.Count > maxAnswers) throw new GitRequestValidationException("there are too many answers");
-        foreach (var answer in p.Answers ?? [])
+        if (answers?.Count > maxAnswers) throw new GitRequestValidationException("there are too many answers");
+        foreach (var answer in answers ?? [])
         {
             // The path only ever picks out a conflict git itself reported, so it is not checked as a path.
             if (string.IsNullOrEmpty(answer?.Path) || answer.Path.Length > 4096 || answer.Path.Contains('\0')
@@ -985,11 +997,42 @@ internal sealed class GitRpcHandler : CapabilityHandler
             with { CanApply = _apply.WorksHere, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct).ConfigureAwait(false) };
     }
 
+    private async Task<object> HistoryTry(GitHistoryTryRequest p, CancellationToken ct)
+    {
+        // Commits the plan does not name stay in their place, so without steps this is the branch as it is.
+        var plan = new HistoryPlan(p.Steps ?? [], p.Dropped ?? [], MessagesOf(p.Messages), AnswersOf(p.Answers));
+        var draft = new HistoryDraft(0, 1, [new HistoryVersion("Try", plan)]);
+        var result = await _history.PreviewAsync(p.Cwd, p.Onto, ct, _ => draft).ConfigureAwait(false);
+        if (result.Refusal is null) PlanFits(p, plan, result);
+        return HistoryTryResult.From(result);
+    }
+
+    /// <summary>
+    /// The user's draft lives through changes of the branch: it keeps a commit it does not know, and a message that
+    /// does not count now. In a plan made for this one request those are mistakes, and a result would hide them.
+    /// </summary>
+    private static void PlanFits(GitHistoryTryRequest p, HistoryPlan plan, HistoryPreview result)
+    {
+        var branch = result.Rows.Select(r => r.Hash).ToHashSet(StringComparer.Ordinal);
+        var named = plan.Commits.ToHashSet(StringComparer.Ordinal);
+        if (p.Steps is not null && branch.Except(named).FirstOrDefault() is { } missing)
+            throw new GitRequestValidationException($"commit {missing} of the branch is neither in 'steps' nor in 'dropped'");
+        if (named.Concat(plan.Messages.Select(m => m.Hash)).Except(branch).FirstOrDefault() is { } unknown)
+            throw new GitRequestValidationException($"{unknown} is not one of the branch's commits; read them again");
+        if (plan.Messages.Select(m => m.Hash).Except(result.Steps.Select(s => s[0])).FirstOrDefault() is { } inside)
+            throw new GitRequestValidationException($"the message for {inside} would not be used: give it for the first commit of a step");
+    }
+
     private object HistoryEdit(GitHistoryEditRequest p) =>
         DraftReply(_drafts.Edit(p.Cwd, p.Branch, p.Version, new HistoryVersion(p.Name,
-            new HistoryPlan(p.Steps, p.Dropped, [.. (p.Messages ?? []).Select(m => new HistoryMessage(m.Hash, m.Text))],
-                p.Answers is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Answers
-                    : [.. p.Answers.Select(a => new HistoryAnswer(a.Path, a.Base, a.BelowHash, a.CommitHash, a.Take, a.Text, a.Remember))]))));
+            new HistoryPlan(p.Steps, p.Dropped, MessagesOf(p.Messages),
+                p.Answers is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Answers : AnswersOf(p.Answers)))));
+
+    private static HistoryMessage[] MessagesOf(IReadOnlyList<GitHistoryMessage>? messages) =>
+        [.. (messages ?? []).Select(m => new HistoryMessage(m.Hash, m.Text))];
+
+    private static HistoryAnswer[] AnswersOf(IReadOnlyList<GitHistoryAnswer>? answers) =>
+        [.. (answers ?? []).Select(a => new HistoryAnswer(a.Path, a.Base, a.BelowHash, a.CommitHash, a.Take, a.Text, a.Remember))];
 
     private object HistoryGoTo(GitHistoryGoToRequest p) => DraftReply(_drafts.GoTo(p.Cwd, p.Branch, p.Version, p.At));
 

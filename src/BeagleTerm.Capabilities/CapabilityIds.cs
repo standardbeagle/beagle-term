@@ -118,6 +118,8 @@ public static class GitCapabilityMethods
     public const string RebaseState = "git.rebaseState";
     /// <summary>What a rebase would do, worked out without changing the repository.</summary>
     public const string HistoryPreview = "git.history.preview";
+    /// <summary>What a plan given with the request would do. For an agent: keeps nothing, and leaves the user's draft out of it.</summary>
+    public const string HistoryTry = "git.history.try";
     /// <summary>Saves an edit to the draft the preview shows. Changes nothing in the repository.</summary>
     public const string HistoryEdit = "git.history.edit";
     /// <summary>Goes back or forward to a version of the draft.</summary>
@@ -129,7 +131,7 @@ public static class GitCapabilityMethods
 
     /// <summary>
     /// What only the user does, in a window: change the draft, make it real, go back, delete a restore point. The
-    /// session server refuses these to every other caller; looking (preview, restore points) is anyone's.
+    /// session server refuses these to every other caller; looking (preview, restore points) and trying a plan out are anyone's.
     /// </summary>
     public static bool IsTheUsers(string method) =>
         method is HistoryEdit or HistoryGoTo or HistoryApply or HistoryGoBack or HistoryForget;
