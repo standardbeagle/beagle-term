@@ -83,6 +83,9 @@ internal sealed class WebPageRelay : IAsyncDisposable
 
     public int Port { get; private set; }
 
+    /// <summary>Requests not over yet. One is over a little after its answer has arrived: its timers go last.</summary>
+    internal int Running => Volatile.Read(ref _connections);
+
     public async Task StartAsync(CancellationToken ct = default)
     {
         var builder = WebApplication.CreateSlimBuilder(WebHost.BuilderOptions());

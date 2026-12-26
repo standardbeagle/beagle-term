@@ -141,6 +141,13 @@ public sealed class WebPagesTests : IAsyncLifetime
 
     private async Task<string> OpenPage(string path = "/") => await Swap(Open(SignIn().Session, path));
 
+    /// <summary>
+    /// Before the clock moves on: a request sets its timer once more after the client has the answer. FakeTimeProvider ending that
+    /// timer at the same moment leaves one without a callback, which throws at the next Advance (dotnet/extensions#8046).
+    /// </summary>
+    private Task RequestsAreOver() => EventWaiters.WaitForConditionAsync(() => _relay.Running == 0, TestTimeouts.Hang, "the relay's requests to be over",
+        TimeSpan.FromMilliseconds(1));
+
     private async Task AssertClosed(string? cookie)
     {
         var before = _seen.Count;
@@ -441,8 +448,8 @@ public sealed class WebPagesTests : IAsyncLifetime
         for (var t = TimeSpan.Zero; t < WebPages.LongestLife - TimeSpan.FromMinutes(14); t += TimeSpan.FromMinutes(14))
         {
             _time.Advance(TimeSpan.FromMinutes(14));
-            using var response = await Get("/", cookie);
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using (var response = await Get("/", cookie)) Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            await RequestsAreOver();
         }
         _time.Advance(TimeSpan.FromMinutes(14));
         await AssertClosed(cookie);
