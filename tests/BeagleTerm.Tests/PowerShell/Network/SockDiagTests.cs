@@ -42,7 +42,9 @@ public class SockDiagTests
         Assert.Contains($"socket:[{ours.Inode}]", links);
 
         listener.Stop();
-        Assert.DoesNotContain(SockDiag.ListeningTcp()!, l => l.Inode == ours.Inode);
+        // A program that another test starts holds a copy of every open socket until its exec, and the kernel rightly names it.
+        using var hang = TestTimeouts.HangToken();
+        while (SockDiag.ListeningTcp()!.Any(l => l.Inode == ours.Inode)) await Task.Delay(10, hang.Token);
     }
 
     [Fact]
