@@ -14,8 +14,13 @@ public static class HistoryRowOutcome
     public const string AlreadyThere = "already-there";
     /// <summary>Stops here with a conflict.</summary>
     public const string Conflict = "conflict";
-    /// <summary>Comes after a conflict, so its result depends on the answer.</summary>
+    /// <summary>Comes after a conflict, and its result depends on the answer.</summary>
     public const string Unknown = "unknown";
+    /// <summary>
+    /// Its files are the ones the branch had at this point: the same commits, all of them, are on the same base again,
+    /// so nothing is asked.
+    /// </summary>
+    public const string Known = "known";
     /// <summary>The user took it out.</summary>
     public const string Dropped = "dropped";
     /// <summary>The user's edits left nothing of it to change, so there is no commit.</summary>
@@ -44,7 +49,8 @@ public sealed record HistoryPreviewFile(string Status, string Path);
 
 /// <summary>
 /// The branch before and after a rebase onto <see cref="Onto"/>. <see cref="Files"/> is the difference between
-/// the files now and the files after, and null while a conflict leaves that open.
+/// the files now and the files after, and null while a conflict leaves that open. It can be there with a conflict in
+/// <see cref="Rows"/>: that one does not change how the branch ends.
 /// </summary>
 public sealed record HistoryPreview
 {
@@ -236,8 +242,9 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             // On its own base the branch keeps every commit below the first edit, as git does.
             // A new message makes a new commit, and so new commits of all above it.
             var kept = 0;
+            var ownBase = preview.MergeBase == preview.OntoHash;
             var reworded = plan.Messages.Select(m => m.Hash).ToHashSet(StringComparer.Ordinal);
-            if (preview.MergeBase == preview.OntoHash)
+            if (ownBase)
             {
                 while (kept < plan.Steps.Count && plan.Steps[kept] is [var only] && only == commits[kept].Hash && !reworded.Contains(only))
                 {
@@ -248,13 +255,18 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
 
             using var stream = git >= GitMergeStream.MinimumGit
                 ? new GitMergeStream(cwd, WithGitEnvironment(env), LocalTimeout) : null;
-            var stopped = false;
+            // stopped: a conflict leaves the files open from here on. asked: there is one, wherever the branch ends.
+            var (stopped, asked) = (false, false);
+            var place = commits.Select((c, i) => (c.Hash, i)).ToDictionary(c => c.Hash, c => c.i, StringComparer.Ordinal);
+            var (placed, last) = (kept, kept - 1);
             var written = plan.Messages.ToDictionary(m => m.Hash, m => m.Text, StringComparer.Ordinal);
             var made = new List<HistoryNewCommit>();
             foreach (var step in plan.Steps.Skip(kept))
             {
-                var before = tip;
+                var (before, open) = (tip, stopped);
                 var replayed = new List<Commit>();
+                placed += step.Count;
+                last = Math.Max(last, step.Max(h => place[h]));
                 foreach (var hash in step)
                 {
                     var commit = byHash[hash];
@@ -278,8 +290,17 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                     replayed.Add(commit);
                     outcomes[hash] = (HistoryRowOutcome.Replayed, null);
                 }
+                // The branch's oldest commits, whole and on their own base, whatever their order: their files are known.
+                // Only used where git has a question. Where it has none, the result stays the one a rebase gives.
+                if (stopped && ownBase && last == placed - 1)
+                {
+                    (stopped, tip) = (false, commits[last].Tree);
+                    replayed = [.. step.Select(h => byHash[h])];
+                    foreach (var hash in step) outcomes[hash] = (HistoryRowOutcome.Known, null);
+                }
+                asked |= open || stopped;
                 // A commit that was empty to begin with is kept by git; one that became empty is left out.
-                if (!stopped && tip == before && replayed.Exists(c => !c.WasEmpty))
+                if (!stopped && !open && tip == before && replayed.Exists(c => !c.WasEmpty))
                 {
                     foreach (var commit in replayed)
                         outcomes[commit.Hash] = (edited ? HistoryRowOutcome.Empty : HistoryRowOutcome.AlreadyThere, null);
@@ -300,7 +321,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             var parts = diff.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
             var files = parts.Chunk(2).Where(p => p.Length == 2).Select(p => new HistoryPreviewFile(p[0], p[1])).ToList();
             var done = Done() with { FileCount = files.Count, Files = [.. files.Take(MaxFiles)] };
-            if (then is not null)
+            if (then is not null && !asked)
                 await then(done, new HistoryResult(
                     folder.FullName, kept == 0 ? preview.OntoHash! : commits[kept - 1].Hash, made)).ConfigureAwait(false);
             return done;

@@ -277,6 +277,75 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Equal(["a.txt"], preview.Rows[1].ConflictFiles);
     }
 
+    /// <summary>a, b and c change the same line and d another file; b's own second change goes along untouched.</summary>
+    private void SameLine()
+    {
+        StartFeature();
+        Commit("a", ("shared.txt", Lines(20, (3, "a"))));
+        Commit("b", ("shared.txt", Lines(20, (3, "b"))), ("b.txt", "b\n"));
+        Commit("c", ("shared.txt", Lines(20, (3, "c"))));
+        Commit("d", ("d.txt", "d\n"));
+    }
+
+    [SkippableTheory]
+    [InlineData("2.38")]
+    [InlineData("2.45")]
+    [InlineData("2.49")]
+    public async Task SwappingTwoCommitsOnOneLine_AsksOnce_AndKnowsHowTheBranchEnds(string replayAs)
+    {
+        SameLine();
+        var before = Snapshot();
+
+        var preview = await Preview("feature~4", replayAs, Plan("b a c d", ""));
+
+        Assert.Equal(before, Snapshot());
+        Assert.Equal([HistoryRowOutcome.Known, HistoryRowOutcome.Conflict, HistoryRowOutcome.Replayed, HistoryRowOutcome.Replayed],
+            preview.Rows.Select(r => r.Outcome));
+        Assert.Empty(preview.Files!);
+    }
+
+    /// <summary>The fixup case: c belongs into a, b sits between them. Only what b looks like in the middle is open.</summary>
+    [SkippableFact]
+    public async Task FoldingAcrossACommitOnTheSameLine_AsksOnce()
+    {
+        SameLine();
+
+        var preview = await Preview("feature~4", plan: Plan("a+c b d", ""));
+
+        Assert.Equal([HistoryRowOutcome.Replayed, HistoryRowOutcome.Known, HistoryRowOutcome.Conflict, HistoryRowOutcome.Replayed],
+            preview.Rows.Select(r => r.Outcome));
+        Assert.Empty(preview.Files!);
+    }
+
+    [SkippableFact]
+    public async Task FoldingTwoNeighboursTheOtherWayRound_AsksNothing()
+    {
+        SameLine();
+
+        var preview = await Preview("feature~4", plan: Plan("b+a c d", ""));
+
+        Assert.Equal([HistoryRowOutcome.Known, HistoryRowOutcome.Known, HistoryRowOutcome.Replayed, HistoryRowOutcome.Replayed],
+            preview.Rows.Select(r => r.Outcome));
+        Assert.Empty(preview.Files!);
+    }
+
+    /// <summary>With a commit gone or another base, the branch never had these files, so nothing is known.</summary>
+    [SkippableTheory]
+    [InlineData("feature~4", "c b d", "a")]
+    [InlineData("main", "b a c d", "")]
+    public async Task WithoutTheSameCommitsOnTheSameBase_WhatFollowsStaysOpen(string onto, string steps, string dropped)
+    {
+        SameLine();
+        OnMain("Upstream", ("main.txt", "main\n"));
+
+        var preview = await Preview(onto, plan: Plan(steps, dropped));
+
+        Assert.DoesNotContain(preview.Rows, r => r.Outcome == HistoryRowOutcome.Known);
+        Assert.Contains(preview.Rows, r => r.Outcome == HistoryRowOutcome.Conflict);
+        Assert.Equal(HistoryRowOutcome.Unknown, preview.Rows[3].Outcome);
+        Assert.Null(preview.Files);
+    }
+
     [SkippableFact]
     public async Task FoldingAChangeIntoItsRevert_LeavesNothing_AndSaysSo()
     {
