@@ -2559,9 +2559,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// Null when all of it was written; otherwise what was not (<see cref="InputOutcome.ProgramStopped"/>).
     /// </summary>
     /// <param name="answers">The question this answers, when it is a window's automatic reply. Only the first reply to it is written.</param>
-    internal InputOutcome? WriteInput(string base64Data, bool fromUser = false, string? typist = null, AnswerName? answers = null)
+    /// <param name="meant">The only place it may be typed into (<see cref="TypingPlace"/>), for a key that waited. Asked again here,
+    /// with the terminal's input held: what was in front, or asked, when the key was let through may be over.</param>
+    internal InputOutcome? WriteInput(string base64Data, bool fromUser = false, string? typist = null, AnswerName? answers = null, string? meant = null)
     {
-        if (answers is not { } name) return WriteInputUnless(null, base64Data, fromUser, typist);
+        if (answers is not { } name)
+        {
+            if (meant is null || typist is null) return WriteInputUnless(null, base64Data, fromUser, typist);
+            var outcome = WriteInputUnless(() => IsStillAt(meant, typist) ? null : InputOutcome.Refused(InputRefusalCodes.TypedElsewhere), base64Data, fromUser, typist);
+            // Another input is under way: what it leaves the program asking is not known yet.
+            return outcome is { Reason: InputOutcome.DraftPresent } ? InputOutcome.Refused(InputRefusalCodes.TypedElsewhere) : outcome;
+        }
         lock (_answeredQuestions)
         {
             if (!_answeredQuestions.Take(name)) return null;
