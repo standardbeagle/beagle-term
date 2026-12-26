@@ -97,7 +97,8 @@ public sealed class LocalSocketEndTests
         Assert.Equal(1, _reads);
     }
 
-    // Windows missed about one end in 200 to 600 here without the look; elsewhere none is missed, and a few rounds do.
+    // Without the look Windows misses one end in some hundreds to thousands, so these rounds often catch a missing look, not always;
+    // the tests above do every time. Elsewhere none is missed, and a few rounds do.
     private static readonly int Rounds = OperatingSystem.IsWindows() ? 3000 : 100;
 
     [Fact]

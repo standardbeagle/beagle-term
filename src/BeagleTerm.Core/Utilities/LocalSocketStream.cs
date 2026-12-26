@@ -5,9 +5,9 @@ namespace BeagleTerm.Utilities;
 /// <summary>
 /// The stream over a connection of the session server's local socket. On Windows a read that is posted at the moment the
 /// other side leaves can miss the end of the connection: it stays pending for good, although a new read reports the end at
-/// once. Measured on Windows 11 (build 26300) with .NET 10.0.16: one connection in a few hundred when both happen together,
-/// whatever way the other side closes, and none when the read was already waiting. A server that misses it keeps the place of
-/// a program that is gone; a client that misses it waits for ever.
+/// once. Measured on Windows 11 (build 26300) with .NET 10.0.16: one connection in some hundreds to some thousands when both
+/// happen together, whatever way the other side closes, and none when the read was already waiting. A server that misses it
+/// keeps the place of a program that is gone; a client that misses it waits for ever.
 /// So a read that waits looks at the socket now and then (<see cref="MissedEndReader"/>).
 /// </summary>
 /// <remarks>Covers the asynchronous reads. A synchronous <c>Read</c> is the plain one.</remarks>
