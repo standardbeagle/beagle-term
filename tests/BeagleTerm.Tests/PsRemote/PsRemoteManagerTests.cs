@@ -221,6 +221,61 @@ public sealed class PsRemoteManagerTests : IAsyncLifetime
             sm.Console.GetHistory().Any(e => e is { Kind: HistoryEntryKind.Command, Data: string line } && line.Contains("(resumed)"));
     }
 
+    /// <summary>
+    /// The question that was put off meets a session that cannot take it. That is no refusal: taken for one, an ordinary
+    /// endpoint stood as one that runs listed commands only, and every script typed there was refused.
+    /// </summary>
+    [Fact]
+    public async Task AQuestionThatGotNoAnswer_IsAskedAgain_AndSaysNothingOfTheEndpoint()
+    {
+        using var running = System.Management.Automation.PowerShell.Create();
+        _host.StillRuns = running;
+        using var channel = await OpenRunningAsync();
+        Assert.Null(channel.Endpoint.PsVersion);
+
+        using var free = new ManualResetEventSlim();
+        using (var busy = System.Management.Automation.PowerShell.Create())
+        {
+            busy.Runspace = channel.Host.GetRunspace();
+            busy.AddScript("param($free) $free.Wait()").AddArgument(free);
+            var turn = busy.BeginInvoke();
+            await UntilAsync(() => busy.Runspace.RunspaceAvailability == System.Management.Automation.Runspaces.RunspaceAvailability.Busy, "the session is busy");
+            Assert.False(channel.AskWhatWasPutOff());
+            Assert.False(channel.Endpoint.IsRestricted);
+            Assert.Null(channel.Host.CommandsOnlyFor);
+            free.Set();
+            busy.EndInvoke(turn);
+        }
+
+        Assert.True(channel.AskWhatWasPutOff());
+        Assert.Equal("FullLanguage", channel.Endpoint.LanguageMode);
+        Assert.False(channel.AskWhatWasPutOff());
+    }
+
+    /// <summary>What the endpoint allows decides how a line is sent, so it is known before the first one is.</summary>
+    [Fact]
+    public async Task WhatWasPutOff_IsAskedBeforeATypedCommandRuns()
+    {
+        using var running = System.Management.Automation.PowerShell.Create();
+        _host.StillRuns = running;
+        var channel = await OpenRunningAsync();
+        using var sm = new SessionManagerInstance(Guid.NewGuid().ToString("N"), "client-1", channel, Uri);
+        Assert.Null(channel.Endpoint.PsVersion);
+
+        var knownBy = new List<bool>();
+        await sm.ExecuteAsync("'typed'", _ => knownBy.Add(channel.Endpoint.PsVersion is not null),
+            _ => knownBy.Add(channel.Endpoint.PsVersion is not null), _ => { }).WaitAsync(TestTimeouts.Hang);
+
+        Assert.NotEmpty(knownBy);
+        Assert.DoesNotContain(false, knownBy);
+        Assert.Equal(channel.Endpoint.PsVersion, sm.ShellConfig.ShellVersion);
+    }
+
+    /// <summary>A session found by its id, with the command of <see cref="FakeRemoteHost.StillRuns"/> in it.</summary>
+    private Task<PsRemoteChannel> OpenRunningAsync() => PsRemoteChannel.OpenAsync(
+        (BeagleTerm.Pty.Transport.PsRemoteTransportConfig)BeagleTerm.Pty.Transport.TransportConfig.Parse(Uri)!,
+        null, "x", Guid.NewGuid(), _host.Dialer, CancellationToken.None);
+
     /// <summary>The user ended the session: nothing is left on the host to look for.</summary>
     [Fact]
     public async Task ASessionTheUserEnded_IsForgotten()

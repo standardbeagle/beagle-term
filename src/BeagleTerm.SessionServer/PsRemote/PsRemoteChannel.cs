@@ -356,15 +356,16 @@ internal sealed class PsRemoteChannel : IDisposable
     /// Asks the session what it is, if that was put off because a command ran in it when it was found. The caller holds the
     /// session's exec gate, and no command runs. True when <see cref="Endpoint"/> was read now.
     /// </summary>
-    internal bool AskWhatWasPutOff() => _endpointUnasked && !_waiting && !LinkDown && AskEndpoint();
+    internal bool AskWhatWasPutOff() => _endpointUnasked && !_waiting
+        && Host.GetRunspace().RunspaceStateInfo.State == RunspaceState.Opened && AskEndpoint();
 
-    /// <summary>Reads <see cref="Endpoint"/>. False when the link went meanwhile: that says nothing of the endpoint.</summary>
+    /// <summary>Reads <see cref="Endpoint"/>. False when no answer came: what was known stays, and it is asked again.</summary>
     private bool AskEndpoint()
     {
         var host = Host;
-        var endpoint = ProbeEndpoint(host, Config);
-        _endpointUnasked = LinkDown;
-        if (_endpointUnasked) return false;
+        var answer = ProbeEndpoint(host, Config);
+        _endpointUnasked = answer is null;
+        if (answer is not { } endpoint) return false;
         // From here on nothing sent to a commands-only endpoint is a script (PsRemoteCommandLine).
         host.CommandsOnlyFor = endpoint.CommandsOnly ? Config.HostLabel : null;
         Endpoint = endpoint;
@@ -377,8 +378,10 @@ internal sealed class PsRemoteChannel : IDisposable
     /// command that reports its language mode, so the probe is a script, and NoLanguage refuses it at
     /// parse time — before anything runs, leaving the session as it was (the SDK's own
     /// RemoteSessionStateProxy tells NoLanguage apart the same way). Refused means commands only.
+    /// Null when the question did not get there or its answer not back (the link is going or coming back, by
+    /// <see cref="RecoverAsync"/> without the exec gate): that says nothing of the endpoint.
     /// </summary>
-    private static PsRemoteEndpoint ProbeEndpoint(PowerShellHost host, PsRemoteTransportConfig config)
+    private static PsRemoteEndpoint? ProbeEndpoint(PowerShellHost host, PsRemoteTransportConfig config)
     {
         try
         {
@@ -403,11 +406,16 @@ internal sealed class PsRemoteChannel : IDisposable
                 Read("Language"),
                 PsRemoteTerminalBlock.WindowsBuild(Read("BuildVersion"), Read("OS")));
         }
-        catch
+        catch (RuntimeException ex) when (ex is not (PSRemotingTransportException or PSRemotingDataStructureException or PipelineStoppedException))
         {
             // A restricted endpoint may refuse scripts outright: the session still works for the
             // commands it does allow, so this is not a connect failure.
             return UnknownEndpoint(config, "Restricted");
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"psremote: {config.HostLabel} did not say what its endpoint is ({ex.GetType().Name}); it is asked again before the next command", "psremote");
+            return null;
         }
     }
 
