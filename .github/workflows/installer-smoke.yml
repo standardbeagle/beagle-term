@@ -326,6 +326,12 @@ jobs:
             if ($copies.Count -ne 1) { throw "expected one ping, there are $($copies.Count): $($copies | Select-Object ProcessId, CreationDate, CommandLine | Out-String)" }
             "the desktop and the program from before the upgrade are still there, on session server $($daemon.version)"
           }
+          # The package brings its own .NET: neither the window nor its session server may load an installed one, which this
+          # machine has and a user's may not.
+          $ours = @(Get-Process BeagleTerm, BeagleTerm.SessionServer -ErrorAction SilentlyContinue)
+          if (-not ($ours.Name -eq 'BeagleTerm.SessionServer')) { throw 'the session server does not run as BeagleTerm.SessionServer.exe' }
+          $installed = @($ours.Modules.FileName | Where-Object { $_ -match '\\dotnet\\(shared|host)\\' } | Sort-Object -Unique)
+          if ($installed) { throw "the installed app runs on this machine's .NET: $($installed -join ', ')" }
           "app running (pid $($app.Id)), window '$($app.MainWindowTitle)', session server reachable"
 
       # "Restart to update" in the app: Velopack's Update.exe replaces the install directory while the session server runs from
@@ -347,7 +353,7 @@ jobs:
           # The app asks the server's loaded files where it runs from (InstallHolders): they must say so for a real one.
           $server = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'BeagleTerm\.SessionServer' -and $_.CommandLine -match '--local' }
           if (@($server).Count -ne 1) { throw "expected one session server: $($server | Select-Object ProcessId, CommandLine | Out-String)" }
-          $dir = if ($server.CommandLine -match '([A-Za-z]:[^"]*)\\BeagleTerm\.SessionServer\.dll') { $Matches[1] -replace '^.* (?=[A-Za-z]:\\)' } else { throw "no folder in: $($server.CommandLine)" }
+          $dir = if ($server.CommandLine -match '([A-Za-z]:[^"]*)\\BeagleTerm\.SessionServer\.(dll|exe)') { $Matches[1] -replace '^.* (?=[A-Za-z]:\\)' } else { throw "no folder in: $($server.CommandLine)" }
           $files = (Get-Process -Id $server.ProcessId).Modules.FileName
           if ($dir -like "$root*") { throw "the session server runs from the install directory: $dir" }
           if (-not ($files -like "$dir\*")) { throw "none of the session server's loaded files is in $dir, where it runs from" }
