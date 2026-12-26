@@ -96,4 +96,7 @@ sealed class DiskNoticeDriver : IScenarioDriver, IFleetDiskNoticesHost
         return true;
     }
     public void Withdraw(string ownerProcessId, string questionId) => _open.RemoveAll(q => q.Id == questionId);
+    // With a fixer: DiskFixerDriver.
+    public (FleetFixer? Fixer, string? Problem) Fixer() => (null, null);
+    public Task<int>? StartFixer(FleetFixer fixer, string finding) => null;
 }
