@@ -149,7 +149,11 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
     }
 
     private void OnManagerBootstrapFailed(object? sender, WorkspaceBootstrapFailedEventArgs e)
-        => _ = RunBackgroundDoctorAsync(e.Key, e.Config);
+    {
+        // Nothing failed there: the user has not said yet whether the session server may be sent.
+        if (e.Exception is ConnectionFailedException { Setup.Kind: HostSetupKind.FirstInstall }) return;
+        _ = RunBackgroundDoctorAsync(e.Key, e.Config);
+    }
 
     /// <summary>
     /// Background diagnostics after a failed bootstrap: single-flight per key with a cooldown

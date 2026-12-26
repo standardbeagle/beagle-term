@@ -115,7 +115,7 @@ retry, or an item's terminal exiting. Ticks never overlap.
    upgrade hands terminals over and keeps their ids. It is never re-run on its own, since it may have
    done half its work.
 2. **Running cap.** While fewer than `MaxRunning` items hold a slot, the loop considers the next item. A
-   `starting` or `running` item holds one, unless its agent has finished and waits for the user (§5.2). `BEAGLE_BACKLOG_MAX_RUNNING` sets the cap; the default is 2 (open decision 2). Threads of `/claude` chats hold slots of the same count (`docs/design/chat-threads.md` §3.8).
+   `starting` or `running` item holds one, unless its agent has finished and waits for the user (§5.2). `max-running "3"` in the host's `backlog.kdl` (READY.md, "Items of an older build") sets the cap, from the daemon's next start; without it `BEAGLE_BACKLOG_MAX_RUNNING` does, and the default is 2 (open decision 2). Threads of `/claude` chats hold slots of the same count (`docs/design/chat-threads.md` §3.8).
 3. **Capacity.** Ask the provider about that item: `IBacklogCapacity.Check(item)` returns `free`, `full`
    (with a sentence) or `unknown`. `full` stops the tick, and the head waits with `waitingFor: capacity`.
 4. **Book, then start.** Book the room with `AcquireAsync` (bounded to 2 minutes), mark the item
@@ -651,7 +651,7 @@ A plan answers with `order`, a short text that names the queued items' places. A
    nothing of this host (§5.2): it has finished (added 2026-12-22: finished agents held every slot for a day), or it has
    waited for the user or for work elsewhere for a while (added 2026-12-24). A capacity
    provider's booking still ends with the terminal.
-2. **Default running cap with no capacity provider:** 2 per host (`BEAGLE_BACKLOG_MAX_RUNNING`).
+2. **Default running cap with no capacity provider:** 2 per host (`max-running` in `backlog.kdl`).
 3. **Scope:** one backlog per host. A cross-host "next free host" dispatcher can come later, on the same
    seam.
 4. **Who may pause, remove and reorder:** any client, agents included.

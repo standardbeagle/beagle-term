@@ -708,6 +708,38 @@ public abstract class RemoteConnectionBase : ISessionBridge
     private static StagedDeploy.Report SetupFailure(HostSetupProblem problem) =>
         new(null, "preflight", problem.Reason, null, null, null, null, [], problem);
 
+    /// <summary>
+    /// Whether the session server may be sent to a host that has none. Set by the manager, which knows what the user
+    /// chose (<see cref="ISessionBridgeManager.SetInstallAllowed"/>); null outside a managed connect, whose caller
+    /// asked for the deploy itself. Only a transport that writes on somebody else's computer asks
+    /// (<see cref="AsksBeforeFirstInstall"/>).
+    /// </summary>
+    internal Func<bool>? MayInstall { get; set; }
+
+    /// <summary>Whether a first install waits for the user: SSH does, a distro of this computer does not.</summary>
+    private protected virtual bool AsksBeforeFirstInstall => false;
+
+    /// <summary>What a first install would send, in megabytes; null when that is not known before it is packed.</summary>
+    private protected virtual long? InstallSizeMb(SelectedServer server) => null;
+
+    /// <summary>
+    /// Stops a connect that would put the session server on a host for the first time and that nobody agreed to. Runs
+    /// before the deploy lock, so nothing has been written there. What the host lacks is said first: a question about
+    /// a server that could not run there would be answered for nothing. No wait on a person: the connect ends, and the
+    /// user's yes starts another.
+    /// </summary>
+    private async Task RequireInstallAllowedAsync(SelectedServer server, DeploymentDecision decision, BootstrapProbe probe, CancellationToken ct)
+    {
+        if (!AsksBeforeFirstInstall || !decision.NeedsDeploy) return;
+        if (probe.BinaryExists || probe.SocketRunning || probe.DaemonProcessAlive) return;
+        if (MayInstall is not { } allowed || allowed()) return;
+
+        if ((await PreflightHostAsync(readOnly: true, ct).ConfigureAwait(false)).Problem is { } problem)
+            throw SetupNeeded(problem, "asked before the first install", DeployStage);
+        LogBridge($"{Host}: no session server there yet, and nobody agreed to send one: nothing was written");
+        throw SetupNeeded(HostSetup.FirstInstall(HostConfig, InstallSizeMb(server)), "first install not agreed to", DeployStage);
+    }
+
     /// <summary>The progress stage the deploy steps report under.</summary>
     private protected virtual string DeployStage => "bootstrap:deploy";
 
@@ -772,6 +804,8 @@ public abstract class RemoteConnectionBase : ISessionBridge
 
         if (decision.IsNoOp)
             return; // one probe, nothing else
+
+        await RequireInstallAllowedAsync(server, decision, probe, ct).ConfigureAwait(false);
 
         // A newer build is available but the daemon is SERVING. Restarting it ends every PTY
         // session and agent chat it holds, so the user decides — not the version comparison. The

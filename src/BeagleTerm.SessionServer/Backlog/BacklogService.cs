@@ -104,7 +104,7 @@ internal sealed partial class BacklogService : IDisposable
         PlansFirst = plansFirst;
         _time = time ?? TimeProvider.System;
         _bornAt = Now;
-        MaxRunning = Math.Max(1, maxRunning ?? MaxRunningFromEnvironment());
+        MaxRunning = Math.Max(1, maxRunning ?? DefaultMaxRunning);
         RequeueInterrupted();
     }
 
@@ -123,10 +123,7 @@ internal sealed partial class BacklogService : IDisposable
         return interrupted;
     }
 
-    internal static int MaxRunningFromEnvironment() =>
-        int.TryParse(Environment.GetEnvironmentVariable("BEAGLE_BACKLOG_MAX_RUNNING"), out var n) && n > 0 ? Math.Min(n, 64) : DefaultMaxRunning;
-
-    /// <summary>The most agents starting or running at once, items and chat threads together, whatever a provider says (<c>BEAGLE_BACKLOG_MAX_RUNNING</c>).</summary>
+    /// <summary>The most agents starting or running at once, items and chat threads together, whatever a provider says (<see cref="BacklogSettings"/>).</summary>
     public int MaxRunning { get; set; }
 
     public BacklogStore Store => _store;

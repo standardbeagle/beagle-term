@@ -12,10 +12,21 @@ vi.mock('./session-manager.svelte', () => ({
 }));
 vi.mock('./connection.svelte', () => ({
   LOCAL_CONNECTION_KEY: 'local',
-  processConnectionKey: (p: { source?: { uri?: string } }) => (p.source?.uri ? p.source.uri.replace(/^\w+:\/\//, '') : 'local'),
-  connectionStore: { cancelConnect: vi.fn() }
+  processConnectionKey: (p: { source?: { uri?: string } }) => (p.source?.uri ? p.source.uri.replace(/^\w+:\/\//, '') + install.port : 'local'),
+  connectionStore: {
+    cancelConnect: vi.fn(),
+    isInstalling: () => install.sending,
+    canStopInstall: () => install.stage !== 'bootstrap:start',
+    getConnectionState: () => ({ stage: install.stage, stageMessage: 'Uploading' })
+  }
 }));
-vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast: vi.fn() } }));
+const install = vi.hoisted(() => ({ sending: false, stage: 'bootstrap:upload', port: '', answers: [] as unknown[][], retry: () => {} }));
+vi.mock('../utils/first-install', () => ({
+  sendHelper: async (key: string, label: string, retry: () => void) => { install.answers.push(['send', key, label]); install.retry = retry; },
+  plainInstead: async (key: string, label: string) => { install.answers.push(['plain', key, label]); }
+}));
+const showToast = vi.hoisted(() => vi.fn());
+vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast } }));
 vi.mock('../utils/host-name', () => ({ hostLabelOf: (key: string) => (key === 'local' ? 'This PC' : key) }));
 const desk = vi.hoisted(() => ({ cli: null as unknown, input: '', failed: [] as unknown[][], folded: [] as unknown[][] }));
 vi.mock('./desktop.svelte', () => ({
@@ -29,7 +40,7 @@ vi.mock('./desktop.svelte', () => ({
   }
 }));
 
-import { addMachineTo, backToMachine, connectFailedActs, connectLineOf, editConnect, foldShell } from './console-add';
+import { addMachineTo, backToMachine, connectFailedActs, connectLineOf, editConnect, firstInstallNow, foldShell, plainInsteadOf, sendHelperTo } from './console-add';
 import { consoleStore, type OtherMachine } from './console.svelte';
 import type { DesktopProcess } from '../types/desktop';
 import type { ConnectFailed } from '../types/terminal';
@@ -53,6 +64,8 @@ beforeEach(() => {
   desk.folded = [];
   daemon = { hosts: [{ hostKey: 'local', number: 1 }], target: 'local' };
   onTarget = undefined;
+  Object.assign(install, { sending: false, stage: 'bootstrap:upload', port: '', answers: [] });
+  showToast.mockReset();
   createSessionManager.mockReset();
   tryRequest.mockReset();
   tryRequest.mockImplementation(async (method: string, p: Record<string, any>) => {
@@ -92,6 +105,69 @@ async function addDead(): Promise<() => Promise<void>> {
 }
 const entry = () => desk.failed[0]?.[2] as string;
 const failure = () => desk.failed[0]?.[3] as ConnectFailed;
+
+describe('a machine without the session server', () => {
+  const SETUP = { kind: 'firstinstall', reason: 'r', sizeMb: 71 };
+  const refused = () => Object.assign(new Error('needs setup'), { payload: { setup: SETUP } });
+
+  it('is asked about in its entry, as a question and not as a failure', async () => {
+    const onFailed = vi.fn();
+    createSessionManager.mockRejectedValueOnce(refused());
+    await addMachineTo(cli, DEAD, { onFailed });
+    await settled();
+    expect(onFailed).not.toHaveBeenCalled(); // the Host box would open the connection test
+    expect(showToast).not.toHaveBeenCalled();
+    expect(entry()).toBe('Not connected: helper not installed. The next command runs on This PC.');
+    expect(firstInstallNow(failure())).toEqual({ asks: SETUP });
+  });
+
+  it('shows the sending after a yes, offers plain SSH until the helper is placed, and then asks again', async () => {
+    createSessionManager.mockRejectedValueOnce(refused());
+    await addMachineTo(cli, DEAD);
+    await settled();
+    await sendHelperTo(failure());
+    createSessionManager.mockImplementationOnce(() => new Promise(() => {}));
+    install.sending = true;
+    install.retry();
+    await settled();
+    expect(firstInstallNow(failure())).toEqual({ sending: 'Uploading', canSwitch: true });
+    install.stage = 'bootstrap:start';
+    expect(firstInstallNow(failure())).toMatchObject({ canSwitch: false });
+
+    await plainInsteadOf(failure());
+    expect(install.answers).toEqual([['send', 'me@dead', 'me@dead'], ['plain', 'me@dead', 'me@dead']]);
+    expect(showToast).not.toHaveBeenCalled(); // the user ended that connect
+    expect(firstInstallNow(failure())).toEqual({ asks: SETUP });
+  });
+
+  it('stays one machine when the refusal taught the page its full key', async () => {
+    createSessionManager.mockRejectedValueOnce(refused());
+    await addMachineTo(cli, DEAD);
+    await settled();
+    install.port = ':22'; // what learnConnectionKey does with the backend's answer
+    await sendHelperTo(failure());
+    createSessionManager.mockImplementationOnce(() => new Promise(() => {}));
+    install.sending = true;
+    install.retry();
+    await settled();
+    expect(install.answers).toEqual([['send', 'me@dead:22', 'me@dead']]);
+    expect(consoleStore.machinesOf(cli).map((m) => m.hostKey)).toEqual(['local', 'me@dead']);
+    expect(firstInstallNow(failure())).toEqual({ sending: 'Uploading', canSwitch: true });
+  });
+
+  it('leaves a connect that broke off after the yes to its own entry', async () => {
+    createSessionManager.mockRejectedValueOnce(refused());
+    await addMachineTo(cli, DEAD);
+    await settled();
+    await sendHelperTo(failure());
+    createSessionManager.mockRejectedValueOnce(new Error(REASON));
+    install.retry();
+    await settled();
+    expect(firstInstallNow(failure())).toBeNull();
+    expect(desk.failed).toHaveLength(2);
+    expect(showToast).toHaveBeenCalledOnce();
+  });
+});
 
 describe('a machine that could not be connected', () => {
   it('gives the line back to the machine it was on and says the reason', async () => {

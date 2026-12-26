@@ -24,14 +24,19 @@ export function installOnHost(
   return true;
 }
 
+/** The user's own `ssh` to a host, as a terminal of THIS computer on a desktop of its own: nothing is sent to the host. */
+export function openPlainSsh(label: string, terminal: readonly string[]): void {
+  const [program, ...args] = terminal;
+  desktopStore.createPtyProcess(desktopStore.createDesktop(label), program, args, undefined, { name: label });
+}
+
 /**
  * What works on a Windows computer, on a desktop of its own: its login shell through `ssh`, as a terminal of THIS
  * computer (so closing the window does not end it), or a PowerShell remoting session.
  */
 export function openWindowsHost(how: 'ssh' | 'psremote', label: string, setup: Pick<HostSetup, 'terminal' | 'psRemoteUri'>): void {
   if (how === 'ssh' && setup.terminal?.length) {
-    const [program, ...args] = setup.terminal;
-    desktopStore.createPtyProcess(desktopStore.createDesktop(label), program, args, undefined, { name: label });
+    openPlainSsh(label, setup.terminal);
   } else if (how === 'psremote' && setup.psRemoteUri) {
     desktopStore.createAndConnectProcess(desktopStore.createDesktop(label), 'psremote', setup.psRemoteUri, label, { byUser: true });
   }

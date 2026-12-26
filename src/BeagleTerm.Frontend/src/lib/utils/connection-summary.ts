@@ -31,6 +31,8 @@ import {
 import { hostLabelOf } from './host-name';
 export { hostLabelOf };
 import { installOnHost, openWindowsHost } from './host-install';
+import { plainInstead, sendHelper } from './first-install';
+import { isFirstInstall, TEXT } from './first-install-text';
 
 // --- Sentences -----------------------------------------------------------------------------------
 
@@ -97,6 +99,7 @@ export function hostPhrases(label: string, f: HostFacts): string[] {
     case 'disconnected':
       return [`${label} unreachable`, 'sessions kept'];
     case 'failed': {
+      if (f.failureReason === 'hostsetupneeded' && isFirstInstall(f.setup)) return [`${label}: ${TEXT.phrase}`];
       if (f.failureReason === 'hostsetupneeded')
         return [`${label} needs setup`, ...(f.setup?.reason ? [f.setup.reason] : []), 'sessions kept'];
       if (f.failureReason === 'cancelled') return [`Connecting to ${label} was cancelled`, 'sessions kept'];
@@ -117,7 +120,7 @@ function lowerFirst(s: string): string {
 
 // --- Acts ----------------------------------------------------------------------------------------
 
-export type HostActName = 'reconnect' | 'reconnect-now' | 'cancel' | 'diagnose' | 'new-desktop' | 'disconnect' | 'connect' | 'copy-command' | 'install' | 'open-ssh' | 'open-psremote';
+export type HostActName = 'reconnect' | 'reconnect-now' | 'cancel' | 'diagnose' | 'new-desktop' | 'disconnect' | 'connect' | 'copy-command' | 'install' | 'open-ssh' | 'open-psremote' | 'send-helper' | 'plain-ssh';
 
 export interface HostActButton {
   act: HostActName;
@@ -174,6 +177,13 @@ export function hostNote(label: string, f: HostFacts | undefined, view?: HostAct
         acts: [{ act: 'reconnect-now', label: 'Reconnect now' }, { act: 'cancel', label: f.away ? 'Stop trying' : 'Cancel' }]
       };
     default:
+      // Nothing is wrong: the user has not said yet how to connect. Two answers, neither of them the default act.
+      if (f.failureReason === 'hostsetupneeded' && isFirstInstall(f.setup)) {
+        return {
+          phrases, message, tone: 'warn',
+          acts: [{ act: 'send-helper', label: TEXT.send }, { act: 'plain-ssh', label: TEXT.plain }]
+        };
+      }
       // A Windows computer: nothing to install or to try again, so what works there comes first.
       if (f.failureReason === 'hostsetupneeded' && f.setup?.kind === 'windowshost') {
         return {
@@ -208,6 +218,9 @@ export function hostNote(label: string, f: HostFacts | undefined, view?: HostAct
   }
 }
 
+/** Enter on this note answers nothing by itself: the user picks one of its acts. */
+export const asksFirst = (note: HostNote): boolean => note.acts[0]?.act === 'send-helper';
+
 const ENTER_VERB: Record<HostActName, string> = {
   reconnect: 'reconnect',
   'reconnect-now': 'reconnect now',
@@ -219,7 +232,10 @@ const ENTER_VERB: Record<HostActName, string> = {
   'copy-command': 'copy the command',
   install: 'install it',
   'open-ssh': 'open a plain SSH terminal',
-  'open-psremote': 'use PowerShell remoting'
+  'open-psremote': 'use PowerShell remoting',
+  // Enter opens the menu with both answers (asksFirst): it never gives one.
+  'send-helper': 'choose how to connect',
+  'plain-ssh': 'open a plain SSH terminal'
 };
 
 /** "Reconnecting to prod-db, try 3 of 5. Enter to reconnect now; menu for more." (§5.3) */
@@ -665,6 +681,12 @@ export function performHostAct(act: HostActName, key: string, ctx: HostActContex
       if (setup) openWindowsHost(act === 'open-ssh' ? 'ssh' : 'psremote', ctx.label ?? hostLabelOf(key), setup);
       return;
     }
+    case 'send-helper':
+      void sendHelper(key, ctx.label ?? hostLabelOf(key), () => void acts.reconnectHost(key, prefer));
+      return;
+    case 'plain-ssh':
+      void plainInstead(key, ctx.label ?? hostLabelOf(key));
+      return;
     case 'disconnect': {
       if (ctx.confirm && !ctx.confirm(disconnectQuestion(ctx.label ?? hostLabelOf(key)))) return;
       void acts.disconnectHost(key);

@@ -216,7 +216,7 @@ public class UiActionRpcTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(dir, "good.json"), """{"id":"good","title":"Good","targets":["palette"],"command":["true"]}""");
 
         var list = NewStore(UiActionBundled.For("bctl")).List();
-        Assert.Equal(["new-agent-here", "remove-worktree", "good"], list.Select(x => x.Id).ToArray());
+        Assert.Equal(["new-agent-here", "remove-worktree", "start-agent", "good"], list.Select(x => x.Id).ToArray());
         Assert.Equal("bctl", list[0].Command[0]);
     }
 

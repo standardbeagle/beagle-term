@@ -131,6 +131,20 @@ BEAGLE_PUSH_MAIN_URL="$work/nowhere" push "$branch" --allow-older || fail "--all
 [ "$(grep -c 'could not fetch main' "$out")" = 1 ] || fail "main was not asked exactly once"
 ok "a commit the checkout does not know is looked for in main once; still unknown is refused"
 
+# --- a shallow checkout: the installed commit lies before its boundary ---------------------------------------
+cp -r "$repo" "$work/repo-full"
+rm -rf "$repo/.git"
+git clone -q --bare --depth 1 "file://$upstream" "$repo/.git"
+git -C "$repo" config core.bare false
+git -C "$repo" remote remove origin
+[ "$(git -C "$repo" rev-parse --is-shallow-repository)" = true ] || fail "the checkout is not shallow"
+installed "$old"
+push "$new" || fail "a newer build from a shallow checkout was refused"
+now_installed "$new" "a push from a shallow checkout"
+rm -rf "$repo"
+mv "$work/repo-full" "$repo"
+ok "a shallow checkout gets the history it needs to compare"
+
 # --- branches and uncommitted changes ---------------------------------------------------------------------
 installed "$old"
 git -C "$repo" fetch -q "$upstream" topic

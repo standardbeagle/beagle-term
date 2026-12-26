@@ -37,7 +37,7 @@
 
   const shown = $derived(() => {
     const ordered = target ? [target, ...machines.filter((m) => m.hostKey !== target.hostKey)] : machines;
-    return { labels: ordered.slice(0, 3).map((m) => m.label), more: Math.max(0, ordered.length - 3) };
+    return { machines: ordered.slice(0, 3), more: Math.max(0, ordered.length - 3) };
   });
 
   /** The count is what the daemon last said: without a link to it, it is old news and reads as such. */
@@ -117,7 +117,7 @@
 <div class="console-header" class:tiny={room.tiny} class:stale={linkDown} data-testid="console-header" bind:this={headerEl} bind:clientWidth={width}>
   <!-- The shell's own header (its title template, #450) names the console; this row carries its machines, counts and ⋯. -->
   {#if !room.tiny || live === 0}
-    {#each shown().labels as label, i (label)}{#if i > 0}<span class="sep">·</span>{/if}<span class="machine" title={label}>{label}</span>{/each}
+    {#each shown().machines as m, i (m.hostKey)}{#if i > 0}<span class="sep">·</span>{/if}<span class="machine" title={m.label}>{m.label}</span>{/each}
     {#if shown().more > 0}<span class="sep">·</span><span class="machine">+{shown().more} machines</span>{/if}
     {#if live > 0}<span class="sep">·</span>{/if}
   {/if}
