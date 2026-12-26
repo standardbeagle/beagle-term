@@ -593,6 +593,78 @@ describe('Apply in GitHistoryWidget', () => {
   });
 });
 
+describe('suggested clean-up', () => {
+  const D = 'd'.repeat(40);
+  const messy: [string, string][] = [[A, 'Add filter'], [B, 'Sort list'], [C, 'fixup! Add filter'], [D, 'fixup! Sort list']];
+  const cards = () => [...host!.querySelectorAll('.suggestions li')];
+
+  it('changes nothing by itself, and puts one in the draft', async () => {
+    const h = fakeHost(messy);
+    render(h);
+    expect(cards()).toHaveLength(2);
+    expect(h.calls).toEqual([]);
+    cards()[0].querySelector('button')!.click();
+    await settled();
+    expect(h.state.versions.at(-1)).toMatchObject({ name: 'Folded “fixup! Add filter” into “Add filter”', steps: [[A, C], [B], [D]] });
+    expect((document.activeElement as HTMLElement).dataset.hash).toBe(A);
+    expect(cards()).toHaveLength(1);
+    button('Undo').click();
+    await settled();
+    expect(cards()).toHaveLength(2);
+  });
+
+  it('goes to the first with A, and takes all with Shift+A as one change', async () => {
+    const h = fakeHost(messy);
+    render(h);
+    await tick();
+    after()[0].focus();
+    press('a');
+    expect(document.activeElement).toBe(cards()[0].querySelector('button'));
+    press('A', { shiftKey: true });
+    await settled();
+    expect(h.state.versions).toHaveLength(1);
+    expect(h.state.versions[0]).toMatchObject({ name: 'Took 2 suggested folds', steps: [[A, C], [B, D]] });
+    expect(host!.querySelector('.suggestions')).toBeNull();
+  });
+
+  it('waits while a message is being written', async () => {
+    const h = fakeHost(messy);
+    render(h);
+    await tick();
+    after()[3].focus();
+    press('r');
+    await tick();
+    expect(cards()[0].querySelector('button')!.disabled).toBe(true);
+    after()[0].focus();
+    press('A', { shiftKey: true });
+    press('s');
+    await tick();
+    expect(h.calls).toEqual([]);
+    button('Cancel').click();
+    await tick();
+    expect(cards()[0].querySelector('button')!.disabled).toBe(false);
+  });
+
+  it('ends choosing a commit to fold into, and shows only the first few', async () => {
+    const many = [...messy, ...['1', '2'].map((c): [string, string] => [c.repeat(40), 'fixup! Sort list'])];
+    const h = fakeHost(many);
+    render(h);
+    await tick();
+    expect(cards()).toHaveLength(3);
+    button('Show all 4').click();
+    await tick();
+    expect(cards()).toHaveLength(4);
+    after()[0].focus();
+    press('F', { shiftKey: true });
+    await tick();
+    cards()[0].querySelector('button')!.click();
+    await settled();
+    press('Enter');
+    await settled();
+    expect(h.state.versions).toHaveLength(1);
+  });
+});
+
 describe('answering a conflict', () => {
   const question = {
     path: 'src/list.ts', base: A, belowHash: B, commitHash: C, canAnswer: true,
