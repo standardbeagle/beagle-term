@@ -418,21 +418,30 @@ jobs:
 
       # vstest on the built assembly: `dotnet test` on the project would look for obj/, which is not shared. Two processes, the
       # gate's tests and the rest, as the one job had: see test-shards.ps1. The second runs whatever the first did.
+      # A few failed tests run again at once, each in a process of its own: what then passes is a flake, and the step after this one says so
+      # (rerun-failed-tests.ps1 has the rule).
       - name: Run the shard
         id: tests
         timeout-minutes: 40
         run: |
-          $failed = 0
+          $results = "$env:GITHUB_WORKSPACE/test-results"; $trx = @(); $codes = @()
           foreach ($part in 'gate', 'rest') {
             ./scripts/ci/test-shards.ps1 -Shard ${{ matrix.shard }} -Part $part -Settings "$env:RUNNER_TEMP/$part.runsettings"
             dotnet test tests/BeagleTerm.Tests/bin/Debug/net10.0/BeagleTerm.Tests.dll `
               --settings "$env:RUNNER_TEMP/$part.runsettings" `
               --blame-hang-timeout 4m --blame-hang-dump-type none `
               --logger "trx;LogFileName=shard-${{ matrix.shard }}-$part.trx" `
-              --results-directory "$env:GITHUB_WORKSPACE/test-results"
-            if ($LASTEXITCODE -ne 0) { $failed = $LASTEXITCODE }
+              --results-directory $results
+            $codes += $LASTEXITCODE; $trx += "$results/shard-${{ matrix.shard }}-$part.trx"
           }
-          exit $failed
+          ./scripts/ci/rerun-failed-tests.ps1 -Trx $trx -ExitCode $codes -Dll tests/BeagleTerm.Tests/bin/Debug/net10.0/BeagleTerm.Tests.dll -Results $results
+          exit $LASTEXITCODE
+
+      # The merge queue looks for this step by its name (merge-batch.py, RETRIED_STEP) and records what it says as flakes. Red when it
+      # cannot say every one, so none passes unheard.
+      - name: Tests that passed when run again
+        if: ${{ always() && steps.tests.outputs.flakes }}
+        run: ./scripts/ci/rerun-failed-tests.ps1 -Record -Expect ${{ steps.tests.outputs.flakes }} -Results "$env:GITHUB_WORKSPACE/test-results" -Job 'test shard ${{ matrix.shard }}'
 
       # Only what this job's own tests wrote: a job that ends in "Set up runner" (no room on the machine) skips the checkout that
       # empties the workspace, and always() alone then takes the results an earlier job left there (batch 150, 2026-12-25).
@@ -540,14 +549,22 @@ jobs:
       - name: Run the rest of the suite
         id: tests
         timeout-minutes: 20
+        run: |
+          rc=0
+          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj -c Debug -p:SkipFrontend=true \
+            --filter "((Category!=Live&Category!=Perf)&(Category=SshIntegration|Category=Integration|FullyQualifiedName~.Integration.|FullyQualifiedName~.SessionServer.|FullyQualifiedName~.Acp.|FullyQualifiedName~.PowerShell.Git.|FullyQualifiedName~ExecuteAsync_AddsToHistory))|FullyQualifiedName~ServerDeploymentSqlitePackagingTests.EmbeddedLinuxLayout_ContainsManagedProviderAndNativeSqliteAsset" \
+            --blame-hang-timeout 4m --blame-hang-dump-type none \
+            --logger "trx;LogFileName=linux-integration-results.trx" \
+            --results-directory "$GITHUB_WORKSPACE/test-results" || rc=$?
+          # as in test-shard
+          pwsh -NoProfile -NonInteractive -File scripts/ci/rerun-failed-tests.ps1 -Trx "$GITHUB_WORKSPACE/test-results/linux-integration-results.trx" \
+            -ExitCode "$rc" -Dll tests/BeagleTerm.Tests/bin/Debug/net10.0/BeagleTerm.Tests.dll -Results "$GITHUB_WORKSPACE/test-results"
+
+      - name: Tests that passed when run again     # as in test-shard
+        if: ${{ always() && steps.tests.outputs.flakes }}
         run: >
-          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
-          -c Debug
-          -p:SkipFrontend=true
-          --filter "((Category!=Live&Category!=Perf)&(Category=SshIntegration|Category=Integration|FullyQualifiedName~.Integration.|FullyQualifiedName~.SessionServer.|FullyQualifiedName~.Acp.|FullyQualifiedName~.PowerShell.Git.|FullyQualifiedName~ExecuteAsync_AddsToHistory))|FullyQualifiedName~ServerDeploymentSqlitePackagingTests.EmbeddedLinuxLayout_ContainsManagedProviderAndNativeSqliteAsset"
-          --blame-hang-timeout 4m --blame-hang-dump-type none
-          --logger "trx;LogFileName=linux-integration-results.trx"
-          --results-directory ${{ github.workspace }}/test-results
+          pwsh -NoProfile -NonInteractive -File scripts/ci/rerun-failed-tests.ps1 -Record -Expect ${{ steps.tests.outputs.flakes }}
+          -Results "$GITHUB_WORKSPACE/test-results" -Job 'test (linux integration)'
 
       - name: Upload test results
         if: ${{ always() && steps.tests.outcome != 'skipped' }}     # as in test-shard

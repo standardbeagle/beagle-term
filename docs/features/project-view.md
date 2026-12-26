@@ -193,7 +193,9 @@ terminal that has it in hand. Without one, nobody on this host has.
   waiting. A prompt on the screen counts beside a card, because answering the card does not answer the prompt.
 - **A plan's questions are one wait**, answered together in their item. An item the user put back, or whose plan is being
   written again, asks nothing. Nor does any on a host that starts items without a plan.
-- **What the user put away stays away**: a dismissed notice, a cleared wait, an ignored terminal.
+- **What the user put away stays away**: a dismissed notice, a question cleared or marked read without an answer, a cleared
+  wait, an ignored terminal. The terminal that asked such a question is not listed in its place, unless it stops at a prompt or
+  says itself that it waits for something that came up later. A guess read off its screen does not count: it may be of the same question.
 - **Empty is an answer.** Drafts, running checks and pull requests in the merge queue are in neither list.
 - **An agent's notice is the user's only when it asks**: a question, a title, summary or last line that ends on a question
   mark, or `--demand decide`. Kind `action` alone, or calling itself blocked, makes it an agent's.
@@ -204,10 +206,14 @@ terminal that has it in hand. Without one, nobody on this host has.
   open than were read, so there may be more. `terminalsNotPlaced` is as in `project.work`.
 - For one project, `needsYou` holds what stands in it and what waits in a terminal that is on one of its pieces, even
   after that terminal moved elsewhere. Such a wait is counted in both projects, and once for the host.
-- **One count in the window.** The bar's "need you" and the planning pages show the same list (`utils/needs-you-list.ts`):
+- **One count in the window.** The bar's "need you", the planning pages, the Inbox with its badge and Ctrl+Alt+J go by the same
+  list (`utils/needs-you-list.ts`; its rows in the Inbox: `utils/inbox-needs.ts`):
   each host's `needsYou`, asked as `plan:attention` every 15 seconds and a second after a card, an answer or a prompt is
   pushed. The window adds its own dialogs, a chat panel's question, a terminal another window holds, a question that came up
-  since the host was last asked, and what it sees itself of a host without this method. A question it saw answered goes at once.
+  since the host was last asked, and what it sees itself of a host without this method. A question it saw answered or put away
+  goes at once, and an older answer does not bring it back ([its states](../states/needs-you-one-list.md)). A message that wants
+  something done and asks nothing is in the Inbox under "To review" and is not counted. So is a terminal another window holds
+  while its own question is listed: the question is what waits, and the terminal can still be taken over there.
   The phone's pages go by `project.overview`.
 - **Missing:** a permission question inside a chat panel (`/acp`, `/copilot`) is known only to the window that shows it.
 
@@ -268,6 +274,39 @@ call. A host that was away catches up with `goal.records`, whose `next` says tha
   gets a true time with the user's next change to it, and goes to the other hosts then. An earlier choice for a piece goes with the next one
   for it. When it was made is not known, so it counts as older than any other: its `changedAt` is on the first day of 1970, which a view
   shows as not known.
+
+## What belongs to a piece, corrected by hand
+
+`piece.correct {project, piece, part, belongs, seen, again?}` is the user's word on whether `part` belongs to `piece`. A part is a pull
+request (`pr:`), a backlog item (`item:`), an agent's terminal (`terminal:`) or a tracker's task (`task:`). It is for the window
+alone, as the goals are, and is kept beside them in `goals.db`.
+
+- **The user's word beats every proof** until they take it back with `belongs` null. What is in a piece only by their word has
+  `user` in `by`. `corrections` on the piece lists what they said, with the `version` that `seen` takes.
+- **`belongs` true** puts the part in the piece. Anything but a task leaves the piece it was in. A piece's branch is set by putting
+  its item or terminal in `branch:<name>`, which needs nothing else on that branch yet. The default branch is refused, and so is a
+  task on a branch without work, where nothing would show it.
+- **`belongs` false** takes the part out of that one piece. It is a piece of its own then, until something proves that it belongs
+  to another one. Taking away what only the user had put there takes that word back.
+- **An item and the terminal it was started in are one part**, named by the item while it runs.
+- **A change is undone in one step**: `belongs` null with `again`, what the change named in `removed`, also when that is empty. The host has all of it back
+  as it was, versions too, or refuses as `changed` when the part was put somewhere else meanwhile. A word that is gone already
+  is answered with an empty `removed`, whoever took it back.
+- **What cannot hold changes nothing**: a piece that has ended, or parts put to each other in a circle. The proof holds then,
+  and the correction stands on the part's own piece, where it can be taken back.
+- **A correction follows an item** to the branch it works on, and stays there after the item has ended, for as long as the
+  backlog lists it.
+- **Kept on one host.** Each host answers for its own terminals and items, and a correction of a pull request or a task is not
+  carried to another host that lists the same one. A host keeps 5000; the next is refused as `full`.
+- **In the window** a piece's detail says what was corrected, with "Take back", and "Correct what belongs to it" takes a part out,
+  puts it with other work or on a branch, and adds a task (`piece:correct`). A task is added or taken out on every connected
+  host that has the piece, and moved by putting it on those that have the piece it goes to and then taking it out on those that have
+  the one it leaves. A pull request is corrected on every host that lists it. They are asked one after the other. A host that refuses keeps none of the
+  others from it, and is named, as is one that gives no answer now. Undo puts back what was replaced, on
+  every host that did it, also when one did it only on a second try. A host whose answer never came is named, and Undo leaves what it did not
+  answer to. A task goes out of the piece it was put with only once a host has it back in the one it left, and there is no Undo where
+  the only answer to taking it out was lost. It is not moved while
+  no host that answers has the piece it leaves. A paired device shows the corrections and changes none.
 
 ## Every project at once: `project.overview`
 

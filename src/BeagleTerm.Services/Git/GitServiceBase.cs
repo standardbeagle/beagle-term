@@ -57,6 +57,8 @@ public abstract class GitServiceBase
     internal static TimeSpan? TimeoutFor(IReadOnlyList<string> args)
     {
         if (args.Count == 0) return LocalTimeout;
+        // Killed, it leaves every ref it had locked locked, and with a slow hook of the user's it is not git that hangs.
+        if (args[0] == "update-ref") return null;
         if (ReplayCommands.Contains(args[0]) || (args[0] == "pull" && args.Contains("--rebase"))) return null;
         return NetworkCommands.Contains(args[0]) ? NetworkTimeout : LocalTimeout;
     }
@@ -88,6 +90,11 @@ public abstract class GitServiceBase
     protected Task<GitCommandResult> RunGitAsync(
         IReadOnlyList<string> args, string workDir, string standardInput, CancellationToken ct)
         => RunGitCoreAsync(args, workDir, standardInput, environment: null, ct);
+
+    /// <summary>Both: <paramref name="standardInput"/> to stdin, and <paramref name="environment"/> on top of the usual one.</summary>
+    protected Task<GitCommandResult> RunGitAsync(
+        IReadOnlyList<string> args, string workDir, string standardInput, IReadOnlyDictionary<string, string> environment, CancellationToken ct)
+        => RunGitCoreAsync(args, workDir, standardInput, environment, ct);
 
     /// <summary><paramref name="environment"/> on top of <see cref="GitEnvironment"/>.</summary>
     protected static IReadOnlyDictionary<string, string> WithGitEnvironment(IReadOnlyDictionary<string, string> environment) =>

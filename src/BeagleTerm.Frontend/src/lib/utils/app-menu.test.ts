@@ -62,6 +62,8 @@ describe('updateItem', () => {
     expect(updateItem({ ...idle, phase: 'checking' })?.disabled).toBe(true);
     expect(updateItem({ ...idle, phase: 'available', availableVersion: '1.4.2' })?.label).toBe('Update to 1.4.2');
     expect(updateItem({ ...idle, phase: 'downloading', progress: 40 })).toMatchObject({ label: 'Downloading 40%', disabled: true });
+    expect(updateItem({ ...idle, phase: 'error', error: 'The proxy p:1 refused.' })?.detail).toBe('The proxy p:1 refused.');
+    expect(updateItem({ ...idle, phase: 'available', error: 'The download failed.' })?.detail).toBe('The download failed.');
     const kept = updateItem({ ...idle, phase: 'ready', availableVersion: '1.4.2' })!;
     expect(kept).toMatchObject({ label: 'Restart to update', detail: 'BeagleTerm 1.4.2 is downloaded; your terminals keep running' });
     expect(kept.confirm).toBeUndefined();

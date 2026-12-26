@@ -12,6 +12,9 @@
   import {
     resolveViewer, buildSessionFileUrl, iframeSandbox, isFramedViewer, isMediaViewer,
   } from './viewer-routing';
+  import { selfContained } from '$lib/stores/served-html';
+  import PageReader from '$lib/components/surfaces/PageReader.svelte';
+  import { MAX_PAGE_BYTES } from '$lib/stores/pages';
   import TextViewer from './TextViewer.svelte';
   import MediaViewer from './MediaViewer.svelte';
   import FileListing from '$lib/components/file-listing/FileListing.svelte';
@@ -182,11 +185,34 @@
     flushSync();
   }
 
-  // Every HTML page is opened served (served-html.ts says why), once per viewer: a cached viewer too.
+  /** A page with everything in it, drawn here: no server, no address. */
+  let ownPage = $state.raw<string | null>(null);
+
+  /** The page's text when it needs nothing else; null when it does, or could not be read whole. */
+  async function readOwnPage(): Promise<string | null> {
+    if (fileSize !== null && fileSize > MAX_PAGE_BYTES) return null;
+    const outcome = await tryRequest<{ content?: string; error?: string; truncated?: boolean }>(
+      'view:readFile', { path: resolvedPath, sessionId: sessionId ?? undefined, maxSize: MAX_PAGE_BYTES },
+      { resultTypes: ['view:fileContent'], errorTypes: [], timeoutMs: 15_000 });
+    if (!outcome.ok || outcome.value.error || outcome.value.truncated || typeof outcome.value.content !== 'string') return null;
+    return selfContained(outcome.value.content) ? outcome.value.content : null;
+  }
+
+  async function showHtml(): Promise<void> {
+    serving = true;
+    const own = await readOwnPage().catch(() => null);
+    if (destroyed) return;
+    serving = false;
+    if (own === null) return serveHtml();
+    ownPage = own;
+    flushSync();
+  }
+
+  // Any other HTML page is opened served (served-html.ts says why), once per viewer: a cached viewer too.
   $effect(() => {
-    if (resolvedViewer !== 'html' || serveAttempted || !onServeHtml || !sessionId) return;
+    if (resolvedViewer !== 'html' || serveAttempted || !sessionId) return;
     serveAttempted = true;
-    untrack(() => { void serveHtml(); });
+    untrack(() => { void showHtml(); });
   });
   /** The path is a folder: its entries, drawn as the listing `ls` shows. Never cached — a folder changes. */
   let folderRows = $state<ObjectData[] | null>(null);
@@ -530,7 +556,7 @@
     {:else if resolvedViewer === 'html' && serving}
       <div class="loading-state" role="status" data-testid="viewer-html-serving">
         <span class="loading-spinner"></span>
-        <span>Serving {fileName} from its folder, to open it in a browser panel…</span>
+        <span>Opening {fileName}…</span>
         <button type="button" class="close-btn" title="Show the page's source" onclick={() => (asText = true)}>Source</button>
       </div>
     {:else if resolvedViewer && isFramedViewer(resolvedViewer)}
@@ -556,12 +582,17 @@
             Shown from the file, so its relative images, videos and scripts do not load: {serveNote}
           </div>
         {/if}
+        {#if ownPage !== null && resolvedViewer === 'html'}
+          <!-- Whose host a link's localhost is (link-open, originOf). -->
+          <div class="own-page" data-session-manager-id={sessionId}><PageReader title={fileName} html={ownPage} place={`file:${resolvedPath}`} fill /></div>
+        {:else}
         <iframe
           src={iframeUrl}
           title={fileName}
           class="viewer-iframe"
           sandbox={iframeSandbox(resolvedPath)}
         ></iframe>
+        {/if}
       </div>
     {:else if resolvedViewer === 'binary'}
       <div class="iframe-viewer">
@@ -739,6 +770,9 @@
   .binary-actions { display: flex; flex-wrap: wrap; gap: var(--spacing-xs); justify-content: center; margin-top: var(--spacing-sm); }
   .close-btn:disabled { opacity: 0.5; cursor: default; }
 
+  .own-page {
+    display: contents;
+  }
   .viewer-iframe {
     flex: 1;
     border: none;

@@ -120,7 +120,7 @@ describe('MessageBridge', () => {
       send('demo:b', { requestId: 'c-2' });
       send('pty:data', { data: 'x' });
 
-      discardQueued('c-1');
+      expect(discardQueued('c-1')).toBe(true);
 
       expect(bridge.queuedCount()).toBe(2);
       const remaining = bridge.pendingMessages.map((m: { json: string }) => JSON.parse(m.json).type);
@@ -135,7 +135,7 @@ describe('MessageBridge', () => {
 
     it('ignores a discard for an id that is not queued', () => {
       send('pty:data', { data: 'x' });
-      discardQueued('nope');
+      expect(discardQueued('nope')).toBe(false);
       expect(bridge.queuedCount()).toBe(1);
     });
   });

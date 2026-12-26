@@ -129,6 +129,8 @@ public class WindowAuthorityInvariantTests
         [Ss + "AcpRpcHandler.cs::var callerIsUser = client.IsLocalWindow && request.GetParam(\"openedByCaller\") is not { ValueKind: JsonValueKind.True };"] =
             (Needs.Local, "acp.create: a chat starts at Allow all (typed, requested or remembered) only when the user opens it at the computer: " +
                           "a phone needs no Full terminal scope to start a chat, and needs it for Allow all"),
+        [Ss + "ProcessRpcHandler.cs::|| !TryGetOwnerClient(processId, out var holder) || holder.Id == client.Id || !holder.IsLocalWindow)"] =
+            (Needs.Local, "process.followUrl: a link followed on a phone is opened at the computer, by the desktop window that holds its terminal"),
         [Ss + "Capabilities/ProjectWork/ProjectGoalRpcHandler.cs::if (!CallerIdentity.Of(client, request).IsLocalWindow)"] =
             (Needs.Local, "goal.*: the user's goals and what they put under them are changed in the window on their computer, which carries them " +
                           "to every host (goal.merge); a phone's gate lets none of it through, and an agent suggests"),

@@ -4,7 +4,8 @@
  *
  * Every window's terminal replies by itself. With two windows open the program read the first reply, and the second stood in front
  * of the next command as typed text (`4;18R4;18R`). Each order of the replies is in the model
- * (tests/Statewalk/models/checked/one-reply.kdl); only this has two real terminals, which must name a question alike.
+ * (tests/Statewalk/models/checked/one-reply.kdl); only this has two real terminals, which must name a question alike, also when
+ * one is narrower and has the cursor on another row.
  */
 import { test, expect, type Page } from '@playwright/test';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -81,4 +82,58 @@ test('two windows show a terminal, and its program reads one reply to each quest
   expect(first).toEqual(asked);
   expect(second).toEqual(asked);
   expect(existsSync(read) && readable(readFileSync(read, 'latin1'))).toBe(asked.join(''));
+});
+
+/** The columns of the terminal that shows `text`. */
+const colsOf = (page: Page, text: string) => page.evaluate((t) => {
+  type Term = { cols: number; buffer: { active: { length: number; getLine(i: number): { translateToString(t?: boolean): string } | undefined } } };
+  for (const el of Array.from(document.querySelectorAll('.xterm'))) {
+    const term = (el as HTMLElement & { __beagleXterm?: Term }).__beagleXterm;
+    for (let i = 0; term && i < term.buffer.active.length; i++)
+      if (term.buffer.active.getLine(i)?.translateToString(true).includes(t)) return term.cols;
+  }
+  return 0;
+}, text);
+
+test('two windows of different widths: the program reads one place for its cursor', async ({ page, context }) => {
+  test.setTimeout(180_000);
+  const token = randomUUID().slice(0, 8);
+  tmp?.dispose();
+  tmp = testTempDir('one-reply-widths');
+  const [script, go, read] = [tmp.file('ask.sh'), tmp.file('go'), tmp.file('read')];
+  // A line that breaks once more in the narrow window, and the question under it.
+  writeFileSync(script, [
+    'stty raw -echo',
+    `printf 'ready-${token}\\r\\n'`,
+    `printf '%0100d\\r\\n' 0`,
+    `while [ ! -e '${go}' ]; do sleep 0.1; done`,
+    `(sleep 1; printf '\\033[6n') &`,
+    `timeout --foreground 5 cat > '${read}'`,
+    `printf 'done-${token}'`,
+    'sleep 600',
+    ''
+  ].join('\n'));
+
+  await closeAllSessions();
+  const first = repliesOf(page);
+  await waitForSession(page, '/?auto-session');
+  await textarea(page).fill(`/tile sh ${script}`);
+  await textarea(page).press('Enter');
+  await expect.poll(() => terminalText(page), { timeout: 60_000 }).toContain(`ready-${token}`);
+  const other = await context.newPage();
+  const second = repliesOf(other);
+  await other.goto('/');
+  await expect.poll(() => terminalText(other), { timeout: 60_000 }).toContain(`ready-${token}`);
+
+  await page.setViewportSize({ width: 800, height: 720 });
+  await expect.poll(() => colsOf(page, `ready-${token}`), { timeout: 20_000 }).toBeLessThan(100);
+  expect(await colsOf(other, `ready-${token}`)).toBeGreaterThan(100);
+  writeFileSync(go, '');
+  await expect.poll(() => terminalText(other), { timeout: 60_000 }).toContain(`done-${token}`);
+
+  // Each had its own place for the cursor; without that this test would say nothing.
+  expect([first.length, second.length]).toEqual([1, 1]);
+  expect(first[0]).not.toBe(second[0]);
+  // The narrow window sized the terminal last, so its place is the program's, whichever window replied first.
+  expect(existsSync(read) && readable(readFileSync(read, 'latin1'))).toBe(first[0]);
 });

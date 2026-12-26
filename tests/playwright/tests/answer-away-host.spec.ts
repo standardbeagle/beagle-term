@@ -16,6 +16,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { checkSshFixturePort, closeAllSessions, desktopSidebar, isWindows, sshFixtureSkipReason, textarea, waitForSession } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
+import { openFromMarker, pickOption } from '../fixtures/questions';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const ALIAS = 'beagle-test-ssh-away';
@@ -58,7 +59,7 @@ sleep 900
 `;
 
 const active = '.desktop-content:not(.hidden)';
-const column = (page: Page) => page.locator(`${active} [data-testid="notice-column"]`);
+const column = (page: Page) => page.locator(`[data-testid="notice-column"]`);
 const note = (page: Page) => column(page).getByTestId('given-note');
 
 /** The host's connection as the page has it; with `again`, also asks to connect now instead of at the next of its own tries. */
@@ -120,8 +121,8 @@ async function askThenLose(page: Page, title: string): Promise<void> {
   await expect.poll(() => said(`${dir}/said`), { timeout: 60_000, message: 'the program on the host never asked' }).toContain('asked');
 
   const marker = page.locator(`${active} [data-testid="post-marker"]`).first();
-  await expect(marker, 'its terminal shows no question').toBeVisible({ timeout: 45_000 });
-  await marker.click();
+  await expect(marker, 'its terminal has no question').toBeAttached({ timeout: 45_000 });
+  await openFromMarker(page, marker, title);
   await expect(column(page)).toContainText(title, { timeout: 15_000 });
   await waitForLayoutPersisted(page);
 
@@ -131,7 +132,7 @@ async function askThenLose(page: Page, title: string): Promise<void> {
 
 /** The user answers, and sees that the answer waits for the host. */
 async function answerMeanwhile(page: Page, choice: string): Promise<void> {
-  await column(page).locator(`[data-testid="post-question"] [data-option="${choice}"]`).click();
+  await pickOption(column(page).locator(`[data-testid="post-question"] [data-option="${choice}"]`));
   await column(page).getByTestId('post-send').click();
   await expect(note(page)).toContainText('Waiting for', { timeout: 60_000 });
   await expect(note(page)).toContainText(ALIAS);

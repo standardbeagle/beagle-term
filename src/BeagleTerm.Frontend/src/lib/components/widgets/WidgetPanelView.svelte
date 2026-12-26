@@ -8,6 +8,7 @@
    * panel is bound to, not on whichever tab is in front. A provider path relative to the project is resolved
    * against the panel's root.
    */
+  import { untrack } from 'svelte';
   import WidgetPanel from './WidgetPanel.svelte';
   import { widgetPanelStore, type WidgetPanel as WidgetPanelState } from '$lib/stores/widget-panels.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -27,6 +28,9 @@
   }
 
   let { desktopId, panel, fill = false, onClosed }: Props = $props();
+
+  // For answers that arrive when this view is gone (see WidgetPanel).
+  const ownDesktopId = untrack(() => desktopId);
 
   const overlays = (() => {
     try {
@@ -65,7 +69,7 @@
     onDisconnect={(id) => widgetPanelStore.disconnect(desktopId, id)}
     onReconnect={(id) => widgetPanelStore.reconnect(desktopId, id)}
     onClose={(id) => { widgetPanelStore.close(desktopId, id); onClosed?.(); centerFocus.request(desktopId); }}
-    onData={(id, data, read) => widgetPanelStore.applyData(desktopId, id, data, read)}
+    onData={(id, data, read) => widgetPanelStore.applyData(ownDesktopId, id, data, read)}
     onOpen={(_id, path, line) => openFromPanel(path, line)}
     onSpawn={(_id, kind, args) => widgetPanelStore.open(desktopId, kind, panel.target, args, panel.ownerProcessId)}
   />

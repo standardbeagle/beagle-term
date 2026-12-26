@@ -130,6 +130,32 @@ public sealed class DaemonDesktopBackendTests
         Assert.DoesNotContain(local.Calls, c => c.Method is "desktop.addProcess" or "desktop.updateProcess" or "desktop.forgetAttachment");
     }
 
+    /// <summary>
+    /// A refused change says why, in this app's own words: the owner's text is for the log and never reaches the page.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "reason": "too-long", "field": "args" }""", "The command line is too long to keep")]
+    [InlineData("""{ "reason": "too-long", "field": "name" }""", "The name is too long to keep")]
+    [InlineData("""{ "reason": "too-large" }""", "It holds more than can be kept with a desktop")]
+    [InlineData("""{ "reason": "desktop-full" }""", "The desktop is full")]
+    [InlineData("""{ "reason": "a word of a newer server" }""", "The session server that keeps this desktop refused it")]
+    [InlineData(null, "The session server that keeps this desktop refused it")]
+    public async Task ARefusedChange_SaysWhy(string? data, string why)
+    {
+        var (send, local, _, _, page, _) = await AsleepHost();
+        local.Reply = method => method == "desktop.addProcess"
+            ? new JsonRpcResponse(1, null, new JsonRpcError(JsonRpcProtocol.InvalidParams, "text of the owner", data is null ? null : J(data)))
+            : null;
+
+        await send("desktop:addProcess", """{ "desktopId": "here", "correlationId": "c1", "process": { "id": "p1", "name": "pwsh", "type": "pty" } }""")
+            .WaitAsync(TestTimeouts.Hang);
+
+        var raw = page.Snapshot()[^1];
+        Assert.Contains("desktop:addProcess:error", raw);
+        Assert.Equal(why, J(raw).GetProperty("payload").GetProperty("error").GetString());
+        Assert.DoesNotContain("text of the owner", raw);
+    }
+
     /// <summary>A tab moved between two hosts is behind both, and what follows it on either is behind it.</summary>
     [Fact]
     public async Task AMoveBetweenHosts_KeepsItsPlaceOnBoth()

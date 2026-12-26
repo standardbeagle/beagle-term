@@ -48,6 +48,8 @@ export interface UrlRequestedPayload {
    * `sourceId`, a PTY session id or a daemon process id. Resolved through `sessionManagerOf`.
    */
   sourceId?: string | null;
+  /** The user followed the link on another device (`process.followUrl`); no program asked for the page. */
+  followed?: boolean;
 }
 
 export interface EnsuredPort {
@@ -95,7 +97,7 @@ function isWebUrl(u: URL | null): u is URL {
 /** The port a loopback http(s) address points at, or null when it is not one. */
 export function loopbackPort(url: string): number | null {
   const u = parse(url);
-  if (!isWebUrl(u) || !LOOPBACK_HOSTS.has(u.hostname.toLowerCase())) return null;
+  if (!isWebUrl(u) || !(LOOPBACK_HOSTS.has(u.hostname) || u.hostname.endsWith('.localhost'))) return null;
   if (u.port) return Number(u.port);
   return u.protocol === 'https:' ? 443 : 80;
 }
@@ -172,11 +174,12 @@ export interface Reached {
  * (`forward:ensure`) for that host's session manager, and the page's own address is moved onto the
  * local port. A redirect port inside the query is forwarded but never rewritten (see the module note).
  * Without a session manager the address is taken as one on this machine and returned as it is.
+ * `pageOnly`: only the page's own port; what its query names is another device's word.
  * Shared by `$BROWSER` opens (`handleUrlRequested`) and a terminal's `bctl open --panel` /
  * `browser open|navigate` (browser-panels), so the two cannot disagree about where a page is.
  */
 export async function reachUrl(original: string, sessionManagerId: string | null | undefined,
-  ensurePort: BrowserOpenDeps['ensurePort']): Promise<Reached> {
+  ensurePort: BrowserOpenDeps['ensurePort'], pageOnly = false): Promise<Reached> {
   let url = original;
   let forwarded = false;
   let unreachable = false;
@@ -198,7 +201,7 @@ export async function reachUrl(original: string, sessionManagerId: string | null
         notes.push(`Port ${page} could not be forwarded from the host (${message(err)}).`);
       }
     }
-    for (const port of redirects) {
+    for (const port of pageOnly ? [] : redirects) {
       try {
         const ensured = await ensurePort(sessionManagerId, port);
         if (ensured.localPort !== port) {
@@ -233,7 +236,7 @@ export async function handleUrlRequested(payload: UrlRequestedPayload, deps: Bro
   const sessionManagerId = payload.sessionManagerId || payload.sessionId
     || (source ? deps.sessionManagerOf?.(source) : undefined) || null;
 
-  const { url, notes, trouble, unreachable } = await reachUrl(original, sessionManagerId, deps.ensurePort);
+  const { url, notes, trouble, unreachable } = await reachUrl(original, sessionManagerId, deps.ensurePort, payload.followed);
   if (unreachable && followed) {
     // The same address here is this computer's own page. (A program that asked for a page may still bring it up.)
     deps.notify('Could not open the page', `${original} — ${ONLY_ON_ITS_HOST} ${notes.join(' ')}`, 'error');
@@ -269,7 +272,7 @@ export function createBrowserOpen(deps: BrowserOpenDeps) {
   let unsubscribe: (() => void) | null = null;
   return {
     start() {
-      unsubscribe ??= deps.subscribe((p) => { void handleUrlRequested(p, deps); });
+      unsubscribe ??= deps.subscribe((p) => { void handleUrlRequested(p, deps, p.followed); });
       active = deps;
     },
     stop() {
