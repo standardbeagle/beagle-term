@@ -98,7 +98,7 @@ logs    = ~/beagle-logs
 | `runtime` | `BEAGLE_RUNTIME_DIR` | The session server's socket, pid and key files. Keep this path short. | `$XDG_RUNTIME_DIR/beagle-term`, else `<TEMP>/beagle-term-<user>` |
 | `data` | `BEAGLE_DATA_DIR` | `sessions.db` and other per-instance data. On Windows also the copies of BeagleTerm that run in the background, which are otherwise in `%LOCALAPPDATA%\beagle-term\programs`. | `~/.config/beagleterm` |
 | `state` | `BEAGLE_STATE_DIR` | `control.json`, the control socket's discovery file | `$XDG_STATE_HOME/beagle-term`, else `~/.local/state/beagle-term` (a named instance: `<root>/instances/<name>`) |
-| `logs` | `BEAGLE_LOG_DIR` | The window's debug logs, and the session server's `server.log` | `%APPDATA%\BeagleTerm` (`~/.local/share/beagle-term`); the server log is in `~/.beagle-term/` |
+| `logs` | `BEAGLE_LOG_DIR` | The window's debug logs, and the session server's `server.log` | Windows: both in `%LOCALAPPDATA%\beagle-term\logs`. Elsewhere `~/.local/share/beagle-term`, and the server log in `~/.beagle-term/` |
 | `crash` | `BEAGLE_CRASH_DIR` | Crash reports | `%LOCALAPPDATA%\beagle-term` |
 | `transcripts` | `BEAGLE_TRANSCRIPT_DIR` | Session transcripts kept across restarts. Set to `off` to turn them off. | `<data>/transcripts` |
 | `history` | `BEAGLE_HISTORY_FILE` | The command history file (a file, not a folder) | PSReadLine's own history file |
