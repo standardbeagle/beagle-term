@@ -15,7 +15,7 @@ desktop and pane, and who asked). It can talk back with the usual `bctl` verbs: 
 (`bctl surface ask`, `bctl notice post`), a message to another terminal (`bctl msg send`). It ends by
 reporting a result: a toast, or a terminal to open beside the user.
 
-BeagleTerm ships two actions built on this: **New agent here** and **Remove this worktree**
+BeagleTerm ships three actions built on this: **Start an agent**, **New agent here** and **Remove this worktree**
 ([below](#bundled-actions)).
 
 ```sh
@@ -159,6 +159,25 @@ its exit code. A run is kept for 10 minutes after it ends (at most 64), so `acti
 
 ## Bundled actions
 
+### Start an agent
+
+BeagleTerm's "Go to" command palette runs `bctl agent-here start` on the focused terminal's
+computer. A computer's sidebar menu offers this action too.
+
+1. The session server reports installed agents (`start.found`, as on the start page). Nothing starts
+   or installs. Failed checks show errors, never "none".
+2. A form lists installed agents and what BeagleTerm shows without setup. For direct Codex and
+   Gemini CLI status reports, it shows `bctl hooks install <agent>` (hidden on native Windows or
+   after hook installation). Below, `bctl agents setup` enables BeagleTerm's tools for all except
+   Claude Code.
+3. Choose an agent, folder (default: focused terminal's folder, otherwise home), and adjacent tile
+   or new desktop. Optional first prompt: `claude`, `codex`, `agy`, `opencode` only. The form
+   reopens to explain missing folders or unsupported prompts.
+4. The agent opens focused in that folder.
+
+It uses that folder's files; "New agent here" creates a separate worktree and also offers only
+installed agents.
+
 ### New agent here
 
 From a folder (file tree or viewer), a project's screen or the palette, on any host. Built only on the
@@ -195,5 +214,6 @@ never removed.
 | GUI relay | `src/BeagleTerm/App/Handlers/ActionMessageHandler.cs`, `SmHandler` (router map) |
 | The window's copy, menus, palette, results | `lib/stores/ui-actions.svelte.ts`, `lib/stores/ui-actions-wiring.ts` |
 | CLI and MCP | `tools/bctl/action.go`, `tools/bctl/action_mcp.go` |
+| Start an agent | `tools/bctl/agent_start.go` |
 | New agent here / Remove this worktree | `tools/bctl/agent_here.go` |
 | State models | `tests/Statewalk/models/ui-action-lifecycle.kdl`, `new-agent-worktree.kdl` |
