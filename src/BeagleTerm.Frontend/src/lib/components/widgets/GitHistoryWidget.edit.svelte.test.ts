@@ -81,7 +81,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
         head: h.head, ontoHash: 'base', canApply: h.canApply, unfinished: h.unfinished,
         rows: commits.map(([hash, subject], i) => ({
           hash, subject, message: `${subject}\n\nWhy.`, author: 'A', outcome: now.dropped.includes(hash) ? 'dropped' : 'replayed', conflictFiles: [], branches: [], onRemote: false,
-          ...(i !== 1 || !h.question ? {} : given ? { answered: [given] }
+          ...(i !== 1 || !h.question ? {} : given ? { answered: [given], ...(given.take === 'below' ? { outcome: 'already-there' } : {}) }
             : { outcome: 'conflict', conflictFiles: [h.question.path], questions: [h.question] }),
         })),
         steps: now.steps, messages: now.messages, draft: h.draft(),
@@ -628,6 +628,18 @@ describe('answering a conflict', () => {
     expect(after()[1].textContent).toContain('with your answer');
     expect((document.activeElement as HTMLElement).dataset.hash).toBe(B);
     expect(host!.querySelector('.question')).toBeNull();
+    button('Ask again').click();
+    await settled();
+    expect(host!.querySelector('.question')).not.toBeNull();
+  });
+
+  it('can ask again about a commit that the answer left nothing of', async () => {
+    await open();
+    button('Whole file as already in the result').click();
+    await settled();
+    expect(after()).toHaveLength(2);
+    expect(host!.textContent).toContain('nothing left of it after your answer, left out');
+    expect(host!.textContent).not.toContain('already in main');
     button('Ask again').click();
     await settled();
     expect(host!.querySelector('.question')).not.toBeNull();

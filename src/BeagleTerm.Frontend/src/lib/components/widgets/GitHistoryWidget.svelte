@@ -163,7 +163,7 @@
     // Kept with a whole side: after Undo the text is there again.
     if (take === 'text') typing.delete(keyOf(question));
     // The button that was used goes, and the keys act on the focused commit.
-    if (selectedResult) void focusRow('after', selectedResult.hash);
+    if (selected) void focusRow(selectedResult ? 'after' : 'before', selectedResult?.hash ?? selected);
   }
 
   /** The whole selection when the commit is part of it. */
@@ -699,8 +699,9 @@
           {#if selectedResult?.conflictFiles.length}
             <ul>{#each selectedResult.conflictFiles as file}<li><code>{file}</code></li>{/each}</ul>
           {/if}
-          {#if selectedResult && !draft.updating}
-            {#each selectedResult.sources as source (source.hash)}
+          {#if !draft.updating}
+            <!-- A commit that its answer left nothing of has no line on the right. -->
+            {#each selectedResult?.sources ?? [selectedRow] as source (source.hash)}
               {#each source.questions as question (keyOf(question))}
                 <HistoryQuestion
                   {question} subject={source.subject} disabled={!canEdit} typed={typing.get(keyOf(question))}

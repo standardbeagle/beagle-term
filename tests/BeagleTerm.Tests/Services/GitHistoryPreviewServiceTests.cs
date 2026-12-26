@@ -625,6 +625,26 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.All(questions, q => Assert.True(q.CanAnswer));
     }
 
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAnswerThatLeavesNothingOfTheCommit_IsStillNamed(bool edited)
+    {
+        StartFeature();
+        Commit("a", ("shared.txt", Lines(20, (3, "a"))));
+        Commit("b", ("b.txt", "b\n"));
+        OnMain("Upstream", ("shared.txt", Lines(20, (3, "main"))));
+        var question = Assert.Single((await Preview("main")).Rows[0].Questions);
+        var plan = edited ? Plan("b a", "") : Plan("a b", "");
+
+        var (preview, result) = await Answered("main", null, plan with { Answers = [Answer(question, HistoryAnswer.Below)] });
+
+        Assert.NotNull(result);
+        var row = preview.Rows.Single(r => r.Subject == "a");
+        Assert.Contains(row.Outcome, new[] { HistoryRowOutcome.Empty, HistoryRowOutcome.AlreadyThere });
+        Assert.Equal([Answer(question, HistoryAnswer.Below)], row.Answered);
+    }
+
     [SkippableFact]
     public async Task WithOneFileOfTwoAnswered_TheOtherIsStillAsked()
     {

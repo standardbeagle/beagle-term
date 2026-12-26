@@ -328,14 +328,17 @@ export function findCommits(p: HistoryPreview, texts: Texts, query: string): str
 
 export const rowMiddle = (index: number): number => index * (ROW + GAP) + ROW / 2;
 
+/** For a commit that an answer took everything from: it is not on the base, the user's answer leaves it out. */
+const LEFT_OUT = 'nothing left of it after your answer, left out';
+
 export function outcomeText(r: { outcome: ResultOutcome; conflictFiles: string[]; sources?: HistoryRow[]; answered?: Answer[] }, base: string): string {
   switch (r.outcome) {
     case 'same': return 'not changed';
     case 'replayed': return (r.sources ?? [r]).some((s) => s.answered?.length) ? 'with your answer' : 'no conflict';
     case 'known': return 'no question: files as in your history now';
-    case 'already-there': return `already in ${base}, left out`;
+    case 'already-there': return r.answered?.length ? LEFT_OUT : `already in ${base}, left out`;
     case 'dropped': return 'dropped';
-    case 'empty': return 'nothing left of it, so no commit';
+    case 'empty': return r.answered?.length ? LEFT_OUT : 'nothing left of it, so no commit';
     case 'conflict': return r.conflictFiles.length === 1 ? `Conflict in ${r.conflictFiles[0]}` : `Conflict in ${r.conflictFiles.length} files`;
     case 'unknown': return 'depends on the conflict';
     case 'updating': return 'working it out…';
