@@ -30,7 +30,7 @@ describe('remote links', () => {
     say('process:activity', link({ link: 'silent' }));
     say('process:exited', link({ link: 'lost', reason: 'The session there has ended.', missing: 2048 }));
     expect(remoteLinkText(remoteLinks.of('p1')!, NOW))
-      .toBe('The terminal on srv01 was lost. The session there has ended. 2 KB of its output did not arrive.');
+      .toBe('The terminal on srv01 was lost. The session there has ended. 2.0 KB of its output did not arrive.');
   });
 
   it('ends a silence with the terminal', () => {
