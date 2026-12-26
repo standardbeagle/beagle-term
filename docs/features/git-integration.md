@@ -78,8 +78,9 @@ The panel has seven tabs. Number keys `1` to `7` switch between them when the pa
   - The commits each branch had before you applied a [rebase preview](#apply-it), newest first, with how many of them
     are on none of your branches and tags. A copy on a remote doesn't count, because your next push can take it away.
   - **Go back** puts the branch you are on back on those commits, after telling you how many commits leave the branch.
-    Where it was becomes a restore point too. It is grey, with the reason below it, when files on disk would change;
-    **Branch here** works then.
+    Where it was becomes a restore point too. Files on disk change with it, by the same rules as [Apply](#apply-it):
+    it stops at uncommitted changes in a file it would have to replace. Where it cannot change files it is grey, with
+    the reason below it; **Branch here** works then.
   - A restore point stays until you **Delete** it. After that, git can clean up the commits that are on no branch or tag.
     If more commits depend on it by then than you were shown, nothing is deleted and the list is read again.
     If you rewrote history to take a secret out, the old commits still hold it until you do.
