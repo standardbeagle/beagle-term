@@ -586,7 +586,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         var follow = ConversationFollow.Over(_processHandler, _messageHandler, _surfaceHandler, _noticeHandler);
         follow.Settled = () => (!AdoptsFromDonor || _hasHandedTerminals) && (!TakesCrashLeftovers || _crashRecoveryOver)
             // Holders of remote terminals too: what one that is silent holds has no name yet, and mail for it is not dropped.
-            && NothingLeft && _heldElsewhere.IsEmpty;
+            && !_holderScanDue && NothingLeft && _heldElsewhere.IsEmpty;
         _messageHandler.Settled = _noticeHandler.Store.Settled = follow.Settled;
         _messageHandler.StillRunning = () => LeftRunning.StillRunning;
         follow.OnSettled = () =>

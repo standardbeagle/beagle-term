@@ -425,7 +425,12 @@ public sealed partial class SessionServer
     private readonly ConcurrentDictionary<string, byte> _unread = new(StringComparer.Ordinal);
     private volatile bool _recoveredAtStart;
     private bool NothingLeft => _left.IsEmpty && _unread.IsEmpty;
+    /// <summary>As <see cref="NothingLeft"/>, of this computer's: what a holder of remote terminals has not said holds nothing here up.</summary>
+    private bool NothingLeftHere => !_unread.ContainsKey(PtyHostPlace) && !_left.Keys.Any(l => l.Place == PtyHostPlace);
     private Task? _leftPass;
+    private Task? _holderPass;
+    /// <summary>Held while terminals are adopted, one lot at a time, and while an upgrade begins: none is adopted once it has chosen what it hands on.</summary>
+    private readonly object _adoptLock = new();
     private Timer? _leftTimer;
 
     /// <summary>
@@ -439,12 +444,13 @@ public sealed partial class SessionServer
         get
         {
             ReadingLeftForTests?.Invoke();
-            var unread = _unread.Keys.ToList(); // first: a pass names what is left before it clears this
+            var scanDue = _holderScanDue; // first, and then these: a pass names what is left before it clears either
+            var unread = _unread.Keys.ToList();
             var left = _left.ToArray();
             bool Unnamed(bool remote) => unread.Any(p => p != PtyHostPlace == remote)
                 || left.Any(l => l.Value is null && l.Key.Place != PtyHostPlace == remote);
             return new([.. left.Select(l => l.Value).OfType<string>()], Unnamed(remote: false),
-                [.. left.Where(l => l.Key.Place != PtyHostPlace).Select(l => l.Value).OfType<string>()], Unnamed(remote: true));
+                [.. left.Where(l => l.Key.Place != PtyHostPlace).Select(l => l.Value).OfType<string>()], scanDue || Unnamed(remote: true));
         }
     }
 
@@ -476,41 +482,61 @@ public sealed partial class SessionServer
 
     /// <summary>
     /// For a request that concerns terminals (a list, a reconcile, an attach: the window's Retry): another try now, waited
-    /// for briefly. At once when nothing was left.
+    /// for briefly. At once when nothing was left on this computer: a holder of remote terminals is tried, and not waited for
+    /// (<c>process.recovered</c> tells the windows).
     /// </summary>
     internal async Task RetryLeftAsync(CancellationToken ct)
     {
         if (NothingLeft) return;
-        try { await TakeOverLeftAsync().WaitAsync(LeftRequestWait, ct).ConfigureAwait(false); }
+        var wait = !NothingLeftHere;
+        var pass = TakeOverLeftAsync();
+        if (!wait) return;
+        try { await pass.WaitAsync(LeftRequestWait, ct).ConfigureAwait(false); }
         catch (TimeoutException) { }
     }
 
-    /// <summary>One try at everything left, shared by all who ask meanwhile. Never throws, and never ends a terminal.</summary>
+    /// <summary>
+    /// One try at everything left, shared by all who ask meanwhile. Never throws, and never ends a terminal. Ends once the PTY
+    /// host was asked: the holders of remote terminals are asked beside it, each on its own.
+    /// </summary>
     private Task TakeOverLeftAsync()
     {
-        lock (_leftLock) return _leftPass is { IsCompleted: false } running ? running : _leftPass = Task.Run(PassAsync);
+        lock (_leftLock)
+        {
+            if (_holderPass is not { IsCompleted: false }) _holderPass = Task.Run(() => PassAsync(HoldersAsync));
+            return _leftPass is { IsCompleted: false } running ? running : _leftPass = Task.Run(() => PassAsync(HostAsync));
+        }
 
-        async Task PassAsync()
+        async Task HostAsync()
+        {
+            var scan = _scanHost;
+            if (NothingLeftHere && !scan && !_heldElsewhere.Keys.Any(h => h.Place == PtyHostPlace)) return;
+            var read = await PassOverAsync(PtyHostPlace, scan).ConfigureAwait(false);
+            if (scan && read) Scanned(host: true);
+            NoteLeft([], []);
+        }
+
+        async Task HoldersAsync()
+        {
+            var scan = _scanHolders;
+            var places = _unread.Keys.Concat(_left.Keys.Select(l => l.Place)).Concat(_heldElsewhere.Keys.Select(h => h.Place))
+                .Concat(scan ? HoldersNow() : []).Where(p => p != PtyHostPlace).Distinct(StringComparer.Ordinal).ToList();
+            if (places.Count == 0 && !scan) return;
+            await Task.WhenAll(places.Select(async place =>
+            {
+                // It is asked again as one that did not answer: the look at the others is not repeated for it.
+                if (!await PassOverAsync(place, scan).ConfigureAwait(false) && scan && Runs(place)) NoteUnread(place, true);
+            })).ConfigureAwait(false);
+            // After every holder was looked at: until then a terminal nobody named may run in one of them.
+            if (scan && !PassMayNotGoOn) Scanned(host: false);
+            NoteLeft([], []);
+        }
+
+        async Task PassAsync(Func<Task> pass)
         {
             try
             {
-                var scan = _scanHost;
-                if ((NothingLeft && !scan && _heldElsewhere.IsEmpty) || PassMayNotGoOn) return;
-                // The PTY host first: a silent holder of remote terminals does not keep this computer's waiting.
-                List<string> places = [PtyHostPlace, .. _unread.Keys.Concat(_left.Keys.Select(l => l.Place)).Concat(_heldElsewhere.Keys.Select(h => h.Place))
-                    .Concat(scan ? HoldersNow() : []).Distinct(StringComparer.Ordinal).Where(p => p != PtyHostPlace)];
-                var hostRead = false;
-                foreach (var place in places)
-                {
-                    if (PassMayNotGoOn) return;
-                    var read = await PassOverAsync(place, scan).ConfigureAwait(false);
-                    if (place == PtyHostPlace) hostRead = read;
-                    // It is asked again as one that did not answer: the look at the PTY host is not repeated for it.
-                    else if (scan && !read && Runs(place)) NoteUnread(place, true);
-                }
-                // After every place was looked at: until then a terminal nobody named may run in one of them.
-                if (scan && hostRead) HostScanned();
-                NoteLeft([], []);
+                if (!PassMayNotGoOn) await pass().ConfigureAwait(false);
             }
             catch (Exception ex) { ServerLog.Log($"crash-recovery: another try failed: {ex.GetType().Name}: {ex.Message}"); }
         }
@@ -524,7 +550,7 @@ public sealed partial class SessionServer
         PtyHostClient? client = null;
         try
         {
-            // AdoptHandover starts a rebuild of its own: never two at once.
+            // Before anything is attached: what is adopted waits for this rebuild (AdoptAsync).
             await _handoverRebuild.ConfigureAwait(false);
             using var budget = new CancellationTokenSource(CrashRecoveryBudget);
             client = await ReachAsync(place, budget.Token).ConfigureAwait(false);
@@ -561,16 +587,10 @@ public sealed partial class SessionServer
             await _messageHandler.OnNeverTakenOverAsync([.. taken.Where(r => r.Exited).Select(r => r.Note.Process!.Id)]).ConfigureAwait(false);
             if (taken.Count > 0)
             {
-                foreach (var r in taken) _adoptedAttempts[r.Note.Process!.Id] = r.Note.Attempts;
-                var lineage = PredecessorInstanceIds;
-                using var package = PackageOf(taken);
-                AdoptHandover(package);
-                StartHeldResumes();
-                PredecessorInstanceIds = [.. lineage.Concat(PredecessorInstanceIds).Distinct(StringComparer.Ordinal)];
+                if (!await AdoptAsync(taken).ConfigureAwait(false)) return false;
                 ServerLog.Log(released > 0
                     ? $"crash-recovery: took over {taken.Count} terminal(s); {released} of them another session server had held until it let them go"
                     : $"crash-recovery: took over {taken.Count} terminal(s) that had not answered at start");
-                await _handoverRebuild.ConfigureAwait(false);
             }
             // What still runs unheld is named before the host counts as read and before what another server let go is
             // dropped: at no moment may a request find nothing left while one of them runs.
@@ -597,6 +617,36 @@ public sealed partial class SessionServer
     }
 
     /// <summary>
+    /// Adopts what one place gave up, and waits until its session managers are rebuilt. AdoptHandover starts a rebuild of its
+    /// own, and places are looked at side by side: one lot at a time. False when an upgrade has begun or this server ends
+    /// meanwhile: the terminals are let go in their host, each with its note, for whoever serves next.
+    /// </summary>
+    private async Task<bool> AdoptAsync(IReadOnlyList<Recovered> taken)
+    {
+        while (true)
+        {
+            await _handoverRebuild.ConfigureAwait(false);
+            lock (_adoptLock)
+            {
+                if (PassMayNotGoOn)
+                {
+                    foreach (var t in taken) t.Connection.ReleaseToHost();
+                    return false;
+                }
+                if (!_handoverRebuild.IsCompleted) continue;
+                foreach (var r in taken) _adoptedAttempts[r.Note.Process!.Id] = r.Note.Attempts;
+                var lineage = PredecessorInstanceIds;
+                using var package = PackageOf(taken);
+                AdoptHandover(package);
+                StartHeldResumes();
+                PredecessorInstanceIds = [.. lineage.Concat(PredecessorInstanceIds).Distinct(StringComparer.Ordinal)];
+            }
+            await _handoverRebuild.ConfigureAwait(false);
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Host sessions another session server held at this server's last look. Two servers for one instance should never
     /// run, and one that finds itself displaced keeps its terminals until it is stopped (<see cref="CheckEndpointAsync"/>):
     /// stopped, it lets them go in the host, each with its note, and the server that serves the path takes them over
@@ -608,6 +658,9 @@ public sealed partial class SessionServer
     private volatile bool _scanHost;
     /// <summary>That look is still to come: terminals nobody named may run in the host until then.</summary>
     private volatile bool _hostScanDue;
+    /// <summary>The same for the holders of remote terminals: the donor hands on what it holds, and does not wait for one that is silent.</summary>
+    private volatile bool _scanHolders;
+    private volatile bool _holderScanDue;
 
     /// <summary>How often the host is asked whether another server let its terminals go.</summary>
     internal TimeSpan HeldElsewhereRetryEvery { get; set; } = TimeSpan.FromSeconds(30);
@@ -636,20 +689,30 @@ public sealed partial class SessionServer
 
     private void ScheduleHostScan()
     {
+        bool holders;
+        try { holders = RemoteHolders?.Invoke() is { Count: > 0 }; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { holders = true; }
         lock (_leftLock)
         {
-            // Again until one look came about: a host may not answer, and another pass may be under way.
-            _scanTimer ??= new Timer(_ => { _scanHost = true; _ = TakeOverLeftAsync(); }, null, HostScanDelay, HostScanDelay);
-            _hostScanDue = true;
+            // Again until one look came about: a host may not answer, and another pass may be under way. Not sooner for the
+            // holders either: a terminal on its way from the donor is held by nobody for a moment.
+            _scanTimer ??= new Timer(_ =>
+            {
+                (_scanHost, _scanHolders) = (_hostScanDue, _holderScanDue);
+                _ = TakeOverLeftAsync();
+            }, null, HostScanDelay, HostScanDelay);
+            (_hostScanDue, _holderScanDue) = (true, holders);
             _recoveredAtStart = true; // this server has no tries at start: what does not answer the look is tried again after it
         }
     }
 
-    private void HostScanned()
+    private void Scanned(bool host)
     {
         lock (_leftLock)
         {
-            _scanHost = _hostScanDue = false;
+            if (host) _scanHost = _hostScanDue = false;
+            else _scanHolders = _holderScanDue = false;
+            if (_hostScanDue || _holderScanDue) return;
             _scanTimer?.Dispose();
             _scanTimer = null;
         }

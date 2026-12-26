@@ -259,6 +259,57 @@ public sealed class RemoteTerminalUpgradeTests : IAsyncLifetime
         Assert.Contains("not found", (await client.RequestAsync("process.attach", new { processId = "p-of-before" })).GetRawText());
     }
 
+    /// <summary>
+    /// Nor does it hold an upgrade up. The next server is handed nothing of it, and says from its start that there may be more on
+    /// another computer, until it has asked the holder itself.
+    /// </summary>
+    [Fact]
+    public async Task AHolderThatCannotBeReached_DoesNotHoldAnUpgradeUp_AndTheNextServerAsksIt()
+    {
+        var gone = false;
+        await CrashAsync(alsoRuns: () => Volatile.Read(ref gone) ? [] : [_holder.Pipe + "-x"]);
+        await Until(() => _successor.SessionManagersForTests.ContainsKey(_managerId));
+
+        var holders = _successor.RemoteHolders;
+        (_donor, _successor) = (_successor, Daemon.CreateSuccessorForTests(_successor));
+        ReachesTheHost(_successor);
+        (_successor.CrashRecovery, _successor.RemoteHolders, _successor.HostScanDelay) = (true, holders, TimeSpan.FromMilliseconds(200));
+        var outcome = await UpgradeAsync();
+        Assert.True(outcome.Upgraded, $"{outcome.Stage}: {outcome.Reason}");
+        Assert.Equal((false, true), (_successor.LeftRunning.Unnamed, _successor.LeftRunning.UnnamedRemote));
+
+        Volatile.Write(ref gone, true);
+        await Until(() => !_successor.LeftRunning.Any);
+        await using var client = await DaemonWireClient.ConnectAsync(_successor);
+        await AttachAsync(client);
+        _holder.Target.Write("goes-on");
+        await ShowsAsync(client, "goes-on");
+    }
+
+    /// <summary>A holder that has gone silent is found out while everything runs: no successor is started, and nothing is frozen.</summary>
+    [Fact]
+    public async Task AHolderThatWentSilent_RefusesTheUpgradeBeforeItBegins()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = _connections[0];
+        holder.ReadsHeldForTests = gate.Task;
+        try
+        {
+            var outcome = await _donor.UpgradeAsync(_ => throw new InvalidOperationException("no successor may be started"), CancellationToken.None);
+            Assert.Equal((false, "preflight"), (outcome.Upgraded, outcome.Stage));
+            Assert.Contains("does not answer", outcome.Reason);
+        }
+        finally
+        {
+            holder.ReadsHeldForTests = null;
+            gate.SetResult();
+        }
+        await using var client = await DaemonWireClient.ConnectAsync(_donor);
+        await AttachAsync(client);
+        _holder.Target.Write("still-here");
+        await ShowsAsync(client, "still-here");
+    }
+
     /// <summary>Each holder counts its terminals from its own start: one that answers says nothing about the same number elsewhere.</summary>
     [Fact]
     public async Task OfTwoHolders_TheOneThatDoesNotAnswer_IsSaidToRun_AndIsTakenOverLater()

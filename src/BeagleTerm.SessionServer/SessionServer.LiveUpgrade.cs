@@ -372,11 +372,12 @@ public sealed partial class SessionServer
         // What a crash left is brought in first: a successor is handed what this server holds and looks for nothing else.
         // Only then is the rebuild waited for (taking over the rest queues behind it). Otherwise a manager still to be
         // rebuilt is handed on as it was received (ManagersToHand): waiting held an upgrade, with no bound, behind work
-        // its successor does again.
-        if (!NothingLeft) await _handoverRebuild.WaitAsync(ct).ConfigureAwait(false);
+        // its successor does again. What a holder of remote terminals has is not waited for: the successor asks every holder itself.
+        if (!NothingLeftHere) await _handoverRebuild.WaitAsync(ct).ConfigureAwait(false);
         await RetryLeftAsync(ct).ConfigureAwait(false);
-        if (!NothingLeft) return new UpgradeOutcome(false, "preflight", "terminals from before a crash are still being reconnected");
-        if (Interlocked.Exchange(ref _upgrading, 1) == 1) return new UpgradeOutcome(false, "preflight", "an upgrade is already in progress");
+        if (!NothingLeftHere) return new UpgradeOutcome(false, "preflight", "terminals from before a crash are still being reconnected");
+        lock (_adoptLock)
+            if (Interlocked.Exchange(ref _upgrading, 1) == 1) return new UpgradeOutcome(false, "preflight", "an upgrade is already in progress");
         var decided = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // Not disposed: the end of this server may be cancelling it at that moment.
         var callOff = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -494,11 +495,38 @@ public sealed partial class SessionServer
     private static bool CanHandOver(Porta.Pty.IPtyConnection connection) =>
         connection.SupportsCancellableRead && (connection is AdoptedPtyConnection || PortaDescriptor.Of(connection) is not null);
 
+    /// <summary>
+    /// Whether every holder of the remote terminals that move answers: asked while everything runs. Found out at the freeze, or by
+    /// the successor, a silent one would cost all other terminals a pause.
+    /// </summary>
+    private static async Task<bool> HoldersAnswerAsync(IReadOnlyList<ManagedProcess> processes, CancellationToken ct)
+    {
+        var answers = await Task.WhenAll(processes.Where(OnAnotherComputer).Select(p => ((HostPtyConnection)p.Connection).Client).Distinct()
+            .Select(AnswersAsync)).ConfigureAwait(false);
+        return answers.All(a => a);
+
+        async Task<bool> AnswersAsync(PtyHostClient holder)
+        {
+            try
+            {
+                await holder.ListAsync(ct).WaitAsync(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+                return true;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or TimeoutException or PtyHostRequestException or OperationCanceledException)
+            {
+                ServerLog.Log($"live-upgrade: a holder of remote terminals does not answer: {ex.GetType().Name}");
+                return false;
+            }
+        }
+    }
+
     private async Task<UpgradeOutcome> UpgradeCoreAsync(Func<string, int> startAdopter, CancellationToken ct)
     {
         var processes = _processHandler.HandoverCandidates();
         var sessions = _sessionHandler.HandoverCandidates();
         if (HandoverPreflight(processes, sessions) is { } why) return new UpgradeOutcome(false, StageOf(why), why);
+        if (!await HoldersAnswerAsync(processes, ct).ConfigureAwait(false))
+            return new UpgradeOutcome(false, "preflight", "the program that keeps the terminals on another computer does not answer");
 
         var hostWire = UsesHostWire(processes, sessions);
         var format = hostWire ? HandoverManifest.HostFormat : HandoverManifest.Format;
@@ -616,7 +644,7 @@ public sealed partial class SessionServer
             processes = _processHandler.HandoverCandidates();
             sessions = _sessionHandler.HandoverCandidates();
             if (HandoverPreflight(processes, sessions) is { } changed) return new UpgradeOutcome(false, StageOf(changed), changed);
-            if (!features.Contains(HandoverManifest.FeatureRemoteManagers) && OfRemoteSession(processes))
+            if (!features.Contains(HandoverManifest.FeatureRemoteManagers) && (OfRemoteSession(processes) || !NothingLeft))
                 return new UpgradeOutcome(false, "format", "the new session server is an older version that cannot keep a PowerShell session on another computer");
             if (UsesHostWire(processes, sessions) != hostWire) return new UpgradeOutcome(false, "preflight", "the terminals changed while the new session server started");
 
