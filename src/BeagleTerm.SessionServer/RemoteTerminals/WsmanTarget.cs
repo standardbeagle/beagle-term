@@ -38,8 +38,9 @@ internal sealed class WsmanTarget : IRemoteTarget
 
     // The event sink is its own small type: it alone needs PowerShell's assembly, and naming references changes the defaults in PowerShell 7.
     // The compiler of 5.1 names its files itself: eight characters and a known ending, and the linker's CSC*.TMP and RES*.tmp.
-    // A newer .NET Framework puts them one folder deeper, in one with a name of eight characters. A folder with anything else in it is not touched at all, nor one of a running process, nor a link to another place: it is looked
-    // at again right before, so that nothing put in its place meanwhile is emptied.
+    // A newer .NET Framework puts them one folder deeper, in one with a name of eight characters.
+    // A folder with anything else in it is not touched at all, nor one of a running process, nor a link to another place: it is
+    // looked at again right before, so that nothing put in its place meanwhile is emptied.
     internal const string ClearScript = """
             param($folder)
             try {

@@ -267,7 +267,8 @@ public sealed class RemoteHolderTests : IAsyncLifetime
 
         // As a newer .NET Framework leaves them: one folder deeper.
         var deeper = Folder("deeper", "RES1A2B.tmp");
-        Folder(Path.Combine("deeper", "mt0vki3h"), "mt0vki3h.0.cs", "mt0vki3h.dll", "CSC1A2B.TMP");
+        Folder(Path.Combine("deeper", "mt0vki3h"), "mt0vki3h.0.cs", "mt0vki3h.dll", "mt0vki3h.cmdline",
+            "mt0vki3h.out", "mt0vki3h.err", "mt0vki3h.tmp", "CSC1A2B.TMP");
         Folder(Path.Combine("deeper", "abcd1234"));
         Clear(deeper);
         Assert.False(Directory.Exists(deeper.FullName));
