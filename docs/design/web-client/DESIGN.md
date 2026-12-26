@@ -517,7 +517,7 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   answers at the other addresses that they are none of a page. The next newer version uses them again, or takes them back when the
   pages were turned off meanwhile. Not covered: while the older one runs and another program has the port, that version takes back
   :8444 only.
-- States: `docs/states/phone-page.md`. The page is listed before the access is looked at, so an access that ends in between
+- States: `docs/states/phone-page.md`, and with several pages `docs/states/phone-page-addresses.md`. The page is listed before the access is looked at, so an access that ends in between
   finds it.
 
 ### Approvals (consent cards with WebAuthn)

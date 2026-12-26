@@ -21,7 +21,8 @@ internal readonly record struct OpenedPage(string? Id, string? Ticket, string? E
 
 /// <summary>
 /// The dev server pages paired phones have open, each at an address of its own among the few there are
-/// (docs/design/web-client/DESIGN.md, "Localhost pages"; tests/Statewalk/models/checked/phone-page.kdl).
+/// (docs/design/web-client/DESIGN.md, "Localhost pages"; tests/Statewalk/models/checked/phone-page.kdl
+/// and phone-page-addresses.kdl).
 /// <para><b>Which address:</b> the one this server had before on this phone; else one no page has had there; else the one closed longest
 /// ago, or unused longest when all are open. Only the last takes a place where a tab of another server may still be, and the phone has
 /// to name that server's page first (<see cref="PagePlace.PageId"/>).</para>
