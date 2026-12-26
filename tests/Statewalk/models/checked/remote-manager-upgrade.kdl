@@ -12,7 +12,7 @@
 // Not modelled: a connection that drops while the server runs (psremote-recovery.kdl); which PowerShell session on the other
 // computer is picked up (psremote-session-record.kdl). A connection that signs in as the Windows user has nothing to give:
 // there "gives" is the window that connects.
-// Checked only.
+// Checked only: an older server and a holder of terminals need two servers side by side. RemoteTerminalUpgradeTests drives the cases.
 model "remote-manager-upgrade"
 fixture "a-remote-session-with-a-terminal"
 
