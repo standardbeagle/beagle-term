@@ -10,9 +10,10 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 
+const heard = vi.hoisted(() => new Map<string, () => void>());
 vi.mock('$lib/stores/messages', () => ({
   send: vi.fn(),
-  on: () => () => {},
+  on: (type: string, handler: () => void) => { heard.set(type, handler); return () => {}; },
   onConnectionChange: () => () => {},
   discardQueued: () => {}
 }));
@@ -74,8 +75,8 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     /** What an agent proposes, on the base it names. */
     proposal: null as (Version & { onto: string; answers?: Record<string, unknown>[] }) | null,
     failNext: false,
-    /** Hold every answer until `go`. */
-    hold() { const gate = new Promise<void>((r) => { release = r; }); h.gate = gate; },
+    /** Hold every answer until `go`, or the answers up to the next `hold` until the function it returns. */
+    hold() { h.gate = new Promise<void>((r) => { release = r; }); return release!; },
     go() { h.gate = null; release?.(); },
     gate: null as Promise<void> | null,
     save(v: Version) { state.versions = [...state.versions.slice(0, state.at), v]; state.at = state.versions.length; state.version++; },
@@ -146,10 +147,10 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
   return h;
 }
 
-function render(h: ReturnType<typeof fakeHost>) {
+function render(h: ReturnType<typeof fakeHost>, target?: { sessionManagerId: string; repoPath: string }) {
   host = document.createElement('div');
   document.body.appendChild(host);
-  const props = $state({ data: h.preview() as Record<string, unknown>, client: { call: h.call }, onData: (d: Record<string, unknown>) => { props.data = d; } });
+  const props = $state({ data: h.preview() as Record<string, unknown>, client: { call: h.call, target }, onData: (d: Record<string, unknown>) => { props.data = d; } });
   mounted = mount(GitHistoryWidget as never, { target: host, props }) as Record<string, unknown>;
 }
 
@@ -932,6 +933,30 @@ describe('a proposal in GitHistoryWidget', () => {
     await click('Work on from here');
     expect(text()).toContain('no longer there');
     expect(subjects()).toEqual(['Explain it', 'Add filter', 'Sort list']);
+  });
+
+  it('stays, or stays away, when a refresh starts before the answer is there', async () => {
+    const h = fakeHost();
+    h.save({ name: 'Mine', steps: [[B], [A], [C]], dropped: [] });
+    h.proposal = { name: 'Tidy up', steps: [[A, B], [C]], dropped: [], onto: 'main' };
+    render(h, { sessionManagerId: 'sm1', repoPath: '/repo' });
+    await waitFor(() => heard.has('git:historyProposed'), 'the watch');
+    for (const [name, shown] of [['Look at it', ['Explain it', 'Add filter']], ['Back to mine', ['Explain it', 'Add filter', 'Sort list']]] as const) {
+      const before = h.calls.length;
+      const answer = h.hold();
+      button(name).click();
+      await waitFor(() => h.calls.length === before + 1, 'the question');
+      h.hold();
+      heard.get('git:historyProposed')!();
+      await waitFor(() => h.calls.length === before + 2, 'the refresh');
+      answer();
+      await waitFor(() => subjects().join() === shown.join(), 'the answer');
+      h.go();
+      // Everything the late answer sets off runs before the next timer.
+      await new Promise((r) => setTimeout(r));
+      await settled();
+      expect(subjects()).toEqual(shown);
+    }
   });
 
   it('says where it goes, and marks a reason whose commit is gone', async () => {
