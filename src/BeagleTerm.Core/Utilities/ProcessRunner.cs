@@ -10,6 +10,12 @@ namespace BeagleTerm.Utilities;
 public static class ProcessRunner
 {
     /// <summary>
+    /// UTF-8 without a byte order mark, for every program that is written text on stdin. Left unset, .NET takes the
+    /// console's code page on Windows and what that does not have is lost; a mark would be read as part of the text.
+    /// </summary>
+    public static readonly Encoding StdinEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
+    /// <summary>
     /// Outcome of a bounded process run. <see cref="Truncated"/> means stdout hit the
     /// requested cap (the tail was drained and discarded so the process could still exit);
     /// <see cref="TimedOut"/> means the process was killed at the deadline.
@@ -125,6 +131,9 @@ public static class ProcessRunner
 
         // Never this process's own: the session server moves with its sessions, and that folder may be gone.
         psi.WorkingDirectory = string.IsNullOrEmpty(options.WorkingDirectory) ? LaunchDirectory.ForChildren() : options.WorkingDirectory;
+
+        if (psi.RedirectStandardInput)
+            psi.StandardInputEncoding = StdinEncoding;
 
         if (options.OutputEncoding is not null)
         {
