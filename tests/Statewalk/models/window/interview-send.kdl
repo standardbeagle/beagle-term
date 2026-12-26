@@ -1,0 +1,88 @@
+// An answer to an interview from the window's side panel, from the press until the host answers
+// (interview-state.svelte.ts, beginSend). Two interviews from one agent are up, both at the same round, and the panel
+// shows one of them. The host answers in its own time, and the panel may have moved on to the other by then.
+//
+// Safety: only the interview that was answered is shown as sent (`only-the-answered-one`). The user saw the second
+// question marked "Sent. Waiting for the agent", which they had not sent and then could not answer.
+// Without it (variant `unprotected`) statewalk check finds: press, switchAway, acceptedElsewhere.
+//
+// Driven against the window's own code by the window driver. No component is driven, so that InterviewSurface.svelte
+// takes its ticket at the press is tested in InterviewPanel.mounted.test.ts, with the drawing that goes up first.
+//
+// Not modelled: a second send from the other interview while the first is on its way; an interview dropped from the
+// window's memory.
+model "interview-send"
+fixture "two-interviews-at-one-round"
+
+actor "daemon" role="daemon"
+
+machine "Panel" {
+    state "First" initial=#true terminal=#true observe="the interview that is answered is on screen"
+    state "Second" terminal=#true observe="the other interview is on screen"
+    instance "panel"
+
+    action "switchAway" environment=#true description="the panel goes to the other interview" {
+        move from="First" to="Second"
+        roles "daemon"
+    }
+    action "switchBack" environment=#true description="and back" {
+        move from="Second" to="First"
+        roles "daemon"
+    }
+}
+
+machine "Answered" {
+    state "Open" initial=#true terminal=#true observe="it can be answered"
+    state "Sending" terminal=#true observe="its answer is on the way; it takes no second one"
+    state "SendingStale" terminal=#true observe="the same, and the agent has since asked something else under the same id"
+    state "Sent" terminal=#true observe="it says it waits for the agent"
+    state "Refused" terminal=#true observe="it can be answered, and says what was refused"
+    instance "answered"
+
+    action "press" environment=#true description="the user presses Send" {
+        move from="Open" to="Sending"
+        roles "daemon"
+        requires "panel is First" bound=#true
+    }
+    action "pressAfterRefusal" environment=#true description="the user presses Send once more" {
+        move from="Refused" to="Sending"
+        roles "daemon"
+        requires "panel is First" bound=#true
+    }
+    action "accepted" environment=#true description="the host took the answer" {
+        move from="Sending" to="Sent"
+        roles "daemon"
+    }
+    action "refused" environment=#true description="the host refused it" {
+        move from="Sending" to="Refused"
+        roles "daemon"
+    }
+    action "askedAnew" environment=#true description="the agent asks something else at the same round, while the answer is on the way" {
+        move from="Sending" to="SendingStale"
+        roles "daemon"
+        requires "panel is First" bound=#true
+    }
+    action "acceptedStale" environment=#true description="the host took the answer to what is no longer asked: nothing is marked" {
+        move from="SendingStale" to="Open"
+        roles "daemon"
+    }
+}
+
+machine "Other" {
+    state "Untouched" initial=#true terminal=#true observe="it can be answered"
+    state "MarkedSent" terminal=#true observe="it says it was sent, and nobody sent it"
+    instance "other"
+}
+
+invariant "only-the-answered-one" "not (other is MarkedSent)"
+
+variant "unprotected" expect="only-the-answered-one" description="what comes back marks whatever the panel shows" {
+    add "Answered" {
+        action "acceptedElsewhere" environment=#true description="the host took the answer, and the interview on screen is marked" {
+            move from="Sending" to="Sent"
+            roles "daemon"
+            requires "panel is Second" bound=#true
+            effect instance="other" from="Untouched" to="MarkedSent"
+        }
+    }
+}

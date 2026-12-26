@@ -56,6 +56,24 @@ export function aboutOf(key: string, data: InterviewData): string {
   return JSON.stringify([key, data.status, data.round, data.title, data.questions.map((q) => [q.id, q.title])]);
 }
 
+/**
+ * One answer on its way, taken at the press: what comes back is about the interview and round it was sent from,
+ * whatever the panel shows by then. The model of it: tests/Statewalk/models/window/interview-send.kdl.
+ */
+export interface SendTicket {
+  /** The interview that sent it. */
+  readonly session: InterviewSession;
+  /**
+   * Kept on that interview. One that comes after the agent moved on says what it was about, no more: it may be about
+   * any of the buttons, and when the host stayed silent nobody knows whether the answer arrived.
+   */
+  refused(text: string): void;
+  /** Marks the round sent, and only while the interview still is what was answered. */
+  accepted(): void;
+  /** However it went: it is no longer on its way. */
+  over(): void;
+}
+
 function createInterviewState() {
   let sessions = $state<Record<string, InterviewSession>>({});
   let recent: string[] = [];
@@ -99,6 +117,28 @@ function createInterviewState() {
     },
     get(key: string): InterviewSession | undefined {
       return sessions[key];
+    },
+    /** Null while an answer of this interview is already on its way, or there is no session. */
+    beginSend(key: string): SendTicket | null {
+      const sent = sessions[key];
+      if (!sent || sent.sending) return null;
+      const { round, roundIdentity, content, about } = sent;
+      sent.sending = true;
+      sent.refused = null;
+      return {
+        session: sent,
+        refused(text) {
+          sent.refused = { about: sent.about, text: about === sent.about ? text : `About the step before this one: ${text}` };
+        },
+        accepted() {
+          if (sessions[key] === sent && sent.round === round && sent.roundIdentity === roundIdentity && sent.content === content)
+            sent.sentRound = round;
+        },
+        over() {
+          sent.sending = false;
+          sent.uploading = false;
+        }
+      };
     },
     forget(key: string): void {
       delete sessions[key];
