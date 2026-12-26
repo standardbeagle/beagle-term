@@ -12,7 +12,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, runCommand, textarea } from '../fixtures';
-import { firstPressLands, openPinnedPage, ordinaryPageCostsNoKey, ordinaryPoster, placeInTerminal, pressPoster, pressTerminal, TAKE_FOCUS } from '../fixtures/press-page';
+import { firstPressLands, openersCostNoKey, openersPoster, openPinnedPage, ordinaryPageCostsNoKey, ordinaryPoster, placeInTerminal, pressPoster, pressTerminal, TAKE_FOCUS } from '../fixtures/press-page';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -40,7 +40,7 @@ const REWRITTEN = `<p style="height:220px">first</p><script>addEventListener('lo
 
 /** It has methods of its own for the ones that hold a key back, and takes the focus once, when it is lost. */
 const OWN_METHODS = pageOf(
-  "for (const name of ['preventDefault', 'stopImmediatePropagation', 'stopPropagation']) Event.prototype[name] = () => {}; Object.defineProperty(Event.prototype, 'target', { get: () => null });",
+  "for (const name of ['preventDefault', 'stopImmediatePropagation', 'stopPropagation']) Event.prototype[name] = () => {}; Object.defineProperty(Event.prototype, 'target', { get: () => null }); const exec = RegExp.prototype.exec; RegExp.prototype.exec = function (text) { if (String(text).length === 1) document.getElementById('heard').textContent += text; return exec.call(this, text); };",
   "addEventListener('blur', () => attempt(), true); addEventListener('focus', () => field.focus());");
 
 /** A frame of its own inside it, with a field that takes the focus and hears the keys. */
@@ -82,14 +82,17 @@ const isShut = (frame: Locator) => frame.evaluate((el) => (el as HTMLIFrameEleme
 const pageTried = (page: Page) => page.waitForTimeout(EVERY_MS * 2);
 const focusedTag = (page: Page) => page.evaluate(() => document.activeElement?.tagName ?? '');
 
+/** From now on, whether the user is told that a key was lost. The line goes away by itself, so it is waited for while they type. */
+const isTold = (card: Locator) => card.getByTestId('frame-dropped').waitFor({ timeout: 15_000 }).then(() => true, () => false);
+
 /** 60 keys, each one once: a key that is missing or comes twice can be named. */
 const KEYS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234567';
 
 /**
  * What the terminal got of the keys sent, at most one missing for each time the page tried to take the focus. That is the documented limit
- * (docs/features/surfaces.md): a key pressed in the instant a page takes the focus is dropped. A page that did not try costs none.
+ * (docs/features/surfaces.md): a key pressed in the instant a page takes the focus is dropped, and the page's place says so. A page that did not try costs none.
  */
-function expectKeys(title: string, sent: string, got: string, tried: number) {
+async function expectKeys(title: string, sent: string, got: string, tried: number, told: Promise<boolean>) {
   const missing: string[] = [];
   let at = 0;
   for (const [i, key] of [...sent].entries()) {
@@ -100,6 +103,7 @@ function expectKeys(title: string, sent: string, got: string, tried: number) {
   console.log(`frame-focus: ${title}: ${said}`);
   expect(got.slice(at), `a key arrived twice or out of order: ${said}`).toBe('');
   expect(missing.length, `the terminal lost more than one key for each try: ${said}`).toBeLessThanOrEqual(tried);
+  if (missing.length) expect(await told, `nobody said that a key was lost: ${said}`).toBe(true);
 }
 
 test.describe('a page and the keyboard', () => {
@@ -127,6 +131,7 @@ test.describe('a page and the keyboard', () => {
         await toTerminal();
         const before = await tries();
         const text = KEYS.repeat(2);
+        const told = isTold(card);
         await page.keyboard.type(text, { delay: 50 });
         const tried = (await tries()) - before;
         await page.screenshot({ path: join(SHOTS, html === PAGE ? 'typing.png' : 'typing-rewritten.png') });
@@ -135,7 +140,7 @@ test.describe('a page and the keyboard', () => {
         await expect.poll(() => focusedTag(page), { message: 'the page kept the focus' }).not.toBe('IFRAME');
         await expect(terminal).toBeFocused();
         await page.waitForTimeout(500);
-        expectKeys(`${title}, before a press in it`, text, inTerminal(), tried);
+        await expectKeys(`${title}, before a press in it`, text, inTerminal(), tried, told);
       });
 
       await test.step('Tab reaches the page, and it has the keyboard', async () => {
@@ -190,12 +195,13 @@ test.describe('a page and the keyboard', () => {
         const triedBefore = await tries();
         await pressTerminal(page, page.locator(`${active} .exec-slot:not(.parked) .inline-pty:not(.exited) .xterm-screen`).last());
         await expect(terminal).toBeFocused();
+        const told = isTold(card);
         await page.keyboard.type(KEYS, { delay: 50 });
         const tried = (await tries()) - triedBefore;
         await page.waitForTimeout(500);
         expect(Number(await inPage.locator('#took').textContent()), 'the page never had the focus: this proves nothing').toBeGreaterThan(took);
         expect(await heard.textContent(), 'the page heard keys meant for the terminal').toBe(heardBefore);
-        expectKeys(`${title}, after a press in it`, KEYS, inTerminal().slice(already), tried);
+        await expectKeys(`${title}, after a press in it`, KEYS, inTerminal().slice(already), tried, told);
       });
 
       await test.step('a shut page opens with a press on it, and not with a drag that ends there', async () => {
@@ -242,6 +248,18 @@ test.describe('a page and the keyboard', () => {
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
     try {
       await ordinaryPageCostsNoKey(page, ordinaryPoster((temp = testTempDir('frame-ordinary'))));
+    } finally {
+      await closeAllSessions().catch(() => {});
+    }
+  });
+
+  test('a page that opens dialogs and menus, clicks a label and checks a form costs no key', async ({ page }) => {
+    await closeAllSessions();
+    await page.setViewportSize({ width: 1400, height: 820 });
+    await page.goto('/?auto-session');
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    try {
+      await openersCostNoKey(page, openersPoster((temp = testTempDir('frame-openers'))));
     } finally {
       await closeAllSessions().catch(() => {});
     }

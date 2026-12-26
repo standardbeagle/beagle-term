@@ -175,10 +175,13 @@ again is shut again.
 
 A page that only calls `focus()` or `select()` is as a rule not shut at all, and costs the user no key: once they have pressed in it,
 such a call does nothing while they are elsewhere in the window, except in the half second after a press in the page. Unless they had just pressed in it, it does nothing either in the half second after they left the page or the
-whole app, so a page that closes a menu at that moment does not get its focus back to the button. What follows is
-for a page that gets the focus all the same, by such a late call or in another way (a modal dialog takes it when it opens).
+whole app, so a page that closes a menu at that moment does not get its focus back to the button. The same holds for calls that move the
+focus besides doing something else: while the user is elsewhere, a dialog or a menu (`popover`) opens and closes, a label or a menu's button
+takes the page's own `click()`, and `reportValidity()` gives its answer, all without moving the focus. `reportValidity()` then shows no
+message at the field. A dialog or a menu that opened that way gets the focus when the user goes into the page, unless they do so by a press, which chooses its own place. What follows is for a page that gets the focus all the same, by such a late call or in another way (a frame inside it
+takes it, an address that ends in `#field`, or a dialog that closes and was opened from a drawing (SVG)).
 
-Until the window has acted, the page's document lets no key through, so a key pressed in that time is dropped. It is an instant as a
+Until the window has acted, the page's document lets no key through, so a key pressed in that time is dropped, and a line at the page says that one was lost. It is an instant as a
 rule, up to 100 ms while the pointer is over an open page, and up to 250 ms when the browser tells the window nothing (`LOOK_EVERY_MS`).
 Two things it does not cover: a frame inside the page can hear such a key, and text composed with an input method (IME) cannot be
 held back. The window cannot tell a press in a frame inside the page from that frame's own doing, so a press there can shut the page,
