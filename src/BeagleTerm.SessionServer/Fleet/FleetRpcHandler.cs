@@ -810,9 +810,9 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverPartici
                 lock (_saveGate)
                 {
                     problem = table.AddResource(resource);
-                    if (problem is null && _file is not null && !_file.Save(table.Resources)) problem = "not-saved";
+                    if (problem is null) _file?.Save(table.Resources); // it applies now; one that is not on disk yet is said by UnsavedChoices
                 }
-                if (problem is not null) { await FailAsync(client, request, problem == "not-saved" ? "not-saved" : problem.StartsWith("At most", StringComparison.Ordinal) ? "busy" : "in-use", ct); return; }
+                if (problem is not null) { await FailAsync(client, request, problem.StartsWith("At most", StringComparison.Ordinal) ? "busy" : "in-use", ct); return; }
                 await client.ReplyAsync(request, new { resources = ResourcesWire(table) }, ct);
                 return;
             }
@@ -820,14 +820,13 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverPartici
             {
                 var name = request.GetStringParam("name");
                 if (!FleetLeaseTable.IsName(name)) { await FailAsync(client, request, "bad-request", ct); return; }
-                bool removed; string? problem; bool saved = true;
+                bool removed; string? problem;
                 lock (_saveGate)
                 {
                     (removed, problem) = table.RemoveResource(name!);
-                    if (removed && _file is not null) saved = _file.Save(table.Resources);
+                    if (removed) _file?.Save(table.Resources);
                 }
                 if (problem is not null) { await FailAsync(client, request, "in-use", ct); return; }
-                if (!saved) { await FailAsync(client, request, "not-saved", ct); return; }
                 await client.ReplyAsync(request, new { removed, resources = ResourcesWire(table) }, ct);
                 return;
             }
