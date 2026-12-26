@@ -11,13 +11,21 @@
 // install it may replace, the newer build is installed, and the older one goes over it. A push that does not compare at all
 // goes wrong the same way.
 //
+// Both pushes send into one folder on the machine, and the files travel over other connections than the one that holds the
+// lock (`Lock`). The older push can lose its lock while it sends, and what it sends goes on. If the newer push sent and
+// installed meanwhile, it would install a mix of two builds under its own commit. So every write asks on the machine whether
+// its push still has the lock, and a push that takes the lock waits for a write that had begun (push-windows-lock.sh,
+// push_lock_guard). The same guards the install the older push runs, which takes its files from the folder. `one-writer` is
+// the rule: from the moment the newer push sends, no command of the older one is using the folder. (An install that
+// outlives its command on Windows is not in it: -ExpectSource is what stops that one.) Each half alone is not enough: the variants `lost-lock-running` and `lost-lock-later` take out one each.
+//
 // `Installed` starts at an install that carries no commit: there is nothing to compare, so either push goes through, and the
 // machine has a commit from then on. An early build on a WSL or SSH host is a different install, the host's session server,
 // and no push touches it; but a window that does not know that host's mark replaces such a build, and this rule is what
 // keeps such a window from coming back by accident.
 //
 // Checked only: scripts/tests/push-windows-commit.test.sh drives the comparison through push-windows.sh itself, two pushes at
-// once included, and InstallWindowsScriptTests the install's own look and its lock.
+// once included, push-windows-lock.test.sh the lock lost during the sync, and InstallWindowsScriptTests the install's own look and its lock.
 model "push-windows-order"
 
 actor "older" role="older"
@@ -82,6 +90,64 @@ machine "NewerPush" {
     action "startsInstall" environment=#true description="it has built, compared and sent its package" {
         move from="Building" to="Installing"
         roles "newer"
+        requires "newerFiles is Sent" bound=#true
+    }
+}
+
+machine "Lock" {
+    state "Free" initial=#true terminal=#true observe="no push has the machine's lock"
+    state "OldersLock" terminal=#true observe="the owner written beside the lock is the older push"
+    state "NewersLock" terminal=#true observe="the owner written beside the lock is the newer push"
+    instance "lock"
+
+    action "olderTakes" environment=#true {
+        move from="Free" to="OldersLock"
+        roles "older"
+        requires "olderFiles is NotSent and newerFiles is NotSent" bound=#true
+    }
+    action "olderLoses" environment=#true description="its connection that holds the lock ends, whatever its other connections do" {
+        move from="OldersLock" to="Free"
+        roles "older"
+    }
+    action "newerTakes" environment=#true {
+        move from="Free" to="NewersLock"
+        roles "newer"
+        requires "newerFiles is NotSent" bound=#true
+    }
+}
+
+machine "OlderFiles" {
+    state "NotSent" initial=#true terminal=#true observe="no command of the older push uses the folder"
+    state "Sending" observe="an rsync of the older push writes into the folder, or its install takes the files from it"
+    state "Over" terminal=#true observe="that command of the older push has ended"
+    instance "olderFiles"
+
+    action "olderSends" environment=#true description="the machine finds the older push written down as the owner of the lock" {
+        move from="NotSent" to="Sending"
+        move from="Over" to="Sending"
+        roles "older"
+        requires "lock is OldersLock" bound=#true
+    }
+    action "olderSent" environment=#true description="the command ends, by itself or cut off" {
+        move from="Sending" to="Over"
+        roles "older"
+    }
+}
+
+machine "NewerFiles" {
+    state "NotSent" initial=#true terminal=#true observe="the newer push has sent nothing"
+    state "Sending" observe="an rsync of the newer push writes into the folder"
+    state "Sent" terminal=#true observe="the folder holds the newer push's package, and its install takes it from there"
+    instance "newerFiles"
+
+    action "newerSends" environment=#true description="it has the lock, and no write that had begun before is still running" {
+        move from="NotSent" to="Sending"
+        roles "newer"
+        requires "lock is NewersLock and not (olderFiles is Sending)" bound=#true
+    }
+    action "newerSent" environment=#true {
+        move from="Sending" to="Sent"
+        roles "newer"
     }
 }
 
@@ -98,7 +164,16 @@ machine "Flag" {
 }
 
 invariant "back-only-when-asked" "installed is WentBack => flag is Given"
+invariant "one-writer" "olderFiles is Sending => newerFiles is NotSent"
 
 variant "unprotected" expect="back-only-when-asked" description="the older push's install does not check that what its push saw is still there (`installOlderOverNewer` also goes ahead after `SawOther`)" {
     change "Installed.installOlderOverNewer" "requires" from="olderPush is SawNewer" to="olderPush is SawNewer or olderPush is SawOther"
+}
+
+variant "lost-lock-running" expect="one-writer" description="a push that takes the lock does not wait for a write that had begun" {
+    change "NewerFiles.newerSends" "requires" from="lock is NewersLock and not (olderFiles is Sending)" to="lock is NewersLock"
+}
+
+variant "lost-lock-later" expect="one-writer" description="a write does not ask on the machine whether its push still has the lock" {
+    change "OlderFiles.olderSends" "requires" from="lock is OldersLock" to="lock is OldersLock or lock is NewersLock"
 }
