@@ -144,6 +144,9 @@ describe('what waits', () => {
     expect(attentionAct({ ...q, surfaceId: null }).act).toBe('terminal');
     expect(attentionAct({ ...q, surfaceId: null, owner: null }).act).toBeNull();
     expect(attentionAct(o.forAgents[0])).toEqual({ act: 'page', label: 'Open the pull request' });
+    const errand = { ...q, kind: 'decision' as const, surfaceId: null, noticeId: 'n1', url: 'https://example.com/sign-in' };
+    expect(attentionAct(errand)).toEqual({ act: 'answer', label: 'Show it' });
+    expect(attentionWords(errand, NOW).why).toMatch(/^Waits for you/);
     const inPlan = { ...q, surfaceId: null, owner: null, itemId: 'b1' };
     expect(attentionAct(inPlan)).toEqual({ act: 'item', label: 'Answer' });
     expect(attentionWords(inPlan, NOW).why).toBe('Question in a plan, waiting 52 min');
