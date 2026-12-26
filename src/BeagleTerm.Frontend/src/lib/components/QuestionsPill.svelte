@@ -7,7 +7,9 @@
    * characters · age`, so the question text the old top-of-window pill showed is one hover away; the rail banner and
    * that pill are gone.
    *
-   * A press goes to the oldest waiting; the next press to the next oldest, round and round (`nextNeedsYou`). A question
+   * It is the way back to a closed panel (NoticeFrame has none of its own): with a card waiting, a press then opens the panel on
+   * the card whose words stand here. Otherwise a press goes to the oldest waiting; the next press to the next oldest, round and
+   * round (`nextNeedsYou`). A plan's question opens in its item. A question
    * CARD (a post or a surface: options, an interview) opens as its card, where it is answered: sending the user to the
    * asker's terminal left them to find the card themselves. A terminal waiting at its own prompt is answered there, so
    * the press brings its TILE forward. Anything with no tile opens in the panel. The oldest card's words stand beside
@@ -18,6 +20,7 @@
   import { questionsStore } from '$lib/stores/questions.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { noticeColumn } from '$lib/stores/notice-column.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { openNode } from '$lib/utils/rail-open';
   import StateOrb from './rail/StateOrb.svelte';
@@ -39,7 +42,10 @@
   const title = $derived(questions.items.map((q) => needsYouLine(q, activityClock.now)).join('\n'));
   const card = $derived(questions.items.find(isCard));
   const newest = $derived(questions.items.length ? questions.items[questions.items.length - 1] : undefined);
-  const HOW = 'Click: go to the next one waiting (oldest first)';
+  /** A press opens the panel on the card shown here; otherwise it goes on to the next one waiting. */
+  const opens = $derived(!noticeColumn.isOpen && card !== undefined);
+  const does = $derived(!opens ? 'Go to the next one waiting' : card && isPlan(card) ? 'Open the question' : 'Open the questions');
+  const HOW = $derived(`Click: ${does}${opens ? '' : ' (oldest first)'}`);
   const announcement = $derived(newest ? `${newest.asker ?? newest.where ?? 'Something'}: ${newest.title} needs you` : '');
 
   /** The question the last press went to, and its age: where the round goes on from. */
@@ -50,15 +56,15 @@
   }
   const isPlan = (q: QuestionItem): q is QuestionItem & { kind: 'listed' } => q.kind === 'listed' && q.item.itemId !== null;
 
-  function cycle() {
-    const next = nextNeedsYou(questions.items, last?.key ?? null, last?.since ?? null);
+  function press(e: MouseEvent & { currentTarget: HTMLElement }) {
+    const next = opens && card ? card : nextNeedsYou(questions.items, last?.key ?? null, last?.since ?? null);
     if (!next) return;
     last = { key: next.key, since: next.since };
     // A plan's question is answered in its item. One that cannot be opened says why in the queue.
     if (isPlan(next) && openPlanItem(next.item) === null) return;
     const ref = isCard(next) ? null : needsYouTarget(next, (id) => desktopStore.locateDaemonProcessPane(id));
     if (!ref) {
-      questions.show(next.key);
+      questions.show(next.key, e.currentTarget);
       return;
     }
     openNode(ref, overlays);
@@ -72,9 +78,10 @@
       type="button"
       class="needs-count"
       data-testid="questions-pill"
-      aria-label={`${needsYouCountText(count)}. Go to the next one waiting`}
+      aria-label={`${needsYouCountText(count)}. ${does}`}
+      data-focus-key="questions-pill"
       title={`${title}\n\n${HOW}`}
-      onclick={cycle}
+      onclick={press}
     >
       <StateOrb state="needs" size={12} />
       <span class="count">{needsYouCountText(count)}</span>
@@ -86,7 +93,8 @@
       data-testid="questions-queue-open"
       aria-label="Open the questions"
       title="Open the questions, one at a time"
-      onclick={() => questions.show()}
+      data-focus-key="questions-queue-open"
+      onclick={(e) => questions.show(undefined, e.currentTarget)}
     >≡</button>
   </span>
 {/if}
@@ -118,7 +126,8 @@
     color: var(--fg-muted);
   }
   .words {
-    max-width: 40ch;
+    /* In a narrow window the words give way: the count and ≡ are the way to the panel. */
+    max-width: min(40ch, 25vw);
     overflow: hidden;
     text-overflow: ellipsis;
     font-weight: 400;
@@ -128,6 +137,10 @@
   .queue-open:hover { background: var(--surface-hover-scrim); }
   .needs-count:focus-visible,
   .queue-open:focus-visible { outline: 1px solid var(--border-focus); outline-offset: 1px; }
+  @media (pointer: coarse) {
+    .needs-count,
+    .queue-open { min-width: 36px; min-height: 36px; justify-content: center; }
+  }
   .live {
     position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
     clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;

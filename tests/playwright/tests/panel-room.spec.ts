@@ -48,7 +48,7 @@ async function size(width: number) {
 }
 
 async function showPage(name: Name) {
-  if (!(await panel().isVisible())) await page.locator('[data-testid="notice-edge-tab"], [data-testid="questions-queue-open"]').first().click();
+  if (!(await panel().isVisible())) await page.getByTestId('questions-queue-open').click();
   const row = panel().getByTestId('notice-column-row').filter({ hasText: titleOf(name) });
   const fold = panel().getByTestId('notice-column-fold');
   // The list folds and unfolds as the window gets its new size: a row can go while it is being pressed.
@@ -443,7 +443,7 @@ test('the panel is dragged onto the dock, and its row in the list brings it out 
   await shoot('on-the-dock');
   await hasItsLines('after the panel went to the dock');
   await shoot('on-the-dock-then');
-  await page.locator('[data-testid="notice-edge-tab"], [data-testid="questions-queue-open"]').first().click();
+  await page.getByTestId('questions-queue-open').click();
   const row = panel().getByTestId('notice-column-row').filter({ hasText: titleOf('long') });
   const fold = panel().getByTestId('notice-column-fold');
   if (!(await row.isVisible()) && (await fold.isVisible())) await fold.click();
