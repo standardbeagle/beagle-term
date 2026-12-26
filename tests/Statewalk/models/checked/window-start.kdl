@@ -96,3 +96,11 @@ machine "UsersOwn" {
 
 invariant "one-window-by-itself" "not (sign-in is Open and reopened is Open)"
 invariant "never-none" "(sign-in is Left and reopened is Left) => own is Open"
+
+variant "unprotected" expect="one-window-by-itself" description="the sign-in start opens a window whoever is there" {
+    change "SignIn.sign-in-opens" {
+        description "it does not look for anybody"
+    }
+    remove "SignIn.sign-in-opens" "requires" from="window is Free"
+    remove "SignIn.sign-in-opens" "effect" instance="window" from="Free"
+}
