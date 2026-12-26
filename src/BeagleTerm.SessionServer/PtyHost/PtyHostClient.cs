@@ -71,23 +71,54 @@ internal sealed class PtyHostClient : IAsyncDisposable
     {
         LeavesWithLast = true;
         if (Volatile.Read(ref _inUse) != 0 || IsClosed) return;
-        await LeaveAsync().ConfigureAwait(false);
-        if (Volatile.Read(ref _inUse) == 0 && !IsClosed) await DisposeAsync().ConfigureAwait(false);
+        await TryLeaveAsync().ConfigureAwait(false);
+        if (IsUnused) await DisposeAsync().ConfigureAwait(false);
     }
 
-    /// <summary>tests/Statewalk/models/checked/remote-holder-connection.kdl</summary>
+    private bool IsUnused => Volatile.Read(ref _inUse) == 0 && !IsClosed;
+
+    /// <summary>How long after a try to leave that came to nothing the next one is made, at first; doubled each time.</summary>
+    private static readonly TimeSpan LeaveAgainAfter = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan LeaveAgainAtMost = TimeSpan.FromMinutes(1);
+    private int _leaving;
+
+    /// <summary>
+    /// Tries until the connection is closed or a terminal is in use again: given up, it would keep the holder, and the sign-in
+    /// in its memory, for ever. Nor is it closed without an answer, which could lose the end of a terminal.
+    /// tests/Statewalk/models/checked/remote-holder-connection.kdl
+    /// </summary>
     private async Task LeaveAsync()
+    {
+        if (Interlocked.Exchange(ref _leaving, 1) == 1) return;
+        for (var wait = LeaveAgainAfter; ; wait = wait * 2 < LeaveAgainAtMost ? wait * 2 : LeaveAgainAtMost)
+        {
+            await TryLeaveAsync().ConfigureAwait(false);
+            if (!IsUnused) break;
+            try { await Task.Delay(wait, _stop.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { break; }
+        }
+        Interlocked.Exchange(ref _leaving, 0);
+        if (IsUnused) _ = LeaveAsync(); // the last one was given back between the look and the mark
+    }
+
+    /// <summary>One try: closes the connection when the holder has answered, and nothing is held or still being asked.</summary>
+    private async Task TryLeaveAsync()
     {
         try
         {
             // Answered after everything sent before it: what is still queued when the pipe closes is lost, the end of a terminal too.
             await ListAsync(CancellationToken.None).ConfigureAwait(false);
-            if (Volatile.Read(ref _inUse) == 0 && _holders.IsEmpty && _pending.IsEmpty) await DisposeAsync().ConfigureAwait(false);
+            if (!NothingAsked()) return;
+            // Once more: a program that started after its request was given up may have been read, and its end queued, behind the first.
+            await ListAsync(CancellationToken.None).ConfigureAwait(false);
+            if (NothingAsked()) await DisposeAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            if (!IsClosed) ServerLog.Log($"ptyhost: leaving {PipeName} failed, the connection stays: {ex.GetType().Name}");
+            if (!IsClosed) ServerLog.Log($"ptyhost: leaving {PipeName} failed: {ex.GetType().Name}");
         }
+
+        bool NothingAsked() => IsUnused && _holders.IsEmpty && _pending.IsEmpty;
     }
 
     /// <summary>Whether this client holds <paramref name="session"/>, as far as it knows.</summary>

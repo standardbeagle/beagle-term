@@ -6,7 +6,7 @@
 // is in use, also one that another server has taken: a hand-over that fails takes it back (`in-use-is-connected`).
 //
 // Nor may it stay for a terminal whose program has ended: the holder would run on, with the sign-in in its memory (`Over` is
-// no place to rest).
+// no place to rest). For the same reason it asks again when leaving came to nothing (`Unanswered`).
 //
 // Not modelled: a holder that dies; a new terminal asked for at the moment of leaving, which is refused and asked for again.
 // Checked only: the order of two messages in one queue. RemoteHolderTests and RemoteTerminalUpgradeTests drive the product.
@@ -63,12 +63,13 @@ machine "End" {
     action "arrive" description="the holder reads it" {
         move from="Queued" to="Arrived"
         roles "holder"
-        requires "c is Open"
+        requires "c in (Open, Unanswered)"
     }
 }
 
 machine "Connection" {
     state "Open" initial=#true terminal=#true observe="the pipe to the holder is open"
+    state "Unanswered" observe="the holder did not answer in time, or something else was still being asked: it is still open"
     state "Left" terminal=#true observe="it is closed"
     instance "c"
 
@@ -77,6 +78,15 @@ machine "Connection" {
         roles "server"
         requires "t in (LetGo, Closed)"
         requires "not (e is Queued)"
+    }
+    action "noAnswer" environment=#true description="a try to leave comes to nothing" {
+        move from="Open" to="Unanswered"
+        roles "holder"
+        requires "t in (LetGo, Closed)"
+    }
+    action "tryAgain" description="a little later, and later each time" {
+        move from="Unanswered" to="Open"
+        roles "server"
     }
 }
 
@@ -93,4 +103,8 @@ variant "counts-only-what-it-reads" expect="in-use-is-connected" description="a 
 
 variant "keeps-the-ended" expect="deadlock" description="an ended terminal is kept, so the server never leaves and the holder never ends" {
     remove "Terminal.tellEnd"
+}
+
+variant "tries-once" expect="deadlock" description="a try that came to nothing was the last, so the holder never ends" {
+    remove "Connection.tryAgain"
 }

@@ -105,6 +105,36 @@ public sealed class RemoteHolderTests : IAsyncLifetime
         Assert.Equal(2, _target.Ended.Count);
     }
 
+    /// <summary>
+    /// The last terminal is closed while another one is being opened, and that one is given up: the connection was looked at once,
+    /// was still in use, and stayed for ever, with the holder and the sign-in in its memory.
+    /// </summary>
+    [Fact]
+    public async Task AServerThatCouldNotLeaveAtOnce_LeavesLater()
+    {
+        var (server, terminal) = await OpenAsync();
+        await using var _ = server;
+        server.LeavesWithLast = true;
+        var answer = new TaskCompletionSource();
+        _target.Hold = ("start", answer.Task);
+        using var givenUp = new CancellationTokenSource();
+        var opening = server.SpawnAsync(Options, givenUp.Token, ownEnvironment: false);
+
+        terminal.Dispose();
+        await Until(() => _target.Ended.Count == 1);
+        await server.ListAsync(CancellationToken.None);
+        await server.ListAsync(CancellationToken.None); // the server has had its own answer before this one
+        Assert.False(server.IsClosed);
+
+        givenUp.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => opening);
+        _target.Hold = null;
+        answer.SetResult();
+        await _running.WaitAsync(TestTimeouts.Hang);
+        Assert.True(server.IsClosed);
+        Assert.Equal((2, 2), (_target.Starts, _target.Ended.Count)); // the late one was ended first
+    }
+
     [Fact]
     public async Task ALostTerminal_SaysWhy()
     {
