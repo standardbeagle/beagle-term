@@ -25,13 +25,14 @@ public sealed partial class SessionServer
     /// Whether one that is on record as cut off may still run, as far as is known now: it has not answered, another server is
     /// still handing its terminals over, has not exited yet or holds some, or the host has not been looked at since. Read
     /// BEFORE the records, and in the order a pass settles things backwards: it notes what another server holds before it
-    /// counts the host as read, and names what was let go as left before it drops it.
+    /// counts the host as read, and names what was let go as left before it drops it. One that was cut off ran on this
+    /// computer, so what a holder of remote terminals has not said holds none up.
     /// </summary>
     private Func<Shutdown.LedgerDecision, bool> MayStillRun()
     {
-        var any = AnyUnread || (AdoptsFromDonor && !_hasHandedTerminals);
+        var any = _unread.ContainsKey(PtyHostPlace) || (AdoptsFromDonor && !_hasHandedTerminals);
         var (scanDue, donor, donorRuns) = (_hostScanDue, _donorInstanceId, !_donorExit.IsCompleted);
-        any |= !_heldElsewhere.IsEmpty;
+        any |= _heldElsewhere.Keys.Any(h => h.Place == PtyHostPlace);
         var left = LeftRunning;
         return d => any || left.Unnamed || (d.Cut == donor ? donorRuns : scanDue) || left.StillRunning.Contains(d.ProcessId);
     }

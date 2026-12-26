@@ -406,7 +406,8 @@ internal sealed class SmConnectHandler : IMessageHandler, IDisposable
                 // tell the host the old one is dead (EventBridge: client.supersede).
                 _registry.BridgeClients.Note((transportConfig ?? new LocalTransportConfig()).ConnectionKey,
                     bridge.ClientId);
-                RetireSuperseded(bridge, connectedSmId, LeftRunning.Read(result));
+                // Those it replaced are of its own connection (SessionTransportRegistry.Supersession), so on its own computer.
+                RetireSuperseded(bridge, connectedSmId, LeftRunning.Read(result, transportConfig ?? new LocalTransportConfig()));
                 // DESIGN-1a: wire with session ID so every forwarded notification carries it.
                 _wire(bridge, connectedSmId);
             }

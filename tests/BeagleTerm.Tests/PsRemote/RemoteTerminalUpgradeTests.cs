@@ -168,6 +168,8 @@ public sealed class RemoteTerminalUpgradeTests : IAsyncLifetime
         await _donor.DisposeAsync();
 
         Assert.Empty(_successor.ManagersToHand([_managerId]));
+        // Nor is a path of the other computer opened on this one.
+        Assert.Contains("another computer", _successor.HostWorkRefusalOf(_managerId));
         await using (var client = await DaemonWireClient.ConnectAsync(_successor))
         {
             await AttachAsync(client);
@@ -186,14 +188,14 @@ public sealed class RemoteTerminalUpgradeTests : IAsyncLifetime
     }
 
     /// <summary>The donor goes as a killed process does; the successor starts beside the holders that still run.</summary>
-    private async Task CrashAsync(bool noted = true, params TestRemoteHolder[] others)
+    private async Task CrashAsync(bool noted = true, Func<string[]>? alsoRuns = null, params TestRemoteHolder[] others)
     {
         if (noted) await _donor.WriteCrashNotesAsync();
         await _donor.CrashForTestsAsync();
         _donor.KeepStateRootOnDisposeForTests = true;
         await _donor.DisposeAsync();
         _successor.CrashRecovery = _successor.TakesCrashLeftovers = true;
-        _successor.RemoteHolders = () => [.. others.Prepend(_holder).Where(h => !h.Running.IsCompleted).Select(h => h.Pipe)];
+        _successor.RemoteHolders = () => [.. others.Prepend(_holder).Where(h => !h.Running.IsCompleted).Select(h => h.Pipe), .. alsoRuns?.Invoke() ?? []];
         await _successor.StartAsync().WaitAsync(TestTimeouts.Hang);
     }
 
@@ -234,7 +236,78 @@ public sealed class RemoteTerminalUpgradeTests : IAsyncLifetime
         await CrashAsync(noted: false);
         await _holder.Running.WaitAsync(TestTimeouts.Hang);
         Assert.Empty(_successor.LeftRunning.StillRunning);
-        Assert.False(_successor.LeftRunning.Unnamed);
+        Assert.False(_successor.LeftRunning.Any);
+    }
+
+    /// <summary>
+    /// A holder that runs and can't be reached at all: what it has may be any terminal of another computer, and none of this one.
+    /// </summary>
+    [Fact]
+    public async Task AHolderThatCannotBeReached_MakesOnlyRemoteTerminalsUnsure()
+    {
+        var gone = false;
+        await CrashAsync(alsoRuns: () => Volatile.Read(ref gone) ? [] : [_holder.Pipe + "-x"]);
+        Assert.Equal((false, true), (_successor.LeftRunning.Unnamed, _successor.LeftRunning.UnnamedRemote));
+        await using var client = await DaemonWireClient.ConnectAsync(_successor);
+        var said = LiveUpgradeTests.Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = "sm-of-before" }), "sm.reconcile").GetProperty("stillRunning");
+        Assert.Equal((false, true), (said.GetProperty("unnamed").GetBoolean(), said.GetProperty("unnamedRemote").GetBoolean()));
+        // Asked by its id alone, it may be one of them.
+        Assert.Contains("may still be running", (await client.RequestAsync("process.attach", new { processId = "p-of-before" })).GetRawText());
+
+        Volatile.Write(ref gone, true);
+        await Until(() => !_successor.LeftRunning.Any);
+        Assert.Contains("not found", (await client.RequestAsync("process.attach", new { processId = "p-of-before" })).GetRawText());
+    }
+
+    /// <summary>
+    /// Nor does it hold an upgrade up. The next server is handed nothing of it, and says from its start that there may be more on
+    /// another computer, until it has asked the holder itself.
+    /// </summary>
+    [Fact]
+    public async Task AHolderThatCannotBeReached_DoesNotHoldAnUpgradeUp_AndTheNextServerAsksIt()
+    {
+        var gone = false;
+        await CrashAsync(alsoRuns: () => Volatile.Read(ref gone) ? [] : [_holder.Pipe + "-x"]);
+        await Until(() => _successor.SessionManagersForTests.ContainsKey(_managerId));
+
+        var holders = _successor.RemoteHolders;
+        (_donor, _successor) = (_successor, Daemon.CreateSuccessorForTests(_successor));
+        ReachesTheHost(_successor);
+        (_successor.CrashRecovery, _successor.RemoteHolders, _successor.HostScanDelay) = (true, holders, TimeSpan.FromMilliseconds(200));
+        var outcome = await UpgradeAsync();
+        Assert.True(outcome.Upgraded, $"{outcome.Stage}: {outcome.Reason}");
+        Assert.Equal((false, true), (_successor.LeftRunning.Unnamed, _successor.LeftRunning.UnnamedRemote));
+
+        Volatile.Write(ref gone, true);
+        await Until(() => !_successor.LeftRunning.Any);
+        await using var client = await DaemonWireClient.ConnectAsync(_successor);
+        await AttachAsync(client);
+        _holder.Target.Write("goes-on");
+        await ShowsAsync(client, "goes-on");
+    }
+
+    /// <summary>A holder that has gone silent is found out while everything runs: no successor is started, and nothing is frozen.</summary>
+    [Fact]
+    public async Task AHolderThatWentSilent_RefusesTheUpgradeBeforeItBegins()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = _connections[0];
+        holder.ReadsHeldForTests = gate.Task;
+        try
+        {
+            var outcome = await _donor.UpgradeAsync(_ => throw new InvalidOperationException("no successor may be started"), CancellationToken.None);
+            Assert.Equal((false, "preflight"), (outcome.Upgraded, outcome.Stage));
+            Assert.Contains("does not answer", outcome.Reason);
+        }
+        finally
+        {
+            holder.ReadsHeldForTests = null;
+            gate.SetResult();
+        }
+        await using var client = await DaemonWireClient.ConnectAsync(_donor);
+        await AttachAsync(client);
+        _holder.Target.Write("still-here");
+        await ShowsAsync(client, "still-here");
     }
 
     /// <summary>Each holder counts its terminals from its own start: one that answers says nothing about the same number elsewhere.</summary>
@@ -248,19 +321,35 @@ public sealed class RemoteTerminalUpgradeTests : IAsyncLifetime
         var silent = true;
         _successor.UnansweredForTests = id => id == second && Volatile.Read(ref silent);
 
-        await CrashAsync(noted: true, other);
+        await CrashAsync(others: [other]);
         Assert.Equal(second, Assert.Single(_successor.LeftRunning.StillRunning));
+        Assert.Equal(second, Assert.Single(_successor.LeftRunning.Remote));
         await using var client = await DaemonWireClient.ConnectAsync(_successor);
         await AttachAsync(client);
         Assert.Contains("Still running", (await client.RequestAsync("process.attach", new { processId = second })).GetRawText());
         Assert.False(other.Running.IsCompleted);
 
         Volatile.Write(ref silent, false);
-        await Until(() => _successor.LeftRunning is { StillRunning.Count: 0, Unnamed: false });
+        await Until(() => !_successor.LeftRunning.Any);
         LiveUpgradeTests.Result(await client.RequestAsync("process.attach", new { processId = second }), "process.attach");
         Assert.Equal((1, 1), (_holder.Target.Starts, other.Target.Starts));
         LiveUpgradeTests.Result(await client.RequestAsync("process.kill", new { processId = second }), "process.kill");
         await other.Running.WaitAsync(TestTimeouts.Hang);
         Assert.False(_holder.Running.IsCompleted);
+    }
+
+    /// <summary>That the holders can't be looked up says nothing of what runs in them: it is no answer, and they are looked for again.</summary>
+    [Fact]
+    public async Task HoldersThatCanNotBeLookedUp_MayRun_AndAreLookedForAgain()
+    {
+        var fails = true;
+        _successor.HostScanDelay = TimeSpan.FromMilliseconds(100);
+        await CrashAsync(alsoRuns: () => Volatile.Read(ref fails) ? throw new IOException("busy") : []);
+        Assert.True(_successor.LeftRunning.UnnamedRemote);
+        Assert.DoesNotContain(_successor.ProcessHandlerForTests.LiveProcesses(), p => p.Id == _processId);
+
+        Volatile.Write(ref fails, false);
+        await Until(() => _successor.ProcessHandlerForTests.LiveProcesses().Any(p => p.Id == _processId));
+        await Until(() => !_successor.LeftRunning.UnnamedRemote);
     }
 }

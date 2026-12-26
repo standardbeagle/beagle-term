@@ -56,7 +56,7 @@ internal static class SessionManagerRetirement
     internal static async Task<Answer> AskAsync(SessionTransportRegistry registry, ISessionBridge bridge,
         string sessionManagerId, Action<string> retire, CancellationToken ct = default)
     {
-        if (!registry.TryGet(sessionManagerId, out _)) return Answer.Kept;
+        if (!registry.TryGet(sessionManagerId, out var config)) return Answer.Kept;
         try
         {
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -70,7 +70,7 @@ internal static class SessionManagerRetirement
                 return Answer.Kept;
             }
             // Not re-stamped: it is not known to be this daemon's, and the next answer decides it.
-            if (response.Result is { } absent && LeftRunning.Read(absent).Any)
+            if (response.Result is { } absent && LeftRunning.Read(absent, config).Any)
             {
                 DiagnosticLog.Log($"[SessionManagerRetirement] keeping {Short(sessionManagerId)}: the daemon still has terminals to take over");
                 return Answer.AskAgain;

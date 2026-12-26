@@ -160,7 +160,11 @@ internal sealed class PtyHostServer
             // Detach, never end: the client's terminals belong to whichever session server comes next.
             _idleTime.Used();
             _clients.TryRemove(client, out _);
-            foreach (var session in _sessions.Values) session.DetachIf(client);
+            foreach (var session in _sessions.Values)
+            {
+                session.DetachIf(client);
+                if (session.CloseIfOnlyKnownTo(client)) _log.Write($"session {session.Id}: {client.Name} left before it wrote a note; ended it");
+            }
             client.Dispose();
             _log.Write($"client {client.Name} gone");
         }
@@ -343,7 +347,7 @@ internal sealed class PtyHostServer
         {
             if (_ending) throw new InvalidOperationException("the host is ending");
             if (_sessions.Count + _opening >= source.MaxTerminals)
-                throw new InvalidOperationException($"{source.MaxTerminals} terminals are open on this connection, the most it holds");
+                throw new TooManyTerminalsException($"{source.MaxTerminals} terminals are open on this connection, the most it holds. Close one of them first.");
             _opening++;
         }
     }
@@ -355,11 +359,20 @@ internal sealed class PtyHostServer
             var options = OptionsOf(msg, "");
             var pty = await source.OpenAsync(options, _stop.Token).ConfigureAwait(false);
             var id = (uint)Interlocked.Increment(ref _nextSession);
-            var session = new HostSession(id, pty, options.Cols, options.Rows, _log, s => _sessions.TryRemove(s.Id, out _), _longestWait);
+            var session = new HostSession(id, pty, options.Cols, options.Rows, _log, s => _sessions.TryRemove(s.Id, out _), _longestWait, opener: client);
             _sessions[id] = session;
-            // A session server that left meanwhile is found gone by the first send; the terminal then waits for the next one.
             session.Attach(client, 0, Acks(msg));
             session.Start();
+            // Opening may take minutes. Whoever asked and left meanwhile never hears its number, and without a note no other session
+            // server finds it: it would run on unseen. Looked at after the session is listed: a client is taken off the list before
+            // its sessions are looked through, so one that leaves from here on ends it there, until it has written a note.
+            // tests/Statewalk/models/checked/remote-terminal-unnoted.kdl
+            if (!_clients.ContainsKey(client))
+            {
+                if (!session.CloseIfOnlyKnownTo(client)) return;
+                _log.Write($"session {id} opened after {client.Name} had left; ended it");
+                return;
+            }
             Reply(client, req, "spawned", new JsonObject { ["session"] = id, ["pid"] = pty.Pid });
             session.Ready(client);
             _log.Write($"opened session {id} for {client.Name}");
@@ -367,7 +380,7 @@ internal sealed class PtyHostServer
         catch (Exception ex)
         {
             _log.Write($"opening a terminal for {client.Name} failed: {ex.GetType().Name}");
-            if (req is not null) ReplyError(client, req, ex.Message);
+            if (req is not null) ReplyError(client, req, ex.Message, (ex as IRefusalForUser)?.Reason);
         }
         finally
         {
@@ -411,8 +424,18 @@ internal sealed class PtyHostServer
         client.Queue(PtyHostFrames.Control(body));
     }
 
-    private static void ReplyError(HostClient client, long? req, string message) =>
-        client.Queue(PtyHostFrames.Control(new JsonObject { ["op"] = "error", ["req"] = req, ["message"] = message }));
+    /// <param name="reason">Given when the message is for the user (<see cref="IRefusalForUser"/>).</param>
+    private static void ReplyError(HostClient client, long? req, string message, string? reason = null)
+    {
+        var error = new JsonObject { ["op"] = "error", ["req"] = req, ["message"] = message };
+        if (reason is not null) error["reason"] = reason;
+        client.Queue(PtyHostFrames.Control(error));
+    }
+}
+
+internal sealed class TooManyTerminalsException(string message) : Exception(message), IRefusalForUser
+{
+    public string Reason => "TooManyTerminals";
 }
 
 /// <summary>One connected session server. Frames are written one at a time.</summary>
@@ -518,6 +541,8 @@ internal sealed class HostSession
     private long _end;
     private long _lastOutputAt;
     private HostClient? _attached;
+    // Of a terminal on another computer: who opened it, until there is a note or another client has it. It ends with that one.
+    private HostClient? _onlyKnownTo;
     // False from an attach until its reply has been sent: output must not reach a client before the reply
     // that makes it the holder, or the client drops it as output for a session it does not hold.
     private bool _ready;
@@ -545,8 +570,10 @@ internal sealed class HostSession
     private int _closed;
     private readonly TaskCompletionSource _closing = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public HostSession(uint id, IPtyConnection pty, int cols, int rows, BoundedLineLog log, Action<HostSession> forget, TimeSpan longestWait, bool stdio = false)
+    public HostSession(uint id, IPtyConnection pty, int cols, int rows, BoundedLineLog log, Action<HostSession> forget, TimeSpan longestWait, bool stdio = false,
+        HostClient? opener = null)
     {
+        _onlyKnownTo = opener;
         _room = new RingRoom(_clock, RingBytes, longestWait);
         _lastOutputAt = _clock.GetTimestamp();
         Id = id;
@@ -593,6 +620,7 @@ internal sealed class HostSession
             gap = from < start;
             offset = Math.Clamp(from, start, _end);
             _attached = client;
+            if (_onlyKnownTo != client) _onlyKnownTo = null;
             _ready = false;
             _sentTo = offset;
             _takenTo = offset;
@@ -659,6 +687,15 @@ internal sealed class HostSession
         if (wrong is not null) _log.Write(wrong);
     }
 
+    /// <summary>Ends the terminal when <paramref name="client"/>, which has gone, opened it and nobody else can find it. False when it stays.</summary>
+    public bool CloseIfOnlyKnownTo(HostClient client)
+    {
+        lock (_lock)
+            if (_onlyKnownTo != client) return false;
+        Close();
+        return true;
+    }
+
     public void DetachIf(HostClient client)
     {
         lock (_lock)
@@ -679,6 +716,7 @@ internal sealed class HostSession
         {
             if (_attached != client) return false;
             _note = note;
+            if (note is { Length: > 0 }) _onlyKnownTo = null;
             return true;
         }
     }

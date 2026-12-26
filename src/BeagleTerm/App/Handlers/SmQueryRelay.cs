@@ -291,9 +291,9 @@ internal sealed class SmQueryRelay : IMessageHandler
             fields["continuable"] = continuableEl.Clone();
         if (records is { Count: > 0 })
         {
-            var lastSeen = sessionManagerId is not null && _registry.TryGet(sessionManagerId, out var config)
-                ? _registry.Daemons.For(config.ConnectionKey) : null;
-            fields["verdicts"] = SessionReconciler.ToWire(SessionReconciler.FromProcessList(result, records, lastSeen));
+            var config = sessionManagerId is not null && _registry.TryGet(sessionManagerId, out var known) ? known : null;
+            var lastSeen = config is null ? null : _registry.Daemons.For(config.ConnectionKey);
+            fields["verdicts"] = SessionReconciler.ToWire(SessionReconciler.FromProcessList(result, records, lastSeen, config));
         }
 
         // The request's ids, as sm:history does. Without them two concurrent lists of one manager

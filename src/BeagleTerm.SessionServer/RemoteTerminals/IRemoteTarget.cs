@@ -19,7 +19,7 @@ internal interface IRemoteTarget : IAsyncDisposable
     /// <summary>Opens the session and makes it ready for terminals.</summary>
     Task<RemoteTargetInfo> OpenAsync(CancellationToken ct);
 
-    /// <summary>What the user gave last is what the next sign-in is made with. False when it is what is used already. From any thread.</summary>
+    /// <summary>What the user gave last: used for the next sign-in once the present one was refused (<see cref="RemoteSignIn"/>). False when it is what is used already. From any thread.</summary>
     bool SignInWith(PSCredential? credential);
 
     /// <summary>Picks the same session up again. False when the other computer no longer has it; throws when it does not answer.</summary>
@@ -61,7 +61,7 @@ internal sealed record RemoteTargetInfo(string? PsVersion, int? WindowsBuild, in
 
 /// <summary>A refusal in words for the user: composed by BeagleTerm, never a password in it.</summary>
 /// <param name="reason">A <c>PsRemoteFailure</c> or <c>PsRemoteTerminalObstacle</c> name, or one of this class's own.</param>
-internal sealed class RemoteTerminalRefusedException(string reason, string message) : Exception(message)
+internal sealed class RemoteTerminalRefusedException(string reason, string message) : Exception(message), BeagleTerm.PtyHost.IRefusalForUser
 {
     /// <summary>The computer refused to compile what a terminal needs (policy, or its virus protection).</summary>
     public const string CompileRefused = "CompileRefused";

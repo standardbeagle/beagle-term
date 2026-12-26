@@ -89,14 +89,14 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     internal Shutdown.ShutdownLedger? Ledger { get; set; }
 
     /// <summary>As <see cref="ProcessRpcHandler.LeftRunning"/>: terminals that run and are not held yet.</summary>
-    internal Func<(IReadOnlyList<string> StillRunning, bool Unnamed)>? LeftRunning { get; set; }
+    internal Func<LeftTerminals>? LeftRunning { get; set; }
     internal Func<CancellationToken, Task>? RetryLeft { get; set; }
 
     /// <summary><c>stillRunning</c> on a list or a reconcile: absent when there is none, so a missing process means what it did.</summary>
     private object? StillRunningWire() => LeftRunning?.Invoke() is { } left ? StillRunningWire(left) : null;
 
-    private static object? StillRunningWire((IReadOnlyList<string> StillRunning, bool Unnamed) left) =>
-        left.Unnamed || left.StillRunning.Count > 0 ? new { ids = left.StillRunning, unnamed = left.Unnamed } : null;
+    private static object? StillRunningWire(LeftTerminals left) => left.Any
+        ? new { ids = left.StillRunning, unnamed = left.Unnamed, remoteIds = left.Remote, unnamedRemote = left.UnnamedRemote } : null;
 
     /// <summary>
     /// How long a detached user-owned shell is kept, and which ones a limit disposed. The sweep
@@ -1952,7 +1952,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
         if (RetryLeft is { } retry) await retry(cancellationToken);
         if (Ledger is { } ledger) await ledger.WhenGoneAsync(request.GetParam("resumeFor"), cancellationToken);
-        var left = LeftRunning?.Invoke() ?? ([], false); // before the processes (SessionServer.LeftRunning)
+        var left = LeftRunning?.Invoke() ?? LeftTerminals.None; // before the processes (SessionServer.LeftRunning)
         var processes = new List<object>();
 
         // Console process is always present
@@ -2019,14 +2019,14 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// <para>One a crash left running (<paramref name="left"/>) has a transcript too and is not among them: opened
     /// read-only it would offer to resume, beside the process that still writes the conversation.</para>
     /// </summary>
-    private List<string>? KeptPipesTranscripts(JsonRpcRequest request, (IReadOnlyList<string> StillRunning, bool Unnamed) left)
+    private List<string>? KeptPipesTranscripts(JsonRpcRequest request, LeftTerminals left)
     {
         if (_transcripts is not { } store) return null;
         if (request.Params is not { ValueKind: JsonValueKind.Object } p
             || !p.TryGetProperty("transcriptsFor", out var asked)
             || asked.ValueKind != JsonValueKind.Array) return null;
         var kept = new List<string>();
-        if (left.Unnamed) return kept; // some process still runs and it is not known which
+        if (left.Unnamed) return kept; // some process still runs and it is not known which; a chat is never on another computer
         var seen = 0;
         foreach (var el in asked.EnumerateArray())
         {
@@ -2132,6 +2132,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         SessionManagerInstance? named = null;
         var lockKey = key is not null ? SessionManagerRegistry.IndexKeyFor(key, null)
             : _registry.TryGet(id!, out named) ? SessionManagerRegistry.LockKeyOf(named) : null;
+        if (key is not null) _registry.TryGetIndexed(lockKey!, out named);
+        // Not for a stop that is refused below: it must not end what another window has begun.
+        using var ahead = named is { WaitingFor: not null } && !legacyOnly && mayAct(named.GuardedBy)
+            && (caller is null || SessionManagerStopRule.UserHolding(named, stop, caller) is null) ? named.GiveUpConnecting() : null;
         using var keyLock = lockKey is null ? null : await _registry.EnterKeyLockAsync(lockKey, ct);
         string? stoppedId = null;
         try
@@ -2281,6 +2285,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
+        // Not for a disconnect that is refused below: it must not end what another window has begun.
+        using var ahead = sm.WaitingFor is not null && OwnershipGuard.MayAct(sm.GuardedBy, client, request)
+            && SessionManagerStopRule.UserHolding(sm, StopRequest.From(request), client) is null ? sm.GiveUpConnecting() : null;
         using var keyLock = await _registry.EnterKeyLockAsync(
             SessionManagerRegistry.LockKeyOf(sm), cancellationToken);
         var stopped = false;

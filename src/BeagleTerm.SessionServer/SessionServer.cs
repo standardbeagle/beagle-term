@@ -49,7 +49,20 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Func<string, string?>? _hostWorkRefusalOf;
 
     private string? HeldHostWorkRefusal(string sessionManagerId)
-        => _managerRegistry.TryGet(sessionManagerId, out var sm) ? sm.Remote?.Config.HostWorkRefusal : null;
+    {
+        // One still to be rebuilt first: it is published before it leaves the pending ones.
+        if (_pendingManagers.TryGetValue(sessionManagerId, out var pending))
+            return pending.ConnectionKind != nameof(BeagleTerm.Sessions.ConnectionKind.PsRemote) ? null
+                : BeagleTerm.Pty.Transport.TransportConfig.Parse(pending.ConnectionUri)?.HostWorkRefusal ?? OnAnotherComputerRefusal;
+        if (_managerRegistry.TryGet(sessionManagerId, out var sm)) return sm.Remote?.Config.HostWorkRefusal;
+        // Its session was not handed to this server, but its terminals say where they are.
+        return _processHandler.LiveProcesses().Any(p => p.Model.SessionManagerId == sessionManagerId && OnAnotherComputer(p))
+            ? OnAnotherComputerRefusal : null;
+    }
+
+    private const string OnAnotherComputerRefusal =
+        "This tab's terminal runs on another computer. BeagleTerm can't open files, folders, repositories or agents there this way, " +
+        "and nothing on this computer was used instead.";
 
     /// <summary>
     /// Identifies THIS daemon process. Regenerated every start, because everything above is
@@ -577,7 +590,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _noticeHandler.ErrandPosted = _errands.Soon;
         var follow = ConversationFollow.Over(_processHandler, _messageHandler, _surfaceHandler, _noticeHandler);
         follow.Settled = () => (!AdoptsFromDonor || _hasHandedTerminals) && (!TakesCrashLeftovers || _crashRecoveryOver)
-            && NothingLeft && _heldElsewhere.IsEmpty;
+            // Holders of remote terminals too: what one that is silent holds has no name yet, and mail for it is not dropped.
+            && !_holderScanDue && NothingLeft && _heldElsewhere.IsEmpty;
         _messageHandler.Settled = _noticeHandler.Store.Settled = follow.Settled;
         _messageHandler.StillRunning = () => LeftRunning.StillRunning;
         _messageHandler.Hold = _noticeHandler.Hold = new TakeOverHold { Leaving = () => Volatile.Read(ref _upgrading) == 1 || Volatile.Read(ref _disposed) == 1 };
@@ -1010,9 +1024,9 @@ public sealed partial class SessionServer : IAsyncDisposable
             if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
             HoldBacklogUntilAdopted();
             var cutOperations = SayWhatWasCutOff();
+            StartCrashNotes(); // first: it says what may still run elsewhere, and a window asks at once
             StartAccepting();
             StartAbandonedSweep();
-            StartCrashNotes();
             StartRestartRecord();
             BringBackCutOperations(cutOperations);
             // No runspace prewarm here. The daemon's Program warms a COMPLETE PowerShellHost in
@@ -1074,9 +1088,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
         HoldBacklogUntilAdopted();
         var cutOperations = SayWhatWasCutOff();
+        StartCrashNotes(); // first: it says what may still run elsewhere, and a window asks at once
         StartAccepting();
         StartAbandonedSweep();
-        StartCrashNotes();
         StartRestartRecord();
         BringBackCutOperations(cutOperations);
 

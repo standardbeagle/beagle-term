@@ -38,6 +38,7 @@ internal sealed class FakeRemoteTarget : IRemoteTarget
     /// <summary>What <see cref="ReattachAsync"/> finds: true the session, false none, null no answer.</summary>
     public bool? Found = true;
     public Exception? RefuseOpen;
+    public Exception? RefuseStart;
     /// <summary>Set: the password in use is refused, until another one comes.</summary>
     public Exception? RefuseSignIn;
     public int Reattached;
@@ -84,6 +85,7 @@ internal sealed class FakeRemoteTarget : IRemoteTarget
 
     public Task<int> StartAsync(string id, string commandLine, string? folder, int cols, int rows, CancellationToken ct) => RequestAsync("start", () =>
     {
+        if (RefuseStart is { } no) throw no;
         if (Terminals.TryAdd(id, new Terminal { CommandLine = commandLine })) Starts++;
         return 4711;
     });
