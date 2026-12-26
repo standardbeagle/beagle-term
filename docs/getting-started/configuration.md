@@ -103,6 +103,7 @@ logs    = ~/beagle-logs
 | `transcripts` | `BEAGLE_TRANSCRIPT_DIR` | Session transcripts kept across restarts. Set to `off` to turn them off. | `<data>/transcripts` |
 | `history` | `BEAGLE_HISTORY_FILE` | The command history file (a file, not a folder) | PSReadLine's own history file |
 | `plugins` | `BEAGLE_PLUGINS_DIR` | Plugins, with `plugins.kdl` inside this folder | `~/.beagleterm/plugins` (with `plugins.kdl` next to it) |
+| `screens` | `BEAGLE_SCREENS_DIR` | The encrypted last lines of each terminal ([below](#the-last-lines-of-each-terminal)), in a `screens` folder | `%LOCALAPPDATA%\beagle-term` |
 
 The session server keeps at most 10 log files of 10 MB each (`BEAGLE_SERVER_LOG_FILES`, 2 to 100). It removes an older
 file 21 days after its last line (`BEAGLE_SERVER_LOG_DAYS`, 1 to 365), and starts a new file every 6 days, so no line
@@ -140,6 +141,41 @@ If none of these fit, the app stops with a message that tells you to set `runtim
 To see where everything is and which setting decided it, run `BeagleTerm.SessionServer --paths` (in the install folder) or `bctl paths`.
 
 **WSL and SSH hosts.** The session server on a host reads that host's own `~/.config/beagleterm/paths.conf` and environment. The connection scripts read the `runtime` key from that same file, so they find the server's socket. The install folder on the host (`~/.beagle-term`) can't be moved. On a host, `logs` moves `server.log`, but the app's diagnostics still look for it in the install folder.
+
+### The last lines of each terminal
+
+On Windows and Linux, BeagleTerm saves the last 500 lines of each terminal about once a minute, and once more when an update
+or a stop ends the terminal. It shows them above the shell it opens again, in the same folder. Under them it names the last
+command, if it can tell which one that was. It never runs that command.
+
+- **On Windows** the lines are encrypted with a key that Windows protects for your user account. They also survive a restart of
+  the computer.
+- **On Linux** the key is only in memory, in `$XDG_RUNTIME_DIR/beagle-term-keys`. The lines survive an update of BeagleTerm, but
+  can't be read after the computer restarts or your last session there ends. One exception: Linux can move memory to its swap
+  space, so use encrypted swap if that matters to you. Where that folder isn't in memory, nothing is saved.
+- **WSL and SSH hosts** save their own terminals' lines on the host, by the rule for Linux. The switch below covers them too:
+  BeagleTerm tells each connected host what you chose, and one that isn't connected at its next connection. Settings names a
+  host that hasn't confirmed it yet. A host that was never told saves, as the default is.
+- **On macOS** nothing is saved. The switch in Settings is for the hosts you connect to.
+
+Some lines are never saved: one that holds a password or a key BeagleTerm can recognize, and what you cleared from the screen.
+After you clear a terminal, its saved copy follows within about a minute.
+
+What to know about these files:
+
+- To turn it off, go to **Settings > Privacy > Save the last lines of each terminal**. That deletes everything saved.
+- The lines of one terminal are deleted when you close it. After you type `exit` they can stay for a few minutes: at first,
+  a terminal that ends by itself looks the same as one that ends because the computer is going down.
+- Before you go back to a BeagleTerm version without this feature, turn it off. That version neither deletes these lines nor
+  knows the setting.
+- An administrator can turn it off for everyone: a DWORD value `SaveTerminalScreens` = `0` in
+  `Software\Policies\BeagleTerm`, under `HKEY_LOCAL_MACHINE` or `HKEY_CURRENT_USER`. It always wins, and what was saved is
+  deleted. No value turns saving on. If the value can't be read, nothing is saved. Connected hosts are told to turn it off
+  too, within about a minute, and stay off after the value is removed, until you set the switch again.
+- If you use the same host from two computers, the host keeps the newest choice.
+- Uninstalling BeagleTerm keeps these files, still encrypted. To remove them, delete `%LOCALAPPDATA%\beagle-term\screens`
+  (for a named instance, `%LOCALAPPDATA%\beagle-term\instances\<name>\screens`). If you moved the `data` folder, the
+  folder's name starts with `screens-`.
 
 Temporary scratch files still go to TEMP. Only socket paths are length-limited, so they are the only thing that falls back.
 

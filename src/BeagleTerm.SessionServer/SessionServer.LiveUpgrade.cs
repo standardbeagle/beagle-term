@@ -755,6 +755,7 @@ public sealed partial class SessionServer
                 // What this upgrade ends would be gone without a trace: it does not go on, and is tried again later (RefusedOverSave).
                 if (LiveUpgradeFaults.Is("donor-record-not-saved")) notSaved = Shutdown.ShutdownLedger.NotSavedWords;
                 if (notSaved is not null) throw new IOException(notSaved);
+                KeepWhatIsCutOff(moved);
 
                 // The successor reads the file next and writes it from here on, unless this fails.
                 notSaved = BacklogNotSaved;

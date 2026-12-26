@@ -49,6 +49,47 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>What ran when a daemon went without a word (<see cref="Shutdown.RestartRecord"/>). The ledger's word comes first.</summary>
     internal Shutdown.RestartRecord? RestartRecord { get; set; }
 
+    /// <summary>What lost terminals showed last (<see cref="Shutdown.RestartScreens"/>). Null when not wired.</summary>
+    internal Shutdown.RestartScreens? RestartScreens { get; set; }
+
+    /// <summary>
+    /// The saved lines of the terminal this one reopens, in front of everything it will print. Before anything can find or read
+    /// it, so no pass saves its screen without them. The terminal whose file they came from; null when nothing is shown.
+    /// After an announced stop or an update the ledger answers, and only for what opens again as a shell.
+    /// </summary>
+    internal string? ShowPastOf(string? continueOf, ManagedProcess managed, int rows)
+    {
+        if (continueOf is null || !managed.HasScreen || RestartScreens is not { } screens) return null;
+        var lost = RestartRecord?.Peek(continueOf);
+        var cut = lost is null && Ledger?.Peek(continueOf) is { Back: Shutdown.ComesBack.Shell } decision ? decision : null;
+        if (lost is null && cut is null) return null;
+        // An agent that is resumed in the shell is typed in again: that command is not "not run again".
+        var showsCommand = cut is null ? lost!.Entry is { Shell: true, Conversation: null } : cut.ShellResume is not { Count: > 0 };
+        var now = DateTimeOffset.UtcNow;
+        foreach (var from in new[] { continueOf, RestartRecord?.ScreenOf(continueOf) })
+        {
+            if (from is null || screens.Read(from) is not { Rows.Length: > 0 } past) continue;
+            var said = cut is null ? ReopenedLine(lost!, now) : ReopenedLine(cut, now);
+            if (showsCommand && past.Command is { } command) said += "\nLast command, not run again: " + command;
+            // Only a Windows console clears the screen before its first line.
+            return managed.Pump.SeedPast(Shutdown.PastText.AsSeed(past.Rows, said, rows, intoScrollback: OperatingSystem.IsWindows())) ? from : null;
+        }
+        return null;
+    }
+
+    /// <summary>The same line for a terminal that a stop or an update of BeagleTerm ended.</summary>
+    internal static string ReopenedLine(Shutdown.LedgerDecision cut, DateTimeOffset now) =>
+        $"Reopened after {(cut.Action == Shutdown.ShutdownPlanner.ActionReplace ? "an update" : "a stop")} of BeagleTerm at {ViewerFormatsBook.Here.Clock(cut.At, now)}";
+
+    /// <summary>The line under what the terminal showed before: when the computer restarted, if it is proven that it did.</summary>
+    internal static string ReopenedLine(Shutdown.LostWork lost, DateTimeOffset now)
+    {
+        var what = lost.Entry.Shell ? "Reopened" : "Run again";
+        return lost.RestartedAt is { } at
+            ? $"{what} after a restart at {ViewerFormatsBook.Here.Clock(at, now)}"
+            : $"{what} at {ViewerFormatsBook.Here.Clock(now, now)}. The lines above are from before.";
+    }
+
     /// <summary>A terminal opened, went or moved to another folder. Called on the output path: it only sets a write going.</summary>
     internal Action? RestartFactsChanged { get; set; }
 
@@ -79,7 +120,7 @@ internal sealed partial class ProcessRpcHandler
     /// send to continue: a pipe has no prompt for the daemon to type at, so its window sends it (<see cref="ContinueFor"/>).
     /// A line that resumes an agent in the shell stays recorded, under <paramref name="heldBy"/>, until it is typed.
     /// </summary>
-    internal Shutdown.LedgerDecision? TakeContinuation(string? continueOf, bool autoContinueOff = false, string? heldBy = null, bool heldByShell = false)
+    internal Shutdown.LedgerDecision? TakeContinuation(string? continueOf, bool autoContinueOff = false, string? heldBy = null, bool heldByShell = false, string? pastOf = null)
     {
         if (continueOf is null) return null;
         // After a restart of the computer the record says what a shell was running, and offers it: a line held here too
@@ -88,7 +129,8 @@ internal sealed partial class ProcessRpcHandler
         var decision = Ledger?.Take(continueOf, told ? null : heldBy, autoContinueOff, heldByShell);
         if (told && decision is not null) decision = decision with { ShellResume = null, Then = null };
         // Whichever of the two answered, the terminal is back: the other must not answer for it later.
-        RestartRecord?.Forget(continueOf);
+        if (heldBy is null) RestartRecord?.Forget(continueOf);
+        else RestartRecord?.MoveTo(continueOf, heldBy, pastOf);
         return WithholdWhenOff(decision, autoContinueOff);
     }
 
