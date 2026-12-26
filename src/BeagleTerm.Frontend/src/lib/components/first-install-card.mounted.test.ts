@@ -56,4 +56,9 @@ describe('the first connect to a host without the helper', () => {
     button('first-install-switch').click();
     expect(onPlain).toHaveBeenCalledOnce();
   });
+
+  it('offers no way back once the helper is being put in place', () => {
+    show({ host: 'devbox', progress: 'Deploying session server...' });
+    expect(button('first-install-switch')).toBeNull();
+  });
 });

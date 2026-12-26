@@ -13,7 +13,8 @@
     /** What the connect is doing, while it is being sent. */
     progress?: string | null;
     onSend?: () => void;
-    onPlain: () => void;
+    /** Absent once the helper is being put in place: it is installed then. */
+    onPlain?: () => void;
   }
 
   let { host, setup, progress, onSend, onPlain }: Props = $props();
@@ -35,7 +36,9 @@
 {:else}
   <section class="first sending" aria-label={host} data-testid="first-install-sending">
     <p role="status">{progress ?? ''}</p>
-    <button type="button" class="switch" data-testid="first-install-switch" onclick={onPlain}>{TEXT.switchToPlain}</button>
+    {#if onPlain}
+      <button type="button" class="switch" data-testid="first-install-switch" onclick={onPlain}>{TEXT.switchToPlain}</button>
+    {/if}
   </section>
 {/if}
 

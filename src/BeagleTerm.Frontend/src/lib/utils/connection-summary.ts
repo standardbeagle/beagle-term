@@ -218,6 +218,9 @@ export function hostNote(label: string, f: HostFacts | undefined, view?: HostAct
   }
 }
 
+/** Enter on this note answers nothing by itself: the user picks one of its acts. */
+export const asksFirst = (note: HostNote): boolean => note.acts[0]?.act === 'send-helper';
+
 const ENTER_VERB: Record<HostActName, string> = {
   reconnect: 'reconnect',
   'reconnect-now': 'reconnect now',
@@ -230,7 +233,8 @@ const ENTER_VERB: Record<HostActName, string> = {
   install: 'install it',
   'open-ssh': 'open a plain SSH terminal',
   'open-psremote': 'use PowerShell remoting',
-  'send-helper': 'send the helper and connect',
+  // Enter opens the menu with both answers (asksFirst): it never gives one.
+  'send-helper': 'choose how to connect',
   'plain-ssh': 'open a plain SSH terminal'
 };
 
@@ -678,7 +682,7 @@ export function performHostAct(act: HostActName, key: string, ctx: HostActContex
       return;
     }
     case 'send-helper':
-      void sendHelper(key, () => void acts.reconnectHost(key, prefer));
+      void sendHelper(key, ctx.label ?? hostLabelOf(key), () => void acts.reconnectHost(key, prefer));
       return;
     case 'plain-ssh':
       void plainInstead(key, ctx.label ?? hostLabelOf(key));

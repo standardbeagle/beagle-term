@@ -45,6 +45,7 @@ export function stageLabel(stage: string): string {
     'bootstrap:probe': 'Probing environment',
     'bootstrap:upload': 'Uploading server',
     'bootstrap:deploy': 'Deploying server',
+    'bootstrap:start': 'Starting server',
     'bridge:connect': 'Opening bridge',
     'bridge:restart': 'Restarting daemon',
     'bridge:verify': 'Verifying',

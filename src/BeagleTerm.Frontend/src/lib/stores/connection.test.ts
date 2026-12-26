@@ -929,6 +929,7 @@ describe('connectionStore', () => {
 
       mockTryRequest.mockResolvedValueOnce({ ok: true, value: { allowed: true } });
       expect(await connectionStore.allowInstall('u@fresh:22')).toBe(true);
+      expect(connectionStore.isInstalling('u@fresh:22')).toBe(false); // nothing runs yet
       say('connecting');
       expect(connectionStore.isInstalling('u@fresh:22')).toBe(true);
       say('failed');

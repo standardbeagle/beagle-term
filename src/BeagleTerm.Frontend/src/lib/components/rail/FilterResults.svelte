@@ -18,7 +18,7 @@
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { hostDesktopsStore } from '$lib/stores/host-desktops.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
-  import { performHostAct } from '$lib/utils/connection-summary';
+  import { asksFirst, performHostAct } from '$lib/utils/connection-summary';
   import { RAIL_KEYS_ATTR, isTextEntry, recoverFocus } from '$lib/utils/rail-keys';
   import { openDesktop, openNode } from '$lib/utils/rail-open';
   import { workFocusOf } from '$lib/utils/rail-nodes';
@@ -122,6 +122,8 @@
         openNode(t.node.activate, overlayManager);
         break;
       case 'host-note': {
+        // The desktop asks, with both answers.
+        if (asksFirst(t.note)) { openDesktop(t.desktopId); break; }
         const primary = t.note.acts[0];
         if (primary && !primary.disabled) {
           performHostAct(primary.act, t.hostKey, {

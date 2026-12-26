@@ -2919,12 +2919,12 @@ import type { Execution } from '$lib/types';
     {#snippet paneNotices()}
       {#if sendingTo}
         <FirstInstallCard host={sendingTo.label} progress={connectionStore.getConnectionState(sendingTo.key)?.stageMessage}
-          onPlain={() => void plainInstead(sendingTo.key, sendingTo.label)} />
+          onPlain={connectionStore.canStopInstall(sendingTo.key) ? () => void plainInstead(sendingTo.key, sendingTo.label) : undefined} />
       {:else if setupFailure?.setup && isFirstInstall(setupFailure.setup)}
         {@const p = processById.get(setupFailure.processId)}
         {@const key = p ? processConnectionKey(p) : undefined}
         <FirstInstallCard host={key ? hostLabelOf(key) : (setupFailure.host ?? 'The host')} setup={setupFailure.setup}
-          onSend={() => key && void sendHelper(key, () => restoreStatus.retryConnect(setupFailure.processId, true))}
+          onSend={() => key && void sendHelper(key, hostLabelOf(key), () => restoreStatus.retryConnect(setupFailure.processId, true))}
           onPlain={() => key && void plainInstead(key, hostLabelOf(key))} />
       {:else if setupFailure?.setup}
         <!-- A host that needs setup before it connects: the pane's content until it does (the bar is tinted meanwhile). -->

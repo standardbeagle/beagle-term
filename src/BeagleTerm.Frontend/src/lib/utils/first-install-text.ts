@@ -19,7 +19,12 @@ export const TEXT = {
   plain: 'Use plain SSH',
   plainGives: 'Sends nothing. Your login shell ends when the connection closes.',
   phrase: 'helper not installed',
-  switchToPlain: 'Switch to plain SSH'
+  switchToPlain: 'Switch to plain SSH',
+  notDone: 'Could not start the connection',
+  sendNotDone: (host: string) =>
+    `BeagleTerm's background process did not accept your choice. Nothing was sent to ${host}. Press the button again.`,
+  plainNotDone:
+    'BeagleTerm could not open a plain SSH terminal. It asked for any active transfer to stop. Try again or run `ssh` in a terminal.'
 } as const;
 
 /** "71 MB", or null when the app cannot say before it has packed the files. */

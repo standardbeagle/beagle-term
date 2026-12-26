@@ -3,15 +3,17 @@
    * What to do about a machine the console could not connect to (stores/console-add.ts): Edit its address, Retry, or
    * go Back to a connected machine while the line still points at the failed one. Shown only while it is failed.
    */
-  import { backToMachine, connectFailedActs, editConnect, retryConnect } from '$lib/stores/console-add';
+  import { backToMachine, connectFailedActs, editConnect, firstInstallNow, plainInsteadOf, retryConnect, sendHelperTo } from '$lib/stores/console-add';
   import type { ConsoleRefusal } from '$lib/stores/console.svelte';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import type { ConnectFailed } from '$lib/types/terminal';
+  import FirstInstallCard from './FirstInstallCard.svelte';
 
   let { failed }: { failed: ConnectFailed } = $props();
 
-  const acts = $derived(connectFailedActs(failed));
+  const install = $derived(firstInstallNow(failed));
+  const acts = $derived(install || failed.setup ? null : connectFailedActs(failed));
   let busy = $state(false);
   let refusal = $state<string | null>(null);
 
@@ -29,7 +31,13 @@
   }
 </script>
 
-{#if acts}
+{#if install && 'asks' in install}
+  <FirstInstallCard host={failed.other.label} setup={install.asks}
+    onSend={() => void sendHelperTo(failed)} onPlain={() => void plainInsteadOf(failed)} />
+{:else if install}
+  <FirstInstallCard host={failed.other.label} progress={install.sending}
+    onPlain={install.canSwitch ? () => void plainInsteadOf(failed) : undefined} />
+{:else if acts}
   <div class="acts" data-testid="connect-failed-acts">
     {#if acts.edit}
       <button type="button" disabled={busy} onclick={() => act(() => editConnect(failed))}

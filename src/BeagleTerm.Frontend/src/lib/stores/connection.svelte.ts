@@ -593,7 +593,8 @@ function createConnectionStore() {
   async function allowInstall(connectionKey: string): Promise<boolean> {
     const r = await tryRequest<{ allowed?: boolean }>('connection:allowInstall', { connectionKey });
     const allowed = r.ok && r.value?.allowed === true;
-    if (allowed) setInstalling(connectionKey, true);
+    // Connected by now (another window's yes): the retry just gets that connection.
+    if (allowed && getConnectionState(connectionKey)?.state !== 'connected') setInstalling(connectionKey, true);
     return allowed;
   }
 
@@ -876,7 +877,11 @@ function createConnectionStore() {
     cancelConnect,
     allowInstall,
     plainSsh,
-    isInstalling: (connectionKey: string): boolean => installing.has(connectionKey),
+    /** Plain SSH can still be had instead: once the host puts the helper in place, it is installed. */
+    canStopInstall: (connectionKey: string): boolean => getConnectionState(connectionKey)?.stage !== 'bootstrap:start',
+    /** The helper is on its way there: a yes was given and that connect runs. */
+    isInstalling: (connectionKey: string): boolean =>
+      installing.has(connectionKey) && ['connecting', 'reconnecting'].includes(getConnectionState(connectionKey)?.state ?? ''),
     initialize,
     cleanup
   };
