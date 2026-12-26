@@ -820,6 +820,24 @@ internal sealed class GitRpcHandler : CapabilityHandler
             if (message.Text.Length > maxMessage || (length += message.Text.Length) > maxMessages)
                 throw new GitRequestValidationException("the commit messages are too long");
         }
+        const int maxAnswers = 500, maxAnswerText = 512 * 1024;
+        length = 0;
+        var answered = new HashSet<(string, string?, string?, string?)>();
+        if (p.Answers?.Count > maxAnswers) throw new GitRequestValidationException("there are too many answers");
+        foreach (var answer in p.Answers ?? [])
+        {
+            // The path only ever picks out a conflict git itself reported, so it is not checked as a path.
+            if (string.IsNullOrEmpty(answer?.Path) || answer.Path.Length > 4096 || answer.Path.Contains('\0')
+                || new[] { answer.Base, answer.BelowHash, answer.CommitHash }.Any(h => h is not null && !IsFullHash(h))
+                || !answered.Add((answer.Path, answer.Base, answer.BelowHash, answer.CommitHash)))
+                throw new GitRequestValidationException("an answer does not name its file and texts, or is there twice");
+            if (answer.Take is not (HistoryAnswer.Below or HistoryAnswer.Commit or HistoryAnswer.Written)
+                || (answer.Take == HistoryAnswer.Written) != (answer.Text is not null))
+                throw new GitRequestValidationException("an answer is one of the sides, or a text");
+            if (answer.Text?.Contains('\0') == true) throw new GitRequestValidationException("an answer cannot contain a NUL character");
+            if ((length += answer.Text?.Length ?? 0) > maxAnswerText)
+                throw new GitRequestValidationException("the answers written by hand are too long");
+        }
     }
 
     private static void Required(string? value, string name)
@@ -956,7 +974,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
 
     private object HistoryEdit(GitHistoryEditRequest p) =>
         DraftReply(_drafts.Edit(p.Cwd, p.Branch, p.Version, new HistoryVersion(p.Name,
-            new HistoryPlan(p.Steps, p.Dropped, [.. (p.Messages ?? []).Select(m => new HistoryMessage(m.Hash, m.Text))]))));
+            new HistoryPlan(p.Steps, p.Dropped, [.. (p.Messages ?? []).Select(m => new HistoryMessage(m.Hash, m.Text))],
+                p.Answers is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Answers
+                    : [.. p.Answers.Select(a => new HistoryAnswer(a.Path, a.Base, a.BelowHash, a.CommitHash, a.Take, a.Text))]))));
 
     private object HistoryGoTo(GitHistoryGoToRequest p) => DraftReply(_drafts.GoTo(p.Cwd, p.Branch, p.Version, p.At));
 

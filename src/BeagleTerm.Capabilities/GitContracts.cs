@@ -19,12 +19,19 @@ public sealed record GitHistoryPreviewRequest(string Cwd, string? Onto = null) :
 /// The commits the branch should become, oldest first, each as the hashes it is made of, and the ones taken out.
 /// <c>Branch</c> (null for a detached HEAD) and <c>Version</c> are the ones the preview gave; an edit on an older
 /// version is not accepted. <c>Name</c> is what the version is called. <c>Messages</c> are the new commit messages,
-/// for commits in <c>Steps</c> or <c>Dropped</c>.
+/// for commits in <c>Steps</c> or <c>Dropped</c>. <c>Answers</c> are the user's
+/// answers to conflicts; null, from a window that does not know them, keeps the ones the draft has.
 /// </summary>
 public sealed record GitHistoryEditRequest(string Cwd, long Version, string Name, IReadOnlyList<IReadOnlyList<string>> Steps,
-    IReadOnlyList<string> Dropped, string? Branch = null, IReadOnlyList<GitHistoryMessage>? Messages = null) : GitCwdRequest(Cwd);
+    IReadOnlyList<string> Dropped, string? Branch = null, IReadOnlyList<GitHistoryMessage>? Messages = null,
+    IReadOnlyList<GitHistoryAnswer>? Answers = null) : GitCwdRequest(Cwd);
 /// <summary><c>Text</c>: the whole message, title and body.</summary>
 public sealed record GitHistoryMessage(string Hash, string Text);
+/// <summary>
+/// For the file <c>Path</c> and the three objects the question named (null: that side has no such file). <c>Take</c> is
+/// "below" (the file as the result has it so far), "commit" (the commit's own) or "text", with the whole file in <c>Text</c>.
+/// </summary>
+public sealed record GitHistoryAnswer(string Path, string? Base, string? BelowHash, string? CommitHash, string Take, string? Text = null);
 /// <summary><c>At</c>: 0 is the branch as it is, n the n-th version of its draft.</summary>
 public sealed record GitHistoryGoToRequest(string Cwd, long Version, int At, string? Branch = null) : GitCwdRequest(Cwd);
 /// <summary>

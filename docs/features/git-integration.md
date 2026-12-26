@@ -176,6 +176,19 @@ after every change, still without touching the repository.
 | `Shift+J` / `Shift+K` | `Shift`+click | Select several commits next to each other on the right. The keys and buttons above, and dragging, then act on all of them |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | **Undo** / **Redo** | Go back and forward through your changes |
 
+To answer a conflict, choose its commit. For each file you see the places where both sides changed the same lines:
+**Already in the result** on one side, **From your commit** on the other. Choose **Use this** for each place, edit the
+file in the box below them if neither side is right, and choose **Save answer**. Or take one side for the whole file.
+Nothing is chosen for you, and the file on disk stays as it is until you choose **Apply**.
+
+- An answer is a change like the others: **Undo** takes it back, and **Ask again** on that commit does so later.
+- It counts only for the exact texts you saw. When one of them changes, because of a new order or a newer base, you are
+  asked again. Back in the old order, your earlier answer is used again.
+- A file that is not plain text, is longer than 256 KB, mixes two kinds of line ends or has lines that look like
+  conflict marks (a heading underlined with seven `=` at the conflict, for example) can only be taken whole. The same goes for a file that one side deleted.
+- A file that both sides renamed differently, two files renamed to one name, a file where one side has a folder, and a
+  file name that is not UTF-8 cannot be answered here yet.
+
 Two keys help you look around. `/` (or **Find**, on longer branches) finds a commit by its message or the start of
 its hash; `Enter` goes to the next one and `Escape` closes it. While you hold `B`, the right side shows your
 branch without your changes.
@@ -199,7 +212,8 @@ that you dropped.
 The session server of the repository's host keeps this draft (`history-drafts.db`), one for each branch in each
 worktree, so it is still there after a restart. New commits on the branch are added to it, and commits that left
 the branch leave it too. When two windows change the same draft, the second one is told and nothing is
-overwritten: it shows the first one's version and offers **Use mine instead**.
+overwritten: it shows the first one's version and offers **Use mine instead**. The last 100 changes are kept, fewer when
+you wrote very long answers.
 
 A commit whose change is already in the new base is crossed out, because git leaves it out. Type another
 branch, tag or commit to put your commits on that instead. The preview needs git 2.38 or newer on the
@@ -239,7 +253,7 @@ puts back a file of yours itself.
 - A commit with text or a date that git would change on the way is not rewritten: Apply says so and does nothing.
 - Other branches on the commits that are replaced stay where they are.
 
-Apply is grey, with the reason beside it, when there is a conflict, or when you are not on a
+Apply is grey, with the reason beside it, when a conflict has no answer, or when you are not on a
 branch. It works on Linux hosts, WSL and SSH included. On Windows and macOS use `git rebase` for now.
 
 ## Panels follow the repository

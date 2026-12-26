@@ -104,6 +104,8 @@ export class DraftEditor {
           ? ['git:historyEdit', {
             name: job.edit.name, steps: job.edit.plan.steps, dropped: job.edit.plan.dropped,
             messages: Object.entries(job.edit.plan.messages).map(([hash, text]) => ({ hash, text })),
+            // Also when there are none: a host keeps the ones it has when a window does not know about them.
+            answers: job.edit.plan.answers ?? [],
           }]
           : ['git:historyGoTo', { at }];
         const outcome = await this.client().call<{ accepted?: boolean; draft?: unknown }>(

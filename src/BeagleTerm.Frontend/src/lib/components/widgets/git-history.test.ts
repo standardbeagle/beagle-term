@@ -126,7 +126,7 @@ describe('an edited draft', () => {
     expect(hasColumns(edited({ newOnBase: 0 }))).toBe(true);
     const old = make({ newOnBase: 0, commitCount: 1, rows: [row(a, 'same')] });
     expect(hasColumns(old)).toBe(false);
-    expect(old.plan).toEqual({ steps: [[a]], dropped: [], messages: {} });
+    expect(old.plan).toEqual({ steps: [[a]], dropped: [], messages: {}, answers: [] });
     expect(old.rows[0].message).toBeNull();
   });
 });
