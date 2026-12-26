@@ -201,6 +201,98 @@ public sealed class TelemetryServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task NothingIsSentAfterAnX_AndItIsNoAnswer_AlsoAfterARestart()
+    {
+        var s = Make();
+        s.Count("session.local");
+        s.Close();
+        foreach (var now in new[] { s, Make() })
+        {
+            Assert.Equal(new TelemetryDecision(TelemetryMode.Ask, null, false, Closed: true), now.Decision);
+            Assert.Null(now.Status()["installId"]);
+            Assert.Null(now.Status()["decidedAt"]);
+            now.Count("session.local");
+            now.Error(new InvalidOperationException());
+            var preview = await now.PreviewAsync(CancellationToken.None);
+            Assert.Null(preview["features"]);
+            Assert.Null(preview["errors"]);
+            await NextDayAndTick(now, 2);
+        }
+        Assert.Empty(_net.Calls);
+        Assert.False(Directory.Exists(Path.Combine(_dir, "queue")));
+        Assert.False(File.Exists(Path.Combine(_dir, "current.json")));
+        // Nor asked again when what is collected changes, which a "no" would be.
+        Assert.True(TelemetryPolicy.Decide(Release, new TelemetryStore(_dir).LoadState(), 99, "other-fields").Closed);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AfterAnX_SettingsStillTakesEitherAnswer(bool allow)
+    {
+        var mode = allow ? TelemetryMode.On : TelemetryMode.Off;
+        Make().Close();
+        var s = Make();
+        s.Decide(allow);
+        Assert.Equal(mode, s.Decision.Mode);
+        s.Count("session.wsl");
+        await NextDayAndTick(s);
+        Assert.Equal(allow ? 1 : 0, Batches().Count);
+        Assert.Equal(mode, Make().Decision.Mode);
+    }
+
+    /// <summary>What was counted before an X or a no, here or in the session server, is not in what a later yes sends.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AYesAfterAnXOrANo_StartsAtZero(bool restarted)
+    {
+        foreach (var close in new Action<TelemetryService>[] { s => s.Close(), s => s.Decide(false) })
+        {
+            _net.Calls.Clear();
+            var daemon = new TelemetryTally();
+            daemon.Count("daemon.start");
+            var s = Make();
+            s.Count("session.local");
+            close(s);
+            if (restarted) s = Make();
+            s.DaemonSource = _ => Task.FromResult<TallySnapshot?>(daemon.Drain());
+            s.Decide(true);
+            daemon.Count("client.phone");
+            s.Count("session.wsl");
+            await NextDayAndTick(s);
+            await NextDayAndTick(s);
+            var sent = Batches().SelectMany(b => b["features"]?.AsObject().Select(f => f.Key) ?? []).ToHashSet();
+            Assert.Contains("session.wsl", sent);
+            Assert.Contains("client.phone", sent);
+            Assert.DoesNotContain("session.local", sent);
+            Assert.DoesNotContain("daemon.start", sent);
+            s.Dispose();
+            Directory.Delete(_dir, recursive: true);
+            Directory.CreateDirectory(_dir);
+        }
+    }
+
+    /// <summary>Two windows' processes ask at once.</summary>
+    [Fact]
+    public void AnXInOneWindow_StandsInTheOther()
+    {
+        var (one, other) = (Make(), Make());
+        one.Close();
+        Assert.Equal(true, other.Status()["closed"]);
+    }
+
+    [Fact]
+    public void AnXInAWindowThatStillAsks_DoesNotUndoAnAnswerGivenInAnother()
+    {
+        var (one, other) = (Make(), Make());
+        one.Decide(true);
+        other.Close();
+        Assert.Equal(TelemetryState.Allowed, new TelemetryStore(_dir).LoadState().Decision);
+        Assert.Equal(TelemetryMode.On, other.Decision.Mode);
+    }
+
+    [Fact]
     public async Task NothingIsSentWhenTheEnvironmentSaysNo_EvenAfterAYes()
     {
         Make().Decide(true);

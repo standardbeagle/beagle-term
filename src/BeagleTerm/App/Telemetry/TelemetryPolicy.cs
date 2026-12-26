@@ -68,7 +68,7 @@ internal sealed record TelemetryEnvironment
 /// <summary>Where a status came from, in the words the frontend shows.</summary>
 internal enum TelemetryMode
 {
-    /// <summary>Never asked (or asked again after a major version): show the first-run card.</summary>
+    /// <summary>No answer: never asked, asked again after a major version, or closed (<see cref="TelemetryDecision.Closed"/>).</summary>
     Ask,
     /// <summary>The user said yes.</summary>
     On,
@@ -78,10 +78,11 @@ internal enum TelemetryMode
     Disabled,
 }
 
-internal sealed record TelemetryDecision(TelemetryMode Mode, string? DisabledReason, bool DryRun)
+/// <param name="Closed">The user closed the question without an answer. Still <see cref="TelemetryMode.Ask"/>, but it is not shown again, and nothing is counted.</param>
+internal sealed record TelemetryDecision(TelemetryMode Mode, string? DisabledReason, bool DryRun, bool Closed = false)
 {
-    /// <summary>Counting in memory: only while asking (so the preview is real) or after a yes.</summary>
-    public bool Recording => Mode is TelemetryMode.Ask or TelemetryMode.On;
+    /// <summary>Counting in memory: only while asking (so the preview is real) or after a yes. Not once the question was closed.</summary>
+    public bool Recording => !Closed && Mode is (TelemetryMode.Ask or TelemetryMode.On);
 }
 
 /// <summary>
@@ -97,6 +98,8 @@ internal sealed record TelemetryDecision(TelemetryMode Mode, string? DisabledRea
 ///   <item>A yes stands until the user changes it.</item>
 ///   <item>A no is remembered and never asked again, except once after a later major version and only
 ///   if what is collected changed (the schema's fingerprint differs from the one the no was given to).</item>
+///   <item>A question that was closed has no answer: nothing is counted, as after a no, and it is never asked again.
+///   Settings still takes a yes or a no.</item>
 ///   <item>Otherwise: ask.</item>
 /// </list>
 /// </summary>
@@ -125,6 +128,8 @@ internal static class TelemetryPolicy
                 var reask = currentMajor > state.DecidedMajor
                     && !string.Equals(state.DecidedFingerprint, fingerprint, StringComparison.Ordinal);
                 return new(reask ? TelemetryMode.Ask : TelemetryMode.Off, null, dryRun);
+            case TelemetryState.Closed:
+                return new(TelemetryMode.Ask, null, dryRun, Closed: true);
             default:
                 return new(TelemetryMode.Ask, null, dryRun);
         }

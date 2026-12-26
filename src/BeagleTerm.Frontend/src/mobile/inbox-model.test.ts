@@ -226,6 +226,7 @@ describe('postNeedsYou / postIsDone', () => {
     const opened = { readAt: iso(1), cleared: false };
     expect(postNeedsYou(asked(opened))).toBe(true);
     expect(postNeedsYou(post({ kind: 'action', demand: 'decide', ...opened }))).toBe(true);
+    expect(postNeedsYou(post({ kind: 'update', title: 'Shall I merge it?', ...opened }))).toBe(true);
     expect(postNeedsYou(post({ kind: 'update', readAt: iso(1), cleared: true }))).toBe(false);
     const [row] = build([asked(opened)]).needs;
     expect([dismissible(row), clearsByReading(row)]).toEqual([true, true]);
