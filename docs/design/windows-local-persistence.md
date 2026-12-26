@@ -227,9 +227,9 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 |---|---|---|
 | `BeagleTerm.exe`, `bctl.exe`, `beagle-web.exe`, `program-ask.exe`, `tmux-shim\tmux.exe` | the per-user install folder | yes (every packed `.exe` and `.dll`, when the signing secrets are set) |
 | `Update.exe`, `Setup.exe` | the per-user install root | yes |
-| `dotnet.exe` running `BeagleTerm.SessionServer.dll` | a copy per build in `%USERPROFILE%\.config\beagleterm\server-images\<hash>\` | `dotnet.exe` by Microsoft; the DLLs as above |
-| `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\.config\beagleterm\ptyhost\<hash>\` | checked file by file (`scripts/check-signatures.ps1`): a signed release with an unsigned program or script in it fails |
-| `dotnet.exe` as a runspace host | `…\.config\beagleterm\pshost\<hash>\` | as above |
+| `dotnet.exe` running `BeagleTerm.SessionServer.dll` | a copy per build in `%LOCALAPPDATA%\beagle-term\programs\server-images\<hash>\` | `dotnet.exe` by Microsoft; the DLLs as above |
+| `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\programs\ptyhost\<hash>\` | checked file by file (`scripts/check-signatures.ps1`): a signed release with an unsigned program or script in it fails |
+| `dotnet.exe` as a runspace host | `…\programs\pshost\<hash>\` | as above |
 | The ps-bash module (`.psd1`, `.psm1`, `.ps1xml`) | the install's `psbash` folder (a build without it unpacks to `%TEMP%\ps-bash`) | yes, with the package |
 | BeagleTerm's own PowerShell functions | from inside the DLLs, as text | as their DLL |
 | WebView2 | Microsoft's install | Microsoft |
@@ -265,10 +265,11 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 
 ### 7.3 Profiles and folders
 
-- `%USERPROFILE%\.config\beagleterm` holds the databases, the transcripts **and about 100 MB per
-  build of program files**. It is outside `AppData\Local`, so a roaming profile copies all of it at every
+- `%USERPROFILE%\.config\beagleterm` holds the databases and the transcripts. It is outside `AppData\Local`, so a roaming profile copies all of it at every
   sign-in and sign-out. The debug logs are in `%APPDATA%`, which roams and is often redirected to a
-  network share. Plan: program copies, databases and logs in `%LOCALAPPDATA%\BeagleTerm`, moved once, with the old place read until
+  network share. **Done:** the program copies, about 100 MB per build, are in `%LOCALAPPDATA%\beagle-term\programs`, and the old ones
+  go once nothing runs from them. Not `%LOCALAPPDATA%\BeagleTerm`, as this plan first said: that is the installer's folder, and an
+  uninstall deletes all of it. Plan: databases and logs in `%LOCALAPPDATA%\beagle-term` too, moved once, with the old place read until
   the move is verified (PR K). Decision 6.
 - OneDrive redirects Desktop, Documents and Pictures. We keep nothing there. The user's PowerShell profile
   lives in Documents; a profile that is slow or offline has to show as "loading your profile", not as a hang.
