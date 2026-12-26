@@ -145,5 +145,7 @@ test('what only the user can do elsewhere stands in one line until it is done', 
   await expect(phone.getByTestId('errand-count')).toHaveCount(0);
   await line(page, SIGN_IN).getByTestId('errand-done').click();
   await expect(bar(page)).toHaveCount(0);
+  // Nothing left: no line of the empty bar either.
+  await expect(page.getByTestId('action-bar')).toBeHidden();
   await expect(bar(phone)).toHaveCount(0, { timeout: 20_000 });
 });

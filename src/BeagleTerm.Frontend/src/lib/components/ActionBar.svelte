@@ -25,6 +25,7 @@
   import ErrandBar from '$lib/components/posts/ErrandBar.svelte';
   import { posts } from '$lib/stores/posts.svelte';
   import { errandsUp } from '$lib/stores/post-model';
+  import { errandsSaid } from '$lib/utils/errand-words';
   import { railClock } from '$lib/stores/rail.svelte';
   import { openPage } from '$lib/stores/browser-open';
 
@@ -34,6 +35,8 @@
   $effect(() => (anyErrand ? untrack(() => railClock.acquire()) : undefined));
 </script>
 
+<!-- Beside the bar: the bar takes no room only while it holds nothing. -->
+<span class="visually-hidden" role="status" data-testid="errands-said">{errandsSaid(errands)}</span>
 <section class="action-bar" aria-label="Needs your action" data-testid="action-bar">
   <IsolatedRegion name="local holder bar"><LocalHolderBar /></IsolatedRegion>
   <IsolatedRegion name="local server bar"><LocalServerBar /></IsolatedRegion>

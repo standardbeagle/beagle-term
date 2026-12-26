@@ -279,6 +279,7 @@ describe('ActionBar', () => {
     expect($(bar, 'errand-bar')!.dataset.count).toBe('3');
     expect($(bar, 'errand-count')!.textContent).toBe('2 things wait for you, 1 ended without you');
     expect($(bar, 'errand-list')).toBeNull();
+    expect($(bar, 'errands-said')!.textContent).toBe('2 things wait for you, 1 ended without you');
     $(bar, 'errand-list-toggle')!.click();
     flushSync();
     expect([...bar.querySelectorAll('[data-testid="errand"]')].map((e) => e.querySelector('.title')!.textContent)).toEqual(['Approve a', 'Approve bb', 'Approve aaa']);

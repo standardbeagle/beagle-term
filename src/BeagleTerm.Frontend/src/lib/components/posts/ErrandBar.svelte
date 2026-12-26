@@ -3,10 +3,11 @@
    * What only the user can do at a place outside BeagleTerm, while others wait for it: one line in a fixed place above everything, in the
    * window (a row of `ActionBar`) and on the phone (under its header). It says what waits and since when, with one button to the place.
    * Several are one line with their count, which opens the list. It stays until the thing is done or put off, however often it was
-   * seen; one that failed or ran out says so until it is put away. Which posts those are: `errandsUp`.
+   * seen; one that failed or ran out says so until it is put away. Which posts those are: `errandsUp`. Whoever shows it has a status
+   * region with `errandsSaid` beside it.
    */
   import { noticeHeadline, type Post } from '$lib/stores/post-model';
-  import { errandWhen } from '$lib/utils/errand-words';
+  import { errandCount, errandWhen } from '$lib/utils/errand-words';
   import ErrandActs from './ErrandActs.svelte';
   import SnoozeControl from './SnoozeControl.svelte';
 
@@ -31,14 +32,7 @@
 
   const many = $derived(errands.length > 1);
   const ended = $derived(errands.filter((p) => p.errand?.state !== 'waiting').length);
-  const count = $derived.by(() => {
-    const waiting = errands.length - ended;
-    const parts = [
-      ...(waiting ? [`${waiting} ${waiting === 1 ? 'thing waits' : 'things wait'} for you`] : []),
-      ...(ended ? [`${ended} ended without you`] : [])
-    ];
-    return parts.join(', ');
-  });
+  const count = $derived(errandCount(errands));
 
   function told(p: Post) {
     return (message: string | null) => {
@@ -79,8 +73,6 @@
   {#if refused[p.id]}<span class="refused" role="alert" data-testid="errand-refused">{refused[p.id]}</span>{/if}
 {/snippet}
 
-<!-- Always there: a region that comes with its words is often not read out. -->
-<span class="visually-hidden" role="status">{errands.length === 0 ? '' : many ? count : `Waits for you: ${noticeHeadline(errands[0])}`}</span>
 {#if errands.length}
   <section class="errands" class:touch aria-label="Waits for you" data-testid="errand-bar" data-count={errands.length}>
     {#if many}

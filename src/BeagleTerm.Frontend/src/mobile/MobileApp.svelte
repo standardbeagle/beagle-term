@@ -57,6 +57,7 @@
   import { groupAt, type ProjectAt, type ProjectGroup } from './terminals-model';
   import ChatsView from './components/ChatsView.svelte';
   import ErrandBar from '$lib/components/posts/ErrandBar.svelte';
+  import { errandsSaid } from '$lib/utils/errand-words';
   import { openUrlOnPhone } from './open-link';
   import ChatView from './components/ChatView.svelte';
   import { createMobileChats, type MobileChats } from './chats.svelte';
@@ -413,6 +414,7 @@
   </header>
   {#snippet waitsForYou()}
     {#if store}
+      <span class="visually-hidden" role="status">{errandsSaid(store.errands)}</span>
       <ErrandBar touch errands={store.errands} now={store.now} open={(p, url) => openUrlOnPhone(hostLabelOf(p.hostKey), url)}
         done={(p) => store!.errandDone(p)} dismiss={(p) => store!.errandDismiss(p)} snooze={(p, until) => store!.snooze(p, until)} />
     {/if}
