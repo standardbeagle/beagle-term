@@ -77,7 +77,7 @@ src/BeagleTerm.SessionServer/SessionServer.cs::_fleetHandler = new Fleet.FleetRp
 src/BeagleTerm.SessionServer/SessionServer.cs::_fleetHandler?.Dispose();  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::_fleetHandler?.OnProcessGone(pid);  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::if (_isolatedStateRoot is null && !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_FLEET"), "off", StringComparison.OrdinalIgnoreCase))  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::: Path.Combine(_isolatedStateRoot, "fleet-resources.json"));  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::: Path.Combine(_isolatedStateRoot, "fleet-resources.json"), _unsavedChoices);  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::private Fleet.FleetRpcHandler _fleetHandler = null!;  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::private void WireFleet()  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::_processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiH  # phase 4: fleet daemon code becomes the plugin process

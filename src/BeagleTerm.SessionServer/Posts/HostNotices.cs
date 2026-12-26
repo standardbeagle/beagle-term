@@ -36,6 +36,10 @@ internal sealed class HostNotices
 
     internal const string DataOnShareKey = "beagleterm.server.data.on-share";
 
+    internal const string ChoicesKey = "beagleterm.server.choices";
+    /// <summary>Its own: a later choice that is saved after all takes the other one back, and must not take this along.</summary>
+    internal const string ChoicesLostKey = "beagleterm.server.choices.lost";
+
     internal const string ActNewId = "new-id";
     internal const string ActKeepId = "keep-id";
 
@@ -465,6 +469,41 @@ internal sealed class HostNotices
     /// is kept, or the same cause would be said again after every start.
     /// </summary>
     public void TerminalHostNotLooked() => Withdraw(TerminalHostKey, dismissedToo: false);
+
+    /// <summary>
+    /// Choices of the user that are not on disk (<see cref="UnsavedChoices"/>): said once until they are, however often a write fails
+    /// meanwhile, and again when it is about others or for another reason. None: it is taken back.
+    /// </summary>
+    /// <param name="keepsTrying">False once another server has the files: what is chosen here is never saved.</param>
+    public void ChoicesNotSaved(IReadOnlyList<ChoiceFile> behind, bool keepsTrying)
+    {
+        if (behind.Count == 0) { Withdraw(ChoicesKey); return; }
+        var body = $"BeagleTerm could not save these on {_hostName}: {behind[0].Problem}.\n\n"
+            + string.Join("\n", behind.Select(f => ChoiceLine + f.What))
+            + (keepsTrying
+                ? "\n\nWhat you chose applies now, and BeagleTerm keeps trying to save it. If its session server restarts first, your last change is lost."
+                : "\n\nWhat you chose applies only until this session server ends. Choose it again in a new BeagleTerm window.");
+        if (AlreadySaid(ChoicesKey, body) is false)
+            Write(ChoicesKey, "warning", "outcome", "A choice you made isn't saved yet", body, [], standing: true);
+    }
+
+    private const string ChoiceLine = "- ";
+
+    /// <summary>
+    /// Once this server serves: a notice that choices were not saved, dismissed or not, was never taken back, so the server before this
+    /// one ended with them. What is written here is an outcome to read, and stays until it was.
+    /// </summary>
+    public void ChoicesMayBeLost()
+    {
+        Post? left;
+        try { left = _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == ChoicesKey && p.State != Post.Withdrawn).FirstOrDefault(); }
+        catch (Exception ex) { ServerLog.Log($"host notice {ChoicesKey} was not looked up: {ex.GetType().Name}"); return; }
+        if (left is null) return;
+        var lines = (left.Body ?? "").Split('\n').Where(l => l.StartsWith(ChoiceLine, StringComparison.Ordinal));
+        Withdraw(ChoicesKey);
+        Write(ChoicesLostKey, "warning", "outcome", "A choice you made may be lost",
+            $"The session server on {_hostName} restarted before it could save your last change to these. Look whether they are as you want them:\n\n" + string.Join("\n", lines), []);
+    }
 
     /// <summary>
     /// The file with the desktops was damaged and has been put aside (<see cref="BeagleTerm.Store.SessionStoreOpener"/>). One notice for

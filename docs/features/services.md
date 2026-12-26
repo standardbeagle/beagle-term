@@ -27,6 +27,9 @@ restarts has no buttons, because that supervisor starts and stops it.
 A service that keeps crashing, reports an error or waits for you is an entry under **Needs you** in the Inbox, like
 anything else that needs you.
 
+A change is made on the service's own host. From another one only `bctl service list --host` works. `--replace` changes a
+service, and a copy that runs goes on as it was until `bctl service restart`.
+
 ## The file
 
 `services.kdl` is in the session server's data directory (`~/.config/beagleterm/` for the installed app), one per instance.

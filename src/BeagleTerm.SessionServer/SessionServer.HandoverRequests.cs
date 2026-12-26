@@ -55,7 +55,7 @@ public sealed partial class SessionServer
 
     internal T HandlerForTests<T>() where T : RpcHandlerBase => Handlers().OfType<T>().Single();
 
-    private IHandoverParticipant[] HandoverParticipants() => [.. Handlers().OfType<IHandoverParticipant>()];
+    private IHandoverParticipant[] HandoverParticipants() => [.. Handlers().OfType<IHandoverParticipant>(), _unsavedChoices];
 
     internal IEnumerable<string> ClientIdsForTests => _clients.Keys;
 

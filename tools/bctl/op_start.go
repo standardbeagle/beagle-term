@@ -25,6 +25,7 @@ type startOptions struct {
 	once          bool     // never run it again by itself: the default, said out loud; wins over rerun
 	longLived     bool     // --service: never ends (a watcher, a feed, a local server); booked as a tman service
 	restart       string   // with --service: declare it a service with this restart rule (service.go) instead of starting an operation
+	hasRestart    bool     // --restart was given, whatever its value
 	secrets       []string // names the daemon resolves from this host's leases into the command's environment
 	tags          []string // labels for the tag: event selector
 	command       []string
@@ -41,7 +42,7 @@ func parseStartArgs(args []string) (startOptions, error) {
 	opts := startOptions{timeoutSec: -1}
 	var words []string
 	finish := func() (startOptions, error) {
-		if opts.restart != "" {
+		if opts.hasRestart {
 			return opts, fmt.Errorf("op start: --restart goes with --service, --name and a command after --")
 		}
 		if opts.template == "" {
@@ -98,9 +99,9 @@ func parseStartArgs(args []string) (startOptions, error) {
 			opts.longLived = true
 		case a == "--restart" && i+1 < len(args):
 			i++
-			opts.restart = args[i]
+			opts.restart, opts.hasRestart = args[i], true
 		case strings.HasPrefix(a, "--restart="):
-			opts.restart = strings.TrimPrefix(a, "--restart=")
+			opts.restart, opts.hasRestart = strings.TrimPrefix(a, "--restart="), true
 		case a == "--secret" && i+1 < len(args):
 			i++
 			opts.secrets = append(opts.secrets, args[i])
@@ -131,13 +132,13 @@ func parseStartArgs(args []string) (startOptions, error) {
 // checkRestart refuses a restart rule beside what a declared service has no place for, rather than drop it.
 func (o startOptions) checkRestart() error {
 	switch {
-	case o.restart == "":
+	case !o.hasRestart:
 		return nil
 	case !isRestartRule(o.restart):
 		return fmt.Errorf("op start: --restart is %s", strings.Join(restartRules, ", "))
 	case !o.longLived || o.title == "":
 		return fmt.Errorf("op start: --restart goes with --service and --name <name>")
-	case o.wait || o.endWithParent || o.rerun || o.once || o.reportTo != "" || len(o.tags) > 0:
+	case o.wait || o.endWithParent || o.rerun || o.once || o.reportTo != "" || len(o.tags) > 0 || o.timeoutSec >= 0:
 		return fmt.Errorf("op start: a service with a restart rule takes --name, --cwd and --secret only")
 	}
 	return nil
@@ -269,6 +270,12 @@ func cmdOpStart(args []string, host string) {
 	}
 	pretty := hasFlag(args, "--pretty")
 
+	if opts.hasRestart {
+		if err := checkServiceHost("add", host); err != nil {
+			fatal(err.Error())
+		}
+	}
+
 	cwd := opts.cwd
 	if cwd != "" && host == "" {
 		// Resolved here because the daemon requires an absolute path and "here" means the caller's.
@@ -284,9 +291,9 @@ func cmdOpStart(args []string, host string) {
 	}
 	defer client.Close()
 
-	if opts.restart != "" {
+	if opts.hasRestart {
 		params := opts.serviceParams()
-		if err := placeService(params, host); err != nil {
+		if err := placeService(params); err != nil {
 			fatal(err.Error())
 		}
 		code := callService(client, "add", params, true, os.Stdout, os.Stderr)
