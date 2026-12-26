@@ -9,19 +9,22 @@
 // itself (a backlog drain, an operation re-run after a replace), which carries no byUser. Each
 // spawn books a hold (h-u1, h-a1); tman admits a hold when the queue has a free slot, which the environment decides,
 // and frees it when the hold is released. A hold bound to a terminal is released when that terminal exits
-// (FleetHolds.OnProcessGone).
+// (FleetHolds.OnProcessGone). An agent at rest gives its hold back while its terminal stays, and books a new one when it
+// goes on, without waiting for it: it works already (FleetAllocations.LookAtRests).
 //
 // Safety:
 // - `the-user-never-waits`: u1 never waits for a slot, full queue or not.
-// - `an-agent-runs-only-when-admitted`: a1 runs only on an admitted hold.
+// - `an-agent-runs-only-when-admitted`: a1 starts only on an admitted hold.
+// - `a-resting-terminal-books-nothing`: an agent at rest takes no slot from the work that waits.
 // - `a-running-terminal-is-counted`: a running terminal's hold is booked (in line or admitted), so tman counts it and
 //   the work agents launch waits behind it.
 // - `an-exited-terminal-books-nothing`: once a terminal has exited, its hold is released.
 // Unprotected, the user's spawn waits like any other (the rule before), and statewalk check finds: fill, u1 asks,
-// u1 waits.
+// u1 waits. With the booking kept as long as the terminal (`kept-at-rest`), it finds an agent at rest that holds a slot.
 //
 // Check and TLC only: .NET tests drive the rule (SpawnAdmissionTests) and the gate
-// (FleetAllocationRpcTests.AUserStartedAgent_StartsAtOnce_*, AnAgentLaunchedTerminal_StillWaitsForItsSlot).
+// (FleetAllocationRpcTests.AUserStartedAgent_StartsAtOnce_*, AnAgentLaunchedTerminal_StillWaitsForItsSlot),
+// and AgentRestSlotTests the rest.
 model "spawn-admission"
 
 actor "daemon" role="daemon"
@@ -42,7 +45,7 @@ machine "Queue" {
 }
 
 machine "Hold" {
-    state "None" initial=#true observe="no hold of this spawn's in tman"
+    state "None" initial=#true observe="no hold of this spawn's in tman: not asked yet, or given back at rest"
     state "Queued" observe="tman queue agents: waiting, bthold label of this spawn"
     state "Admitted" observe="tman queue agents: held"
     state "Released" terminal=#true observe="gone from tman's queue"
@@ -60,6 +63,7 @@ machine "UserSpawn" {
     state "Typed" initial=#true observe="the user typed claude in a window tab"
     state "Waiting" observe="the block shows the waiting-for-a-slot strip"
     state "Running" observe="the block runs claude"
+    state "Resting" observe="claude is at its prompt, its turn over; the terminal stays"
     state "Exited" terminal=#true observe="the block shows claude exited"
     instance "u1"
 
@@ -72,6 +76,28 @@ machine "UserSpawn" {
         move from="Typed" to="Running"
         roles "daemon"
         effect instance="h-u1" from="None" to="Queued"
+    }
+    action "userRestsInLine" environment=#true description="its turn is over while its hold is still in line: the hold is given back" {
+        move from="Running" to="Resting"
+        roles "daemon"
+        requires "h-u1 is Queued" bound=#true
+        effect instance="h-u1" from="Queued" to="None"
+    }
+    action "userRests" environment=#true description="its turn is over: its admitted hold is given back" {
+        move from="Running" to="Resting"
+        roles "daemon"
+        requires "h-u1 is Admitted" bound=#true
+        effect instance="h-u1" from="Admitted" to="None"
+    }
+    action "userGoesOn" environment=#true description="the user prompts it: a new hold is booked and claude goes on at once" {
+        move from="Resting" to="Running"
+        roles "daemon"
+        effect instance="h-u1" from="None" to="Queued"
+    }
+    action "userExitsAtRest" environment=#true description="claude exits at rest: there is no hold left to release" {
+        move from="Resting" to="Exited"
+        roles "daemon"
+        effect instance="h-u1" from="None" to="Released"
     }
     action "userExits" environment=#true description="claude exits while its hold is still in line: OnProcessGone releases it" {
         move from="Running" to="Exited"
@@ -91,6 +117,8 @@ machine "AgentSpawn" {
     state "Asked" initial=#true observe="an agent's bctl asks for another claude"
     state "Waiting" observe="process.slotWaiting to the agent's connection"
     state "Running" observe="the new terminal runs claude"
+    state "Resting" observe="claude is at its prompt, its turn over; the terminal stays"
+    state "WentOn" observe="claude works again; its new hold is in line or held"
     state "Exited" terminal=#true observe="the terminal exited"
     instance "a1"
 
@@ -109,6 +137,45 @@ machine "AgentSpawn" {
         roles "daemon"
         requires "h-a1 is Admitted" bound=#true
     }
+    action "agentRests" environment=#true description="its turn is over: its hold is given back" {
+        move from="Running" to="Resting"
+        roles "daemon"
+        effect instance="h-a1" from="Admitted" to="None"
+    }
+    action "agentGoesOn" environment=#true description="it is prompted or wakes: a new hold is booked and it goes on at once" {
+        move from="Resting" to="WentOn"
+        roles "daemon"
+        effect instance="h-a1" from="None" to="Queued"
+    }
+    action "agentRestsInLine" environment=#true description="its turn is over while its new hold is still in line: the hold is given back" {
+        move from="WentOn" to="Resting"
+        roles "daemon"
+        requires "h-a1 is Queued" bound=#true
+        effect instance="h-a1" from="Queued" to="None"
+    }
+    action "agentRestsAgain" environment=#true description="its turn is over: its new hold, admitted meanwhile, is given back" {
+        move from="WentOn" to="Resting"
+        roles "daemon"
+        requires "h-a1 is Admitted" bound=#true
+        effect instance="h-a1" from="Admitted" to="None"
+    }
+    action "agentExitsInLine" environment=#true description="claude exits while its new hold is still in line: the hold is released" {
+        move from="WentOn" to="Exited"
+        roles "daemon"
+        requires "h-a1 is Queued" bound=#true
+        effect instance="h-a1" from="Queued" to="Released"
+    }
+    action "agentExitsAgain" environment=#true description="claude exits after its new hold was admitted: the hold is released" {
+        move from="WentOn" to="Exited"
+        roles "daemon"
+        requires "h-a1 is Admitted" bound=#true
+        effect instance="h-a1" from="Admitted" to="Released"
+    }
+    action "agentExitsAtRest" environment=#true description="claude exits at rest: there is no hold left to release" {
+        move from="Resting" to="Exited"
+        roles "daemon"
+        effect instance="h-a1" from="None" to="Released"
+    }
     action "agentExits" environment=#true description="claude exits: OnProcessGone releases its hold" {
         move from="Running" to="Exited"
         roles "daemon"
@@ -118,7 +185,8 @@ machine "AgentSpawn" {
 
 invariant "the-user-never-waits" "not (u1 is Waiting)"
 invariant "an-agent-runs-only-when-admitted" "a1 is Running => h-a1 is Admitted"
-invariant "a-running-terminal-is-counted" "(u1 is Running => h-u1 in (Queued, Admitted)) and (a1 is Running => h-a1 in (Queued, Admitted))"
+invariant "a-running-terminal-is-counted" "(u1 is Running => h-u1 in (Queued, Admitted)) and (a1 in (Running, WentOn) => h-a1 in (Queued, Admitted))"
+invariant "a-resting-terminal-books-nothing" "(u1 is Resting => h-u1 is None) and (a1 is Resting => h-a1 is None)"
 invariant "an-exited-terminal-books-nothing" "(u1 is Exited => h-u1 is Released) and (a1 is Exited => h-a1 is Released)"
 
 variant "unprotected" expect="the-user-never-waits" description="the user's spawn waits for a slot like any other" {
@@ -128,6 +196,15 @@ variant "unprotected" expect="the-user-never-waits" description="the user's spaw
             roles "daemon"
             requires "agents is Full" bound=#true
             effect instance="h-u1" from="None" to="Queued"
+        }
+    }
+}
+
+variant "kept-at-rest" expect="a-resting-terminal-books-nothing" description="the booking lasts as long as the terminal" {
+    add "AgentSpawn" {
+        action "agentRestsAndKeeps" environment=#true description="its turn is over and its hold stays" {
+            move from="Running" to="Resting"
+            roles "daemon"
         }
     }
 }

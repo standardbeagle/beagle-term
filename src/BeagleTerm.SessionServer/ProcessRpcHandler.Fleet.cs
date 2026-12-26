@@ -187,11 +187,11 @@ internal sealed partial class ProcessRpcHandler
     /// pid in tman (<see cref="FleetAllocations.TransferHandedOverAsync"/>), bounded so a stuck tman never holds the
     /// handover; what did not move is given back by <see cref="ForgetHandedOver"/> as before.
     /// </summary>
-    internal async Task HandSlotsToAsync(IEnumerable<ManagedProcess> handed, int adopterPid)
+    internal async Task HandSlotsToAsync(IEnumerable<HandedProcess> handed, int adopterPid)
     {
         if (Allocations is not { } allocations || adopterPid <= 0) return;
         using var cts = new CancellationTokenSource(SlotHandoverBound);
-        try { await allocations.TransferHandedOverAsync(handed.Select(p => p.Id), adopterPid, cts.Token).ConfigureAwait(false); }
+        try { await allocations.TransferHandedOverAsync(handed.Select(p => p.AgentSlot?.TmanId).OfType<string>(), adopterPid, cts.Token).ConfigureAwait(false); }
         catch (Exception ex) { ServerLog.Log($"live-upgrade: handing agent slots on: {ex.GetType().Name}"); }
     }
 

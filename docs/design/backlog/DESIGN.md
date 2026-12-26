@@ -316,7 +316,8 @@ says that its turn is over`.
   terminal starts, and an item whose slot went back to its agent meanwhile waits on, with no attempt counted. Its lease
   is given back first: until the source has answered, the item is not claimed again.
 - The account and who started what are handed over in a live upgrade. After a restart the grace starts afresh.
-- A capacity provider keeps its own count: the fleet's `agents` booking (§4) still ends with the terminal.
+- The fleet's `agents` booking (§4) follows the same rule, for every agent terminal and not only the backlog's:
+  [fleet-allocation](../../features/fleet-allocation.md), "A resting agent books nothing".
 - The lifecycle is modelled in `tests/Statewalk/models/backlog-slot.kdl`; its unprotected variant frees the slot of
   any idle agent, and the check on it fails. `checked/backlog-places.kdl` covers several agents that go on at once while
   another starts, a job that never ends, and a daemon that takes over; its variant starts without counting again.

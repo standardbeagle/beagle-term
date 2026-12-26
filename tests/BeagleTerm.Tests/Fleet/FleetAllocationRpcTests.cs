@@ -60,10 +60,10 @@ public sealed class FleetAllocationRpcTests : IDisposable
     }
 
     internal static async Task<FleetAllocations> NewAllocations(FakeLauncher launcher, string queueJson = Queue, int queueExit = 0, bool aggregates = true,
-        string help = "")
+        string help = "", TimeProvider? time = null)
     {
         var alloc = new FleetAllocations(aggregates: aggregates, inventoryPath: null, launcher,
-            transportOf: s => new FakeTransport(s.Name), startPolling: false, localName: "testbox");
+            transportOf: s => new FakeTransport(s.Name), time: time, startPolling: false, localName: "testbox");
         var poller = alloc.Poller(alloc.LocalMachine)!;
         poller.Run = (_, args, _, _) => Task.FromResult(args[0] switch
         {
