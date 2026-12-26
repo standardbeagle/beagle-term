@@ -51,8 +51,9 @@ public sealed record WatchRule
 /// <summary>
 /// Engine that processes output lines against watch rules to produce notifications.
 /// </summary>
-public sealed class WatchRuleEngine
+public sealed class WatchRuleEngine(TimeProvider? clock = null)
 {
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly ConcurrentDictionary<string, WatchRule> _rules = new();
     private readonly ConcurrentDictionary<string, Regex> _compiledRegexCache = new();
 
@@ -61,6 +62,9 @@ public sealed class WatchRuleEngine
     private static readonly TimeSpan DeduplicationWindow = TimeSpan.FromSeconds(2);
     private int _processLineCount;
     private const int PruneInterval = 100;
+
+    /// <summary>How many rule and source pairs it remembers, to leave out repeats.</summary>
+    internal int Remembered => _deduplicationMap.Count;
 
     public event Action<Notification>? NotificationProduced;
 
@@ -127,7 +131,7 @@ public sealed class WatchRuleEngine
 
                 // Deduplication check
                 var dedupeKey = $"{rule.Id}:{sourceId}";
-                var now = DateTime.UtcNow;
+                var now = _clock.GetUtcNow().UtcDateTime;
                 if (_deduplicationMap.TryGetValue(dedupeKey, out var lastFired))
                 {
                     if (now - lastFired < DeduplicationWindow)
@@ -171,7 +175,7 @@ public sealed class WatchRuleEngine
     /// </summary>
     public void PruneDeduplicationMap()
     {
-        var cutoff = DateTime.UtcNow - DeduplicationWindow * 5;
+        var cutoff = _clock.GetUtcNow().UtcDateTime - DeduplicationWindow * 5;
         foreach (var kvp in _deduplicationMap)
         {
             if (kvp.Value < cutoff)
