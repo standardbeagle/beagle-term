@@ -51,6 +51,9 @@ internal sealed class WebAuth : IDisposable
         Views?.Cut(deviceId);
     }
 
+    /// <summary>The dev server page a paired device has open, when this host relays them.</summary>
+    internal WebPages? Pages { get; set; }
+
     /// <summary>
     /// Revokes a device: the row is marked, its sessions and nonces are dropped, its sockets are closed with
     /// 4403. True when the row was active. The desktop window reaches this through web.sock; when no web host
@@ -62,6 +65,7 @@ internal sealed class WebAuth : IDisposable
         Sessions.Forget(deviceId);
         Approvals.Forget(deviceId);
         CutFiles(deviceId);
+        Pages?.Cut(deviceId);
         var cut = Hub.Cut(deviceId, DeviceSocketHub.ClosedRevoked, "revoked");
         _ = CancelGivenAsync();
         if (revoked) DiagnosticLog.Log($"[WebAuth] revoked {deviceId}");
@@ -101,6 +105,7 @@ internal sealed class WebAuth : IDisposable
                     if (!device.Scopes.Contains(DeviceGate.Files)) CutFiles(id);
                     Hub.Rescope(id, DeviceGate.Known(device.Scopes));
                 }
+            Pages?.Sweep();
             _ = CancelGivenAsync();
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -142,6 +147,7 @@ internal sealed class WebAuth : IDisposable
     {
         if (Store.GetWebDevice(deviceId) is not { IsActive: true } device) return false;
         if (!device.Scopes.Contains(DeviceGate.Files)) CutFiles(deviceId);
+        if (!device.Scopes.Contains(DeviceGate.Terminal)) Pages?.Cut(deviceId);
         var n = Hub.Rescope(deviceId, DeviceGate.Known(device.Scopes));
         DiagnosticLog.Log($"[WebAuth] rescoped {deviceId} ({n} socket(s))");
         return true;

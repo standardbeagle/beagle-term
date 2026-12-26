@@ -444,6 +444,66 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
 - **The worker never serves a page.** It has no `fetch` listener, so every navigation and bundle goes to the network;
   it skips waiting on install, claims pages on activate, and empties CacheStorage of anything an older build left.
 
+### Localhost pages
+
+A localhost link in a terminal means that terminal's computer. The phone opens it through the web host, on an address of its
+own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or `--pages-host` names that address).
+
+- **Its own listener**, 127.0.0.1:5291 by default, for a second `tailscale serve` port. A dev server's page is somebody's
+  code, so it never shares the app's origin. Cookies ignore ports, though, and a browser sends the app's cookie along: the
+  relay takes both of our cookies, and those of other programs, out of what the dev server receives, and drops them from what it sets. The app refuses
+  requests that a page of another origin started.
+- **Who**: a signed-in device with Full terminal, which reaches the same ports by typing. That is looked up for every
+  request. Sign-out, removal and turning Full terminal off end the page and what is on its way.
+- **What**: the one port that was pressed, on the computer of the terminal (`HostPorts`). Another computer is reached by a
+  channel of the SSH connection that is up, so nothing listens on the host for it. An id that is not known is refused.
+- **Refused ports**: the web host's own, and 9222 and 9229, where browsers and Node are usually debugged. A debugging port
+  that was set to another number is **not** recognised, and a device with Full terminal can open it.
+- **One page at a time.** The next one gets the same address, so opening B ends A at once: its ticket, its
+  answers and its live connections. Before B loads the browser clears the cache and storage of the address, no page can install a
+  service worker, and the phone says that A was closed. A port of its own for each page is the next step.
+- **Whose a cookie is** (`PageCookies`, `docs/states/page-cookies.md`): a cookie does not say which port set it, so those of every other
+  program on this computer's name come along. The page's own are the ones its server set, and those whose name first came with one of
+  its requests. Only these go to its server, and only these are expired when B opens. A name that was there when this or an earlier page opened is
+  another program's: it is not passed on and not expired. `Clear-Site-Data: "cookies"` would take all of them, the app's sign-in included.
+  - Taken for the page's though it is not: a cookie of another program that is for one path only, that is set while the page is open, or
+    that takes a name the page used before.
+  - When A's server sets a cookie with the name, path and domain of another program's, the browser replaces that one, and what A set is
+    expired later. A page's scripts can also read and overwrite any cookie of this name that is not `HttpOnly`. No server in
+    between can prevent either.
+  - Left behind, and not passed on to B when it is for the whole address: a cookie a script of A set that no request of A carried. One for
+    a path is not seen when B opens, and B gets it there. The same goes for a script's cookie with the same name and value in a second
+    path, and for more than 8 places of one name or 128 names.
+  - After a restart of the web host, or when the phone is paired again, nothing is known of what A stored, so it counts as another
+    program's. So does a script's cookie that no request carried before its page was opened again. A dev server that finds its cookie
+    missing sets a new one. One that only a script sets does not reach a server under that name, on any page of this phone, until it is
+    removed in the browser and the web host starts again. With 512 names of others no new script's cookie is passed on.
+- **Not covered: a tab of the page before that is still open.** For the browser it is the same origin as the new page, so its
+  scripts can read the new page and send it requests. On the computer two ports are two origins. Close the old tab before
+  opening a page with something to protect.
+- **WSL** shares its localhost with Windows: a Windows program on the same port is what opens under the WSL terminal's name.
+- The dev server is told `localhost:<port>`, and redirects to itself are turned into the page's address. A page that calls
+  another localhost port, or a sign-in that returns to localhost, does not work.
+- **Too many cookies** (`CookieJar`): a page can fill the jar the app is sent as well. Both listeners read up to 1 MB of
+  headers. Over 16 KB of cookies they answer only with the removal of all cookies, and the page loads again; the phone signs
+  in with its key. The dev servers' cookies, and those of other programs on this computer's name, are lost: this is the one case.
+- **On the phone** (`phone-page.svelte.ts`): the link sheet offers "Open on this phone" for a plain-HTTP address whose terminal is
+  known. The page opens in a new tab that cannot reach the app. The app shows "localhost:5173 on <computer>" with Close for as
+  long as the page is open. A browser may refuse the tab without saying so, so the link stays there until it runs out.
+- **Turning it on** (`PhonePagesSwitch`): Settings › Remote access › "Let paired phones open pages from this computer". The web host
+  starts again with its pages and only then `tailscale serve` shares their port as :8444; turning it off goes the other way round.
+  So neither button leaves the port shared without the pages (`docs/states/phone-pages-switch.md`). A share of :8444 that is not
+  ours, Funnel included, is never changed.
+- **When another program has the port** as the web host starts, the web host takes the share back by itself, because that only closes
+  something. It does so for the share on record in `web.pages.json` alone, when name, port and target are still exactly that. While tailscale
+  does not say, or is not connected under the name the share was made for, it is asked again every minute. Settings then says why the pages are off, and turning them on
+  again takes the user's click. Not covered: the time in which no web host runs, a share made by hand that the user never turned on in
+  Settings, and one made under an earlier tailnet name once the pages are turned on under a new one: one share is on record.
+- **Where the choice is kept**: `web.pages.json` beside `web.json`, read by every start of the web host, so it holds after a log-in or
+  an update. For a web host on another computer there is no button yet: it needs `--pages-host` and the command run by hand.
+- States: `docs/states/phone-page.md`. The page is listed before the access is looked at, so an access that ends in between
+  finds it.
+
 ### Approvals (consent cards with WebAuthn)
 
 - **Two halves, both required.** The web host verifies; the session server insists. `WebApprovals`
