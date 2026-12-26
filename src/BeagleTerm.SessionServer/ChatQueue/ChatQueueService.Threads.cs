@@ -85,9 +85,10 @@ internal sealed partial class ChatQueueService
             else
             {
                 used = true;
-                item.Place = place;
+                // The timer first: a snapshot is read without the gate, and whoever sees the folder may count on the timeout.
                 item.MoveTimer = _time.CreateTimer(_ => Fire(() => ReleaseThreadAsync(chatId, itemId, place, ChatQueuePauses.ThreadNotStarted)),
                     null, ThreadStartTimeout, Timeout.InfiniteTimeSpan);
+                item.Place = place;
             }
             Publish(st);
         });
