@@ -28,6 +28,7 @@
   import ApproveControl from './components/ApproveControl.svelte';
   import { createApprovals, type Approvals } from './approvals';
   import TerminalsView from './components/TerminalsView.svelte';
+  import MobileServices from './components/MobileServices.svelte';
   import ChatPermission from './components/ChatPermission.svelte';
   import AcceptedSnackbar from './components/AcceptedSnackbar.svelte';
   import UndoSnackbar from './components/UndoSnackbar.svelte';
@@ -192,6 +193,8 @@
 
   let session = $state<SessionState | { kind: 'starting' }>({ kind: 'starting' });
   let store = $state<MobileInboxStore | null>(null);
+  /** The remote hosts that can be asked now, for the lists that go to each. */
+  const onlineHosts = $derived((store?.remoteHosts ?? []).filter((h) => h.state === 'online').map((h) => ({ via: h.sessionManagerId, key: h.connectionKey, label: h.hostLabel })));
   /** The `/acp` agent chats (the Agent chats scope): listed while the Chats tab or a project is on screen. */
   let chats = $state.raw<MobileChats | null>(null);
   let destroyed = false;
@@ -444,6 +447,7 @@
         <p class="banner" role="alert" data-testid="mobile-unreachable"><strong>{hostName(h)}</strong> {h.reason}</p>
       {/each}
       <TerminalsView {store} {canRun} onscopes={readScopes} onproject={(g) => (project = g)} />
+      {#if transport}<MobileServices {transport} {scopes} remote={onlineHosts} />{/if}
     {:else if store && inbox}
       {#each inbox.unreachable as h ((h.hostKey ?? '') + (h.sessionManagerId ?? ''))}
         <p class="banner" role="alert" data-testid="mobile-unreachable"><strong>{hostName(h)}</strong> {h.reason}</p>
@@ -539,7 +543,7 @@
 
   {#if store && transport && addonsOpen}
     <AddonsSheet {transport} {scopes} onclose={() => (addonsOpen = false)}
-      remote={store.remoteHosts.filter((h) => h.state === 'online').map((h) => ({ via: h.sessionManagerId, key: h.connectionKey, label: h.hostLabel }))} />
+      remote={onlineHosts} />
   {/if}
 
   {#if computerLink}

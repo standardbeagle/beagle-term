@@ -457,6 +457,8 @@ internal sealed class ActivityPublisher : IDisposable
                     held,
                     holderClientId,
                     sessionManagerId = process.Model.SessionManagerId,
+                    // A service's terminal, which a client lists with the services; null for any other.
+                    service = process.IsService ? true : (bool?)null,
                     state = verdict.State,
                     // "background": the turn is over and the agent waits on work it started, which will
                     // wake it (ActivityClassifier.HoldForBackground). Still working — never "finished".
