@@ -24,9 +24,9 @@ const serviceUsage = `bctl service — long-running programs this host's session
                    -- <command> [args...]
         Declare one: it starts now, and again after a crash, a server restart, a live upgrade and a reboot, never
         twice at once. --restart says when it starts again: always (the default), on-failure (not after exit code 0),
-        never (one run each time you start it). It runs in this directory unless --cwd names another (with --host:
-        in the home directory there). --secret gives it a secret from Settings > Secrets by name. --cores and --mem
+        never (one run each time you start it). It runs in this directory unless --cwd names another. --secret gives it a secret from Settings > Secrets by name. --cores and --mem
         are what tman books for it, --direct starts it without a booking, --off declares it stopped.
+        --replace changes a service of that name; a copy that runs goes on as it was until service restart.
         --outside: something else restarts it, and BeagleTerm only shows it; nothing is started here.
   bctl service stop <name>            End it. It stays stopped, also after a server restart, until you start it.
   bctl service start <name>           Start it, also after a crash loop or an end.
@@ -36,7 +36,8 @@ const serviceUsage = `bctl service — long-running programs this host's session
                                       this terminal or one it started.
 A crashed service is started again after 5 s, 10 s, 20 s … up to 5 min; three crashes in ten minutes stop it, with one
 notice. add, remove, stop and start from a terminal ask you in the BeagleTerm window (60 s; anything but Allow
-declines). Every command takes --host wsl://[Distro] | ssh://[user@]host[:port].`
+declines). list takes --host wsl://[Distro] | ssh://[user@]host[:port]; run the others in a terminal of that host.
+add, start and restart exit 1 when the service could not be started (missing, crash-loop, unsure).`
 
 var restartRules = []string{"always", "on-failure", "never"}
 
@@ -151,10 +152,22 @@ func parseServiceAdd(args []string) (map[string]any, error) {
 	return params, nil
 }
 
-// placeService gives a declaration its folder: on this machine the one named, or this one; a remote host's is its own.
-func placeService(params map[string]any, host string) error {
+// checkServiceHost refuses a change on another host before it is sent: that host's session server only takes one from a
+// terminal or a window it knows, and this client is neither there.
+func checkServiceHost(sub, host string) error {
+	if host == "" {
+		host = os.Getenv("BEAGLE_HOST")
+	}
+	if host == "" || sub == "list" || sub == "ls" {
+		return nil
+	}
+	return errors.New("only service list works on another host; to change a service there, use a terminal on that host or the BeagleTerm window")
+}
+
+// placeService gives a declaration its folder: the one named, or this one.
+func placeService(params map[string]any) error {
 	cwd, _ := params["cwd"].(string)
-	if host != "" || cwd == "~" || strings.HasPrefix(cwd, "~/") {
+	if cwd == "~" || strings.HasPrefix(cwd, "~/") || strings.HasPrefix(cwd, `~\`) { // the daemon's to expand
 		return nil
 	}
 	abs, err := filepath.Abs(cwd) // of "": the current directory
@@ -176,7 +189,7 @@ func serviceRefusal(err error) error {
 	return errors.New(rpc.Message)
 }
 
-func runService(c caller, sub string, args []string, host string, asJSON bool, out, errOut io.Writer) int {
+func runService(c caller, sub string, args []string, asJSON bool, out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
 		return failSaid(errOut, "bctl: ", format, a...)
 	}
@@ -190,7 +203,7 @@ func runService(c caller, sub string, args []string, host string, asJSON bool, o
 	case "add":
 		p, err := parseServiceAdd(args)
 		if err == nil {
-			err = placeService(p, host)
+			err = placeService(p)
 		}
 		if err != nil {
 			return fail("%s", err)
@@ -218,15 +231,28 @@ func runService(c caller, sub string, args []string, host string, asJSON bool, o
 	return callService(c, sub, params, asJSON, out, errOut)
 }
 
+// notStarted are the states in which a service that was to start waits for the user instead.
+var notStarted = map[string]bool{"missing": true, "crash-loop": true, "unsure": true}
+
 // callService makes one service request and prints its answer; the exit status is returned.
 func callService(c caller, sub string, params map[string]any, asJSON bool, out, errOut io.Writer) int {
 	raw, err := c.Call("service."+sub, params)
 	if err != nil {
 		return failSaid(errOut, "bctl: ", "%s", serviceRefusal(err))
 	}
+	var changed struct {
+		Service serviceEntry `json:"service"`
+	}
+	code := 0
+	if sub != "list" && sub != "remove" {
+		_ = json.Unmarshal(raw, &changed)
+		if sub != "stop" && notStarted[changed.Service.State] {
+			code = 1
+		}
+	}
 	if asJSON {
 		fmt.Fprintln(out, string(raw))
-		return 0
+		return code
 	}
 	switch sub {
 	case "list":
@@ -239,13 +265,12 @@ func callService(c caller, sub string, params map[string]any, asJSON bool, out, 
 	case "remove":
 		fmt.Fprintf(out, "removed %s\n", params["name"])
 	default:
-		var r struct {
-			Service serviceEntry `json:"service"`
+		fmt.Fprint(out, formatServices([]serviceEntry{changed.Service}, nil))
+		if params["replace"] == true && changed.Service.State == "running" {
+			fmt.Fprintf(out, "A copy that was already running goes on as it was until: bctl service restart %s\n", changed.Service.Name)
 		}
-		_ = json.Unmarshal(raw, &r)
-		fmt.Fprint(out, formatServices([]serviceEntry{r.Service}, nil))
 	}
-	return 0
+	return code
 }
 
 // formatServices is `service list`'s table, then each service's last error and the file's problems.
@@ -297,10 +322,13 @@ func cmdService(args []string) {
 	if asJSON {
 		rest = append(dropFlag(rest[:cut], "--json"), rest[cut:]...)
 	}
+	if err := checkServiceHost(args[0], host); err != nil {
+		fatal(err.Error())
+	}
 	c, err := connectForOp(host)
 	if err != nil {
 		fatal(err.Error())
 	}
 	defer c.Close()
-	os.Exit(runService(c, args[0], rest, host, asJSON, os.Stdout, os.Stderr))
+	os.Exit(runService(c, args[0], rest, asJSON, os.Stdout, os.Stderr))
 }

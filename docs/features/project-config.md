@@ -219,7 +219,8 @@ press for bytes that changed, or could not be read just then, trusts nothing, an
 The press is carried out before it is recorded, and the notice says what came of it (`pressed.said`): "Trusted: kw. This is
 saved, and its results now show in Checks." The window shows that for a few seconds, then the notice goes; the phone says it
 above its bottom bar. From then on the notice no longer says "Needs you", and its question text is not shown any more. A press that saved nothing, or could not be written to disk, is refused with the reason (`not-done`) and the
-question stands.
+question stands. An answer that could not be written applies all the same, and BeagleTerm keeps trying to write it
+([Choices that are not on disk yet](../design/live-upgrade.md#choices-that-are-not-on-disk-yet)).
 A press made on an older version of the question (`seen`, the `updatedAt` it had on screen) is refused with `superseded`, and does nothing.
 
 - No agent can post or replace the question. `notice.post` refuses a key or category that starts with

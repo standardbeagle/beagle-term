@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -39,24 +40,64 @@ func TestServiceAddRefusesWhatItCannotSend(t *testing.T) {
 	}
 }
 
-func TestServiceRunsInThisFolderHereAndInItsOwnElsewhere(t *testing.T) {
+func TestServiceRunsInThisFolderUnlessAnotherIsNamed(t *testing.T) {
 	here, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []struct{ cwd, host, want string }{
-		{"", "", here}, {"~/work", "", "~/work"}, {"", "ssh://dev@box", ""}, {"/srv/x", "ssh://dev@box", "/srv/x"},
-	} {
+	for cwd, want := range map[string]string{"": here, "~/work": "~/work", `~\work`: `~\work`, "sub": filepath.Join(here, "sub")} {
 		p := map[string]any{}
-		if c.cwd != "" {
-			p["cwd"] = c.cwd
+		if cwd != "" {
+			p["cwd"] = cwd
 		}
-		if err := placeService(p, c.host); err != nil {
+		if err := placeService(p); err != nil {
 			t.Fatal(err)
 		}
-		if got, _ := p["cwd"].(string); got != c.want {
-			t.Errorf("cwd %q on %q = %q, want %q", c.cwd, c.host, got, c.want)
+		if got, _ := p["cwd"].(string); got != want {
+			t.Errorf("cwd %q = %q, want %q", cwd, got, want)
 		}
+	}
+}
+
+func TestOnlyServiceListGoesToAnotherHost(t *testing.T) {
+	t.Setenv("BEAGLE_HOST", "")
+	if checkServiceHost("add", "") != nil || checkServiceHost("list", "ssh://dev@box") != nil {
+		t.Fatal("refused what works")
+	}
+	if checkServiceHost("add", "ssh://dev@box") == nil {
+		t.Fatal("a change on another host was let through")
+	}
+	t.Setenv("BEAGLE_HOST", "ssh://dev@box")
+	if checkServiceHost("stop", "") == nil {
+		t.Fatal("BEAGLE_HOST was not read")
+	}
+}
+
+func TestAServiceThatCouldNotStartOrWasRefusedFails(t *testing.T) {
+	for _, asJSON := range []bool{false, true} {
+		for state, want := range map[string]int{"running": 0, "backoff": 0, "missing": 1, "crash-loop": 1, "unsure": 1} {
+			f := &fakeAddonCaller{reply: `{"service":{"name":"x","state":"` + state + `"}}`}
+			var out, errOut bytes.Buffer
+			if code := runService(f, "start", []string{"x"}, asJSON, &out, &errOut); code != want || out.Len() == 0 {
+				t.Errorf("%s json=%v: exit %d, %q", state, asJSON, code, out.String())
+			}
+			if code := runService(f, "stop", []string{"x"}, asJSON, &out, &errOut); code != 0 {
+				t.Errorf("stop with %s: exit %d", state, code)
+			}
+		}
+		var out, errOut bytes.Buffer
+		f := &fakeAddonCaller{err: &RPCError{Code: -32000, Message: "The user declined"}}
+		if code := runService(f, "stop", []string{"x"}, asJSON, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "declined") {
+			t.Errorf("json=%v: exit %d, %q", asJSON, code, errOut.String())
+		}
+	}
+}
+
+func TestAReplacedServiceSaysThatTheOldCopyGoesOn(t *testing.T) {
+	var out, errOut bytes.Buffer
+	f := &fakeAddonCaller{reply: `{"service":{"name":"x","state":"running"}}`}
+	if runService(f, "add", []string{"x", "--replace", "--", "c"}, false, &out, &errOut); !strings.Contains(out.String(), "bctl service restart x") {
+		t.Fatalf("said %q", out.String())
 	}
 }
 
@@ -64,17 +105,17 @@ func TestServiceCommandsCallTheDaemonByName(t *testing.T) {
 	for sub, method := range map[string]string{"stop": "stop", "start": "start", "restart": "restart", "rm": "remove", "attach": "attach"} {
 		f := &fakeAddonCaller{reply: `{"service":{"name":"x","state":"running"}}`}
 		var out, errOut bytes.Buffer
-		if code := runService(f, sub, []string{"x"}, "", false, &out, &errOut); code != 0 || f.method != "service."+method || f.params["name"] != "x" {
+		if code := runService(f, sub, []string{"x"}, false, &out, &errOut); code != 0 || f.method != "service."+method || f.params["name"] != "x" {
 			t.Fatalf("%s: exit %d, called %s %v, %s", sub, code, f.method, f.params, errOut.String())
 		}
 	}
 	f := &fakeAddonCaller{reply: `{}`}
 	var out, errOut bytes.Buffer
-	if runService(f, "attach", []string{"x", "%7"}, "", false, &out, &errOut); f.params["terminal"] != "%7" {
+	if runService(f, "attach", []string{"x", "%7"}, false, &out, &errOut); f.params["terminal"] != "%7" {
 		t.Fatalf("attach sent %v", f.params)
 	}
 	for sub, args := range map[string][]string{"stop": nil, "attach": {}, "list": {"x"}, "nope": nil} {
-		if code := runService(&fakeAddonCaller{}, sub, args, "", false, &out, &errOut); code != 1 {
+		if code := runService(&fakeAddonCaller{}, sub, args, false, &out, &errOut); code != 1 {
 			t.Errorf("%s %v: exit %d", sub, args, code)
 		}
 	}
@@ -86,7 +127,7 @@ func TestServiceListPrintsStateRuleAndLastErrorWithoutControlCharacters(t *testi
 		{"name":"theirs","command":"agent","restart":"always","supervisedBy":"outside","state":"running","processId":"0123456789abcdef"}],
 		"problems":["line 9: unknown node"]}`}
 	var out, errOut bytes.Buffer
-	if code := runService(f, "list", nil, "", false, &out, &errOut); code != 0 {
+	if code := runService(f, "list", nil, false, &out, &errOut); code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
 	for _, want := range []string{"waiting to restart (at 12:00)", "on-failure", "outside", "lane: last error: exited with code 3", "problem: line 9"} {
@@ -98,7 +139,7 @@ func TestServiceListPrintsStateRuleAndLastErrorWithoutControlCharacters(t *testi
 		t.Error("a control character reached the terminal")
 	}
 	f = &fakeAddonCaller{err: &RPCError{Code: -32601, Message: "Method not found"}}
-	if code := runService(f, "list", nil, "", false, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "older than services") {
+	if code := runService(f, "list", nil, false, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "older than services") {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
 }
@@ -107,6 +148,9 @@ func TestOpStartDeclaresAServiceOnlyWithARestartRule(t *testing.T) {
 	o, err := parseStartArgs([]string{"--service", "--restart", "on-failure", "--name", "lane", "--cwd", "/srv", "--secret", "K", "--", "agent", "--loop"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if plain, err := parseStartArgs([]string{"--service", "--", "agent"}); err != nil || plain.hasRestart || !plain.longLived {
+		t.Fatalf("--service alone: %+v, %v", plain, err)
 	}
 	p := o.serviceParams()
 	if p["name"] != "lane" || p["command"] != "agent" || p["restart"] != "on-failure" || p["cwd"] != "/srv" || p["args"].([]string)[0] != "--loop" {
@@ -119,6 +163,9 @@ func TestOpStartDeclaresAServiceOnlyWithARestartRule(t *testing.T) {
 		{"--service", "--restart", "always", "--name", "x", "--wait", "--", "c"},       // it never ends
 		{"--service", "--restart", "always", "--name", "x", "--tag", "t:1", "--", "c"}, // would be dropped
 		{"--service", "--restart", "always", "--template", "reviewer", "do it"},
+		{"--service", "--restart=", "--name", "x", "--", "c"}, // an unset variable is not "no rule"
+		{"--service", "--restart", "", "--name", "x", "--", "c"},
+		{"--service", "--restart", "always", "--name", "x", "--timeout", "5", "--", "c"},
 	} {
 		if _, err := parseStartArgs(args); err == nil {
 			t.Errorf("op start %v was accepted", args)
@@ -127,7 +174,8 @@ func TestOpStartDeclaresAServiceOnlyWithARestartRule(t *testing.T) {
 }
 
 func TestServiceToolsSendWhatTheyWereGiven(t *testing.T) {
-	seen := make(chan map[string]any, 8)
+	t.Setenv("BEAGLE_HOST", "")
+	seen := make(chan map[string]any, 16)
 	sock := serveMany(t, func(req map[string]any) []string {
 		if m, _ := req["method"].(string); strings.HasPrefix(m, "service.") {
 			seen <- req
@@ -139,8 +187,13 @@ func TestServiceToolsSendWhatTheyWereGiven(t *testing.T) {
 		call(2, "service_control", `{"name":"lane","action":"stop"}`),
 		call(3, "service_control", `{"name":"lane","action":"explode"}`),
 		call(4, "service_control", `{"name":"lane","action":"stop","terminal":"%7"}`),
-		call(5, "service_add", `{"name":"lane","command":["agent"],"restart":"sometimes"}`))
-	for id, wantErr := range map[string]bool{"1": false, "2": false, "3": true, "4": true, "5": true} {
+		call(5, "service_add", `{"name":"lane","command":["agent"],"restart":"sometimes"}`),
+		call(6, "service_add", `{"name":"lane","command":["serve","--port",8080]}`),
+		call(7, "service_add", `{"name":"lane","command":["serve"],"secrets":[1]}`),
+		call(8, "service_control", `{"name":"lane","action":"attach","terminal":""}`),
+		call(9, "service_control", `{"name":"lane","action":"attach","terminal":7}`),
+		call(10, "service_control", `{"name":"lane","action":"stop","host":"ssh://dev@box"}`))
+	for id, wantErr := range map[string]bool{"1": false, "2": false, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true, "10": true} {
 		if text, isErr := toolText(t, r[id]); isErr != wantErr {
 			t.Errorf("call %s: %q", id, text)
 		}

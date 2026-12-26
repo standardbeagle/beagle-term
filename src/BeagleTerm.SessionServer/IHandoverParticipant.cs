@@ -3,7 +3,7 @@ namespace BeagleTerm.SessionServer;
 /// <summary>
 /// A request handler with a part in a live upgrade: it writes a file the next daemon reads, or holds something for a
 /// terminal that the next daemon must know of. A handler takes part by implementing this; <see cref="SessionServer"/> asks
-/// each of its handlers that does, and names none.
+/// each of its handlers that does, and names none. <see cref="UnsavedChoices"/>, which is no handler, takes part for the files of several.
 /// </summary>
 internal interface IHandoverParticipant
 {
