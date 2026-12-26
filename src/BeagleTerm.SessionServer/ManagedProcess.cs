@@ -3022,15 +3022,24 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>
     /// Whether a key meant for <paramref name="meant"/> may be typed now. A question is only reported once it has stood for a moment;
-    /// one that is on the screen already keeps the key back too.
+    /// one that is on the screen already keeps the key back too. So does one the screen shows beside a card's open question: that card
+    /// has the terminal asking whatever the program draws.
     /// </summary>
     internal bool IsStillAt(string meant, string typist)
     {
         // Nobody has looked since this daemon took the terminal over.
         if (HandedState is null) CurrentActivity(StatusClock.GetUtcNow().UtcDateTime);
         // Read before the place: a question reported in between then changes the place or is found on the screen.
-        var reported = HandedState == ActivityClassifier.NeedsInput;
+        var reported = HandedState == ActivityClassifier.NeedsInput && !OnlyACardAsks();
         return TypingPlace(typist) == meant && (reported || !AsksUnreported());
+    }
+
+    /// <summary>Whether a card's question is open, and the program has stated none of its own.</summary>
+    private bool OnlyACardAsks()
+    {
+        lock (_activityLock)
+            return UserWaitLocked(StatusClock.GetUtcNow().UtcDateTime).Open && _lastAsk is null
+                && SpokenLocked(_pump.LastOutputAt, settle: false).Verdict?.State != ActivityClassifier.NeedsInput;
     }
 
     private bool AsksUnreported()
