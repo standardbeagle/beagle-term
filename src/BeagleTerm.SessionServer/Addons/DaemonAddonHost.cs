@@ -107,8 +107,6 @@ internal sealed class DaemonAddonHost(
                 // service at this floor under one stable run name, so a copy an earlier server left under tman is replaced.
                 request["launch"] = "addon";
                 request["service"] = new { name = kind.Node + "-" + AddonRules.Key(name), cores = booking.Cores, mem = booking.MemoryMb, restart = booking.Restart };
-                // This server starts it again by its entry: tman must not also leave a resume command in the terminal.
-                if (booking.Restart is not null) request["env"] = new Dictionary<string, string> { ["TMAN_NO_RESUME"] = "1" };
             }
             var spawned = await call("process.spawn", request).ConfigureAwait(false);
             var processId = spawned.TryGetProperty("processId", out var pid) ? pid.GetString() : null;

@@ -128,6 +128,18 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     internal Action<ManagedProcess, IReadOnlyList<string>?>? ChatWaitsForSecrets { get; set; }
 
+    /// <summary>The chats taken over whose queues have not gone on yet.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> _queuesTakenOver = new();
+
+    /// <summary>
+    /// The queues of the chats taken over go on. Only once this daemon serves: the donor may take the chats back until then, and it
+    /// would send the same prompt again. Model: chat-queue-handover.kdl.
+    /// </summary>
+    internal void ContinueQueuesTakenOver()
+    {
+        while (_queuesTakenOver.TryDequeue(out var id)) _chatQueue.Post(q => q.ContinueAfterHandoverAsync(id));
+    }
+
     /// <summary>
     /// The adopter's half: indexes a terminal it was handed, restoring its record, and starts reading.
     /// Nobody holds it until a client attaches (exactly a detached terminal after a reload), but one the user's window held stays
@@ -161,7 +173,7 @@ internal sealed partial class ProcessRpcHandler
             // The donor's place in the line it was reading; without it (an older one) the first line is skipped.
             if (handed.PipeState is { WatcherTail: { } tail } pipe)
                 managed.StreamWatcher!.RestoreFromHandover(Convert.FromBase64String(tail), pipe.WatcherDiscarding);
-            _chatQueue.Post(q => q.ContinueAfterHandoverAsync(id));
+            _queuesTakenOver.Enqueue(id); // sends only once this daemon serves (ContinueQueuesTakenOver)
         }
         _operations?.Begin("process", id, managed.Model.SessionManagerId, managed.Model.Command);
         CameBackAs(id, id);

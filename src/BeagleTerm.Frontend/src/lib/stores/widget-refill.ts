@@ -68,7 +68,7 @@ export function refillRequest(kind: WidgetKind, args: PanelArgs | null | undefin
   }
   if (kind === 'gitHistory') {
     // Without a base the host picks the main branch.
-    return { method: 'git:historyPreview', params: typeof args?.onto === 'string' && args.onto ? { onto: args.onto } : {} };
+    return { method: 'git:historyPreview', params: { remembers: true, ...(typeof args?.onto === 'string' && args.onto ? { onto: args.onto } : {}) } };
   }
   if (kind === 'gitBlame') {
     if (!args || typeof args.path !== 'string' || !args.path) return null;
