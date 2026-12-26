@@ -2139,9 +2139,9 @@ public sealed class GitRpcHandlerTests
     /// <summary>Runs a real git command in <paramref name="directory"/> and fails the test if it errors.</summary>
     private static string ReadGit(string directory, string arguments)
     {
-        var start = new System.Diagnostics.ProcessStartInfo("git", arguments)
+        var start = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("git"), arguments)
             { WorkingDirectory = directory, RedirectStandardOutput = true, UseShellExecute = false };
-        using var git = System.Diagnostics.Process.Start(start)!;
+        using var git = Process.Start(start)!;
         var said = git.StandardOutput.ReadToEnd();
         Assert.True(git.WaitForExit(TestTimeouts.Hang) && git.ExitCode == 0, arguments);
         return said;
