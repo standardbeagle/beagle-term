@@ -2,11 +2,21 @@ namespace BeagleTerm.SessionServer;
 
 /// <summary>
 /// A window's automatic reply to a question the program asked its terminal, by what it answers: the output frame the question
-/// ended in (its <c>seq</c>), its text, and which one of that text to that frame it is. <c>terminal/question-answers.ts</c> names it.
+/// ended in (its <c>seq</c>), what it answers there, and which one of those in that frame it is. <c>terminal/question-answers.ts</c> names it.
 /// </summary>
-internal readonly record struct AnswerName(long Seq, string Text, int Index)
+/// <param name="Text">The reply as the window wrote it.</param>
+/// <param name="Asks">
+/// What was asked, where windows can answer that differently: where the cursor is depends on a window's width, a colour on its theme.
+/// Null when the text says it, and from a window that does not tell.
+/// </param>
+/// <param name="Cols">The width of the terminal that replied; 0 when the window does not say.</param>
+/// <param name="Rows">Its height, likewise.</param>
+internal readonly record struct AnswerName(long Seq, string Text, int Index, string? Asks = null, int Cols = 0, int Rows = 0)
 {
     internal const int MaxTextLength = 64;
+
+    /// <summary>The question alone: every window's reply to it has the same.</summary>
+    internal (long Seq, string Asks, int Index) Question => (Seq, Asks ?? Text, Index);
 }
 
 /// <summary>
@@ -25,18 +35,18 @@ internal sealed class AnsweredQuestions
 {
     internal const int Kept = 1024;
 
-    private readonly HashSet<AnswerName> _answered = [];
-    private readonly Queue<AnswerName> _order = new();
+    private readonly HashSet<(long, string, int)> _answered = [];
+    private readonly Queue<(long, string, int)> _order = new();
 
     /// <summary>Whether this reply goes to the program: true for the first one to its question.</summary>
     public bool Take(AnswerName name)
     {
-        if (!_answered.Add(name)) return false;
-        _order.Enqueue(name);
+        if (!_answered.Add(name.Question)) return false;
+        _order.Enqueue(name.Question);
         if (_order.Count > Kept) _answered.Remove(_order.Dequeue());
         return true;
     }
 
     /// <summary>The reply did not reach the program: another window's may.</summary>
-    public void GiveBack(AnswerName name) => _answered.Remove(name);
+    public void GiveBack(AnswerName name) => _answered.Remove(name.Question);
 }

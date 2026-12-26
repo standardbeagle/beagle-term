@@ -91,6 +91,20 @@ public sealed class WindowKeyFileTests : IDisposable
         Assert.Equal(WindowKeyState.NotPrivate, WindowKeyFile.Offer(_dir.Path, NewKey()));
     }
 
+    /// <summary>
+    /// The window that was first still has the file open when the next one looks: a rename holds it with the right to delete, as this
+    /// handle does. Only Windows refuses a reader that does not admit that.
+    /// </summary>
+    [Fact]
+    public void AFileTheFirstWindowStillHolds_IsReadAllTheSame()
+    {
+        var key = NewKey();
+        WriteOwn(key + "\n");
+        using var held = new FileStream(KeyPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.DeleteOnClose);
+        Assert.Equal(WindowKeyState.Other, WindowKeyFile.Offer(_dir.Path, NewKey()));
+        Assert.Equal(WindowKeyState.Present, WindowKeyFile.Offer(_dir.Path, key));
+    }
+
     [Fact]
     public async Task OfTwoWindowsAtOnce_OneIsTaken_AndTheOthersAreTold()
     {

@@ -19,7 +19,7 @@
  */
 import { readAttention, shownState, shownWhy, type AskAttention } from '$lib/utils/ask-attention';
 import { promptIdOf } from './console-prompt';
-import { asks, isCurrent, type Post } from '$lib/stores/post-model';
+import { asks, asksUser, isCurrent, needsYou, waitedForAs, type Post } from '$lib/stores/post-model';
 import { unreadOf } from '$lib/utils/unread-messages';
 import type { Quiet } from '$lib/utils/activity-state';
 import { noStatusWord, readWhy, type ActivityWhy } from '$lib/utils/activity-why';
@@ -220,17 +220,11 @@ function promptWaits(p: Post): boolean {
 }
 
 /**
- * A post that is waiting on the user now: a question it can still take an answer to, or a call to act, that the user has
- * not put away. Opening one anywhere takes it off nowhere; `cleared` is the daemon's word on every surface: a question cleared
- * in one leaves them all, stays answerable in its project's messages ({@link postIsNotice}), and its terminal stays marked
- * until it is dealt with (`waits`).
+ * A post that is waiting on the user now, by the one rule the window's Inbox lists and counts by. Opening one anywhere takes it
+ * off nowhere; put away on one device it leaves them all, stays answerable in its project's messages ({@link postIsNotice}), and
+ * its terminal stays marked until it is dealt with (`waits`).
  */
-export function postNeedsYou(p: Post): boolean {
-  if (p.dismissedAt !== null || p.state !== 'open' || p.resolved) return false;
-  if (promptWaits(p)) return !p.cleared;
-  if (asks(p)) return p.answerable && !p.cleared;
-  return p.kind === 'action' && p.pressed === null && !p.cleared;
-}
+export const postNeedsYou = needsYou;
 
 /**
  * A post the user has dealt with: a question answered, or a call to act that was pressed or resolved — and not yet
@@ -300,19 +294,20 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
   const noStatus: InboxRow[] = [];
   const idle: InboxRow[] = [];
 
-  // Processes that have a question listed for them already.
+  // Terminals the session server asks about here: the card stands for the terminal's wait.
+  const held = new Set<string>();
+  // Terminals with a question listed: a turn that ended on a question too asked the same thing twice.
   const asking = new Set<string>();
-  // Questions the user opened and left: they hide their own wait only, never what the terminal asks since.
-  const opened: Post[] = [];
+  // Every question still open, put away or not: its terminal's wait for the answer is the same ask. What the terminal asks
+  // besides keeps its own row, and so does the wait of an agent whose post asks nothing: that post is not listed.
+  const open = input.posts.filter((p) => p.waits !== 'none' && p.dismissedAt === null && (postNeedsYou(p) || asksUser(p) || p.answerWaits));
   for (const c of input.consents ?? []) {
     needs.push({ kind: 'consent', key: consentKey(c), section: 'needs', at: c.since, consent: c });
-    asking.add(c.ownerProcessId);
+    held.add(c.ownerProcessId);
   }
   for (const p of input.posts) {
     if (postNeedsYou(p)) {
-      // Its terminal's own wait is the same ask: one row, and clearing it puts both away (`waitOf`).
-      if (p.readAt !== null && !promptWaits(p)) opened.push(p);
-      else if (p.from.processId) asking.add(p.from.processId);
+      if (p.from.processId) asking.add(p.from.processId);
       needs.push({ kind: 'post', key: `post:${p.id}`, section: 'needs', at: postAt(p, 'needs'), post: p });
     } else if (postIsDone(p)) {
       const at = postAt(p, 'done');
@@ -323,11 +318,11 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
   for (const a of input.activity) {
     const key = `term:${a.processId}`;
     if (a.state === 'needs-input') {
-      if (!asking.has(a.processId) && !opened.some((p) => isWaitFor(p, a))) needs.push({ kind: 'terminal', key, section: 'needs', at: a.since, activity: a, stalled: false });
+      if (!held.has(a.processId) && !open.some((p) => isWaitFor(p, a))) needs.push({ kind: 'terminal', key, section: 'needs', at: a.since, activity: a, stalled: false });
     } else if (a.outcome && a.state !== 'working' && !(a.outcome.kind === 'asked' && a.attention?.ignored)) {
       // An agent that ended its turn on a question is asking, though its prompt is idle; a finished one is news.
-      if (a.outcome.kind === 'asked' && !asking.has(a.processId)) {
-        needs.push({ kind: 'outcome', key, section: 'needs', at: a.outcome.at, activity: a });
+      if (a.outcome.kind === 'asked') {
+        if (!asking.has(a.processId) && !held.has(a.processId)) needs.push({ kind: 'outcome', key, section: 'needs', at: a.outcome.at, activity: a });
       } else if (a.outcome.kind === 'finished' && now - a.outcome.at <= DONE_WINDOW_MS) {
         done.push({ kind: 'outcome', key, section: 'done', at: a.outcome.at, activity: a });
       }
@@ -396,7 +391,7 @@ export function clearsByReading(row: InboxRow): boolean {
 /** Whether what a post's terminal waits on is the post's own question. */
 function isWaitFor(p: Post, activity: TerminalActivity): boolean {
   if (activity.processId !== p.from.processId || activity.state !== 'needs-input') return false;
-  return waitsForAnswerTo(activity.evidence, p.title ?? p.surface?.id ?? p.summary ?? 'a notice');
+  return waitsForAnswerTo(activity.evidence, waitedForAs(p));
 }
 
 /**

@@ -4,12 +4,17 @@
  * cursor `Ctrl+Alt+J` and the pulse walk from. Kept here, not in a component, so it survives the
  * rail being collapsed or on another lens (§2.4).
  *
+ * What needs the user is the window's ONE list (`needs-you.svelte.ts`, `utils/inbox-needs.ts`): the badge, the rows under Needs
+ * you and Ctrl+Alt+J all go by it, as the bar and the planning pages do. That list is made from what is `seen` here, never from
+ * what is shown.
+ *
  * Nothing is snoozed yet (2b). To review holds interruptions, notices and ended agent turns
  * (`turn-outcomes.svelte.ts`), which opening settles.
  */
 import { clearedAsks } from './cleared-asks.svelte';
 import { readAttention } from '$lib/utils/ask-attention';
 import { isInterview } from './interview-popup.svelte';
+import type { SurfaceKind } from './surfaces.svelte';
 import { untrack } from 'svelte';
 import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
@@ -33,14 +38,17 @@ import { unplacedStore } from './unplaced.svelte';
 import { unplacedLabel } from '$lib/utils/unplaced';
 import { readWhy } from '$lib/utils/activity-why';
 import { notices } from './posts.svelte';
+import { needsYou } from './needs-you.svelte';
+import { inboxNeeds } from '$lib/utils/inbox-needs';
 import { processRef } from '$lib/utils/needs-you';
-import { postSection } from './post-model';
+import { asksUser, postSection, waitedForAs } from './post-model';
+import { surfaceRoute } from '$lib/utils/post-open';
+import { waitKey } from '$lib/utils/needs-you-list';
 import { reviewPlaceName } from '$lib/utils/review-list';
 import { titleWorthShowing } from '$lib/utils/terminal-context';
 import {
   buildInbox,
   type DescribedTerminal,
-  eligibleOf,
   nextEligible,
   type InboxDaemonStop,
   type InboxEntry,
@@ -109,6 +117,45 @@ export function waitingUnplaced(): InboxUnplaced[] {
   return out;
 }
 
+/**
+ * The panels a program waits on the user to answer. On a host that keeps posts each is a post, and the post says whether it still
+ * needs the user; only a host from before posts is read by its surfaces.
+ */
+function reviewsNow(desktops: readonly { id: string; name: string }[]): InboxReview[] {
+  const placed = (ownerProcessId: string) => {
+    const pane = desktopStore.locateDaemonProcessPane(ownerProcessId);
+    return {
+      desktopName: pane ? desktops.find((d) => d.id === pane.desktopId)?.name ?? null : null,
+      ref: pane ? processRef(pane) : null
+    };
+  };
+  const asPosts = notices.all.flatMap((p): InboxReview[] => (p.surface && p.from.processId && asksUser(p) && !p.cleared ? [{
+    ownerProcessId: p.from.processId,
+    surfaceId: p.surface.id,
+    title: waitedForAs(p),
+    asker: p.from.name ?? p.from.agent,
+    project: p.projectName || null,
+    ...placed(p.from.processId),
+    since: Date.parse(p.createdAt) || railClock.now,
+    interview: isInterview({ kind: p.surface.kind as SurfaceKind, data: p.surface.data ?? {} }),
+    notice: { windowKey: p.windowKey, noticeId: p.id }
+  }] : []));
+  const fromBefore = reviews.pending.filter((r) => surfaceRoute(r.surface) !== 'post').map((r): InboxReview => {
+    const s = r.surface;
+    return {
+      ownerProcessId: s.ownerProcessId,
+      surfaceId: s.id,
+      title: s.title ?? s.id,
+      asker: s.emitter?.name ?? null,
+      project: reviewPlaceName(r.repo, r.cwd),
+      ...placed(s.ownerProcessId),
+      since: Date.parse(r.since) || railClock.now,
+      interview: isInterview(s)
+    };
+  });
+  return [...asPosts, ...fromBefore];
+}
+
 /** The app's stores, as the Inbox reads them. */
 export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSources {
   const graph = railGraph();
@@ -169,27 +216,14 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
       const about = titleWorthShowing(processActivity.telemetryCell(o.daemonProcessId)?.title, where.label);
       return [{ daemonProcessId: o.daemonProcessId, desktopId: where.desktopId, kind: o.kind, about, said: o.said, at: o.at }];
     }),
-    reviews: reviews.pending.map((r): InboxReview => {
-      const s = r.surface;
-      const pane = desktopStore.locateDaemonProcessPane(s.ownerProcessId);
-      return {
-        ownerProcessId: s.ownerProcessId,
-        surfaceId: s.id,
-        title: s.title ?? s.id,
-        asker: s.emitter?.name ?? null,
-        project: reviewPlaceName(r.repo, r.cwd),
-        desktopName: pane ? desktops.find((d) => d.id === pane.desktopId)?.name ?? null : null,
-        ref: pane ? processRef(pane) : null,
-        since: Date.parse(r.since) || railClock.now,
-        interview: isInterview(s)
-      };
-    }),
-    // A surface its terminal waits on is a post too, but its row is the review above (it opens the live card).
+    reviews: reviewsNow(desktops),
+    // A post that is a panel its terminal waits on is a review above.
     projectNotices: notices.inInbox.filter((n) => n.surface === null).map((n) => ({
       id: n.id,
       windowKey: n.windowKey,
       projectName: n.projectName,
       kind: n.kind,
+      asks: asksUser(n),
       section: postSection(n),
       severity: n.severity,
       title: n.title ?? (n.body && withLocalTimes(n.body))?.replace(/\s+/g, ' ').trim().slice(0, 80) ?? (n.hasHtml ? 'Page' : 'Notice'),
@@ -284,7 +318,7 @@ function createInboxStore() {
   /** The thread key `Ctrl+Alt+J` last went to. */
   let cursor = $state<string | null>(null);
 
-  const lists = $derived.by<InboxLists>(() => {
+  const seen = $derived.by<InboxLists>(() => {
     const built = buildInbox(appInboxSources(returnedAt));
     // A row that left lets its key go, so it comes back new rather than at its old place.
     untrack(() => {
@@ -294,22 +328,41 @@ function createInboxStore() {
     return built;
   });
 
-  const eligible = $derived(eligibleOf(lists));
+  const shown = $derived(inboxNeeds(seen, needsYou.list));
 
   return {
-    get lists(): InboxLists {
-      return lists;
+    /** What the window itself sees, which the one list is made from. */
+    get seen(): InboxLists {
+      return seen;
     },
-    /** Needs-you items that count: the pulse, the lens badge, Ctrl+Alt+J. */
+    get lists(): InboxLists {
+      return shown.lists;
+    },
+    /** Needs-you items that count: what Ctrl+Alt+J and the pulse walk. */
     get eligible(): InboxEntry[] {
-      return eligible;
+      return shown.counted;
+    },
+    /** How many need the user: the lens badge and the heading. */
+    get count(): number {
+      return shown.total;
+    },
+    /** How many of them have no row, because their host lists only its longest waiting. */
+    get notListed(): number {
+      return shown.total - shown.counted.length;
+    },
+    /** How many were put away here and still wait. */
+    get hidden(): number {
+      return needsYou.list?.hidden.length ?? 0;
+    },
+    showHidden(): void {
+      clearedAsks.restore((needsYou.list?.hidden ?? []).map(waitKey));
     },
     get cursor(): string | null {
       return cursor;
     },
     /** The next eligible item after the cursor; moves the cursor to it. */
     advance(): InboxEntry | undefined {
-      const next = nextEligible(lists, cursor);
+      const next = nextEligible(shown.counted, cursor);
       if (next) cursor = next.key;
       return next;
     },

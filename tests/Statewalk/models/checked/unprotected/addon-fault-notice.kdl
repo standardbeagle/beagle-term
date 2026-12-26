@@ -1,0 +1,83 @@
+// UNPROTECTED VARIANT of ../addon-fault-notice.kdl, for evidence only: turning a broken add-on off leaves its notice standing.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "unprotected-addon-fault-notice"
+
+actor "user" role="user"
+actor "daemon" role="daemon"
+
+machine "Addon" {
+    state "Fine" initial=#true terminal=#true observe="addon.list says running, or that it is about to be started"
+    state "Broken" terminal=#true observe="addon.list says crash-loop, missing or unsure"
+    state "Unwanted" observe="turned off or taken out of addons.kdl while no server ran; the notice of the last one may still stand"
+    state "Off" terminal=#true observe="addon.list says disabled or other-host, or does not name it"
+    instance "addon"
+
+    action "breaks" environment=#true description="the third crash in ten minutes, a command that is not there, or a start nobody can be sure of" {
+        move from="Fine" to="Broken"
+        roles "daemon"
+        requires "daemon is Serving" bound=#true
+        effect instance="notice" from="None" to="Shown"
+    }
+    action "startsOver" description="Restart, or a change to its entry" {
+        move from="Broken" to="Fine"
+        roles "user"
+        requires "daemon is Serving" bound=#true
+        effect instance="notice" from="Shown" to="None"
+        effect instance="notice" from="PutAway" to="None"
+    }
+    action "turnedOff" description="turned off or removed while the server runs" {
+        move from="Broken" to="Off"
+        roles "user"
+        requires "daemon is Serving" bound=#true
+    }
+    action "fineTurnedOff" description="turned off or removed with nothing wrong" {
+        move from="Fine" to="Off"
+        roles "user"
+        requires "daemon is Serving" bound=#true
+    }
+    action "editedWhileDown" environment=#true description="turned off or removed in the file while no server runs" {
+        move from="Broken" to="Unwanted"
+        roles "user"
+        requires "daemon is Gone" bound=#true
+    }
+    action "firstPass" description="the next server reads the file and what the last one had said" {
+        move from="Unwanted" to="Off"
+        roles "daemon"
+        requires "daemon is Serving" bound=#true
+    }
+    action "turnedOn" description="turned on or added again" {
+        move from="Off" to="Fine"
+        roles "user"
+        requires "daemon is Serving" bound=#true
+    }
+}
+
+machine "Notice" {
+    state "None" initial=#true terminal=#true observe="the Inbox says nothing about this add-on"
+    state "Shown" terminal=#true observe="a row under Needs you, read or not, and counted"
+    state "PutAway" terminal=#true observe="the user put it away: no row, not counted"
+    instance "notice"
+
+    action "putAway" environment=#true description="Clear, or X on the notice; only opening it changes nothing here" {
+        move from="Shown" to="PutAway"
+        roles "user"
+    }
+}
+
+machine "Daemon" {
+    state "Serving" initial=#true terminal=#true observe="health answers"
+    state "Gone" observe="no session server answers"
+    instance "daemon"
+
+    action "goes" environment=#true description="a stop, a crash or a live upgrade" {
+        move from="Serving" to="Gone"
+        roles "daemon"
+    }
+    action "serves" environment=#true description="the next server answers" {
+        move from="Gone" to="Serving"
+        roles "daemon"
+    }
+}
+
+invariant "off-is-not-reported" "not (addon is Off and (notice is Shown or notice is PutAway))"
+invariant "broken-is-reported" "not (addon is Broken and notice is None)"

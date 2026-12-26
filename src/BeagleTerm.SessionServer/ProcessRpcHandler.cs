@@ -445,6 +445,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         Register("process.attach", RpcWork.Plumbing, HandleProcessAttach);
         Register("process.reportActivity", RpcWork.Plumbing, HandleReportActivity);
         Register("process.openUrl", RpcWork.Plumbing, HandleOpenUrl);
+        Register("process.followUrl", RpcWork.Plumbing, HandleFollowUrl);
         Register("process.listActivity", RpcWork.Plumbing, HandleListActivity);
         RegisterWhyMethods();
         RegisterPromptMethods();
@@ -585,6 +586,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             ? false
             : true;
         var command = templated?.Expanded.Command ?? ResolveSpawnCommand(request.GetStringParam("command"), usePty);
+        // The bound its desktop keeps it by (DesktopRpcHandler): said now, not found missing after a reload.
+        if (!LaunchLimits.Fits(command, args))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "The command line is too long to start", new { reason = "command-too-long" }, cancellationToken);
+            return;
+        }
 
         // Optional working directory, so an operation can start somewhere other than where the session
         // happens to be. Absent keeps the session's cwd (every existing caller).
@@ -1583,6 +1591,39 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             return;
         }
         await client.ReplyAsync(request, new { delivered, target }, cancellationToken);
+    }
+
+    /// <summary>
+    /// The user followed a link of a terminal on a device that cannot reach the address (<c>localhost</c> on a phone): the window that
+    /// holds the terminal opens it, and no other. Unlike <see cref="HandleOpenUrl"/>, a terminal that ended or that no window holds is
+    /// refused: in another window the address would be another computer's. A method of its own, so that an older daemon refuses it
+    /// instead of telling every window.
+    /// </summary>
+    private async Task HandleFollowUrl(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
+    {
+        var url = request.GetStringParam("url");
+        if (InvalidOpenUrl(url) is { } invalid)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, invalid, cancellationToken);
+            return;
+        }
+        var processId = request.GetStringParam("processId");
+        if (string.IsNullOrEmpty(processId) || !_processIndex.TryGetValue(processId, out var managed)
+            || !TryGetOwnerClient(processId, out var holder) || holder.Id == client.Id || !holder.IsLocalWindow)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "No BeagleTerm window has this terminal open", new { reason = "no-window" }, cancellationToken);
+            return;
+        }
+        await holder.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.urlRequested", new
+        {
+            url,
+            target = "default",
+            processId,
+            sessionManagerId = managed.Model.SessionManagerId,
+            followed = true,
+        }), cancellationToken);
+        await client.ReplyAsync(request, new { delivered = 1 }, cancellationToken);
     }
 
     /// <summary>Most processes one preview call answers for; a rail of docked cards, not a bulk read.</summary>

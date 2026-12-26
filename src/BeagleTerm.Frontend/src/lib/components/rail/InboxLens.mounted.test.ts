@@ -46,7 +46,7 @@ vi.mock('$lib/stores/messages', () => ({
 
 import { mount, unmount, tick, flushSync } from 'svelte';
 import axe from 'axe-core';
-import InboxLens from './InboxLens.svelte';
+import InboxLens, { actLabel, sameWay } from './InboxLens.svelte';
 import { askNavView } from '$lib/stores/view-nav';
 import { posts } from '$lib/stores/posts.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -56,6 +56,8 @@ import { authPromptStore } from '$lib/stores/auth-prompts.svelte';
 import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svelte';
 import { inboxStore } from '$lib/stores/inbox.svelte';
 import { clearedAsks } from '$lib/stores/cleared-asks.svelte';
+import { needsYou } from '$lib/stores/needs-you.svelte';
+import { waitKey, type NeedsYouList, type Wait } from '$lib/utils/needs-you-list';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -108,6 +110,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  needsYou.provide(null);
   vi.restoreAllMocks();
   if (mounted) unmount(mounted);
   mounted = null;
@@ -230,6 +233,66 @@ describe('the Inbox lens (spec v11 §3)', () => {
   });
 });
 
+describe('what only a daemon lists', () => {
+  const planned: Wait = (() => {
+    const item: Wait['item'] = { kind: 'question', title: 'Keep the old columns?', since: Date.now() - 60_000, key: 'repo:/w/web', project: 'web', projectKey: 'local:local|/w/web',
+      guess: false, noticeId: null, surfaceId: null, itemId: 'b1', number: null, url: null, readAt: null, owner: null, hostKey: 'local', hostLabel: 'local' };
+    return { item, question: { kind: 'listed', key: 'listed:local:b1', since: item.since, title: item.title, asker: null, where: 'web', group: null, item } };
+  })();
+  const given = (list: NeedsYouList) => needsYou.provide({ list: () => list, refresh: async () => {} });
+
+  it('has a card that says what it is and where, with one button that goes there and an X', async () => {
+    given({ waits: [planned], total: 1, hidden: [] });
+    await render();
+    const c = card('listed:local:b1')!;
+    expect(c.closest('section')?.getAttribute('aria-labelledby')).toBe('inbox-sec-needs');
+    for (const said of ['Keep the old columns?', 'question in a plan', 'web']) expect(c.textContent).toContain(said);
+    expect([...c.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['', 'Answer']);
+    expect(host!.querySelector('[data-testid="inbox-needs-count"]')?.textContent).toBe('1');
+    expect(host!.querySelector('[data-testid="inbox-not-listed"]')).toBeNull();
+  });
+
+  it('is counted also where its host counts more than it lists, and that is said', async () => {
+    given({ waits: [planned], total: 4, hidden: [] });
+    await render();
+    expect(host!.querySelector('[data-testid="inbox-needs-count"]')?.textContent).toBe('4');
+    expect(host!.querySelector('[data-testid="inbox-not-listed"]')?.textContent).toBe('3 more have waited less long and are not listed here.');
+  });
+
+  it('is put away with its X without an answer, is told of, and comes back', async () => {
+    needsYou.provide({ list: () => {
+      const away = clearedAsks.has(waitKey(planned));
+      return { waits: away ? [] : [planned], total: away ? 0 : 1, hidden: away ? [planned] : [] };
+    }, refresh: async () => {} });
+    await render();
+    mockSend.mockClear();
+    card('listed:local:b1')!.querySelector<HTMLButtonElement>('[data-testid="inbox-clear"]')!.click();
+    await settle();
+    expect(card('listed:local:b1')).toBeNull();
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(host!.querySelector('[data-testid="inbox-hidden"]')?.textContent).toContain('1 hidden here, still open.');
+    expect(host!.querySelector('[data-testid="inbox-zero"]')?.textContent).toContain('Nothing else needs you.');
+    host!.querySelector<HTMLButtonElement>('[data-testid="inbox-show-hidden"]')!.click();
+    await settle();
+    expect(card('listed:local:b1')).not.toBeNull();
+    expect(host!.querySelector('[data-testid="inbox-hidden"]')).toBeNull();
+  });
+});
+
+describe('a button names what it opens', () => {
+  const ref = { to: 'process', desktopId: 'dA', processId: 'p1' } as const;
+  it('the terminal, the chat, and Answer for a question', () => {
+    expect(actLabel({ act: 'open', ref })).toBe('Open the terminal');
+    expect(actLabel({ act: 'open', ref: { to: 'chat', desktopId: 'dA', provider: 'claude', slotId: 's', ownerProcessId: null } })).toBe('Open the chat');
+    expect(actLabel({ act: 'open-notices', windowKey: 'w', noticeId: 'n', asks: true })).toBe('Answer');
+    expect(actLabel({ act: 'open-notices', windowKey: 'w', noticeId: 'n' })).toBe('Read');
+  });
+  it('and two that lead to one place are one button', () => {
+    expect(sameWay({ act: 'go-terminal', ref }, { act: 'open', ref })).toBe(true);
+    expect(sameWay({ act: 'take-over', interruptionId: 'i' }, { act: 'open', ref })).toBe(false);
+  });
+});
+
 describe('the Inbox from the keyboard', () => {
   const onRow = () => (document.activeElement as HTMLElement | null)?.dataset.inboxKey ?? null;
   const ask = async (command: string) => {
@@ -349,6 +412,22 @@ describe('the Inbox from the keyboard', () => {
     await settle();
     expect([card('auth:a3'), card('auth:a4'), !!card('auth:a5')]).toEqual([null, null, true]);
     expect(mockSend.mock.calls.filter(([t]) => String(t).startsWith('auth:'))).toEqual([]);
+  });
+
+  it('a message under To review that opening does not settle has an X as well', async () => {
+    needsYou.provide({ list: () => ({ waits: [], total: 0, hidden: [] }), refresh: async () => {} });
+    sessionManagerStore.adoptSessionManager({ id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected' } as never);
+    emit('post:changed', { sessionManagerId: 'sm1', post: {
+      id: 'n1', projectKey: 'repo:/w/web', projectName: 'web', kind: 'action', severity: 'error', title: 'The nightly crashed', body: null, actions: [],
+      from: { processId: 'p1', name: 'claude', agent: 'claude' }, createdAt: '2026-12-01T09:00:00Z', updatedAt: '2026-12-01T09:00:00Z',
+      readAt: null, cleared: false, state: 'open', answerable: true, replyable: true
+    } });
+    await render();
+    const row = card('project-notice:n1')!;
+    expect(row.closest('[data-testid="inbox-review"]')).not.toBeNull();
+    row.querySelector<HTMLButtonElement>('[data-testid="inbox-clear"]')!.click();
+    await settle();
+    expect(card('project-notice:n1')).toBeNull();
   });
 
   it('lists the terminals the user ignores, and Stop ignoring asks the daemon that runs it', async () => {

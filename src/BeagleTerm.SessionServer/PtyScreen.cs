@@ -232,6 +232,8 @@ internal sealed class PtyScreen
 
     public int Cols => _terminal.Cols;
 
+    public int Rows => _terminal.Rows;
+
     /// <summary>
     /// What writes <paramref name="text"/> over the last row of the screen and puts the cursor back. Without DECSC: the
     /// program has one saved cursor, and may still go back to it. The region and the origin mode it set stay as they are;

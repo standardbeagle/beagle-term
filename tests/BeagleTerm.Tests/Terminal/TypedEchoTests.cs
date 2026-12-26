@@ -57,6 +57,13 @@ public sealed class TypedEchoTests
         /// <summary>The whole picture again, moved by the lines above it, as its spinner does many times a second.</summary>
         public void Draw() { Paint(); Look(drew: true); }
 
+        /// <summary>The first part of a redraw: the screen is cleared, and the box is not there yet. <see cref="Draw"/> brings the rest.</summary>
+        public void DrawFirstPart()
+        {
+            _screen.Feed("\x1b[?25l\x1b[H\x1b[2J* Working"u8);
+            Look(drew: true);
+        }
+
         public void Pass(TimeSpan time) { _now += time; Look(drew: false); }
 
         private void Look(bool drew) => _echo.Look(_screen.TryAgentBox("claude"), KernelSays ? _unread.Length : null, echoed: false, drew, _now);
@@ -194,6 +201,107 @@ public sealed class TypedEchoTests
         agent.Pass(TypedEcho.Ignored);
         agent.Pass(TypedEcho.IgnoredInField);
         Assert.False(agent.Echo.Pending);
+    }
+
+    /// <summary>The program has read the letter, and its redraw arrives in two parts: with no box on the screen nothing is shown yet.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ARedrawCutInTwo_NeitherShowsTheLetterEarly_NorLosesTheProof(bool kernelSays)
+    {
+        var agent = new LateAgent { KernelSays = kernelSays };
+        agent.Type("h");
+        agent.Read();
+        agent.DrawFirstPart();
+        agent.Pass(TypedEchoWatch.Every);
+        Assert.Equal(0, agent.Through);
+        agent.Draw();
+        Assert.Equal(1, agent.Through);
+        Assert.True(agent.Echo.Echoes(agent.Field));
+        // And with a box that has shown letters before.
+        agent.Type("i");
+        agent.Read();
+        agent.DrawFirstPart();
+        Assert.Equal(1, agent.Through);
+        agent.Draw();
+        Assert.Equal(2, agent.Through);
+        Assert.True(agent.Echo.Echoes(agent.Field));
+    }
+
+    /// <summary>Between the two parts an agent started without a shell seems to have a command line: the row its cursor is in.</summary>
+    [Fact]
+    public void ARowThatIsNoBox_InTheMiddleOfARedraw_IsNotTheAnswerToALetter()
+    {
+        var agent = new LateAgent();
+        agent.Type("h");
+        agent.Read();
+        agent.Echo.Look(new("* Working", 0, 9, 0, 40, 16, "* Working", Box: false, Inside: false), unread: 0, echoed: false, drew: true, agent.Now);
+        Assert.Equal(0, agent.Through);
+        agent.Draw();
+        Assert.True(agent.Echo.Echoes(agent.Field));
+        Assert.False(agent.Echo.LineHides);
+    }
+
+    /// <summary>The box is gone for good: a question took its place, or the program ended.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ABoxThatDoesNotComeBack_IsNotWaitedForForever(bool late)
+    {
+        var agent = new LateAgent();
+        agent.Type("h");
+        if (late) agent.Pass(TimeSpan.FromSeconds(2));
+        agent.Read();
+        agent.DrawFirstPart();
+        Assert.True(agent.Echo.Pending);
+        Assert.InRange(WaitedFor(agent), TimeSpan.Zero, late ? TypedEcho.Ignored : Unnoticed);
+    }
+
+    /// <summary>"/model", Enter: a menu takes the place of the box. At normal speed the Enter is never called late.</summary>
+    [Fact]
+    public void AnEnterThatTakesTheBoxAway_IsDoneBeforeTheWindowCallsItLate()
+    {
+        var agent = new LateAgent();
+        agent.Type("\r");
+        agent.Pass(TimeSpan.FromMilliseconds(30));
+        agent.Read();
+        agent.DrawFirstPart();
+        // The watch looks every so often, so its first look may come just too early.
+        agent.Pass(TypedEcho.SettlePrompt - TimeSpan.FromMilliseconds(1));
+        Assert.True(agent.Echo.Pending);
+        agent.Pass(TypedEchoWatch.Every);
+        Assert.False(agent.Echo.Pending);
+        Assert.InRange(agent.Now - new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), TimeSpan.Zero, Unnoticed);
+    }
+
+    /// <summary>Something else is there for good, with the cursor on an empty row that reads like the empty box did.</summary>
+    [Fact]
+    public void AnEmptyRowWhereTheBoxWas_IsNotWaitedForLonger()
+    {
+        var agent = new LateAgent();
+        agent.Type("h");
+        agent.Read();
+        var row = new TypingField("", 0, 0, 0, 40, 16, "", Box: false, Inside: false);
+        agent.Echo.Look(row, unread: 0, echoed: false, drew: true, agent.Now);
+        Assert.True(agent.Echo.Pending);
+        agent.Echo.Look(row, unread: 0, echoed: false, drew: false, agent.Now + TypedEcho.Settle);
+        Assert.False(agent.Echo.Pending);
+    }
+
+    /// <summary>A look between an Enter's number and its write finds nothing unread. The next one, with the Enter unread, takes that back.</summary>
+    [Fact]
+    public void AnEnterThatIsUnreadWhileTheBoxIsAway_IsNotAnswered()
+    {
+        static TypingField Box(string text) => new(text, 3, 2 + text.Length, 2, 80, 24, "\u276f " + text, Box: true, Inside: false);
+        var echo = new TypedEcho();
+        var now = DateTime.UnixEpoch;
+        echo.Typed(new TypedName("page", 1, 1, false), "\r"u8, Box("a"), now);
+        echo.Look(null, unread: 0, echoed: false, drew: true, now);
+        echo.Look(null, unread: 1, echoed: false, drew: false, now);
+        echo.Typed(new TypedName("page", 1, 2, false), "k"u8, null, now);
+        for (var i = 0; i < 5; i++) echo.Look(Box("a"), unread: 2, echoed: false, drew: true, now += TypedEcho.IgnoredInField);
+        Assert.True(echo.ActsPending);
+        Assert.Equal(0, echo.Shown!.Value.Through);
     }
 
     /// <summary>What a window calls late (SHOW_MS), less the time to say so.</summary>

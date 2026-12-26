@@ -321,7 +321,8 @@ public sealed class GoalCarrierTests : IDisposable
     {
         var here = Connect(_here);
         var cellar = Connect(_cellar);
-        await Until(() => cellar.Count("goal.records") > 0, "the comparison");
+        // Of both: the first comparison reads one host after the other, in either order, and each only once.
+        await Until(() => here.Count("goal.records") > 0 && cellar.Count("goal.records") > 0, "the first comparison to have read both");
         var reads = here.Count("goal.records");
         var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

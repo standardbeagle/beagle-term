@@ -459,6 +459,52 @@ public sealed class NoticeTests : IDisposable
     }
 
     [Fact]
+    public async Task A_notice_with_a_large_page_and_a_question_keeps_the_page_across_a_restart()
+    {
+        var data = Path.Combine(_root, "data");
+        var rig = NewRig(dataDir: data);
+        var html = "<p>" + new string('x', 2_000_000) + "</p>";
+        var utf8 = Encoding.UTF8.GetBytes(html);
+        var hash = BeagleTerm.SessionServer.Pages.PageUploads.HashOf(utf8);
+        var (page, _) = rig.Handler.Pages.Begin(rig.Agent.Client.Id, utf8.Length, hash);
+        for (var at = 0; at < utf8.Length; at += BeagleTerm.SessionServer.Pages.PageUploads.MaxPartBytes)
+        {
+            var n = Math.Min(BeagleTerm.SessionServer.Pages.PageUploads.MaxPartBytes, utf8.Length - at);
+            Assert.Null(rig.Handler.Pages.Part(rig.Agent.Client.Id, page, at, Convert.ToBase64String(utf8, at, n)).Refused);
+        }
+        Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = Repo("reports"), title = "Which layout?", page,
+            question = new { options = new[] { new { id = "a", label = "A" }, new { id = "b", label = "B" } }, recommended = new[] { "a" }, freeText = true },
+        }));
+        Assert.Equal(0, rig.Handler.Pages.CountForTest);
+
+        var again = NewRig(dataDir: data);
+        var n2 = Assert.Single(again.Handler.Store.List());
+        Assert.Equal(html, n2.Html);
+        Assert.Equal(html, again.Handler.Store.PageOf(hash));
+        var got = Result(await CallAsync(again, again.Window, "notice.get", new { id = n2.Id, pages = true })).GetProperty("notice");
+        Assert.True(IsAbsent(got, "html"));
+        Assert.Equal(hash, got.GetProperty("page").GetProperty("hash").GetString());
+        Assert.Equal(utf8.Length, got.GetProperty("page").GetProperty("bytes").GetInt32());
+
+        // What a daemon from before large pages leaves when it runs for a while: the row without its page, and no page.
+        using (var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(data, "notices.db")};Pooling=False"))
+        {
+            db.Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "UPDATE posts SET page_hash = NULL; DELETE FROM pages";
+            Assert.Equal(2, cmd.ExecuteNonQuery());
+        }
+        Assert.Equal(html, Assert.Single(NewRig(dataDir: data).Handler.Store.List()).Html);
+
+        // A message with a text has no page, whatever file was left beside it.
+        var text = Result(await CallAsync(again, again.Agent, "notice.post", new { cwd = Repo("reports"), title = "Done", body = "All green" })).GetProperty("notice").GetProperty("id").GetString()!;
+        File.WriteAllText(Path.Combine(data, "notices", text + ".html"), "<p>left over</p>");
+        Assert.Null(NewRig(dataDir: data).Handler.Store.List().Single(p => p.Id == text).Html);
+    }
+
+    [Fact]
     public async Task Unread_notices_survive_a_restart_and_an_html_page_is_written_for_the_viewer()
     {
         var repo = Repo("reports");

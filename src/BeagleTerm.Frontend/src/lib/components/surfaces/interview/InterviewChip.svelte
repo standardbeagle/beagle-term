@@ -2,13 +2,15 @@
   /**
    * An interview's button, where the questions used to be drawn: above an agent's terminal, above a
    * /claude chat's transcript, on its dock card. It says where the interview is ("round 2 · 3 to
-   * answer", "Sent — waiting for the agent") and opens the popup (`interviewPopup`). It never takes
+   * answer", "Sent — waiting for the agent") and opens it in the window's panel. It never takes
    * focus or opens anything by itself: a new round only changes what it says, in the needs-you
    * accent, beside the tab's light and the Inbox row the daemon's needs-input already raises.
    */
   import { untrack } from 'svelte';
   import { surfaceKey, type Surface } from '$lib/stores/surfaces.svelte';
-  import { interviewChip, interviewPopup } from '$lib/stores/interview-popup.svelte';
+  import { interviewChip } from '$lib/stores/interview-popup.svelte';
+  import { noticeColumn, surfaceItemKey } from '$lib/stores/notice-column.svelte';
+  import { openSurfaceInPanel } from '$lib/utils/post-open';
   import { readInterview } from './interview-model';
   import { interviewState } from './interview-state.svelte';
 
@@ -24,7 +26,7 @@
   const data = $derived(readInterview(surface.data));
 
   // The same round bookkeeping the interview itself does, so the button knows a new round (and
-  // that a sent one is no longer awaited) even while the popup is closed. A state write: an effect.
+  // that a sent one is no longer awaited) even while the panel is closed. A state write: an effect.
   $effect.pre(() => {
     const k = key;
     const d = data;
@@ -32,12 +34,12 @@
   });
 
   const view = $derived(interviewChip(surface, interviewState.get(key)));
-  const open = $derived(interviewPopup.showing(surface));
+  const open = $derived(noticeColumn.otherKey === surfaceItemKey(surface));
   const title = $derived(data.title || surface.title || 'Questions');
 
   function activate(e: Event) {
     e.stopPropagation();
-    interviewPopup.open({ ownerProcessId: surface.ownerProcessId, id: surface.id }, e.currentTarget as HTMLElement);
+    openSurfaceInPanel(surface, { from: e.currentTarget as HTMLElement });
   }
 </script>
 
@@ -51,7 +53,6 @@
   data-testid="interview-chip"
   data-surface-id={surface.id}
   data-focus-key={`interview:${surface.ownerProcessId}:${surface.id}`}
-  aria-haspopup="dialog"
   aria-expanded={open}
   title={`${title} — open the questions`}
   onclick={activate}

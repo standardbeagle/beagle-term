@@ -6,11 +6,11 @@ const ENTRY_BARS = '.command-input, .input-area';
 /** Drawn over the notifications while it is read. */
 const LEADER_MENU = '.leader-menu';
 
-/** Questions drawn over a pane, which change the size of nothing else: Claude's, the clipboard's. */
+/** Questions drawn over a pane, which change the size of nothing else (Claude's, the clipboard's), and the side panel's row of buttons. */
 const questions = new Set<HTMLElement>();
 const stacks = new Set<() => void>();
 
-/** For a question's card: the notifications keep clear of it, as of an entry, while it is open. */
+/** For a question's card or a panel's buttons: the notifications keep clear of it, as of an entry, while it is there. */
 export function keepClear(card: HTMLElement) {
   const placeAll = () => { for (const place of stacks) place(); };
   questions.add(card);

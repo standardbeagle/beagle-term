@@ -13,6 +13,15 @@ describe('the asks this window cleared', () => {
     expect([reloaded.has('auth:a1'), reloaded.has('auth:a2')]).toEqual([true, false]);
   });
 
+  it('shows again what is restored, also after a reload', async () => {
+    clearedAsks.clear('a');
+    clearedAsks.clear('b');
+    clearedAsks.restore(['a']);
+    vi.resetModules();
+    const reloaded = (await import('./cleared-asks.svelte')).clearedAsks;
+    expect([clearedAsks.has('a'), reloaded.has('a'), reloaded.has('b')]).toEqual([false, false, true]);
+  });
+
   it('is bounded, oldest out first', () => {
     for (let i = 0; i <= MAX_CLEARED_ASKS; i++) clearedAsks.clear(`k${i}`);
     expect([clearedAsks.has('k0'), clearedAsks.has('k1'), clearedAsks.has(`k${MAX_CLEARED_ASKS}`)]).toEqual([false, true, true]);
