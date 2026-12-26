@@ -174,7 +174,19 @@ after every change, still without touching the repository.
 | `R` | **Edit message** | Write a new message. `Ctrl+Enter` saves it, `Escape` leaves it as it was |
 | `D` | **Drop** | Leave the commit out. It stays on the left, crossed out, with **Put back** |
 | `Shift+J` / `Shift+K` | `Shift`+click | Select several commits next to each other on the right. The keys and buttons above, and dragging, then act on all of them |
+| `A` / `Shift+A` | **Put in the draft** / **Put all folds in the draft** | Go to the first suggested clean-up, or take every suggested fold |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | **Undo** / **Redo** | Go back and forward through your changes |
+
+**Suggested clean-up** lists what your commit messages ask for. Nothing happens until you choose **Put in the draft**, and
+then it is a change like the others.
+
+- A title that starts with `fixup!`, `squash!` or `amend!` is folded into the commit it names, by title
+  or hash, as with `git rebase --autosquash`. `squash!` joins the messages and `amend!` uses the new one. A message you wrote
+  in the draft is never replaced.
+- A commit and a later one that says "This reverts commit …" are dropped together. Not when it names several
+  commits, or says more on that line. Anything else the later one changed goes too, which **Final files**
+  shows. These are chosen one by one, never with **Put all folds in the draft**. So is a fold that
+  leaves a message out.
 
 To answer a conflict, choose its commit. For each file you see the places where both sides changed the same lines:
 **Already in the result** on one side, **From your commit** on the other. Choose **Use this** for each place, edit the

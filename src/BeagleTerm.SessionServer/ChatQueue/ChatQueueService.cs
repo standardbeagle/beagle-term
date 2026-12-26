@@ -28,7 +28,8 @@ namespace BeagleTerm.SessionServer;
 /// agent, and leaves the file once the agent took it. So an item found <c>dispatching</c> by the next daemon
 /// may or may not have been delivered: it becomes <c>uncertain</c>, offered Resend and Discard, never replayed.
 /// A queue file that is behind, or whose former id still has one, is written again (<c>ChatQueueService.Saving</c>); until
-/// then nothing is sent, moved to a thread or handed to the next daemon by it.
+/// then nothing is sent, moved to a thread or handed to the next daemon by it. One that could not be read at start is read
+    /// later, and not written before that (<c>ChatQueueService.LateRead</c>).
 /// A queue read back at start is paused (<see cref="ChatQueuePauses.Restored"/>) until a restart of its chat
 /// adopts it (<see cref="AdoptAsync"/>) with a proven <c>session/load</c>; one that was stopped stays paused then too.
 /// </para>
@@ -182,6 +183,7 @@ internal sealed partial class ChatQueueService : IDisposable
             if (_chats.TryAdd(chatId, st)) count++;
         }
         SettleRecoveredMoves();
+        ArmLateRead();
         return count;
     }
 
@@ -392,11 +394,15 @@ internal sealed partial class ChatQueueService : IDisposable
     {
         if (newChatId == oldChatId) return;
         FollowThread(oldChatId, newChatId);
-        if (!_chats.TryGetValue(oldChatId, out var old)) return;
+        // A queue that could not be read yet moves too, empty: its prompts come to the new chat (ChatQueueService.LateRead).
+        ChatState? old;
+        if (_store?.IsUnread(oldChatId) == true) old = _chats.GetOrAdd(oldChatId, id => new ChatState(id));
+        else if (!_chats.TryGetValue(oldChatId, out old)) return;
         await old.Gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (old.Forgotten || (old.Items.Count == 0 && old.Threads.Count == 0)) return;
+            if (old.Forgotten || old.ChatId != oldChatId) return;
+            if (old.Items.Count == 0 && old.Threads.Count == 0 && old.OldQueueIds.IsEmpty && _store?.IsUnread(oldChatId) != true) return;
             if (!_chats.TryAdd(newChatId, old)) return; // the new chat already has a queue: leave both alone
             // Listed before the old id is free: a close of the old chat must find who still needs its files.
             var hadThisId = old.OldQueueIds.Contains(newChatId); // its own again, with the file that is still there
@@ -503,10 +509,17 @@ internal sealed partial class ChatQueueService : IDisposable
     /// <summary>Whether a queue with anything in it, or a thread, is kept for <paramref name="chatId"/>.</summary>
     public bool Has(string chatId) => _chats.TryGetValue(chatId, out var st) && !st.Forgotten && (st.Items.Count > 0 || st.Threads.Count > 0);
 
+    /// <summary>The same, or a file that could not be read yet and may list prompts.</summary>
+    public bool MayHave(string chatId) => Has(chatId) || _store?.IsUnread(chatId) == true
+        || (_chats.TryGetValue(chatId, out var st) && !st.Forgotten && !st.OldQueueIds.IsEmpty);
+
     /// <summary>The user closed the chat: its queue and its file go.</summary>
     public async Task ForgetAsync(string chatId, CancellationToken ct = default)
     {
-        if (!_chats.TryGetValue(chatId, out var st))
+        ChatState? st;
+        // Its file may be being read just now: under the gate, or the prompts would be written again after the delete.
+        if (_store?.IsUnread(chatId) == true) st = _chats.GetOrAdd(chatId, id => new ChatState(id));
+        else if (!_chats.TryGetValue(chatId, out st))
         {
             // No queue in memory, but a file a crashed write left is still the user's to end with the chat.
             await DeleteFilesAsync(null, [chatId], [chatId], ct).ConfigureAwait(false);
@@ -808,6 +821,7 @@ internal sealed partial class ChatQueueService : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
         _judging.Cancel();
         lock (_recheckLock) { _recheck?.Dispose(); _recheck = null; }
+        lock (_lateReadLock) { _lateRead?.Dispose(); _lateRead = null; }
         lock (_deletes) { _deleteRetry?.Dispose(); _deleteRetry = null; }
         foreach (var st in _chats.Values)
         {
