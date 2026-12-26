@@ -72,7 +72,10 @@ Paths are relative to the repository root.
   - **Never imported:** `desktop.svelte.ts`, `desktop-restore.ts`, layout stores. Desktop restore attaches every PTY with takeover. `mobile-import-boundary.test.ts` enforces this.
 - **Inbox** (`mobile-inbox.svelte.ts`):
   - Sources: each host's processes plus `process.activity`, turn outcomes, surfaces, notices, host state, desktop names.
-  - Sections in `buildInbox` order: Needs you / Done / Working, Stalled / Idle / Disconnected hosts.
+  - Sections in `buildInbox` order: Needs you / To review / Done / Working, Stalled / Idle / Disconnected hosts.
+  - **To review** (`postIsToReview`): messages that want something done and ask nothing, of any project, and every unread
+    message that belongs to no project, because no project's sheet shows those. A project's unread news stays on its sheet.
+    A row stays until it is put away, here or in the window; the section is left out when it is empty.
   - Rows show the redacted prompt lines from `process.preview`.
 - **Cards** (`card-identity.ts`, drawn by `CardHeader.svelte`): every terminal card, inbox row, question and consent
   card leads with WHO it is, so two Claude sessions are told apart at a glance.
