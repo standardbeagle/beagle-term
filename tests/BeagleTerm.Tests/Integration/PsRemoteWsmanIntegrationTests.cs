@@ -140,6 +140,7 @@ public sealed class PsRemoteWsmanIntegrationTests
         opened.WriterStream.Write("set A=from-the-first& call echo it-is-%A%-server\r"u8);
         await ReadUntilAsync(opened, "it-is-from-the-first-server");
         var (session, at, holder) = (opened.Session, opened.Consumed, first.HostPid);
+        Assert.True(await first.NoteAsync(session, "note", cts.Token)); // without one it ends with its server
         await first.DisposeAsync();
 
         var (second, _) = await RemoteHolderLauncher.ConnectAsync(Config(endpoint), Cred, mayCompile: major < 6, cts.Token);

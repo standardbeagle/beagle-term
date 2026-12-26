@@ -52,6 +52,7 @@ public sealed class RemoteHolderTests : IAsyncLifetime
         var (first, terminal) = await OpenAsync();
         _target.Write("one ");
         Assert.Equal("one ", await ReadAsync(terminal, 4));
+        Assert.True(await first.NoteAsync(terminal.Session, "note", CancellationToken.None));
         await first.DisposeAsync();
         _target.Write("two ");
         await Task.Delay(TimeSpan.FromSeconds(2)); // longer than a holder without a terminal stays
@@ -71,7 +72,8 @@ public sealed class RemoteHolderTests : IAsyncLifetime
     [Fact]
     public async Task WhatHappenedWhileNoServerWasThere_IsSaidToTheNextOne()
     {
-        var (first, _) = await OpenAsync();
+        var (first, terminal) = await OpenAsync();
+        Assert.True(await first.NoteAsync(terminal.Session, "note", CancellationToken.None));
         await first.DisposeAsync();
         _target.Broken = true;
         _target.Write("0123456789");
@@ -165,22 +167,17 @@ public sealed class RemoteHolderTests : IAsyncLifetime
         Assert.Equal((1, 1), (_target.Starts, _target.Ended.Count));
     }
 
-    /// <summary>The program has started and its number is on its way, but the server goes before it reads it.</summary>
+    /// <summary>
+    /// The program runs, and its server goes before it has written a note: no other server would find it
+    /// (tests/Statewalk/models/checked/remote-terminal-unnoted.kdl). One with a note stays (<see cref="AServerThatGoes_LeavesTheTerminalToTheNextOne"/>).
+    /// </summary>
     [Fact]
-    public async Task ATerminalWhoseServerNeverReadItsNumber_IsEnded()
+    public async Task ATerminalWithoutANote_EndsWithItsServer()
     {
-        await using var other = await ServerAsync();
-        var server = await ServerAsync();
-        await RemoteHolderLauncher.OpenConnectionAsync(server, Config, Credential(), mayCompile: false, CancellationToken.None);
-        server.ReadsHeldForTests = Task.Delay(Timeout.Infinite);
-        var opening = server.SpawnAsync(Options, CancellationToken.None, ownEnvironment: false);
-        using (var hang = TestTimeouts.HangToken())
-            while ((await other.ListAsync(hang.Token)).Count == 0) await Task.Delay(20, hang.Token);
-
+        var (server, _) = await OpenAsync();
         await server.DisposeAsync();
-        await Assert.ThrowsAnyAsync<Exception>(() => opening);
-        await Until(() => _target.Ended.Count == 1);
-        Assert.Empty(await other.ListAsync(CancellationToken.None));
+        await _running.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal((1, 1), (_target.Starts, _target.Ended.Count));
     }
 
     [Fact]
