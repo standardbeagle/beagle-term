@@ -125,7 +125,7 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
             await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), ct);
             if (LocalDaemonProof.WhyNotSamePeer(socket, socketPath) is { } peerWhy)
                 throw new UnsafeDaemonSocketException(socketPath, peerWhy);
-            return (socket, new NetworkStream(socket, ownsSocket: true));
+            return (socket, LocalSocketStream.Over(socket, ownsSocket: true));
         }
         catch
         {
