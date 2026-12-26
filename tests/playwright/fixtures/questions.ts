@@ -63,6 +63,23 @@ export async function dismissQuestions(page: Page): Promise<void> {
 }
 
 /**
+ * Takes everything off the lists, what is only to be read too, and leaves the panel closed. For a spec that answers questions,
+ * at its end and before `closeAllSessions` (afterwards no host takes it): posts outlive the tiles that asked, and the window
+ * remembers what its panel showed, so the next spec's page would open with it over the terminals.
+ */
+export async function putAllAway(page: Page): Promise<void> {
+  await expect.poll(() => page.evaluate(async () => {
+    const { posts } = (await import('/src/lib/stores/posts.svelte.ts' as string)) as {
+      posts: { inInbox: { title: string | null }[]; dismiss(list: unknown[]): Promise<string | null> } };
+    const refused = await posts.dismiss(posts.inInbox);
+    return refused ? [refused] : posts.inInbox.map((p) => p.title);
+  }), { timeout: 15_000, message: 'posts stay on the lists' }).toEqual([]);
+  const panel = questionQueue(page);
+  if (await panel.isVisible()) await panel.getByTestId('notice-column-close').click();
+  await expect(panel).toBeHidden({ timeout: 10_000 });
+}
+
+/**
  * Clears what earlier runs left asking (posts outlive the tiles that posted them). A question the queue cannot dismiss
  * (a terminal at a prompt, a credential question) would sit in the round a spec walks, so the test is skipped with a
  * reason rather than asserting around it. Only before a test's work: a skip after it turns a pass into a failure.
