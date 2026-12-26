@@ -71,11 +71,17 @@ public static class DaemonStartScriptShellTests
 
         // ---- helpers ---------------------------------------------------------------------------
 
+        /// <summary>
+        /// A child process writes the program, never this one: a test running beside it that starts a program at that
+        /// moment hands its child a copy of every open file, and Linux refuses to run a file that anyone still has open
+        /// for writing ("Text file busy").
+        /// </summary>
         protected void WriteStub(string body)
         {
             var path = Path.Combine(_installDir, "workspace-server");
-            File.WriteAllText(path, "#!/bin/sh\n" + body + "\n");
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var text = Path.Combine(_root, "stub.txt");
+            File.WriteAllText(text, "#!/bin/sh\n" + body + "\n");
+            Assert.Equal("ok", RunShell($"cp '{text}' '{path}' && chmod 700 '{path}' && printf ok", "the stub was not written"));
         }
 
         protected Process StartStub()
