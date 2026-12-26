@@ -1127,14 +1127,15 @@ public sealed partial class SessionServer : IAsyncDisposable
             // Not terminals, cut off all the same: PowerShell commands still running, and agent chats.
             () => [.. _smHandler.RunningWork(), .. _acpHandler.LiveChats()],
             // What a live upgrade would hand over: the plan waits for nothing that keeps running (LiveUpgradeReadiness).
-            ReadinessForLiveUpgrade, _hostNotices.Shutdown, moved => SaveBeforeUpdateAsync(moved)), ledger: ledger);
+            ReadinessForLiveUpgrade, _hostNotices.Shutdown, moved => SaveBeforeUpdateAsync(moved),
+            () => _restartScreens.IsWanted, SavesTextOf), ledger: ledger);
         // A plan lives only in its daemon's memory: a shutdown notice an earlier daemon left behind is about one that is over.
         _hostNotices.ClearStale();
         _shutdownHandler = new Shutdown.ShutdownRpcHandler(_shutdown);
         // A pending upgrade (or any shutdown plan) holds every chat's prompt queue at turn end, so a busy queue
         // never starves it; the queue drains when the plan is cancelled. Read through the field: tests swap it.
-        _acpHandler.UpgradeHolds = () => _shutdown?.HasPlan == true;
-        _processHandler.QueueUpgradeHolds = () => _shutdown?.HasPlan == true;
+        _acpHandler.UpgradeHolds = () => _shutdown?.HoldsQueues == true;
+        _processHandler.QueueUpgradeHolds = () => _shutdown?.HoldsQueues == true;
         _processHandler.Bus = _events;
         _operationHandler.Bus = _events;
         _messageHandler.Bus = _events;
@@ -2683,6 +2684,11 @@ public sealed partial class SessionServer : IAsyncDisposable
     private async Task ChooseShutdownAsync(string action, Shutdown.ShutdownNotice plan)
     {
         if (action == Posts.HostNotices.ActCancel) { _shutdown.Cancel(plan.Id, "window", null); return; }
+        if (plan.Question is { } asked && action == Posts.HostNotices.ActGoOn(asked))
+        {
+            await _shutdown.GoOnWithoutAsync(plan.Id, [.. asked.Shells.Select(t => t.ProcessId)]).ConfigureAwait(false);
+            return;
+        }
         if (action is not (Posts.HostNotices.ActNow or Posts.HostNotices.ActIdle)) return;
         // Never starts a plan: a press that lands after the plan ended does nothing.
         if (_shutdown.Current() is not { State: Shutdown.ShutdownPlanner.StatePending } current || current.Id != plan.Id) return;

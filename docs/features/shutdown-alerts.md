@@ -16,6 +16,7 @@ and `whenIdle`. The window and the CLI only render it and pass facts.
 | `server.announceShutdown {action, reason, graceSeconds, whenIdle, untilIdle, immediately, replaceWith}` | window / operator | start a plan, or join the one in force (switch it to `whenIdle` or `untilIdle`, or `immediately` proceed). Reply: `{pending, proceeding, id, state, deadline, remainingMs, whenIdle, untilIdle, working, needsInput, terminals, plan}` |
 | `server.shutdownPreview` | anyone authenticated | the dry run, asked BEFORE a replace: `{total, working, needsInput, idle, other, quiet, graceSeconds, terminals: [{processId, paneId, name, state, cwd}], items: [{kind, id, name, agent, state, cwd, project: {key, name}\|null}], itemsComplete, plan?}`. `items` is every piece of work that would end, with its folder and project: `kind` is `chat`, `command`, `agent` or `terminal`. With `liveUpgrade: true` it leaves out what moves. `itemsComplete: false`: the chats and commands could not be read. Announces nothing. With `saveScreens: true` (window / operator only) the server first saves what the shells it would end show, for at most ten seconds, and every `terminal` and `agent` item says `textSaved`: `false` means that what it shows would be lost, whatever the reason (saving is off, no key, no room, a slow disk, not a plain shell) |
 | `server.cancelShutdown {id?, reason?, notComing?}` | window / operator | cancel a pending plan. With `id` and `notComing`, whoever announced a live upgrade says that it does not come after all, which also ends one that proceeds. `{cancelled, reason: none-pending \| other-plan \| proceeding}` |
+| `server.replaceWithoutText {id, processIds}` | window / operator | the user's answer to a plan that asks (below): go on without the text of these terminals. `{accepted, plan}`; `accepted: false` when that plan no longer asks |
 | `server.shutdownStatus` | anyone authenticated | `{pending, proceeding, plan\|null}`; `health.shutdown` carries the short flag |
 | `server.shutdown {reason, immediately, graceSeconds, whenIdle}` | window / operator | the existing stop; now announces first when terminals are running, `immediately` keeps the old behaviour |
 
@@ -31,6 +32,30 @@ The wire omits `deadline` / `remainingMs` for it.
 
 A terminal's agent cannot announce or cancel: a request carrying a process token, or from a connection that ever
 presented one, is refused (`terminal-refused`; AGENTS.md security 6).
+
+## A shell whose text could not be saved
+
+Before a replace proceeds, the server saves what its plain shells show. When the user asked for the replace
+(`server.announceShutdown {askUnsaved: true}`) and the text of a shell could not be saved, the plan stays pending and asks: its
+`unsaved` names those shells. It covers every way the wait can end, "Replace now" and "when idle" included.
+
+- Going on (`server.replaceWithoutText`) holds for the shells named. If another one is not saved either, the plan asks again.
+- Otherwise the server tries again every 15 seconds and proceeds without an answer once the text is saved.
+- No deadline ends the question. While it is open nothing drains and no chat queue is held; after the answer a when-idle plan waits
+  for idle again.
+- The window takes neither time nor a lost connection for a go-ahead from a server that says `askUnsaved`.
+- If the window that asked for the replace is gone, the plan ends and the older server stays. A when-idle plan on a
+  remote host waits for the next connection instead (`resumes`).
+- Asked about: exactly the shells whose text the server saves (`SavesTextOf`). Agents are not (their conversation is resumed), nor
+  commands (they do not come back), nor a PowerShell session on another computer, whose text is never saved.
+- Nothing is asked when saving is switched off, by the user or an administrator. Automatic upgrades and the CLI do not send
+  `askUnsaved`.
+
+The alert shows the question with **Replace and lose output**, **Keep trying** and **Keep older server**; the host's notice carries it
+to a phone. Model: `replace-asks-unsaved`.
+
+**Not covered:** a live upgrade asks only about shells that cannot move. If the host then falls back to a restart, the shells that were
+to move get the short save of a stop.
 
 ## Stop paths through the announcement
 
