@@ -5,7 +5,7 @@
 // one whose file the host was still opening, and nothing of a closed file is on its way (`nothing-of-a-closed-file`).
 //
 // Unprotected the end of the access closes the file but not the connection that is sending it, and statewalk check finds: opened, ask, the
-// access ends. Unprotected (unprotected/phone-view-opening-not-listed.kdl) a file still being opened is not found by the end of the access,
+// access ends. Unprotected (variant `opening-not-listed`) a file still being opened is not found by the end of the access,
 // and it finds: the access ends, opened.
 //
 // Not here: which version of the file a part is of, and the bounds on open files and connections (WebViewsTests).
@@ -115,3 +115,11 @@ machine "Access" {
 
 invariant "no-link-without-access" "not (access is Ended and view is Open)"
 invariant "nothing-of-a-closed-file" "not (view is Closed and reading is Sending)"
+
+variant "unprotected" expect="nothing-of-a-closed-file" description="the end of the access leaves the connection that is sending" {
+    remove "Access.endWhileReading" "effect" instance="reading" from="Sending"
+}
+
+variant "opening-not-listed" expect="no-link-without-access" description="the end of the access does not find a file that is still being opened" {
+    remove "Access.endWhileOpening" "effect" instance="view" from="Opening"
+}
