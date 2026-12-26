@@ -17,7 +17,7 @@ internal sealed class RunspaceHostLauncher
     internal const string MaxEnvVar = "BEAGLE_PS_HOST_MAX";
     internal const string MemoryEnvVar = "BEAGLE_PS_HOST_MEMORY_MB";
     internal const string OrphanEnvVar = "BEAGLE_PS_HOST_ORPHAN_SECONDS";
-    internal const string HostDirName = "pshost";
+    internal const string HostDirName = BeagleTermPaths.RunspaceHostFolderName;
     internal const string InUsePrefix = ".inuse-";
     internal const int DefaultMaxHosts = 32;
     internal const int DefaultMemoryMb = 2048;
@@ -77,8 +77,20 @@ internal sealed class RunspaceHostLauncher
             Int(MemoryEnvVar, DefaultMemoryMb, 256),
             Int(OrphanEnvVar, (int)RunspaceHostMain.DefaultOrphanTimeout.TotalSeconds, 5),
             AppContext.BaseDirectory,
-            Path.Combine(BeagleTermPaths.DataDirectory, HostDirName),
+            Path.Combine(BeagleTermPaths.ProgramCopiesDirectoryFor(BeagleTermPaths.InstanceName, PathSettings.Current), HostDirName),
             []);
+    }
+
+    /// <summary>
+    /// Clears the folder the copies were in before <see cref="BeagleTermPaths.ProgramCopiesDirectoryFor(string?, PathSettings)"/>.
+    /// Whether or not runspace hosts are on now: they may have been.
+    /// </summary>
+    internal static void PruneFormerCopies()
+    {
+        var former = Path.Combine(BeagleTermPaths.DataDirectory, HostDirName);
+        var now = Path.Combine(BeagleTermPaths.ProgramCopiesDirectoryFor(BeagleTermPaths.InstanceName, PathSettings.Current), HostDirName);
+        if (string.Equals(former, now, StringComparison.OrdinalIgnoreCase)) return;
+        PruneCopies(new Options(0, 0, 0, "", former, []));
     }
 
     /// <summary>Hosts this launcher started that are still live (spares included).</summary>

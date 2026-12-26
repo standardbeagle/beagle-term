@@ -227,9 +227,9 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 |---|---|---|
 | `BeagleTerm.exe`, `bctl.exe`, `beagle-web.exe`, `program-ask.exe`, `tmux-shim\tmux.exe` | the per-user install folder | yes (every packed `.exe` and `.dll`, when the signing secrets are set) |
 | `Update.exe`, `Setup.exe` | the per-user install root | yes |
-| `dotnet.exe` running `BeagleTerm.SessionServer.dll` | a copy per build in `%USERPROFILE%\.config\beagleterm\server-images\<hash>\` | `dotnet.exe` by Microsoft; the DLLs as above |
-| `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\.config\beagleterm\ptyhost\<hash>\` | checked file by file (`scripts/check-signatures.ps1`): a signed release with an unsigned program or script in it fails |
-| `dotnet.exe` as a runspace host | `…\.config\beagleterm\pshost\<hash>\` | as above |
+| `dotnet.exe` running `BeagleTerm.SessionServer.dll` | a copy per build in `%LOCALAPPDATA%\beagle-term\programs\server-images\<hash>\` | `dotnet.exe` by Microsoft; the DLLs as above |
+| `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\programs\ptyhost\<hash>\` | checked file by file (`scripts/check-signatures.ps1`): a signed release with an unsigned program or script in it fails |
+| `dotnet.exe` as a runspace host | `…\programs\pshost\<hash>\` | as above |
 | The ps-bash module (`.psd1`, `.psm1`, `.ps1xml`) | the install's `psbash` folder (a build without it unpacks to `%TEMP%\ps-bash`) | yes, with the package |
 | BeagleTerm's own PowerShell functions | from inside the DLLs, as text | as their DLL |
 | WebView2 | Microsoft's install | Microsoft |
@@ -265,20 +265,25 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 
 ### 7.3 Profiles and folders
 
-- `%USERPROFILE%\.config\beagleterm` holds the databases, the transcripts **and about 100 MB per
-  build of program files**. It is outside `AppData\Local`, so a roaming profile copies all of it at every
+- `%USERPROFILE%\.config\beagleterm` holds the databases and the transcripts. It is outside `AppData\Local`, so a roaming profile copies all of it at every
   sign-in and sign-out. The debug logs are in `%APPDATA%`, which roams and is often redirected to a
-  network share. Plan: program copies, databases and logs in `%LOCALAPPDATA%\BeagleTerm`, moved once, with the old place read until
+  network share. **Done:** the program copies, about 100 MB per build, are in `%LOCALAPPDATA%\beagle-term\programs`, and the old ones
+  go once nothing runs from them. Not `%LOCALAPPDATA%\BeagleTerm`, as this plan first said: that is the installer's folder, and an
+  uninstall deletes all of it. Plan: databases and logs in `%LOCALAPPDATA%\beagle-term` too, moved once, with the old place read until
   the move is verified (PR K). Decision 6.
 - OneDrive redirects Desktop, Documents and Pictures. We keep nothing there. The user's PowerShell profile
   lives in Documents; a profile that is slow or offline has to show as "loading your profile", not as a hang.
-- A SQLite database on a network share is not safe. If the data folder resolves to one, say so and use the local folder.
+- A SQLite database on a network share is not safe. **Done:** when the data folder resolves to one (through a drive letter or a link
+  too), a notice says so once and gives the steps to move it (`DataFolderPlace`). It is not moved for the user: on a computer that
+  clears local folders at sign-out, the share is the only place that keeps it.
 
 ### 7.4 Network, antivirus, install
 
-- **Proxies.** .NET uses the Windows proxy settings, but not the signed-in user's credentials for a
-  proxy that asks for them. Updates then fail with nothing said. Plan: offer the default credentials to
-  the configured proxy, and name the proxy in the failure (PR L).
+- **Proxies.** **Done** for updates (PR L, `SystemProxyHandler`). They go through the system's proxy. One that asks is offered the
+  signed-in user's Windows sign-in, but only when a proxy variable, the typed-in address or the named setup script gives its address,
+  the script only when it is fetched over https: Windows also takes a proxy from whatever network it is on, and that one (or one
+  whoever runs the network wrote into an http script) gets nothing, and the message says what to change. Each failure says what stood in the way:
+  the proxy, the server it refused, a certificate this computer does not trust and who signed it, or being offline.
 - **Antivirus and EDR.** Every new build is new files that start processes and own consoles. Signing is
   what helps. The crash-loop message names security software because that is the usual cause.
 - **No administrator rights** are needed for install, update or anything in this plan.

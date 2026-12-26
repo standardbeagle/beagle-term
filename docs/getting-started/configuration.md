@@ -79,7 +79,7 @@ The complete list is in the documentation site under Reference, Environment vari
 Every folder BeagleTerm uses can be moved. This helps on machines where a default location doesn't work, for example:
 
 - TEMP or the user profile is so deep that a local socket path doesn't fit. A socket path is limited to 100 bytes, and when it doesn't fit the app can't start.
-- The profile is on a network share.
+- The profile is on a network share. The databases can be damaged there; on Windows BeagleTerm says so in a notice, with the folder to use instead.
 - A disk is full.
 
 To move a folder, either set an environment variable or add a line to `paths.conf`. A variable takes precedence over the file, and the file takes precedence over the default.
@@ -96,7 +96,7 @@ logs    = ~/beagle-logs
 | Key | Variable | What it holds | Default |
 |-----|----------|---------------|---------|
 | `runtime` | `BEAGLE_RUNTIME_DIR` | The session server's socket, pid and key files. Keep this path short. | `$XDG_RUNTIME_DIR/beagle-term`, else `<TEMP>/beagle-term-<user>` |
-| `data` | `BEAGLE_DATA_DIR` | `sessions.db` and other per-instance data | `~/.config/beagleterm` |
+| `data` | `BEAGLE_DATA_DIR` | `sessions.db` and other per-instance data. On Windows also the copies of BeagleTerm that run in the background, which are otherwise in `%LOCALAPPDATA%\beagle-term\programs`. | `~/.config/beagleterm` |
 | `state` | `BEAGLE_STATE_DIR` | `control.json`, the control socket's discovery file | `$XDG_STATE_HOME/beagle-term`, else `~/.local/state/beagle-term` (a named instance: `<root>/instances/<name>`) |
 | `logs` | `BEAGLE_LOG_DIR` | The window's debug logs, and the session server's `server.log` | `%APPDATA%\BeagleTerm` (`~/.local/share/beagle-term`); the server log is in `~/.beagle-term/` |
 | `crash` | `BEAGLE_CRASH_DIR` | Crash reports | `%LOCALAPPDATA%\beagle-term` |
