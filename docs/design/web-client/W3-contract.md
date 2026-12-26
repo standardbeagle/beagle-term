@@ -542,14 +542,14 @@ live device's scopes in case a write was missed.
 Settings → Remote access, over the desktop window's own transport. Each request is answered with
 `<type>:result` (the payload below) or `<type>:error` (`{ error }`, in words the page can show), as `rpc.ts`
 expects. `status` is `{ tailscale: { state: "missing"|"stopped"|"running", dnsName, serving, url }, host: { running,
-port, url }, pages: { state: "on"|"off"|"closed"|"broken"|"taken"|"unknown", serving, port } }`. `pages` is null until the app itself is published.
+port, url }, pages: { state: "on"|"off"|"closed"|"broken"|"taken"|"unknown", serving, port, open, more } }`. `open` are the HTTPS ports pages have, `more` those that turning it on would add. `pages` is null until the app itself is published.
 
 | Request | `:result` payload | |
 | --- | --- | --- |
 | `remote:status` | status | reads `tailscale status --json` and `web.json`; changes nothing |
 | `remote:start` | status | starts `beagle-web` (allowed host: the tailscale name with `:8443`, when there is one) |
 | `remote:serve` | status | runs `tailscale serve --bg --https=8443 http://127.0.0.1:<port>` — only on this click |
-| `remote:pagesOn` | status | paired phones may open this computer's localhost pages: starts the web host again with its pages, then runs `tailscale serve --bg --https=8444 http://127.0.0.1:<pages port>` — only on this click |
+| `remote:pagesOn` | status | paired phones may open this computer's localhost pages: starts the web host again with its pages, then runs `tailscale serve --bg --https=<port> http://127.0.0.1:<pages port>` for 8444 and each free one of 8445 to 8447 — only on this click. With the pages on it adds the free ones, without a new start |
 | `remote:pagesOff` | status | `tailscale serve --https=8444 off`, only when that share is ours; then the web host starts again without the pages |
 | `remote:pairCode` | `{ code, url, expiresAt }` | the QR is drawn from `url`; the code is in its fragment |
 | `remote:devices` | `{ devices: [{ id, label, fingerprint, scopes, createdAt, lastSeenAt, connected }] }` | active devices only |
@@ -589,7 +589,7 @@ real one), and `BEAGLE_WEB_PORT` the port a started host binds (default 5290).
 - Sockets: 3 per device. Sessions: 5 per device (the oldest is dropped), each 12 h.
 - Terminal views: 4 per device (web host), 64 per window connection, 256 per daemon (session server).
 - Connections: 256 to the app's listener, 128 of them WebSockets; 64 to the one for localhost pages, 16 of them WebSockets.
-- Localhost pages: 1 per host. Its ticket works once, for 60 s; the page closes after 15 min without a request and after 8 h.
+- Localhost pages: as many per phone as there are addresses (4), 16 per host. A ticket works once, for 60 s; a page closes after 15 min without a request and after 8 h.
 - Devices: 20 active. A revoked or expired device row is deleted 30 days later.
 - Push subscriptions: one per device, deleted with the device (revoke, expiry) and on a 404/410 from the push service.
 - WebAuthn: one credential per device (`web_device_credentials`, migration 18), deleted with the device. Open challenges

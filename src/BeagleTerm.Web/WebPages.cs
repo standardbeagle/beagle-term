@@ -105,6 +105,9 @@ internal sealed class WebPages : IDisposable
     /// <summary>The addresses pages can have, once <see cref="WebPageRelay"/> listens there; none while it does not, and then no page opens.</summary>
     public IReadOnlyList<string> Addresses { get; internal set; } = [];
 
+    /// <summary>Whether a phone reaches an address now. One that is not shared, or not any more, gets no page.</summary>
+    internal Func<string, bool> IsShared { private get; set; } = _ => true;
+
     /// <summary>The name of the page's cookie at an address.</summary>
     internal static string CookieFor(string address) => $"{CookieName}_{new Uri(address).Port}";
 
@@ -127,10 +130,11 @@ internal sealed class WebPages : IDisposable
         var now = _auth.Time.GetUtcNow();
         Page page;
         Page? before;
+        var addresses = Addresses.Where(IsShared).ToArray();
         lock (_lock)
         {
-            if (_disposed || Addresses.Count == 0) return new(null, null, "closed");
-            var address = Choose(session.DeviceId, found.Host, port);
+            if (_disposed || addresses.Length == 0) return new(null, null, "closed");
+            var address = Choose(addresses, session.DeviceId, found.Host, port);
             if (_places.At(session.DeviceId, address) is { } place && !place.Is(found.Host, port) && place.PageId != over)
                 return new(null, null, "closes", InTheWay: place);
             before = _pages.Find(p => p.DeviceId == session.DeviceId && p.Address == address);
@@ -157,17 +161,17 @@ internal sealed class WebPages : IDisposable
     }
 
     /// <summary>The address for a server's page on a phone, by the order this class names. The caller holds the lock.</summary>
-    private string Choose(string deviceId, string? host, int port)
+    private string Choose(string[] addresses, string deviceId, string? host, int port)
     {
         Page? OpenAt(string address) => _pages.Find(p => p.DeviceId == deviceId && p.Address == address);
         PagePlace? PlaceAt(string address) => _places.At(deviceId, address);
         bool Has(string address) => OpenAt(address) is { } open
             ? (open.Target.Host, open.Target.Port) == (host, port)
             : PlaceAt(address)?.Is(host, port) == true;
-        return Addresses.FirstOrDefault(Has)
-            ?? Addresses.FirstOrDefault(a => OpenAt(a) is null && PlaceAt(a) is null)
-            ?? Addresses.Where(a => OpenAt(a) is null).MinBy(a => PlaceAt(a)!.Used)
-            ?? Addresses.MinBy(a => OpenAt(a)!.Used)!;
+        return addresses.FirstOrDefault(Has)
+            ?? addresses.FirstOrDefault(a => OpenAt(a) is null && PlaceAt(a) is null)
+            ?? addresses.Where(a => OpenAt(a) is null).MinBy(a => PlaceAt(a)!.Used)
+            ?? addresses.MinBy(a => OpenAt(a)!.Used)!;
     }
 
     /// <summary>The ticket, once and at its own address: the page and its cookie.</summary>

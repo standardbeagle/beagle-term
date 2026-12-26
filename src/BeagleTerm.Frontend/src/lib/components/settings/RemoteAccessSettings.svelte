@@ -27,7 +27,14 @@
       noteAt?: string | null;
     };
     /** Localhost pages on paired phones: `closed` is off because the web host could not use the port, `broken` is shared but not served, `taken` is a port something else uses. Null while the web host is not published. */
-    pages?: { state: 'on' | 'off' | 'closed' | 'broken' | 'taken' | 'unknown'; serving: boolean; port: number } | null;
+    pages?: {
+      state: 'on' | 'off' | 'closed' | 'broken' | 'taken' | 'unknown';
+      serving: boolean;
+      port: number;
+      /** The HTTPS ports pages have now, and those the button would add. */
+      open: number[];
+      more: number[];
+    } | null;
   }
   interface Device {
     id: string;
@@ -178,9 +185,11 @@
     run('serve', async () => {
       status = await request<Status>('remote:serve', {}, { timeoutMs: 30_000 });
     });
-  // Both start the web host again, which can take two stops and two starts.
+  let addingPages = $state(false);
+  // Both start the web host again, which can take two stops and two starts; more addresses for pages that are on do not.
   const switchPages = (on: boolean) =>
     run('pages', async () => {
+      addingPages = on && status?.pages?.state === 'on';
       try {
         status = await request<Status>(on ? 'remote:pagesOn' : 'remote:pagesOff', {}, { timeoutMs: 150_000 });
       } catch (err) {
@@ -189,6 +198,8 @@
         throw err;
       }
     });
+  const addresses = (n: number, more = '') => `${['no', 'one', 'two', 'three', 'four'][n] ?? n} ${more}${n === 1 ? 'address' : 'addresses'}`;
+  const listed = (ports: number[]) => (ports.length < 2 ? `port ${ports[0]}` : `ports ${ports.slice(0, -1).join(', ')} and ${ports.at(-1)}`);
   const makeCode = () =>
     run('pair', async () => {
       pair = await request<PairCode>('remote:pairCode');
@@ -333,15 +344,16 @@
 {#if status?.pages}
   {@const pages = status.pages}
   {@const canTurnOn = pages.state === 'off' || pages.state === 'closed' || pages.state === 'broken'}
+  {@const canAdd = pages.state === 'on' && pages.more.length > 0}
   <SettingGroup title="Pages from this computer"
     description="Open a page that runs on this computer, such as http://localhost:5173, on a paired phone that has Full terminal: press its link on the phone.">
     <p class="ra-pages-state" data-testid="remote-pages-state" data-state={pages.state}>
       {#if pages.state === 'on'}
-        On. A page closes after 15 minutes without use.
+        On, for {pages.open.length > 1 ? `up to ${pages.open.length} pages at once` : 'one page at a time'} on each phone. A page closes after 15 minutes without use.
       {:else if pages.state === 'closed'}
         Off. The web host could not use port {pages.port} when it started, so BeagleTerm stopped sharing it. Another program may have that port.
       {:else if pages.state === 'broken'}
-        Not working: the port is shared, but the web host does not serve pages on it. Turn it on again, or turn it off.
+        Not working: Tailscale and the web host do not agree on the addresses for pages. Turn it on again, or turn it off.
       {:else if pages.state === 'taken'}
         Not available: port 8444 of your tailnet address is already used for something else.
       {:else if pages.state === 'unknown'}
@@ -351,9 +363,15 @@
       {/if}
     </p>
     <div class="ra-actions">
-      {#if canTurnOn}
-        <button class="sk-btn sk-btn-primary" disabled={busy !== null} onclick={() => switchPages(true)} data-testid="remote-pages-on">
-          Let paired phones open pages from this computer
+      {#if canTurnOn || canAdd}
+        <button class="sk-btn" class:sk-btn-primary={canTurnOn} disabled={busy !== null} onclick={() => switchPages(true)} data-testid="remote-pages-on">
+          {#if canAdd}
+            Open {addresses(pages.more.length, 'more ')} in your tailnet
+          {:else if pages.state === 'broken'}
+            Turn on again
+          {:else}
+            Open {addresses(pages.more.length)} in your tailnet for pages from this computer
+          {/if}
         </button>
       {/if}
       {#if pages.state === 'on' || pages.state === 'broken' || (pages.serving && pages.state !== 'unknown')}
@@ -361,9 +379,9 @@
       {/if}
     </div>
     {#if busy === 'pages'}
-      <p class="ra-note" role="status">The web host is starting again. Phones reconnect by themselves.</p>
-    {:else if canTurnOn}
-      <p class="ra-note">This starts the web host again and runs <code>tailscale serve --bg --https=8444 http://127.0.0.1:{pages.port}</code>. Only devices on your tailnet can reach it. If another program has the port when the web host starts, BeagleTerm stops sharing it by itself, and you turn it on again here.</p>
+      <p class="ra-note" role="status">{addingPages ? 'Tailscale is opening the addresses.' : 'The web host is starting again. Phones reconnect by themselves.'}</p>
+    {:else if (canTurnOn || canAdd) && pages.more.length > 0}
+      <p class="ra-note">This {canAdd ? '' : 'starts the web host again and '}runs <code>tailscale serve --bg --https=&lt;port&gt; http://127.0.0.1:{pages.port}</code> for {listed(pages.more)}. Each page that is open has an address of its own, so that pages cannot read each other. Only devices on your tailnet can reach it. If another program has the port when the web host starts, BeagleTerm stops sharing it by itself, and you turn it on again here.</p>
     {/if}
   </SettingGroup>
 {/if}

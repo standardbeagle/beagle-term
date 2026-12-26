@@ -435,6 +435,9 @@ public sealed class PhonePagesSwitchTests : IDisposable
         var control = new WebHostControl(info, Path.Combine(_dir.Path, "web.sock"));
         held.PublishInfo(info, 5290, ["--port", "5290"], ($"{Dns}:8444", Port));
         Assert.Equal(($"{Dns}:8444", (int?)Port), (control.Running()!.PagesHost, control.Running()!.PagesPort));
+        Assert.False(control.Running()!.SeveralPages);
+        held.PublishInfo(info, 5290, ["--port", "5290"], ($"{Dns}:8444", Port), severalPages: true);
+        Assert.True(control.Running()!.SeveralPages);
         held.PublishInfo(info, 5290, ["--port", "5290"]);
         Assert.Null(control.Running()!.PagesPort);
     }

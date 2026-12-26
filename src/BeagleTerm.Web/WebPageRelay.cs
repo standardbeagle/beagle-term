@@ -64,12 +64,15 @@ internal sealed class WebPageRelay : IAsyncDisposable
     /// <summary>The origins by the Host a browser sends for each.</summary>
     private readonly Dictionary<string, string> _origins;
     private readonly string[] _addresses;
+    private readonly Func<string, bool>? _isShared;
     private WebApplication? _app;
     private int _connections, _sockets;
 
     /// <param name="hosts">The names these addresses have, <c>name:port</c>, exactly as the browser sends Host; pages get them in this order.</param>
-    public WebPageRelay(WebPages pages, int port, IReadOnlyList<string> hosts, TimeProvider? time = null)
+    /// <param name="isShared">Whether a phone reaches one of them now; a page gets no other. Null when all are.</param>
+    public WebPageRelay(WebPages pages, int port, IReadOnlyList<string> hosts, TimeProvider? time = null, Func<string, bool>? isShared = null)
     {
+        _isShared = isShared;
         var names = hosts.Select(h => h.Trim().ToLowerInvariant()).ToArray();
         if (names.Length == 0 || names.FirstOrDefault(n => !WebRequestPolicy.IsValidHostEntry(n)) is not null)
             throw new ArgumentException($"Not host names: {string.Join(", ", names)}", nameof(hosts));
@@ -117,6 +120,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
         _app = app;
         var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()?.Addresses ?? [];
         Port = addresses.Select(a => Uri.TryCreate(a, UriKind.Absolute, out var u) ? u.Port : 0).FirstOrDefault(p => p > 0);
+        if (_isShared is { } shared) _pages.IsShared = address => shared(address["https://".Length..]);
         _pages.Addresses = _addresses;
     }
 

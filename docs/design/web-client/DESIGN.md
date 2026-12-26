@@ -497,17 +497,26 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
 - **On the phone** (`phone-page.svelte.ts`): the link sheet offers "Open on this phone" for a plain-HTTP address whose terminal is
   known. The page opens in a new tab that cannot reach the app. The app shows "localhost:5173 on <computer>" with Close for as
   long as the page is open. A browser may refuse the tab without saying so, so the link stays there until it runs out.
-- **Turning it on** (`PhonePagesSwitch`): Settings › Remote access › "Let paired phones open pages from this computer". The web host
-  starts again with its pages and only then `tailscale serve` shares their port as :8444; turning it off goes the other way round.
-  So neither button leaves the port shared without the pages (`docs/states/phone-pages-switch.md`). A share of :8444 that is not
-  ours, Funnel included, is never changed.
+- **Turning it on** (`PhonePagesSwitch`): Settings › Remote access › "Open four addresses in your tailnet for pages from this
+  computer". The web host starts again with its pages and only then `tailscale serve` shares their port as :8444, and after it as
+  :8445 to :8447; turning it off goes the other way round. So neither button leaves the port shared without the pages
+  (`docs/states/phone-pages-switch.md`). A share of these ports that is not ours, Funnel included, is never changed: such an address
+  is left out, the button says how many it opens, and without :8444 there are no pages. Whoever has one address from an earlier
+  version keeps that one until they press "Open three more addresses".
 - **When another program has the port** as the web host starts, the web host takes the share back by itself, because that only closes
-  something. It does so for the share on record in `web.pages.json` alone, when name, port and target are still exactly that. While tailscale
+  something. It does so for the shares on record alone, each when name, port and target are still exactly that. While tailscale
   does not say, or is not connected under the name the share was made for, it is asked again every minute. Settings then says why the pages are off, and turning them on
   again takes the user's click. Not covered: the time in which no web host runs, a share made by hand that the user never turned on in
   Settings, and one made under an earlier tailnet name once the pages are turned on under a new one: one share is on record.
 - **Where the choice is kept**: `web.pages.json` beside `web.json`, read by every start of the web host, so it holds after a log-in or
-  an update. For a web host on another computer there is no button yet: it needs `--pages-host` and the command run by hand.
+  an update. It stands for :8444; each other address has a record of its own (`web.pages.8445.json`), there from just before it is
+  shared until tailscale says that it is not. A page gets only an address that is on record, looked up as it opens, so more addresses
+  need no new start. For a web host on another computer there is no button yet: it needs `--pages-host`, once for each address, and
+  the commands run by hand.
+- **Going back to a version that knows one address**: it reads and rewrites `web.pages.json` alone, so the other records stay, and it
+  answers at the other addresses that they are none of a page. The next newer version uses them again, or takes them back when the
+  pages were turned off meanwhile. Not covered: while the older one runs and another program has the port, that version takes back
+  :8444 only.
 - States: `docs/states/phone-page.md`. The page is listed before the access is looked at, so an access that ends in between
   finds it.
 

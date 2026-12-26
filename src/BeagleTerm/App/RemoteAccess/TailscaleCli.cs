@@ -36,8 +36,11 @@ internal sealed class TailscaleCli
     public const string ExecutableEnvVar = "BEAGLE_TAILSCALE";
     public const int ServePort = 8443;
 
-    /// <summary>The HTTPS port of dev servers' pages (<see cref="PhonePagesSwitch"/>).</summary>
+    /// <summary>The first HTTPS port of dev servers' pages (<see cref="PhonePagesSwitch"/>).</summary>
     public const int PagesPort = 8444;
+
+    /// <summary>Three more, so that several pages can be open, each at an address of its own.</summary>
+    public static readonly IReadOnlyList<int> MorePagesPorts = [8445, 8446, 8447];
 
     private readonly CommandRunner _run;
     private readonly string _executable;
@@ -122,10 +125,14 @@ internal sealed class TailscaleCli
 
     /// <summary>What <paramref name="httpsPort"/> is used for, seen from the loopback port <paramref name="port"/>.</summary>
     /// <param name="host">The <c>name:port</c> it is shared under; null for any.</param>
-    public async Task<TailscaleShare> ShareAsync(int httpsPort, int port, string? host, CancellationToken ct)
+    public async Task<TailscaleShare> ShareAsync(int httpsPort, int port, string? host, CancellationToken ct) =>
+        (await SharesAsync([(httpsPort, host)], port, ct).ConfigureAwait(false))[0];
+
+    /// <summary>The same for several ports, from one answer.</summary>
+    public async Task<TailscaleShare[]> SharesAsync(IReadOnlyList<(int HttpsPort, string? Host)> asked, int port, CancellationToken ct)
     {
         var result = await _run(_executable, ["serve", "status", "--json"], TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
-        return result is { ExitCode: 0 } r ? ParseShare(r.Stdout, httpsPort, port, host) : TailscaleShare.Unknown;
+        return [.. asked.Select(a => result is { ExitCode: 0 } r ? ParseShare(r.Stdout, a.HttpsPort, port, a.Host) : TailscaleShare.Unknown)];
     }
 
     /// <summary>

@@ -104,7 +104,7 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         var pages = serving ? await _pages.StateAsync(ts.DnsName!, ct) : null;
         return new Dictionary<string, object?>
         {
-            ["pages"] = pages is null ? null : new { state = pages.Name, serving = pages.Serving, port = pages.Port },
+            ["pages"] = pages is null ? null : new { state = pages.Name, serving = pages.Serving, port = pages.Port, open = pages.Open, more = pages.More },
             ["tailscale"] = new { state = ts.State, dnsName = ts.DnsName, serving, url = ts.DnsName is null ? null : $"https://{ts.DnsName}:{TailscaleCli.ServePort}/" },
             ["host"] = new { running = host is not null, port = host?.Port, url = host?.Url,
                 // Why the host ended by itself and what was done about it (WebHostKeeper); null when it did not.

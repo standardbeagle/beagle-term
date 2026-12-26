@@ -100,10 +100,10 @@ describe('devices of this computer', () => {
 
 describe('pages from this computer', () => {
   const at = (testid: string) => host!.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
-  const published = (state: string, serving: boolean) => ({
+  const published = (state: string, serving: boolean, open: number[] = [], more: number[] = []) => ({
     tailscale: { state: 'running', dnsName: 'box.example.ts.net', serving: true, url: 'https://box.example.ts.net:8443/' },
     host: { running: true, port: 5290, url: 'http://127.0.0.1:5290/' },
-    pages: { state, serving, port: 5291 }
+    pages: { state, serving, port: 5291, open, more }
   });
 
   it.each([
@@ -119,6 +119,24 @@ describe('pages from this computer', () => {
     await vi.waitFor(() => expect(at('remote-pages-state')?.dataset.state).toBe(state));
     expect(at('remote-pages-on') !== null).toBe(on);
     expect(at('remote-pages-off') !== null).toBe(off);
+  });
+
+  it.each([
+    ['off', [], [8444, 8445, 8446, 8447], 'Open four addresses in your tailnet for pages from this computer', 'ports 8444, 8445, 8446 and 8447'],
+    ['off', [], [8444], 'Open one address in your tailnet for pages from this computer', 'port 8444'],
+    ['on', [8444], [8445, 8446, 8447], 'Open three more addresses in your tailnet', 'ports 8445, 8446 and 8447'],
+    ['on', [8444, 8445, 8447], [8446], 'Open one more address in your tailnet', 'port 8446']
+  ])('%s with %j: the button says how many addresses it opens, and which', async (state, open, more, button, ports) => {
+    render({ 'remote:status': () => published(state, state === 'on', open, more) });
+    await vi.waitFor(() => expect(at('remote-pages-on')?.textContent?.trim()).toBe(button));
+    expect(host!.textContent).toContain(`for ${ports}. Each page`);
+    expect(host!.textContent?.includes('starts the web host again')).toBe(state === 'off');
+  });
+
+  it('says how many pages can be open, and offers nothing when all addresses are', async () => {
+    render({ 'remote:status': () => published('on', true, [8444, 8445, 8446, 8447]) });
+    await vi.waitFor(() => expect(at('remote-pages-state')?.textContent).toContain('up to 4 pages at once'));
+    expect(at('remote-pages-on')).toBeNull();
   });
 
   it('asks for nothing before the press, and shows what is on after a failure', async () => {

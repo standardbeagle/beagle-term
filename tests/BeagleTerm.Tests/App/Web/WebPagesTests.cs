@@ -883,6 +883,22 @@ public sealed class WebPagesTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AnAddressThatIsNotShared_GetsNoPage_UntilItIs()
+    {
+        await _relay.DisposeAsync();
+        await ServeAsync(s_names);
+        var shared = new HashSet<string> { "https://" + s_names[0], "https://" + s_names[2] };
+        _pages.IsShared = shared.Contains;
+        var (session, _) = SignIn();
+        Assert.Equal("https://" + s_names[0], _pages.Open(session, "ssh:other", _devPort, "/").Address);
+        Assert.Equal("https://" + s_names[2], _pages.Open(session, "ssh:other", 3000, "/").Address);
+        shared.Add("https://" + s_names[1]);
+        Assert.Equal("https://" + s_names[1], _pages.Open(session, "ssh:other", 3001, "/").Address);
+        shared.Clear();
+        Assert.Equal("closed", _pages.Open(session, "ssh:other", 3002, "/").Error);
+    }
+
+    [Fact]
     public async Task WhichAddressAServerHad_IsKnownAfterARestart_AndGoesWithThePhone()
     {
         using var dir = TestTempDir.Create("pageplaces");

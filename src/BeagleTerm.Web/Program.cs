@@ -2,7 +2,7 @@ namespace BeagleTerm.Web;
 
 /// <summary>
 /// <c>beagle-web [--port N] [--allow-host name[:port]]... [--wwwroot dir] [--instance name]
-/// [--pages-host name:port] [--pages-port N]</c>. Exit codes:
+/// [--pages-host name:port]... [--pages-port N]</c>. Exit codes:
 /// 0 stopped, 1 could not start (bad argument, port taken), 2 another web host holds this instance's lock. The
 /// app's <c>WebHostLauncher</c> and <c>bctl web</c> read these.
 /// <para>
@@ -29,7 +29,8 @@ internal static class Program
 
         var hosts = new List<string>();
         int? port = null;
-        string? wwwroot = null, pagesHost = null;
+        string? wwwroot = null;
+        var pagesHosts = new List<string>();
         var pagesPort = WebHostOptions.DefaultPagesPort;
         for (var i = 0; i < args.Length; i++)
         {
@@ -39,7 +40,7 @@ internal static class Program
                 case "--serve": break;   // tolerated: the app forwards its own command line
                 case "--allow-host" when value is not null: hosts.Add(value); i++; break;
                 case "--port" when int.TryParse(value, out var p) && p is > 0 and <= 65535: port = p; i++; break;
-                case "--pages-host" when value is not null: pagesHost = value; i++; break;
+                case "--pages-host" when value is not null: pagesHosts.Add(value); i++; break;
                 case "--pages-port" when int.TryParse(value, out var q) && q is > 0 and <= 65535: pagesPort = q; i++; break;
                 case "--wwwroot" when value is not null: wwwroot = value; i++; break;
                 case "--instance" when !string.IsNullOrWhiteSpace(value):
@@ -57,9 +58,10 @@ internal static class Program
         try
         {
             options = new WebHostOptions(port ?? WebHostOptions.DefaultPort, hosts,
-                wwwroot ?? Path.Combine(AppContext.BaseDirectory, "wwwroot"), pagesHost, pagesPort);
+                wwwroot ?? Path.Combine(AppContext.BaseDirectory, "wwwroot"), pagesHosts.FirstOrDefault(), pagesPort, [.. pagesHosts.Skip(1)]);
             _ = new WebRequestPolicy(() => 0, hosts);   // a bad --allow-host: say which, never start
-            if (pagesHost is not null) WebPageRelay.CheckHost(pagesHost, hosts);
+            foreach (var pagesHost in pagesHosts) WebPageRelay.CheckHost(pagesHost, hosts);
+            if (pagesHosts.Distinct(StringComparer.OrdinalIgnoreCase).Count() != pagesHosts.Count) throw new ArgumentException("--pages-host names the same address twice");
         }
         catch (ArgumentException ex)
         {
