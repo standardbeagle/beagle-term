@@ -116,9 +116,21 @@ describe('buildMobileInbox', () => {
     expect(keys({ cleared: true, readAt: iso(1) }, 'Overwrite it?')).toEqual(['term:p-claude']);
   });
 
+  it('a cleared question hides nothing its terminal asks later', () => {
+    const waiting = act({ processId: 'p-claude', state: 'needs-input', evidence: 'Overwrite it?', attention: { ask: 6, cleared: false, ignored: false } });
+    expect(build([asked({ readAt: iso(1), cleared: true })], [waiting]).needs.map((r) => r.key)).toEqual(['term:p-claude']);
+  });
+
   it('lists what the daemon says needs the user, whatever kind of post it is', () => {
     expect(build([post({ kind: 'update', needsYou: true })]).needs).toHaveLength(1);
     expect(build([post({ kind: 'action', needsYou: false })]).needs).toEqual([]);
+  });
+
+  it('an agent that waits on a post that asks nothing is listed by its terminal', () => {
+    const task = post({ kind: 'action', title: 'Sign in to GitHub', replyable: true, answerable: true, waits: 'new', needsYou: false });
+    const waiting = act({ processId: 'p-claude', state: 'needs-input', evidence: 'Waiting for your answer: Sign in to GitHub' });
+    expect(build([task], [waiting]).needs.map((r) => r.key)).toEqual(['term:p-claude']);
+    expect(build([{ ...task, title: 'Signed in?', needsYou: true }], [{ ...waiting, evidence: 'Waiting for your answer: Signed in?' }]).needs.map((r) => r.key)).toEqual(['post:n-1']);
   });
 
   it('knows its terminal\'s wait for a question from another one', () => {
@@ -203,16 +215,17 @@ describe('buildMobileInbox', () => {
 });
 
 describe('postNeedsYou / postIsDone', () => {
-  it('an unread call to act needs you; read, it does not', () => {
-    expect(postNeedsYou(post({ kind: 'action' }))).toBe(true);
-    expect(postNeedsYou(post({ kind: 'action', readAt: iso(1) }))).toBe(false);
+  it('an unread decision needs you; read, it does not; wanting something done without asking never does', () => {
+    expect(postNeedsYou(post({ kind: 'action', demand: 'decide' }))).toBe(true);
+    expect(postNeedsYou(post({ kind: 'action', demand: 'decide', readAt: iso(1) }))).toBe(false);
+    expect(postNeedsYou(post({ kind: 'action' }))).toBe(false);
     expect(postNeedsYou(post({ kind: 'update' }))).toBe(false);
   });
 
-  it('a question or call to act that was only opened, on any device, still needs you; what informs does not', () => {
+  it('a question or decision that was only opened, on any device, still needs you; what informs does not', () => {
     const opened = { readAt: iso(1), cleared: false };
     expect(postNeedsYou(asked(opened))).toBe(true);
-    expect(postNeedsYou(post({ kind: 'action', ...opened }))).toBe(true);
+    expect(postNeedsYou(post({ kind: 'action', demand: 'decide', ...opened }))).toBe(true);
     expect(postNeedsYou(post({ kind: 'update', readAt: iso(1), cleared: true }))).toBe(false);
     const [row] = build([asked(opened)]).needs;
     expect([dismissible(row), clearsByReading(row)]).toEqual([true, true]);
@@ -220,7 +233,7 @@ describe('postNeedsYou / postIsDone', () => {
   });
 
   it('a question cleared on any surface leaves Needs you unanswered, and stays findable and answerable', () => {
-    const cleared = asked({ readAt: iso(1) });
+    const cleared = asked({ readAt: iso(1), cleared: true });
     expect([postNeedsYou(asked()), postNeedsYou(cleared)]).toEqual([true, false]);
     expect([postIsDone(cleared), postIsNotice(cleared), questionWaits(cleared)]).toEqual([false, true, true]);
     // Its terminal stays marked until it is answered, with nothing moving (question-waits.kdl); the push follows `readAt` (PushNotifierTests).
@@ -372,8 +385,8 @@ describe('a project’s messages (the project sheet)', () => {
   it('lists the project’s notices read and unread, as the desktop’s project queue does', () => {
     const unread = status('s1', { updatedAt: iso(10_000) });
     const read = status('s2', { readAt: iso(5_000), updatedAt: iso(20_000) });
-    const act = post({ id: 'a1', kind: 'action', title: 'Sign in' });
-    const actRead = post({ id: 'a2', kind: 'action', readAt: iso(1_000) });
+    const act = post({ id: 'a1', kind: 'action', demand: 'decide', title: 'Sign in' });
+    const actRead = post({ id: 'a2', kind: 'action', demand: 'decide', readAt: iso(1_000) });
     const elsewhere = status('s3', { projectKey: 'repo:other' });
     const dismissed = status('s4', { dismissedAt: iso(1_000) });
     const all = [unread, read, act, actRead, elsewhere, dismissed];

@@ -2,7 +2,7 @@
  * What the window's one panel lists (NoticeColumn): every question in the order the round answers them, then what is to be read,
  * newest first. Also which arrivals open the panel by themselves. Pure: the stores hand in what they hold.
  */
-import { needsYou, noticeHeadline, postSection, type Post } from '$lib/stores/post-model';
+import { noticeHeadline, postSection, type Post } from '$lib/stores/post-model';
 import { postItemKey } from '$lib/stores/notice-column.svelte';
 import { INTERVIEW_APP, readInterview } from '$lib/components/surfaces/interview/interview-model';
 import type { Surface } from '$lib/stores/surfaces.svelte';
@@ -41,9 +41,8 @@ function askingWhat(data: Record<string, unknown> | null | undefined, page: bool
 const pageOf = (s: { kind: string; data: Record<string, unknown> | null } | null | undefined) =>
   s?.kind === 'frame' && (s.data?.app !== INTERVIEW_APP || s.data.report === true);
 
-function postItem(p: Post): PanelItem {
+function postItem(p: Post, asks: boolean): PanelItem {
   const paged = p.hasHtml || !!p.page || pageOf(p.surface);
-  const asks = needsYou(p);
   const what = asks && p.answerable ? askingWhat(p.surface?.data, paged) : paged ? 'page' : 'to read';
   return {
     key: postItemKey(p), kind: 'post', asks, title: noticeHeadline(p),
@@ -71,7 +70,7 @@ export const wantsUser = (i: PanelItem): boolean => i.asks || (i.kind === 'post'
 /** `keep`: what the user looked at since the panel opened stays in the list, read or answered, so nothing moves away under them. */
 export function panelItems(asking: readonly QuestionItem[], posts: readonly Post[], keep: (key: string) => boolean): PanelItem[] {
   const out: PanelItem[] = asking.map((q): PanelItem => {
-    if (q.kind === 'post') return postItem(q.post);
+    if (q.kind === 'post') return postItem(q.post, true);
     const row = { key: q.key, title: q.title, since: q.since };
     if (q.kind === 'surface') {
       const paged = pageOf(q.surface);
@@ -84,7 +83,7 @@ export function panelItems(asking: readonly QuestionItem[], posts: readonly Post
   const listed = new Set(out.map((i) => i.key));
   for (const p of posts) {
     const key = postItemKey(p);
-    if (!listed.has(key) && ((unread(p) && postSection(p) !== null) || keep(key))) out.push(postItem(p));
+    if (!listed.has(key) && ((unread(p) && postSection(p) !== null) || keep(key))) out.push(postItem(p, false));
   }
   return out;
 }

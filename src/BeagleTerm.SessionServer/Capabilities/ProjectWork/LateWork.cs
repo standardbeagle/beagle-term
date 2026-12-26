@@ -4,7 +4,7 @@ using BeagleTerm.SessionServer.Backlog;
 namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 
 /// <summary>
-/// Whether work is late: past its own date where it has one, else open longer than eight in ten of what the repository
+/// Whether work is late: past its goal's day or its milestone's where it has one, else open longer than eight in ten of what the repository
 /// merged before took (<see cref="FinishTimes.Usual"/>). Time it waited for the user counts in both, for this piece as for
 /// the merged ones, and is said beside the verdict. Too little to compare with is an answer, not a guess.
 /// </summary>
@@ -30,8 +30,8 @@ internal static class LateWork
             var start = p.PullRequests.Count > 0 ? p.Finish?.StartedAt : own?.At;
             // A clock that was off says nothing.
             if (start > now) start = null;
-            var late = Of(p.PullRequests.SelectMany(x => closes.GetValueOrDefault(x.Number) ?? []), start, own is { Unread: true }, usual, github.ReadAt is not null, zone, now);
-            return p with { Late = late with { WaitedMs = Waited(p, waited, start, now), OfThoseRead = p.IssuesMore } };
+            var late = Of(p.Goal, p.PullRequests.SelectMany(x => closes.GetValueOrDefault(x.Number) ?? []), start, own is { Unread: true }, usual, github.ReadAt is not null, zone, now);
+            return p with { Late = late with { WaitedMs = Waited(p, waited, start, now), OfThoseRead = p.IssuesMore && late.Goal is null } };
         }).ToList();
     }
 
@@ -39,13 +39,20 @@ internal static class LateWork
     internal static IReadOnlyDictionary<string, long> MergedBranches(GitHubWork github) =>
         github.Merged.Where(m => !m.FromFork).GroupBy(m => m.Branch, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Max(m => m.MergedAt), StringComparer.Ordinal);
 
-    private static bool IsNotBegun(WorkPiece piece) => piece.Terminals.Count == 0 && piece.Backlog.Count > 0 && piece.Backlog.All(i => i.State == BacklogStates.Queued);
+    private static bool IsNotBegun(WorkPiece piece) => piece.Terminals.Count == 0 && piece.Backlog.Count > 0 && piece.Backlog.All(i => i.State is BacklogStates.Queued or BacklogStates.Entered or BacklogStates.Ready);
 
-    private static WorkLate Of(IEnumerable<GitHubIssueRef> closes, long? startedAt, bool unread, UsualTime? usual, bool mergedRead, TimeZoneInfo zone, long now)
+    private static WorkLate Of(WorkGoal? goal, IEnumerable<GitHubIssueRef> closes, long? startedAt, bool unread, UsualTime? usual, bool mergedRead, TimeZoneInfo zone, long now)
     {
+        // The day the user set comes before the one GitHub has. A goal that is reached holds nothing to its day any more.
+        if (goal is { State: GoalStates.Open } && GoalRules.Day(goal.DueOn) is { } day)
+        {
+            var over = EndOf(day, zone);
+            return new WorkLate(now >= over ? WorkLateStates.Late : WorkLateStates.InTime, WorkLateBases.Date, over, Goal: goal.Title);
+        }
         if (closes.Where(i => i.DueAt is not null).MinBy(i => i.DueAt) is { DueAt: { } due } issue)
         {
-            var over = EndOfDay(due, zone);
+            // GitHub keeps a milestone's date as an instant early on that day, in UTC.
+            var over = EndOf(DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(due).UtcDateTime), zone);
             return new WorkLate(now >= over ? WorkLateStates.Late : WorkLateStates.InTime, WorkLateBases.Date, over, Milestone: issue.Milestone);
         }
         if (usual is null) return new WorkLate(WorkLateStates.NoBasis, Missing: mergedRead ? WorkLateGaps.TooFewMerged : WorkLateGaps.MergedNotRead);
@@ -54,11 +61,9 @@ internal static class LateWork
         return new WorkLate(now > limit ? WorkLateStates.Late : WorkLateStates.InTime, WorkLateBases.Usual, limit, usual.Samples);
     }
 
-    /// <summary>GitHub keeps a milestone's date as an instant early on that day, in UTC. The day itself is still in time.</summary>
-    private static long EndOfDay(long dueAt, TimeZoneInfo zone)
+    /// <summary>When a day is over in <paramref name="zone"/>, epoch ms. The day itself is still in time.</summary>
+    internal static long EndOf(DateOnly day, TimeZoneInfo zone)
     {
-        // Midnight in the reader's zone, not in UTC: a time marked as UTC takes no other offset.
-        var day = DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(dueAt).UtcDateTime);
         // The last day there is has no next one.
         if (day == DateOnly.MaxValue) return DateTimeOffset.MaxValue.ToUnixTimeMilliseconds();
         var next = day.AddDays(1).ToDateTime(TimeOnly.MinValue);

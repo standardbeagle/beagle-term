@@ -44,6 +44,9 @@ function fakeTransport(handlers: Record<string, Handler>) {
   };
 }
 
+type Store = ReturnType<typeof createMobileInbox>;
+type PostRow = Extract<Store['inbox']['needs'][number], { kind: 'post' }>;
+
 const ok = <T,>(value: T): RpcOutcome<T> => ({ ok: true, value });
 const NOW = Date.parse('2026-12-06T12:00:00Z');
 
@@ -316,7 +319,8 @@ describe('mobile inbox store', () => {
   });
 
   it('drops the words typed for a post that was removed, or posted again under the same id', async () => {
-    const t = fakeTransport({ 'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }) });
+    let post = askPost();
+    const t = fakeTransport({ 'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [post] }) });
     const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
     store.start();
     await settle();
@@ -326,6 +330,12 @@ describe('mobile inbox store', () => {
     t.emit('post:changed', { sessionManagerId: 'sm-1', post: askPost({ updatedAt: at(1), readAt: at(1) }) });
     expect(store.draft('post:n-ask')).toBe('until six');
     t.emit('post:changed', { sessionManagerId: 'sm-1', post: askPost({ postedAt: at(2), updatedAt: at(2) }) });
+    expect(store.draft('post:n-ask')).toBe('');
+
+    // The same where the page learns of it only from a fresh listing.
+    store.setDraft('post:n-ask', 'until half past');
+    post = askPost({ postedAt: at(3), updatedAt: at(3) });
+    await store.refresh();
     expect(store.draft('post:n-ask')).toBe('');
 
     store.setDraft('post:n-ask', 'until seven');
@@ -770,7 +780,7 @@ describe('clearing the inbox from the phone', () => {
   });
 
   it('a notice that only informed is deleted locally once dismissed (post:removed confirms it)', async () => {
-    const notice = { id: 'n-act', projectKey: 'repo:demo', projectName: 'demo', kind: 'action', title: 'Sign in', state: 'open',
+    const notice = { id: 'n-act', projectKey: 'repo:demo', projectName: 'demo', kind: 'action', demand: 'decide', title: 'Sign in', state: 'open',
       createdAt: new Date(NOW - 1000).toISOString(), updatedAt: new Date(NOW - 1000).toISOString(), from: { processId: 'p-1' } };
     const t = fakeTransport({
       'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [notice] }),
@@ -989,6 +999,87 @@ describe('swipe to clear, with Undo', () => {
     expect(t.sent.find((s) => s.method === 'post:read')?.payload).toEqual({ sessionManagerId: 'sm-1', ids: ['n-ask'], clear: true });
     expect(store.pending).toEqual([]);
     expect(store.inbox.needs).toEqual([]);
+    store.stop();
+  });
+
+  it('a question asked anew while Undo is offered is not cleared with the one before, and shows once Undo has passed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const at = new Date(NOW + 1).toISOString();
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }),
+      'post:read': (p) => ok({ ids: p.ids })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await vi.advanceTimersByTimeAsync(0);
+    store.swipeClear(store.inbox.needs[0]);
+    t.emit('post:changed', { sessionManagerId: 'sm-1', post: askPost({ title: 'And now?', postedAt: at, updatedAt: at }) });
+    await vi.advanceTimersByTimeAsync(UNDO_MS + 10);
+    expect(t.sent.filter((s) => s.method === 'post:read')).toEqual([]);
+    expect(store.pending).toEqual([]);
+    expect(store.inbox.needs.map((r) => (r as PostRow).post.title)).toEqual(['And now?']);
+    store.stop();
+  });
+
+  it('what was cleared stays away where the daemon says only that it was read, and comes back when it is asked anew', async () => {
+    const at = (ms: number) => new Date(NOW + ms).toISOString();
+    let post = askPost();
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [post] }),
+      'post:read': (p) => ok({ ids: p.ids })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    expect(await store.clearAll(store.inbox.needs)).toBeNull();
+    expect(store.inbox.needs).toEqual([]);
+
+    post = askPost({ readAt: at(1), updatedAt: at(1) });
+    t.emit('post:changed', { sessionManagerId: 'sm-1', post });
+    expect(store.inbox.needs).toEqual([]);
+    await store.refresh();
+    expect(store.inbox.needs).toEqual([]);
+
+    t.emit('post:changed', { sessionManagerId: 'sm-1', post: askPost({ postedAt: at(2), updatedAt: at(2) }) });
+    expect(store.inbox.needs.map((r) => r.key)).toEqual(['post:n-ask']);
+    store.stop();
+  });
+
+  it('"Got it" on a call to act that takes a reply holds where the daemon says only that it was read', async () => {
+    const act = (over: Record<string, unknown> = {}) => askPost({ kind: 'action', surface: null, replyable: true, ...over });
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [act()] }),
+      'post:read': (p) => ok({ ids: p.ids })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    const [row] = store.inbox.needs;
+    expect(await store.markRead((row as Extract<typeof row, { kind: 'post' }>).post)).toBeNull();
+    const at = new Date(NOW + 1).toISOString();
+    t.emit('post:changed', { sessionManagerId: 'sm-1', post: act({ readAt: at, updatedAt: at }) });
+    expect(store.inbox.needs).toEqual([]);
+    store.stop();
+  });
+
+  it.each([
+    ['cleared', 'post:read', {}, (s: Store) => s.clearAll(s.inbox.needs)],
+    ['marked with "Got it"', 'post:read', { kind: 'action', surface: null, replyable: true }, (s: Store) => s.markRead((s.inbox.needs[0] as PostRow).post)]
+  ] as const)('a question asked anew while its host answers stays, when the one before is %s', async (_name, method, over, press) => {
+    const at = new Date(NOW + 1).toISOString();
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost(over)] }),
+      [method]: (p) => {
+        t.emit('post:changed', { sessionManagerId: 'sm-1', post: askPost({ ...over, title: 'And now?', postedAt: at, updatedAt: at }) });
+        return ok({ ids: p.ids });
+      }
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    expect(await press(store)).toBeNull();
+    expect(t.sent.filter((s) => s.method === method)).toHaveLength(1);
+    expect(store.inbox.needs.map((r) => (r as PostRow).post.title)).toEqual(['And now?']);
     store.stop();
   });
 

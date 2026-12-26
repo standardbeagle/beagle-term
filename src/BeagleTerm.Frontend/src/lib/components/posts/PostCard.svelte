@@ -19,7 +19,7 @@
    * charts, trees and math, sanitized).
    */
   import When from '$lib/components/When.svelte';
-  import { posts, inQueue, type Post } from '$lib/stores/posts.svelte';
+  import { posts, inQueue, putsQuestion, type Post } from '$lib/stores/posts.svelte';
   import { cardDrafts, draftKeyOf } from '$lib/stores/post-drafts';
   import { surfaces } from '$lib/stores/surfaces.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
@@ -364,7 +364,7 @@
           onclick={(e) => void pressAction(e.currentTarget, a.id, a.effect)}
         >{pressingId === a.id ? 'Sending…' : a.label}</button>
       {/each}
-      {#if open && onMarkRead && !post.answerable}
+      {#if open && onMarkRead && !putsQuestion(post)}
         <button type="button" class="link" data-testid="post-mark-read" title="Mark read and go to the next message"
           onclick={() => onMarkRead()}>Mark read</button>
       {:else if open && !post.cleared}

@@ -38,7 +38,7 @@
    * notice, Esc to close the column (as its ×: it never answers or dismisses), ? for the list.
    */
   import { onMount, setContext, tick, untrack } from 'svelte';
-  import { notices, posts, inQueue, asks, type NoticeGoneReason, type Post } from '$lib/stores/posts.svelte';
+  import { notices, posts, inQueue, asks, putsQuestion, type NoticeGoneReason, type Post } from '$lib/stores/posts.svelte';
   import { questionsStore } from '$lib/stores/questions.svelte';
   import { surfaces } from '$lib/stores/surfaces.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
@@ -51,9 +51,7 @@
   import PanelActs from '$lib/components/posts/PanelActs.svelte';
   import { actLabel } from '$lib/components/rail/InboxLens.svelte';
   import { attentionAct, attentionWords } from '$lib/utils/plan-overview';
-  import type { PlanAttentionItem } from '$lib/utils/project-plan';
-  import { openPlanItem } from '$lib/stores/plan-item-open';
-  import { openAttention } from '$lib/stores/plan-open';
+  import { openWait } from '$lib/stores/plan-open';
   import { given } from '$lib/stores/given.svelte';
   import {
     noticeColumn, NOTICE_COLUMN_MIN_WIDTH, postItemKey, surfaceItemKey
@@ -200,7 +198,8 @@
   /** What is on screen asks and can still be answered: its key, and what it is to someone about to press. */
   const askingKey = $derived(live?.answerable ? postItemKey(live) : other?.key ?? null);
   const shownAs = $derived(live ? askedAs(live) : otherSurface ? surfaceAskedAs(otherSurface) : other?.key ?? '');
-  const asking = $derived(askingKey !== null);
+  /** It puts a question. A message that wants something done and takes a reply is one to read: Mark read, not Skip. */
+  const asking = $derived(live ? putsQuestion(live) : askingKey !== null);
   /**
    * The answer given here has not arrived: it waits for its computer (and can be taken back), or came too late.
    * The column stays on it, or the user would never read how it ended. Dismissing the question after that is
@@ -473,15 +472,10 @@
     if (otherSurface) error = await surfaces.dismiss(otherSurface);
   }
 
-  async function openListed(item: PlanAttentionItem) {
-    const why = attentionAct(item).act === 'item' ? openPlanItem(item) : await openAttention(item);
-    if (why) error = why;
-  }
-
   /** To where the question is asked: its terminal, its dialog, or the backlog item whose plan asks. The panel stays, and the keyboard goes there. */
   function goTo() {
     if (other?.kind === 'listed') {
-      void openListed(other.item);
+      void openWait(other.item).then((why) => { if (why) error = why; });
       return;
     }
     const act = other && (other.kind === 'request' || other.kind === 'thread') ? other.entry.act ?? other.entry.open : null;

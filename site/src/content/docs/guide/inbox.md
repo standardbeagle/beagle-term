@@ -36,8 +36,8 @@ The same session-server state drives six places:
 - **The count of what needs you.** While any question, interview, permission prompt, host request, or terminal waiting at a prompt is open on any host, the status bar shows how many are open. Hover over it to see each one; click it to go to the next one waiting, oldest first.
 - **The question panel.** A new question opens the panel by itself. It never takes the keyboard, so you can go on typing. While the panel is closed and something waits, a tab on the window's edge says how many (**2 need you**); click it to open the panel.
 - **The Inbox.** The Inbox in the left sidebar groups live work into these sections:
-  - **Needs you:** questions, agents that ended their turn on a question, permission prompts, consent requests, and host issues. The status bar and the question panel show the same number. A chat permission prompt is listed with **Open**, which takes you to the chat panel to answer it.
-  - **To review:** other finished turns and unread notices.
+  - **Needs you:** everything that waits for you on any connected host, longest waiting first: questions, permission prompts, consent requests, questions in a plan, and terminals on desktops you have closed. The number on the Inbox tab, the status bar, the question panel, the Projects pages and `Ctrl+Alt+J` all go by this list. A chat permission prompt is listed with **Open the chat**, which takes you to the chat panel to answer it. The **X** on a card puts it away without an answer: what asked keeps waiting. A question in a plan, or a terminal on a desktop you have closed, is hidden in this window only: a line below the list says how many are hidden and still open, with **Show again**. Asked anew, it shows by itself.
+  - **To review:** finished turns, unread notices, and messages that want something done but ask you nothing.
   - **Working:** work in flight.
   - **No status:** agents that have not said whether they are working or done.
   - **Ignored:** terminals whose requests for attention you have muted. You can turn notifications for them back on here.

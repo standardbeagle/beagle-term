@@ -174,14 +174,16 @@ internal static class HandoverPolicy
         WebDeviceRpcHandler.HostRegister, WebDeviceRpcHandler.HostList, WebDeviceRpcHandler.HostCall, WebDeviceRpcHandler.HostReply,
         // Files and repositories of the host, which are on disk once written.
         "file.write", "http.send", "http.request", "secret.backup.now", "secret.backup.hook.test",
+        "goal.create", "goal.edit", "goal.delete", "goal.restore", "goal.link", "goal.unlink", "goal.merge", "goal.suggest", "goal.take", "goal.refuse",
         // Reads.
         "template.list", "shell.list",
         "acp.list", "acp.agents", "acp.reviewRules", "acp.terminalRead", "ai.list", "copilot.transcript",
         "msg.waiting", "msg.status", "events.query", "check.list", "check.get", "status.list",
         "action.list", "action.get",
         "notice.list", "notice.get", "notice.owner", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",
-        "desktop.list", "desktop.resolve", "backlog.list", "backlog.plan", "backlog.sources",
+        "desktop.list", "desktop.resolve", "backlog.list", "backlog.plan", "backlog.fit", "backlog.sources",
         "project.identify", "project.list", "project.config", "project.summary", "project.work", "project.attention", "project.overview", "machines.outlook", "accounts.outlook",
+        "project.goals", "goal.records", "goal.history",
         "provenance.of", "provenance.describe", "provenance.bySocket", "smartcd.lookup",
         "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential", "secret.leasesFor",
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",

@@ -19,7 +19,7 @@
  */
 import { readAttention, shownState, shownWhy, type AskAttention } from '$lib/utils/ask-attention';
 import { promptIdOf } from './console-prompt';
-import { asks, isCurrent, needsYou, waitedForAs, type Post } from '$lib/stores/post-model';
+import { asks, asksUser, isCurrent, needsYou, waitedForAs, type Post } from '$lib/stores/post-model';
 import { unreadOf } from '$lib/utils/unread-messages';
 import type { Quiet } from '$lib/utils/activity-state';
 import { noStatusWord, readWhy, type ActivityWhy } from '$lib/utils/activity-why';
@@ -299,8 +299,8 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
   // Terminals with a question listed: a turn that ended on a question too asked the same thing twice.
   const asking = new Set<string>();
   // Every question still open, put away or not: its terminal's wait for the answer is the same ask. What the terminal asks
-  // besides keeps its own row.
-  const open = input.posts.filter((p) => p.waits !== 'none' && p.dismissedAt === null);
+  // besides keeps its own row, and so does the wait of an agent whose post asks nothing: that post is not listed.
+  const open = input.posts.filter((p) => p.waits !== 'none' && p.dismissedAt === null && (postNeedsYou(p) || asksUser(p) || p.answerWaits));
   for (const c of input.consents ?? []) {
     needs.push({ kind: 'consent', key: consentKey(c), section: 'needs', at: c.since, consent: c });
     held.add(c.ownerProcessId);

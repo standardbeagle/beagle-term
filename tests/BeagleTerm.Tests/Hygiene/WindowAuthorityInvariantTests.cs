@@ -40,12 +40,16 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "backlog.answerPlan: the user's answer to a plan's question, from the desktop or a phone that may start agents"),
         [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else await AnswerAsync(client, request, () => With(Service.AskForPlan(id, client.IsWindow)), ct);"] =
             (Needs.Any, "backlog.planNow: an agent must not plan the user's open question or hold away; the user's phone may"),
-        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else await AnswerAsync(client, request, () => With(Service.SetHeld(id, held.GetBoolean(), client.IsWindow)), ct);"] =
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::var (outcome, item) = move is null ? Service.SetHeld(id, held.GetBoolean(), client.IsWindow)"] =
             (Needs.Any, "backlog.hold: what the user held back, only the user lets go on, from the desktop or a phone that may start agents"),
         [Ss + "Backlog/BacklogRpcHandler.cs::if (!client.IsWindow)"] =
             (Needs.Any, "backlog.choseHost: what the Add form opens with next time is the user's choice, not an agent's"),
-        [Ss + "Backlog/BacklogRpcHandler.cs::if (client.IsWindow)"] =
+        [Ss + "Backlog/BacklogRpcHandler.cs::if (client.IsWindow && !moved)"] =
             (Needs.Any, "backlog.add: only what the user queued is kept as the form's last choice"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::if (!client.IsWindow || Pairs(given, \"question\", \"answer\", BacklogService.MaxAnswers, BacklogService.MaxAnswerText) is not { } pairs)"] =
+            (Needs.Any, "backlog.add: only the window passes on what the user answered on the host an item comes from"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::source ?? new BacklogSource(\"client\", null, null), held, client.IsWindow && !agentsHold, answers,"] =
+            (Needs.Any, "backlog.add: whose hold it is, so that an agent can't let go on what the user held back"),
         [Ss + "Backlog/BacklogRpcHandler.cs::var (outcome, item) = Service.Update(id, priority, title, prompt, client.IsWindow);"] =
             (Needs.Any, "backlog.update: an agent must not drop the user's open question with another task"),
         // ---- local window only ------------------------------------------------------------------
@@ -125,6 +129,9 @@ public class WindowAuthorityInvariantTests
         [Ss + "AcpRpcHandler.cs::var callerIsUser = client.IsLocalWindow && request.GetParam(\"openedByCaller\") is not { ValueKind: JsonValueKind.True };"] =
             (Needs.Local, "acp.create: a chat starts at Allow all (typed, requested or remembered) only when the user opens it at the computer: " +
                           "a phone needs no Full terminal scope to start a chat, and needs it for Allow all"),
+        [Ss + "Capabilities/ProjectWork/ProjectGoalRpcHandler.cs::if (!CallerIdentity.Of(client, request).IsLocalWindow)"] =
+            (Needs.Local, "goal.*: the user's goals and what they put under them are changed in the window on their computer, which carries them " +
+                          "to every host (goal.merge); a phone's gate lets none of it through, and an agent suggests"),
         // ---- any window, remote included --------------------------------------------------------
         [Ss + "DesktopRpcHandler.cs::&& !client.IsWindow"] =
             (Needs.Any, "desktop.shutdown: what another client cannot finish is handed to a window; a window's own request " +

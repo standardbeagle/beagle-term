@@ -357,6 +357,12 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         };
         _desktopBackend = desktopBackend;
         if (hostLinks is not null) desktopBackend.Follow(_services.BridgeManagers);
+        // The user's goals are brought from host to host here, whatever page is open. The web host's devices change none.
+        if (!_options.RemoteWindow)
+        {
+            _goalCarrier = new GoalCarrier(() => _dispatcher.Sender.Send("goal:changed", new Dictionary<string, object?>()));
+            _goalCarrier.Follow(_services.BridgeManagers);
+        }
         // How long a host that went away is worth probing: as long as a session or a desktop here uses it. The web
         // host is not told: its own watch (RemoteHostWatch) keeps asking.
         if (!_options.RemoteWindow)
@@ -406,6 +412,10 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             new ProjectSummaryMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window },
             // The planning pages: projects, work, machines, accounts and the line of work of every connected host.
             new ProjectPlanMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
+            // The user's goals: read from every host, changed on one and carried to the others.
+            new ProjectGoalMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window, Carrier = _goalCarrier },
+            // Which host takes one more agent best, and an item that goes to another host.
+            new BacklogHostMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
             _processHandler,
             // W5: a paired phone's terminal view and input (screen:*, msg:send); the web host's gate decides who may send them.
             _screenHandler = new ScreenHandler(_dispatcher.Sender, runtimeResolver, _sessionTransportRegistry,
@@ -758,6 +768,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
 
         _remoteHosts?.Dispose();
         _phoneCourier?.Dispose();
+        _goalCarrier?.Dispose();
         _retirement.Dispose();
         _secretBroker?.Dispose();
         _windowGrants?.Dispose();
@@ -807,6 +818,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
     private TerminalExecutionHandler _terminalHandler = null!;
     private DaemonDesktopBackend? _desktopBackend;
     private RemoteAccess.RemoteHostWatch? _remoteHosts;
+    /// <summary>Null in the web host.</summary>
+    private GoalCarrier? _goalCarrier;
     /// <summary>The web host's courier; null in the window, whose desktop backend has its own.</summary>
     private RemoteAccess.PhoneCourier? _phoneCourier;
     private SmHandler _smHandler = null!;

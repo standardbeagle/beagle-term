@@ -444,7 +444,7 @@ describe('MobileApp', () => {
   });
 
   it('shows the words of a reply its terminal ended before hearing, and how the notice closed', async () => {
-    const notice = { ...asked, kind: 'action', title: 'Over its booking', surface: undefined, replyable: true };
+    const notice = { ...asked, kind: 'action', demand: 'decide', title: 'Over its booking', surface: undefined, replyable: true };
     const at = new Date().toISOString();
     const t = transport({ kind: 'ready' }, [], {
       'post:list': () => ({ sessionManagerId: 'sm-1', posts: [notice] }),
@@ -663,7 +663,7 @@ describe('MobileApp', () => {
     const host = await render(transport({ kind: 'ready' }, sent));
     const dock = host.querySelector('[data-testid="mobile-dock"]')!;
     expect([...dock.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(
-      expect.arrayContaining([expect.stringContaining('Inbox'), 'Terminals', 'Settings'])
+      expect.arrayContaining([expect.stringContaining('Inbox'), 'Terminals', 'Projects', 'Settings'])
     );
     (dock.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(host.querySelector('[data-testid="mobile-terminals-by-project"]')).not.toBeNull());

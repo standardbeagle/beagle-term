@@ -97,6 +97,13 @@ public sealed class NeedsYouTests
         // Reading that something waits, or does not work, does not end it.
         foreach (var posts in new[] { store.List(), [.. store.List().Select(p => p with { ReadAt = Now })] })
             Assert.Equal(["outage", "permission"], Decide(posts).User.Split(' ').Order());
+
+        // Nor is it off the user's lists by being read, until they put it away: a window goes by that.
+        store.MarkRead(null, Post.HostProjectKey);
+        Assert.Equal(["outage", "permission"], Decide([.. store.List().Where(p => !store.Cleared(p))]).User.Split(' ').Order());
+        store.MarkRead(null, Post.HostProjectKey, clear: true);
+        Assert.DoesNotContain(store.List(), p => !store.Cleared(p));
+        Assert.Equal(("", ""), Decide(store.List()));
     }
 
     [Fact]
@@ -159,6 +166,25 @@ public sealed class NeedsYouTests
         Assert.Equal(("", ""), Decide(terminals: [At(inferred: InferredStatus.NeedsInput, putAway: true)]));
         Assert.Equal(("", ""), Decide(terminals: [At(state: "idle", said: "Shall I merge it?", putAway: true)]));
         Assert.Equal(("", ""), Decide([Note(ask: Choice) with { DismissedAt = Now }], [At(inferred: InferredStatus.Working)]));
+    }
+
+    [Fact]
+    public void ANotice_TheUserPutAway_WaitsNoLonger_NorDoesItsTerminalInItsPlace()
+    {
+        foreach (var n in new[] { Note(ask: Choice), Note(kind: "action", title: "Deploy it now?", actions: [Button]), Note(kind: "action", title: "The nightly crashed") })
+            Assert.Equal(("", ""), Decide([n with { ReadAt = Now, ClearedAt = Now }]));
+        Assert.Equal(("", ""), Decide([Note(ask: Choice) with { ReadAt = Now, ClearedAt = Now }], [At(state: "needs-input")]));
+        // What the terminal comes to ask later is another wait; what it waited for already is not.
+        var earlier = Note(ask: Choice) with { ReadAt = Now, ClearedAt = Now.AddMinutes(-5) };
+        Assert.Equal(("question", ""), Decide([earlier], [At(state: "idle", said: "Shall I merge it?")]));
+        Assert.Equal(("", ""), Decide([earlier with { ClearedAt = Now }], [At(state: "idle", said: "Shall I merge it?")]));
+        var since = new ActivityWhy.Why(ActivityWhy.NeedsYou, "Waiting on you", "Which branch?", null, Now, null);
+        Assert.Equal(("waiting", ""), Decide([earlier], [At(state: "needs-input", why: since)]));
+        // A guess read off the screen later may be of the same question, which still stands there.
+        Assert.Equal(("", ""), Decide([earlier], [At(inferred: InferredStatus.NeedsInput)]));
+        // A prompt on its screen is another wait.
+        var prompt = new PromptView("p", "Do you want to proceed?", [], []);
+        Assert.Equal(("permission", ""), Decide([Note(ask: Choice) with { ReadAt = Now, ClearedAt = Now }], [At(state: "needs-input", prompt: prompt)]));
     }
 
     [Fact]

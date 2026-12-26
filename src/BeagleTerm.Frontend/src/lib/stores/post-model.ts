@@ -97,11 +97,12 @@ function waitOfOldDaemon(r: Record<string, unknown>): PostWait {
 
 /**
  * This client's own act, shown before the daemon confirms it: opened, or with `clear` taken off the user's lists. Read, it still
- * waits; it only stops being new, and one that asks something stays listed (the daemon's `PostStore.Cleared`).
+ * waits; it only stops being new, and one that asks something stays listed (the daemon's `PostStore.Cleared`), as does an add-on
+ * that does not work.
  */
 export const asRead = <P extends Post>(p: P, at: string, clear = false): P =>
   ({
-    ...p, readAt: p.readAt ?? at, cleared: p.cleared || clear || !needsUser(p), waits: p.waits === 'new' ? 'seen' : p.waits,
+    ...p, readAt: p.readAt ?? at, cleared: p.cleared || clear || !(needsUser(p) || stillBroken(p)), waits: p.waits === 'new' ? 'seen' : p.waits,
     ...(clear ? { needsYou: false } : {})
   });
 
@@ -140,7 +141,8 @@ export interface Post {
   readAt: string | null;
   /**
    * Off the user's lists, the daemon's word (`PostStore.Cleared`): what only informs once it was read; what asks for an answer or
-   * an act not by being opened, only by the user's "Mark read" or "Clear". A daemon from before it said so: read.
+   * an act not by being opened, only by the user's "Mark read" or "Clear". A daemon from before it said so: read, and no
+   * question that still takes an answer.
    */
   cleared: boolean;
   /** Counted and listed as "Needs you", the daemon's word (`PostStore.NeedsYou`); absent from a daemon from before it said so. Read {@link needsYou}. */
@@ -288,7 +290,8 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     updatedAt: str(r.updatedAt) ?? str(r.createdAt) ?? '',
     postedAt: str(r.postedAt) ?? str(r.createdAt) ?? '',
     readAt: str(r.readAt),
-    cleared: typeof r.cleared === 'boolean' ? r.cleared : typeof r.readAt === 'string',
+    // A daemon from before it said so: a question that was only opened still waits, as in `waitOfOldDaemon`.
+    cleared: typeof r.cleared === 'boolean' ? r.cleared : typeof r.readAt === 'string' && r.answerable !== true,
     ...(typeof r.needsYou === 'boolean' ? { needsYou: r.needsYou } : {}),
     pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '', ...(str(pressed.said) ? { said: str(pressed.said)! } : {}) } : null,
     resolved: resolved && typeof resolved.reason === 'string'
@@ -310,6 +313,17 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     repo: objOf(r.repo),
     round: parseRound(r.round)
   };
+}
+
+/**
+ * A post as its host sent it, over the copy held. A daemon that does not say `cleared` would bring back what the user has just put
+ * away, with the echo of that very act; one posted anew is another question.
+ */
+export function parseOver(raw: unknown, hostKey: string, sessionManagerId: string, held: (id: string) => Post | undefined): Post | null {
+  const p = parsePost(raw, hostKey, sessionManagerId);
+  if (!p || p.cleared || p.readAt === null || typeof (raw as Record<string, unknown>).cleared === 'boolean') return p;
+  const before = held(p.id);
+  return before?.cleared && before.postedAt === p.postedAt ? { ...p, cleared: true } : p;
 }
 
 /** A post the user answers: by choosing, writing, or pressing one of its surface's actions. */
@@ -345,12 +359,45 @@ export const inQueue = (p: Post): boolean => p.dismissedAt === null;
 export const needsUser = (p: Post): boolean =>
   inQueue(p) && p.state === 'open' && p.resolved === null && !p.answerWaits && (p.answerable || (postSection(p) === 'needs' && p.pressed === null));
 
+const RESERVED = 'beagleterm.';
+/** A console that waits for input, an add-on that does not work, and something the daemon dropped once (`HostNotices.cs`). */
+const CONSOLE_PROMPT = 'beagleterm.server.prompt.';
+const ADDON_STATE = 'beagleterm.server.addon.state.';
+const SERVER_BUSY = 'beagleterm.server.busy.';
+/** An add-on that does not work: reading that mends nothing (the daemon's `PostStore.StillBroken`). */
+const stillBroken = (p: Post): boolean => inQueue(p) && p.state === 'open' && p.resolved === null && p.key?.startsWith(ADDON_STATE) === true;
+const endsAsking = (s: string | null | undefined): boolean => /[?？]$/.test(s?.trimEnd() ?? '');
+
 /**
- * Whether a post is one of the user's "Needs you" — the ONE rule behind that list and its count, in the window and on the phone.
- * The daemon says it; for one from before it did, the same rule from the facts it sent.
+ * Whether a post puts something to the user, as its daemon will say when it is asked (`NeedsYou.Of`): a question, one asked in
+ * plain words, a poster that says the choice is theirs, or BeagleTerm's own call to act. Wanting something done is not asking. It
+ * holds only until that daemon has answered, and on a host that keeps no such list. One put away still asks (`cleared` says so).
  */
-export const needsYou = (p: Post): boolean =>
-  !p.answerWaits && (p.needsYou ?? (needsUser(p) && !p.cleared && !((p.demand === 'outcome' || p.demand === 'ambient') && !p.question && !p.surface && !p.round)));
+export function asksUser(p: Post): boolean {
+  if (!inQueue(p) || p.state !== 'open' || p.resolved !== null || p.answerWaits) return false;
+  if (p.question !== null || p.surface !== null || p.round !== null) return p.answerable;
+  if (p.pressed !== null || p.answer !== null) return false;
+  const readAway = p.kind !== 'action' && p.readAt !== null;
+  if (p.key?.startsWith(RESERVED) || p.category?.startsWith(RESERVED)) {
+    // Taken back when the prompt or the fault is over, so these hold whether read or not.
+    if (p.key?.startsWith(CONSOLE_PROMPT) || p.key?.startsWith(ADDON_STATE)) return true;
+    return !p.key?.startsWith(SERVER_BUSY) && !readAway && postSection(p) === 'needs';
+  }
+  if (p.demand === 'ambient' || p.demand === 'outcome' || readAway) return false;
+  return p.demand === 'decide' || endsAsking(p.title) || endsAsking(p.summary) || endsAsking(p.body);
+}
+
+/**
+ * Whether a post asks the user and can still be answered, opened or not. A message that only wants something done takes a reply
+ * too (`answerable`), and is one to read: it opens nothing by itself and is no question to skip.
+ */
+export const putsQuestion = (p: Post): boolean => p.answerable && asksUser({ ...p, readAt: null });
+
+/**
+ * Whether a post is one of the user's "Needs you" where no host's list is read (the phone). Its daemon says it, by the rule that
+ * list is made with; for one from before it did, `asksUser`.
+ */
+export const needsYou = (p: Post): boolean => !p.answerWaits && (p.needsYou ?? (asksUser(p) && !p.cleared));
 
 /** What a post's terminal says it waits for while its agent waits for the answer (`waitsForAnswerTo`): the post, by its daemon's name for it. */
 export const waitedForAs = (p: Post): string => p.title ?? p.surface?.id ?? p.summary ?? 'a notice';
@@ -365,9 +412,8 @@ export const isCurrent = (p: Post): boolean => inQueue(p) && (p.readAt === null 
 export const asks = (p: Post): boolean => p.question !== null || p.surface !== null || p.round !== null || p.replyable;
 
 /**
- * Where the Inbox lists an unread post, from what it asks of the user: `ambient` nowhere (its queue and the
- * history only), `outcome` To review, `decide` / `blocked` Needs you. With no demand, its kind decides, as before:
- * `action` is Needs you, anything else To review.
+ * What an unread post is by its demand, else by its kind: `needs` wants something done (`decide`, `blocked`, kind `action`),
+ * `review` informs, null is ambient. Whether it is counted under "Needs you" is {@link needsYou}: only what asks the user is.
  */
 export function postSection(p: { kind: NoticeKind; demand: PostDemand | null }): 'needs' | 'review' | null {
   switch (p.demand) {

@@ -30,10 +30,11 @@ public sealed class WorkStagesTests
         BacklogItem[] items = item is null ? [] : [item];
         var pieces = WorkPieces.Build(github, new TrackedTasks("ok"),
             [.. live.Select(t => new PlacedTerminal(t, new RepoIdentity(RepoIdentityStates.Repo, "/w/web", "/w/web", branch)))], items, seen);
-        var (user, _) = NeedsYou.Decide(new([], [], [.. live.Select(t => new NeedsYou.Terminal(t, Web, PutAway: putAway))]), []);
+        var (user, _) = NeedsYou.Decide(new([], [], [.. live.Select(t => new NeedsYou.Terminal(t, Web, PutAway: putAway))],
+            [.. items.Where(i => i.Plan is { Questions.Count: > 0 })]), []);
         var piece = Assert.Single(WorkStages.With(pieces, github, items, live, user, Ms(Now)));
         // The state says that the user is asked exactly when the list of what needs them says so.
-        Assert.Equal(user.Any(i => piece.Terminals.Any(t => t.ProcessId == i.Owner?.ProcessId)), piece.Stage!.State == WorkStageStates.WaitsForUser);
+        Assert.Equal(user.Any(i => piece.Terminals.Any(t => t.ProcessId == i.Owner?.ProcessId) || piece.Backlog.Any(b => b.Id == i.ItemId)), piece.Stage!.State == WorkStageStates.WaitsForUser);
         return piece.Stage;
     }
 
@@ -100,6 +101,26 @@ public sealed class WorkStagesTests
 
     [Fact]
     public void AWaitTheUserPutAside_IsNoLongerTheirs() => Assert.Equal("idle", Stage(agent: "needs-input", putAway: true).State);
+
+    [Theory]
+    [InlineData(BacklogStates.Entered)]
+    [InlineData(BacklogStates.Ready)]
+    public void AnItemThatIsPlannedFirst_IsInTheBacklogToo_NotLeftBehind(string state)
+    {
+        var stage = Stage(item: Item(state));
+        Assert.Equal(("queued", Ms(Now.AddDays(-3)), false), (stage.State, stage.Since, stage.Unattended));
+    }
+
+    [Fact]
+    public void AnItemWhosePlanAsks_WaitsForTheUser()
+    {
+        var asks = Item(BacklogStates.Entered) with
+        {
+            Plan = new WorkPlan { Revision = 1, Summary = "s", Touches = ["src"], Questions = ["Which?"], CheckedCommit = new string('a', 40), CheckedAt = Now, WrittenBy = "agent", WrittenAt = Now.AddHours(-2) },
+        };
+        var stage = Stage(item: asks);
+        Assert.Equal(("task", "waits-for-user", Ms(Now.AddHours(-2)), false), (stage.At, stage.State, stage.Since, stage.Unattended));
+    }
 
     [Fact]
     public void ABacklogItem_IsInLine_ThenAtWork()

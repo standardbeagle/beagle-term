@@ -27,6 +27,7 @@ import { openSurfaceInPanel, openSurfacePost } from './post-open';
 import { clearAsk, ignoreTerminal } from '$lib/stores/ask-clear';
 import { clearedAsks } from '$lib/stores/cleared-asks.svelte';
 import { pressShowTerminal, showTerminal } from '$lib/stores/show-terminal';
+import { openWait } from '$lib/stores/plan-open';
 import { planView } from '$lib/stores/plan-view.svelte';
 
 export interface InboxActContext {
@@ -44,7 +45,7 @@ export interface InboxActContext {
 /** Whether the act moves the user to the work (and so should move focus there). */
 export function actGoes(act: InboxAct): boolean {
   return act.act === 'open' || act.act === 'go-terminal' || act.act === 'answer-in-chat' || act.act === 'open-review'
-    || act.act === 'show-terminal';
+    || act.act === 'show-terminal' || act.act === 'open-listed';
 }
 
 export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void {
@@ -157,6 +158,9 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       });
       return;
     }
+    case 'open-listed':
+      void openWait(act.wait).then((refused) => { if (refused) (ctx.notice ?? ctx.say)?.(refused); });
+      return;
     case 'clear-ask':
       void clearAsk(act.daemonProcessId, act.ask).then((refused) => { if (refused) (ctx.notice ?? ctx.say)?.(refused); });
       return;
@@ -173,9 +177,6 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       return;
     case 'clear-local':
       clearedAsks.clear(act.askKey);
-      return;
-    case 'read-outcome':
-      turnOutcomes.settle(act.daemonProcessId);
       return;
     case 'read-notice': {
       const read = notices.inInbox.filter((n) => n.id === act.noticeId && n.windowKey === act.windowKey);

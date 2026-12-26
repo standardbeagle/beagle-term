@@ -46,6 +46,8 @@ public sealed record ProjectWorkResponse(
     [JsonPropertyName("pieces")] public IReadOnlyList<WorkPiece> Pieces { get; init; } = [];
     /// <summary>Null where too few merged pull requests were read to measure one.</summary>
     [JsonPropertyName("usual"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public UsualTime? Usual { get; init; }
+    /// <summary>Why the pieces are shown without their goals; null when these could be read.</summary>
+    [JsonPropertyName("goalsText"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? GoalsText { get; init; }
     /// <summary>Live terminals of this host whose folder did not answer in time: one of them may be at work here.</summary>
     [JsonPropertyName("terminalsNotPlaced"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public int TerminalsNotPlaced { get; init; }
 }

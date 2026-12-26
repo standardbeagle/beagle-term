@@ -8,8 +8,7 @@
   import type { ProjectView } from '$lib/types/project-summary';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { agoText } from '$lib/utils/project-summary';
-  import UiActionButtons from '../UiActionButtons.svelte';
-  import { actionRoute } from '$lib/stores/ui-actions-wiring';
+  import { planShell } from '$lib/stores/plan-shell';
 
   interface Props {
     project: Pick<ProjectView, 'features'>;
@@ -17,6 +16,7 @@
   }
 
   let { project, now }: Props = $props();
+  const { Actions } = planShell;
 </script>
 
 <div data-testid="project-features">
@@ -31,10 +31,10 @@
           <span class="muted">{f.agents} agent{f.agents === 1 ? '' : 's'}, {f.terminals} terminal{f.terminals === 1 ? '' : 's'}</span>
           {#if f.hostKey !== 'local'}<span class="muted">{hostLabelOf(f.hostKey, f.hostLabel)}</span>{/if}
           <span class="root mono muted" title={f.root}>{f.root}</span>
-          {#if f.isLinkedWorktree && actionRoute(f.hostKey)}
+          {#if Actions && f.isLinkedWorktree && planShell.actionRoute(f.hostKey)}
             <!-- A linked worktree's actions (docs/features/ui-actions.md), e.g. Remove this worktree. -->
             <span class="actions">
-              <UiActionButtons place={{ sessionManagerId: actionRoute(f.hostKey), target: 'worktree', path: f.root }}
+              <Actions place={{ sessionManagerId: planShell.actionRoute(f.hostKey), target: 'worktree', path: f.root }}
                 label={`Actions for ${f.branch ?? f.root}`} />
             </span>
           {/if}

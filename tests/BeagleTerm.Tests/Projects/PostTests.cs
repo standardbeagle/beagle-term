@@ -740,11 +740,11 @@ public sealed class PostTests : IDisposable
         bool Needs(Post p) => store.NeedsYou(store.Get(p.Id)!);
         var choice = new PostAsk([new PostOption("a", "A", null)], [], false, false);
 
-        // By what it asks, not by the kind it was posted as.
+        // By what it asks, not by the kind it was posted as. Wanting something done is not asking.
         var question = Add("update", choice);
-        var act = Add("action", null);
+        var act = Add("action", null, "decide");
         Assert.True(Needs(question) && Needs(act));
-        Assert.False(Needs(Add("update", null)) || Needs(Add("action", null, "outcome")));
+        Assert.False(Needs(Add("update", null)) || Needs(Add("action", null)) || Needs(Add("action", null, "outcome")));
 
         store.MarkRead([question.Id, act.Id], null);
         Assert.True(Needs(question) && Needs(act));

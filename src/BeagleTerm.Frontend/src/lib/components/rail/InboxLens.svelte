@@ -1,12 +1,14 @@
 <script lang="ts" module>
   import type { InboxAct, InboxEntry } from '$lib/utils/inbox-items';
+  import { attentionAct } from '$lib/utils/plan-overview';
 
   /** A button's words for an act (§3.6). Never "Approve": answering happens in the dialog or chat. */
   export function actLabel(act: InboxAct): string {
     switch (act.act) {
-      case 'open': return 'Open';
+      case 'open': return act.ref.to === 'chat' ? 'Open the chat' : act.ref.to === 'task' ? 'Open the task' : 'Open the terminal';
       case 'go-terminal': return 'Go to terminal';
       case 'show-terminal': return 'Open its terminal';
+      case 'open-listed': return attentionAct(act.wait).label;
       case 'open-review': return 'Review';
       case 'answer-interview': return 'Answer';
       case 'answer-in-chat': return 'Answer in chat';
@@ -18,17 +20,19 @@
       case 'keep-older': return 'Keep older server';
       case 'retry': return 'Retry';
       case 'restart': return 'Open';
-      case 'open-notices': return 'Read';
+      case 'open-notices': return act.asks ? 'Answer' : 'Read';
       case 'take-over': return 'Take over here';
       case 'dismiss':
       case 'dismiss-held': return 'Dismiss';
       case 'clear-ask':
       case 'clear-local':
-      case 'read-outcome':
       case 'read-notice': return 'Clear';
       case 'ignore': return act.ignored ? 'Ignore' : 'Stop ignoring';
     }
   }
+
+  /** Both lead to the same place: one button is enough. */
+  export const sameWay = (a: InboxAct, b: InboxAct): boolean => a.act === b.act || ('ref' in a && 'ref' in b && a.ref !== null && a.ref === b.ref);
 
   /** Every focusable row in Inbox order: Needs you, To review, then Working and No status when unfolded. */
   export function inboxOrder(
@@ -49,6 +53,7 @@
    * opens and stays. The card's button is its own Tab stop inside the item.
    */
   import { askText } from '$lib/utils/ask-text';
+  import { isHeldElsewhere } from '$lib/utils/questions';
   import { onMount, tick } from 'svelte';
   import { openNode } from '$lib/utils/rail-open';
   import type { ActivateRef } from '$lib/utils/rail-nodes';
@@ -175,6 +180,9 @@
 
   const ignored = $derived(ignoredTerminals());
 
+  /** A message that wants something done, or a terminal another window holds: opening it does not settle it, as it does the other rows of To review. */
+  const staysUntilCleared = (e: InboxEntry): boolean => !!e.clear && ((e.item.kind === 'project-notice' && e.item.action) || isHeldElsewhere(e));
+
   /** Hide one card's ask. The keyboard goes to the next card (else the one before), so a run of them clears by key. */
   function clear(entry: InboxEntry) {
     const act = entry.clear ?? entry.dismiss;
@@ -184,6 +192,12 @@
     const held = rowEl(entry.key)?.contains(document.activeElement) ?? false;
     run(act, true);
     if (held && next) void focusKey(next.key);
+  }
+
+  /** Brings back what was hidden here; the button goes with it, so the keyboard stays with the list. */
+  function showHidden() {
+    inbox.showHidden();
+    listEl?.focus();
   }
 
   /** Exactly what is listed at the press: each act names its own ask, so one arriving meanwhile stays. */
@@ -380,6 +394,8 @@
         return 'check';
       case 'project-notice':
         return 'inbox';
+      case 'listed':
+        return it.wait.itemId !== null ? 'task' : it.wait.owner ? 'agent' : it.wait.kind === 'outage' ? 'server' : 'inbox';
     }
   }
 
@@ -465,6 +481,7 @@
   function terminalOf(entry: InboxEntry): string | null {
     const it = entry.item;
     if (it.kind === 'unplaced') return it.daemonProcessId;
+    if (it.kind === 'listed') return it.wait.owner?.processId ?? null;
     return (it.kind === 'thread' || it.kind === 'outcome') && 'activityId' in it.node ? it.node.activityId : null;
   }
   /** Messages that terminal's agent has not read (the daemon's count). */
@@ -508,8 +525,9 @@
       <span class="zero-mark"><RailIcon name="check" size={16} /></span>
       <span class="zero-title">Inbox zero</span>
       <span class="zero-sub">
-        {closedCount > 0
-          ? 'Nothing needs you on the desktops open here.'
+        {inbox.hidden > 0 ? 'Nothing else needs you.'
+          : closedCount > 0
+          ? 'Nothing needs you. What ended on a closed desktop is not listed here.'
           : 'Nothing needs you, and nothing ended unseen.'}
       </span>
     </div>
@@ -518,10 +536,10 @@
   {#if lists.needs.length > 0}
     <section aria-labelledby="inbox-sec-needs" data-testid="inbox-needs">
       <div class="sec-row">
-        <h3 class="sec" id="inbox-sec-needs"><span>Needs you</span><span class="n">{lists.needs.length}</span><span class="line"></span></h3>
+        <h3 class="sec" id="inbox-sec-needs"><span>Needs you</span><span class="n" data-testid="inbox-needs-count">{inbox.count}</span><span class="line"></span></h3>
         {#if lists.needs.some((e) => e.clear || e.dismiss)}
           <button type="button" class="clear-all" onclick={clearAll} data-testid="inbox-clear-all"
-            title="Hide everything listed here. Nothing is answered; a new ask shows again.">Clear all</button>
+            title="Hide everything here that has an X. Nothing is answered; a new ask shows again.">Clear all</button>
         {/if}
       </div>
       <ul>
@@ -539,17 +557,7 @@
             onkeydown={(e) => handleKeydown(e, entry)}
             onfocus={() => { stopKey = entry.key; }}
           >
-            {#if entry.clear || entry.dismiss}
-              <button
-                type="button"
-                class="clear"
-                tabindex={entry.key === stop ? 0 : -1}
-                aria-label={`Clear “${entry.title}”`}
-                title="Clear (Delete). Nothing is answered; a new ask shows again."
-                onclick={() => clear(entry)}
-                data-testid="inbox-clear"
-              ><svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg></button>
-            {/if}
+            {#if entry.clear || entry.dismiss}{@render clearButton(entry)}{/if}
             <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (the li owns the keys) -->
             <div class="body" class:clearable={entry.clear || entry.dismiss} onclick={() => run(entry.open)}>
               {@render lead(entry, entry.orb === 'needs')}
@@ -582,7 +590,7 @@
                     data-testid="inbox-ignore"
                   >{actLabel(entry.ignore)}</button>
                 {/if}
-                {#if entry.act && entry.open && entry.act.act !== entry.open.act}
+                {#if entry.act && entry.open && !sameWay(entry.act, entry.open)}
                   <button
                     type="button"
                     class="act quiet"
@@ -606,7 +614,15 @@
           </li>
         {/each}
       </ul>
+      {#if inbox.notListed > 0}
+        <p class="not-listed" data-testid="inbox-not-listed">{inbox.notListed} more {inbox.notListed === 1 ? 'has' : 'have'} waited less long and {inbox.notListed === 1 ? 'is' : 'are'} not listed here.</p>
+      {/if}
     </section>
+  {/if}
+
+  {#if inbox.hidden > 0}
+    <p class="not-listed" data-testid="inbox-hidden">{inbox.hidden} hidden here, still open.
+      <button type="button" class="show-hidden" data-testid="inbox-show-hidden" onclick={showHidden}>Show again</button></p>
   {/if}
 
   {#if lists.review.length > 0}
@@ -692,6 +708,18 @@
   <InboxHistory />
 </div>
 
+{#snippet clearButton(entry: InboxEntry)}
+  <button
+    type="button"
+    class="clear"
+    tabindex={entry.key === stop ? 0 : -1}
+    aria-label={`Clear “${entry.title}”`}
+    title="Clear (Delete). Nothing is answered; a new ask shows again."
+    onclick={() => clear(entry)}
+    data-testid="inbox-clear"
+  ><svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg></button>
+{/snippet}
+
 {#snippet lead(entry: InboxEntry, halo: boolean)}
   <span class="lead" data-s={orbOf(entry)}>
     <span class="kind" data-icon={kindIconOf(entry)}><RailIcon name={kindIconOf(entry)} /></span>
@@ -704,13 +732,14 @@
        §5.3: a list of focusable items with one roving stop; the keys are handled on keydown. -->
   <li
     class="row"
+    class:clearable={staysUntilCleared(entry)}
     tabindex={entry.key === stop ? 0 : -1}
     aria-label={nameOf(entry)}
     data-inbox-key={entry.key}
     data-kind={entry.item.kind}
     onkeydown={(e) => handleKeydown(e, entry)}
     onfocus={() => { stopKey = entry.key; }}
-    onclick={(e) => { if ((e.target as HTMLElement).closest('button')) return; run(entry.open ?? entry.act); }}
+    onclick={(e) => { if ((e.target as HTMLElement).closest('button')) return; run(entry.open ?? (isHeldElsewhere(entry) ? null : entry.act)); }}
   >
     {@render lead(entry, false)}
     <span class="tx">
@@ -740,6 +769,7 @@
         onclick={() => run(entry.act)}
       >{actLabel(entry.act)}</button>
     {/if}
+    {#if staysUntilCleared(entry)}{@render clearButton(entry)}{/if}
   </li>
 {/snippet}
 
@@ -761,6 +791,11 @@
     content: '◯';
     font-size: 0.8em;
     opacity: 0.7;
+  }
+  .not-listed {
+    margin: 4px 10px;
+    font-size: var(--fs-meta);
+    color: var(--text-muted);
   }
   .sub-kind { flex: none; font-weight: 600; }
   .sub-wait { flex: none; color: var(--warning, #d29922); }
@@ -813,8 +848,24 @@
     border-radius: 4px;
     background: transparent;
     color: var(--text-muted);
+    font-family: inherit;
     font-size: var(--fs-meta);
     cursor: pointer;
+  }
+
+  .show-hidden {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .show-hidden:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
   }
 
   .clear {
@@ -979,6 +1030,7 @@
     border: 1px solid var(--border);
     background: var(--surface-overlay);
     color: var(--text-primary);
+    font-family: inherit;
     font-size: var(--fs-meta);
     cursor: pointer;
     white-space: nowrap;
@@ -1035,6 +1087,19 @@
     border-radius: 4px;
     cursor: pointer;
     outline: none;
+  }
+
+  /* Its X stands in the corner, as on a card. */
+  .row.clearable {
+    position: relative;
+    padding-right: 30px;
+  }
+
+  @media (pointer: coarse) {
+    .row.clearable {
+      min-height: 44px;
+      padding-right: 46px;
+    }
   }
 
   /* A kind tile with the state orb as its corner badge: what it is, then how it is. */

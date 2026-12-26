@@ -1,8 +1,8 @@
 /**
  * What needs the user: each daemon's own list, with what only this window sees (`utils/needs-you-list.ts`), the one list behind
- * the bar's count, the panel and the planning pages (`needs-you.svelte.ts`); and this window's ROUND through it: which come first
- * and which were skipped. The window's one panel (NoticeColumn) lists and draws them and asks the round what comes next
- * (`nextAfter`).
+ * the bar's count, the panel, the Inbox and the planning pages (`needs-you.svelte.ts`); and this window's ROUND through it:
+ * which come first and which were skipped. The window's one panel (NoticeColumn) lists and draws them and asks the round what
+ * comes next (`nextAfter`).
  *
  * What comes next is ONE rule, `nextActiveQuestion` (`utils/question-round.ts`), shared with the phone.
  * Skips live here only: this window's UI state, never an answer, never sent, never marking anything
@@ -12,7 +12,9 @@
  * graph, which must exist first).
  */
 import { untrack } from 'svelte';
+import { asksUser } from './post-model';
 import { notices } from './posts.svelte';
+import { reviews } from './reviews.svelte';
 import { surfaces } from './surfaces.svelte';
 import { inboxStore, waitingUnplaced } from './inbox.svelte';
 import { interruptions } from './interruptions.svelte';
@@ -21,6 +23,7 @@ import { noticeColumn } from './notice-column.svelte';
 import { planView } from './plan-view.svelte';
 import { hostKeyOfRoute, hostLinks } from './host-links.svelte';
 import { needsYou } from './needs-you.svelte';
+import { clearedAsks } from './cleared-asks.svelte';
 import { createSource, REQUEST_TIMEOUT_MS } from './plan-source.svelte';
 import { processStore } from './process.svelte';
 import { tryRequest } from './rpc';
@@ -45,9 +48,10 @@ function hostOfTerminal(processId: string): string | null {
 function createQuestions() {
   const inbox = inboxStore();
   const held = $derived<QuestionItem[]>(questionsFrom({
-    needs: inbox.lists.needs,
-    posts: notices.all,
-    surfaces: surfaces.all,
+    posts: notices.all.filter(asksUser),
+    surfaces: reviews.pending,
+    needs: inbox.seen.needs,
+    whyWaits: (id) => processActivity.telemetryCell(id)?.evidence,
     now: railClock.now
   }));
   /** How many asks went out. */
@@ -72,7 +76,8 @@ function createQuestions() {
   let lastSeen: Seen = NOTHING_SEEN;
   const seen = $derived((lastSeen = look(lastSeen, ids, asks)));
   const list = $derived(needsYouFrom({
-    hosts: ownOrRead(attention.hosts, needsYou.read), stopped, seen, posts: everyPost(), held, hostOf: hostOfTerminal, holds: (id) => processActivity.holds(id)
+    hosts: ownOrRead(attention.hosts, needsYou.read), stopped, seen, posts: everyPost(), held, hostOf: hostOfTerminal, holds: (id) => processActivity.holds(id),
+    isHidden: (key) => clearedAsks.has(key)
   }));
   const items = $derived(list.waits.map((w) => w.question));
   const keys = $derived(items.map((q) => q.key));

@@ -1,6 +1,6 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { mobileRoute } from '../../vite.config';
-import { planAccess } from '$lib/stores/plan-access.svelte';
+import { MAY_NOT_ANSWER, planAccess } from '$lib/stores/plan-access.svelte';
 import { pairedTransport, sessionStateOf, gateOf } from './paired-transport';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -20,6 +20,19 @@ describe('paired transport', () => {
     // An older host does not say.
     expect(await answers({ scopes: ['observe', 'agents'] })).toBe(false);
     expect(planAccess.isRefused).toBe(true);
+  });
+
+  it('is told by its host whether it may answer what an agent asks, and says so when it is not told', async () => {
+    const t = pairedTransport(async () => 'ok');
+    expect(planAccess.mayNotAnswer).toContain("hasn't said yet");
+    const answers = async (body: unknown) => {
+      vi.stubGlobal('fetch', async () => new Response(JSON.stringify(body), { status: 200 }));
+      await t.scopes();
+      return planAccess.mayNotAnswer;
+    };
+    expect(await answers({ scopes: ['observe'], mayMovePlan: false, mayAnswerPrompt: true })).toBeNull();
+    expect(await answers({ scopes: ['observe', 'respond'], mayMovePlan: false, mayAnswerPrompt: false })).toBe(MAY_NOT_ANSWER);
+    expect(await answers({ scopes: ['observe', 'respond'], mayMovePlan: false })).toContain("hasn't said yet");
   });
 
   it('keeps the last answer while the computer cannot be reached, and blames no setting before the first', async () => {

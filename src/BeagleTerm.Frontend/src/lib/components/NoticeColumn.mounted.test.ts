@@ -256,7 +256,7 @@ describe('NoticeColumn', () => {
   });
 
   it.each(['before', 'after'])('restored for a notice its host no longer has, it goes to a question that came %s the list', async (when) => {
-    const question = wire('q1', { kind: 'action', key: 'q1', actions: [{ id: 'ok', label: 'Approve', effect: 'event' }] });
+    const question = wire('q1', { kind: 'action', demand: 'decide', key: 'q1', actions: [{ id: 'ok', label: 'Approve', effect: 'event' }] });
     noticeColumn.load();
     noticeColumn.restore('dA', [{ kind: 'notice', payload: { hostKey: 'local', noticeId: 'n-gone', windowKey: PROJECT } }]);
     render(NoticeColumn, {});

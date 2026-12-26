@@ -121,13 +121,16 @@ internal sealed class PostStore
     /// what takes one off. One that only informs goes when it is read. One that asks for an answer or an act stays, opened or not,
     /// until it is answered, pressed or dismissed, or the user says so (<see cref="Post.ClearedAt"/>); its terminal stays marked even then.
     /// </summary>
-    internal bool Cleared(Post n) => AwaitsAnswer(n) || AwaitsAct(n) ? n.ClearedAt is not null : n.ReadAt is not null;
+    internal bool Cleared(Post n) => AwaitsAnswer(n) || AwaitsAct(n) || StillBroken(n) ? n.ClearedAt is not null : n.ReadAt is not null;
+
+    /// <summary>An add-on that does not work: reading that mends nothing.</summary>
+    private static bool StillBroken(Post n) => n.InQueue && n.State == Post.Open && n.Resolved is null && HostNotices.IsAddonFault(n);
 
     /// <summary>
-    /// Whether a post is one of the user's "Needs you": the ONE answer every list and count reads, on every client. It asks for an
-    /// answer or an act, and the user has not put it away. News its poster calls an outcome takes a reply and is still only to read.
+    /// Whether a post is one of the user's "Needs you": <see cref="Capabilities.ProjectWork.NeedsYou"/>'s word on it, for a client that reads
+    /// posts and not that list (the phone), and not put away.
     /// </summary>
-    internal bool NeedsYou(Post n) => ((AwaitsAnswer(n) && (n.Asks || !OnlyInforms(n))) || AwaitsAct(n)) && !Cleared(n);
+    internal bool NeedsYou(Post n) => Capabilities.ProjectWork.NeedsYou.Of(n) is { } kind && kind != BeagleTerm.Capabilities.AttentionKinds.Notice && !Cleared(n);
 
     /// <summary>
     /// A call to act that nobody has seen to: by what it says it asks, else by its kind. News that says its terminal is blocked asks
@@ -138,7 +141,6 @@ internal sealed class PostStore
         && (n.Demand is null ? InboxRule.AsksToAct(n) : Demands(n) && (InboxRule.AsksToAct(n) || n.From.ProcessId is null || MayHear(n)));
 
     private static bool Demands(Post n) => n.Demand is "decide" or "blocked";
-    private static bool OnlyInforms(Post n) => n.Demand is "ambient" or "outcome";
 
     /// <summary>Not seen yet: its marks may move or flash.</summary>
     internal const string WaitNew = "new";

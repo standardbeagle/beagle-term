@@ -23,6 +23,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows, desktopSidebar, addDesktop, tabs, selectSessionsLens, sidebar as dock, unfoldActiveDesktop } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
+import { dockOpen } from '../fixtures/dock';
 
 const active = '.desktop-content:not(.hidden)';
 const cliDir = resolve(__dirname, '../../../tools/bctl');
@@ -226,7 +227,7 @@ test.describe('messages in every view', () => {
       await expect(ring).toHaveAttribute('data-alert', 'hold');
       // Its CPU, once its host has measured it, apart from what waits: in the icon's name, its details and its menu, and
       // never drawn on the icon, whose lines are the project, what it runs and its state.
-      await expect(cardOf(reader)).toHaveAttribute('aria-label', /CPU [\d.]+% of a core/, { timeout: 60_000 });
+      await expect(dockOpen(cardOf(reader))).toHaveAttribute('aria-label', /CPU [\d.]+% of a core/, { timeout: 60_000 });
       await cardOf(reader).getByTestId('dock-tile-menu').click();
       await expect(page.locator('.context-menu-item', { hasText: /CPU [\d.]+% of a core/ })).toBeVisible();
       await page.keyboard.press('Escape');

@@ -16,7 +16,7 @@ as attention. Post there whatever the user must not miss; keep writing your norm
 |---|---|
 | "Done - all 412 tests pass." | `notice_post {key: "gate", title: "Gate green", summary: "412 passed in 3m."}` |
 | "Should I also update the docs? (y/n)" | `notice_post {title: "Update the docs too?", question: {options: [{id: "yes", label: "Yes"}, {id: "no", label: "No"}], recommended: "yes"}, wait_seconds: 600}` |
-| "I'm blocked: please run `gh auth login`." | `notice_post {kind: "action", title: "Sign in to GitHub", actions: [{id: "done", label: "Done"}]}` |
+| "I'm blocked: please run `gh auth login`." | `notice_post {kind: "action", demand: "decide", title: "Sign in to GitHub", actions: [{id: "done", label: "Done"}]}` |
 | a 60-line summary of what changed | an `update` with a one-line `summary` and the details in `body` |
 | a report or design page you wrote as HTML | `notice_post {title, html_file}`, with `question` if it needs a decision |
 | "Decide: 1. ... 2. ... 3. ..." | `interview_ask`, one card per decision (beagleterm-interview) |
