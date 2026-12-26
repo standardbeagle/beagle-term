@@ -580,6 +580,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             && NothingLeft && _heldElsewhere.IsEmpty;
         _messageHandler.Settled = _noticeHandler.Store.Settled = follow.Settled;
         _messageHandler.StillRunning = () => LeftRunning.StillRunning;
+        _messageHandler.Hold = _noticeHandler.Hold = new TakeOverHold { Leaving = () => Volatile.Read(ref _upgrading) == 1 || Volatile.Read(ref _disposed) == 1 };
         follow.OnSettled = () =>
         {
             _messageHandler.StartDeliveries();

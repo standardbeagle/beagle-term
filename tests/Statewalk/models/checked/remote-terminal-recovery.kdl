@@ -1,0 +1,90 @@
+// A terminal on another computer whose session server crashed (SessionServer.CrashRecovery).
+//
+// Its holder keeps it (remote-terminal-holder.kdl), and ends only without a terminal, so a terminal nobody finds again runs on
+// over there without end. The next server therefore asks every holder that runs, before it serves. One that does not answer is
+// not waited for: this computer's terminals would wait too. Until it has answered, what it holds counts as still running, and it
+// is asked again every few seconds.
+//
+// Safety: a window is never told that a terminal is gone while it runs (`a-running-terminal-is-not-gone`): it would forget the
+// tile, and start its command again.
+//
+// Not modelled: which terminal is which when several holders use the same number, and a second server that holds some
+// (both in RemoteTerminalUpgradeTests or CrashRecoveryTests); the session it belongs to (remote-manager-upgrade.kdl).
+// Checked only: RemoteTerminalUpgradeTests drives the product.
+model "remote-terminal-recovery"
+fixture "a-remote-terminal-and-a-crash"
+
+actor "user" role="user"
+actor "server" role="server"
+
+machine "Terminal" {
+    state "Held" initial=#true terminal=#true observe="the server shows it"
+    state "Left" observe="it runs in its holder, and no server has it"
+    state "Taken" terminal=#true observe="the next server shows it"
+    state "Ended" terminal=#true observe="its program has ended"
+    instance "t"
+
+    action "crash" environment=#true description="the server is gone without a word" {
+        move from="Held" to="Left"
+        roles "server"
+        effect machine="Look" from="None" to="Due"
+    }
+    action "exit" environment=#true description="its program ends" {
+        move from="Held" to="Ended"
+        move from="Left" to="Ended"
+        move from="Taken" to="Ended"
+        roles "user"
+    }
+}
+
+machine "Look" {
+    state "None" initial=#true terminal=#true observe="there is nothing to look for"
+    state "Due" observe="the next server starts, and serves nobody yet"
+    state "Unread" observe="it serves; the holder runs and has not answered"
+    state "Read" terminal=#true observe="the holder has said what it holds"
+    instance "k"
+
+    action "silent" environment=#true description="the holder does not answer in time" {
+        move from="Due" to="Unread"
+        roles "server"
+    }
+    action "read" description="the holder answers, and what it holds is taken over" {
+        move from="Due" to="Read"
+        move from="Unread" to="Read"
+        roles "server"
+        effect machine="Terminal" from="Left" to="Taken"
+    }
+}
+
+machine "Window" {
+    state "Idle" initial=#true terminal=#true observe="it has not asked"
+    state "Running" terminal=#true observe="told that the terminal is there, or may still run"
+    state "Gone" terminal=#true observe="told that it is gone"
+    instance "w"
+
+    action "hearsRunning" description="it asks for the terminal, and the server has it or can't say" {
+        move from="Idle" to="Running"
+        roles "server"
+        requires "t in (Held, Taken) or k is Unread"
+    }
+    action "hearsGone" description="it asks, and the server neither has it nor waits for an answer" {
+        move from="Idle" to="Gone"
+        roles "server"
+        requires "k in (None, Read)"
+        requires "not (t in (Held, Taken))"
+    }
+    action "asksAgain" description="Retry, or the server says that it has it now" {
+        move from="Running" to="Idle"
+        roles "user"
+    }
+}
+
+invariant "a-running-terminal-is-not-gone" "w is Gone => t is Ended"
+
+variant "asks-only-the-pty-host" expect="a-running-terminal-is-not-gone" description="the next server asks the program that holds this computer's terminals, and no other" {
+    remove "Look.read" "effect" machine="Terminal" from="Left"
+}
+
+variant "silent-counts-as-empty" expect="a-running-terminal-is-not-gone" description="a holder that does not answer is taken for one that is gone" {
+    change "Window.hearsGone" "requires" from="k in (None, Read)" to="not (k is Due)"
+}

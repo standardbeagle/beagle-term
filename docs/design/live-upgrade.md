@@ -772,6 +772,11 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   `HandedManager`, the screen, and the host offset that screen is exact for. The host keeps it in
   memory and never reads it, so it lives exactly as long as the terminal and reaches no disk (it
   carries the terminal's tokens). Only the holder can write it.
+- **A terminal on another computer** has its note in the holder of its connection, a program that outlives
+  the daemon as the PTY host does. The next daemon asks every holder that runs, once before it serves; one
+  that does not answer is asked again while it serves, and until then counts as still running. The session
+  waits for the user to sign in again. A daemon older than this asks no holder: those terminals run on
+  until a newer one starts. Model: `tests/Statewalk/models/checked/remote-terminal-recovery.kdl`.
 - **When it is written.** Once a second, for a terminal whose description changed. The screen is
   serialized again only after 256 KB of output: the host keeps 1 MB, so screen plus replay is
   the terminal. While the daemon holds secrets, any new output makes it due, because the replay is

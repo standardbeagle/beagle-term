@@ -202,4 +202,110 @@ public partial class MessageRpcTests
         Assert.Equal(InputOutcome.NotAnAgent, d.GetProperty("reason").GetString());
         Assert.Equal("", rig.LeadPty.Typed);
     }
+
+    // ---- a terminal that is still to be taken over (TakeOverHold) ----------------------------------------------
+
+    private static (Rig Rig, FakeTimeProvider Clock, Action<string?> TakeOver) PhoneBeforeTheTakeOver(string processId, QuietPty pty)
+    {
+        var rig = NewRig(windowDeclared: true);
+        Assert.True(rig.Other.Client.TryDeclareWindow(WindowOrigin.Remote));
+        var clock = new FakeTimeProvider();
+        string[] left = [processId];
+        rig.Handler.Hold.Time = clock;
+        rig.Handler.StillRunning = () => left;
+        rig.Handler.Settled = () => left.Length == 0;
+        return (rig, clock, id =>
+        {
+            if (id is not null)
+            {
+                var late = NewProcess(id, id == processId ? "bash" : processId, pty);
+                late.AttachAndStartReading(null);
+                rig.Processes.SeedProcessForTest(late);
+            }
+            left = [];
+        });
+    }
+
+    private static Task<System.Text.Json.JsonElement> FromThePhoneAsync(Rig rig, string to) =>
+        CallAsync(rig, rig.Other, "msg.send", new { to, text = "run the tests", mode = "typed", interrupt = true, submit = false, device = true, fullTerminal = true });
+
+    [Fact]
+    public async Task WhatAPhoneSends_WaitsForATerminalStillToBeTakenOver_AndIsTypedOnce()
+    {
+        var pty = new QuietPty();
+        var (rig, clock, takeOver) = PhoneBeforeTheTakeOver("p-later", pty);
+        var send = FromThePhoneAsync(rig, "p-later");
+        clock.Advance(TimeSpan.FromSeconds(5));
+        Assert.False(send.IsCompleted);
+
+        takeOver("p-later");
+        await AdvanceUntil(clock, () => send.IsCompleted, "the message is typed");
+        Assert.True(Delivery(await send, "p-later").GetProperty("delivered").GetBoolean());
+        clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal("run the tests", pty.Typed);
+        Assert.Equal("", rig.LeadPty.Typed);
+    }
+
+    /// <summary>The terminal ended meanwhile, or the only one that answers to its id has it as a name.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("p-namesake")]
+    public async Task WhatAPhoneSends_ForATerminalThatEndedMeanwhile_IsTypedNowhere(string? other)
+    {
+        var pty = new QuietPty();
+        var (rig, clock, takeOver) = PhoneBeforeTheTakeOver("p-later", pty);
+        var send = FromThePhoneAsync(rig, "p-later");
+        Assert.False(send.IsCompleted);
+        takeOver(other);
+        await AdvanceUntil(clock, () => send.IsCompleted, "the phone is told");
+        Assert.Equal("no-recipient", Reason(await send));
+        Assert.Equal("", pty.Typed);
+        Assert.Equal("", rig.LeadPty.Typed);
+    }
+
+    /// <summary>A phone that lost its link sends it again, over the same connection or another.</summary>
+    [Fact]
+    public async Task WhatAPhoneSendsAgainWhileItIsHeld_IsTypedOnce_AndOtherWordsAreRefused()
+    {
+        var pty = new QuietPty();
+        var (rig, clock, takeOver) = PhoneBeforeTheTakeOver("p-later", pty);
+        var first = FromThePhoneAsync(rig, "p-later");
+        var second = NewPeer(new());
+        Assert.True(second.Client.TryDeclareWindow(WindowOrigin.Remote));
+        var other = await CallAsync(rig, second, "msg.send", new { to = "p-later", text = "stop", mode = "typed", interrupt = true, submit = false, device = true, fullTerminal = true })
+            .WaitAsync(Helpers.TestTimeouts.Hang);
+        Assert.Equal("starting", Reason(other));
+        var again = CallAsync(rig, second, "msg.send", new { to = "p-later", text = "run the tests", mode = "typed", interrupt = true, submit = false, device = true, fullTerminal = true });
+        Assert.False(again.IsCompleted);
+
+        takeOver("p-later");
+        await AdvanceUntil(clock, () => first.IsCompleted && again.IsCompleted, "both are answered");
+        Assert.Equal("starting", Reason(await first));
+        Assert.True(Delivery(await again, "p-later").GetProperty("delivered").GetBoolean());
+        Assert.Equal("run the tests", pty.Typed);
+    }
+
+    [Fact]
+    public async Task WhatAPhoneSends_IsNotTyped_OnceItsConnectionHasEnded()
+    {
+        var pty = new QuietPty();
+        var (rig, clock, takeOver) = PhoneBeforeTheTakeOver("p-later", pty);
+        var send = FromThePhoneAsync(rig, "p-later");
+        rig.Other.Client.MarkReadLoopEnded();
+        takeOver("p-later");
+        await AdvanceUntil(clock, () => send.IsCompleted, "the hold ends");
+        Assert.Equal("starting", Reason(await send));
+        Assert.Equal("", pty.Typed);
+    }
+
+    [Fact]
+    public async Task WhatAPhoneSends_IsRefusedAsStarting_WhenTheTerminalDoesNotComeInTime()
+    {
+        var (rig, clock, _) = PhoneBeforeTheTakeOver("p-later", new QuietPty());
+        var send = FromThePhoneAsync(rig, "p-later");
+        clock.Advance(rig.Handler.Hold.Limit - TimeSpan.FromSeconds(1));
+        Assert.False(send.IsCompleted);
+        await AdvanceUntil(clock, () => send.IsCompleted, "the phone is told");
+        Assert.Equal("starting", Reason(await send));
+    }
 }

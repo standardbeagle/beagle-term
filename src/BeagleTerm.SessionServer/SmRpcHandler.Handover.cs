@@ -8,7 +8,8 @@ namespace BeagleTerm.SessionServer;
 /// owned a handed-over terminal is rebuilt under the same id and index key, so a reconnecting
 /// GUI's <c>sm.connect</c> reattaches it and <c>sm.stop</c> still finds its terminals. The runspace
 /// is new — PowerShell state cannot cross a process — and its console timeline is seeded from the
-/// transcript exactly as after a restart.
+/// transcript exactly as after a restart. A session on another computer waits until a window signs in again
+/// (<see cref="PsRemoteChannel.IsWaiting"/>).
 /// </summary>
 internal sealed partial class SmRpcHandler
 {
@@ -25,7 +26,6 @@ internal sealed partial class SmRpcHandler
         IReadOnlyList<ManagedProcess> processes, CancellationToken ct)
     {
         var kind = Enum.TryParse<ConnectionKind>(handed.ConnectionKind, ignoreCase: true, out var k) ? k : ConnectionKind.Local;
-        if (kind == ConnectionKind.PsRemote) kind = ConnectionKind.Local;
         var lockKey = handed.IndexKey ?? "id:" + handed.Id;
         using var keyLock = await _registry.EnterKeyLockAsync(lockKey, ct).ConfigureAwait(false);
 
@@ -40,8 +40,14 @@ internal sealed partial class SmRpcHandler
         SessionManagerInstance sm;
         try
         {
-            sm = await Builds.BuildAsync(() => new SessionManagerInstance(handed.Id, HandoverClientId, kind, handed.ConnectionUri), ct)
-                .ConfigureAwait(false);
+            if (kind == ConnectionKind.PsRemote)
+            {
+                if (WaitingSessionOf(handed) is not { } waiting) return null;
+                sm = waiting;
+            }
+            else
+                sm = await Builds.BuildAsync(() => new SessionManagerInstance(handed.Id, HandoverClientId, kind, handed.ConnectionUri), ct)
+                    .ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -51,7 +57,7 @@ internal sealed partial class SmRpcHandler
 
         try
         {
-            if (handed.Cwd is { Length: > 0 } cwd && Directory.Exists(cwd)) sm.SyncCwdFromClient(cwd);
+            if (kind != ConnectionKind.PsRemote && handed.Cwd is { Length: > 0 } cwd && Directory.Exists(cwd)) sm.SyncCwdFromClient(cwd);
         }
         catch (Exception ex) { ServerLog.Log($"live-upgrade: restoring a rebuilt manager's cwd failed: {ex.GetType().Name}"); }
 
