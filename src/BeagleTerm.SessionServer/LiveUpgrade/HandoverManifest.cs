@@ -301,12 +301,14 @@ internal sealed record HandedActivity
     public HandedUnread? Unread { get; init; }
     /// <summary>An arrow an answer button typed that the program has not reacted to: an Enter behind it would take another choice.</summary>
     public HandedArrow? Arrow { get; init; }
+    /// <summary>A question an answer button answered that has not left the screen: it is not offered again. Absent from an older donor.</summary>
+    public HandedAnswer? Answer { get; init; }
 
     [JsonIgnore]
     internal bool IsEmpty => Lifecycle is null && Reported is null && !HasReportedBackground && HeldFor is null
         && UserWaits is null && LapsedWait is null && LastOutputAt is null && Tools is null && Subagents is null
         && LastHookAt is null && SessionEndedAt is null && Announced is null && EndedSubagents is null && SubagentSawWorkAt is null && Screen is null && Steps is null
-        && RunningTasks is null && Draft is null && !Suspended && Unread is null && Arrow is null;
+        && RunningTasks is null && Draft is null && !Suspended && Unread is null && Arrow is null && Answer is null;
 }
 
 internal sealed record HandedReading(string State, string? Evidence);
@@ -318,8 +320,11 @@ internal sealed record HandedDraft(int Count, DateTimeOffset LastKey);
 /// <summary>How many keys that can answer a question a stopped program has not read, and when the last was typed (null: none was one).</summary>
 internal sealed record HandedUnread(long Count, DateTime? At);
 
-/// <summary>The question an arrow was typed at, its highlighted choice then, and when the program had last printed.</summary>
+/// <summary>The question an arrow was typed at, its highlighted choice then, and when the program had last printed as the question was last seen.</summary>
 internal sealed record HandedArrow(string Fingerprint, int From, DateTime? OutputAt);
+
+/// <summary>The id and the words of an answered question, and when the program had last printed as it was last seen.</summary>
+internal sealed record HandedAnswer(string PromptId, string Fingerprint, DateTime? OutputAt);
 
 /// <summary>
 /// What the daemon's activity tick kept about a terminal's turns (<see cref="ActivityPublisher"/>), none of which any
