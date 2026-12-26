@@ -1,5 +1,7 @@
+using System.Text.Json;
 using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.Statewalk;
@@ -12,8 +14,8 @@ sealed class PlayedPrompt : IDisposable
 {
     public static readonly string[] Choices = ["Yes", "No, and tell Claude what to do differently (esc)"];
 
-    private readonly ProcessRpcHandler _processes;
-    private readonly FeedPty _pty = new();
+    private ProcessRpcHandler _processes;
+    private readonly FeedPty _pty = new() { SupportsCancellableRead = true };
     private readonly Lock _lock = new();
     private readonly List<(string File, string Choice)> _heard = [];
     private string? _file;
@@ -24,18 +26,41 @@ sealed class PlayedPrompt : IDisposable
     public PlayedPrompt(ProcessRpcHandler processes, Peer window)
     {
         _processes = processes;
-        Terminal = new ManagedProcess(new ProcessModel
-        {
-            Id = "sw-prompt-" + Guid.NewGuid().ToString("N")[..8], SessionManagerId = "sm-statewalk", Kind = ProcessKind.Pty,
-            Command = "claude", Name = "claude", StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
-        }, _pty, onExited: null, hasScreen: true) { ProcessTable = () => [] };
+        Terminal = NewTerminal("sw-prompt-" + Guid.NewGuid().ToString("N")[..8]);
         _pty.OnTyped = Hears;
         Terminal.AttachAndStartReading(window.Client);
         processes.SeedProcessForTest(Terminal);
         processes.SeedOwnerForTest(Terminal.Model.Id, window.Client.Id);
     }
 
-    public ManagedProcess Terminal { get; }
+    private ManagedProcess NewTerminal(string id) => new(new ProcessModel
+    {
+        Id = id, SessionManagerId = "sm-statewalk", Kind = ProcessKind.Pty,
+        Command = "claude", Name = "claude", StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
+    }, _pty, onExited: null, hasScreen: true) { ProcessTable = () => [] };
+
+    /// <summary>
+    /// A live upgrade: <paramref name="next"/> takes the terminal over from what the manifest says. Its screen starts empty and
+    /// the program draws at once, before any time passes. False when the old daemon did not stop reading.
+    /// </summary>
+    public async Task<bool> MoveToAsync(ProcessRpcHandler next, Peer window, TimeProvider clock)
+    {
+        if (!await Terminal.FreezeAsync(Waits.Bound)) return false;
+        var handed = JsonSerializer.Deserialize<HandedProcess>(JsonSerializer.Serialize(
+            _processes.DescribeForHandover(Terminal, 0, -1, screen: null), HandoverManifest.Json), HandoverManifest.Json)!;
+        var (donor, was) = (_processes, Terminal);
+        var taken = NewTerminal(was.Model.Id);
+        taken.StatusClock = clock;
+        taken.RestoreActivity(handed.Activity, clock.GetUtcNow().UtcDateTime);
+        next.AdoptHandedOver(taken, handed);
+        next.SeedOwnerForTest(taken.Model.Id, window.Client.Id);
+        donor.ForgetHandedOver(was);
+        (_processes, Terminal) = (next, taken);
+        lock (_lock) Draw();
+        return await Waits.UntilAsync(() => DrawnIsRead);
+    }
+
+    public ManagedProcess Terminal { get; private set; }
     /// <summary>The program leaves its question up after Enter, until it is told to go on.</summary>
     public bool StaysUp { get; init; }
     public bool Ended => _pty.Ended;
