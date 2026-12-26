@@ -412,7 +412,19 @@ public sealed class PowerShellHost : IDisposable
         return new PowerShellHost(openedRunspace, converters ?? [], name);
     }
 
-    private PowerShellHost(Runspace remoteRunspace, IObjectTypeConverter[] converters, string? name)
+    /// <summary>
+    /// Stands in for a session on another computer that is not connected. Its runspace is closed, and a closed one never
+    /// opens again: whatever is sent to it fails, so nothing meant for the other computer can run on this one.
+    /// </summary>
+    /// <param name="cwd">Where the session was there, as far as it is known.</param>
+    public static PowerShellHost NotConnected(string? cwd, IObjectTypeConverter[]? converters = null, string? name = null)
+    {
+        var closed = PolicyRunspace.Open(InitialSessionState.Create());
+        closed.Close();
+        return new PowerShellHost(closed, converters ?? [], name, string.IsNullOrEmpty(cwd) ? "~" : cwd);
+    }
+
+    private PowerShellHost(Runspace remoteRunspace, IObjectTypeConverter[] converters, string? name, string? knownCwd = null)
     {
         Id = Guid.NewGuid().ToString();
         Name = name ?? $"Remote-{Id[..8]}";
@@ -424,8 +436,8 @@ public sealed class PowerShellHost : IDisposable
 
         // The remote side's own location (its home, for a fresh session): no local directory
         // means anything over there.
-        var initialCwd = "~";
-        try
+        var initialCwd = knownCwd ?? "~";
+        if (knownCwd is null) try
         {
             using var ps = System.Management.Automation.PowerShell.Create();
             ps.Runspace = _runspace;

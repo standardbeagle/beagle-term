@@ -32,6 +32,88 @@ internal sealed partial class SmRpcHandler
     internal Func<PsRemoteTransportConfig, PSCredential?, string, Guid?, CancellationToken, Task<PsRemoteChannel>> OpenRemote { get; set; }
         = (config, credential, name, reattachTo, ct) => PsRemoteChannel.OpenAsync(config, credential, name, reattachTo, ct);
 
+    /// <summary>Test seam: how a session taken over from another server reaches its host.</summary>
+    internal PsRemoteDialer RemoteDialer { get; set; } = PsRemoteDialer.Real;
+
+    /// <summary>
+    /// The remote session of <paramref name="handed"/>, which an earlier server had open: known, not connected
+    /// (<see cref="PsRemoteChannel.IsWaiting"/>). Null when its address can't be read; it must never become a session of this
+    /// computer, where a command typed for the other one would run.
+    /// </summary>
+    private SessionManagerInstance? WaitingSessionOf(LiveUpgrade.HandedManager handed)
+    {
+        PsRemoteTransportConfig? config = null;
+        try { config = TransportConfig.Parse(handed.ConnectionUri ?? "") as PsRemoteTransportConfig; }
+        catch (ArgumentException) { }
+        if (config is null)
+        {
+            ServerLog.Log($"live-upgrade: the address of remote session {handed.Id[..Math.Min(8, handed.Id.Length)]} could not be read; it is not rebuilt");
+            return null;
+        }
+        var channel = PsRemoteChannel.Waiting(config, handed.Cwd, $"psremote-{handed.Id[..Math.Min(8, handed.Id.Length)]}", RemoteDialer);
+        try
+        {
+            return new SessionManagerInstance(handed.Id, HandoverClientId, channel, handed.ConnectionUri!)
+            {
+                RemoteSessionReplaced = id => { if (handed.IndexKey is { } key) RemoteLedger?.Record(key, id); },
+            };
+        }
+        catch
+        {
+            channel.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Connects a session that waits (<see cref="SessionManagerInstance.WaitingFor"/>) with this connect's sign-in, under its
+    /// key's lock. False when the client has been answered why not; the session then waits on, with its terminals.
+    /// </summary>
+    private async Task<bool> ConnectWaitingAsync(ServerClient client, JsonRpcRequest request, SessionManagerInstance sm, CancellationToken ct)
+    {
+        var config = sm.Remote!.Config;
+        PSCredential? credential;
+        try { credential = ResolveCredential(config, request.GetParam("credential")); }
+        catch (PsRemoteException ex)
+        {
+            await AnswerNoCredentialAsync(client, request, config, ex, ct);
+            return false;
+        }
+        try
+        {
+            await sm.ConnectWaitingAsync(credential, sm.IndexKey is { } key ? RemoteLedger?.Lookup(key) : null, ct);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            await AnswerNotConnectedAsync(client, request, config, ex, ct);
+            return false;
+        }
+    }
+
+    // Only a prompted credential is the GUI's to supply; a missing secret is the user's to fix.
+    private static Task AnswerNoCredentialAsync(ServerClient client, JsonRpcRequest request, PsRemoteTransportConfig config,
+        PsRemoteException ex, CancellationToken ct) =>
+        client.WriteErrorAsync(request.Id,
+            config.Credential == PsRemoteCredentialKind.Prompt ? JsonRpcProtocol.CredentialRequired : JsonRpcProtocol.InvalidParams,
+            ex.Message, CredentialData(config, ex.Reason), ct);
+
+    private static async Task AnswerNotConnectedAsync(ServerClient client, JsonRpcRequest request, PsRemoteTransportConfig config,
+        Exception failure, CancellationToken ct)
+    {
+        if (failure is not PsRemoteException ex)
+        {
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "sm.connect", failure, ct);
+            return;
+        }
+        ServerLog.Log($"psremote: connect to {config.ConnectionKey} failed: {ex.Reason} {ex.Detail}", "psremote");
+        // A refused prompted credential is asked for again; anything else is the answer.
+        var code = ex.Reason == PsRemoteFailure.AuthFailed && config.Credential == PsRemoteCredentialKind.Prompt
+            ? JsonRpcProtocol.CredentialRequired
+            : JsonRpcProtocol.InternalError;
+        await client.WriteErrorAsync(request.Id, code, ex.Message, CredentialData(config, ex.Reason, ex.Setup), ct);
+    }
+
     private async Task ConnectRemoteAsync(ServerClient client, JsonRpcRequest request, string indexKey,
         string connectionUri, CancellationToken ct)
     {
@@ -56,10 +138,7 @@ internal sealed partial class SmRpcHandler
         }
         catch (PsRemoteException ex)
         {
-            // Only a prompted credential is the GUI's to supply; a missing secret is the user's to fix.
-            await client.WriteErrorAsync(request.Id,
-                config.Credential == PsRemoteCredentialKind.Prompt ? JsonRpcProtocol.CredentialRequired : JsonRpcProtocol.InvalidParams,
-                ex.Message, CredentialData(config, ex.Reason), ct);
+            await AnswerNoCredentialAsync(client, request, config, ex, ct);
             return;
         }
 
@@ -70,19 +149,9 @@ internal sealed partial class SmRpcHandler
             channel = await OpenRemote(config, credential, $"psremote-{sessionId[..8]}",
                 config.EffectiveTransport == PsRemoteTransport.WSMan ? RemoteLedger?.Lookup(indexKey) : null, ct);
         }
-        catch (PsRemoteException ex)
-        {
-            ServerLog.Log($"psremote: connect to {config.ConnectionKey} failed: {ex.Reason} {ex.Detail}", "psremote");
-            // A refused prompted credential is asked for again; anything else is the answer.
-            var code = ex.Reason == PsRemoteFailure.AuthFailed && config.Credential == PsRemoteCredentialKind.Prompt
-                ? JsonRpcProtocol.CredentialRequired
-                : JsonRpcProtocol.InternalError;
-            await client.WriteErrorAsync(request.Id, code, ex.Message, CredentialData(config, ex.Reason, ex.Setup), ct);
-            return;
-        }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "sm.connect", ex, ct);
+            await AnswerNotConnectedAsync(client, request, config, ex, ct);
             return;
         }
 
