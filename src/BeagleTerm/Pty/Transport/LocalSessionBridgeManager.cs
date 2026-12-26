@@ -104,14 +104,16 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
     {
         if (!string.Equals(connectionKey, LocalKey, StringComparison.Ordinal) || Volatile.Read(ref _disposed) == 1) return false;
         ForgetLosses();
-        if (IsAvailable)
+        bool live;
+        lock (_sayLock)
         {
-            RaiseState(ConnectionStateKind.Connected);
-            return true;
+            live = IsAvailable;
+            // What replaces the lost bridge is announced whoever builds it, as after any drop.
+            if (!live) _dropPending = true;
+            _toSay.Enqueue(() => RaiseState(live ? ConnectionStateKind.Connected : ConnectionStateKind.Reconnecting));
         }
-        // What replaces the lost bridge is announced whoever builds it, as after any drop.
-        Volatile.Write(ref _dropPending, 1);
-        RaiseState(ConnectionStateKind.Reconnecting);
+        Say();
+        if (live) return true;
         StartReconnect(LocalKey, new IOException("Local session server not running"), immediately: true);
         return true;
     }
@@ -163,14 +165,54 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
     private string? _lostDaemonInstanceId;
 
     /// <summary>
-    /// 1 while a LIVE bridge has been dropped and no replacement has been announced yet. Whoever
+    /// True while a LIVE bridge has been dropped and no replacement has been announced yet. Under
+    /// <see cref="_sayLock"/>. Whoever
     /// publishes the replacement — the reconnect loop OR an RPC that went through
-    /// <see cref="TryInitializeAsync"/> during the loop's backoff — claims it with an exchange and
+    /// <see cref="TryInitializeAsync"/> during the loop's backoff — claims it (<see cref="AnnounceIfOwed"/>) and
     /// raises <see cref="BridgeReconnected"/>, so the restart is surfaced exactly once no matter
     /// who built the bridge. Before this, an RPC that won the race published silently and the loop,
     /// losing its CAS, returned without raising anything: the daemon restart was never surfaced.
     /// </summary>
-    private int _dropPending;
+    private bool _dropPending;
+
+    /// <summary>
+    /// What the window is still to be told about the connection, in the order it happened. A change of the published bridge
+    /// that is told (a loss, a replacement) and its place in this queue are one step under <see cref="_sayLock"/>, and one
+    /// thread at a time tells (<see cref="Say"/>). Each thread used to raise its own events: a server lost while a reconnect
+    /// was about to say "connected" had its "left stopped" told first, and the window kept showing a connection.
+    /// Model: tests/Statewalk/models/checked/local-connection-said-in-order.kdl.
+    /// </summary>
+    private readonly Queue<Action> _toSay = new();
+    private readonly Lock _sayLock = new();
+    private bool _saying;
+
+    /// <summary>
+    /// Tells what is queued. Never call it under a lock: the listeners run here. If another thread is telling already (or this
+    /// one, from inside a listener), that one tells the rest, so what was queued may be told after this returns.
+    /// </summary>
+    private void Say()
+    {
+        lock (_sayLock)
+        {
+            if (_saying) return;
+            _saying = true;
+        }
+        while (true)
+        {
+            Action? next;
+            lock (_sayLock)
+            {
+                if (!_toSay.TryDequeue(out next))
+                {
+                    _saying = false;
+                    return;
+                }
+            }
+            // A listener that fails must not keep the others from the rest.
+            try { next(); }
+            catch (Exception ex) { DiagnosticLog.Log($"[LocalSessionBridgeManager] A listener to the connection's state failed: {ex}"); }
+        }
+    }
 
     public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
     public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed;
@@ -263,11 +305,7 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
             DiagnosticLog.Log("[LocalSessionBridgeManager] Local bridge initialized");
             NoteConnected(bridge);
 
-            // This bridge replaces a dropped one: we won the race with the reconnect loop, so we
-            // own the announcement (the loop sees the published bridge and stands down). Lost already, it is not
-            // the way back: the announcement is for the one that replaces it.
-            if (ReferenceEquals(Volatile.Read(ref _bridge), bridge) && Interlocked.Exchange(ref _dropPending, 0) == 1)
-                announce = bridge;
+            announce = bridge;
             return (true, null);
         }
         catch (LocalDaemonHeldElsewhereException held)
@@ -300,8 +338,24 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
             // Raised OUTSIDE the create lock: a handler whose fresh bridge dies again re-enters
             // GetOrCreateBridgeAsync → TryInitializeAsync, and SemaphoreSlim is not reentrant.
             if (announce is not null)
-                AnnounceReconnected(announce, "an on-demand connect");
+                AnnounceIfOwed(announce, "an on-demand connect");
         }
+    }
+
+    /// <summary>
+    /// Tells that <paramref name="bridge"/> replaces a dropped one, if nobody has yet: the reconnect loop and an on-demand
+    /// connect both ask, and exactly one of them tells. A bridge that is lost already is not the way back: the
+    /// announcement is for the one that replaces it.
+    /// </summary>
+    private void AnnounceIfOwed(ISessionBridge bridge, string by)
+    {
+        lock (_sayLock)
+        {
+            if (!ReferenceEquals(Volatile.Read(ref _bridge), bridge) || !_dropPending) return;
+            _dropPending = false;
+            _toSay.Enqueue(() => AnnounceReconnected(bridge, by));
+        }
+        Say();
     }
 
     private void AnnounceReconnected(ISessionBridge bridge, string by)
@@ -373,8 +427,12 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
     public void RemoveBridge(TransportConfig config)
     {
         // A deliberate removal is not a drop; the next initialize is a fresh connect.
-        Volatile.Write(ref _dropPending, 0);
-        var bridge = Interlocked.Exchange(ref _bridge, null);
+        ISessionBridge? bridge;
+        lock (_sayLock)
+        {
+            _dropPending = false;
+            bridge = Interlocked.Exchange(ref _bridge, null);
+        }
         if (bridge is not null)
         {
             bridge.Disconnected -= OnBridgeDisconnected;
@@ -399,48 +457,69 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
         // Drop by REFERENCE: a late Disconnected from an already-replaced bridge must not evict
         // the live one a reconnect just published.
         var dead = sender as ISessionBridge;
-        var current = Volatile.Read(ref _bridge);
-        if (dead is null || ReferenceEquals(current, dead))
+        ISessionBridge? removed;
+        bool stale;
+        bool disposed;
+        LocalServerUnavailableException? stopped = null;
+        lock (_sayLock)
         {
-            var removed = Interlocked.CompareExchange(ref _bridge, null, current);
-            // One loss can be reported twice, by the bridge itself and by the connect that found it closed. Whoever
-            // took it out goes on; counted twice, a single crash would use up two of the restarts.
-            if (dead is not null && !ReferenceEquals(removed, dead)) return;
+            var current = Volatile.Read(ref _bridge);
+            stale = dead is not null && !ReferenceEquals(current, dead);
+            removed = stale ? null : Interlocked.CompareExchange(ref _bridge, null, current);
             if (removed is not null)
             {
                 _lostDaemonInstanceId = (removed as LocalSessionBridge)?.DaemonInstanceId;
-                Volatile.Write(ref _dropPending, 1);
-                removed.Disconnected -= OnBridgeDisconnected;
-                removed.Dispose();
+                _dropPending = true;
+            }
+            disposed = Volatile.Read(ref _disposed) == 1;
+            // One loss can be reported twice, by the bridge itself and by the connect that found it closed. Whoever
+            // took it out goes on; counted twice, a single crash would use up two of the restarts.
+            if (!stale && !disposed && (dead is null || removed is not null))
+            {
+                // A live bridge is gone and recovery is starting: the key is told lost BEFORE any successful
+                // reconnect, so a listener can tell that reconnect from a first connect.
+                _toSay.Enqueue(() =>
+                {
+                    RaiseState(ConnectionStateKind.Reconnecting, e.Exception);
+                    BridgeDropped?.Invoke(this, new SessionBridgeDroppedEventArgs(LocalKey, e.Exception));
+                });
+                if (NoteLoss())
+                {
+                    stopped = LocalServerUnavailableException.KeepsStopping(MaxRestarts, RestartWindow);
+                    Volatile.Write(ref _lastStartFailure, stopped);
+                    SayFailedLocked(LocalKey, stopped);
+                }
             }
         }
-        else if (dead is not null)
+
+        if (stale)
         {
-            dead.Disconnected -= OnBridgeDisconnected;
+            dead!.Disconnected -= OnBridgeDisconnected;
             dead.Dispose();
             return; // stale bridge; the live one is fine
         }
-
-        if (Volatile.Read(ref _disposed) == 1) return;
+        if (removed is not null)
+        {
+            removed.Disconnected -= OnBridgeDisconnected;
+            removed.Dispose();
+        }
+        else if (dead is not null) return; // Dispose or RemoveBridge took it
+        if (disposed) return;
 
         SetNotAnswering(null); // gone, which is not the same as silent: the reconnect says the rest
-        // A live bridge is gone and recovery is starting: mark the key lost BEFORE any successful
-        // reconnect, so a listener can tell that reconnect from a first connect.
-        RaiseState(ConnectionStateKind.Reconnecting, e.Exception);
-        BridgeDropped?.Invoke(this, new SessionBridgeDroppedEventArgs(LocalKey, e.Exception));
-
-        if (NoteLoss())
-        {
-            var stopped = LocalServerUnavailableException.KeepsStopping(MaxRestarts, RestartWindow);
+        if (stopped is not null)
             Log($"[LocalSessionBridgeManager] The local session server was lost {MaxRestarts} times within " +
                 $"{RestartWindow.TotalMinutes:0} minutes; not starting another by itself for {RestartCoolDown.TotalMinutes:0} minutes");
-            Volatile.Write(ref _lastStartFailure, stopped);
-            RaiseState(ConnectionStateKind.Failed, stopped);
-            BridgeReconnectFailed?.Invoke(this, new SessionBridgeReconnectFailedEventArgs(LocalKey, stopped));
-            return;
-        }
-        StartReconnect(LocalKey, e.Exception ?? new IOException("Local bridge disconnected"));
+        Say();
+        if (stopped is null) StartReconnect(LocalKey, e.Exception ?? new IOException("Local bridge disconnected"));
     }
+
+    /// <summary>Queues that the connection is given up. Under <see cref="_sayLock"/>.</summary>
+    private void SayFailedLocked(string key, Exception why) => _toSay.Enqueue(() =>
+    {
+        RaiseState(ConnectionStateKind.Failed, why);
+        BridgeReconnectFailed?.Invoke(this, new SessionBridgeReconnectFailedEventArgs(key, why));
+    });
 
     private Task<ISessionBridge?> CreateBridgeAsync(CancellationToken ct)
     {
@@ -947,7 +1026,7 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
                 _finishingReconnects[self] = 0;
                 if (ReferenceEquals(Volatile.Read(ref _bridge), alreadyLive))
                 {
-                    StandDownFor(alreadyLive);
+                    AnnounceIfOwed(alreadyLive, "a concurrent connect");
                     return;
                 }
                 _finishingReconnects.TryRemove(self, out _);
@@ -994,7 +1073,7 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
                 // Theirs still REPLACES the dropped bridge, so it still has to be announced.
                 bridge.Disconnected -= OnBridgeDisconnected;
                 bridge.Dispose();
-                StandDownFor(winner);
+                AnnounceIfOwed(winner, "a concurrent connect");
                 return;
             }
             if (bridge.IsClosed)
@@ -1005,40 +1084,29 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
 
             NoteConnected(bridge);
 
-            // Lost already: the announcement is for the one that replaces it.
-            if (ReferenceEquals(Volatile.Read(ref _bridge), bridge) && Interlocked.Exchange(ref _dropPending, 0) == 1)
-                AnnounceReconnected(bridge, $"reconnect attempt {attempt}");
+            AnnounceIfOwed(bridge, $"reconnect attempt {attempt}");
             return;
         }
 
         // Exhausted — unless an on-demand connect published a bridge after our last check, in
         // which case the verdict is its success, not our failure.
         _finishingReconnects[self] = 0;
-        if (!ct.IsCancellationRequested && Volatile.Read(ref _bridge) is { } lateWinner)
+        ISessionBridge? lateWinner;
+        lock (_sayLock)
         {
-            StandDownFor(lateWinner);
+            lateWinner = ct.IsCancellationRequested ? null : Volatile.Read(ref _bridge);
+            if (lateWinner is null) SayFailedLocked(key, lastException);
+        }
+        if (lateWinner is not null)
+        {
+            AnnounceIfOwed(lateWinner, "a concurrent connect");
             return;
         }
 
         DiagnosticLog.Log(
             $"[LocalSessionBridgeManager] Reconnect exhausted for {key} " +
             $"(cancelled={ct.IsCancellationRequested}) — giving up");
-
-        RaiseState(ConnectionStateKind.Failed, lastException);
-        BridgeReconnectFailed?.Invoke(this,
-            new SessionBridgeReconnectFailedEventArgs(key, lastException));
-    }
-
-    /// <summary>
-    /// The loop found a replacement bridge published by someone else. If that publisher has not
-    /// claimed the announcement yet (it published before the drop flag was raised, or it is between
-    /// its CAS and its claim), the loop claims it; either way exactly one raise happens.
-    /// </summary>
-    private void StandDownFor(ISessionBridge winner)
-    {
-        if (!ReferenceEquals(Volatile.Read(ref _bridge), winner) || Interlocked.Exchange(ref _dropPending, 0) != 1) return;
-
-        AnnounceReconnected(winner, "a concurrent connect");
+        Say();
     }
 
     public void Dispose()
