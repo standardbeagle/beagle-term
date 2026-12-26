@@ -179,9 +179,12 @@ public sealed class TerminalQuestionsTests
         Assert.Equal($"{Esc}[9;9R", pump.ReplyTo(new AnswerName(asked.Seq, $"{Esc}[9;9R", 0, $"{Esc}[R", 60, 24)));
     }
 
-    /// <summary>A question nobody replied to must not lend its place to a later one.</summary>
+    /// <summary>
+    /// A hidden window that was sent too much throws the output away, and never sees the question. PowerShell 7.7 waited ten seconds, read the next reply as other characters
+    /// than were written, and ran what they made of its prompt.
+    /// </summary>
     [Fact]
-    public async Task APlaceFromLongAgo_IsNotTold()
+    public async Task AWindowThatDoesNotReply_LeavesTheQuestionToTheDaemon()
     {
         var pump = Pump();
         var (window, sink) = Window();
@@ -189,9 +192,60 @@ public sealed class TerminalQuestionsTests
         pump.BindInitial(window);
         Say(pump, "abc" + AskCursor);
         await pump.DeliverAsync().WaitAsync(TestTimeouts.Hang);
-        _clock.Advance(TerminalQuestions.StillWaits);
+        _clock.Advance(TerminalQuestions.WindowReplies - TimeSpan.FromMilliseconds(1));
+        Assert.Empty(_written);
+        _clock.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.Equal([$"{Esc}[1;4R"], _written);
+
+        // The window was only slow: its reply is one too many, and nothing is left to answer when it goes.
         var asked = Assert.Single(Frames(sink));
-        Assert.Equal($"{Esc}[9;9R", pump.ReplyTo(new AnswerName(asked.Seq, $"{Esc}[9;9R", 0, $"{Esc}[R", 60, 24)));
+        Assert.Null(pump.ReplyTo(new AnswerName(asked.Seq, $"{Esc}[1;4R", 0)));
+        pump.Release();
+        _clock.Advance(TerminalQuestions.WindowReplies);
+        Assert.Single(_written);
+    }
+
+    /// <summary>Each question has its own time: the timer set for one that was replied to must not cut the next one short, or miss it.</summary>
+    [Fact]
+    public async Task TheNextQuestion_HasItsOwnTime()
+    {
+        var pump = Pump();
+        var (window, sink) = Window();
+        await using var _ = window;
+        pump.BindInitial(window);
+        Say(pump, "abc" + AskCursor);
+        await pump.DeliverAsync().WaitAsync(TestTimeouts.Hang);
+        Assert.NotNull(pump.ReplyTo(new AnswerName(Assert.Single(Frames(sink)).Seq, $"{Esc}[1;4R", 0)));
+        _clock.Advance(TerminalQuestions.WindowReplies * 0.6);
+        Say(pump, "de" + AskCursor);
+        _clock.Advance(TerminalQuestions.WindowReplies * 0.6);
+        Assert.Empty(_written);
+        _clock.Advance(TerminalQuestions.WindowReplies * 0.4);
+        Assert.Equal([$"{Esc}[1;6R"], _written);
+        Say(pump, AskCursor);
+        _clock.Advance(TerminalQuestions.WindowReplies);
+        Assert.Equal(2, _written.Count);
+    }
+
+    /// <summary>One frame holds an overdue question and a newer one, and a reply names the frame: both are the daemon's, or one had two replies.</summary>
+    [Fact]
+    public async Task ANewerQuestionInTheSameFrame_IsAnsweredWithTheOverdueOne()
+    {
+        var pump = Pump();
+        var (window, sink) = Window();
+        await using var _ = window;
+        pump.BindInitial(window);
+        Say(pump, "abc" + AskCursor);
+        _clock.Advance(TerminalQuestions.WindowReplies * 0.5);
+        Say(pump, "de" + AskCursor);
+        await pump.DeliverAsync().WaitAsync(TestTimeouts.Hang);
+        var asked = Assert.Single(Frames(sink));
+        _clock.Advance(TerminalQuestions.WindowReplies * 0.5);
+        Assert.Equal([$"{Esc}[1;4R", $"{Esc}[1;6R"], _written);
+        Assert.Null(pump.ReplyTo(new AnswerName(asked.Seq, $"{Esc}[1;4R", 0)));
+        Assert.Null(pump.ReplyTo(new AnswerName(asked.Seq, $"{Esc}[1;6R", 1)));
+        _clock.Advance(TerminalQuestions.WindowReplies);
+        Assert.Equal(2, _written.Count);
     }
 
     /// <summary>A client that names no question: its reply goes through, and counts.</summary>
@@ -208,17 +262,86 @@ public sealed class TerminalQuestionsTests
         Assert.Empty(_written);
     }
 
-    /// <summary>The program has stopped waiting: a reply now is typed into whatever reads next.</summary>
-    [Fact]
-    public void AnOldQuestion_IsDropped()
+    /// <summary>
+    /// What only a window knows (a colour, its size) and what the daemon answers itself: after the window's time the program has gone
+    /// on, and the reply would be typed at the next prompt. Also while the program keeps printing, and not for what it asks then.
+    /// </summary>
+    [Theory]
+    [InlineData("]11;?\u001b\\", "]11;rgb:1e1e/1e1e/1e1e\u001b\\")]
+    [InlineData("[18t", "[8;24;80t")]
+    [InlineData("[?u", "[?0u")]
+    [InlineData("[c", "[?62;4;22c")]
+    [InlineData("[6n", "[1;1R")]
+    public async Task AReplyAfterTheWindowsTime_IsDropped_AndTheNextOneIsNot(string asks, string reply)
+    {
+        foreach (var goesOn in new[] { false, true })
+        {
+            var pump = Pump();
+            var (window, sink) = Window();
+            await using var _ = window;
+            pump.BindInitial(window);
+            Say(pump, "first");
+            _clock.Advance(TimeSpan.FromMilliseconds(100)); // no mark of its own
+            Say(pump, Esc + asks);
+            await pump.DeliverAsync().WaitAsync(TestTimeouts.Hang);
+            var late = Assert.Single(Frames(sink));
+            for (var i = 0; i < 60; i++)
+            {
+                _clock.Advance(TerminalQuestions.WindowReplies / 50);
+                if (goesOn) Say(pump, ".");
+            }
+            await pump.DeliverAsync().WaitAsync(TestTimeouts.Hang);
+            Assert.Null(pump.ReplyTo(new AnswerName(late.Seq, Esc + reply, 0)));
+
+            Say(pump, Esc + asks);
+            await pump.DeliverAsync().WaitAsync(TestTimeouts.Hang);
+            _clock.Advance(TerminalQuestions.WindowReplies * 0.8); // as late as a hidden window can be
+            Assert.NotNull(pump.ReplyTo(new AnswerName(Frames(sink)[^1].Seq, Esc + reply, 0)));
+        }
+    }
+
+    /// <summary>The usual order: it prints, asks at once, waits, goes on and prints its prompt. The question keeps its age.</summary>
+    [Theory]
+    [InlineData(6.0, 0.1)] // it goes on after the window's time
+    [InlineData(4.0, 1.5)] // it goes on before it, and the reply comes after it
+    public async Task APromptAfterThePause_DoesNotMakeTheQuestionYoung(double promptAfter, double replyAfter)
+    {
+        foreach (var heldUp in new[] { false, true })
+        {
+            var pump = Pump();
+            var (window, sink) = Window();
+            await using var _ = window;
+            pump.BindInitial(window);
+            Say(pump, "first");
+            _clock.Advance(TimeSpan.FromMilliseconds(100));
+            Say(pump, $"{Esc}]11;?{Esc}\\");
+            if (!heldUp) await pump.DeliverAsync().WaitAsync(TestTimeouts.Hang);
+            _clock.Advance(TimeSpan.FromSeconds(promptAfter));
+            Say(pump, "prompt");
+            if (heldUp && promptAfter < TerminalQuestions.WindowReplies.TotalSeconds) continue; // one frame, and in time for its prompt
+            await pump.DeliverAsync().WaitAsync(TestTimeouts.Hang);
+            _clock.Advance(TimeSpan.FromSeconds(replyAfter));
+            var asked = Assert.Single(Frames(sink), f => f.Text.Contains("]11;?"));
+            Assert.DoesNotContain("prompt", asked.Text);
+            Assert.Null(pump.ReplyTo(new AnswerName(asked.Seq, $"{Esc}]11;rgb:1e1e/1e1e/1e1e{Esc}\\", 0)));
+        }
+    }
+
+    /// <summary>Such a client reads its own terminal, which can hand it two replies and a key at once.</summary>
+    [Theory]
+    [InlineData(Esc + "[1;1R" + Esc + "[?62;4c", 0)]
+    [InlineData("a" + Esc + "[1;1R" + Esc + "[A" + Esc + "[?62;4cb", 0)]
+    [InlineData("a" + Esc + "[?62;4c" + Esc + "[1;", 1)]
+    [InlineData(Esc, 2)]
+    public void RepliesWithoutAName_CountAlsoInOnePiece(string typed, int left)
     {
         var pump = Pump();
         var (window, _) = Window();
         pump.BindInitial(window);
-        Say(pump, AskCursor);
-        _clock.Advance(TerminalQuestions.StillWaits);
-        pump.Release();
-        Assert.Empty(_written);
+        Say(pump, $"{AskCursor}{Esc}[c");
+        pump.NoteTyped(Encoding.ASCII.GetBytes(typed));
+        _clock.Advance(TerminalQuestions.WindowReplies);
+        Assert.Equal(left, _written.Count);
     }
 
     /// <summary>

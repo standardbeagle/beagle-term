@@ -1,0 +1,66 @@
+// The reply to a question that only a window can answer (TerminalQuestions.cs): a colour, the size on screen.
+//
+// A window can reply long after the program asked: it is behind, or its page was held up. A program does not wait for good. It goes
+// on, and what comes then stands in front of the next command as typed text.
+//
+// The protection: a window's reply names the output frame it answers, and the session server knows when that was printed. After
+// TerminalQuestions.WindowReplies the reply is dropped. The session server has no reply of its own to these; the ones it has are in
+// the model unheard-question.
+//
+// Safety: no reply reaches a program that has gone on (`no-late-reply-is-typed`).
+// Unprotected variant: `unprotected` writes a reply however late it comes (asks, timeOver, replyLate).
+//
+// Not modelled: a program that goes on before the window's time is over, which the session server cannot see; a client that names no
+// question, whose reply is always written.
+//
+// Driven without a pause point: the driver plays the program and the window, and time is the terminal's own clock. Nothing here is a
+// request the session server could refuse, so there are no refusals to try.
+model "late-reply"
+fixture "a-program-that-asks-for-a-colour"
+
+actor "clock" role="clock"
+actor "program" role="program"
+actor "window" role="window"
+
+machine "Question" {
+    state "Unasked" initial=#true terminal=#true observe="the program has not asked"
+    state "Open" terminal=#true observe="asked, and the program has read no reply"
+    state "Answered" terminal=#true observe="the program has read the reply"
+    state "GoneOn" terminal=#true observe="the time for a reply is over, and the program has read none"
+    state "TypedInto" terminal=#true observe="a reply came after that, and stands in front of the next command as text"
+    instance "q"
+    action "asks" environment=#true description="the program asks for the background colour, and the window is given the question" {
+        move from="Unasked" to="Open"
+        roles "program"
+    }
+    action "replyInTime" environment=#true description="the window replies: written" {
+        move from="Open" to="Answered"
+        roles "window"
+    }
+    action "timeOver" environment=#true description="the window's time for a reply passes" {
+        move from="Open" to="GoneOn"
+        roles "clock"
+    }
+}
+
+machine "Late" {
+    state "None" initial=#true terminal=#true observe="no reply came late"
+    state "Came" terminal=#true observe="the window has replied after its time"
+    instance "l"
+    action "replyLate" environment=#true description="the window replies after its time: dropped" {
+        move from="None" to="Came"
+        roles "window"
+        requires "q is GoneOn" bound=#true
+    }
+}
+
+invariant "no-late-reply-is-typed" "not (q is TypedInto)"
+
+variant "unprotected" expect="no-late-reply-is-typed" description="a reply is written however late it comes" {
+    change "Late.replyLate" {
+        description "the window replies after its time: written all the same"
+    }
+    add "Late.replyLate" {
+        effect instance="q" from="GoneOn" to="TypedInto"
+    }
+}

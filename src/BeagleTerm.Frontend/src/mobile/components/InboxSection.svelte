@@ -20,13 +20,14 @@
 
   interface Props {
     store: MobileInboxStore;
-    id: InboxSection;
+    /** The section; `review` holds `notice` rows. */
+    id: InboxSection | 'review';
     title: string;
     rows: InboxRow[];
     empty?: string;
     /** The row a tapped notification points at, if it is in this section. */
     focusKey?: string | null;
-    /** Offers "Clear all" for the section's clearable rows (Needs you, Done). */
+    /** Offers "Clear all" for the section's clearable rows (Needs you, To review, Done). */
     clearable?: boolean;
   }
 

@@ -26,11 +26,11 @@
   import type { ActivityState } from '$lib/utils/activity-state';
   import { noStatusWord } from '$lib/utils/activity-why';
   import { HOLD_MS } from '$lib/utils/question-hold.svelte';
-  import { type Post } from '$lib/stores/post-model';
+  import { postSection, type Post } from '$lib/stores/post-model';
   import { postPageKey } from '$lib/stores/pages';
   import { saveText } from '../save-text';
   import { openOnPhone } from '../open-link';
-  import { ago, clearsByReading, dismissible, postHeadline, type InboxRow } from '../inbox-model';
+  import { ago, clearsByReading, dismissible, postHeadline, postIsToReview, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import { swipeToDismiss } from '../swipe-dismiss';
   import { swipePanel, type SwipeDirection } from '$lib/utils/swipe-gesture';
@@ -244,7 +244,7 @@
   });
   const stateWord = $derived(
     consent ? 'Asks to use a terminal'
-      : post ? (row.section === 'needs' ? 'Asks you' : row.section === 'notice' ? (toAnswer ? 'Not answered' : post.readAt === null ? 'Unread' : 'Read') : 'Answered')
+      : post ? (row.section === 'needs' ? 'Asks you' : row.section === 'notice' ? (postIsToReview(post) && postSection(post) === 'needs' ? 'Something to do' : toAnswer ? 'Not answered' : post.readAt === null ? 'Unread' : 'Read') : 'Answered')
       : terminalWord
   );
 

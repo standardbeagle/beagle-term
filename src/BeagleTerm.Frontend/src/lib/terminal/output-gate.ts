@@ -38,6 +38,7 @@ export type OutputGateMode = 'live' | 'visible' | 'hidden' | 'resting';
 export const VISIBLE_FLUSH_MS = 16;
 export const TYPING_FLUSH_MS = 100;
 export const HIDDEN_FLUSH_MS = 1000;
+/** Below the five seconds after which the session server answers a program's question itself (TerminalQuestions.WindowReplies). */
 export const HIDDEN_MAX_DEFER_MS = 4000;
 export const HIDDEN_HOLD_CAP_BYTES = 256 * 1024;
 

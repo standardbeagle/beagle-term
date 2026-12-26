@@ -12,6 +12,7 @@
    * With `links` (the Links button), the sheet first lists the screen's links; choosing one shows its actions.
    */
   import BottomSheet from './BottomSheet.svelte';
+  import type { PageInTheWay } from '../phone-page.svelte';
   import { canOpenOnPhone, linkActions, linkText, onComputerOnly, type LinkActionId, type MenuLink } from '$lib/utils/link-actions';
 
   interface Props {
@@ -25,8 +26,8 @@
     ondownload?: (path: string) => void;
     /** Open the file in the phone's viewer (the path without its line); absent where there is none. */
     onview?: (path: string) => void;
-    /** Open one of the computer's own pages on this phone (`phone-page.svelte.ts`): null when the browser has it, else why not. */
-    onphone?: (url: string) => Promise<string | null>;
+    /** Open one of the computer's own pages on this phone (`phone-page.svelte.ts`): null when the browser has it, else the page whose address it would take, or why not. */
+    onphone?: (url: string, over?: string) => Promise<string | PageInTheWay | null>;
     /** Have the computer open one of its own pages (`computer-link.ts`): null when it was handed over, else why not. */
     oncomputer?: (url: string) => Promise<string | null>;
     /** Why this phone may not have it do that. */
@@ -53,11 +54,16 @@
     computer = { busy: false, text: why ?? 'Handed to BeagleTerm on the computer.' };
   }
 
-  async function openOnPhone(url: string) {
+  /** Asked for, and another server's page has the address it would get. */
+  let inTheWay = $state<{ page: PageInTheWay; url: string } | null>(null);
+
+  async function openOnPhone(url: string, over?: string) {
     if (computer?.busy) return;
     computer = { busy: true, text: 'Opening…' };
-    const why = await onphone!(url);
-    if (why) computer = { busy: false, text: why };
+    const why = await onphone!(url, over);
+    inTheWay = why && typeof why === 'object' ? { page: why, url } : null;
+    if (typeof why === 'string') computer = { busy: false, text: why };
+    else if (inTheWay) computer = null;
     else onclose();
   }
 
@@ -120,6 +126,15 @@
         </button>
       {/each}
     </div>
+    {#if inTheWay}
+      {@const { page, url } = inTheWay}
+      <p class="note" role="status" data-testid="link-sheet-in-the-way">
+        This closes localhost:{page.port} on {page.computer}, whose address this page gets. Close its browser tab first: it could read the new page.
+      </p>
+      <div class="actions">
+        <button type="button" class="action" onclick={() => void openOnPhone(url, page.id)} data-testid="link-sheet-phone-over">Its tab is closed, open this page</button>
+      </div>
+    {/if}
     {#if computer}<p class="note" role="status" data-testid="link-sheet-computer-status">{computer.text}</p>{/if}
     {#if copied}
       <p class="note" role="status" data-testid="path-sheet-status">

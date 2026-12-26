@@ -10,6 +10,7 @@
   import SettingRow from './kit/SettingRow.svelte';
   import Segmented from './kit/Segmented.svelte';
   import Switch from './kit/Switch.svelte';
+  import SignInStartSetting from './SignInStartSetting.svelte';
 
   interface Props {
     /** Closes Settings (the problem report opens in its place). */
@@ -47,6 +48,8 @@
     {/snippet}
   </SettingRow>
 </SettingGroup>
+
+<SignInStartSetting />
 
 <SettingGroup title="Browser">
   <SettingRow

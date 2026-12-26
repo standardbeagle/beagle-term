@@ -145,6 +145,7 @@ describe('a tapped notification focuses its row', () => {
       { kind: 'terminal', key: 'term:p1', section: 'needs', at: 0, activity: activity('p1'), stalled: false },
       { kind: 'post', key: 'post:q1', section: 'needs', at: 0, post: { from: { processId: 'p2', name: null, agent: null } } as never }
     ],
+    review: [],
     done: [],
     working: [],
     noStatus: [],

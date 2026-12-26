@@ -94,7 +94,8 @@ internal sealed class PtyHostClient : IAsyncDisposable
     }
 
     /// <summary>Spawns a terminal in the host; it is attached to this client from its first byte.</summary>
-    public Task<HostPtyConnection> SpawnAsync(PtyOptions options, CancellationToken ct)
+    /// <param name="ownEnvironment">False for a terminal on another computer: this one's environment is not sent there.</param>
+    public Task<HostPtyConnection> SpawnAsync(PtyOptions options, CancellationToken ct, bool ownEnvironment = true)
     {
         var request = new JsonObject
         {
@@ -107,10 +108,14 @@ internal sealed class PtyHostClient : IAsyncDisposable
             ["cols"] = options.Cols,
             ["rows"] = options.Rows,
             ["inheritEnv"] = false,
-            ["env"] = EnvironmentFor(options.InheritEnvironment, options.Environment),
+            ["env"] = EnvironmentFor(ownEnvironment && options.InheritEnvironment, options.Environment),
         };
         return SpawnCoreAsync(request, ct);
     }
+
+    /// <summary>Asks a holder of remote terminals something the PTY host has no answer to (RemoteTerminalSource).</summary>
+    internal Task<JsonObject> AskAsync(JsonObject request, TimeSpan within, CancellationToken ct) =>
+        RequestAsync(request, within, ct, expectOp: request["op"]!.GetValue<string>());
 
     /// <summary>
     /// Spawns a child over stdio pipes in the host (<see cref="PtyHostProtocol.Features.Stdio"/>): a pipes process
@@ -425,6 +430,9 @@ internal sealed class PtyHostClient : IAsyncDisposable
                         break;
                     case "stderr":
                         ServerLog.Log($"pipe-process pid={target?.Pid} stderr: {msg["line"]?.GetValue<string>()}");
+                        break;
+                    case "state":
+                        if (msg["state"] is JsonObject state) target?.OnState(state);
                         break;
                     // "gap" says nothing the offset of the output after it does not (HostPtyConnection.Deliver).
                 }
