@@ -454,7 +454,7 @@ connect. A paired device reads all of it and is refused every change, so its pag
 Components (`lib/components/project/`): `ProjectDockLines`, `ProjectRunSparkline`, and one component
 per section behind the page's fold (`ProjectMore`): `ProjectTimingSection`,
 `ProjectResourcesSection`, `ProjectChecksSection`, `ProjectFeaturesSection`,
-`ProjectPromptsSection`), each taking a merged `ProjectView` so another client can reuse them.
+`ProjectPromptsSection`. Each takes a merged `ProjectView` so another client can reuse them.
 
 ## Mobile
 
