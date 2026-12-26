@@ -72,7 +72,10 @@ internal sealed class ProjectMessageHandler : IMessageHandler
         register("post:snooze", p => RelayAsync("post:snooze", "post.snooze", p, q =>
         {
             if (NoticeSetArgs(q) is not { } args) return null;
-            if (Str(q, "until", 40) is { } until) args["until"] = until;
+            if (!q.TryGetProperty("until", out var given) || given.ValueKind == JsonValueKind.Null) return args;
+            // Anything else that is no time would read as "back now".
+            if (Str(q, "until", 40) is not { } until) return null;
+            args["until"] = until;
             return args;
         }));
         register("post:dismiss", p => RelayAsync("post:dismiss", "post.dismiss", p, q => SetArgs(q, "closed")));

@@ -35,6 +35,9 @@ internal sealed partial class PostStore
     /// <summary>Until when it is put off; null while it is not.</summary>
     internal DateTime? SnoozedUntil(Post n) => Snoozed(n) ? n.SnoozedUntil : null;
 
+    /// <summary>Whether the question of <paramref name="processId"/> in <paramref name="thread"/> is put off: its terminal then waits for nobody now.</summary>
+    internal bool IsPutOff(string processId, string thread) => OpenIn(processId, thread) is { } post && Snoozed(post);
+
     internal DateTime UtcNow => Now;
 
     /// <summary>
@@ -64,12 +67,13 @@ internal sealed partial class PostStore
     /// <summary>
     /// Brings back every snoozed post whose time is up, unread, and sets the alarm for the next one. Called when the daemon has
     /// settled, when the user snoozes one, and by the alarm. Not before it has settled: until then the daemon before it may still be
-    /// recording answers this one has not read (<see cref="Reload"/>), and a post written now would undo one.
+    /// recording answers this one has not read (<see cref="Reload"/>), and a post written now would undo one. A daemon that found a
+    /// terminal another one still holds is not settled for a while either: it brings nothing back, and looks again.
     /// </summary>
     internal IReadOnlyList<Post> WakeDue()
     {
         List<Post> woken = [];
-        if (!Settled()) return woken;
+        var settled = Settled();
         lock (_lock)
         {
             if (_alarmOff) return woken;
@@ -78,14 +82,14 @@ internal sealed partial class PostStore
             for (var i = 0; i < _posts.Count; i++)
             {
                 if (_posts[i].SnoozedUntil is not { } until || !Snoozed(_posts[i])) continue;
-                if (until <= now)
+                if (until <= now && settled)
                 {
                     _posts[i] = _posts[i] with { SnoozedUntil = null, ReadAt = null };
                     woken.Add(_posts[i]);
                 }
                 else if (next is null || until < next) next = until;
             }
-            var wait = next is { } at ? TimeSpan.FromTicks(Math.Clamp((at - now).Ticks, TimeSpan.TicksPerMillisecond, SnoozeCheck.Ticks)) : Timeout.InfiniteTimeSpan;
+            var wait = next is not { } at ? Timeout.InfiniteTimeSpan : !settled ? SnoozeCheck : TimeSpan.FromTicks(Math.Clamp((at - now).Ticks, TimeSpan.TicksPerMillisecond, SnoozeCheck.Ticks));
             if (_alarm is not null) _alarm.Change(wait, Timeout.InfiniteTimeSpan);
             else if (next is not null) _alarm = _time.CreateTimer(
                 CallbackGuard.ForTimer("snooze alarm", m => ServerLog.Log(m), () => WakeDue()), null, wait, Timeout.InfiniteTimeSpan);

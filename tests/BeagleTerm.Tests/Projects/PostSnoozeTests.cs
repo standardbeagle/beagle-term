@@ -110,6 +110,10 @@ public sealed partial class PostTests
         Assert.Equal("too-far", Reason(await CallAsync(rig, rig.Window, "post.snooze", new { ids = new[] { id }, until = Iso(24 * 400) })));
         Assert.True((await CallAsync(rig, rig.Window, "post.snooze", new { ids = new[] { id }, until = "tonight" })).TryGetProperty("error", out _));
         Assert.False(rig.Handler.Store.Snoozed(rig.Handler.Store.Get(id)!));
+        // What is no time is refused, and wakes nothing.
+        rig.Handler.Store.Snooze([id], In(2));
+        Assert.True((await CallAsync(rig, rig.Window, "post.snooze", new { ids = new[] { id }, until = 5 })).TryGetProperty("error", out _));
+        Assert.True(rig.Handler.Store.Snoozed(rig.Handler.Store.Get(id)!));
 
         Assert.Equal(1, Result(await CallAsync(rig, rig.Window, "post.snooze", new { ids = new[] { id }, until = Iso(1) })).GetProperty("snoozed").GetInt32());
         var wire = Result(await CallAsync(rig, rig.Window, "post.get", new { id })).GetProperty("post");
@@ -121,6 +125,62 @@ public sealed partial class PostTests
         wire = Result(await CallAsync(rig, rig.Window, "post.get", new { id })).GetProperty("post");
         Assert.False(wire.GetProperty("snoozable").GetBoolean());
         Assert.False(wire.TryGetProperty("snoozedUntil", out var until) && until.ValueKind != JsonValueKind.Null);
+    }
+
+    /// <summary>Snoozing marks a post read, and it has not been looked at: what is kept for the user while unread is kept for them until it is back.</summary>
+    [Fact]
+    public void One_whose_poster_ends_while_it_is_put_off_still_comes_back()
+    {
+        var alive = true;
+        var store = new PostStore(null, _time) { IsLive = _ => alive };
+        var words = Put(store, "update", demand: "decide");
+        store.Snooze([words.Id], In(1));
+        Assert.True(store.HasUnread(words.ProjectKey));
+
+        alive = false;
+        store.PosterGone(Agent);
+        Assert.True(store.Snoozed(store.Get(words.Id)!));
+        _time.Advance(TimeSpan.FromHours(1));
+        Assert.True(!store.Cleared(store.Get(words.Id)!) && store.Get(words.Id)!.ReadAt is null);
+    }
+
+    /// <summary>A daemon can stop being settled again: the alarm that rings then brings nothing back, and goes on looking.</summary>
+    [Fact]
+    public void One_that_comes_due_while_the_daemon_is_not_settled_is_back_once_it_is()
+    {
+        var settled = true;
+        var store = new PostStore(null, _time) { IsLive = _ => true, Settled = () => settled };
+        var question = Put(store, ask: OneChoice);
+        store.Snooze([question.Id], In(1));
+
+        settled = false;
+        _time.Advance(TimeSpan.FromHours(2));
+        Assert.True(store.Snoozed(store.Get(question.Id)!));
+        settled = true;
+        _time.Advance(PostStore.SnoozeCheck);
+        Assert.True(store.NeedsYou(store.Get(question.Id)!));
+    }
+
+    /// <summary>A terminal whose question is put off waits for nobody: neither the wait that is open nor the next one marks it.</summary>
+    [Fact]
+    public async Task While_it_is_put_off_its_terminal_is_not_marked_as_waiting()
+    {
+        var rig = NewRig();
+        var (marked, settled) = (0, new List<string>());
+        rig.Handler.WaitOnUser = (_, _, _) => { marked++; return _ => { }; };
+        rig.Handler.Delivery.QuestionSettled = (_, thread) => settled.Add(thread);
+        var id = Result(await CallAsync(rig, rig.Agent, "post.post", Question(Repo("app")))).GetProperty("post").GetProperty("id").GetString()!;
+        await CallAsync(rig, rig.Agent, "post.wait", new { id, timeoutMs = 20 });
+        Assert.Equal(1, marked);
+
+        Result(await CallAsync(rig, rig.Window, "post.snooze", new { ids = new[] { id }, until = _time.GetUtcNow().AddHours(1).ToString("o") }));
+        Assert.Equal([rig.Handler.Store.Get(id)!.AnswerThread], settled);
+        await CallAsync(rig, rig.Agent, "post.wait", new { id, timeoutMs = 20 });
+        Assert.Equal(1, marked);
+
+        Result(await CallAsync(rig, rig.Window, "post.snooze", new { ids = new[] { id } }));
+        await CallAsync(rig, rig.Agent, "post.wait", new { id, timeoutMs = 20 });
+        Assert.Equal(2, marked);
     }
 
     /// <summary>The asker goes on waiting, and hears when the user will look at it.</summary>

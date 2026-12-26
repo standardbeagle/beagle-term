@@ -1094,7 +1094,9 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
         if (surfaceId is not null && Store.ClosedAnswered(owner.Id, surfaceId)) { await ClosedItselfAsync(client, request, ct); return; }
         // Keyed by the surface: the answer settles it (Delivery → SettleUserWait) the moment it is recorded, so a
         // long-poll that outlives it (a second wait on this surface, a caller gone mid-poll) no longer counts.
-        var userWait = asks is not null ? owner.Process.BeginUserWait(surfaceId!, asks) : null;
+        // One the user put off does not mark its terminal (PostRpcHandler's wait, the same).
+        var userWait = asks is not null && !Delivery.Posts.IsPutOff(owner.Id, surfaceId!) ? owner.Process.BeginUserWait(surfaceId!, asks) : null;
+        if (userWait is not null && Delivery.Posts.IsPutOff(owner.Id, surfaceId!)) owner.Process.SettleUserWait(surfaceId!);
         try
         {
             events = await Store.OfferEventsAsync(owner.Id, surfaceId, wait, claim: ack is null, ct);

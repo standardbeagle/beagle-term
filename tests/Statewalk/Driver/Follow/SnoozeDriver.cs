@@ -21,6 +21,7 @@ sealed class SnoozeDriver(string directory) : IScenarioDriver
     private readonly List<ResumableDaemon> _ended = [];
     private ResumableDaemon? _daemon;
     private bool _starting;
+    private bool _waiting;
     private int _words;
     private int _times;
     private string _post = "";
@@ -99,6 +100,20 @@ sealed class SnoozeDriver(string directory) : IScenarioDriver
                 await Daemon.SettleAsync();
                 _starting = false;
                 return Reply.Done();
+            case "findsAnother":
+                Daemon.HoldsAll(false);
+                _waiting = true;
+                return Reply.Done();
+            case "anotherLetsGo":
+                Daemon.HoldsAll(true);
+                _waiting = false;
+                return Reply.Done();
+            case "anotherLetsGoLate":
+                Daemon.HoldsAll(true);
+                _waiting = false;
+                // Nobody tells the posts: their own alarm finds it out.
+                _time.Advance(PostStore.SnoozeCheck);
+                return Reply.Done();
         }
         return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
     }
@@ -123,7 +138,7 @@ sealed class SnoozeDriver(string directory) : IScenarioDriver
         var gone = post is null || post.State != Post.Open;
         return Task.FromResult(Reply.Ok(machine switch
         {
-            "Daemon" => _starting ? "Starting" : "Up",
+            "Daemon" => _starting ? "Starting" : _waiting ? "Waiting" : "Up",
             "Message" => gone ? "Gone" : Listing(Daemon.Shown(_post)),
             "Mark" => gone || post!.ReadAt is not null ? "Seen" : "New",
             _ => gone || Daemon.Posts.Store.SnoozedUntil(post!) is not { } until ? "Off" : until > _time.GetUtcNow().UtcDateTime ? "Running" : "Passed",

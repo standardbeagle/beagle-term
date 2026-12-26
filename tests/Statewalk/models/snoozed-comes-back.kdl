@@ -15,7 +15,8 @@
 // Safety:
 // - `back-when-due`: with a daemon that serves, no message is put off past its time. A daemon that only sets its alarm when the
 //   user snoozes, and does not look when it starts (variant `unlooked`), breaks it: snoozes, daemonDies,
-//   hourPassesOff, settlesLate.
+//   hourPassesOff, settlesLate. So does one that gives its alarm up when it rings while the daemon is not settled (variant
+//   `gaveUp`): snoozes, findsAnother, hourPassesOff, anotherLetsGoLate.
 // - `quiet-while-put-off`: a message that is put off is not marked as new. A correction handled like any other
 //   (variant `corrected`) breaks it: snoozes, correctsSnoozed.
 //
@@ -123,13 +124,14 @@ machine "Time" {
         move from="Running" to="Passed"
         roles "user"
         clock by="PT1H"
-        requires "d is Starting" bound=#true
+        requires "d in (Starting, Waiting)" bound=#true
     }
 }
 
 machine "Daemon" {
     state "Up" initial=#true terminal=#true observe="it serves, and has settled"
     state "Starting" terminal=#true observe="the one before it is gone, and it has not settled"
+    state "Waiting" terminal=#true observe="it had settled, and has found a terminal that another daemon still holds"
     instance "d"
 
     action "daemonDies" environment=#true description="the daemon dies and another starts over its files" {
@@ -149,6 +151,23 @@ machine "Daemon" {
         effect instance="m" from="Snoozed" to="Listed"
         effect instance="s" from="Seen" to="New"
     }
+    action "findsAnother" environment=#true description="it looks for daemons beside it, and one holds a terminal: not settled until that is over" {
+        move from="Up" to="Waiting"
+        roles "user"
+    }
+    action "anotherLetsGo" environment=#true description="that is over; no message is overdue" {
+        move from="Waiting" to="Up"
+        roles "user"
+        requires "t in (Off, Running)" bound=#true
+    }
+    action "anotherLetsGoLate" environment=#true description="the same, and a time passed meanwhile: the alarm goes on looking" {
+        move from="Waiting" to="Up"
+        roles "user"
+        requires "t is Passed" bound=#true
+        effect instance="t" from="Passed" to="Off"
+        effect instance="m" from="Snoozed" to="Listed"
+        effect instance="s" from="Seen" to="New"
+    }
 }
 
 invariant "back-when-due" "not (m is Snoozed and d is Up and t is Passed)"
@@ -158,6 +177,12 @@ variant "unlooked" expect="back-when-due" description="a daemon that starts does
     remove "Daemon.settlesLate" "effect" instance="t"
     remove "Daemon.settlesLate" "effect" instance="m"
     remove "Daemon.settlesLate" "effect" instance="s"
+}
+
+variant "gaveUp" expect="back-when-due" description="an alarm that rings while the daemon is not settled is not set again" {
+    remove "Daemon.anotherLetsGoLate" "effect" instance="t"
+    remove "Daemon.anotherLetsGoLate" "effect" instance="m"
+    remove "Daemon.anotherLetsGoLate" "effect" instance="s"
 }
 
 variant "corrected" expect="quiet-while-put-off" description="a correction makes the message unread, put off or not" {

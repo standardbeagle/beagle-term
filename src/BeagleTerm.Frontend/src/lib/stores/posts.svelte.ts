@@ -301,15 +301,17 @@ export function createPostsStore() {
   async function snooze(todo: readonly Notice[], until: string | null): Promise<string | null> {
     if (todo.length === 0) return null;
     const now = new Date().toISOString();
+    const held = (n: Notice) => byHost[n.hostKey]?.[n.id];
     for (const n of todo) put(asSnoozed(n, until, now));
+    const shown = new Map(todo.map((n) => [n, held(n)]));
     syncAttention();
     let refused: string | null = null;
     for (const [sessionManagerId, group] of byManager(todo)) {
       const outcome = await tryRequest('post:snooze', { sessionManagerId, ids: group.map((n) => n.id), until });
       if (outcome.ok) continue;
       refused ??= outcome.error.message;
-      // Refused: it stands where it did, unless its host has said more meanwhile.
-      for (const n of group) if (byHost[n.hostKey]?.[n.id]?.updatedAt === n.updatedAt) put(n);
+      // Refused: it stands where it did, unless its host has said more meanwhile (a reply can be lost after the change was made).
+      for (const n of group) if (held(n) !== undefined && held(n) === shown.get(n)) put(n);
       syncAttention();
     }
     return refused;

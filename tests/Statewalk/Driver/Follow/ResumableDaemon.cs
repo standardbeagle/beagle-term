@@ -243,6 +243,9 @@ sealed class ResumableDaemon : IDisposable
     public bool ShownReplyable(string post) =>
         Shown(post).GetProperty("replyable").GetBoolean();
 
+    /// <summary>Whether no other daemon holds a terminal it should have: once settled, it can find one that does.</summary>
+    public void HoldsAll(bool yes) => _settled = yes;
+
     /// <summary>It stops serving: nothing it does after this reaches the files.</summary>
     public void Stop()
     {

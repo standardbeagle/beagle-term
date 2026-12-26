@@ -692,9 +692,9 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         if (request.IsNotification || !await WindowOnlyAsync(client, request, ct)) return;
         if (IdsOf(request) is not { Count: > 0 } ids) { await BadAsync(client, request, "ids is required", ct); return; }
         DateTime? until = null;
-        if (request.GetStringParam("until") is { } said)
+        if (request.GetParam("until") is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } given)
         {
-            if (!DateTimeOffset.TryParse(said, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at))
+            if (given.ValueKind != JsonValueKind.String || !DateTimeOffset.TryParse(given.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at))
             {
                 await BadAsync(client, request, "until is not a time", ct);
                 return;
@@ -705,6 +705,10 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             if (until > now + PostStore.MaxSnooze) { await RefuseAsync(client, request, "Pick a time within a year", new { reason = "too-far" }, ct); return; }
         }
         var changed = Store.Snooze(ids, until);
+        // Its terminal waits for nobody until then: it is off the dock's and the phone's counts with its question.
+        if (until is not null)
+            foreach (var p in changed)
+                if (p.From.ProcessId is { } asker) Delivery.Settle(asker, p.AnswerThread);
         await client.ReplyAsync(request, new { snoozed = changed.Count }, ct);
     }
 
@@ -932,7 +936,9 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         lock (list) list.Add(tcs);
         // Waiting on the user's answer is waiting on the user: the terminal says so (needs-input), as it does while
         // it waits on one of its surfaces.
-        var endUserWait = InboxRule.IsQuestion(post) ? WaitOnUser?.Invoke(pid, post.AnswerThread, $"Waiting for your answer: {post.Title ?? post.Summary ?? "a notice"}") : null;
+        // Not while the user has put it off.
+        var endUserWait = InboxRule.IsQuestion(post) && !Store.IsPutOff(pid, post.AnswerThread) ? WaitOnUser?.Invoke(pid, post.AnswerThread, $"Waiting for your answer: {post.Title ?? post.Summary ?? "a notice"}") : null;
+        if (endUserWait is not null && Store.IsPutOff(pid, post.AnswerThread)) Delivery.Settle(pid, post.AnswerThread);
         var answered = false;
         try
         {

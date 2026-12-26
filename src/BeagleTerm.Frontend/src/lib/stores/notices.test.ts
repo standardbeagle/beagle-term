@@ -553,5 +553,15 @@ describe('a listing older than a change', () => {
       expect(notices.snoozed).toEqual([]);
       expect(notices.forProject('origin:github.com/acme/app')[0]).toMatchObject({ readAt: null, cleared: false, needsYou: true });
     });
+
+    it('keeps what the daemon said when only its reply was lost', async () => {
+      await listed('sm', null, [wire('a', ask)]);
+      mockTryRequest.mockImplementation(async () => {
+        await listed('sm', null, [wire('a', { ...ask, needsYou: false, cleared: true, readAt: '2026-12-01T10:00:00Z', snoozedUntil: '2026-12-02T09:00:00Z' })]);
+        return { ok: false, error: { message: 'timed out' } };
+      });
+      await notices.snooze(notices.forProject('origin:github.com/acme/app'), until);
+      expect(notices.snoozed.map((n) => n.id)).toEqual(['a']);
+    });
   });
 });

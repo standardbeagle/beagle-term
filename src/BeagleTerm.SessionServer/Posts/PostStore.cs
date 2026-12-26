@@ -1085,15 +1085,16 @@ internal sealed partial class PostStore
         lock (_lock) return _posts.FirstOrDefault(n => n.Id == id);
     }
 
+    /// <summary>Whether a project has a post the user has not read, or one that comes back to them.</summary>
     public bool HasUnread(string projectKey)
     {
-        lock (_lock) return _posts.Any(n => n.ProjectKey == projectKey && n.ReadAt is null);
+        lock (_lock) return _posts.Any(n => n.ProjectKey == projectKey && (n.ReadAt is null || Snoozed(n)));
     }
 
     /// <summary>The projects <see cref="HasUnread"/> is true of.</summary>
     public IReadOnlyList<string> UnreadProjects()
     {
-        lock (_lock) return _posts.Where(n => n.ReadAt is null).Select(n => n.ProjectKey).Distinct(StringComparer.Ordinal).ToList();
+        lock (_lock) return _posts.Where(n => n.ReadAt is null || Snoozed(n)).Select(n => n.ProjectKey).Distinct(StringComparer.Ordinal).ToList();
     }
 
     // ---- persistence ------------------------------------------------------------------------------
