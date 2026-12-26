@@ -91,7 +91,7 @@ beforeEach(async () => {
   vi.spyOn(desktopStore, 'setInput').mockImplementation((v: string) => { line = v; });
   vi.spyOn(desktopStore, 'captureExecutionTarget').mockImplementation(() => ({ desktopId: front, processId: active().processes[0].id }));
   vi.spyOn(desktopStore, 'executeOn').mockReturnValue(true);
-  vi.spyOn(desktopStore, 'addSystemError').mockImplementation(() => {});
+  vi.spyOn(desktopStore, 'addCommandError').mockImplementation(() => {});
   vi.spyOn(consoleStore, 'isUnsupported').mockReturnValue(false);
   vi.spyOn(consoleStore, 'settingsOf').mockReturnValue({ hosts: [], target: null, shell: 'pwsh' } as never);
   vi.spyOn(consoleStore, 'machinesOf').mockImplementation(() => [home, box] as never);

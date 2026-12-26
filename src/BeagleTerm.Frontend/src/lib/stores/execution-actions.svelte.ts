@@ -830,7 +830,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   }
 
   function addSystemMessage(
-    command: string, message: string, kind: 'info' | 'error', target?: ExecutionTarget, connectFailed?: ConnectFailed
+    command: string, message: string, kind: 'info' | 'error', from: 'app' | 'typed', target?: ExecutionTarget,
+    connectFailed?: ConnectFailed
   ) {
     // With a target the message lands in the tab the command was typed into, not the one in front.
     const foregroundProcessId = target ? target.processId : ctx.getForegroundProcessId();
@@ -844,6 +845,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       command,
       sessionId: proc?.sessionId ?? '',
       startTime: now,
+      ...(from === 'app' ? { notice: true as const } : {}),
       outputs: [kind === 'error' && connectFailed ? { type: kind, message, connectFailed } : { type: kind, message }]
     }, { endTime: now, reason: 'complete' });
     ctx.updateProcessState(foregroundProcessId, (state) => {
@@ -851,19 +853,28 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     });
   }
 
+  /** A message from the app (an upload's progress, a refused button). It is not a command: `Execution.notice`. */
   function addSystemInfo(command: string, message: string, target?: ExecutionTarget) {
-    addSystemMessage(command, message, 'info', target);
+    addSystemMessage(command, message, 'info', 'app', target);
   }
 
-  /** Add an error-styled system message (e.g. unknown slash command). */
   function addSystemError(command: string, message: string, target?: ExecutionTarget) {
-    addSystemMessage(command, message, 'error', target);
+    addSystemMessage(command, message, 'error', 'app', target);
+  }
+
+  /** The answer to a line the user typed (`/help`, an unknown slash command): that line's row, so a command. */
+  function addCommandInfo(command: string, message: string, target?: ExecutionTarget) {
+    addSystemMessage(command, message, 'info', 'typed', target);
+  }
+
+  function addCommandError(command: string, message: string, target?: ExecutionTarget) {
+    addSystemMessage(command, message, 'error', 'typed', target);
   }
 
   /** The console's entry for a machine it could not connect to (console-add.ts), with what to do about it. */
   function addConnectFailed(cliId: string, command: string, message: string, failed: ConnectFailed) {
     const desktopId = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === cliId))?.id;
-    if (desktopId) addSystemMessage(command, message, 'error', { desktopId, processId: cliId }, failed);
+    if (desktopId) addSystemMessage(command, message, 'error', 'app', { desktopId, processId: cliId }, failed);
   }
 
   function updateExecutionRenderState(
@@ -1088,6 +1099,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       sessionId: ctx.getActiveSessionId() ?? '',
       startTime: now,
       outputs: [{ type: 'info', message }],
+      notice: true,
       lostSessionId,
       ...(where?.sessionManagerId ? { sessionManagerId: where.sessionManagerId } : {}),
       ...(where?.cwd ? { renderState: { cwd: where.cwd } } : {})
@@ -1933,6 +1945,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     markBackgrounded,
     addSystemInfo,
     addSystemError,
+    addCommandInfo,
+    addCommandError,
     addConnectFailed,
     updateExecutionRenderState,
     getExecutionRenderState,
