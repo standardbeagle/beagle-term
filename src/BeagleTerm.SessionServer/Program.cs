@@ -29,6 +29,7 @@ return mode switch
     Mode.TcpRelay => await RunTcpRelayAsync(args),
     Mode.Run => await RunScriptAsync(args),
     Mode.PsHost => await RunPsHostAsync(args),
+    Mode.RemoteHost => await RunRemoteHostAsync(args),
     Mode.Version => RunVersion(),
     Mode.HashDir => RunHashDir(args),
     Mode.WritePsBash => RunWritePsBash(args),
@@ -52,6 +53,7 @@ static Mode ParseMode(string[] args)
         BeagleTerm.Utilities.TcpRelayHandshake.Mode => Mode.TcpRelay,
         "--run" => Mode.Run,
         BeagleTerm.SessionServer.RunspaceHost.RunspaceHostProtocol.Mode => Mode.PsHost,
+        BeagleTerm.SessionServer.RemoteTerminals.RemoteHolderMain.Mode => Mode.RemoteHost,
         "--version" or "-v" => Mode.Version,
         "--hash-dir" => Mode.HashDir,
         "--write-psbash" => Mode.WritePsBash,
@@ -214,6 +216,18 @@ static Task<int> RunPsHostAsync(string[] args)
     RuntimeTempAdoption.AtStartup(PathSettings.Current);
     DaemonLaunchEnvironment.RemoveFromProcess();
     return BeagleTerm.SessionServer.RunspaceHost.RunspaceHostMain.RunAsync(args);
+}
+
+/// <summary>
+/// <c>--remote-host</c>: holds the terminals of one PowerShell remoting connection, so that they outlive the daemon that opened
+/// them. Set up as a runspace host is; the rest is <see cref="BeagleTerm.SessionServer.RemoteTerminals.RemoteHolderMain"/>.
+/// </summary>
+static Task<int> RunRemoteHostAsync(string[] args)
+{
+    ConfigurePowerShellSdk();
+    RuntimeTempAdoption.AtStartup(PathSettings.Current);
+    DaemonLaunchEnvironment.RemoveFromProcess();
+    return BeagleTerm.SessionServer.RemoteTerminals.RemoteHolderMain.RunAsync(args);
 }
 
 // The PTY host (docs/design/live-upgrade.md §10): where this daemon's terminals live, so they outlive it. What a
@@ -1059,6 +1073,7 @@ static void WarmPowerShellInBackground(bool runspaceHosts = false)
 enum Mode
 {
     PsHost,
+    RemoteHost,
     WritePsBash,
     Upgrade,
     Paths,

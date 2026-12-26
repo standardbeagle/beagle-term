@@ -78,6 +78,14 @@
     <Compile Include="..\BeagleTerm.PtyHost\Protocol\PtyHostProtocol.cs" Link="PtyHost\PtyHostProtocol.cs" />
     <!-- "Has it ended already?": the one rule the host, the session server and the window all ask. -->
     <Compile Include="..\BeagleTerm.PtyHost\UnheardExit.cs" Link="PtyHost\UnheardExit.cs" />
+    <!-- The host's server again, for terminals on another computer (RemoteTerminals/): same offsets, attach and life, another source. -->
+    <Compile Include="..\BeagleTerm.PtyHost\PtyHostServer.cs" Link="RemoteTerminals\PtyHostServer.cs" />
+    <Compile Include="..\BeagleTerm.PtyHost\TerminalSource.cs" Link="RemoteTerminals\TerminalSource.cs" />
+    <Compile Include="..\BeagleTerm.PtyHost\SessionEnding.cs" Link="RemoteTerminals\SessionEnding.cs" />
+    <Compile Include="..\BeagleTerm.PtyHost\StdioChild.cs" Link="RemoteTerminals\StdioChild.cs" />
+    <!-- Sent to the other computer as text and compiled there; C# 5, never part of this program. -->
+    <Compile Remove="RemoteTerminals\Target\RemoteTerminal.cs" />
+    <EmbeddedResource Include="RemoteTerminals\Target\RemoteTerminal.cs" LogicalName="RemoteTerminal.cs" />
     <ProjectReference Include="..\BeagleTerm.PtyHost\BeagleTerm.PtyHost.csproj"
                       ReferenceOutputAssembly="false" OutputItemType="PtyHostAssembly"
                       GlobalPropertiesToRemove="SelfContained" />
