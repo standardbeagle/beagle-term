@@ -17,6 +17,9 @@ bctl service stop lane-docs      # stays stopped until: bctl service start lane-
 declares the same service; without `--restart`, `op start --service` still starts a plain operation that nothing brings back.
 Agents have the MCP tools `service_list`, `service_add` and `service_control`.
 
+A change is made on the service's own host. From another one only `bctl service list --host` works. `--replace` changes a
+service, and a copy that runs goes on as it was until `bctl service restart`.
+
 ## In the window
 
 All services of the hosts the window is connected to are one grey line at the bottom of the dock: `Background · 14 running`.
@@ -26,9 +29,6 @@ restarts has no buttons, because that supervisor starts and stops it.
 
 A service that keeps crashing, reports an error or waits for you is an entry under **Needs you** in the Inbox, like
 anything else that needs you.
-
-A change is made on the service's own host. From another one only `bctl service list --host` works. `--replace` changes a
-service, and a copy that runs goes on as it was until `bctl service restart`.
 
 ## The file
 
