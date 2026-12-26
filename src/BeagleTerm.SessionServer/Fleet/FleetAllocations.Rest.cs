@@ -16,9 +16,15 @@ internal sealed partial class FleetAllocations
 {
     internal static readonly TimeSpan RestEvery = TimeSpan.FromSeconds(15);
 
+    /// <summary>How long after a booking that came to nothing the next is tried.</summary>
+    internal static readonly TimeSpan RebookEvery = TimeSpan.FromMinutes(1);
+
+    /// <summary>A slot given back at rest, and the booking made for it since the agent went on, until tman admits that.</summary>
+    private sealed record SlotAtRest(HandedAgentSlot Slot, FleetHold? Hold = null, DateTimeOffset? BookedAt = null);
+
     // Process id → the slot its resting agent gave back. Only what was given back here is booked again.
-    private readonly ConcurrentDictionary<string, HandedAgentSlot> _resting = new(StringComparer.Ordinal);
-    // Process id → its rest as last seen. Only the look itself touches it, one at a time.
+    private readonly ConcurrentDictionary<string, SlotAtRest> _resting = new(StringComparer.Ordinal);
+    // Process id → its rest as last seen. Under _restLook.
     private readonly Dictionary<string, BacklogSlot> _rests = new(StringComparer.Ordinal);
     private readonly Lock _restLook = new();
     private ITimer? _restTimer;
@@ -69,26 +75,49 @@ internal sealed partial class FleetAllocations
 
     private void GiveBackAtRest(string processId, BacklogSlot slot)
     {
-        if (AgentSlotFor(processId) is not { } held || _resting.ContainsKey(processId) || _slotsToBook.ContainsKey(processId)) return;
+        if (_slotsToBook.ContainsKey(processId)) return;
+        var holds = Holds.List().Where(h => h.BoundProcessId == processId && h.Spec.Kind == "agent" && h.State != "ended").ToList();
+        if (holds.Count == 0 || AgentSlotFor(processId) is not { } held) return;
         // Known as resting before the booking ends: a hand-over in between still hands the slot on.
-        _resting[processId] = held with { TmanId = null, HoldLabel = null };
-        foreach (var hold in Holds.List().Where(h => h.BoundProcessId == processId && h.Spec.Kind == "agent"))
-            Holds.Release(hold.Id, "agent-rests");
+        _resting[processId] = new SlotAtRest(held with { TmanId = null, HoldLabel = null, Resting = false });
+        foreach (var hold in holds) Holds.Release(hold.Id, "agent-rests");
         ServerLog.Log($"fleet: the agent of terminal {Short(processId)} rests ({slot.Why ?? "its turn is over"}); its slot is free, its terminal stays");
         MarkDirty();
     }
 
     /// <summary>
     /// The agent works already, so it never waits for the slot: its booking stands in tman's line until one frees, as that of
-    /// a terminal the user started does, and the work agents launch waits behind it.
+    /// a terminal the user started does, and the work agents launch waits behind it. A booking tman ended before it admitted
+    /// it (refused, or too long in line) is made again; one the user cancelled is not.
     /// </summary>
     private void BookAfterRest(string processId, Func<string, bool> stillRunning)
     {
-        if (!_resting.TryGetValue(processId, out var slot)) return;
-        BookRunning(processId, slot, stillRunning, "an agent that went on");
-        // Not booked (tman did not answer): tried again at the next look.
-        if (!stillRunning(processId) || Holds.List().Any(h => h.BoundProcessId == processId && h.State != "ended"))
-            _resting.TryRemove(processId, out _);
+        if (!_resting.TryGetValue(processId, out var rest)) return;
+        if (rest.Hold is { } hold)
+        {
+            if (hold.State == "waiting") return;
+            if (hold.State == "held" || hold.EndedWhy is not ("refused" or "tman-ended"))
+            {
+                ForgetRest(processId);
+                return;
+            }
+        }
+        var now = _time.GetUtcNow();
+        if (rest.BookedAt is { } at && now - at < RebookEvery) return;
+        var booked = BookRunning(processId, rest.Slot, stillRunning, "a rest");
+        // An exit meanwhile has forgotten the slot: it is not put back.
+        _resting.TryUpdate(processId, rest with { Hold = booked, BookedAt = now }, rest);
+    }
+
+    /// <summary>The adopter: a slot its donor's agent had given back. Nothing is booked, and its rest goes on where it was.</summary>
+    private void AdoptAtRest(string processId, HandedAgentSlot slot)
+    {
+        var now = _time.GetUtcNow().UtcDateTime;
+        lock (_restLook)
+        {
+            _resting[processId] = new SlotAtRest(slot with { Resting = false });
+            _rests[processId] = new BacklogSlot(BacklogSlotKind.Done, null, now, now, Finished: false, Free: true);
+        }
     }
 
     private void ForgetRest(string processId) => _resting.TryRemove(processId, out _);

@@ -35,6 +35,15 @@ public sealed class HostUseTests
     }
 
     [Fact]
+    public void An_asker_that_read_the_clock_before_the_last_look_does_not_end_the_quiet()
+    {
+        Assert.Null(_use.QuietSince("p", [1], _now));
+        Assert.Equal(T0, Look(0.004));
+        Assert.Equal(T0, _use.QuietSince("p", [1], _now.AddSeconds(-1)));
+        Assert.Equal(T0, Look(0.004));
+    }
+
+    [Fact]
     public void What_cannot_be_told_is_not_quiet()
     {
         _use.QuietSince("p", [1], _now);

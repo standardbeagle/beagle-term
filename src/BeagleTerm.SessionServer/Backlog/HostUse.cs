@@ -40,7 +40,10 @@ internal sealed class HostUse
     {
         lock (_gate)
         {
-            var known = _looks.TryGetValue(id, out var last) && now >= last.At;
+            var seen = _looks.TryGetValue(id, out var last);
+            // Two askers read the clock before they come here: the later one may have looked first.
+            if (seen && now < last.At && last.At - now < LookEvery) return last.QuietSince;
+            var known = seen && now >= last.At;
             if (known && now - last.At < LookEvery) return last.QuietSince;
             if (Cpu(roots, now) is not { } cpu)
             {

@@ -458,9 +458,12 @@ internal sealed record HandedProgramState
 /// <see cref="HoldLabel"/> name the donor's booking itself (a <c>tman hold --wait</c>, by its tman id and its
 /// <c>bthold</c> label), which a donor and adopter that both know how hand over in place
 /// (<see cref="HandoverManifest"/>'s hello: <c>slots: "transfer"</c>) instead of releasing and rebooking it. Absent
-/// from an older donor, and for a booking a <c>tman hold</c> process keeps.
+/// from an older donor, and for a booking a <c>tman hold</c> process keeps. <see cref="Resting"/>: the agent rests and its
+/// slot was given back, so nothing is booked until it goes on (an older adopter books it). <see cref="Origin"/>: where its
+/// terminal was started from.
 /// </summary>
-internal sealed record HandedAgentSlot(string Program, string? AgentLabel, string? Parent, string? TmanId = null, string? HoldLabel = null);
+internal sealed record HandedAgentSlot(string Program, string? AgentLabel, string? Parent, string? TmanId = null, string? HoldLabel = null,
+    bool Resting = false, string? Origin = null);
 
 /// <summary>One of <see cref="TileStarts"/>: what was started, as which process, the digest of its command line, and how it ended.</summary>
 internal sealed record HandedStart(string Name, string ProcessId, string Argv, string? Replaced = null, bool Ended = false,

@@ -1,5 +1,6 @@
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Fleet;
+using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
@@ -33,7 +34,7 @@ public sealed class AgentRestSlotTests
             var h = new Host();
             h.Alloc = await NewAllocations(h.Launcher, help: Help, time: h.Clock);
             // As the user's own terminal: it starts at once and its hold may still be in line.
-            var outcome = await h.Alloc.AdmitAgentAsync("claude", "lead", "p-parent", null, null, CancellationToken.None, waits: false)
+            var outcome = await h.Alloc.AdmitAgentAsync("claude", "lead", "p-parent", null, null, CancellationToken.None, waits: false, origin: "testbox/p-from")
                 .WaitAsync(TestTimeouts.Hang);
             if (admitted) h.Launcher.Last().Say("tman: holding 1 slot in agents");
             h.Alloc.Holds.Bind(outcome.Hold!, "p-agent");
@@ -54,6 +55,16 @@ public sealed class AgentRestSlotTests
         }
 
         public void Dispose() => Alloc.Dispose();
+    }
+
+    private static async Task UntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the condition never held");
+            await Task.Delay(10);
+        }
     }
 
     [Theory]
@@ -89,6 +100,7 @@ public sealed class AgentRestSlotTests
         Assert.Contains("--running", args);
         Assert.Contains("agent=lead", args);
         Assert.Contains("parent=p-parent", args);
+        Assert.Contains("origin=testbox/p-from", args);
 
         // Its new booking is still in line; the next rest gives that back too.
         h.Rest();
@@ -140,16 +152,62 @@ public sealed class AgentRestSlotTests
     }
 
     [Fact]
+    public async Task ABookingTmanEndsBeforeItAdmitsIt_IsMadeAgain_ButNotOneTheUserCancels()
+    {
+        using var h = await Host.WithAgent();
+        h.Rest();
+        h.Facts = Working;
+        h.Look();
+        h.Launcher.Last().Exit.SetResult(75); // too long in line
+        await UntilAsync(() => h.Alloc.Holds.List().Count == 0);
+        h.Look();
+        Assert.Equal(2, h.Launcher.Started.Count); // not at every look
+        h.Look(FleetAllocations.RebookEvery);
+        Assert.Equal(3, h.Launcher.Started.Count);
+
+        h.Alloc.Holds.Release(Assert.Single(h.Alloc.Holds.List()).Id, "cancelled-by-user");
+        h.Look(FleetAllocations.RebookEvery);
+        h.Look(FleetAllocations.RebookEvery);
+        Assert.Equal(3, h.Launcher.Started.Count);
+    }
+
+    [Fact]
+    public async Task TheSuccessor_BooksNothingForAnAgentAtRest_UntilItGoesOn()
+    {
+        using var h = await Host.WithAgent();
+        var handed = new HandedAgentSlot("claude", "lead", "p-parent", Resting: true, Origin: "testbox/p-from");
+        h.Alloc.WaitForDonorExit = (_, _) => Task.CompletedTask;
+        h.Alloc.OnProcessGone("p-agent"); // only the adopted terminal is looked at
+        // Its question was dismissed, so it can no longer say how its turn ended: at rest all the same.
+        h.Facts = Done with { TurnEnded = false, WakeUps = null, Asked = null };
+        await h.Alloc.BookAdoptedSlotsAsync([("p-adopted", handed)], 4242, _ => true).WaitAsync(TestTimeouts.Hang);
+        h.Look();
+        h.Look(TimeSpan.FromMinutes(30));
+        Assert.Empty(h.Alloc.Holds.List());
+        Assert.Equal(handed, h.Alloc.AgentSlotFor("p-adopted")); // a second upgrade hands the rest on
+
+        h.Facts = Working;
+        h.Look();
+        Assert.Equal("p-adopted", Assert.Single(h.Alloc.Holds.List()).BoundProcessId);
+        Assert.Contains("origin=testbox/p-from", h.Launcher.Last().Args);
+    }
+
+    [Fact]
     public async Task ARestingAgentsSlot_IsHandedOnInALiveUpgrade_AndForgottenHere()
     {
         using var h = await Host.WithAgent();
         h.Rest();
         var slot = h.Alloc.AgentSlotFor("p-agent");
-        Assert.Equal(("claude", "lead", "p-parent", null), (slot!.Program, slot.AgentLabel, slot.Parent, slot.TmanId));
-
-        h.Alloc.ReleaseHandedOver(["p-agent"]);
+        Assert.Equal(new HandedAgentSlot("claude", "lead", "p-parent", Resting: true, Origin: "testbox/p-from"), slot);
+        // Booked again after the manifest was written: the successor does not know that booking, so it is not moved.
         h.Facts = Working;
         h.Look();
-        Assert.Single(h.Launcher.Started);
+        h.Launcher.Last().Say("""{"schema":1,"event":"admitted","id":"t00000000009","queue":"agents"}""");
+        Assert.Equal(0, await h.Alloc.TransferHandedOverAsync([], 777, CancellationToken.None).WaitAsync(TestTimeouts.Hang));
+
+        h.Alloc.ReleaseHandedOver(["p-agent"]);
+        Assert.Empty(h.Alloc.Holds.List());
+        h.Look();
+        Assert.Equal(2, h.Launcher.Started.Count);
     }
 }
