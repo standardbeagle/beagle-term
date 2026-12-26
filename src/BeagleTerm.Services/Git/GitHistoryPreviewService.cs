@@ -276,6 +276,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                 {
                     Questions = outcomes[c.Hash].Outcome == HistoryRowOutcome.Conflict ? questions[c.Hash] : [],
                     Answered = outcomes[c.Hash].Outcome is HistoryRowOutcome.Conflict or HistoryRowOutcome.Replayed
+                            or HistoryRowOutcome.Empty or HistoryRowOutcome.AlreadyThere
                         && answered.TryGetValue(c.Hash, out var files) ? files : [],
                 })],
             };
