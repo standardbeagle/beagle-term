@@ -102,7 +102,7 @@ internal static class RunspaceHostMain
     /// <c>&lt;copy&gt;/.inuse-&lt;pid&gt;</c>: the daemon prunes an old copy of the session server only when no
     /// running host names it (<see cref="RunspaceHostLauncher.PruneCopies"/>). Removed on the way out.
     /// </summary>
-    private static IDisposable? MarkInUse()
+    internal static IDisposable? MarkInUse()
     {
         try
         {
