@@ -174,7 +174,7 @@ internal static class HandoverPolicy
         WebDeviceRpcHandler.HostRegister, WebDeviceRpcHandler.HostList, WebDeviceRpcHandler.HostCall, WebDeviceRpcHandler.HostReply,
         // Files and repositories of the host, which are on disk once written.
         "file.write", "http.send", "http.request", "secret.backup.now", "secret.backup.hook.test",
-        "goal.create", "goal.edit", "goal.delete", "goal.restore", "goal.link", "goal.unlink", "goal.merge", "goal.suggest", "goal.take", "goal.refuse",
+        "goal.create", "goal.edit", "goal.delete", "goal.restore", "goal.link", "goal.unlink", "goal.merge", "goal.suggest", "goal.take", "goal.refuse", "piece.correct",
         // Reads.
         "template.list", "shell.list",
         "acp.list", "acp.agents", "acp.reviewRules", "acp.terminalRead", "ai.list", "copilot.transcript",

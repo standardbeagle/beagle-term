@@ -78,7 +78,7 @@ internal static class LateWork
     /// </summary>
     private static long? Waited(WorkPiece piece, Func<string, long?> waited, long? startedAt, long now)
     {
-        var known = piece.Terminals.Where(t => t.Agent is not null && t.By != WorkLinkProofs.Terminal).Select(t => waited(t.ProcessId)).OfType<long>().ToList();
+        var known = piece.Terminals.Where(t => t.Agent is not null && t.By is not (WorkLinkProofs.Terminal or WorkLinkProofs.User)).Select(t => waited(t.ProcessId)).OfType<long>().ToList();
         if (known.Count == 0) return null;
         return startedAt is { } start ? Math.Min(known.Max(), now - start) : known.Max();
     }

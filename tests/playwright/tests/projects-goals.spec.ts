@@ -55,12 +55,12 @@ for (const size of SIZES) {
       await w.press(w.frame().getByTestId('goals-set'));
       await detail.getByTestId('goal-name').fill('Autumn conference');
       await detail.getByTestId('goal-day').fill('2026-10-01');
-      await expect(detail.getByTestId('goal-form')).toContainText('1 Oct');
+      await expect(detail.getByTestId('goal-form')).toContainText('Oct 1');
       await check('a new goal');
       if (size.touch) for (const field of ['goal-name', 'goal-day']) expect((await detail.getByTestId(field).boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
       await picture(w.page, `goal-new-${size.name}`);
       await w.press(detail.getByTestId('goal-save'));
-      await expect(detail.getByTestId('goal-day-text')).toContainText('1 Oct');
+      await expect(detail.getByTestId('goal-day-text')).toContainText('Oct 1');
 
       await w.press(detail.getByTestId('goal-delete'));
       await expect(detail).toHaveCount(0);
