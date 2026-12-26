@@ -60,7 +60,7 @@ internal sealed record HistoryFileResult(
 
 /// <summary>
 /// Moves the branch that is checked out together with its files and index, for a rebase draft whose final files are not the
-/// ones on disk. Not switched on yet (<see cref="GitHistoryApplyService.ChangesFilesHere"/>).
+/// ones on disk.
 /// <para>
 /// No file is ever written over. The old one is moved aside whole and only then compared, so what an editor saved a moment
 /// ago is in the copy, and the new one is put only where nothing is. git's own <c>index.lock</c> is held meanwhile, so
@@ -178,6 +178,37 @@ public sealed class GitHistoryFileMove : GitServiceBase
     /// </summary>
     private static bool CanMoveHere => OperatingSystem.IsLinux();
 
+    /// <summary>Test seam: the kind of disk a folder is on, as statfs(2) numbers it. Null when the system does not say.</summary>
+    internal Func<string, uint?> DiskOf { get; init; } = Native.DiskOf;
+
+    /// <summary>
+    /// The disks of a Linux host itself. Any other is refused: a Windows folder in WSL (9p) and a network disk have their own
+    /// rules for open files, name case and locks, and the layered disk of a container can give a file another number.
+    /// </summary>
+    private static bool IsOwnDisk(uint? kind) => kind is
+        0xEF53 // ext2, ext3, ext4
+        or 0x58465342 // xfs
+        or 0x9123683E // btrfs
+        or 0xF2F52010 // f2fs
+        or 0x2FC12FC1 // zfs
+        or 0x01021994; // tmpfs
+
+    private bool IsOnOwnDisk(Place at) => IsOwnDisk(DiskOf(at.Root)) && IsOwnDisk(DiskOf(at.GitDir)) && IsOwnDisk(DiskOf(at.Common));
+
+    /// <summary>Whether files may be changed in this worktree at all. <see cref="MoveAsync"/> asks again.</summary>
+    internal async Task<bool> CanChangeFilesAsync(string cwd, CancellationToken ct)
+    {
+        if (!CanMoveHere) return false;
+        try
+        {
+            return await PlaceOf(cwd, ct).ConfigureAwait(false) is { } at && IsOnOwnDisk(at);
+        }
+        catch (Unsure)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Copies that belong to this Apply's restore point were put away.</summary>
     internal static bool HasKept(string commonGitDir, string id) => Directory.Exists(KeptIn(commonGitDir, id));
 
@@ -203,6 +234,7 @@ public sealed class GitHistoryFileMove : GitServiceBase
             at = null;
         }
         if (at is null) return new(HistoryPreviewRefusal.Failed);
+        if (!IsOnOwnDisk(at)) return new(HistoryApplyRefusal.ChangesFiles);
         FileStream? held;
         try
         {
@@ -1129,6 +1161,13 @@ public sealed class GitHistoryFileMove : GitServiceBase
         /// <summary>A file with bytes in it: no folder, link, pipe or device. True also when the system does not say.</summary>
         public static bool IsRegular(string path) => Stat(path, 1 /* STATX_TYPE */) is not { } s || (BitConverter.ToUInt16(s, 28) & 0xF000) == 0x8000;
 
+        /// <summary>f_type, the first field on every 64-bit Linux.</summary>
+        public static uint? DiskOf(string path)
+        {
+            var buf = new byte[256];
+            return statfs(path, buf) == 0 ? BitConverter.ToUInt32(buf, 0) : null;
+        }
+
         // stx_ino, stx_dev_major and stx_dev_minor.
         private static string? Number(string path) => Stat(path, 0x100 /* STATX_INO */) is { } s ? Convert.ToHexString([.. s[32..40], .. s[136..144]]) : null;
 
@@ -1146,6 +1185,7 @@ public sealed class GitHistoryFileMove : GitServiceBase
         }
 
         [DllImport("libc", SetLastError = true)] private static extern int statx(int folder, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, uint mask, [Out] byte[] buf);
+        [DllImport("libc", SetLastError = true)] private static extern int statfs([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [Out] byte[] buf);
         [DllImport("libc", SetLastError = true)] private static extern int rename([MarshalAs(UnmanagedType.LPUTF8Str)] string from, [MarshalAs(UnmanagedType.LPUTF8Str)] string to);
         [DllImport("libc", SetLastError = true)] private static extern int link([MarshalAs(UnmanagedType.LPUTF8Str)] string from, [MarshalAs(UnmanagedType.LPUTF8Str)] string to);
         [DllImport("libc", SetLastError = true)] private static extern int renameat2(int fromFolder, [MarshalAs(UnmanagedType.LPUTF8Str)] string from, int toFolder, [MarshalAs(UnmanagedType.LPUTF8Str)] string to, uint flags);

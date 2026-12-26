@@ -537,7 +537,7 @@ describe('Apply in GitHistoryWidget', () => {
   });
 
   it.each([
-    ['files would change', (h: ReturnType<typeof fakeHost>) => { h.files = 2; }, 'This would change 2 files on disk, which Apply cannot do yet. To only tidy up your commits, choose “Where it started”.'],
+    ['files would change', (h: ReturnType<typeof fakeHost>) => { h.files = 2; }, 'This would change 2 files on disk, and that has not been tested on the kind of disk this folder is on, for example a Windows or network disk. Use git rebase for this branch. To only tidy up your commits, choose “Where it started”.'],
     ['the host cannot', (h: ReturnType<typeof fakeHost>) => { h.canApply = false; }, 'Apply does not work on this host yet.'],
   ])('is off with the reason when %s', async (_what, change, why) => {
     const h = fakeHost();

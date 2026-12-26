@@ -454,7 +454,7 @@ public sealed class GitHistoryApplyServiceTests
         Assert.Equal(HistoryPreviewRefusal.Failed, (await new GitRestorePointService(new GitHistoryPreviewService()).ListAsync(folder.Path)).Refusal);
     }
 
-    private static GitHistoryApplyService Service() => new(new GitHistoryPreviewService()) { WorksHere = true };
+    private static GitHistoryApplyService Service() => new(new GitHistoryPreviewService()) { WorksHere = true, ChangesFilesHere = false };
 
     [SkippableFact]
     public async Task RefsOfAnApplyThatDied_AreRemovedADayLater_AndRestorePointsStay()
@@ -525,7 +525,7 @@ public sealed class GitHistoryApplyServiceTests
         var saw = new HistorySeen(shown.Head!, shown.OntoHash!, draft.Version);
         var service = new GitHistoryApplyService(preview)
         {
-            WorksHere = true,
+            WorksHere = true, ChangesFilesHere = false,
             After = (at, _) => { after?.Invoke(at); return Task.CompletedTask; },
         };
         return await service.ApplyAsync(repo.Path, "main", seen?.Invoke(saw) ?? saw, _ => draft, hang.Token);

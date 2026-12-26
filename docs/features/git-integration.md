@@ -200,9 +200,15 @@ seconds for a long branch.
 
 ### Apply it
 
-**Apply** makes the result real when the files stay as they are now, which is so for most tidying up: folding, new
-messages, a new order. Your branch moves to the new commits. No file on disk, nothing you staged and no uncommitted
-change is touched. **Where it started** leaves out the changes of the new base, so that Apply can do the rest.
+**Apply** makes the result real: your branch moves to the new commits, and the files on disk change with it when the
+result has other files. For most tidying up (folding, new messages, a new order) it has the same files, and then no
+file is touched. The view says beforehand how many files would change.
+
+- Uncommitted changes in other files, and what you staged there, stay as they are. When a file that would change has
+  uncommitted or staged changes, or a file git does not know is in the way, Apply names it and changes nothing.
+- If somebody saves such a file while Apply runs, Apply stops and puts the other files back. What was saved is kept.
+- Apply does not change the files of a repository with submodules or a sparse checkout, nor `.gitattributes`. It says
+  so; use `git rebase` there.
 
 - Apply does exactly the result you see, or nothing. When the branch, the new base or the draft has changed in the
   meantime, it says so and shows the new result.
@@ -219,8 +225,12 @@ An Apply that is cut off, for example by a crash, is finished or undone the next
 rebase preview on that repository opens or refreshes. The panel says which until you close the note, and names files you saved in between. Copies of files that could not go back are kept in
 `.git/beagle-kept`; the **Restore points** tab shows which restore point they belong to.
 
-Apply is grey, with the reason beside it, when files would change, when there is a conflict, or when you are not on a
-branch. It works on Linux hosts, WSL and SSH included. On Windows and macOS use `git rebase` for now.
+Apply is grey, with the reason beside it, when there is a conflict or when you are not on a branch. It works on Linux
+hosts, WSL and SSH included. On Windows and macOS use `git rebase` for now.
+
+Files are changed only on a disk of the Linux host itself (ext4, XFS, Btrfs, F2FS, ZFS or tmpfs). In a Windows folder
+in WSL, such as `/mnt/c`, on a network disk or on the layered disk of a container, Apply and **Go back** still move a
+branch when no file changes; otherwise they are grey and say why.
 
 ## Panels follow the repository
 

@@ -24,6 +24,8 @@ export function extractApplied(value: Record<string, unknown>): Applied | { refu
   };
 }
 
+const UNTESTED_DISK = 'has not been tested on the kind of disk this folder is on, for example a Windows or network disk';
+
 const nothingNew = (p: HistoryPreview): boolean => p.rows.every((r) => r.outcome === 'same');
 
 export function applyLabel(p: HistoryPreview, after: number): string {
@@ -37,7 +39,7 @@ export function blockedText(p: HistoryPreview): string | null {
   if (!p.branch) return applyRefusalText('no-branch');
   if (p.files === null) return applyRefusalText('open-question');
   if (p.fileCount > 0 && !p.canChangeFiles) {
-    const why = `This would change ${count(p.fileCount, 'file')} on disk, which Apply cannot do yet.`;
+    const why = `This would change ${count(p.fileCount, 'file')} on disk, and that ${UNTESTED_DISK}. Use git rebase for this branch.`;
     return p.newOnBase > 0 && !inPlace(p)
       ? `${why} To only tidy up your commits, choose “Where it started”.`
       : why;
@@ -62,7 +64,7 @@ export function applyRefusalText(refusal: string): string {
     case 'not-on-this-host-yet': return 'Apply does not work on this host yet. You can still use git for the rebase.';
     case 'no-branch': return 'You are not on a branch, so there is no branch to change.';
     case 'open-question': return 'A commit has a conflict, so this cannot be applied.';
-    case 'changes-files': return 'This would change files on disk, which Apply cannot do yet.';
+    case 'changes-files': return `This would change files on disk, and that ${UNTESTED_DISK}. Use git rebase for this branch.`;
     case 'nothing-to-apply': return 'Nothing to apply: your commits stay as they are.';
     case 'branch-moved': return 'Your branch has changed since this was worked out. Look at the new result, then apply it.';
     case 'base-moved': return 'The new base has changed since this was worked out. Look at the new result, then apply it.';

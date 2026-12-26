@@ -59,7 +59,7 @@ export function goBackBlocked(list: RestorePoints, point: RestorePoint): string 
   return point.sameFiles || list.canChangeFiles ? null : CHANGES_FILES;
 }
 
-const CHANGES_FILES = 'Going back would change files on disk, which BeagleTerm cannot do yet.';
+const CHANGES_FILES = 'Going back would change files on disk, and that has not been tested on the kind of disk this folder is on, for example a Windows or network disk.';
 
 /** What to confirm before going back. */
 export function goBackHint(point: RestorePoint): string {

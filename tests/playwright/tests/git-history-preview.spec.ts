@@ -124,6 +124,61 @@ test('Preview rebase shows the result beside the branch as it is, can be edited,
   expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe('not committed\n');
 });
 
+test('Apply changes the files on disk with the branch, stops at uncommitted work, and goes back', async ({ localPage: page, tempDir }) => {
+  const repo = tempDir.path;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const read = (file: string) => readFileSync(join(repo, file), 'utf8');
+  const commit = (file: string, text: string, message: string) => {
+    writeFileSync(join(repo, file), text);
+    git('add', file);
+    git('commit', '-qm', message);
+  };
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  commit('list.txt', 'one\n', 'Start');
+  git('checkout', '-qb', 'feature');
+  commit('filter.txt', 'filter\n', 'Add a filter');
+  git('checkout', '-q', 'main');
+  commit('list.txt', 'one, paged\n', 'Page the list');
+  git('checkout', '-q', 'feature');
+  const old = git('rev-parse', 'feature');
+  writeFileSync(join(repo, 'filter.txt'), 'not committed\n');
+  writeFileSync(join(repo, 'list.txt'), 'mine\n');
+
+  await runCommand(page, `cd '${repo}'`);
+  await runCommand(page, 'Get-GitStatus');
+  const status = page.getByTestId('widget-panel-view').filter({ hasText: 'Branches' });
+  await status.getByRole('button', { name: /Branches/ }).first().click();
+  await status.getByRole('button', { name: 'Preview rebase' }).press('Enter');
+  const view = page.getByRole('region', { name: 'Rebase preview' });
+  await expect(view).toContainText('Apply moves your branch and changes 1 file on disk.');
+  const apply = view.getByRole('button', { name: 'Apply: 1 commit' });
+  await apply.click();
+  await expect(view).toContainText('The file: list.txt');
+  expect(git('rev-parse', 'feature')).toBe(old);
+  expect(read('list.txt')).toBe('mine\n');
+
+  git('checkout', '--', 'list.txt');
+  await apply.click();
+  await expect(view).toContainText('Applied to feature: 1 commit. Your uncommitted changes are as you left them.');
+  expect(git('log', '--format=%s', 'feature')).toBe('Add a filter\nPage the list\nStart');
+  expect(read('list.txt')).toBe('one, paged\n');
+  expect(read('filter.txt')).toBe('not committed\n');
+  expect(git('--no-optional-locks', 'status', '--porcelain')).toBe('M filter.txt');
+  const shot = test.info().outputPath('rebase-applied-files.png');
+  await view.screenshot({ path: shot });
+  await test.info().attach('rebase-applied-files', { path: shot, contentType: 'image/png' });
+
+  await view.getByRole('button', { name: 'Go back to the earlier commits' }).click();
+  await expect(view).toContainText('feature is back on its earlier commits.');
+  expect(git('rev-parse', 'feature')).toBe(old);
+  expect(read('list.txt')).toBe('one\n');
+  expect(read('filter.txt')).toBe('not committed\n');
+  expect(git('--no-optional-locks', 'status', '--porcelain')).toBe('M filter.txt');
+});
+
 test('Apply moves the branch to the result, leaves uncommitted work alone, and goes back', async ({ localPage: page, tempDir }) => {
   const repo = tempDir.path;
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();

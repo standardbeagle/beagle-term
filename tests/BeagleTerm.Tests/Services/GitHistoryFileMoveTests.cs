@@ -36,6 +36,43 @@ public sealed class GitHistoryFileMoveTests
         Assert.Equal(before, State(repo));
     }
 
+    /// <summary>A Windows folder in WSL, a network disk, a container's own layers, or no answer. Asked for the worktree and for the git folder.</summary>
+    [SkippableTheory]
+    [InlineData(0x01021997u, "")]
+    [InlineData(0x01021997u, ".git")]
+    [InlineData(0x6969u, "")]
+    [InlineData(0xFE534D42u, "")]
+    [InlineData(0x65735546u, "")]
+    [InlineData(0x794C7630u, "")]
+    [InlineData(null, ".git")]
+    public async Task OnADiskItIsNotTestedOn_NothingChanges(uint? kind, string folder)
+    {
+        using var repo = Repo();
+        using var hang = TestTimeouts.HangToken();
+        var preview = new GitHistoryPreviewService();
+        Assert.True(await new GitHistoryApplyService(preview).CanChangeFilesAsync(repo.Path, hang.Token), "the disk of the tests themselves");
+        var there = Path.TrimEndingDirectorySeparator(Path.Combine(repo.Git("rev-parse", "--show-toplevel"), folder));
+        var files = new GitHistoryFileMove(preview) { DiskOf = p => p == there ? kind : 0xEF53 };
+        var service = new GitHistoryApplyService(preview, files: files);
+        var before = State(repo);
+
+        Assert.False(await service.CanChangeFilesAsync(repo.Path, hang.Token));
+        var shown = await preview.PreviewAsync(repo.Path, "main", hang.Token);
+        Assert.Equal(HistoryApplyRefusal.ChangesFiles,
+            (await service.ApplyAsync(repo.Path, "main", new HistorySeen(shown.Head!, shown.OntoHash!, 0), ct: hang.Token)).Refusal);
+        // Whoever calls the move itself is refused too, before it writes anything.
+        var moved = await files.MoveAsync(repo.Path, "id", "refs/heads/feature", shown.Head!, shown.OntoHash!,
+            _ => throw new InvalidOperationException("saved"), _ => throw new InvalidOperationException("moved"));
+        Assert.Equal(HistoryApplyRefusal.ChangesFiles, moved.Refusal);
+        Assert.Equal(before, State(repo));
+
+        var applied = await Apply(repo);
+        var after = State(repo);
+        Assert.Equal(HistoryApplyRefusal.ChangesFiles, (await service.GoBackAsync(repo.Path, applied.RestorePoint!, applied.After!, hang.Token)).Refusal);
+        Assert.Equal(after, State(repo));
+        AssertNothingLeft(repo);
+    }
+
     [SkippableFact]
     public async Task TheFilesTheIndexAndTheBranchMoveTogether_AndOtherWorkIsUntouched()
     {
