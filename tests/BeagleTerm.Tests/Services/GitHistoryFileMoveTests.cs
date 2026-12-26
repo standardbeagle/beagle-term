@@ -464,6 +464,76 @@ public sealed class GitHistoryFileMoveTests
         Assert.Empty(Status(repo));
     }
 
+    /// <summary>The same git ends its move between two looks of recovery: the files must not go back then.</summary>
+    [SkippableTheory]
+    [InlineData("where")]
+    [InlineData("shutting-out")]
+    public async Task AMoveThatEndsWhileRecoveryLooks_IsSeen(string look)
+    {
+        using var repo = Repo();
+        await Assert.ThrowsAsync<Killed>(() => Apply(repo, at: s => { if (s == "checked") throw new Killed(); }));
+        var id = repo.Git("for-each-ref", "--format=%(refname:lstrip=3)", GitHistoryApplyService.ApplyingRefs);
+        var (to, from) = (repo.Git("rev-parse", GitHistoryApplyService.ApplyingRefs + id), repo.Git("rev-parse", "feature"));
+        File.WriteAllText(repo.Beside("move"), $"start\ndelete {GitHistoryApplyService.ApplyingRefs}{id} {to}\nupdate refs/heads/feature {to} {from}\ncommit\n");
+        var ended = false;
+
+        Assert.Equal(HistoryRecovery.Busy, await Recover(repo, changed: s =>
+        {
+            if (s != look || ended) return;
+            ended = true;
+            Assert.Equal(0, repo.Run("-c", $"alias.late=!git update-ref -m '{GitHistoryApplyService.MoveMessage(id)}' --stdin < '{repo.Beside("move")}'", "late").Code);
+        }));
+
+        Assert.True(ended);
+        Assert.Equal("new\n", Read(repo, "edit.txt"));
+        Assert.NotEmpty(repo.Git("for-each-ref", GitHistoryApplyService.RestoreRefs));
+        Assert.Equal(HistoryRecovery.Finished, await Recover(repo));
+        AssertNew(repo);
+        Assert.Empty(Status(repo));
+    }
+
+    /// <summary>What was saved on top of a new file stays, and the user is not told that everything is as before.</summary>
+    [SkippableFact]
+    public async Task WhatWasSavedOnTopOfANewFile_IsNamed()
+    {
+        using var repo = Repo();
+        await Assert.ThrowsAsync<Killed>(() => Apply(repo, at: s => { if (s == "stepped") throw new Killed(); }));
+        foreach (var file in new[] { "new.env", "edit.txt", "gone.txt" }) repo.Write(file, Mine);
+        var recovered = await RecoverAll(repo);
+        Assert.Equal(HistoryRecovery.WentBack, recovered.Outcome);
+        // gone.txt had no new version, so all of its text is the user's.
+        Assert.Equal(["edit.txt", "new.env"], recovered.Saved);
+        Assert.All(["new.env", "edit.txt", "gone.txt"], file => Assert.Equal(Mine, Read(repo, file)));
+    }
+
+    /// <summary>Opening a pipe waits for somebody to write into it, with every lock held.</summary>
+    [SkippableFact]
+    public async Task APipeInPlaceOfAFile_IsNotOpened()
+    {
+        using var repo = Repo();
+        await Assert.ThrowsAsync<Killed>(() => Apply(repo, at: s => { if (s == "stepped") throw new Killed(); }));
+        File.Delete(Path.Combine(repo.Path, "edit.txt"));
+        repo.Git("-c", "alias.pipe=!mkfifo edit.txt", "pipe");
+        Assert.Equal(HistoryRecovery.WentBack, await Recover(repo).WaitAsync(TestTimeouts.Hang));
+        Assert.True((await Apply(repo).WaitAsync(TestTimeouts.Hang)).Refusal == HistoryApplyRefusal.FileInTheWay);
+    }
+
+    /// <summary>A lock that cannot be taken at all is not one that an Apply holds.</summary>
+    [SkippableFact]
+    public async Task ALockThatCannotBeOpened_IsNoRunningApply()
+    {
+        using var repo = Repo();
+        await Assert.ThrowsAsync<Killed>(() => Apply(repo, at: s => { if (s == "stepped") throw new Killed(); }));
+        var file = Path.Combine(repo.Path, ".git", GitHistoryFileMove.LockFile);
+        File.Delete(file);
+        Directory.CreateDirectory(file);
+        Assert.Equal(HistoryRecovery.Busy, await Recover(repo));
+        Directory.Delete(file);
+        using (new FileStream(file, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+            Assert.Equal(HistoryRecovery.Running, await Recover(repo));
+        Assert.Equal(HistoryRecovery.WentBack, await Recover(repo));
+    }
+
     /// <summary>The same git, not even started when the files went back.</summary>
     [SkippableTheory]
     [InlineData(true)]

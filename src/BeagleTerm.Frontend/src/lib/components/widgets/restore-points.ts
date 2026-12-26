@@ -64,8 +64,11 @@ const CHANGES_FILES = 'Going back would change files on disk, which BeagleTerm c
 /** What to confirm before going back. */
 export function goBackHint(point: RestorePoint): string {
   const leaving = point.leaving === null ? 'The commits it has now' : count(point.leaving, 'commit');
+  // It can be ahead of the branch, after an earlier way back.
+  const what = point.leaving === 0 ? `No commit leaves ${point.branch}. A new restore point keeps where it is now.`
+    : `${leaving} will leave ${point.branch}. A new restore point keeps ${point.leaving === 1 ? 'it' : 'them'}.`;
   const files = point.sameFiles ? '' : ' Files on disk change to that version. If one of them has uncommitted changes, it stops first.';
-  return `${leaving} will leave ${point.branch}. A new restore point keeps ${point.leaving === 1 ? 'it' : 'them'}.${files}`;
+  return what + files;
 }
 
 export function goBackRefusalText(refusal: string): string {
@@ -79,6 +82,8 @@ export function goBackRefusalText(refusal: string): string {
     case 'cannot-do-files':
       return 'BeagleTerm cannot change the files of this repository, for example because of submodules or a sparse checkout. Nothing was changed.';
     case 'lock-taken': return 'Another program changed git’s index meanwhile, so this stopped. The branch was not moved.';
+    case 'saved-meanwhile':
+      return 'This stopped, and the branch was not moved. A file was saved meanwhile, on top of its other version, so it was left alone and can hold text of both. Look at git diff before you commit.';
     case 'files-left':
       return 'Something else was checked out meanwhile, so this stopped. The branch was not moved, but some files of the earlier commits can still be on disk. See git status. Copies of the files that were there are kept with the restore point.';
     default: return applyRefusalText(refusal);

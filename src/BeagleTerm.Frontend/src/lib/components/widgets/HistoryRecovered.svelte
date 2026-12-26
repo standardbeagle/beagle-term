@@ -1,34 +1,44 @@
 <script lang="ts">
-  /** What became of an Apply that stopped halfway. It is told once by the host, so it stays until the user closes it. */
+  /**
+   * What became of an Apply that stopped halfway. The host tells it with every reply until the user closes it, in any window.
+   * One that has not ended yet has no id: closing it hides it until the next look.
+   */
   import { untrack } from 'svelte';
+  import type { GitClient } from '$lib/stores/git';
   import type { Recovered } from './git-history';
   import { isPending, recoveredText } from './history-apply';
 
   interface Props {
-    /** The host's latest answer, whatever it is: each new one is a new look. Null before the first. */
+    client: GitClient;
+    /** The latest reply for which the host looked, whatever it said: each new one is a new look. Null for any other data. */
     reply: object | null;
     recovered: Recovered | null;
   }
 
-  let { reply, recovered }: Props = $props();
+  let { client, reply, recovered }: Props = $props();
 
   let note = $state.raw<Recovered | null>(null);
+  let closed: string[] = [];
 
   $effect(() => {
     const told = recovered;
-    const looked = reply !== null;
-    untrack(() => {
-      if (told) note = told;
-      // Another window can have finished it.
-      else if (looked && note && isPending(note)) note = null;
-    });
+    if (!reply) return;
+    untrack(() => (note = told?.id && closed.includes(told.id) ? null : told));
   });
+
+  function close(): void {
+    if (note?.id) {
+      closed.push(note.id);
+      void client.call('git:historySeen', { id: note.id });
+    }
+    note = null;
+  }
 </script>
 
 {#if note}
-  <div class="recovered" role={isPending(note) || note.kept ? 'alert' : 'status'}>
+  <div class="recovered" role={isPending(note) || note.kept || note.saved.length ? 'alert' : 'status'}>
     <span>{recoveredText(note)}</span>
-    <button type="button" onclick={() => (note = null)}>Close</button>
+    <button type="button" onclick={close}>Close</button>
   </div>
 {/if}
 

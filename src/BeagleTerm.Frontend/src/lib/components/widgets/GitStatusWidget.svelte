@@ -597,7 +597,8 @@
     </div>
   {/if}
 
-  <HistoryRecovered reply={data} recovered={extractRecovered(data.Recovered)} />
+  <!-- `git status` typed in a terminal also ends up here, and nobody looked for an Apply then. -->
+  <HistoryRecovered {client} reply={data.Recovered === undefined ? null : data} recovered={extractRecovered(data.Recovered)} />
 
   <!-- Merge/Rebase conflict banner -->
   <!-- Stays after the last file is resolved: that is when Continue is needed. -->

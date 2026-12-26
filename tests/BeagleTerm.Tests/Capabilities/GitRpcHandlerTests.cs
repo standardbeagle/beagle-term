@@ -18,7 +18,7 @@ public sealed class GitRpcHandlerTests
     {
         // 45 migrated legacy operations, the version probe, the 7 worktree/branch methods, the
         // task review inventory (changesSinceBase), and the rebase preview with its draft (history.*).
-        Assert.Equal(62, GitRpcHandler.AllMethods.Count);
+        Assert.Equal(63, GitRpcHandler.AllMethods.Count);
         Assert.Contains(GitCapabilityMethods.Dag, GitRpcHandler.AllMethods);
         Assert.Equal(GitRpcHandler.AllMethods.Count, GitRpcHandler.AllMethods.Distinct().Count());
         Assert.Contains(GitCapabilityMethods.Status, GitRpcHandler.AllMethods);
@@ -1377,7 +1377,7 @@ public sealed class GitRpcHandlerTests
     }
 
     [SkippableFact]
-    public async Task AStatus_EndsWhatADeadApplyLeft_AndSaysSoOnce()
+    public async Task AStatus_EndsWhatADeadApplyLeft_AndSaysSoUntilItIsClosed()
     {
         Skip.IfNot(OperatingSystem.IsLinux(), "Apply is on for Linux only");
         using var rootTmp = TestTempDir.Create("git-recovered");
@@ -1390,18 +1390,31 @@ public sealed class GitRpcHandlerTests
             RunGit(root, "config commit.gpgsign false");
             RunGit(root, "commit -q --allow-empty -m base");
             var work = Path.Combine(root, ".git", GitHistoryFileMove.WorkFolder);
-            Directory.CreateDirectory(work);
+            Directory.CreateDirectory(Path.Combine(work, "old"));
+            File.WriteAllText(Path.Combine(work, "old", "a.txt"), "mine");
             File.WriteAllText(Path.Combine(work, "plan.json"), "not a plan");
             var child = Directory.CreateDirectory(Path.Combine(root, "child")).FullName;
             var handler = new GitRpcHandler();
             async Task<JsonElement> Look() => await InvokeAsync(handler, GitCapabilityMethods.Status, new GitCwdRequest(child));
 
-            var note = (await Look()).GetProperty("recovered");
+            string? NoteIn(JsonElement status) =>
+                status.TryGetProperty("recovered", out var r) && r.ValueKind != JsonValueKind.Null ? r.GetProperty("id").GetString() : null;
 
-            Assert.Equal("asks", note.GetProperty("outcome").GetString());
-            Assert.Equal("not a plan", File.ReadAllText(Path.Combine(note.GetProperty("kept").GetString()!, "plan.json")));
+            // Two panels at once: either reply can be the one that is shown.
+            var both = await Task.WhenAll(Look(), Look());
+
+            var note = both[0].GetProperty("recovered");
+            Assert.Equal("unreadable", note.GetProperty("outcome").GetString());
+            Assert.Equal("mine", File.ReadAllText(Path.Combine(note.GetProperty("kept").GetString()!, "old", "a.txt")));
             Assert.False(Directory.Exists(work));
-            Assert.False((await Look()).TryGetProperty("recovered", out var again) && again.ValueKind != JsonValueKind.Null);
+            var id = NoteIn(both[0]);
+            Assert.NotNull(id);
+            Assert.Equal(id, NoteIn(both[1]));
+            Assert.Equal(id, NoteIn(await Look()));
+            await InvokeAsync(handler, GitCapabilityMethods.HistorySeen, new GitHistorySeenRequest(child, "another"));
+            Assert.Equal(id, NoteIn(await Look()));
+            await InvokeAsync(handler, GitCapabilityMethods.HistorySeen, new GitHistorySeenRequest(root, id!));
+            Assert.Null(NoteIn(await Look()));
         }
         finally { DeleteTree(root); }
     }

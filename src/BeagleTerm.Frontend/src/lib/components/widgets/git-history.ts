@@ -29,6 +29,10 @@ export interface Recovered {
   /** The folder with the copies, when something in it is not on disk now. */
   kept: string | null;
   branch: string | null;
+  /** Files that are not as they were, because they were saved on top of the new ones. */
+  saved: string[];
+  /** What to call it when the user closes it, or null while it has not ended. */
+  id: string | null;
 }
 
 export interface HistoryPreview {
@@ -76,7 +80,7 @@ export function requestedOnto(data: Record<string, unknown>): string | null {
 export function extractRecovered(value: unknown): Recovered | null {
   const [r] = records([value]);
   if (!r || !str(r.outcome)) return null;
-  return { outcome: str(r.outcome), detail: str(r.detail) || null, kept: str(r.kept) || null, branch: str(r.branch) || null };
+  return { outcome: str(r.outcome), detail: str(r.detail) || null, kept: str(r.kept) || null, branch: str(r.branch) || null, saved: strings(r.saved), id: str(r.id) || null };
 }
 
 /** The reply as the view reads it, or null before the first one arrived. */

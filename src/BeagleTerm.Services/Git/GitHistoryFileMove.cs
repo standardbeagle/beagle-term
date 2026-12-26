@@ -25,6 +25,8 @@ public enum HistoryRecovery
     /// <summary>Somebody moved the branch since, or checked out another one. The branch stays, a file
     /// that is missing is put back, and every other copy is kept.</summary>
     Asks,
+    /// <summary>The plan is damaged, so nobody can tell what was done. Nothing was changed.</summary>
+    Unreadable,
     /// <summary>
     /// git refuses to change a ref: another git holds its lock, or one that was killed together with BeagleTerm left it, or
     /// a hook says no. Nothing is undone meanwhile, and only the user can tell which it is.
@@ -41,7 +43,12 @@ public enum HistoryRecovery
 /// </param>
 /// <param name="Kept">The folder with the copies, when something that is not on disk now is among them. The restore point stays then too.</param>
 /// <param name="Branch">The branch that was being moved, when the plan could be read.</param>
-public sealed record HistoryRecovered(HistoryRecovery Outcome, string? Detail = null, string? Kept = null, string? Branch = null);
+/// <param name="Saved">
+/// For <see cref="HistoryRecovery.WentBack"/> the files that are not as they were: what is there now is neither the old file nor
+/// the new one Apply had put there. Mostly the user saved it since, on top of the new one, so it can hold text of the new commits.
+/// </param>
+public sealed record HistoryRecovered(
+    HistoryRecovery Outcome, string? Detail = null, string? Kept = null, string? Branch = null, IReadOnlyList<string>? Saved = null);
 
 /// <summary>How a move of files and branch ended. <see cref="Refusal"/> is null when it was done.</summary>
 /// <param name="File">The file in the way, when it is one.</param>
@@ -154,8 +161,15 @@ public sealed class GitHistoryFileMove : GitServiceBase
         {
             return HistoryPreviewRefusal.Failed;
         }
-        using var alone = TakeLock(at);
-        return alone is null ? HistoryApplyRefusal.ApplyRunning : File.Exists(at.PlanPath) ? HistoryApplyRefusal.Unfinished : null;
+        try
+        {
+            using var alone = TakeLock(at);
+            return alone is null ? HistoryApplyRefusal.ApplyRunning : File.Exists(at.PlanPath) ? HistoryApplyRefusal.Unfinished : null;
+        }
+        catch (Exception ex) when (IsExpected(ex))
+        {
+            return HistoryPreviewRefusal.Failed;
+        }
     }
 
     /// <summary>
@@ -189,7 +203,16 @@ public sealed class GitHistoryFileMove : GitServiceBase
             at = null;
         }
         if (at is null) return new(HistoryPreviewRefusal.Failed);
-        using var alone = TakeLock(at);
+        FileStream? held;
+        try
+        {
+            held = TakeLock(at);
+        }
+        catch (Exception ex) when (IsExpected(ex))
+        {
+            return new(HistoryPreviewRefusal.Failed);
+        }
+        using var alone = held;
         if (alone is null) return new(HistoryApplyRefusal.ApplyRunning);
         if (File.Exists(at.PlanPath)) return new(HistoryApplyRefusal.Unfinished);
 
@@ -239,7 +262,11 @@ public sealed class GitHistoryFileMove : GitServiceBase
         try
         {
             if (await OldFilesFit(at, plan).ConfigureAwait(false))
-                return stop with { CopiesKept = await PutBack(at, plan, ReturnFiles(at, plan)).ConfigureAwait(false) };
+            {
+                var (needed, saved) = ReturnFiles(at, plan);
+                if (saved.Count > 0) stop = new(HistoryApplyRefusal.SavedMeanwhile, saved[0]);
+                return stop with { CopiesKept = await PutBack(at, plan, needed).ConfigureAwait(false) };
+            }
             if (!AnyStepped(at, plan)) return stop with { CopiesKept = await PutBack(at, plan, own: false).ConfigureAwait(false) };
             // They checked out or reset to something else. Those are their files now.
             await FillHoles(at, plan).ConfigureAwait(false);
@@ -308,9 +335,12 @@ public sealed class GitHistoryFileMove : GitServiceBase
     /// ref as it was, so changing the ref shuts it out; while it holds the ref, we wait.
     /// </summary>
     /// <param name="goesBack">The branch has to be at the old history still.</param>
-    private async Task ShutOut(Place at, Plan plan, bool goesBack = false)
+    /// <param name="where">What <see cref="WhereIs"/> said. That git can have ended since, and then it is not so any more.</param>
+    private async Task ShutOut(Place at, Plan plan, bool goesBack = false, Position? where = null)
     {
         var applying = GitHistoryApplyService.ApplyingRefs + plan.Id;
+        Did("shutting-out");
+        var deleted = false;
         if (await RefAt(at, applying).ConfigureAwait(false) == plan.To)
         {
             // Changed and not removed: its absence would say that our move is done (WhereIs).
@@ -323,7 +353,11 @@ public sealed class GitHistoryFileMove : GitServiceBase
                 if (goesBack && await RefAt(at, plan.Branch).ConfigureAwait(false) != plan.From) throw new Unsure();
                 throw new RefsRefused(r.Stderr.Trim());
             }
+            deleted = change[0].StartsWith("delete", StringComparison.Ordinal);
         }
+        // From here on it cannot move the branch. That it has not done so before is known only now. (The ref we deleted
+        // ourselves would read as its move.)
+        if (where is not null && !deleted && await WhereIs(at, plan).ConfigureAwait(false) != where) throw new Unsure();
         Did("shut-out");
     }
 
@@ -346,22 +380,23 @@ public sealed class GitHistoryFileMove : GitServiceBase
         {
             // Not readable, or its worktree was removed: nobody can go on with it, and it must not stop every other Apply.
             if (plan is not null) await ShutOut(here, plan).ConfigureAwait(false);
-            var name = plan?.Id ?? "unread-" + Guid.NewGuid().ToString("N");
-            PutAway(here, name);
-            if (plan is not null) await Forget(here, plan).ConfigureAwait(false);
-            return new(HistoryRecovery.Asks, plan?.Root, KeptIn(here.Common, name), NameOf(plan));
+            var kept = PutAwayWhatIsLeft(here, plan?.Id ?? "unread-" + Guid.NewGuid().ToString("N"));
+            if (plan is null) return new(HistoryRecovery.Unreadable, Kept: kept);
+            await Forget(here, plan).ConfigureAwait(false);
+            return new(HistoryRecovery.Asks, plan.Root, kept, NameOf(plan));
         }
         if (await WorktreeOf(here, plan, gitDir).ConfigureAwait(false) is not { } at)
         {
             await ShutOut(here, plan).ConfigureAwait(false);
-            PutAway(here, plan.Id);
+            var kept = PutAwayWhatIsLeft(here, plan.Id);
             await Forget(here, plan).ConfigureAwait(false);
-            return new(HistoryRecovery.Asks, RootOf(here, plan, gitDir), KeptIn(here.Common, plan.Id), NameOf(plan));
+            return new(HistoryRecovery.Asks, RootOf(here, plan, gitDir), kept, NameOf(plan));
         }
         // Somebody may have deleted our lock since. A lock that is not ours belongs to a git that is working.
         if (!IndexLockIsOurs(at) && !TakeIndexLock(at, plan.Id)) return new(HistoryRecovery.Busy);
 
         var where = await WhereIs(at, plan).ConfigureAwait(false);
+        Did("where");
         if (where == Position.New)
         {
             // With something older or other checked out, the index is not ours to change.
@@ -373,20 +408,23 @@ public sealed class GitHistoryFileMove : GitServiceBase
         }
         if (where == Position.Old && await OldFilesFit(at, plan).ConfigureAwait(false))
         {
-            await ShutOut(at, plan, goesBack: true).ConfigureAwait(false);
-            var kept = await PutBack(at, plan, ReturnFiles(at, plan)).ConfigureAwait(false);
+            await ShutOut(at, plan, goesBack: true, where).ConfigureAwait(false);
+            var (needed, saved) = ReturnFiles(at, plan);
+            var kept = await PutBack(at, plan, needed).ConfigureAwait(false);
             await Forget(at, plan).ConfigureAwait(false);
             if (!kept) await Refs(at, $"delete {GitHistoryApplyService.RestoreRef(plan.Id, plan.Branch)} {plan.From}").ConfigureAwait(false);
-            return new(HistoryRecovery.WentBack, Kept: kept ? KeptIn(at.Common, plan.Id) : null, Branch: NameOf(plan));
+            return new(HistoryRecovery.WentBack, Kept: kept ? KeptIn(at.Common, plan.Id) : null, Branch: NameOf(plan), Saved: saved.Count > 0 ? saved : null);
         }
-        await ShutOut(at, plan).ConfigureAwait(false);
+        await ShutOut(at, plan, where: where).ConfigureAwait(false);
         await FillHoles(at, plan).ConfigureAwait(false);
-        PutAway(at, plan.Id);
+        var copies = PutAwayWhatIsLeft(at, plan.Id);
         await Forget(at, plan).ConfigureAwait(false);
-        return new(HistoryRecovery.Asks, Kept: KeptIn(at.Common, plan.Id), Branch: NameOf(plan));
+        return new(HistoryRecovery.Asks, Kept: copies, Branch: NameOf(plan));
     }
 
-    private static string? NameOf(Plan? plan) => plan?.Branch["refs/heads/".Length..];
+    private const string Heads = "refs/heads/";
+
+    private static string NameOf(Plan plan) => plan.Branch[Heads.Length..];
 
     /// <summary>
     /// Whether what is checked out now, whatever its branch is called, still has the old history's version of every file in
@@ -548,19 +586,23 @@ public sealed class GitHistoryFileMove : GitServiceBase
     /// The files as they were, from wherever a stop, a crash or an earlier try left them. A text saved since stays where it
     /// was saved, and the old one stays among the copies.
     /// </summary>
-    /// <returns>Whether a file could not go back because something else is there, so that its copy is needed.</returns>
+    /// <returns>
+    /// Whether a file could not go back because something else is there, so that its copy is needed; and the files that were
+    /// saved on top of a new one of ours (<see cref="HistoryRecovered.Saved"/>).
+    /// </returns>
     /// <exception cref="Unsure">A file could not be put back. All the others were, and the next try goes on.</exception>
-    private bool ReturnFiles(Place at, Plan plan)
+    private (bool Needed, List<string> Saved) ReturnFiles(Place at, Plan plan)
     {
         var tries = Tries(at);
         var taken = Path.Combine(at.Undone, (tries.Count == 0 ? 0 : tries[0] + 1).ToString(CultureInfo.InvariantCulture));
         string? missing = null;
-        var left = false;
+        var needed = false;
+        var saved = new List<string>();
         foreach (var c in Enumerable.Reverse(plan.Changes))
         {
             try
             {
-                left |= ReturnFile(at, plan, c, tries, taken);
+                needed |= ReturnFile(at, plan, c, tries, taken, saved);
             }
             catch (Exception ex) when (IsExpected(ex))
             {
@@ -568,11 +610,12 @@ public sealed class GitHistoryFileMove : GitServiceBase
             }
         }
         if (missing is not null) throw new Unsure(missing);
-        return left;
+        saved.Sort(StringComparer.Ordinal);
+        return (needed, saved);
     }
 
     /// <returns>Whether something else stands at its place or on the way, so that its copy is needed.</returns>
-    private bool ReturnFile(Place at, Plan plan, Change c, List<int> tries, string taken)
+    private bool ReturnFile(Place at, Plan plan, Change c, List<int> tries, string taken, List<string> saved)
     {
         var file = Path.Combine(at.Root, c.Path);
         if (!ParentsAreFolders(at, c.Path)) return c.Old is not null && Exists(at.Old(c.Path));
@@ -595,7 +638,10 @@ public sealed class GitHistoryFileMove : GitServiceBase
         }
         // Also after a try that died before this, or before the file was put into the folder it had made.
         if (c.Old is null && !Exists(file)) RemoveEmptyParents(at, c.Path, plan.Made);
-        if (c.Old is null || !Exists(at.Old(c.Path)) || TryReturn(at, at.Old(c.Path), c.Path)) return false;
+        if (c.Old is not null && (!Exists(at.Old(c.Path)) || TryReturn(at, at.Old(c.Path), c.Path))) return false;
+        // Ours had been put there, and this is not it.
+        if (c.New is not null && !Exists(at.New(c.Path)) && Exists(file) && !IsFolder(file)) saved.Add(c.Path);
+        if (c.Old is null) return false;
         if (!Exists(file)) throw new Unsure(c.Path);
         // A file here was saved since, and the history has the old one. A folder is something else.
         return IsFolder(file);
@@ -631,7 +677,8 @@ public sealed class GitHistoryFileMove : GitServiceBase
         var info = new FileInfo(file);
         if (info.LinkTarget is { } target)
             return c.Old!.Mode == Link && IsBlob(c.Old.Id, new MemoryStream(Encoding.UTF8.GetBytes(target)));
-        if (!info.Exists || c.Old!.Mode == Link) return false;
+        // Opening a pipe would wait for somebody to write into it.
+        if (!info.Exists || c.Old!.Mode == Link || !Native.IsRegular(file)) return false;
         if (!OperatingSystem.IsWindows() && (info.UnixFileMode & UnixFileMode.UserExecute) != 0 != (c.Old.Mode == Executable)
             && await IsTrue(at, "core.fileMode", true).ConfigureAwait(false)) return false;
         // Nearly every file, so git is started only for one that a filter changed, or the user did.
@@ -666,7 +713,7 @@ public sealed class GitHistoryFileMove : GitServiceBase
     {
         var info = new FileInfo(file);
         if (info.LinkTarget is { } target) return "link " + target;
-        if (!info.Exists) return null;
+        if (!info.Exists || !Native.IsRegular(file)) return null;
         var runs = !OperatingSystem.IsWindows() && (info.UnixFileMode & UnixFileMode.UserExecute) != 0;
         return (runs ? "x " : "- ") + Hash(file);
     }
@@ -733,14 +780,18 @@ public sealed class GitHistoryFileMove : GitServiceBase
     // ---- the locks, the index, the plan ----------------------------------------------------------------------------
 
     /// <summary>One per repository, for all its worktrees. The system lets it go when we die, and no program we start inherits it.</summary>
+    /// <returns>Null when an Apply or a recovery has it.</returns>
+    /// <exception cref="IOException">It cannot be taken here at all, as on a disk that is read-only.</exception>
+    /// <exception cref="UnauthorizedAccessException">The same.</exception>
     private static FileStream? TakeLock(Place at)
     {
         try
         {
             return new FileStream(Path.Combine(at.Common, LockFile), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (IOException ex) when (ex.HResult is 11 or 35 or unchecked((int)0x80070020))
         {
+            // EWOULDBLOCK on Linux and on macOS, and Windows' sharing violation.
             return null;
         }
     }
@@ -751,7 +802,12 @@ public sealed class GitHistoryFileMove : GitServiceBase
         var written = Path.Combine(at.GitDir, "beagle-index.lock");
         try
         {
-            File.WriteAllText(written, Mark + id + "\n");
+            // On the disk before it has the name: after a power cut an empty one would not be known as ours.
+            using (var file = new FileStream(written, FileMode.Create, FileAccess.Write))
+            {
+                file.Write(Encoding.UTF8.GetBytes(Mark + id + "\n"));
+                file.Flush(flushToDisk: true);
+            }
             return Native.MoveToEmpty(written, at.IndexLock);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -791,7 +847,6 @@ public sealed class GitHistoryFileMove : GitServiceBase
         }
     }
 
-    /// <summary>In every worktree of the repository.</summary>
     /// <summary>Whether an Apply, running or dead, has left anything here. Reads folder entries only, and runs no git.</summary>
     public static bool HasLeft(string commonGitDir)
     {
@@ -805,6 +860,7 @@ public sealed class GitHistoryFileMove : GitServiceBase
         }
     }
 
+    /// <summary>In every worktree of the repository.</summary>
     private static IEnumerable<string> OurIndexLocks(string common)
     {
         var worktrees = Path.Combine(common, "worktrees");
@@ -870,6 +926,15 @@ public sealed class GitHistoryFileMove : GitServiceBase
         ClearUnplanned(at);
     }
 
+    /// <summary>For recovery that cannot say what is whose.</summary>
+    /// <returns>The folder, when a file of the user's is in it. Without one no restore point has to say so (<see cref="HasKept"/>).</returns>
+    private string? PutAwayWhatIsLeft(Place at, string id)
+    {
+        var copies = HasCopies(at);
+        PutAway(at, copies ? id : "spare-" + id);
+        return copies ? KeptIn(at.Common, id) : null;
+    }
+
     /// <summary>
     /// After <see cref="ReturnFiles"/>. Copies of what the history has anyway are put away under a name that asks for no
     /// restore point (<see cref="HasKept"/>).
@@ -902,6 +967,7 @@ public sealed class GitHistoryFileMove : GitServiceBase
         try
         {
             return JsonSerializer.Deserialize<Plan>(File.ReadAllText(path)) is { Changes: not null, Made: not null, Root: not null, Branch: not null } plan
+                && plan.Branch.StartsWith(Heads, StringComparison.Ordinal)
                 && GitHistoryApplyService.MadeAt(plan.Id ?? "") is not null && IsInside(plan.Id!) && !plan.Id!.Contains('/')
                 && (plan.Worktree == "." || plan.Worktree is not null && IsInside(plan.Worktree)) && plan.Changes.All(c => IsInside(c.Path)) ? plan : null;
         }
@@ -1060,20 +1126,23 @@ public sealed class GitHistoryFileMove : GitServiceBase
         /// </summary>
         public static bool? AreSame(string one, string other) => Number(one) is { } a && Number(other) is { } b ? a == b : null;
 
-        private static string? Number(string path)
+        /// <summary>A file with bytes in it: no folder, link, pipe or device. True also when the system does not say.</summary>
+        public static bool IsRegular(string path) => Stat(path, 1 /* STATX_TYPE */) is not { } s || (BitConverter.ToUInt16(s, 28) & 0xF000) == 0x8000;
+
+        // stx_ino, stx_dev_major and stx_dev_minor.
+        private static string? Number(string path) => Stat(path, 0x100 /* STATX_INO */) is { } s ? Convert.ToHexString([.. s[32..40], .. s[136..144]]) : null;
+
+        private static byte[]? Stat(string path, uint wanted)
         {
-            const uint wanted = 0x100; // STATX_INO
             var buf = new byte[256];
             try
             {
-                if (statx(CurrentFolder, path, 0x100 /* AT_SYMLINK_NOFOLLOW */, wanted, buf) != 0 || (BitConverter.ToUInt32(buf, 0) & wanted) == 0) return null;
+                return statx(CurrentFolder, path, 0x100 /* AT_SYMLINK_NOFOLLOW */, wanted, buf) == 0 && (BitConverter.ToUInt32(buf, 0) & wanted) != 0 ? buf : null;
             }
             catch (EntryPointNotFoundException)
             {
                 return null;
             }
-            // stx_ino, stx_dev_major and stx_dev_minor.
-            return Convert.ToHexString([.. buf[32..40], .. buf[136..144]]);
         }
 
         [DllImport("libc", SetLastError = true)] private static extern int statx(int folder, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, uint mask, [Out] byte[] buf);

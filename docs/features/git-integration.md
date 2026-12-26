@@ -216,7 +216,7 @@ change is touched. **Where it started** leaves out the changes of the new base, 
 - Other branches on the commits that are replaced stay where they are.
 
 An Apply that is cut off, for example by a crash, is finished or undone the next time a git status panel or the
-rebase preview on that repository opens or refreshes, and the panel says which. Copies of files that could not go back are kept in
+rebase preview on that repository opens or refreshes. The panel says which until you close the note, and names files you saved in between. Copies of files that could not go back are kept in
 `.git/beagle-kept`; the **Restore points** tab shows which restore point they belong to.
 
 Apply is grey, with the reason beside it, when files would change, when there is a conflict, or when you are not on a
@@ -266,7 +266,8 @@ fetches its contents fresh:
 | Apply it | `git:historyApply` | `head`, `ontoHash`, `version`, `onto` |
 | Go back to a restore point | `git:historyGoBack` | `restorePoint`, `head` |
 | List the restore points | `git:historyRestorePoints` | none |
-| Delete a restore point | `git:historyForget` | `restorePoint`, `hash`, `onlyHere` |
+| Delete a restore point | `git:historyForget` | `restorePoint`, `hash`, `onlyHere`, `copies` |
+| Close the note about an Apply that was cut off | `git:historySeen` | `id` |
 
 A blame object that names no file can't be refilled, so it is not stored. A panel you
 disconnected comes back disconnected.

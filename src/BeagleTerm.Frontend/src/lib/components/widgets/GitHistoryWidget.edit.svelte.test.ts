@@ -89,10 +89,9 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
       await h.gate;
       if (h.failNext) { h.failNext = false; return { ok: false, error: { code: 'x', message: 'Git command failed' } }; }
       if (method === 'git:historyPreview') {
-        const recovered = h.recovered;
-        h.recovered = null;
-        return { ok: true, value: { ...h.preview(), recovered } };
+        return { ok: true, value: { ...h.preview(), recovered: h.recovered } };
       }
+      if (method === 'git:historySeen') return { ok: true, value: { success: true } };
       if (method === 'git:historyApply' || method === 'git:historyGoBack') {
         if (h.refuse) return { ok: true, value: { refusal: h.refuse, file: h.refuseFile, branch: 'feature' } };
         const before = h.head;
@@ -561,7 +560,7 @@ describe('Apply in GitHistoryWidget', () => {
   it('says what became of an Apply that stopped halfway, until it is closed', async () => {
     const h = fakeHost();
     await fold(h);
-    h.recovered = { outcome: 'went-back', branch: 'feature', kept: '/repo/.git/beagle-kept/1' };
+    h.recovered = { outcome: 'went-back', branch: 'feature', kept: '/repo/.git/beagle-kept/1', id: 'n1' };
     applyButton().click();
     await waitFor(() => text().includes('An Apply stopped halfway'), 'what recovery did');
     expect(text()).toContain('feature and your files are as they were before. Copies of files that could not go back are in /repo/.git/beagle-kept/1.');
@@ -572,6 +571,20 @@ describe('Apply in GitHistoryWidget', () => {
     button('Close').click();
     await tick();
     expect(text()).not.toContain('An Apply stopped halfway');
+    expect(h.sent).toContainEqual(['git:historySeen', { id: 'n1' }]);
+    // The next reply can have been on its way before the host heard of it.
+    after()[0].focus();
+    press('j', { altKey: true, code: 'KeyJ' });
+    await settled();
+    expect(text()).not.toContain('An Apply stopped halfway');
+  });
+
+  it('names the files that did not go back', async () => {
+    const h = fakeHost();
+    await fold(h);
+    h.recovered = { outcome: 'went-back', branch: 'feature', saved: ['a', 'b', 'c', 'd', 'e', 'f', 'g'], id: 'n1' };
+    applyButton().click();
+    await waitFor(() => text().includes('feature and your other files are as they were before. Not as before: a, b, c, d, e and 2 more files.'), 'the files');
   });
 
   it('stops saying that an Apply is unfinished once the host no longer does', async () => {
@@ -581,6 +594,7 @@ describe('Apply in GitHistoryWidget', () => {
     h.refuse = 'unfinished-apply';
     applyButton().click();
     await waitFor(() => text().includes('git is busy here'), 'that it is not finished');
+    h.recovered = null;
     applyButton().click();
     await waitFor(() => !text().includes('git is busy here'), 'that to go');
   });

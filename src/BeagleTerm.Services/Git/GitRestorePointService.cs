@@ -75,7 +75,7 @@ public sealed class GitRestorePointService(GitHistoryPreviewService preview) : G
                 OnlyHere = await OnlyHere(cwd, hash, ct).ConfigureAwait(false),
                 Kept = KeptFor(name[GitHistoryApplyService.RestoreRefs.Length..].Split('/')[0]),
             };
-            points.Add(point.SameFiles && point.Branch == branch
+            points.Add(!point.Broken && here.Length == 2 && point.Branch == branch
                 ? point with { Leaving = await Count(cwd, ct, here[0], "^" + hash).ConfigureAwait(false) }
                 : point);
         }

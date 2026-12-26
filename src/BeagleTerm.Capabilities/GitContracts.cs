@@ -40,6 +40,8 @@ public sealed record GitHistoryGoBackRequest(string Cwd, string RestorePoint, st
 /// the user was told that the copies of files kept with it go too; without it they stay.
 /// </summary>
 public sealed record GitHistoryForgetRequest(string Cwd, string RestorePoint, string Hash, int? OnlyHere = null, bool Copies = false) : GitCwdRequest(Cwd);
+/// <summary><c>Id</c> names the note, as the reply that told it did.</summary>
+public sealed record GitHistorySeenRequest(string Cwd, string Id) : GitCwdRequest(Cwd);
 /// <summary>The commit graph: the last <c>Count</c> commits of HEAD, or of every ref when <c>All</c>.</summary>
 public sealed record GitDagRequest(string Cwd, int Count = 50, bool All = false) : GitCwdRequest(Cwd);
 public sealed record GitNameRequest(string Cwd, string Name) : GitCwdRequest(Cwd);

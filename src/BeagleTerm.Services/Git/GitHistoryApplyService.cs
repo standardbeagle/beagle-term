@@ -37,6 +37,8 @@ public static class HistoryApplyRefusal
     /// <summary>A file on disk is not as the old history has it, or stands where a new one goes.</summary>
     public const string FileInTheWay = "file-in-the-way";
     public const string StagedInTheWay = "staged-in-the-way";
+    /// <summary>Apply stopped for another reason, and meanwhile somebody had saved a file on top of the new one it had put there.</summary>
+    public const string SavedMeanwhile = "saved-meanwhile";
     /// <summary>
     /// Somebody deleted our index.lock and checked out or reset to something else while files changed. Some of the new files
     /// can be among theirs; every old one is among the copies.
@@ -155,9 +157,10 @@ public sealed class GitHistoryApplyService : GitServiceBase
             HistoryRecovery.FinishedIndexLeft => "finished-index-left",
             HistoryRecovery.RefsRefused => "refs-refused",
             HistoryRecovery.WorktreeBroken => "worktree-broken",
+            HistoryRecovery.Unreadable => "unreadable",
             _ => "asks",
         };
-        return outcome is null ? null : new(outcome, r.Detail, r.Kept, r.Branch);
+        return outcome is null ? null : new(outcome, r.Detail, r.Kept, r.Branch, r.Saved);
     }
 
     private static string? Changed(HistoryPreview now, HistorySeen seen) =>

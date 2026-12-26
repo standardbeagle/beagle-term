@@ -126,6 +126,8 @@ public static class GitCapabilityMethods
     public const string HistoryGoBack = "git.history.goback";
     public const string HistoryRestorePoints = "git.history.restorepoints";
     public const string HistoryForget = "git.history.forget";
+    /// <summary>The user has closed the note about an Apply that was cut off.</summary>
+    public const string HistorySeen = "git.history.seen";
     public const string ConflictFile = "git.conflictFile";
     public const string Merge = "git.merge";
     public const string MergeAbort = "git.merge.abort";
