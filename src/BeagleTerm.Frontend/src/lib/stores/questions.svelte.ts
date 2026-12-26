@@ -136,7 +136,7 @@ function createQuestions() {
     get count(): number {
       return items.length;
     },
-    /** All that wait for the user, those too that a host counts and does not list: what the bar, the edge tab and the pages say. */
+    /** All that wait for the user, those too that a host counts and does not list: what the bar and the pages say. */
     get total(): number {
       return list.total;
     },
