@@ -43,6 +43,84 @@ public sealed class HostNoticesTests
         => new(action, "a newer build", TimeSpan.FromSeconds(30), false, false, null, "window", untilIdle);
 
     [Fact]
+    public void TerminalsThatWontSurvive_AreSaidOnce_AndTakenBackWhenTheyDoAgain()
+    {
+        var (store, notices, _, _) = Make();
+        notices.TerminalHost("why");
+        var post = Assert.Single(Open(store, HostNotices.TerminalHostKey));
+        store.Dismiss([post.Id], null);
+        notices.TerminalHost("why"); // the next terminal
+        Assert.Empty(Open(store, HostNotices.TerminalHostKey));
+
+        notices.TerminalHost(null);
+        notices.TerminalHost("again");
+        Assert.Single(Open(store, HostNotices.TerminalHostKey));
+        // The next server starts with this one's notice still there.
+        new HostNotices(store, _time, "box").TerminalHost(null);
+        Assert.Empty(Open(store, HostNotices.TerminalHostKey));
+    }
+
+    /// <summary>
+    /// Dismissed, the same cause is not brought up by the next server, which first says that it has not looked. Another cause is,
+    /// and so is the same one after terminals did outlive the server again.
+    /// </summary>
+    [Fact]
+    public void TerminalsThatWontSurvive_Dismissed_AreNotSaidAgainByTheNextServer()
+    {
+        using var dir = TestTempDir.Create("posts");
+        (PostStore, HostNotices) Start()
+        {
+            var store = new PostStore(dir.File("posts.db"), _time);
+            return (store, new HostNotices(store, _time, "box"));
+        }
+        void Dismiss(PostStore store) => store.Dismiss([Assert.Single(Open(store, HostNotices.TerminalHostKey)).Id], null);
+
+        var (before, first) = Start();
+        first.TerminalHost("blocked");
+        Dismiss(before);
+
+        var (after, next) = Start();
+        next.TerminalHostNotLooked();
+        next.TerminalHost("blocked");
+        Assert.Empty(Open(after, HostNotices.TerminalHostKey));
+
+        next.TerminalHost("does not start");
+        Assert.Equal("does not start", Assert.Single(Open(after, HostNotices.TerminalHostKey)).Body);
+        Dismiss(after);
+        next.TerminalHost(null);
+        next.TerminalHost("does not start");
+        Assert.Single(Open(after, HostNotices.TerminalHostKey));
+
+        // Not dismissed: a server that has not looked takes it back.
+        var (last, third) = Start();
+        third.TerminalHostNotLooked();
+        Assert.Empty(Open(last, HostNotices.TerminalHostKey));
+    }
+
+    /// <summary>Another cause needs another step, so its words replace the first ones.</summary>
+    [Fact]
+    public void TerminalsThatWontSurvive_ForAnotherReason_AreSaidWithThatOne()
+    {
+        var (store, notices, _, _) = Make();
+        notices.TerminalHost("does not start");
+        notices.TerminalHost("blocked");
+        Assert.Equal("blocked", Assert.Single(Open(store, HostNotices.TerminalHostKey)).Body);
+    }
+
+    [Fact]
+    public void ANoticeThatCouldNotBeWritten_IsWrittenWithTheNextReport()
+    {
+        var (store, notices, _, _) = Make();
+        var (full, written) = (true, 0);
+        store.Changed += _ => { if (full) throw new IOException("disk full"); written++; };
+        notices.TerminalHost("why");
+        full = false;
+        notices.TerminalHost("why");
+        notices.TerminalHost("why");
+        Assert.Equal(1, written);
+    }
+
+    [Fact]
     public void DataOnAShare_IsSaidOncePerFolder_AndTakenBackWhenItMoves()
     {
         var (store, notices, _, _) = Make();

@@ -144,6 +144,66 @@ public sealed class WebHostHttpTests : IAsyncLifetime
         }
     }
 
+    /// <summary>A page on another port of this name fills the jar: whatever is asked for, the answer empties it, and never a bare refusal.</summary>
+    [Theory]
+    [InlineData("GET", "/m/")]
+    [InlineData("GET", "/api/session")]
+    [InlineData("GET", "/ws")]
+    public async Task AFullCookieJar_IsEmptied_AndThePageLoadsAgain(string method, string path)
+    {
+        // As many and as large as a browser keeps for one site.
+        var cookies = string.Join("; ", Enumerable.Range(0, 180).Select(i => $"c{i}=" + new string('x', 4090)));
+        string[] upgrade = path == "/ws"
+            ? ["Origin: https://" + Name, "Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="]
+            : [];
+        var r = await SendAsync(method, path, Name, ["Cookie: " + cookies + "; __Host-bt_session=t", .. upgrade]);
+        Assert.Equal(431, r.Status);
+        // The phone's key is in its storage, which stays.
+        Assert.Contains("Clear-Site-Data: \"cookies\"\r\n", r.Head + "\r\n");
+        foreach (var name in new[] { "c0", "c179", "__Host-bt_session" })
+            Assert.Contains($"Set-Cookie: {name}=; Path=/; Max-Age=0; Secure\r\n", r.Head + "\r\n");
+        Assert.True(r.Head.Length < 200 * 1024, $"{r.Head.Length}");
+        Assert.Contains("http-equiv=\"refresh\"", r.Body);
+
+        // Nobody else gets the cookies removed by asking from elsewhere.
+        var foreign = await SendAsync(method, path, Name, ["Cookie: " + cookies, "Sec-Fetch-Site: same-site", "Sec-Fetch-Mode: no-cors", "Sec-Fetch-Dest: empty", .. upgrade]);
+        Assert.Equal(403, foreign.Status);
+        Assert.DoesNotContain("Clear-Site-Data", foreign.Head);
+    }
+
+    [Fact]
+    public async Task CookiesThatFit_AreLeftAlone_WhateverBytesTheyHave()
+    {
+        var some = await SendAsync("GET", "/index.html", Name, "Cookie: a=" + new string('x', CookieJar.MaxCookieChars - 2));
+        Assert.Equal(200, some.Status);
+        Assert.DoesNotContain("Set-Cookie", some.Head);
+
+        using var cts = TestTimeouts.HangToken();
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, _host!.Port, cts.Token);
+        await client.GetStream().WriteAsync(Encoding.Latin1.GetBytes($"GET /index.html HTTP/1.1\r\nHost: {Name}\r\nCookie: a=\u00ff\u00fe\r\nConnection: close\r\n\r\n"), cts.Token);
+        Assert.StartsWith("HTTP/1.1 200", await new StreamReader(client.GetStream()).ReadToEndAsync(cts.Token));
+    }
+
+    [Fact]
+    public void ACookie_IsExpiredForEveryPathAndDomainThatReachesTheAddress()
+    {
+        var all = CookieJar.Expired(["a", "__Host-b", "a", ""], "box.tail.ts.net", "/m/x;y/z?q=/r").ToArray();
+        string[] domains = ["", "; Domain=box.tail.ts.net", "; Domain=tail.ts.net", "; Domain=ts.net"];
+        var expected = new[] { "/", "/m", "/m/" }
+            .SelectMany(p => domains.SelectMany(d => new[] { "a=", "=x" }.Select(n => $"{n}; Path={p}{d}; Max-Age=0; Secure")))
+            .Append("__Host-b=; Path=/; Max-Age=0; Secure");
+        Assert.Equal(expected.Order(StringComparer.Ordinal), all.Order(StringComparer.Ordinal));
+        // An answer has a size, and what is likeliest to help comes first.
+        var many = CookieJar.Fitting(CookieJar.Expired(Enumerable.Range(0, 180).Select(i => new string('n', 3000) + i), "box.tail.ts.net", "/a/b")).ToArray();
+        Assert.InRange(many.Sum(l => l.Length), 1, CookieJar.MaxAnswerChars);
+        Assert.All(many, l => Assert.Contains("; Path=/; Max-Age", l));
+        // Whoever reaches the port chooses the path and the names, before any sign-in: neither makes the work grow without end.
+        var deep = string.Concat(Enumerable.Repeat("/a", 4000));
+        Assert.Equal(CookieJar.MaxPaths * domains.Length, CookieJar.Expired(["a"], "box.tail.ts.net", deep).Count());
+        Assert.Equal(2000, CookieJar.Fitting(CookieJar.Expired(Enumerable.Range(0, 2000).Select(i => $"__Host-{i}"), "box.tail.ts.net", deep)).Count());
+    }
+
     [Fact]
     public async Task TheEmptyPageOfAProgramsPage_HasAPolicyOfItsOwn_AndNothingElseHas()
     {
