@@ -26,7 +26,15 @@ let phone: Page;
 const dir = testTempDir('snooze');
 const panel = () => page.getByTestId('notice-column');
 const card = () => panel().getByTestId('post-card');
-const shoot = (p: Page, name: string) => p.screenshot({ path: test.info().outputPath(`${name}.png`) });
+async function shoot(p: Page, name: string) {
+  for (const scheme of ['light', 'dark'] as const) {
+    await p.emulateMedia({ colorScheme: scheme });
+    await p.screenshot({ path: test.info().outputPath(`${name}-${scheme}.png`) });
+  }
+  await p.emulateMedia({ colorScheme: null });
+}
+/** The phone says for some seconds that a question changed when another device took it away. It lies over the buttons. */
+const phoneSaysNothing = () => expect(phone.getByTestId('question-changed')).toHaveText('', { timeout: 15_000 });
 const windowNeeds = () => desktopSidebar(page).getByTestId('inbox-needs');
 const windowSnoozed = () => desktopSidebar(page).getByTestId('inbox-snoozed-item').filter({ hasText: LATER });
 const onPhone = (section: 'needs' | 'snoozed') => phone.getByTestId(`mobile-section-${section}`).getByTestId('mobile-row').filter({ hasText: LATER });
@@ -102,7 +110,8 @@ test('a question put off leaves every list and comes back: by the user, by its t
   await expect(onPhone('needs')).toHaveCount(0, { timeout: 20_000 });
   await expect(onPhone('snoozed').getByTestId('snoozed-until')).toContainText(when);
   await shoot(page, 'window-snoozed');
-  await onPhone('snoozed').scrollIntoViewIfNeeded();
+  await phoneSaysNothing();
+  await onPhone('snoozed').getByTestId('snooze-wake').scrollIntoViewIfNeeded();
   await shoot(phone, 'phone-snoozed');
 
   // Read again, the window has the asking terminal in front, so the command bar takes no command: its panel says that it is ready.
@@ -114,6 +123,7 @@ test('a question put off leaves every list and comes back: by the user, by its t
 
   // Woken on the phone it is back on both, and the window does not open by itself.
   await closePanel();
+  await phoneSaysNothing();
   await onPhone('snoozed').getByTestId('snooze-wake').tap();
   await expect(onPhone('needs')).toBeVisible({ timeout: 20_000 });
   await expect(windowNeeds()).toContainText(LATER, { timeout: 20_000 });
@@ -123,7 +133,9 @@ test('a question put off leaves every list and comes back: by the user, by its t
   // At a time picked on the phone it comes back by itself, everywhere, and the window opens on it.
   await closePanel();
   await onPhone('needs').getByTestId('snooze').tap();
-  await onPhone('needs').scrollIntoViewIfNeeded();
+  await onPhone('needs').getByTestId('snooze-pick-set').scrollIntoViewIfNeeded();
+  // It came back by the user's own press on this phone: no warning that something changed by itself.
+  expect(await phone.getByTestId('question-changed').innerText()).toBe('');
   await shoot(phone, 'phone-choices');
   for (const b of await onPhone('needs').getByTestId('snooze-choices').getByRole('button').all())
     expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
@@ -149,6 +161,7 @@ test('a question put off leaves every list and comes back: by the user, by its t
   await card().locator('[data-choice="morning"]').click();
   await expect(onPhone('snoozed')).toBeVisible({ timeout: 20_000 });
   await onPhone('snoozed').getByRole('radio', { name: /^No\b/ }).tap();
+  await phoneSaysNothing();
   await shoot(phone, 'phone-answers-snoozed');
   await onPhone('snoozed').getByTestId('mobile-round-send').tap({ timeout: 15_000 });
   await expect.poll(() => (existsSync(dir.file('answer')) ? readFileSync(dir.file('answer'), 'utf8') : ''), { timeout: 30_000 }).toMatch(/\bno\b/i);
