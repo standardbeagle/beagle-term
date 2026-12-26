@@ -62,7 +62,7 @@
 </script>
 
 {#if until}
-  <span class="until" data-testid="snoozed-until">Snoozed until {moment(Date.parse(until), Date.now())}</span>
+  <span class="until" class:touch data-testid="snoozed-until">Snoozed until {moment(Date.parse(until), Date.now())}</span>
   <button type="button" class="link" class:touch {disabled} data-testid="snooze-wake" title="Bring it back now" onclick={() => snooze(null)}>Wake now</button>
 {/if}
 <button type="button" class="link" class:touch bind:this={toggleEl} {disabled} data-testid="snooze" aria-expanded={open} aria-controls={open ? id : undefined}
@@ -90,6 +90,11 @@
   .until {
     color: var(--text-muted);
     font-size: var(--fs-meta, 13px);
+  }
+  /* On a phone the words have a row of their own, and the two buttons share the next. */
+  .until.touch {
+    flex: 1 0 100%;
+    min-height: 0;
   }
   .choices {
     flex: 1 0 100%;

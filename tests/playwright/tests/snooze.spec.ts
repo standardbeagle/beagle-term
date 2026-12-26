@@ -112,6 +112,8 @@ test('a question put off leaves every list and comes back: by the user, by its t
   await shoot(page, 'window-snoozed');
   await phoneSaysNothing();
   await onPhone('snoozed').getByTestId('snooze-wake').scrollIntoViewIfNeeded();
+  const [wake, change] = await Promise.all(['snooze-wake', 'snooze'].map((id) => onPhone('snoozed').getByTestId(id).boundingBox()));
+  expect(change!.y).toBe(wake!.y);
   await shoot(phone, 'phone-snoozed');
 
   // Read again, the window has the asking terminal in front, so the command bar takes no command: its panel says that it is ready.
