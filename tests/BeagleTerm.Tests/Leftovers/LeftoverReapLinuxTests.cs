@@ -45,13 +45,9 @@ public class LeftoverReapLinuxTests
     /// </summary>
     private static async Task UntilItIsTheTailAsync(int pid)
     {
-        var waited = Stopwatch.StartNew();
-        string command;
-        while ((command = await File.ReadAllTextAsync($"/proc/{pid}/cmdline")) != "tail\0-f\0/dev/null\0")
-        {
-            Assert.True(waited.Elapsed < TestTimeouts.Hang, $"pid {pid} did not become the tail; it is '{command.Replace('\0', ' ')}'");
-            await Task.Delay(10);
-        }
+        using var bound = TestTimeouts.HangToken();
+        while (await File.ReadAllTextAsync($"/proc/{pid}/cmdline", bound.Token) != "tail\0-f\0/dev/null\0")
+            await Task.Delay(10, bound.Token);
     }
 
     /// <summary>
