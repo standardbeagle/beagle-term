@@ -88,7 +88,9 @@ alias "build" {
 alias "build-e2e" {
     command "pwsh"
     args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/build-e2e.ps1"
-    max-time "12m"
+    // Everything from nothing, bundle included: 7.3 and 7.9 min on two Windows boxes and over 12 on the third, whose
+    // bundle alone took 1.7 times as long (2026-12-26: that box then tested nothing).
+    max-time "20m"
     cores 4         // floor: the backend's share of the measured solution build; see "build"
     mem "2530m"
 }
