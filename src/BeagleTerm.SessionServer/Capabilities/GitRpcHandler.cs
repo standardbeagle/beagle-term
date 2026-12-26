@@ -27,6 +27,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         PropertyNameCaseInsensitive = true,
         RespectRequiredConstructorParameters = true
     };
+    internal const string NotTheUser = "Only the user can do this, in the BeagleTerm window. Nothing was changed.";
     private readonly GitService _git;
     private readonly GitWorktreeOps _worktrees;
     private readonly GitHistoryPreviewService _history = new();
@@ -155,6 +156,16 @@ internal sealed class GitRpcHandler : CapabilityHandler
         if (request.IsNotification) return;
         try
         {
+            if (GitCapabilityMethods.IsTheUsers(request.Method))
+            {
+                client.TryDeclareWindow(request);
+                if (!CallerIdentity.Of(client, request).IsWindow)
+                {
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, NotTheUser, new { reason = "not-window" }, ct)
+                        .ConfigureAwait(false);
+                    return;
+                }
+            }
             var result = await Dispatch(request.Method, request.Params, ct).ConfigureAwait(false);
             await client.WriteResponseAsync(request.Id, result, ct).ConfigureAwait(false);
         }

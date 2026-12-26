@@ -54,6 +54,12 @@ internal sealed class GitProxy
         => payload.ValueKind == JsonValueKind.Object
            && payload.TryGetProperty("rebase", out var rebase) && rebase.ValueKind == JsonValueKind.True;
 
+    /// <summary>What says who asks. This proxy says it; the page's payload cannot.</summary>
+    private static readonly HashSet<string> CallerFields = new(StringComparer.Ordinal) { "window", "remote", "callerToken" };
+
+    /// <summary>The window that asks, named on the requests that only the user may make.</summary>
+    public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
+
     public async Task<GitProxyResult> InvokeAsync(
         string method,
         JsonElement payload,
@@ -65,12 +71,13 @@ internal sealed class GitProxy
         {
             foreach (var property in payload.EnumerateObject())
             {
-                if (property.NameEquals("sessionId") || property.NameEquals("correlationId"))
+                if (property.NameEquals("sessionId") || property.NameEquals("correlationId") || CallerFields.Contains(property.Name))
                     continue;
                 parameters[property.Name] = property.Value.Clone();
             }
         }
         parameters["cwd"] = cwd;
+        if (GitCapabilityMethods.IsTheUsers(method)) Window.Into(parameters);
 
         var timeout = TimeoutFor(method, payload);
         using var timeoutCts = new CancellationTokenSource(timeout ?? Timeout.InfiniteTimeSpan);

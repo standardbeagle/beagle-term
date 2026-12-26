@@ -257,6 +257,8 @@ puts back a file of yours itself.
   Notes go along when `notes.rewriteRef` is set, as with `git rebase`.
 - A commit with text or a date that git would change on the way is not rewritten: Apply says so and does nothing.
 - Other branches on the commits that are replaced stay where they are.
+- Only you do this, in a BeagleTerm window. The session server refuses a terminal or an agent that asks it to change your
+  draft, to apply it, to go back or to delete a restore point. That does not stop a program from running `git` itself.
 
 Apply is grey, with the reason beside it, when a conflict has no answer, or when you are not on a
 branch. It works on Linux hosts, WSL and SSH included. On Windows and macOS use `git rebase` for now.
