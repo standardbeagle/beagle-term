@@ -136,7 +136,10 @@ async function expectAllFree(page: Page, when: string, picture: string): Promise
 test.describe('a notification that waits keeps clear of the command bar', () => {
   test.beforeEach(async ({ localPage }) => {
     await resetAppState(localPage);
-    // The page is shared: a cd that failed in an earlier test has the next launch ask first.
+    // The page is shared: a notification that waits stays from an earlier spec.
+    await dismissAll(localPage);
+    await expect(toast(localPage)).toHaveCount(0);
+    // And a cd that failed in an earlier test has the next launch ask first.
     await runCommand(localPage, 'cd ~');
   });
   test.afterEach(async ({ localPage: page }) => {
