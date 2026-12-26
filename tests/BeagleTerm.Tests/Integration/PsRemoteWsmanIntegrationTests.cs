@@ -154,7 +154,7 @@ public sealed class PsRemoteWsmanIntegrationTests
             again.WriterStream.Write("mode con\r"u8);
             await ReadUntilAsync(again, "132");
             again.WriterStream.Write("exit 7\r"u8);
-            Assert.True(await Task.Run(() => again.WaitForExit(60_000)));
+            Assert.True(await Task.Run(() => again.WaitForExit((int)TestTimeouts.Hang.TotalMilliseconds)));
             Assert.Equal(7, again.ExitCode);
             again.Dispose();
         }

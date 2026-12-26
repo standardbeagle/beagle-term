@@ -7,7 +7,8 @@
 //
 // Not modelled: PowerShell 7, which is taken first where it is there and compiles in memory, so it needs neither the yes nor
 // the files; where the window keeps the yes; a file that a security program holds on to, which the next connect tries again.
-// Checked only.
+// Checked only: the compiler is Windows' own, on another computer. RemoteHolderTests drives the question and the refusal on a
+// fake target, PsRemoteWsmanIntegrationTests the files on a real one.
 model "remote-terminal-helper"
 fixture "a-computer-with-windows-powershell-only"
 
