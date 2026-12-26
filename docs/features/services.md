@@ -62,11 +62,58 @@ A host has at most 64 services. A name is 1 to 40 letters, digits, `.`, `_` or `
 
 The states are drawn in [states/addon-lifecycle](../states/addon-lifecycle.md).
 
+## Where tman restarts it
+
+On a host whose tman can restart a program (`tman list --json` names the features
+`restart` and `stop-grace`), tman does it, and the session server decides only when a run is started and when it is stopped:
+
+- The rule above goes to `tman run --service --restart`. tman waits, starts the program again and stops after a crash loop.
+  `service.list` shows what tman's record says.
+- A run may live on when the session server goes away. The next server finds it and shows it, without a terminal of its own.
+  A run that went with the server is started again.
+- Before each start tman is asked for a live run. When it does not answer, nothing is started, because a copy may be running.
+  The service reads `waiting` and says why. If tman is gone from the host, start the service yourself when no copy runs.
+- When you change an entry, the program that runs goes on until you restart it. If tman is waiting to start the old program
+  again, that run is stopped and the changed one is started.
+- A stop asks the program to leave, gives it 10 seconds, and then ends it. The service reads `stopped` when tman names no
+  live run any more. A stop that did not work is asked again every 30 seconds, and the service reads `stopping` until then.
+  When tman does not answer, the terminal is closed instead, and the program has 2 seconds to leave.
+
+A service with `booking #false`, one whose command books its own work (`fleet-run`, `tman`), and one that is an agent (`claude`)
+do not run under tman, so the session server restarts them. So it does for every service on a host with an older tman or none. The states are drawn in
+[states/service-under-tman](../states/service-under-tman.md).
+
 ## One that something else restarts
 
 With `supervised-by "outside"` the server never starts, stops or takes over the program. It shows the terminal that the
 outside supervisor names with `bctl service attach`, and the newest one when there are several. A terminal may name itself or one
 it started. Stop and restart are refused here, because the outside supervisor would undo them.
+
+## What a service says of itself
+
+BeagleTerm never reads a service's screen to guess what it does. A service that says nothing is `running`, and that is all
+that is shown. It can say more with [program status](program-status.md) (OSC 7501); `service.list` then carries the record as
+`says {state, kind, title, msg, at}`.
+
+| It reports | What you see |
+|---|---|
+| nothing, `idle`, `working` or `done` | its state and its words in the list; never a notice, a ring or a sound |
+| `blocked` | it waits for you: it is under Needs you, with its message |
+| `error` | one notice with its newest message, taken back when it has reported something else for a minute |
+
+When parts of a program report (`id=`), one that is `blocked` counts first, then one in `error`, then the program as a whole. A
+`working` that is not repeated is dropped after 12 hours. What a program said goes when it is restarted.
+
+## For program authors
+
+- **Report your state with OSC 7501.** Put what you wait for in `msg`: `state=idle` with "waits for a review of PR 12". A
+  script uses `bctl activity status idle --msg "..."`. Say `blocked` only when a person must act.
+- **Report a resume command (OSC 7577) only if you can be resumed and nothing else restarts you.** Two restarters make two
+  copies. A service is restarted by its declaration, so it needs no report.
+- **On SIGTERM or SIGHUP, save and leave, and do not send `clear`.** `clear` says that the user is done with you. Ended by a
+  signal, you are meant to come back.
+- **Take `OSC7577_TOKEN` out of the environment of the programs you start.** One of them could report itself, and would
+  then be started in your place.
 
 ## Requests
 

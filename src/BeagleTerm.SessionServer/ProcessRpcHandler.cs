@@ -738,6 +738,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             if (start is not null) start.Refusal = admission.Refusal;
             return;
         }
+        if (admission.NoResume) (extraEnv ??= new Dictionary<string, string>())["TMAN_NO_RESUME"] = "1";
         var processId = SessionManagerInstance.NewProcessId();
         if (start is not null)
         {
@@ -795,7 +796,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             if (usePty && CellPixelSize.FromRequest(request) is { } cell) managed.ApplyCellSize(cell);
             RecordLink(managed.Id, args is { Length: > 0 } ? command + " " + string.Join(' ', args) : command, link);
             RecordStarter(managed.Id, CallerIdentity.Of(client, request).ProcessId);
-            SetInitialTags(managed.Id, tags);
+            SetInitialTags(managed, tags);
             WireIndexed(managed);
             // A restart of what a stop or replace cut off takes its ledger record now, once (ShutdownLedger).
             // Whoever has mail for that one finds this one from here on: with the record gone it would count as gone for good.

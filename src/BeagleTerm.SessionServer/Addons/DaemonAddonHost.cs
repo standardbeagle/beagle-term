@@ -29,6 +29,27 @@ internal sealed class DaemonAddonHost(
 
     private readonly AddonStarts _starts = new();
 
+    public IServiceRunner? Runner => processes.ServiceRuns;
+    public bool IsRun(string processId) => processes.IsTmanRun(processId);
+
+    /// <summary>A part that waits for the user, else one in error, else the program as a whole, else its newest part.</summary>
+    public ProgramStatusRecord? WordOf(string processId) =>
+        processes.TryGetLiveProcess(processId, out var managed) && managed.ProgramStatus is { Count: > 0 } records
+            ? records.OrderBy(r => r.Record switch
+                {
+                    { State: ProgramStatusProtocol.Blocked } => 0,
+                    { State: ProgramStatusProtocol.Error } => 1,
+                    { Id: null } => 2,
+                    _ => 3,
+                }).ThenByDescending(r => r.Record.UpdatedAt).First().Record : null;
+
+    public void ForgetWords(string processId, DateTimeOffset until)
+    {
+        if (processes.TryGetLiveProcess(processId, out var managed)) managed.ForgetSaidUntil(until.UtcDateTime);
+    }
+
+    public void KeepOutside(IReadOnlySet<string> tags) => processes.UntagOutsideServices(t => !tags.Contains(t));
+
     public string MachineName => Posts.PostRpcHandler.HostName();
     public string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     public bool Stopping => stopping();
@@ -99,7 +120,7 @@ internal sealed class DaemonAddonHost(
                 // The daemon's one booking decision (LaunchBooking): an add-on launch is long-lived, booked as a tman
                 // service at this floor under one stable run name, so a copy an earlier server left under tman is replaced.
                 request["launch"] = "addon";
-                request["service"] = new { name = kind.Node + "-" + AddonRules.Key(name), cores = booking.Cores, mem = booking.MemoryMb };
+                request["service"] = new { name = kind.Node + "-" + AddonRules.Key(name), cores = booking.Cores, mem = booking.MemoryMb, restart = booking.Restart };
             }
             var spawned = await call("process.spawn", request).ConfigureAwait(false);
             var processId = spawned.TryGetProperty("processId", out var pid) ? pid.GetString() : null;
@@ -139,7 +160,7 @@ internal sealed class DaemonAddonHost(
         return !processes.TryGetLiveProcess(processId, out _);
     }
 
-    public void Notice(string name, string? title, string body) => notices.Addon(name, title, body, prefix: NoticePrefix);
+    public void Notice(string name, string? title, string body, bool amend = false) => notices.Addon(name, title, body, prefix: NoticePrefix, amend: amend);
 
     private string NoticePrefix => kind.HasRules ? Posts.HostNotices.ServiceKeyPrefix : Posts.HostNotices.AddonKeyPrefix;
 

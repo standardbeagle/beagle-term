@@ -17,7 +17,21 @@ namespace BeagleTerm.SessionServer;
 internal sealed partial class ProcessRpcHandler
 {
     /// <summary>Fleet allocation on this daemon; null when off (test daemons, <c>BEAGLE_FLEET=off</c>).</summary>
-    internal FleetAllocations? Allocations { get; set; }
+    internal FleetAllocations? Allocations
+    {
+        get;
+        set
+        {
+            field = value;
+            ServiceRuns = value is null ? null : new FleetServiceRuns(value);
+        }
+    }
+
+    /// <summary>This host's tman as what restarts its services; null when this daemon asks no tman.</summary>
+    internal Addons.IServiceRunner? ServiceRuns { get; private set; }
+
+    /// <summary>Whether a live process was started as a tman run: what became of the start, not what tman could do before or after it.</summary>
+    internal bool IsTmanRun(string processId) => TryGetLiveProcess(processId, out var p) && p.Model.Command == TmanExec.LocalTman;
 
     /// <summary>Spawns refused because their slot wait ended, kept for "Start again" (<c>respawnOf</c>).</summary>
     internal RefusedSpawns RefusedSpawns { get; } = new();
@@ -44,6 +58,8 @@ internal sealed partial class ProcessRpcHandler
         public object? Wire { get; init; }
         internal FleetHold? Slot { get; init; }
         internal string? WrapToken { get; init; }
+        /// <summary>A service: the next server starts it by its declaration, so tman must not leave a command to resume it in the terminal.</summary>
+        internal bool NoResume { get; init; }
         internal FleetAllocations? Fleet { get; init; }
 
         public void Bind(string processId)
@@ -141,6 +157,7 @@ internal sealed partial class ProcessRpcHandler
                     Args = w.Args,
                     Wrapped = true,
                     WrapToken = token,
+                    NoResume = service?.Restart is not null,
                     Fleet = fleet,
                     Wire = new { kind = w.Kind, queue = w.Queue, host = fleet.LocalMachine, wrapped = true, longLived },
                 };

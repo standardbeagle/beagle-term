@@ -862,6 +862,224 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
         Assert.Null(svc.Snapshot("new-chat").Paused);
     }
 
+    /// <summary>The server ended after the new file was written and before the old one was deleted: the prompt used to be in both chats.</summary>
+    [Fact]
+    public async Task ACrashBetweenTheTwoFiles_LeavesThePromptInTheNewChatOnly()
+    {
+        var (svc, inTheWay) = await RestartedButNotSaved(contextRestored: false);
+        Directory.Delete(inTheWay);
+        await SavedLater(svc, "new-chat");
+        svc.Dispose();
+        // As if the server had ended before the delete, with something in the way of the next one's.
+        await new ChatQueueStore(_store!).SaveAsync("old-chat", [new ChatQueueItem { Id = "q", Text = "next" }]);
+        var heldOld = Path.ChangeExtension(_store!.PathFor(ChatQueueStore.Kind, "old-chat"), ".archive");
+        Directory.CreateDirectory(heldOld);
+        Assert.Equal(["new-chat:next", "old-chat:next"], OnDisk());
+
+        using var next = NewService(persistent: true);
+        Assert.Equal(1, next.LoadRecovered());
+        Assert.Empty(next.Snapshot("old-chat").Items);
+        Assert.Equal(["next"], Texts(next.Snapshot("new-chat")));
+        // Closing the replaced chat ends nothing of the new one's.
+        await next.ForgetAsync("old-chat");
+        await next.ApplyAsync("new-chat", "resume", null, null);
+        Assert.Empty(_agent.Sent); // not while the copy is there
+
+        Directory.Delete(heldOld);
+        await SavedLater(next, "new-chat");
+        await WaitFor(() => _agent.Sent.Count > 0);
+        Assert.Equal(["next"], _agent.Sent);
+        Assert.False(_store.Exists(ChatQueueStore.Kind, "old-chat"));
+    }
+
+    private static ChatQueueItem Item(string id) => new() { Id = id, Text = id };
+
+    /// <summary>The new file goes on naming the old id after that file is gone, and another chat can get the id.</summary>
+    [Fact]
+    public async Task AFormerId_ThatAnotherChatHasNow_KeepsThatChatsPrompts()
+    {
+        _store = new TranscriptStore(_dir);
+        var files = new ChatQueueStore(_store);
+        await files.SaveAsync("new-chat", [Item("next")], formerIds: ["old-chat"]);
+        await files.SaveAsync("old-chat", [Item("other")]);
+
+        using var svc = NewService(persistent: true);
+        Assert.Equal(2, svc.LoadRecovered());
+        await svc.AdoptAsync("newest-chat", "new-chat", contextRestored: true);
+        Assert.Equal(["next"], _agent.Sent);
+        Assert.Equal(["other"], Texts(svc.Snapshot("old-chat")));
+        Assert.Equal(["old-chat:other"], OnDisk());
+    }
+
+    /// <summary>A chat that got its first id back: each file names the other.</summary>
+    [Fact]
+    public async Task OfTwoFilesThatNameEachOther_TheLaterIsTheQueue()
+    {
+        _store = new TranscriptStore(_dir);
+        var files = new ChatQueueStore(_store);
+        await files.SaveAsync("b", [Item("next")], formerIds: ["a"]);
+        await Task.Delay(20); // the files' own clock is the computer's
+        await files.SaveAsync("a", [Item("next")], formerIds: ["b"]);
+
+        using var svc = NewService(persistent: true);
+        Assert.Equal(1, svc.LoadRecovered());
+        await SavedLater(svc, "a");
+        Assert.Equal(["a:next"], OnDisk());
+    }
+
+    /// <summary>The new chat's file is read at start, and the one it names cannot be. Only its prompts say whose it is.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFormerIdsFile_ReadLate_IsACopy_OnlyWhenItListsTheSamePrompt(bool copy)
+    {
+        string? held = null;
+        _store = new TranscriptStore(_dir, openRead: path => path == held ? throw new IOException("held by a scanner") : SharedFile.OpenRead(path));
+        var files = new ChatQueueStore(_store);
+        await files.SaveAsync("old-chat", [Item(copy ? "next" : "other")]);
+        await files.SaveAsync("new-chat", [Item("next")], formerIds: ["old-chat"]);
+        held = _store.PathFor(ChatQueueStore.Kind, "old-chat");
+
+        using var svc = NewService(persistent: true);
+        Assert.Equal(1, svc.LoadRecovered());
+        await svc.AdoptAsync("newest-chat", "new-chat", contextRestored: true);
+        Assert.Empty(_agent.Sent);
+
+        held = null;
+        await SavedLater(svc, "newest-chat");
+        await WaitFor(() => _agent.Sent.Count > 0);
+        Assert.Equal(["next"], _agent.Sent);
+        string[] others = copy ? [] : ["other"];
+        await ShownLater(svc, "old-chat", others);
+        Assert.Equal(others.Select(o => "old-chat:" + o), OnDisk());
+    }
+
+    /// <summary>Closing the new chat meanwhile must not end what may be another chat's.</summary>
+    [Fact]
+    public async Task ClosingAChat_KeepsAFormerIdsFile_ThatCouldNotBeReadYet()
+    {
+        string? held = null;
+        _store = new TranscriptStore(_dir, openRead: path => path == held ? throw new IOException("held by a scanner") : SharedFile.OpenRead(path));
+        var files = new ChatQueueStore(_store);
+        await files.SaveAsync("old-chat", [Item("other")]);
+        await files.SaveAsync("new-chat", [Item("next")], formerIds: ["old-chat"]);
+        held = _store.PathFor(ChatQueueStore.Kind, "old-chat");
+        using var svc = NewService(persistent: true);
+        svc.LoadRecovered();
+
+        await svc.ForgetAsync("new-chat");
+        held = null;
+        await ShownLater(svc, "old-chat", "other");
+        Assert.Equal(["old-chat:other"], OnDisk());
+    }
+
+    /// <summary>A store that cannot read the queue files of <paramref name="held"/>.</summary>
+    private ChatQueueStore FilesHeld(HashSet<string> held)
+    {
+        _store = new TranscriptStore(_dir, openRead: path =>
+        {
+            lock (held) if (held.Any(id => _store!.PathFor(ChatQueueStore.Kind, id) == path)) throw new IOException("held by a scanner");
+            return SharedFile.OpenRead(path);
+        });
+        return new ChatQueueStore(_store);
+    }
+
+    private static void Release(HashSet<string> held, string id) { lock (held) held.Remove(id); }
+
+    /// <summary>The prompt leaves the new chat while the copy is unread, and the server ends: the next one must not send the copy by itself.</summary>
+    [Fact]
+    public async Task APromptThatLeftTheQueue_WhileItsCopyWasUnread_IsAskedAboutAfterTheNextRestart()
+    {
+        HashSet<string> held = ["old-chat"];
+        var files = FilesHeld(held);
+        await files.SaveAsync("old-chat", [Item("next")]);
+        await files.SaveAsync("new-chat", [Item("next")], formerIds: ["old-chat"]);
+        using (var svc = NewService(persistent: true))
+        {
+            Assert.Equal(1, svc.LoadRecovered());
+            await svc.ApplyAsync("new-chat", "remove", null, "next");
+        }
+
+        Release(held, "old-chat");
+        using var next = NewService(persistent: true);
+        next.LoadRecovered();
+        Assert.Equal(ChatQueuePauses.MaybeSent, next.Snapshot("old-chat").Paused);
+        await next.AdoptAsync("newest-chat", "old-chat", contextRestored: true);
+        Assert.Empty(_agent.Sent);
+    }
+
+    /// <summary>Neither file can be read at start, and the chat is restarted once more before the new one can.</summary>
+    [Fact]
+    public async Task ACopy_IsStillKnown_AfterTheChatWasRestartedBeforeItsFileWasRead()
+    {
+        HashSet<string> held = ["old-chat", "new-chat"];
+        var files = FilesHeld(held);
+        await files.SaveAsync("old-chat", [Item("next")]);
+        await files.SaveAsync("new-chat", [Item("next")], formerIds: ["old-chat"]);
+        using var svc = NewService(persistent: true);
+        Assert.Equal(0, svc.LoadRecovered());
+        await svc.AdoptAsync("newest-chat", "new-chat", contextRestored: true);
+
+        Release(held, "new-chat");
+        await WaitFor(() =>
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            return Texts(svc.Snapshot("newest-chat")).SequenceEqual(["next"]);
+        });
+        await svc.ApplyAsync("newest-chat", "resume", null, null);
+        Assert.Empty(_agent.Sent); // the copy is still there
+
+        Release(held, "old-chat");
+        await SavedLater(svc, "newest-chat");
+        await WaitFor(() =>
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            return _agent.Sent.Count > 0;
+        });
+        Assert.Equal(["next"], _agent.Sent);
+        Assert.Empty(svc.Snapshot("old-chat").Items);
+        await WaitFor(() => OnDisk().Count == 0); // the sent prompt leaves the file just after the send
+    }
+
+    /// <summary>A chat that got its first id back: the later file holds more than the one read first.</summary>
+    [Fact]
+    public async Task WhatOnlyTheCopyLists_IsKept_AndAskedAbout()
+    {
+        HashSet<string> held = ["b"];
+        var files = FilesHeld(held);
+        await files.SaveAsync("a", [Item("next")], formerIds: ["b"]);
+        await files.SaveAsync("b", [Item("next"), Item("later")], formerIds: ["a"]);
+        using var svc = NewService(persistent: true);
+        Assert.Equal(1, svc.LoadRecovered());
+
+        Release(held, "b");
+        await ShownLater(svc, "a", "later", "next");
+        Assert.Equal(ChatQueuePauses.MaybeSent, svc.Snapshot("a").Paused);
+        Assert.Equal(["a:later", "a:next"], OnDisk());
+    }
+
+    /// <summary>The other way round: the old file was read and its prompt sent before the new one could be read.</summary>
+    [Fact]
+    public async Task AQueueReadLate_WhosePromptAnotherChatHadAndSent_AsksBeforeSendingItAgain()
+    {
+        string? held = null;
+        _store = new TranscriptStore(_dir, openRead: path => path == held ? throw new IOException("held by a scanner") : SharedFile.OpenRead(path));
+        var files = new ChatQueueStore(_store);
+        await files.SaveAsync("old-chat", [Item("next")]);
+        await files.SaveAsync("new-chat", [Item("next")], formerIds: ["old-chat"]);
+        held = _store.PathFor(ChatQueueStore.Kind, "new-chat");
+        using var svc = NewService(persistent: true);
+        svc.LoadRecovered();
+        await svc.AdoptAsync("newest-chat", "old-chat", contextRestored: true);
+        Assert.Equal(["next"], _agent.Sent);
+
+        held = null;
+        await ShownLater(svc, "new-chat", "next");
+        Assert.Equal([ChatQueueStates.Uncertain], States(svc.Snapshot("new-chat")));
+        Assert.Equal(ChatQueuePauses.MaybeSent, svc.Snapshot("new-chat").Paused);
+        Assert.Equal(["next"], _agent.Sent);
+    }
+
     /// <summary>A new prompt under an id another chat still has its prompts under does not write over them.</summary>
     [Fact]
     public async Task AnOldIdUsedAgain_WaitsForTheChatThatStillNeedsItsFile()

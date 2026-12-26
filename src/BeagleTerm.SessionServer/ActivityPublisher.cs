@@ -273,7 +273,7 @@ internal sealed class ActivityPublisher : IDisposable
     }
 
     /// <summary>Follows one verdict through the turn it belongs to; the process's unread outcome after it.</summary>
-    internal TurnOutcome? TrackTurn(string processId, ActivityClassifier.Verdict verdict, DateTime now)
+    internal TurnOutcome? TrackTurn(string processId, ActivityClassifier.Verdict verdict, DateTime now, bool service = false)
     {
         lock (_turnsLock)
         {
@@ -308,6 +308,7 @@ internal sealed class ActivityPublisher : IDisposable
                     turn.SinceUnknown = false;
                     break;
             }
+            if (service) turn.Outcome = null; // also one from before it was a service
             return turn.Outcome;
         }
     }
@@ -382,7 +383,7 @@ internal sealed class ActivityPublisher : IDisposable
                 EmitProgramStatus(process, surface.ProgramStatus);
                 // Which agent CLI runs here (claude, codex, …), decided by the daemon's own rule.
                 var agent = process.DetectedAgent;
-                var outcome = TrackTurn(id, verdict, now);
+                var outcome = TrackTurn(id, verdict, now, process.IsService);
                 // Whether its wait still asks for the user's attention: what they cleared or ignored (WaitAttention).
                 var attention = _waits.Observe(id, verdict, answers, now);
                 // How the terminal's time goes, by state, for the project view (ActivityLedger).
@@ -396,7 +397,7 @@ internal sealed class ActivityPublisher : IDisposable
                 }
                 EmitChanges(process, verdict, outcome);
                 // A terminal whose own word is missing or stale may get a model's guess from its screen (off the tick).
-                try { Summarizer?.Observe(process, verdict, now); }
+                try { if (!process.IsService) Summarizer?.Observe(process, verdict, now); }
                 catch (Exception ex) { ServerLog.Log($"state summary observe failed: {ex.GetType().Name}"); }
                 // A linked child that started waiting on someone tells its parent (once per wait).
                 _processes.ObserveLinkedActivity(process, verdict, surface, now);

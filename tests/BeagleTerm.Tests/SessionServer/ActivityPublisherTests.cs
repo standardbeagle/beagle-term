@@ -743,6 +743,14 @@ public class ActivityPublisherTests
     private static readonly DateTime T0 = new(2026, 11, 28, 12, 0, 0, DateTimeKind.Utc);
 
     [Fact]
+    public void AServicesTurnThatEnds_IsNoNews()
+    {
+        var (publisher, _, _, _, _, _) = Rig("claude");
+        publisher.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Working), T0, service: true);
+        Assert.Null(publisher.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Idle, "Done."), T0.AddSeconds(30), service: true));
+    }
+
+    [Fact]
     public void ATurnThatEnds_LeavesWhatItSaid_UntilItIsRead()
     {
         var (publisher, _, _, _, handler, _) = Rig("claude");
