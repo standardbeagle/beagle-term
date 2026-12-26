@@ -8,9 +8,9 @@
 //
 // Safety: what the agent said is kept until the user closes the chat (`kept-until-closed`). Each protection has a variant
 // without it, and statewalk check finds the loss in each:
-//   unprotected/agent-chat-journal.kdl          the sweep deletes the file of a chat it retires
-//   unprotected/agent-chat-journal-leaves.kdl   a window that goes away ends the chat, and its file with it
-//   unprotected/agent-chat-journal-refused.kdl  the old chat is closed whatever the agent answered
+//   variant `unprotected`          the sweep deletes the file of a chat it retires
+//   variant `leaves`   a window that goes away ends the chat, and its file with it
+//   variant `refused`  the old chat is closed whatever the agent answered
 //
 // Driven over real files, with no pause point. A line counts as kept when the file and the memory of one of the two chats have
 // it. Each attach has to replay every line once and in order, and each live line has to go to whoever holds the chat. The driver plays the agent and the window, so the choice to close the old chat is
@@ -141,3 +141,37 @@ machine "Server" {
 }
 
 invariant "kept-until-closed" "chat is Closed or count(Line, Gone) == 0"
+
+variant "unprotected" expect="kept-until-closed" description="the sweep deletes the file of a chat it retires" {
+    add "Chat.sweep" {
+        effect machine="Line" from="Said" to="Gone"
+    }
+    change "Line.Said" {
+        observe "it is in a chat's file, and a window that attaches to that chat is shown it"
+    }
+}
+
+variant "leaves" expect="kept-until-closed" description="a window that goes away ends the chat, and its file with it" {
+    add "Window.leaves" {
+        effect instance="chat" from="Running" to="Ended"
+        effect machine="Line" from="Said" to="Gone"
+    }
+    change "Line.Said" {
+        observe "it is in a chat's file, and a window that attaches to that chat is shown it"
+    }
+}
+
+variant "refused" expect="kept-until-closed" description="the old chat is closed whatever the agent answered" {
+    add "Chat" {
+        action "supersedeAnew" environment=#true description="the window closes it, although the new chat started from nothing" {
+            move from="Recovered" to="Superseded"
+            roles "daemon"
+            requires "next is Anew" bound=#true
+            effect instance="window" from="Holds" to="Away"
+            effect machine="Line" from="Said" to="Gone"
+        }
+    }
+    change "Line.Said" {
+        observe "it is in a chat's file, and a window that attaches to that chat is shown it"
+    }
+}

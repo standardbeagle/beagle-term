@@ -5,11 +5,11 @@
 // surface is posted again. Not modelled: it also goes after an hour and with its terminal (AnswerMailTests).
 //
 // Safety: `a-masked-value-is-not-dropped`: once the user has answered, the value is held, the agent has it, or it asked again.
-// Dropping the value with the read act (unprotected/masked-answer-kept.kdl) finds: answered, ackUnseen.
+// Dropping the value with the read act (variant `unprotected`) finds: answered, ackUnseen.
 // `an-old-value-is-no-new-answer`: once the surface asks again and the old mail is read, a wait is not given the old value.
-// Dropping only values already kept (unprotected/masked-answer-kept-asked-again.kdl) finds: answered, askedAgainUnread, ackUnseen.
+// Dropping only values already kept (variant `asked-again`) finds: answered, askedAgainUnread, ackUnseen.
 // `a-read-answer-is-not-unheard`: what the agent read is not on disk as unheard, where it is reported to the user once the
-// terminal ends. Keeping the whole act for the value (unprotected/masked-answer-kept-unheard.kdl) finds: answered, ackUnseen.
+// terminal ends. Keeping the whole act for the value (variant `unheard`) finds: answered, ackUnseen.
 //
 // Driven (tests/Statewalk/Driver/Durable/MaskedAnswerDriver.cs): a daemon over files with one claude terminal that posted a form
 // with a password field and went on. Observed: the mail's receipt and unread count, what a wait that does not acknowledge
@@ -105,3 +105,27 @@ machine "Row" {
 invariant "a-masked-value-is-not-dropped" "not (m in (Unread, Shown, Gone) and v is None)"
 invariant "a-read-answer-is-not-unheard" "not (m is Gone and r is Unheard)"
 invariant "an-old-value-is-no-new-answer" "not (m is Gone and v is Superseded)"
+
+variant "unprotected" expect="a-masked-value-is-not-dropped" description="reading the mail drops the value with the act" {
+    add "Mail.ackUnseen" {
+        effect instance="v" from="Held" to="None"
+    }
+    add "Mail.ackShown" {
+        effect instance="v" from="Held" to="None"
+    }
+    add "Mail.turnEnds" {
+        effect instance="v" from="Held" to="None"
+    }
+}
+
+variant "asked-again" expect="an-old-value-is-no-new-answer" description="a new question drops only the values already kept" {
+    remove "Mail.ackUnseen" "effect" instance="v" from="Superseded"
+    remove "Mail.ackShown" "effect" instance="v" from="Superseded"
+    remove "Mail.turnEnds" "effect" instance="v" from="Superseded"
+}
+
+variant "unheard" expect="a-read-answer-is-not-unheard" description="the whole act is kept for its value, on disk too" {
+    remove "Mail.ackUnseen" "effect" instance="r" from="Unheard"
+    remove "Mail.ackShown" "effect" instance="r" from="Unheard"
+    remove "Mail.turnEnds" "effect" instance="r" from="Unheard"
+}

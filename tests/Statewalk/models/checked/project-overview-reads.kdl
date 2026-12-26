@@ -296,3 +296,29 @@ invariant "nothing-only-when-given-up" "not (answer is DoneWithNothing and first
 invariant "one-read-at-a-time" "not (first in (Looking, SawBefore, SawAfter, Hangs, HangsBefore, HangsAfter) and second is Looking)"
 invariant "no-first-read-after-the-stop" "not (daemon is Stopped and first in (Looking, SawBefore, SawAfter))"
 invariant "no-second-read-after-the-stop" "not (daemon is Stopped and second is Looking)"
+
+variant "count" expect="done-shows-the-newest" description="an answer counts only what is in line or being read at that moment" {
+    change "Answer.moreAfterBefore" "requires" from="second in (InLine, Looking, Holds, Failed)" to="second in (InLine, Looking)"
+    change "Answer.doneBefore" "requires" from="second in (NotAsked, GivenUp)" to="second in (NotAsked, GivenUp, Holds, Failed)"
+}
+
+variant "hang" expect="one-read-at-a-time" description="a repository is read again while the read that was given up still runs" {
+    change "SecondRead.begin" "requires" from="first in (HoldsBefore, HoldsAfter, LateBefore, LateAfter, Failed)" to="first in (HoldsBefore, HoldsAfter, LateBefore, LateAfter, Failed, Hangs, HangsBefore, HangsAfter)"
+}
+
+variant "join" expect="done-only-after-the-refresh done-shows-the-newest" description="a refresh joins the read that is already running" {
+    add "SecondRead.putInLine" {
+        requires "first in (HoldsBefore, HoldsAfter, LateBefore, LateAfter, Failed)" bound=#true
+    }
+    change "Answer.lookNothing" "requires" from="refresh is NotAsked or second in (InLine, GivenUp)" to="second in (NotAsked, InLine, GivenUp)"
+    change "Answer.lookBefore" "requires" from="(refresh is NotAsked and second is NotAsked) or second in (InLine, Looking, GivenUp)" to="second is NotAsked or second in (InLine, Looking, GivenUp)"
+    change "Answer.lookAfter" "requires" from="second is Holds or (first in (HoldsAfter, LateAfter) and ((refresh is NotAsked and second is NotAsked) or second in (InLine, Looking, GivenUp)))" to="second is Holds or (first in (HoldsAfter, LateAfter) and (second is NotAsked or second in (InLine, Looking, GivenUp)))"
+    change "Answer.lookFailure" "requires" from="second is Failed or (first is Failed and ((refresh is NotAsked and second is NotAsked) or second in (InLine, Looking, GivenUp)))" to="second is Failed or (first is Failed and (second is NotAsked or second in (InLine, Looking, GivenUp)))"
+}
+
+variant "stop" expect="deadlock no-first-read-after-the-stop no-second-read-after-the-stop" description="a read is started from the line without asking whether the daemon stops" {
+    change "Daemon.end" "requires" from="first in (NotAsked, HoldsBefore, HoldsAfter, Failed, Hangs, HangsBefore, HangsAfter, LateBefore, LateAfter, Dropped)" to="first in (NotAsked, InLine, HoldsBefore, HoldsAfter, Failed, Hangs, HangsBefore, HangsAfter, LateBefore, LateAfter, Dropped)"
+    change "Daemon.end" "requires" from="second in (NotAsked, Holds, Failed, GivenUp, Dropped)" to="second in (NotAsked, InLine, Holds, Failed, GivenUp, Dropped)"
+    remove "FirstRead.begin" "requires" from="daemon is Running"
+    remove "SecondRead.begin" "requires" from="daemon is Running"
+}

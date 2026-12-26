@@ -14,7 +14,7 @@
 // goes on, or whose job turns to this host, holds a slot again and the item started meanwhile keeps running (`prompt` and
 // `jobComesHere` leave `next` alone); the agent's terminal is live throughout (the driver faults otherwise).
 // Several agents going on at once, and a start under way meanwhile: checked/backlog-places.kdl.
-// The unprotected variant (unprotected/backlog-slot.kdl) frees the slot of any idle agent: statewalk check finds
+// The unprotected variant frees the slot of any idle agent: statewalk check finds
 // stopBehind, minutesPassFree.
 model "backlog-slot"
 fixture "backlog-one-slot"
@@ -139,3 +139,8 @@ machine "Next" {
 
 invariant "only-an-agent-at-rest-gives-its-slot-up" "slot is Free => (turn is Done or turn is Elsewhere or turn is Asked)"
 invariant "a-free-slot-is-used" "slot is Free => next is Started"
+
+variant "unprotected" expect="only-an-agent-at-rest-gives-its-slot-up" description="every agent idle at its prompt gives its slot up, whatever it said about its turn" {
+    change "Slot.minutesPassFree" "requires" from="turn is Done or turn is Elsewhere" to="turn is Done or turn is Elsewhere or turn is Behind or turn is Unsaid"
+    change "Slot.minutesPassHeld" "requires" from="turn is Working or turn is Behind or turn is Unsaid or turn is AsksAndBuilds" to="turn is Working or turn is AsksAndBuilds"
+}

@@ -7,10 +7,10 @@
 // what was typed before (`never-twice-by-itself`). After a lost answer the user may send it again, having been told it may have run.
 //
 // Unprotected, the command goes out with the request for the terminal, and statewalk check finds: ask, answer lost. The box still has a
-// command that ran. Unprotected (unprotected/phone-run-command-emptied-early.kdl) the box is emptied when the terminal opens, and it
-// finds: ask, open. The command is gone and nothing ran. Unprotected (unprotected/phone-run-command-send-keeps-waiting.kdl) Send leaves
+// command that ran. Unprotected (variant `emptied-early`) the box is emptied when the terminal opens, and it
+// finds: ask, open. The command is gone and nothing ran. Unprotected (variant `send-keeps-waiting`) Send leaves
 // the page waiting for the prompt, and it finds: ask, open, Send with the answer lost, the prompt. Unprotected
-// (unprotected/phone-run-command-lost-on-close.kdl) only a command that still waits for the prompt goes back when its terminal is
+// (variant `lost-on-close`) only a command that still waits for the prompt goes back when its terminal is
 // closed, and it finds: ask, open, the page gives up, closed.
 //
 // Not here: what a prompt is (MessageRpcTests.Device.cs: a start-up file's question is none); "Type anyway" for a terminal a window
@@ -180,3 +180,21 @@ machine "Run" {
 invariant "in-the-box-means-not-run" "not (command is InBox and run in (Run, AgainByUser, TwiceByPage))"
 invariant "gone-means-run" "not (command is Gone and run is NotRun)"
 invariant "never-twice-by-itself" "not (run is TwiceByPage)"
+
+variant "unprotected" expect="in-the-box-means-not-run" description="the command goes out with the request for the terminal" {
+    add "Request.answerLost" {
+        effect instance="run" from="NotRun" to="Run"
+    }
+}
+
+variant "emptied-early" expect="gone-means-run" description="the box is emptied when the terminal opens" {
+    change "Request.open" "effect" instance="command" from="InBox" to="Gone"
+}
+
+variant "lost-on-close" expect="gone-means-run" description="only a command that still waits for the prompt goes back when its terminal is closed" {
+    change "Request.closeLater" "effect" instance="command" from="InView" to="Gone"
+}
+
+variant "send-keeps-waiting" expect="never-twice-by-itself" description="Send leaves the page waiting for the prompt" {
+    remove "Command.send" "effect" instance="waiting" from="Yes"
+}

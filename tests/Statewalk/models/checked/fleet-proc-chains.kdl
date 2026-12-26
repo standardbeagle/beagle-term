@@ -4,7 +4,7 @@
 //
 // Safety: a pid is answered from memory only while the last poll still lists its run. Once a poll no longer lists it, what was read
 // is forgotten in that same poll, so a pid the machine has since given to another process is read, never answered with the old
-// run's chain. If the poll did not forget (unprotected/fleet-proc-chains.kdl), the old chain would be the answer for whatever holds
+// run's chain. If the poll did not forget (variant `unprotected`), the old chain would be the answer for whatever holds
 // the pid now. The run is the run (its tman id), not its pid: a poll that lists the pid under a different run (the old one ended
 // and a new one got its pid between two polls) has unlisted the old run, and the pid's chain is read again.
 //
@@ -92,3 +92,14 @@ machine "Ask" {
 
 invariant "an-unlisted-runs-chain-is-never-the-answer" "not (a is Stale)"
 invariant "an-unlisted-run-keeps-nothing" "s is Unlisted => not (e is Kept)"
+
+variant "unprotected" expect="an-unlisted-run-keeps-nothing an-unlisted-runs-chain-is-never-the-answer" description="a poll that no longer lists a run forgets nothing it read" {
+    remove "Listing.pollUnlistsKept" "effect" instance="e" from="Kept"
+    add "Ask" {
+        action "answeredFromMemoryUnlisted" environment=#true description="asked about a pid no poll lists any more, and something is still kept" {
+            move from="Idle" to="Stale"
+            roles "daemon"
+            requires "e is Kept and s is Unlisted" bound=#true
+        }
+    }
+}

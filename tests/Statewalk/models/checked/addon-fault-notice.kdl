@@ -7,8 +7,8 @@
 //
 // Safety: an add-on that is off has no notice (`off-is-not-reported`), nor has one that runs (`running-is-not-reported`); one that is
 // broken has one, or had one that the user put away (`broken-is-reported`).
-// Unprotected (unprotected/addon-fault-notice*.kdl): only a start takes it back, so one turned off stays under Needs you; one that
-// was mended in the file while no server ran is started, and still reported (`-changed`).
+// Variant `unprotected`: only a start takes it back, so one turned off stays under Needs you; one that
+// was mended in the file while no server ran is started, and still reported (variant `changed`).
 // Checked only: AddonSupervisorTests drives the same cases through the supervisor on a fake host and clock.
 model "addon-fault-notice"
 
@@ -109,3 +109,19 @@ machine "Daemon" {
 invariant "off-is-not-reported" "not (addon is Off and (notice is Shown or notice is PutAway))"
 invariant "running-is-not-reported" "not (addon is Fine and (notice is Shown or notice is PutAway))"
 invariant "broken-is-reported" "not (addon is Broken and notice is None)"
+
+variant "unprotected" expect="off-is-not-reported" description="turning a broken add-on off leaves its notice standing" {
+    remove "Addon.Changed"
+    remove "Addon.turnedOff" "effect" instance="notice" from="Shown"
+    remove "Addon.turnedOff" "effect" instance="notice" from="PutAway"
+    remove "Addon.changedWhileDown"
+    remove "Addon.changedStarts"
+    remove "Addon.firstPass" "effect" instance="notice" from="Shown"
+    remove "Addon.firstPass" "effect" instance="notice" from="PutAway"
+    remove "running-is-not-reported"
+}
+
+variant "changed" expect="off-is-not-reported running-is-not-reported" description="one mended in the file while no server ran keeps its notice" {
+    remove "Addon.changedStarts" "effect" instance="notice" from="Shown"
+    remove "Addon.changedStarts" "effect" instance="notice" from="PutAway"
+}

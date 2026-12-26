@@ -11,7 +11,7 @@
 // (HandoverExitTimeout): past it the handover is refused, stop-timed-out, and no terminal is opened.
 //
 // Safety: once the window is told the terminal runs or has ended, or the chat is back, the old chat's exit has been
-// reported (`elsewhere-means-finished`). Without the wait (unprotected/claude-handover.kdl) statewalk check finds: begin,
+// reported (`elsewhere-means-finished`). Without the wait (variant `unprotected`) statewalk check finds: begin,
 // open.
 //
 // Driven (tests/Statewalk/Driver/Activity/ClaudeHandoverDriver.cs) with programs whose output the driver feeds: a CLI that
@@ -86,3 +86,8 @@ machine "Handover" {
 }
 
 invariant "elsewhere-means-finished" "(h in (InTerminal, TerminalExited, Back)) => (c is Reported)"
+
+variant "unprotected" expect="elsewhere-means-finished" description="the handover opens the terminal as soon as the old CLI is gone, without waiting for its exit to be reported" {
+    change "Handover.begin" "move" from="None" to="Opening"
+    change "Handover.begin" "move" from="GivenUp" to="Opening"
+}
