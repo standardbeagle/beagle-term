@@ -80,10 +80,12 @@ public sealed class PsRemoteManagerTests : IAsyncLifetime
 
     private static long s_nextId;
 
-    private async Task<JsonElement> CallAsync(Window window, string method, object payload)
+    private Task<JsonElement> CallAsync(Window window, string method, object payload) => CallAsync(_handler, window, method, payload);
+
+    private static async Task<JsonElement> CallAsync(SmRpcHandler server, Window window, string method, object payload)
     {
         var id = Interlocked.Increment(ref s_nextId);
-        await _handler.HandleAsync(method, window.Client,
+        await server.HandleAsync(method, window.Client,
             new JsonRpcRequest(id, method, JsonSerializer.SerializeToElement(payload)), CancellationToken.None)
             .WaitAsync(TestTimeouts.Hang);
         var reply = window.Lines.Single(l => l.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.Number && i.GetInt64() == id);
@@ -123,6 +125,156 @@ public sealed class PsRemoteManagerTests : IAsyncLifetime
         Assert.Equal(first, Assert.Single(_host.AskedFor));
         Assert.Equal(_host.Opened[1], Remembered);
     }
+
+    /// <summary>
+    /// The link came back by finding the session again, with a command still running in it. Nobody took that command, so its
+    /// output was never read. The stand-in's command is a local one, which cannot be connected to: that it was taken up
+    /// shows as an execution of its own, which ends with an error.
+    /// </summary>
+    [Fact]
+    public async Task ACommandStillRunningInASessionFoundAgain_IsTakenUp()
+    {
+        await ConnectAsync(new Window());
+        using var running = System.Management.Automation.PowerShell.Create();
+        _host.StillRuns = running;
+        var sm = Manager;
+
+        FakeRemoteHost.Drop(sm.Remote!);
+        await UntilAsync(() => sm.Console.GetHistory().Any(e => e.Kind == HistoryEntryKind.Complete), "the command is taken up");
+
+        Assert.Contains(sm.Console.GetHistory(), e => e is { Kind: HistoryEntryKind.Command, Data: string line } && line.Contains("(resumed)"));
+        Assert.Null(sm.Remote!.TakeResumedCommand());
+        Assert.Single(_host.Opened);
+    }
+
+    /// <summary>
+    /// A command typed while the link was down waits for its turn. It got it before the one still running in the session
+    /// found again was read, and met a busy session.
+    /// </summary>
+    [Fact]
+    public async Task ACommandTypedDuringTheDrop_WaitsForTheOneStillRunning()
+    {
+        await ConnectAsync(new Window());
+        using var running = System.Management.Automation.PowerShell.Create();
+        _host.StillRuns = running;
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _host.Answers = answer.Task;
+        var sm = Manager;
+        var dials = _host.Dials;
+        FakeRemoteHost.Drop(sm.Remote!);
+        // Recovery holds the session's turn from before it asks the host.
+        await UntilAsync(() => _host.Dials > dials, "the host is asked");
+
+        bool? readBefore = null;
+        void Said() => readBefore ??= sm.Console.GetHistory().Any(e => e.Kind == HistoryEntryKind.Complete);
+        var typed = sm.ExecuteAsync("'typed'", _ => Said(), _ => Said(), _ => Said());
+        Assert.False(typed.IsCompleted);
+        answer.SetResult();
+        await typed.WaitAsync(TestTimeouts.Hang);
+
+        Assert.True(readBefore);
+    }
+
+    /// <summary>
+    /// A session runs one thing at a time. Asked for its folder and its PowerShell as soon as it was found, it answered when
+    /// the command in it had ended, and the command's output came no sooner. By a drop, and by a restart of the server.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASessionFoundAgain_IsAskedNothing_BeforeItsCommandIsRead(bool serverRestarts)
+    {
+        await ConnectAsync(new Window());
+        var before = Manager;
+        var endpoint = before.Remote!.Endpoint;
+        var folder = before.Cwd;
+        using var running = System.Management.Automation.PowerShell.Create();
+        _host.StillRuns = running;
+        var tooEarly = 0;
+        var asked = 0;
+        _host.Asked = () =>
+        {
+            Interlocked.Increment(ref asked);
+            if (_managers.Values.SingleOrDefault() is not { } sm || !IsRead(sm)) Interlocked.Increment(ref tooEarly);
+        };
+
+        if (serverRestarts)
+        {
+            _managers.Clear();
+            before.Dispose();
+            // The record a stop forgets is what a server that only went away leaves.
+            PsRemoteLedger.In(_dir).Record(s_indexKey, Guid.NewGuid());
+            await CallAsync(NewServer(), new Window(), "sm.connect",
+                new { connectionKind = "psremote", connectionUri = Uri, sessionKey = Key });
+        }
+        else FakeRemoteHost.Drop(before.Remote);
+        await UntilAsync(() => _managers.Values.SingleOrDefault() is { IsExecuting: false } sm && IsRead(sm), "the command is read");
+
+        var after = Manager.Remote!;
+        Assert.Equal(0, tooEarly);
+        Assert.True(asked > 0, "the folder is read once the command has ended");
+        Assert.Equal(endpoint, after.Endpoint);
+        Assert.Equal(folder, Manager.Cwd);
+        Assert.False(after.AskWhatWasPutOff());
+
+        static bool IsRead(SessionManagerInstance sm) =>
+            sm.Console.GetHistory().Any(e => e is { Kind: HistoryEntryKind.Command, Data: string line } && line.Contains("(resumed)"));
+    }
+
+    /// <summary>
+    /// The question that was put off meets a session that cannot take it. That is no refusal: taken for one, an ordinary
+    /// endpoint stood as one that runs listed commands only, and every script typed there was refused.
+    /// </summary>
+    [Fact]
+    public async Task AQuestionThatGotNoAnswer_IsAskedAgain_AndSaysNothingOfTheEndpoint()
+    {
+        using var running = System.Management.Automation.PowerShell.Create();
+        _host.StillRuns = running;
+        using var channel = await OpenRunningAsync();
+        Assert.Null(channel.Endpoint.PsVersion);
+
+        using var free = new ManualResetEventSlim();
+        using (var busy = System.Management.Automation.PowerShell.Create())
+        {
+            busy.Runspace = channel.Host.GetRunspace();
+            busy.AddScript("param($free) $free.Wait()").AddArgument(free);
+            var turn = busy.BeginInvoke();
+            await UntilAsync(() => busy.Runspace.RunspaceAvailability == System.Management.Automation.Runspaces.RunspaceAvailability.Busy, "the session is busy");
+            Assert.False(channel.AskWhatWasPutOff());
+            Assert.False(channel.Endpoint.IsRestricted);
+            Assert.Null(channel.Host.CommandsOnlyFor);
+            free.Set();
+            busy.EndInvoke(turn);
+        }
+
+        Assert.True(channel.AskWhatWasPutOff());
+        Assert.Equal("FullLanguage", channel.Endpoint.LanguageMode);
+        Assert.False(channel.AskWhatWasPutOff());
+    }
+
+    /// <summary>What the endpoint allows decides how a line is sent, so it is known before the first one is.</summary>
+    [Fact]
+    public async Task WhatWasPutOff_IsAskedBeforeATypedCommandRuns()
+    {
+        using var running = System.Management.Automation.PowerShell.Create();
+        _host.StillRuns = running;
+        var channel = await OpenRunningAsync();
+        using var sm = new SessionManagerInstance(Guid.NewGuid().ToString("N"), "client-1", channel, Uri);
+        Assert.Null(channel.Endpoint.PsVersion);
+
+        var knownBy = new List<bool>();
+        await sm.ExecuteAsync("'typed'", _ => knownBy.Add(channel.Endpoint.PsVersion is not null),
+            _ => knownBy.Add(channel.Endpoint.PsVersion is not null), _ => { }).WaitAsync(TestTimeouts.Hang);
+
+        Assert.NotEmpty(knownBy);
+        Assert.DoesNotContain(false, knownBy);
+        Assert.Equal(channel.Endpoint.PsVersion, sm.ShellConfig.ShellVersion);
+    }
+
+    /// <summary>A session found by its id, with the command of <see cref="FakeRemoteHost.StillRuns"/> in it.</summary>
+    private Task<PsRemoteChannel> OpenRunningAsync() => PsRemoteChannel.OpenAsync(
+        (BeagleTerm.Pty.Transport.PsRemoteTransportConfig)BeagleTerm.Pty.Transport.TransportConfig.Parse(Uri)!,
+        null, "x", Guid.NewGuid(), _host.Dialer, CancellationToken.None);
 
     /// <summary>The user ended the session: nothing is left on the host to look for.</summary>
     [Fact]

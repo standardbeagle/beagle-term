@@ -4,13 +4,22 @@
 // A refused sign-in ends it at once. Every further try with the same password counts towards locking the account out, so
 // nothing sends it again, not even a press.
 //
-// One link, one session on the host, one recovery, and a host that can be silent or refuse the sign-in.
+// A command that runs when the link drops goes on over there. The try that finds its session again takes it up in the same
+// step, before a command typed meanwhile gets its turn.
+// A session runs one thing at a time, and a question is one too (which folder, which PowerShell, what the endpoint allows).
+// Asked while the command runs, it waits for the command's end, and the output with it. So it is put off until then, and
+// asked before a typed command gets its turn. A question the link cut off has no answer, and is asked again.
+//
+// One link, one session on the host, one recovery, a host that can be silent or refuse the sign-in, one command that runs and
+// one that waits for its turn, one set of questions.
 //
 // Safety: a link that is down is being tried for as long as its session is kept (`a-kept-session-is-tried`), a recovery that is
-// done has a link (`done-means-up`), and a refused sign-in happens once (`refused-once`). One unprotected variant gives up after
-// a number of tries, the other lets a press try again after a refusal.
+// done has a link (`done-means-up`), a refused sign-in happens once (`refused-once`), a command that runs is read whenever
+// there is a link (`a-running-command-is-read`), no command is sent into a busy session (`one-at-a-time`), and neither is a question (`output-is-not-held-back`). One unprotected
+// variant gives up after a number of tries, one lets a press try again after a refusal, one finds the session again
+// without taking up its command, and one asks it at once.
 //
-// Not here: answers that stay the same until somebody changes the host (no such endpoint, a certificate that is not trusted).
+// Not here: a command typed between two tries is sent to the link that is down, and fails; a stop. And answers that stay the same until somebody changes the host (no such endpoint, a certificate that is not trusted).
 // They end the tries too, and a press starts again. A session that replaced an expired one has a time of its own, which this
 // model does not count.
 // Checked only: RemoteLinkRecoveryTests drives the recovery on a test clock, and PsRemoteManagerTests behind sm.connect and sm.reconnect.
@@ -29,16 +38,22 @@ machine "Link" {
         roles "server"
         requires "recovery is Idle" bound=#true
         effect instance="recovery" from="Idle" to="Trying"
+        effect instance="command" from="Read" to="CutOff"
+        effect instance="questions" from="Asked" to="PutOff"
     }
     action "drops-again" environment=#true description="it goes away again before the try that brought it back has ended" {
         move from="Up" to="Down"
         roles "server"
         requires "recovery is Trying" bound=#true
+        effect instance="command" from="Read" to="CutOff"
+        effect instance="questions" from="Asked" to="PutOff"
     }
-    action "comes-back" description="the host answers the try" {
+    action "comes-back" description="the host answers the try; a command found running is read on" {
         move from="Down" to="Up"
         roles "server"
         requires "recovery is Trying and host is Answers" bound=#true
+        effect instance="command" from="CutOff" to="Read"
+        effect instance="questions" from="Answered" to="PutOff"
     }
 }
 
@@ -51,6 +66,7 @@ machine "Session" {
         move from="Kept" to="Expired"
         roles "server"
         requires "link is Down" bound=#true
+        effect instance="command" from="CutOff" to="None"
     }
 }
 
@@ -126,9 +142,66 @@ machine "SignIn" {
     }
 }
 
+machine "Command" {
+    state "None" initial=#true terminal=#true observe="nothing runs in the session"
+    state "Read" observe="its output appears in the tab"
+    state "CutOff" terminal=#true observe="it runs on the host, and nobody reads it"
+    instance "command"
+
+    action "ends" environment=#true description="the command is over" {
+        move from="Read" to="None"
+        roles "server"
+        requires "link is Up" bound=#true
+    }
+}
+
+machine "Next" {
+    state "None" initial=#true terminal=#true observe="nothing waits"
+    state "Waiting" terminal=#true observe="a typed command waits for its turn"
+    state "Failed" terminal=#true observe="it met a session that was busy"
+    instance "next"
+
+    action "typed" description="the user types a command, also while the link is down" {
+        move from="None" to="Waiting"
+        roles "user"
+    }
+    action "runs" description="its turn: nothing else runs" {
+        move from="Waiting" to="None"
+        roles "server"
+        requires "link is Up and command is None and questions is Answered" bound=#true
+        effect instance="command" from="None" to="Read"
+    }
+    action "meets-busy" description="its turn, while a command nobody took up still runs there" {
+        move from="Waiting" to="Failed"
+        roles "server"
+        requires "link is Up and command is CutOff" bound=#true
+    }
+}
+
+machine "Questions" {
+    state "Answered" initial=#true terminal=#true observe="folder and endpoint are the session's own answers"
+    state "PutOff" terminal=#true observe="folder and endpoint are what was known before"
+    state "Asked" observe="a pipeline of ours is in the session"
+    instance "questions"
+
+    action "asks" description="nothing runs in the session" {
+        move from="PutOff" to="Asked"
+        roles "server"
+        requires "link is Up and command is None" bound=#true
+    }
+    action "answers" description="the session gets to the question" {
+        move from="Asked" to="Answered"
+        roles "server"
+        requires "link is Up and command is None" bound=#true
+    }
+}
+
 invariant "a-kept-session-is-tried" "link is Down and session is Kept => recovery in (Trying, Waiting, Refused)"
 invariant "done-means-up" "recovery is Idle => link is Up"
 invariant "refused-once" "not (sign-in is RefusedAgain)"
+invariant "a-running-command-is-read" "link is Up => not (command is CutOff)"
+invariant "one-at-a-time" "not (next is Failed)"
+invariant "output-is-not-held-back" "questions is Asked => command is None"
 
 variant "unprotected" expect="a-kept-session-is-tried" description="it gives up after a number of tries, whatever the host keeps" {
     change "Recovery.gives-up" {
@@ -141,4 +214,12 @@ variant "refused" expect="deadlock refused-once" description="a press after a re
     add "Recovery.asked-after-the-end" {
         move from="Refused" to="Trying"
     }
+}
+
+variant "unread" expect="a-running-command-is-read one-at-a-time" description="the session is found again, and its running command is not taken up" {
+    remove "Link.comes-back" "effect" instance="command" from="CutOff"
+}
+
+variant "asked-at-once" expect="output-is-not-held-back" description="the session is asked as soon as it is found, whatever runs in it" {
+    change "Questions.asks" "requires" from="link is Up and command is None" to="link is Up"
 }

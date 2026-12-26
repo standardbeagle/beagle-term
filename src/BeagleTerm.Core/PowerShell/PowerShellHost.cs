@@ -403,13 +403,15 @@ public sealed class PowerShellHost : IDisposable
     /// a local host — each is a pipeline — and output arrives as deserialized PSObjects, which the
     /// converters render like any other object. The host owns the runspace from here on.
     /// </summary>
+    /// <param name="busyIn">Set when a command still runs in it: where the session was, as far as it is known. A question
+    /// would wait for that command's end and hold its output back; the folder is read when the command has ended.</param>
     public static PowerShellHost ForRemoteRunspace(Runspace openedRunspace,
-        IObjectTypeConverter[]? converters = null, string? name = null)
+        IObjectTypeConverter[]? converters = null, string? name = null, string? busyIn = null)
     {
         ArgumentNullException.ThrowIfNull(openedRunspace);
         if (openedRunspace.RunspaceStateInfo.State != RunspaceState.Opened)
             throw new InvalidOperationException("The remote runspace is not open");
-        return new PowerShellHost(openedRunspace, converters ?? [], name);
+        return new PowerShellHost(openedRunspace, converters ?? [], name, busyIn);
     }
 
     /// <summary>
