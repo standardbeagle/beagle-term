@@ -357,6 +357,15 @@ const diskSnapshot = `{"rev":5,"at":1764590400000,"machines":[
  {"name":"runner-win","role":"e2e","reach":"ssh","state":"ok","host":"runner-win","os":"windows","surface":"native","queues":[]}],
  "allocations":[]}`
 
+func TestDiskCell_ADiskThatIsNotToBeRead_IsNotMeasured_NotUnknown(t *testing.T) {
+	if got := diskCell(fleetMachineView{DiskNotMeasured: true}); got != "not measured" {
+		t.Errorf("got %q", got)
+	}
+	if got := diskCell(fleetMachineView{}); got != "unknown" {
+		t.Errorf("got %q", got)
+	}
+}
+
 func TestFleetTop_ShowsEachMachinesFreeDisk_TheDaemonsWarning_AndUnknownAsUnknown(t *testing.T) {
 	f := &fakeFleet{replies: map[string][]string{"fleet.allocation": {diskSnapshot}}}
 	cli, out, errOut := newFleetCLI(f)
