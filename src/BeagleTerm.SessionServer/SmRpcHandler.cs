@@ -2132,6 +2132,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         SessionManagerInstance? named = null;
         var lockKey = key is not null ? SessionManagerRegistry.IndexKeyFor(key, null)
             : _registry.TryGet(id!, out named) ? SessionManagerRegistry.LockKeyOf(named) : null;
+        if (key is not null) _registry.TryGetIndexed(lockKey!, out named);
+        // Not for a stop that is refused below: it must not end what another window has begun.
+        using var ahead = named is { WaitingFor: not null } && !legacyOnly && mayAct(named.GuardedBy)
+            && (caller is null || SessionManagerStopRule.UserHolding(named, stop, caller) is null) ? named.GiveUpConnecting() : null;
         using var keyLock = lockKey is null ? null : await _registry.EnterKeyLockAsync(lockKey, ct);
         string? stoppedId = null;
         try
@@ -2281,6 +2285,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
+        // Not for a disconnect that is refused below: it must not end what another window has begun.
+        using var ahead = sm.WaitingFor is not null && OwnershipGuard.MayAct(sm.GuardedBy, client, request)
+            && SessionManagerStopRule.UserHolding(sm, StopRequest.From(request), client) is null ? sm.GiveUpConnecting() : null;
         using var keyLock = await _registry.EnterKeyLockAsync(
             SessionManagerRegistry.LockKeyOf(sm), cancellationToken);
         var stopped = false;

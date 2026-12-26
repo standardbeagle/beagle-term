@@ -290,11 +290,13 @@ public sealed class PsRemoteManagerTests : IAsyncLifetime
     private Task<SessionManagerInstance?> HandOverAsync(string? uri) => _handler.RebuildForHandoverAsync(
         new HandedManager("handed-1", s_indexKey, nameof(ConnectionKind.PsRemote), uri, @"C:\work"), [], CancellationToken.None);
 
-    private async Task<JsonElement> ConnectErrorAsync(Window window, object payload)
+    private Task<JsonElement> ConnectErrorAsync(Window window, object payload) => ErrorOfAsync(window, "sm.connect", payload);
+
+    private async Task<JsonElement> ErrorOfAsync(Window window, string method, object payload)
     {
         var id = Interlocked.Increment(ref s_nextId);
-        await _handler.HandleAsync("sm.connect", window.Client,
-            new JsonRpcRequest(id, "sm.connect", JsonSerializer.SerializeToElement(payload)), CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+        await _handler.HandleAsync(method, window.Client,
+            new JsonRpcRequest(id, method, JsonSerializer.SerializeToElement(payload)), CancellationToken.None).WaitAsync(TestTimeouts.Hang);
         return window.Lines.Single(l => l.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.Number && i.GetInt64() == id)
             .GetProperty("error");
     }
@@ -388,6 +390,46 @@ public sealed class PsRemoteManagerTests : IAsyncLifetime
         Assert.Contains("srv01", error.GetProperty("message").GetString());
         Assert.Equal(0, _host.Dials);
         Assert.NotNull(sm.WaitingFor);
+        Assert.Same(sm, Manager);
+    }
+
+    /// <summary>The host doesn't answer, and the user closes the tab: that waited for the connect, minutes at worst.</summary>
+    [Theory]
+    [InlineData("sm.stop")]
+    [InlineData("sm.disconnect")]
+    public async Task ASessionTakenOver_CanBeClosed_WhileItsHostDoesNotAnswer(string method)
+    {
+        var sm = (await HandOverAsync(Uri))!;
+        _host.Answers = new TaskCompletionSource().Task;
+        var window = new Window();
+        var connecting = ConnectErrorAsync(window, new { connectionKind = "psremote", connectionUri = Uri, sessionKey = Key });
+        await UntilAsync(() => _host.Dials == 1, "the host is asked");
+
+        await CallAsync(new Window(), method, new { sessionManagerId = sm.Id, allProcesses = true });
+
+        await connecting; // answered too, with an error
+        Assert.Empty(_host.Opened);
+        Assert.Empty(_managers);
+    }
+
+    /// <summary>Another window may not close it, so it may not end the connect either.</summary>
+    [Fact]
+    public async Task AStopThatIsRefused_LeavesTheConnectAlone()
+    {
+        var sm = (await HandOverAsync(Uri))!;
+        var answers = new TaskCompletionSource();
+        _host.Answers = answers.Task;
+        var window = new Window();
+        await CallAsync(window, "sm.attach", new { sessionManagerId = sm.Id });
+        var connecting = ConnectAsync(window);
+        await UntilAsync(() => _host.Dials == 1, "the host is asked");
+
+        var refused = ErrorOfAsync(new Window(), "sm.stop", new { sessionManagerId = sm.Id, allProcesses = true });
+        answers.SetResult();
+
+        Assert.Equal(sm.Id, (await connecting).GetProperty("sessionManagerId").GetString());
+        await refused;
+        Assert.Null(sm.WaitingFor);
         Assert.Same(sm, Manager);
     }
 

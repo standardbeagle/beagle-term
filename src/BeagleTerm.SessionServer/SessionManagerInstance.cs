@@ -492,6 +492,47 @@ internal sealed class SessionManagerInstance : IDisposable
     internal async Task ConnectWaitingAsync(System.Management.Automation.PSCredential? credential, Guid? reattachTo, CancellationToken ct)
     {
         var channel = _remote ?? throw new InvalidOperationException("Not a remote session");
+        using var givenUp = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lock (_connectingLock)
+        {
+            if (_stopsWaiting > 0) throw new InvalidOperationException(StoppingMessage);
+            _connecting = givenUp;
+        }
+        try { await ConnectWaitingAsync(channel, credential, reattachTo, givenUp.Token); }
+        catch (Exception) when (givenUp.IsCancellationRequested && !ct.IsCancellationRequested) { throw new InvalidOperationException(StoppingMessage); }
+        finally { lock (_connectingLock) _connecting = null; }
+    }
+
+    private readonly object _connectingLock = new();
+    private CancellationTokenSource? _connecting;
+    private int _stopsWaiting;
+
+    /// <summary>
+    /// For a stop that is about to wait for the session key's lock, which <see cref="ConnectWaitingAsync(System.Management.Automation.PSCredential?, Guid?, CancellationToken)"/>
+    /// holds for as long as the host takes to answer: the connect is given up, and none begins until this is disposed.
+    /// The session then waits on, whatever comes of the stop.
+    /// </summary>
+    internal IDisposable GiveUpConnecting()
+    {
+        CancellationTokenSource? connecting;
+        lock (_connectingLock) (_stopsWaiting, connecting) = (_stopsWaiting + 1, _connecting);
+        try { connecting?.Cancel(); }
+        catch (ObjectDisposedException) { } // it has just ended
+        return new StopWaits(this);
+    }
+
+    private sealed class StopWaits(SessionManagerInstance sm) : IDisposable
+    {
+        private int _over;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _over, 1) == 0) lock (sm._connectingLock) sm._stopsWaiting--;
+        }
+    }
+
+    private async Task ConnectWaitingAsync(PsRemote.PsRemoteChannel channel, System.Management.Automation.PSCredential? credential,
+        Guid? reattachTo, CancellationToken ct)
+    {
         PsRemote.PsRemoteRecovery outcome;
         await _execGate.WaitAsync(ct);
         try
