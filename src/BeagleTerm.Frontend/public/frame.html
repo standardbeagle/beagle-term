@@ -25,7 +25,7 @@ if (parent !== window && self.origin === 'null') (() => {
   const copy = structuredClone;
   port.onmessage = (e) => {
     const m = read(e);
-    if (m.type === 'there') say({ beagle: 1, type: 'here', n: m.n }); else if (m.type === 'keys') keys = within = m.allowed === true;
+    if (m.type === 'there') say({ beagle: 1, type: 'here', n: m.n }); else if (m.type === 'keys') { keys = within = m.allowed === true; if (within) later(catchUp); }
     // Read here, where the page cannot put another in its place, and done outside this port's event.
     else if (m.type === 'press') later(() => press(m)); else pass(m);
   };
@@ -67,10 +67,17 @@ if (parent !== window && self.origin === 'null') (() => {
   const target = call(own(Event, 'target').get), kind = call(own(InputEvent, 'inputType').get);
   // What the user drops into the page is meant for it.
   const dropped = (e) => { try { return kind(e) === 'insertFromDrop'; } catch { return false; } };
+  const typeOf = call(own(Event, 'type').get), keyOf = call(own(KeyboardEvent, 'key').get);
+  // What somebody types: not Shift alone, the volume, or a key an input method has taken. Asked without anything a page could listen in on.
+  const isTyping = Set.prototype.has.bind(new Set(['Enter', 'Tab', 'Backspace', 'Delete', 'Escape', 'Dead', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']));
   const block = (e) => {
     if (keys || !e.isTrusted || dropped(e)) return;
     refuse(e);
     end(e);
+    // Nobody has this key: the window says so to the user. Which one it was stays in here.
+    if (typeOf(e) !== 'keydown') return;
+    const key = keyOf(e);
+    if (key.length === 1 || isTyping(key)) say({ beagle: 1, type: 'dropped' });
   };
   let pressedAt = -Infinity;
   const pressed = (e) => {
@@ -92,15 +99,71 @@ if (parent !== window && self.origin === 'null') (() => {
   };
   // A page that asks for the focus while the user is elsewhere is not heard: each time it got it, a key typed in that instant was dropped.
   // Before the user's first press in here the browser does not give it away, and the page may choose its field. This is no protection:
-  // a page can take the focus in other ways (a modal dialog does), and is then shut (frame-focus.ts).
+  // a page can take the focus in other ways (a frame inside it does), and is then shut (frame-focus.ts).
   const ON_THE_WAY_MS = 500; // The same as in frame-focus.ts.
   const hasFocus = Document.prototype.hasFocus.bind(document);
   // A page that wants the focus back the moment it loses it has to wait too: the window's word that the user left is still on its way.
-  const mayAsk = () => (within && now() - blurredAt > ON_THE_WAY_MS) || hasFocus() || navigator.userActivation?.hasBeenActive === false || now() - pressedAt < ON_THE_WAY_MS;
+  const near = () => (within && now() - blurredAt > ON_THE_WAY_MS) || hasFocus() || now() - pressedAt < ON_THE_WAY_MS;
+  const mayAsk = () => near() || navigator.userActivation?.hasBeenActive === false;
   for (const [on, name] of [[window, 'focus'], [HTMLElement.prototype, 'focus'], [SVGElement.prototype, 'focus'],
     [HTMLInputElement.prototype, 'select'], [HTMLTextAreaElement.prototype, 'select']]) {
     const asks = on[name];
     on[name] = function () { if (mayAsk()) return run(asks, this, arguments); };
+  }
+  // Some calls do something else and move the focus besides. While the user is elsewhere they do only the first: what the focus would go to
+  // is `inert` for as long as the call takes, and so cannot have it.
+  const inert = own(HTMLElement, 'inert');
+  const isOpen = (el) => el instanceof HTMLElement && (el.matches('dialog[open]') || (!!el.showPopover && el.matches(':popover-open')));
+  // What was opened that way and is still open, the last one at the end. Its field gets the focus when the user comes in other than by a press,
+  // which chooses its own place.
+  let waiting = [];
+  const giveFocus = HTMLElement.prototype.focus;
+  const catchUp = () => {
+    const opened = waiting.reverse();
+    waiting = [];
+    if (now() - pressedAt < ON_THE_WAY_MS || (document.activeElement && document.activeElement !== document.body)) return;
+    for (const el of opened) {
+      if (!el.isConnected || !isOpen(el)) continue;
+      // One that asks for the focus itself does not want it on its first button.
+      const fields = el.matches('[autofocus]') ? [el] : [...el.querySelectorAll('[autofocus]')];
+      if (el.localName === 'dialog' && fields[0] !== el) fields.push(...el.querySelectorAll('input, button, select, textarea, a[href], [tabindex]'));
+      for (const field of fields) {
+        if (field instanceof HTMLElement) run(giveFocus, field, [{ preventScroll: true }]);
+        if (document.activeElement === field) return;
+      }
+    }
+  };
+  const without = (does, leadsTo) => function () {
+    const to = leadsTo(this).filter((el) => inert && !near() && el instanceof HTMLElement && !run(inert.get, el, []));
+    for (const el of to) run(inert.set, el, [true]);
+    try { return run(does, this, arguments); } finally {
+      for (const el of to) run(inert.set, el, [false]);
+      const opened = to.filter(isOpen);
+      if (opened.length) waiting = [...waiting.filter((el) => isOpen(el) && !opened.includes(el)), ...opened];
+    }
+  };
+  // Closed, a dialog or a menu gives the focus back to what had it when it opened.
+  const cameFrom = new WeakMap(), closest = call(Element.prototype.closest);
+  const opens = (el) => { if (!isOpen(el)) cameFrom.set(el, document.activeElement); return [el]; }, closes = (el) => [cameFrom.get(el)];
+  const toggles = (el) => el.matches(':popover-open') ? closes(el) : opens(el);
+  // A click by the page's own hand on a label, or on a button that opens a menu.
+  const clicks = (el) => {
+    const by = closest(el, 'label, [popovertarget], [commandfor]');
+    if (!by) return [];
+    // A command of the page's own (`--name`) is the page's to carry out, on an element as it is.
+    const menu = by.popoverTargetElement, other = by.getAttribute('command')?.startsWith('--') ? null : by.commandForElement;
+    return [by.control, menu, other, cameFrom.get(menu), cameFrom.get(other)];
+  };
+  for (const [of, name, leadsTo] of [[window.HTMLDialogElement, 'showModal', opens], [window.HTMLDialogElement, 'show', opens],
+    [window.HTMLDialogElement, 'close', closes], [window.HTMLDialogElement, 'requestClose', closes], [HTMLElement, 'showPopover', opens],
+    [HTMLElement, 'hidePopover', closes], [HTMLElement, 'togglePopover', toggles], [HTMLElement, 'click', clicks]]) {
+    const does = of?.prototype[name];
+    if (does) of.prototype[name] = without(does, leadsTo);
+  }
+  // It would lead the user to the first field that is wrong. The answer is the same without that.
+  for (const of of [HTMLFormElement, HTMLInputElement, HTMLSelectElement, HTMLTextAreaElement, HTMLButtonElement, HTMLFieldSetElement, HTMLOutputElement, window.ElementInternals]) {
+    const reports = of?.prototype.reportValidity, checks = of?.prototype.checkValidity;
+    if (reports) of.prototype.reportValidity = function () { return run(near() ? reports : checks, this, arguments); };
   }
 
   // The height is the root's box, never `scrollHeight`: that is at least the frame's own viewport, so a page
@@ -333,6 +396,8 @@ if (parent !== window && self.origin === 'null') (() => {
       blurredAt = now();
     }, true],
     ['focus', (e) => { if (e.isTrusted && target(e) === window) say({ beagle: 1, type: 'focused' }); }, true],
+    // A dialog the user opens by its button (`command`) opens without the calls above, and gives the focus back all the same.
+    ['beforetoggle', (e) => { const el = target(e); if (e.isTrusted && e.newState === 'open' && el instanceof HTMLElement) cameFrom.set(el, document.activeElement); }, true],
     ...['keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'paste', 'compositionstart', 'compositionupdate', 'compositionend'].map((type) => [type, block, true]),
     // A picture that came, and the frame made wider or narrower by the user's drag.
     ['load', (e) => { if (target(e) !== document) report(); }, true],
@@ -416,7 +481,8 @@ if (parent !== window && self.origin === 'null') (() => {
     ours.push(['keydown', (e) => {
       if (e.defaultPrevented || !e.isTrusted) return;
       if (e.key === 'Enter' && e.target instanceof HTMLImageElement && !own(e.target)) { e.preventDefault(); enlarge(e.target); }
-      else if (e.key === 'Escape' && !box) say({ beagle: 1, type: 'key', key: 'escape' });
+      // Closed by an Escape, it is `box` until its `close` event, and the next Escape can come before that.
+      else if (e.key === 'Escape' && !box?.open) say({ beagle: 1, type: 'key', key: 'escape' });
       else if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') { e.preventDefault(); say({ beagle: 1, type: 'key', key: 'find' }); }
     }, false]);
   }
