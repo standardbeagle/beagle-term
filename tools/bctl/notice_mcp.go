@@ -63,6 +63,12 @@ func noticeMCPTools() []mcpTool {
 						"them pick several, free_text: false for options only: by default a box for their own words ends the question, " +
 						"and what they write comes with their choice or alone (then choices is empty: read text, never assume your recommendation)}.",
 				},
+				"errand": map[string]any{
+					"type": "object",
+					"description": "For what only the user can do at another place while you wait (a release to approve, a sign-in, a permission): {url: the https address, " +
+						"until?: when it is too late, a time (RFC 3339) or a duration like 90m}. With a title, and no question or actions. It stands above everything in the window and on " +
+						"the phone, with one button there, until it is done: a GitHub run's approval is looked up; anything else the user says is done, or you withdraw it.",
+				},
 				"wait_seconds": num("Wait up to this many seconds (max 600) for the user's answer or press, and return it."),
 				"actions": map[string]any{
 					"type": "array",
@@ -113,6 +119,17 @@ func noticeMCPTools() []mcpTool {
 					}
 					p.Question = question
 				}
+				if e, ok, err := objArg(a, "errand"); err != nil {
+					return "", err
+				} else if ok {
+					m, _ := e.(map[string]any)
+					p.Errand = &noticeErrand{URL: strArg(m, "url")}
+					if until := strArg(m, "until"); until != "" {
+						if p.Errand.Until, err = parseErrandUntil(until, time.Now()); err != nil {
+							return "", err
+						}
+					}
+				}
 				cwd, _ := os.Getwd()
 				params, err := p.params(cwd)
 				if err != nil {
@@ -129,6 +146,9 @@ func noticeMCPTools() []mcpTool {
 				}
 				if wait <= 0 {
 					reply, err := noticeCall(s, a, "notice.post", params)
+					if err == nil && p.Errand != nil && !noticeErrandKept(json.RawMessage(reply)) {
+						note = noticeErrandTooOld
+					}
 					return withNote(reply, note, err)
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
