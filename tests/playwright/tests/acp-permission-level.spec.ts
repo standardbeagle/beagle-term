@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: starts a .cmd program there
 import { test, expect } from '../fixtures/shared';
 import { devices, type Page, type Browser, type TestInfo } from '@playwright/test';
 import { mkdirSync, copyFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';

@@ -1,4 +1,5 @@
-# The Linux tier of the Playwright suite: the specs whose first line is "// e2e: linux", on a Linux machine
+# The Linux tier of the Playwright suite: the specs whose first line is "// e2e: linux" or
+# "// e2e: linux and windows: <why>", on a Linux machine
 # (a fleet runner, or a developer's box).
 #
 #   tman e2e                                  # on Linux run-e2e.ps1 hands over to this script
@@ -47,11 +48,10 @@ $unknown = @($selected | Where-Object { $_ -notin $all })
 if ($unknown) { Stop-WithoutATest "there is no such spec in tests/playwright/tests: $($unknown -join ' ')" }
 if (-not $selected) { Stop-WithoutATest "BEAGLE_E2E_SPECS='$($env:BEAGLE_E2E_SPECS)' matches no spec" }
 $platforms = Read-E2ePlatforms $playwrightDir
-$tierOf = @{}; foreach ($s in $selected) { $tierOf[$s] = Get-E2eTier $platforms $s }
-$windowsOnly = @($selected | Where-Object { $tierOf[$_] -ne 'linux' })
+$windowsOnly = @($selected | Where-Object { -not (Test-E2eTier $platforms $_ 'linux') })
 # @(...) around the whole `if`: an `if` unrolls what it returns, so one selected spec was a string, and the batch's
 # $specs[0] its first letter - playwright then ran every spec starting with it.
-$specs = @(if ($env:BEAGLE_E2E_ANY_TIER -eq '1') { $selected } else { $selected | Where-Object { $tierOf[$_] -eq 'linux' } })
+$specs = @(if ($env:BEAGLE_E2E_ANY_TIER -eq '1') { $selected } else { $selected | Where-Object { $_ -notin $windowsOnly } })
 if ($windowsOnly -and $env:BEAGLE_E2E_ANY_TIER -ne '1') {
     Say "$($windowsOnly.Count) selected spec(s) run only on Windows and are left out here: $($windowsOnly -join ' ')" Yellow
 }

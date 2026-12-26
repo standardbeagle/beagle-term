@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: starts a .cmd program there
 /**
  * Nothing renders between a pane's output and its command bar: the output's last line sits directly on the bar.
  *

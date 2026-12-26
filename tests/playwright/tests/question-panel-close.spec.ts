@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: runs bctl.exe there
 /**
  * One act puts the question panel away (model `question-panel-close`, NoticeColumn). It used to stay open on the
  * finished item and need a second click on ×.

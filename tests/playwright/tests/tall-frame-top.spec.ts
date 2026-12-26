@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: starts a .cmd program there
 /**
  * A full-screen program's frame is shown from its top row, in a console card as in a terminal.
  *

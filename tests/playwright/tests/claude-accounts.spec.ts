@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: starts a .cmd program there
 import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
 import fs from 'node:fs';
