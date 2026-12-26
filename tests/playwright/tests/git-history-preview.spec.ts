@@ -139,7 +139,7 @@ test('Apply moves the branch to the result, leaves uncommitted work alone, and g
   commit('list.txt', 'one\n', 'Start');
   git('checkout', '-qb', 'feature');
   commit('filter.txt', 'filter\n', 'Add a filter');
-  commit('help.txt', 'help\n', 'Fix the filter');
+  commit('help.txt', 'help\n', 'fixup! Add a filter');
   writeFileSync(join(repo, 'filter.txt'), 'not committed\n');
   writeFileSync(join(repo, 'staged.txt'), 'staged\n');
   git('add', 'staged.txt');
@@ -157,8 +157,16 @@ test('Apply moves the branch to the result, leaves uncommitted work alone, and g
   await expect(view.getByRole('button', { name: /^Apply/ })).toBeDisabled();
   await expect(view).toContainText('Nothing to apply');
 
-  await after.getByRole('button', { name: /Fix the filter/ }).click();
-  await page.keyboard.press('f');
+  // Its title asks for the fold, so the view offers it: A goes there and Enter takes it.
+  await after.getByRole('button', { name: /fixup! Add a filter/ }).click();
+  const suggested = view.getByRole('region', { name: 'Suggested clean-up' });
+  const suggestedShot = test.info().outputPath('rebase-suggested.png');
+  await view.screenshot({ path: suggestedShot });
+  await test.info().attach('rebase-suggested', { path: suggestedShot, contentType: 'image/png' });
+  await page.keyboard.press('a');
+  await expect(suggested.getByRole('button', { name: /Put in the draft/ })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(suggested).toHaveCount(0);
   const apply = view.getByRole('button', { name: 'Apply: 2 commits become 1' });
   await expect(apply).toBeEnabled();
   expect(git('rev-parse', 'feature')).toBe(old);
@@ -174,7 +182,7 @@ test('Apply moves the branch to the result, leaves uncommitted work alone, and g
 
   await view.getByRole('button', { name: 'Go back to the earlier commits' }).click();
   await expect(view).toContainText('feature is back on its earlier commits.');
-  await expect(after.getByRole('button')).toHaveText([/Fix the filter/, /Add a filter/]);
+  await expect(after.getByRole('button')).toHaveText([/fixup! Add a filter/, /Add a filter/]);
   expect(git('rev-parse', 'feature')).toBe(old);
   expect(files()).toBe(before);
 
