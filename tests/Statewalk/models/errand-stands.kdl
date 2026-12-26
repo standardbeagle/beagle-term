@@ -68,11 +68,12 @@ machine "Place" {
         move from="Asks" to="Done"
         roles "user"
     }
-    action "reposts" environment=#true description="notice.post under the same key: the next release waits" {
+    action "reposts" environment=#true description="notice.post under the same key: the next release waits, and was not itself put off" {
         move from="Done" to="Asks"
         roles "user"
         requires "w is Runs" bound=#true
         effect instance="m" from="Gone" to="Standing"
+        effect instance="m" from="PutOff" to="Standing"
         effect instance="k" from="SawDone" to="Stale"
     }
 }
