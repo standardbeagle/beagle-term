@@ -148,8 +148,6 @@
   h4 {
     font-size: 13px;
     font-weight: 700;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
     color: var(--text-primary);
   }
 
