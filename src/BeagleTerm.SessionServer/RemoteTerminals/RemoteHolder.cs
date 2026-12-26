@@ -209,10 +209,19 @@ internal static class RemoteHolderLauncher
         }
     }
 
-    /// <summary>The holder that answers at <paramref name="pipe"/>, on a connection of its own. Null when none does.</summary>
+    /// <summary>
+    /// The holder that answers at <paramref name="pipe"/>, on a connection of its own. Null when none does, also when one took the
+    /// connection and ended before it answered: it leaves when it has been idle, and a session server may come at that moment.
+    /// </summary>
     internal static async Task<PtyHostClient?> FindAsync(string pipe, CancellationToken ct)
     {
-        var client = await PtyHostClient.ConnectAsync(pipe, TimeSpan.FromMilliseconds(250), ct).ConfigureAwait(false);
+        PtyHostClient? client;
+        try { client = await PtyHostClient.ConnectAsync(pipe, TimeSpan.FromMilliseconds(250), ct).ConfigureAwait(false); }
+        catch (IOException ex)
+        {
+            ServerLog.Log($"remote terminals: the holder went before it answered: {ex.GetType().Name}");
+            return null;
+        }
         if (client is null || client.Has(RemoteTerminalSource.Feature)) return client;
         await client.DisposeAsync().ConfigureAwait(false);
         throw new IOException("something else answers under the holder's name");
