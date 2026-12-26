@@ -78,8 +78,8 @@ The panel has seven tabs. Number keys `1` to `7` switch between them when the pa
   - The commits each branch had before you applied a [rebase preview](#apply-it), newest first, with how many of them
     are on none of your branches and tags. A copy on a remote doesn't count, because your next push can take it away.
   - **Go back** puts the branch you are on back on those commits, after telling you how many commits leave the branch.
-    Where it was becomes a restore point too. It is grey, with the reason below it, when files on disk would change;
-    **Branch here** works then.
+    Where it was becomes a restore point too. When files differ, `git checkout` changes them, under the same rules as
+    for [Apply](#apply-it).
   - A restore point stays until you **Delete** it. After that, git can clean up the commits that are on no branch or tag.
     If more commits depend on it by then than you were shown, nothing is deleted and the list is read again.
     If you rewrote history to take a secret out, the old commits still hold it until you do.
@@ -209,9 +209,24 @@ seconds for a long branch.
 
 ### Apply it
 
-**Apply** makes the result real when the files stay as they are now, which is so for most tidying up: folding, new
-messages, a new order. Your branch moves to the new commits. No file on disk, nothing you staged and no uncommitted
-change is touched. **Where it started** leaves out the changes of the new base, so that Apply can do the rest.
+**Apply** makes the result real: your branch moves to the new commits. For most tidying up (folding, new messages, a new
+order) the files stay as they are now. Then no file on disk, nothing you staged and no uncommitted change is touched.
+
+When files do change, git changes them, with `git checkout --no-overwrite-ignore -B`. BeagleTerm never writes, moves or
+puts back a file of yours itself.
+
+- If an uncommitted change, or an untracked or ignored file, is in the way, git refuses and nothing changes. You see
+  git's own message. Your changes in other files stay as they are.
+- git would bring back a file you deleted without committing that, so Apply stops there too. It also stops when a submodule
+  would go, because git can delete that folder with your work in it. A submodule's own folder is never changed: when the new version has another commit of it, Apply names
+  it and leaves its folder on the earlier one. Before you update it, look there for commits and ignored files of your own.
+- If git moves the branch but cannot write a file, for example without permission, the file is named, with git's message.
+- If git is killed halfway, for example by a power cut, your branch and your commits are safe, but the folder can hold
+  files of both versions. The preview then names those files and the restore point, and shows the git commands that help.
+  BeagleTerm does not repair the folder, because your own changes can be among those files.
+- As with git itself, a file you save in the very moment git replaces it can be lost. A commit made in that moment is no
+  longer on the branch; BeagleTerm names it and shows how to get it back, if the repository keeps a reflog (it does unless
+  you switched that off).
 
 - Apply does exactly the result you see, or nothing. When the branch, the new base or the draft has changed in the
   meantime, it says so and shows the new result.
@@ -224,7 +239,7 @@ change is touched. **Where it started** leaves out the changes of the new base, 
 - A commit with text or a date that git would change on the way is not rewritten: Apply says so and does nothing.
 - Other branches on the commits that are replaced stay where they are.
 
-Apply is grey, with the reason beside it, when files would change, when there is a conflict, or when you are not on a
+Apply is grey, with the reason beside it, when there is a conflict, or when you are not on a
 branch. It works on Linux hosts, WSL and SSH included. On Windows and macOS use `git rebase` for now.
 
 ## Panels follow the repository

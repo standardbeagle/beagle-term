@@ -139,6 +139,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register(LaunchCheckMethod, RpcWork.Plumbing, HandleSmLaunchCheck);
         Register("sm.remoteSessions", RpcWork.Plumbing, HandleSmRemoteSessions);
         Register("sm.reconnect", RpcWork.Plumbing, HandleSmReconnect);
+        Register("sm.cancelReconnect", RpcWork.Plumbing, HandleSmCancelReconnect);
         RegisterPrompts();
         RegisterEnhanced();
         RegisterResetForTests(instance);

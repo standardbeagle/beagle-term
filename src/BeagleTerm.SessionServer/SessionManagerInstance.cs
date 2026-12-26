@@ -437,11 +437,14 @@ internal sealed partial class SessionManagerInstance : IDisposable
             _cwd = _host.GetCurrentDirectory();
             _psVersion = remote.Endpoint.PsVersion;
             _console = new ConsoleProcess(sessionId);
-            _recovery = new PsRemote.RemoteLinkRecovery(remote.Config.HostLabel, ct => RecoverRemoteAsync(remote, ct),
+            var recovery = _recovery = new PsRemote.RemoteLinkRecovery(remote.Config.HostLabel, ct => RecoverRemoteAsync(remote, ct),
                 () => remote.LinkDown, link => ReportRemoteLink(remote, link));
             _remoteEvents.Track(
                 () => remote.Dropped += OnRemoteDropped,
                 () => remote.Dropped -= OnRemoteDropped);
+            _remoteEvents.Track(
+                () => remote.CameUp += recovery.CameUp,
+                () => remote.CameUp -= recovery.CameUp);
             ServerLog.Log($"session-manager {sessionId[..Math.Min(8, sessionId.Length)]} opened " +
                 $"psremote {remote.Config.ConnectionKey}{(remote.Reattached ? " (reattached)" : "")}");
         }
@@ -459,6 +462,9 @@ internal sealed partial class SessionManagerInstance : IDisposable
     private readonly BeagleTerm.Utilities.EventSubscriptionTracker _remoteEvents = new(m => ServerLog.Log(m, "psremote"));
     private readonly PsRemote.RemoteLinkRecovery? _recovery;
 
+    /// <summary>Where bringing the remote link back stands; null for a session on this computer.</summary>
+    internal PsRemote.RemoteLinkPhase? RemoteRecoveryPhase => _recovery?.Phase;
+
     /// <summary>
     /// The remote link dropped. It is brought back in the background (<see cref="PsRemote.RemoteLinkRecovery"/>); each step
     /// reaches the window as <c>sm.connectionState</c>, the vocabulary every other transport uses, and how it ended the
@@ -474,6 +480,11 @@ internal sealed partial class SessionManagerInstance : IDisposable
     internal PsRemote.RemoteLinkReport RetryRemoteNow() =>
         _recovery is null ? new("connected") : IsStopping ? new("failed", StoppingMessage)
             : WaitingFor is { } host ? new("failed", WaitingMessage(host)) : _recovery.TryNow();
+
+    /// <summary>The user no longer wants the remote link tried. <see cref="RetryRemoteNow"/>, or a window that connects, tries again.</summary>
+    internal PsRemote.RemoteLinkReport StopRetryingRemote() =>
+        _recovery is null ? new("connected") : IsStopping ? new("failed", StoppingMessage)
+            : WaitingFor is { } host ? new("failed", WaitingMessage(host)) : _recovery.Stop();
 
     /// <summary>
     /// The host of a remote session that an earlier server had open and nobody has signed in to since
@@ -2300,7 +2311,8 @@ internal sealed partial class SessionManagerInstance : IDisposable
                 // A given-up runspace is not reopened: nothing can run on it again.
                 if (!_workStopped && !_runspaceAbandoned) _stopping = false;
             }
-            RetryRemoteIfDown(); // the recovery this stop cancelled
+            // The recovery this stop cancelled; one that the user had stopped stays so.
+            if (RemoteRecoveryPhase != PsRemote.RemoteLinkPhase.Stopped) RetryRemoteIfDown();
             throw;
         }
     }
