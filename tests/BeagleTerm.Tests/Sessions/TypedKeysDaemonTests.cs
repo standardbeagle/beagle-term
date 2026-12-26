@@ -209,6 +209,33 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
         Assert.Equal("typed-elsewhere", CodeOf(await TypeAsync(window, id, "1\r", 3, place: first)));
     }
 
+    /// <summary>
+    /// A question that ends without a key, answered on its card for one. The first key typed after it is no answer to it: what
+    /// waits behind that key goes to the same program.
+    /// </summary>
+    [SkippableFact]
+    public async Task ALineTypedAfterAQuestionEndedWithoutAKey_StaysWithTheProgramThatGoesOn()
+    {
+        SkipUnlessLinux();
+        using var temp = TestTempDir.Create("over");
+        var over = Path.Combine(temp.Path, "over");
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-c",
+            "printf '\\e]7501;state=blocked:kind=question:app=agy\\afirst'; until [ -e \"$0\" ]; do sleep 0.05; done; "
+            + "printf '\\e]7501;state=working:app=agy\\abusy'; read -r a; echo \"got<$a>\"; sleep 30", over);
+        await using var _ = window;
+        await UntilAsksAsync(window, id, "first");
+        await File.WriteAllTextAsync(over, "");
+        await UntilPrintedAsync(window, id, "busy");
+        await Ok(window, "process.listActivity", new { });
+        var place = (await Ok(window, "process.typing", new { processId = id, typist = "block-1" })).GetProperty("place").GetString()!;
+        Assert.EndsWith(".runs", place);
+
+        Assert.Equal(place, TypedOf(await TypeAsync(window, id, "l", 1)).GetProperty("place").GetString());
+        Assert.Equal(2, TypedOf(await TypeAsync(window, id, "s\r", 2, place: place)).GetProperty("through").GetInt64());
+        await UntilPrintedAsync(window, id, "got<ls>");
+    }
+
     /// <summary>The program still says that it works, and its first question was the typist's own to answer.</summary>
     [SkippableFact]
     public async Task AKeyKeptFromAnAnsweredQuestion_DoesNotAnswerOneThatOnlyTheScreenShows()
