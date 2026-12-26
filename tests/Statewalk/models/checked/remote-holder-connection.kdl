@@ -5,6 +5,9 @@
 // lost, its program runs on over there with nobody to close it (`a-closed-terminal-ends`). Nor may it leave while a terminal
 // is in use, also one that another server has taken: a hand-over that fails takes it back (`in-use-is-connected`).
 //
+// Nor may it stay for a terminal whose program has ended: the holder would run on, with the sign-in in its memory (`Over` is
+// no place to rest).
+//
 // Not modelled: a holder that dies; a new terminal asked for at the moment of leaving, which is refused and asked for again.
 // Checked only: the order of two messages in one queue. RemoteHolderTests and RemoteTerminalUpgradeTests drive the product.
 model "remote-holder-connection"
@@ -18,7 +21,8 @@ machine "Terminal" {
     state "Held" initial=#true terminal=#true observe="this server reads it"
     state "Taken" terminal=#true observe="another server attached to it, and this one may still take it back"
     state "LetGo" terminal=#true observe="it is the other server's for good"
-    state "Closed" terminal=#true observe="the user closed it"
+    state "Over" observe="its program has ended, by itself or because the user closed the terminal, and the end is not told yet"
+    state "Closed" terminal=#true observe="this server is done with it"
     instance "t"
 
     action "take" environment=#true description="the next server attaches" {
@@ -34,7 +38,16 @@ machine "Terminal" {
         move from="Taken" to="LetGo"
         roles "server"
     }
-    action "close" description="the user closes it, which queues its end" {
+    action "programEnds" environment=#true description="its program ends" {
+        move from="Held" to="Over"
+        roles "holder"
+    }
+    action "tellEnd" description="the window has its last output and its end: the server lets go at once" {
+        move from="Over" to="Closed"
+        roles "server"
+        effect machine="End" from="None" to="Queued"
+    }
+    action "close" description="the user closes its session, which queues its end" {
         move from="Held" to="Closed"
         roles "user"
         effect machine="End" from="None" to="Queued"
@@ -75,5 +88,9 @@ variant "leaves-at-once" expect="a-closed-terminal-ends" description="the pipe i
 }
 
 variant "counts-only-what-it-reads" expect="in-use-is-connected" description="a terminal another server has taken no longer counts" {
-    change "Connection.leave" "requires" from="t in (LetGo, Closed)" to="not (t is Held)"
+    change "Connection.leave" "requires" from="t in (LetGo, Closed)" to="t in (LetGo, Closed, Taken)"
+}
+
+variant "keeps-the-ended" expect="deadlock" description="an ended terminal is kept, so the server never leaves and the holder never ends" {
+    remove "Terminal.tellEnd"
 }

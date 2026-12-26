@@ -178,6 +178,11 @@ public sealed class RemoteTerminalUpgradeTests : IAsyncLifetime
         (_donor, _successor) = (_successor, Daemon.CreateSuccessorForTests(_successor));
         var outcome = await UpgradeAsync("adopter-before-remote-managers");
         Assert.Equal((false, "format"), (outcome.Upgraded, outcome.Stage));
+
+        // No session sweeps it once it has ended: closed, its holder ends all the same.
+        await using var last = await DaemonWireClient.ConnectAsync(_donor);
+        LiveUpgradeTests.Result(await last.RequestAsync("process.kill", new { processId = _processId }), "process.kill");
+        await _holder.Running.WaitAsync(TestTimeouts.Hang);
     }
 
     /// <summary>The donor goes as a killed process does; the successor starts beside the holders that still run.</summary>
