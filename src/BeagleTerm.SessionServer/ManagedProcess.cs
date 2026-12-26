@@ -519,11 +519,40 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         var before = _asks;
         RecordStatementLocked(utcNow, questionOver);
-        if (!asks || _asks != before || _handedState != ActivityClassifier.NeedsInput) return;
+        if (asks && _asks == before && _handedState == ActivityClassifier.NeedsInput) AnotherPlaceLocked();
+        CardOverLocked(utcNow, before);
+    }
+
+    /// <summary>Another question, though the state is needs-input as it was: no change of it tells the window. Under <c>_activityLock</c>.</summary>
+    private void AnotherPlaceLocked()
+    {
         lock (_answeredBy) AnotherQuestionLocked();
-        // No change of state tells the window.
         _typedEcho?.PlaceMayHaveMoved();
     }
+
+    // Whether a card's question was open when the state was last recorded. The wait on it may have run out since, and nobody said so.
+    private bool _cardAsked;
+
+    /// <summary>Whether a card's open question has the terminal asking, whatever its program does. Under <c>_activityLock</c>.</summary>
+    private bool CardAsksLocked(DateTime utcNow) => _cardAsked || UserWaitLocked(utcNow).Open;
+
+    /// <summary>
+    /// After the state was recorded: the card's question is over and the terminal still asks, so a dialog came up beside it. What
+    /// was meant for the card's place is not for that one. One the program stated is another place already. Under <c>_activityLock</c>.
+    /// </summary>
+    /// <param name="before">The questions counted before the state was recorded.</param>
+    private void CardOverLocked(DateTime utcNow, long before)
+    {
+        var open = UserWaitLocked(utcNow).Open;
+        var over = _cardAsked && !open;
+        _cardAsked = open;
+        if (over && _asks == before && _handedState == ActivityClassifier.NeedsInput && !HasStatedAskLocked()) AnotherPlaceLocked();
+    }
+
+    /// <summary>Whether the program, or its agent's hook, has stated the question in force, and nothing else since. Under <c>_activityLock</c>.</summary>
+    private bool HasStatedAskLocked() =>
+        (_lastAsk is not null && _lifecycle is { State: ActivityClassifier.NeedsInput })
+        || SpokenLocked(_pump.LastOutputAt, settle: false).Verdict?.State == ActivityClassifier.NeedsInput;
 
     /// <summary>Under <c>_activityLock</c> and <c>_answeredBy</c>.</summary>
     private void AnotherQuestionLocked()
@@ -901,7 +930,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             // The first one may only say what the screen has shown already; the same words with nothing printed since are the same question.
             var asks = state == ActivityClassifier.NeedsInput && (_reported is { State: ActivityClassifier.NeedsInput } had
-                ? had.Evidence != evidence || _pump.LastOutputAt > had.At : _reportAsked || UserWaitLocked(now).Open);
+                ? had.Evidence != evidence || _pump.LastOutputAt > had.At : _reportAsked || CardAsksLocked(now));
             _reported = (state, evidence, now);
             CountStatementLocked(now, asks: asks);
             _reportAsked |= state == ActivityClassifier.NeedsInput && _handedState == state;
@@ -924,7 +953,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// program's own. Under <c>_activityLock</c>.
     /// </summary>
     private bool AsksAnotherLocked(string source, string? evidence, DateTime now) =>
-        _lastAsk is { } had ? !RepeatsLocked(had, source, evidence) : UserWaitLocked(now).Open;
+        _lastAsk is { } had ? !RepeatsLocked(had, source, evidence) : CardAsksLocked(now);
 
     /// <summary>After a hook's report was counted: remembers the one that stated the question in force. Under <c>_activityLock</c>.</summary>
     private void RememberAskLocked(bool another)
@@ -1680,7 +1709,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
         verdict = OverUserWaitLocked(WithBackground(verdict, utcNow), utcNow);
         LogTransitionLocked(verdict, source);
-        return HandedLocked(verdict, out changes);
+        var before = _asks;
+        verdict = HandedLocked(verdict, out changes);
+        CardOverLocked(utcNow, before);
+        return verdict;
     }
 
     /// <summary>The feeder said it is done: a statement, though it is recorded by whoever looks first.</summary>
@@ -2022,7 +2054,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     // lifecycle statement, held until the next one rather than until the program next prints.
                     if (AgentLifecycle.StateOf(s.Value) is { } lifecycleState)
                     {
-                        asks = lifecycleState == ActivityClassifier.NeedsInput && (_lastAsk is not null || UserWaitLocked(StatusClock.GetUtcNow().UtcDateTime).Open);
+                        asks = lifecycleState == ActivityClassifier.NeedsInput && (_lastAsk is not null || CardAsksLocked(StatusClock.GetUtcNow().UtcDateTime));
                         ReportLifecycleLocked(lifecycleState, "hook:beagle-state", s.Evidence, DateTime.UtcNow);
                         statusChanged = true;
                     }
@@ -2038,7 +2070,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     // In doubt it is another one: what was printed between the two is not known here.
                     asks = report.State == ProgramStatusProtocol.Blocked
                         && (_programStatus.Snapshot.Any(known => known.Record.State == ProgramStatusProtocol.Blocked)
-                            || UserWaitLocked(StatusClock.GetUtcNow().UtcDateTime).Open);
+                            || CardAsksLocked(StatusClock.GetUtcNow().UtcDateTime));
                     statusChanged = _programStatus.Apply(report, StatusClock.GetUtcNow().UtcDateTime);
                     break;
                 case OscSignals.PromptStart:
@@ -3038,8 +3070,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private bool OnlyACardAsks()
     {
         lock (_activityLock)
-            return UserWaitLocked(StatusClock.GetUtcNow().UtcDateTime).Open && _lastAsk is null
-                && SpokenLocked(_pump.LastOutputAt, settle: false).Verdict?.State != ActivityClassifier.NeedsInput;
+            return CardAsksLocked(StatusClock.GetUtcNow().UtcDateTime) && !HasStatedAskLocked();
     }
 
     private bool AsksUnreported()
