@@ -23,9 +23,10 @@ service, and a copy that runs goes on as it was until `bctl service restart`.
 ## In the window
 
 All services of the hosts the window is connected to are one grey line at the bottom of the dock: `Background · 14 running`.
+While there is no dock on screen, the line is in the status bar.
 There is no ring, motion or clock while they are well. The line opens the list: what each says it is doing (or its state),
-when it last started, **Restart** and **Stop**, or **Start** for one you stopped. A service that an outside supervisor
-restarts has no buttons, because that supervisor starts and stops it.
+when it last started, **Show** for its terminal, **Restart** and **Stop**, or **Start** for one you stopped. A service that an outside supervisor
+restarts has only **Show**, because that supervisor starts and stops it.
 
 A service that keeps crashing, reports an error or waits for you is an entry under **Needs you** in the Inbox, like
 anything else that needs you.

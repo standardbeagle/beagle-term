@@ -42,6 +42,7 @@
   import { fileTreeReveal } from '$lib/stores/file-tree-reveal.svelte';
   import { installLinkHandling } from '$lib/stores/link-open.svelte';
   import DockSidebar from '$lib/components/DockSidebar.svelte';
+  import ServicesLine from '$lib/components/ServicesLine.svelte';
   import ProcessDragGhost from '$lib/components/ProcessDragGhost.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
   import { createEndedLeave } from '$lib/stores/ended-leave';
@@ -1382,6 +1383,8 @@
       <AgentSummary desktops={desktopStore.desktops} activeDesktopId={desktopStore.activeDesktopId} onOpen={openGoto} />
       <!-- The running build and what is coming: the app's update state, and a deploy pipeline's when one is set up. -->
       <BuildChip />
+      <!-- The dock's line of services, while there is no dock to hold it. -->
+      {#if !dockStore.drawn}<ServicesLine bar />{/if}
       <!-- The panels the bar used to carry, one click away. Settings and leaving are on the app menu (≡, rail). -->
       {#if dockStore.visible && dockStore.hiddenDocked.count > 0}
         {@const h = dockStore.hiddenDocked}

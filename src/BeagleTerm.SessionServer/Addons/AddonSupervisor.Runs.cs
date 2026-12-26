@@ -170,7 +170,9 @@ internal sealed partial class AddonSupervisor
             _ => AddonStates.Running,
         };
         rt.RetryAt = rt.State == AddonStates.Backoff && s?.RestartAt is { } at && at > _time.GetUtcNow() ? at : null;
-        rt.StartedAt = run.StartedAt;
+        // One run holds every copy tman starts; it does not say when it started this one, which was soon after the last had ended.
+        rt.Restarted = rt.State == AddonStates.Running && s?.LastExitAt > run.StartedAt;
+        rt.StartedAt = rt.Restarted ? s!.LastExitAt : run.StartedAt;
         rt.RunCrashes = s?.Crashes;
         ForgetNoWord(rt);
         if (s is { LastExitAt: { } when } && when != rt.Record.LastErrorAt)

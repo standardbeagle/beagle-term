@@ -615,8 +615,12 @@ public sealed class ServiceUnderTmanTests : IDisposable
         _host.Words[id] = Says("the token was refused");
         await PassAsync(s);
         Assert.Equal(1, Raised);
+        _time.Advance(TimeSpan.FromMinutes(1));
         _tman.Set("r1", r => r with { Supervised = new SupervisedRun("running", null, 1, _time.GetUtcNow(), 1, null) });
-        Assert.Null((await PassAsync(s)).Says);
+        var next = await PassAsync(s);
+        Assert.Null(next.Says);
+        Assert.True(next.Restarted);
+        Assert.Equal(_time.GetUtcNow(), next.StartedAt);
         _host.Words[id] = Says("no disk"); // the new copy's own
         Assert.Equal("no disk", (await PassAsync(s)).Says!.Msg);
     }
