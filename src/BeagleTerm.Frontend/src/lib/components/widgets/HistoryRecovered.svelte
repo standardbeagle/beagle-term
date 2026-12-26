@@ -38,7 +38,7 @@
 {#if note}
   <div class="recovered" role={isPending(note) || note.kept || note.saved.length ? 'alert' : 'status'}>
     <span>{recoveredText(note)}</span>
-    <button type="button" onclick={close}>Close</button>
+    <button type="button" data-panel-close onclick={close}>Close</button>
   </div>
 {/if}
 
