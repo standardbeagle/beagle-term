@@ -2525,7 +2525,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             if (!_answeredQuestions.Take(name)) return null;
         }
-        if (!_pump.TakesReply(name)) return null; // the daemon has answered it (TerminalQuestions)
+        if (_pump.ReplyTo(name) is not { } reply) return null; // the daemon has answered it (TerminalQuestions)
+        if (reply != name.Text) base64Data = Convert.ToBase64String(Encoding.ASCII.GetBytes(reply));
         var written = false;
         try
         {

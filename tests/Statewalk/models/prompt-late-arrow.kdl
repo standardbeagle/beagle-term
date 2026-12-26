@@ -53,3 +53,23 @@ machine "Press" {
 }
 
 invariant "only-what-was-pressed" "count(Press, ChoseAnother) == 0"
+
+variant "unprotected" expect="only-what-was-pressed" description="a press beside an unread arrow is typed" {
+    add "Arrow.asksAgain" {
+        requires "second is Unsent" bound=#true
+    }
+    remove "Press.refused"
+    add "Press" {
+        state "Typed" observe="the Enter waits behind the arrow; the window was told that it was sent"
+        action "typed" environment=#true description="the user presses the first choice while the arrow is unread: the Enter is typed" {
+            move from="Unsent" to="Typed"
+            roles "daemon"
+            requires "arrow is Unread" bound=#true
+        }
+        action "heard" environment=#true description="the program reads the Enter after the arrow" {
+            move from="Typed" to="ChoseAnother"
+            roles "daemon"
+            requires "arrow is Read" bound=#true
+        }
+    }
+}

@@ -75,3 +75,8 @@ machine "Entry" {
 }
 
 invariant "a-press-shows-the-question" "(e is Pressed and q is Waiting) => c is OnTheQuestion"
+
+variant "unprotected" expect="a-press-shows-the-question" description="the press brings the terminal forward alone, as it did" {
+    remove "Entry.pressedWhileItAsks" "effect" instance="c" from="Closed"
+    remove "Entry.pressedWhileItAsks" "effect" instance="c" from="OnAnotherCard"
+}

@@ -99,3 +99,19 @@ invariant "still-once-seen" "not (p is Open and m is Moving)"
 invariant "no-mark-afterwards" "not (q is Settled and (m is Moving or m is Still))"
 invariant "listed-until-dealt-with" "not (q is Waiting and n is Gone)"
 invariant "half-filled-answers-stay" "not (d is Lost)"
+
+variant "unprotected" expect="marked-until-dealt-with" description="opening a question takes the mark off, as it did" {
+    change "Panel.opens" "effect" instance="m" from="Moving" to="Off"
+}
+
+variant "draft" expect="half-filled-answers-stay" description="closing the panel throws away what was filled in, as it did" {
+    add "Panel.closes" {
+        effect instance="d" from="Written" to="Lost"
+    }
+}
+
+variant "list" expect="listed-until-dealt-with" description="opening a question takes it off Needs you, as it did" {
+    add "Panel.opens" {
+        effect instance="n" from="Listed" to="Gone"
+    }
+}

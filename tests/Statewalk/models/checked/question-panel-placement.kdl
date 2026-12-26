@@ -176,3 +176,44 @@ invariant "no-jump-under-the-pointer" "(h is OnTheSideEdge => p is Side) and (h 
 invariant "wide-means-side" "(h is Free and r is Wide) => not (p is Top)"
 invariant "narrow-means-top" "(h is Free and r is Narrow) => not (p is Side)"
 invariant "opens-where-the-room-puts-it" "s is AsOpened => (not (r is NearlyWide and p is Top) and not (r is NearlyNarrow and p is Side))"
+
+variant "unprotected" expect="narrow-means-top wide-means-side" description="letting go of the handle decides nothing" {
+    remove "Handle.letsGoInAWideRoom" "effect" instance="p" from="Top"
+    remove "Handle.letsGoInANarrowRoom" "effect" instance="p" from="Side"
+}
+
+variant "moves-while-held" expect="no-jump-under-the-pointer" description="the panel follows the room during a drag" {
+    add "Room.widensWhileHeld" {
+        effect instance="p" from="Top" to="Side"
+    }
+    add "Room.narrowsWhileHeld" {
+        effect instance="p" from="Side" to="Top"
+    }
+}
+
+variant "opens-where-it-was" expect="opens-where-the-room-puts-it" description="a panel opens where the margin last held it" {
+    change "Panel.opensAtTheSide" {
+        description "a question is opened in a wide room"
+    }
+    remove "Panel.opensAtTheSide" "move" from="Closed"
+    change "Panel.opensAtTheSide" "requires" from="r is Wide or r is NearlyWide" to="r is Wide"
+    change "Panel.opensOnTop" {
+        description "a question is opened in a narrow room"
+    }
+    remove "Panel.opensOnTop" "move" from="ClosedOnTop"
+    change "Panel.opensOnTop" "requires" from="r is Narrow or r is NearlyNarrow" to="r is Narrow"
+    add "Panel" {
+        action "opensAtTheSideAgain" description="a question is opened where the last one was" {
+            move from="Closed" to="Side"
+            roles "user"
+            requires "not (r is Narrow)" bound=#true
+            effect instance="s" from="Changed" to="AsOpened"
+        }
+        action "opensOnTopAgain" description="a question is opened where the last one was" {
+            move from="ClosedOnTop" to="Top"
+            roles "user"
+            requires "not (r is Wide)" bound=#true
+            effect instance="s" from="Changed" to="AsOpened"
+        }
+    }
+}
