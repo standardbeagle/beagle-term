@@ -5,6 +5,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace BeagleTerm.Tests.Sessions;
@@ -12,10 +13,12 @@ namespace BeagleTerm.Tests.Sessions;
 /// <summary>
 /// The heartbeat of a request in flight. Nearly every request ends before the first tick, so ending it early must
 /// cost nothing: it used to be an exception thrown and caught, a dozen a second on an idle daemon with a window.
+/// The ticks run on a clock the tests advance, so a stalled machine cannot make a short request a slow one.
 /// </summary>
 public sealed class RequestProgressTests
 {
     private static readonly AsyncLocal<bool> s_mine = new();
+    private readonly FakeTimeProvider _clock = new();
 
     private static (ServerClient Client, MemoryStream Sent) Client()
     {
@@ -36,7 +39,7 @@ public sealed class RequestProgressTests
         try
         {
             for (var i = 0; i < 20; i++)
-                await using (RequestProgress.Begin(client, Request(i), CancellationToken.None)) await Task.Yield();
+                await using (RequestProgress.Begin(client, Request(i), CancellationToken.None, _clock)) await Task.Yield();
         }
         finally { AppDomain.CurrentDomain.FirstChanceException -= Note; }
 
@@ -48,14 +51,18 @@ public sealed class RequestProgressTests
     public async Task ASlowRequest_StillTicks_AndStopsWhenItEnds()
     {
         var (client, sent) = Client();
-        await using (RequestProgress.Begin(client, Request(7), CancellationToken.None))
+        await using (RequestProgress.Begin(client, Request(7), CancellationToken.None, _clock))
+        {
+            _clock.Advance(TimeSpan.FromSeconds(1));
             await EventWaiters.WaitForConditionAsync(() => sent.Length > 0, TestTimeouts.Hang);
+        }
 
         var after = sent.Length;
         using var line = JsonDocument.Parse(Encoding.UTF8.GetString(sent.ToArray()).Split('\n')[0]);
         Assert.Equal("$/progress", line.RootElement.GetProperty("method").GetString());
         Assert.Equal(7, line.RootElement.GetProperty("params").GetProperty("id").GetInt32());
-        await Task.Delay(50);
+        _clock.Advance(TimeSpan.FromSeconds(10));
+        await Task.Delay(50); // give a (wrongly) due tick the chance to land
         Assert.Equal(after, sent.Length);
     }
 
