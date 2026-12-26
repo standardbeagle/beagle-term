@@ -503,7 +503,7 @@
       kind: asking ? 'question' : 'update',
       inText: isTextField(active),
       onOption,
-      dismissible: !!live
+      dismissible: !!live && !errandWaits(live)
     });
     if (!action) return;
     if (hold.blocksKey(event, action.type, onOption)) {

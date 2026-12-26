@@ -1437,7 +1437,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       });
       if (stoppedStore) return null;
       setRow(key, null);
-      if (outcome.ok && Array.isArray(outcome.value.ids) && outcome.value.ids.includes(p.id)) dropDismissed([p.id]);
+      if (outcome.ok && Array.isArray(outcome.value.ids) && outcome.value.ids.includes(p.id)) dropDismissed([p]);
       flushSync();
       return outcome.ok ? null : outcome.error.message;
     },
@@ -1447,7 +1447,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       const outcome = await transport.request<{ ids?: unknown }>('post:dismiss', { ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}), ids: [p.id] });
       if (stoppedStore) return null;
       // Not taken: another was posted in its place, and waits.
-      if (outcome.ok && Array.isArray(outcome.value.ids) && outcome.value.ids.includes(p.id)) dropDismissed([p.id]);
+      if (outcome.ok && Array.isArray(outcome.value.ids) && outcome.value.ids.includes(p.id)) dropDismissed([p]);
       flushSync();
       return outcome.ok ? null : outcome.error.message;
     },

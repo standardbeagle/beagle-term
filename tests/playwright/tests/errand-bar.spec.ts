@@ -108,6 +108,9 @@ test('what only the user can do elsewhere stands in one line until it is done', 
   // Read again it is still there, on both. The terminal goes to the dock first: in front, it stands where the command line is.
   await page.locator('.desktop-content:not(.hidden)').getByRole('button', { name: 'Close (keeps running on the dock)' }).click();
   await expect(textarea(page)).toBeVisible();
+  await phone.getByTestId('mobile-tab-projects').tap();
+  await expect(phone.getByTestId('mobile-plan').getByTestId('errand')).toBeVisible({ timeout: 20_000 });
+  await shoot('projects');
   await load();
   await phone.reload();
   await expect(line(page, SIGN_IN)).toBeVisible({ timeout: 30_000 });

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parsePost, type Post } from '$lib/stores/post-model';
+import { asRead, parsePost, type Post } from '$lib/stores/post-model';
 import { askingPostsOf } from '$lib/utils/post-placement';
 import {
   buildMobileInbox,
@@ -475,5 +475,25 @@ describe('a project’s messages (the project sheet)', () => {
     expect(unreadNotices(rowsOf(before))).toHaveLength(1);
     expect(rowsOf(after).map((r) => r.section)).toEqual(['notice']);
     expect(unreadNotices(rowsOf(after))).toHaveLength(0);
+  });
+});
+
+describe('what only the user can do elsewhere', () => {
+  const errand = (over: Record<string, unknown> = {}) => post({
+    kind: 'action', demand: 'blocked', title: 'Sign in', needsYou: true, snoozable: true,
+    errand: { url: 'https://example.com/sign-in', state: 'waiting', until: null, watched: false, said: null }, ...over
+  });
+  const ended = act({ processId: 'p-claude', outcome: { kind: 'asked', at: NOW, said: 'Which port?' } });
+  const needs = (p: Post) => buildMobileInbox({ posts: [p], activity: [ended], hosts: [], now: NOW }).needs.map((r) => r.kind).sort();
+
+  it('leaves its terminal\'s own question listed, put off or not', () => {
+    expect(needs(errand())).toEqual(['outcome', 'post']);
+    expect(needs(errand({ needsYou: false, snoozedUntil: iso(-3_600_000) }))).toEqual(['outcome']);
+  });
+
+  it('is only read by "Mark read" while it waits', () => {
+    expect(asRead(errand(), iso(0), true)).toMatchObject({ needsYou: true, cleared: false, readAt: iso(0) });
+    const over = errand({ errand: { url: 'https://example.com/sign-in', state: 'failed', until: null, watched: false, said: null } });
+    expect(asRead(over, iso(0), true)).toMatchObject({ needsYou: false, cleared: true });
   });
 });

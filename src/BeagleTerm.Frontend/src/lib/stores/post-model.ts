@@ -98,13 +98,15 @@ function waitOfOldDaemon(r: Record<string, unknown>): PostWait {
 /**
  * This client's own act, shown before the daemon confirms it: opened, or with `clear` taken off the user's lists. Read, it still
  * waits; it only stops being new, and one that asks something stays listed (the daemon's `PostStore.Cleared`), as does an add-on
- * that does not work.
+ * that does not work. What waits to be done elsewhere is only read.
  */
-export const asRead = <P extends Post>(p: P, at: string, clear = false): P =>
-  ({
+export const asRead = <P extends Post>(p: P, at: string, cleared = false): P => {
+  const clear = cleared && !errandWaits(p);
+  return {
     ...p, readAt: p.readAt ?? at, cleared: p.cleared || clear || !(needsUser(p) || stillBroken(p)), waits: p.waits === 'new' ? 'seen' : p.waits,
     ...(clear ? { needsYou: false, snoozedUntil: null } : {})
-  });
+  };
+};
 
 /** The user's own snooze (`until`, ISO) or its end (null), shown before the daemon confirms it (`PostStore.Snooze`). */
 export const asSnoozed = <P extends Post>(p: P, until: string | null, at: string): P => {

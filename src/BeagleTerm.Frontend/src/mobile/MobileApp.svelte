@@ -417,8 +417,8 @@
         done={(p) => store!.errandDone(p)} dismiss={(p) => store!.errandDismiss(p)} snooze={(p, until) => store!.snooze(p, until)} />
     {/if}
   {/snippet}
-  <!-- An open terminal or chat covers this page, and has the line itself. -->
-  {#if !opened && !openedChat}{@render waitsForYou()}{/if}
+  <!-- An open terminal, chat or project page covers this one, and has the line itself. -->
+  {#if !opened && !openedChat && !planView.isOpen}{@render waitsForYou()}{/if}
   <!-- A terminal covers this screen and shows the line itself: twice, it would be read out twice. -->
   {#if !opened}<PhonePageLine />{/if}
   <main class="scroll" bind:this={scrollEl} use:pullToRefresh={{ onRefresh: refresh, onPull: (distance, phase) => (pull = { distance, phase }) }}>
@@ -509,7 +509,7 @@
 
   {#if store && transport && planView.isOpen}
     {#await loadPlanScreen() then { default: PlanScreen }}
-      <PlanScreen places={store} {transport} offline={store.link === 'disconnected'} {showRow} {showMessages} />
+      <PlanScreen places={store} {transport} above={opened || openedChat ? undefined : waitsForYou} offline={store.link === 'disconnected'} {showRow} {showMessages} />
     {:catch}
       <section class="gate over" data-testid="mobile-plan-failed">
         <h2>The project pages did not load</h2>

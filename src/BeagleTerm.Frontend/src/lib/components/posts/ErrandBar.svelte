@@ -79,12 +79,14 @@
   {#if refused[p.id]}<span class="refused" role="alert" data-testid="errand-refused">{refused[p.id]}</span>{/if}
 {/snippet}
 
+<!-- Always there: a region that comes with its words is often not read out. -->
+<span class="visually-hidden" role="status">{errands.length === 0 ? '' : many ? count : `Waits for you: ${noticeHeadline(errands[0])}`}</span>
 {#if errands.length}
   <section class="errands" class:touch aria-label="Waits for you" data-testid="errand-bar" data-count={errands.length}>
     {#if many}
       <div class="line" class:ended={ended === errands.length}>
         <span class="mark" aria-hidden="true">{ended === errands.length ? '!' : '●'}</span>
-        <span class="what" role="status">
+        <span class="what">
           <span class="title" data-testid="errand-count">{count}</span>
           <span class="when">{errandWhen(errands[0], now)}</span>
         </span>

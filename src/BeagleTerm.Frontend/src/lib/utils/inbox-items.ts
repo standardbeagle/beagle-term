@@ -268,6 +268,8 @@ export interface InboxProjectNotice {
   kind: 'update' | 'answer' | 'action';
   /** Where the poster's demand files it (`postSection`); null: not in the Inbox (ambient). Absent: from kind. */
   section?: 'needs' | 'review' | null;
+  /** It waits to be done elsewhere (`errandWaits`): it cannot be cleared. */
+  stands?: boolean;
   title: string;
   /** How bad its poster says it is; an `error` is drawn as a failure, never with the done tick. */
   severity?: 'info' | 'warning' | 'error';
@@ -694,7 +696,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       since: n.since,
       act: open,
       open,
-      clear: { act: 'read-notice', windowKey: n.windowKey, noticeId: n.id }
+      ...(n.stands ? {} : { clear: { act: 'read-notice', windowKey: n.windowKey, noticeId: n.id } as InboxAct })
     });
   }
 
