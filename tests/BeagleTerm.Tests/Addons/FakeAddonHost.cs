@@ -42,10 +42,13 @@ internal sealed class FakeAddonHost(FakeTimeProvider time) : IAddonHost
         tcs?.TrySetResult(new AddonExit(code, tail));
     }
 
+    /// <summary>A second tag on a process.</summary>
+    public (string ProcessId, string Tag)? AlsoTagged;
+
     public IReadOnlyList<AddonProcess> Tagged(string tag)
     {
         lock (_live)
-            return _live.Where(kv => kv.Value.Tag == tag).OrderBy(kv => kv.Value.StartedAt)
+            return _live.Where(kv => kv.Value.Tag == tag || AlsoTagged == (kv.Key, tag)).OrderBy(kv => kv.Value.StartedAt)
                 .Select(kv => new AddonProcess(kv.Key, kv.Value.StartedAt)).ToList();
     }
 
@@ -66,12 +69,22 @@ internal sealed class FakeAddonHost(FakeTimeProvider time) : IAddonHost
     public void AddedOutside(string name, string commandLine) => Outside.Add(name);
 
     public Task<string> SpawnAsync(string name, string program, string[] args, string? cwd, string tag, AddonBooking? booking,
-        IReadOnlyList<string> secrets, CancellationToken ct)
+        IReadOnlyList<string> secrets, CancellationToken ct, bool once = false)
     {
         Folders.Add(cwd);
+        if (Slow is { } slow)
+        {
+            // As AddonStarts: the start goes on, and is the answer once it has one and its process runs, or it may run only once.
+            if (slow.Length == 0) throw new AddonStartDeferred("no answer", underWay: true);
+            Slow = null;
+            if (once || Tagged(tag).Any(p => p.ProcessId == slow)) return Task.FromResult(slow);
+        }
         if (SpawnGate is { } gate) return gate.Task.ContinueWith(_ => Spawn(name, program, args, tag, booking, secrets), TaskScheduler.Default);
         return Task.FromResult(Spawn(name, program, args, tag, booking, secrets));
     }
+
+    /// <summary>A start nobody waited for: empty while it goes on, then the process it came to.</summary>
+    public string? Slow;
 
     /// <summary>Holds a start open until it is set.</summary>
     public TaskCompletionSource? SpawnGate;

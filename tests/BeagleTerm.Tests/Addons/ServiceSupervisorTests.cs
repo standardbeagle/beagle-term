@@ -226,6 +226,128 @@ public sealed class ServiceSupervisorTests : IDisposable
     }
 
     [Fact]
+    public async Task Taking_it_over_from_an_outside_supervisor_starts_a_copy_of_our_own()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane() with { Outside = true }, replace: false);
+        var theirs = _host.Live(SupervisedKind.OutsideTag("lane"));
+        Assert.Equal(theirs, (await ViewAsync(s)).ProcessId);
+        var view = await s.AddAsync(Lane(), replace: true);
+        Assert.Equal((AddonStates.Running, _host.Spawns.Single().ProcessId), (view.State, view.ProcessId));
+        Assert.NotEqual(theirs, view.ProcessId);
+        Assert.Empty(_host.Stopped);
+    }
+
+    [Theory]
+    [InlineData(RestartRules.Always)]
+    [InlineData(RestartRules.Never)]
+    public async Task Changed_to_never_while_it_runs_it_is_not_run_again_after_a_reboot(string before)
+    {
+        using (var s = NewServer())
+        {
+            await s.AddAsync(Lane(before), replace: false);
+            await s.AddAsync(Lane(RestartRules.Never) with { MemoryMb = 128 }, replace: true);
+        }
+        _host.Exit(_host.Spawns.Single().ProcessId, null, null);
+        using var next = NewServer();
+        await next.ReconcileAsync();
+        Assert.Equal(AddonStates.Ended, (await ViewAsync(next)).State);
+        Assert.Single(_host.Spawns);
+    }
+
+    [Fact]
+    public async Task Never_with_a_slow_start_that_came_and_went_is_not_started_again()
+    {
+        _host.Slow = "";
+        using var s = NewServer();
+        Assert.Equal(AddonStates.Waiting, (await s.AddAsync(Lane(RestartRules.Never), replace: false)).State);
+        // It starts after all, and is done before anybody looks.
+        _host.Slow = _host.Live("service:lane");
+        _host.Exit(_host.Slow, 0, null);
+        _time.Advance(AddonRules.DrainRetry);
+        await s.ReconcileAsync();
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+        while (s.PendingExitsForTests == 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the exit was not seen");
+            await Task.Delay(10);
+        }
+        await s.ReconcileAsync();
+        Assert.Equal(AddonStates.Ended, (await ViewAsync(s)).State);
+        Assert.Empty(_host.Spawns);
+        Assert.Equal(0, Raised);
+    }
+
+    [Fact]
+    public async Task Never_is_not_started_while_that_it_ran_cannot_be_written_down()
+    {
+        var state = Path.Combine(_dir.Path, "services-state.json");
+        Directory.CreateDirectory(state); // a write to it fails
+        using var s = NewServer();
+        Assert.Equal(AddonStates.Waiting, (await s.AddAsync(Lane(RestartRules.Never), replace: false)).State);
+        Assert.Empty(_host.Spawns);
+        Directory.Delete(state);
+        _time.Advance(AddonRules.DrainRetry);
+        await s.ReconcileAsync();
+        Assert.Equal(AddonStates.Running, (await ViewAsync(s)).State);
+    }
+
+    [Fact]
+    public async Task Never_is_not_started_by_a_server_that_cannot_read_what_ran()
+    {
+        using (var s = NewServer()) await s.AddAsync(Lane(RestartRules.Never), replace: false);
+        _host.Exit(_host.Spawns.Single().ProcessId, null, null);
+        await File.WriteAllTextAsync(Path.Combine(_dir.Path, "services-state.json"), "{ torn");
+        using var next = NewServer();
+        await next.ReconcileAsync();
+        Assert.Equal(AddonStates.Ended, (await ViewAsync(next)).State);
+        Assert.Single(_host.Spawns);
+        // One declared from now on is new, whatever became of the old records.
+        Assert.Equal(AddonStates.Running, (await next.AddAsync(Lane(RestartRules.Never) with { Name = "other" }, replace: false)).State);
+    }
+
+    [Fact]
+    public async Task The_end_of_ours_is_not_charged_to_an_outside_one_shown_in_the_same_terminal()
+    {
+        using var s = NewServer();
+        await s.AddAsync(new AddonEntry("a-theirs", "watcher", [], Outside: true), replace: false);
+        var ours = (await s.AddAsync(Lane(), replace: false)).ProcessId!;
+        _host.AlsoTagged = (ours, SupervisedKind.OutsideTag("a-theirs"));
+        Assert.All((await s.ListAsync()).Addons, a => Assert.Equal(ours, a.ProcessId));
+        _host.Exit(ours, 1, null);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+        while (s.PendingExitsForTests == 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the exit was not seen");
+            await Task.Delay(10);
+        }
+        await s.ReconcileAsync();
+        var states = (await s.ListAsync()).Addons.ToDictionary(a => a.Name, a => a.State);
+        Assert.Equal((AddonStates.Ended, AddonStates.Backoff), (states["a-theirs"], states["lane"]));
+    }
+
+    [Fact]
+    public async Task One_that_ended_and_was_removed_while_no_server_ran_starts_when_it_is_declared_again()
+    {
+        using (var s = NewServer())
+        {
+            await s.AddAsync(Lane(RestartRules.Never), replace: false);
+            await EndsAsync(s, 0);
+        }
+        File.Delete(ConfigPath);
+        using var next = NewServer();
+        await next.ReconcileAsync();
+        Assert.Equal(AddonStates.Running, (await next.AddAsync(Lane(RestartRules.Never), replace: false)).State);
+    }
+
+    [Fact]
+    public void A_name_has_no_newline_at_its_end()
+    {
+        Assert.True(SupervisedKind.Service.IsValidName("lane"));
+        Assert.False(SupervisedKind.Service.IsValidName("lane\n"));
+    }
+
+    [Fact]
     public void The_file_says_everything_a_service_is_and_holds_one_it_cannot_read()
     {
         AddonEntry[] entries =

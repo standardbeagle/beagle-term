@@ -719,6 +719,7 @@ internal sealed partial class FleetAllocations : IDisposable
     /// </summary>
     internal const string ServerCores = "0.05";
     internal const string ServerMemMb = "64";
+    internal const string NoLimit = "3650d";
 
     /// <summary>
     /// A launcher-started command (op start, a template run, a Checks rerun) as it runs under tman:
@@ -744,6 +745,9 @@ internal sealed partial class FleetAllocations : IDisposable
         if (FleetHolds.Word(token) is { } t) { wrapped.Add("--label"); wrapped.Add("btop=" + t); }
         if (longLived)
         {
+            // What the supervisor keeps running has no end and may be silent for days. Unsaid, tman ends a run that is quiet for
+            // 30 minutes, or at the time limit the .tman.kdl of its folder sets for builds; it has no word for "no limit".
+            if (service is not null) wrapped.AddRange(["--max-time", NoLimit, "--stall", NoLimit]);
             // Never ends, idle most of its life (LaunchBooking): booked like a hold, at a floor tman raises from what it measures.
             if (caps.RunService) wrapped.Add("--service");
             if (caps.RunSize)
