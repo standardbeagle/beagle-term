@@ -106,6 +106,10 @@ function createHostLinks() {
     get(hostKey: string): HostLink | undefined {
       return links.get(hostKey);
     },
+    /** Whether the window has no connection to a host now; a tab there is not needed. This computer's own daemon keeps what is given, so it is never away. */
+    isAway(hostKey: string): boolean {
+      return hostKey !== 'local' && !links.has(hostKey);
+    },
     /** The id to ask a host's daemon through: its link, else a session manager there. Undefined when neither is here. */
     routeTo(hostKey: string): string | undefined {
       return links.get(hostKey)?.sessionManagerId ?? this.managerOn(hostKey);

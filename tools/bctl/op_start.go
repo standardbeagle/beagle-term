@@ -249,7 +249,7 @@ func cmdOpStart(args []string, host string) {
 	defer client.Close()
 
 	opID, processID, err := startSpawn(client, spawnSpec{cwd: cwd, command: opts.command, template: opts.template,
-		task: opts.task, title: opts.title, env: reportEnv(opts.reportTo), endWithParent: opts.endWithParent, rerun: opts.rerun, once: opts.once, longLived: opts.longLived,
+		task: opts.task, title: opts.title, env: byAgent(reportEnv(opts.reportTo), inAgent()), endWithParent: opts.endWithParent, rerun: opts.rerun, once: opts.once, longLived: opts.longLived,
 		tags: opts.tags, secrets: opts.secrets})
 	if err != nil {
 		fatal(err.Error())

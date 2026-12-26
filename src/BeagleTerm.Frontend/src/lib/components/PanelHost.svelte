@@ -11,7 +11,7 @@
    */
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { resolvePanelView } from '$lib/stores/panel-views.svelte';
-  import { putBack, putBackRefusal } from '$lib/stores/pane-tab-peel';
+  import { isFromSidePanel, putBack, putBackRefusal } from '$lib/stores/pane-tab-peel';
   import TileMoveButton from './TileMoveButton.svelte';
   import { closeActFor } from '$lib/stores/process-close';
   import { dockStore } from '$lib/stores/dock.svelte';
@@ -19,6 +19,8 @@
   import { processHeaderName } from '$lib/stores/pane-header';
   import { processDrag } from '$lib/stores/process-drag-live';
   import SurfaceCard from './surfaces/SurfaceCard.svelte';
+  import PostCard from './posts/PostCard.svelte';
+  import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import WidgetPanelView from './widgets/WidgetPanelView.svelte';
 
   interface Props {
@@ -29,6 +31,12 @@
 
   const proc = $derived(desktopStore.desktops.flatMap((d) => d.processes).find((p) => p.id === processId));
   const view = $derived(proc?.command ? resolvePanelView(proc.command, desktopStore.desktops.map((d) => d.id)) : null);
+  /** Where a post's editor and viewer open; none where no manager is mounted (a unit test). */
+  const overlays = (() => {
+    try { return getOverlayManager(); } catch { return undefined; }
+  })();
+  const fromSide = $derived(isFromSidePanel(processId));
+  let refused = $state<string | null>(null);
   const refusal = $derived(proc ? putBackRefusal(processId) : 'This is not a panel.');
   const desktopId = $derived(desktopStore.desktops.find((d) => d.processes.some((p) => p.id === processId))?.id ?? null);
   function close() {
@@ -56,12 +64,12 @@
     }}>
     <span class="glyph" aria-hidden="true">{view?.kind === 'widget' ? '◫' : '▦'}</span>
     <span class="title">{view?.title ?? proc?.name ?? 'Panel'}</span>
-    <span class="from" data-testid="panel-host-from">{hostName
+    <span class="from" data-testid="panel-host-from">{hostName && !fromSide
       ? (hostDocked ? `· from ${hostName} (on the dock)` : `· from ${hostName}`)
       : ''}</span>
-    <button type="button" data-testid="panel-put-back" disabled={!!refusal}
-      title={refusal ?? `Make it a tab of ${hostName} again, beside its command line${hostDocked ? ` (brings ${hostName} back from the dock)` : ''}`}
-      onclick={() => putBack(processId)}>⇲ {hostDocked ? `Bring back ${hostName}` : `Back into ${hostName ?? 'its command'}`}</button>
+    <button type="button" class="back" data-testid="panel-put-back" disabled={!!refusal}
+      title={refusal ?? (fromSide ? 'Put it back into the side panel' : `Make it a tab of ${hostName} again, beside its command line${hostDocked ? ` (brings ${hostName} back from the dock)` : ''}`)}
+      onclick={() => putBack(processId)}>⇲ {fromSide ? 'Back to the side panel' : hostDocked ? `Bring back ${hostName}` : `Back into ${hostName ?? 'its command'}`}</button>
     <TileMoveButton {processId} />
     <button type="button" class="x" data-panel-close data-testid="panel-host-close" title="Close this panel"
       aria-label="Close this panel" onclick={close}>×</button>
@@ -69,8 +77,13 @@
   <div class="body">
     {#if view?.kind === 'surface'}
       <SurfaceCard surface={view.surface} fill />
+    {:else if view?.kind === 'post'}
+      {#if refused}<p class="refused" role="alert">{refused}</p>{/if}
+      {#key view.key}
+        <PostCard post={view.post} live={view.live} {overlays} onError={(why) => (refused = why)} onDismissed={close} />
+      {/key}
     {:else if view?.kind === 'widget'}
-      <WidgetPanelView desktopId={view.desktopId} panel={view.panel} fill />
+      {#key view.panel.id}<WidgetPanelView desktopId={view.desktopId} panel={view.panel} fill />{/key}
     {:else}
       <div class="missing" role="status" data-testid="panel-host-missing">
         {proc?.name ?? 'This panel'} is not listed by its program right now. It shows here again when it is; × closes it.
@@ -96,17 +109,19 @@
     padding: 0 6px 0 10px;
     border-bottom: 1px solid var(--border-color);
     background: var(--bg-secondary);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     color: var(--fg-muted);
     cursor: grab;
     touch-action: none;
   }
   .glyph {
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
+  /* One line at every width: where it came from gives way first, then the title, then the words of the way back; never Move or ×. */
   .title {
-    flex: none;
+    flex: 0 100 auto;
+    min-width: 48px;
     max-width: 50%;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -115,7 +130,7 @@
     font-weight: 600;
   }
   .from {
-    flex: 1 1 auto;
+    flex: 1 10000 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -128,13 +143,21 @@
     border-radius: 3px;
     padding: 1px 8px;
     font: inherit;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     cursor: pointer;
+    white-space: nowrap;
+  }
+  .bar .back {
+    flex: 0 1 auto;
+    min-width: 28px;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .bar .x {
+    flex: none;
     border: none;
     background: transparent;
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
     padding: 0 6px;
   }
   .bar button:disabled {
@@ -147,9 +170,15 @@
     display: flex;
     flex-direction: column;
   }
+  .refused {
+    margin: 0;
+    padding: 6px 12px;
+    color: var(--accent-red);
+    font-size: calc(12 * var(--px));
+  }
   .missing {
     padding: 12px;
     color: var(--fg-muted);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
   }
 </style>

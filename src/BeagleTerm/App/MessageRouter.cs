@@ -253,7 +253,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         {
             try
             {
-                await bridge.SendRequestAsync(method, _window.Into(new Dictionary<string, object?> { ["subscribe"] = true }))
+                await bridge.SendRequestAsync(method, _window.Into(new Dictionary<string, object?> { ["subscribe"] = true, ["pages"] = true }))
                     .WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)

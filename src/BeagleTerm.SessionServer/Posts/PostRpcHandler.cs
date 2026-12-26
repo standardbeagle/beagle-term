@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Pages;
 using BeagleTerm.SessionServer.ProgramQuestion;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.Terminal;
@@ -61,6 +62,9 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     private readonly ProjectRpcHandler _projects;
 
     internal PostStore Store { get; }
+
+    /// <summary>Pages sent in parts (<c>page.begin</c>): the surface handler's, once the daemon wires them together.</summary>
+    internal PageUploads Pages { get; set; } = new();
 
     /// <summary>
     /// The one answer path (<see cref="AnswerDelivery"/>), over the daemon's surface event queue. A handler built
@@ -306,6 +310,17 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var summary = request.GetStringParam("summary");
         var body = request.GetStringParam("body");
         var html = request.GetStringParam("html");
+        var pageUpload = request.GetStringParam("page");
+        if (pageUpload is not null)
+        {
+            if (html is not null) { await BadAsync(client, request, "Send html or page, not both", ct); return; }
+            (html, var pageRefused) = Pages.Finished(client.Id, pageUpload);
+            if (pageRefused is not null)
+            {
+                await RefuseAsync(client, request, pageRefused.Message, new { reason = pageRefused.Reason, maxPageBytes = PageUploads.MaxPageBytes }, ct);
+                return;
+            }
+        }
         if (!Kinds.Contains(kind)) { await BadAsync(client, request, "kind is update, answer or action", ct); return; }
         if (!Severities.Contains(severity)) { await BadAsync(client, request, "severity is info, warning or error", ct); return; }
         var scope = request.GetStringParam("scope");
@@ -329,9 +344,18 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         if (body is not null && html is not null) { await BadAsync(client, request, "Send body or html, not both", ct); return; }
         if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(body) && string.IsNullOrWhiteSpace(html))
         { await BadAsync(client, request, "A notice needs a title, a body or html", ct); return; }
-        if (Utf8(body) > MaxBodyBytes || Utf8(html) > MaxHtmlBytes)
+        if (Utf8(body) is var bodyBytes && bodyBytes > MaxBodyBytes)
         {
-            await RefuseAsync(client, request, "The notice is too large", new { reason = "too-large", maxBodyBytes = MaxBodyBytes, maxHtmlBytes = MaxHtmlBytes }, ct);
+            await RefuseAsync(client, request, $"The body is {PageUploads.Megabytes(bodyBytes)}; a notice's body holds up to {PageUploads.Megabytes(MaxBodyBytes)}. "
+                + "Keep the body to a few lines and send the rest as a page (--html-file, html_file).",
+                new { reason = "too-large", bytes = bodyBytes, limitBytes = MaxBodyBytes, maxBodyBytes = MaxBodyBytes, maxHtmlBytes = MaxHtmlBytes }, ct);
+            return;
+        }
+        if (pageUpload is null && Utf8(html) is var htmlBytes && htmlBytes > MaxHtmlBytes)
+        {
+            await RefuseAsync(client, request, $"The page is {PageUploads.Megabytes(htmlBytes)}; one request carries up to {PageUploads.Megabytes(MaxHtmlBytes)}. "
+                + $"Give the file instead (--html-file, html_file): it is sent in parts, up to {PageUploads.Megabytes(PageUploads.MaxPageBytes)}, pictures included.",
+                new { reason = "too-large", bytes = htmlBytes, limitBytes = MaxHtmlBytes, maxBodyBytes = MaxBodyBytes, maxHtmlBytes = MaxHtmlBytes, maxPageBytes = PageUploads.MaxPageBytes }, ct);
             return;
         }
         if ((body ?? html)?.Contains('\0') == true) { await BadAsync(client, request, "The body is invalid", ct); return; }
@@ -385,6 +409,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             return;
         }
         var replaced = before is not null;
+        Pages.Used(pageUpload);
         // Still replaced, for the programs that post under one key from a new process each time and name no owner yet. Said
         // to the poster and in the log, so they can be found before a key that is another's is refused.
         var anothers = before is { InQueue: true } && !NoticeOwner.Owns(before, pid, owner);
@@ -598,7 +623,9 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, "No such notice", new { reason = "not-found" }, ct);
             return;
         }
-        var wire = Store.Wire(post, withHtml: true);
+        // A window that fetches pages itself (page.read) is told which; the page does not come with the reply.
+        var light = request.GetParam("pages") is { ValueKind: System.Text.Json.JsonValueKind.True };
+        var wire = Store.Wire(post, withHtml: !light);
         await client.ReplyAsync(request, new { notice = wire, post = wire }, ct);
     }
 

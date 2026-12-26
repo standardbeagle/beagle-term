@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asksUser, asRead, isCurrent, type Post } from '$lib/stores/post-model';
+import { asksUser, putsQuestion, asRead, isCurrent, type Post } from '$lib/stores/post-model';
 import type { Surface } from '$lib/stores/surfaces.svelte';
 import type { AttentionItem, PlanHost } from '$lib/types/project-plan';
 import { nextEligible, type InboxEntry, type InboxItem, type InboxLists, type InboxSection } from './inbox-items';
@@ -246,6 +246,9 @@ describe('a message', () => {
   it('that asks nothing stays on the side panel\'s list of messages, read or not, until it is dismissed', () => {
     const crashed = post('n1', { question: null, title: 'The nightly crashed', from: by('t1') });
     expect(asksUser(crashed)).toBe(false);
+    // Its reply box makes it no question for the panel; one in plain words is, opened or not.
+    expect(putsQuestion({ ...crashed, answerable: true })).toBe(false);
+    expect(putsQuestion({ ...crashed, kind: 'update', title: 'Shall I merge it?', answerable: true, readAt: iso(AT) })).toBe(true);
     expect(isCurrent(crashed)).toBe(true);
     expect(isCurrent({ ...crashed, readAt: iso(AT) })).toBe(true);
     // Clear takes it off the Inbox, not off its project's messages.

@@ -23,6 +23,7 @@ import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows } from '../fixtures';
+import { openFromMarker } from '../fixtures/questions';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -92,7 +93,7 @@ const RACING_ACTION_MS = 1_000;
  */
 async function openQueue(p: Page): Promise<Locator | null> {
   const pill = p.getByTestId('questions-pill');
-  const queue = p.getByTestId('question-queue');
+  const queue = p.getByTestId('notice-column');
   for (let attempt = 0; attempt < 3; attempt++) {
     if (await queue.isVisible()) return queue;
     if ((await pill.count()) === 0) return null;
@@ -109,7 +110,7 @@ async function openQueue(p: Page): Promise<Locator | null> {
 
 /** Closes the queue if it is still up (it may have closed itself on the last question going). */
 async function closeQueue(queue: Locator): Promise<void> {
-  if (await queue.isVisible()) await queue.getByTestId('question-queue-close').click({ timeout: RACING_ACTION_MS }).catch(() => {});
+  if (await queue.isVisible()) await queue.getByTestId('notice-column-close').click({ timeout: RACING_ACTION_MS }).catch(() => {});
 }
 
 /**
@@ -120,16 +121,14 @@ async function closeQueue(queue: Locator): Promise<void> {
 async function findQuestion(p: Page, text: string): Promise<Locator | null> {
   const queue = await openQueue(p);
   if (!queue) return null;
-  // "All caught up" has no position: the last question went while the queue opened.
-  const position = await queue.getByTestId('question-queue-position').innerText({ timeout: RACING_ACTION_MS }).catch(() => null);
-  if (position === null) {
-    await closeQueue(queue);
-    return null;
-  }
-  const total = Number(/of (\d+)/.exec(position)?.[1] ?? '1');
-  for (let i = 0; i < total; i++) {
-    if ((await queue.innerText({ timeout: RACING_ACTION_MS })).includes(text)) return queue;
-    if (i < total - 1) await queue.getByRole('button', { name: 'Next question' }).click({ timeout: RACING_ACTION_MS }).catch(() => {});
+  const card = queue.locator('[data-testid="post-card"], [data-testid="notice-column-surface"]');
+  const shows = async () => (await card.innerText({ timeout: RACING_ACTION_MS }).catch(() => '')).includes(text);
+  if (await shows()) return queue;
+  // Not the one on screen: walk the panel's list, whose rows say only the titles.
+  const position = await queue.getByTestId('notice-column-count').innerText({ timeout: RACING_ACTION_MS }).catch(() => '');
+  for (let i = 1; i < Number(/of (\d+)/.exec(position)?.[1] ?? '1'); i++) {
+    await queue.getByTestId('notice-column-next').click({ timeout: RACING_ACTION_MS }).catch(() => {});
+    if (await shows()) return queue;
   }
   await closeQueue(queue);
   return null;
@@ -145,7 +144,8 @@ async function showHeld(p: Page): Promise<void> {
     await desk.focus();
     await p.keyboard.press('ArrowRight');
   }
-  const held = processTabs(p).filter({ hasNotText: 'PowerShell' }).first();
+  // The desktop's shell, the held terminal and the asker are all called PowerShell; the later ones are numbered.
+  const held = processTabs(p).filter({ hasText: '#2' });
   await expect(held).toBeVisible({ timeout: 10_000 });
   await held.click();
 }
@@ -154,9 +154,9 @@ async function showHeld(p: Page): Promise<void> {
 async function consentIn(p: Page): Promise<Locator> {
   const direct = p.locator(`${active} [data-testid^="surface-beagle-consent-"]`);
   const marker = p.locator(`${active} [data-testid="post-marker"]`);
-  await expect(direct.or(marker).first()).toBeVisible({ timeout: 30_000 });
+  await expect(direct.or(marker).first()).toBeAttached({ timeout: 30_000 });
   if ((await direct.count()) > 0) return direct.first();
-  await marker.first().click();
+  await openFromMarker(p, marker.first(), 'which you hold');
   const card = p.locator('[data-testid="post-card"]').filter({ hasText: 'which you hold' });
   await expect(card).toBeVisible({ timeout: 10_000 });
   return card;
@@ -225,7 +225,7 @@ test.describe('shared attention', () => {
       await inA!.getByRole('button', { name: 'Approve' }).click();
       // The queue moves on to any other waiting question (it closes only when none is left): close it, or it covers
       // the asker's terminal.
-      if (await inA!.isVisible()) await inA!.getByTestId('question-queue-close').click().catch(() => {});
+      if (await inA!.isVisible()) await inA!.getByTestId('notice-column-close').click().catch(() => {});
       const answeredAt = Date.now();
       await expect.poll(() => asks(windowB, ask1), { timeout: 20_000, message: 'answered in A, still asked in B' }).toBe(false);
       console.log(`[shared attention] window B cleared ${Date.now() - answeredAt}ms after the answer in A`);
@@ -236,6 +236,8 @@ test.describe('shared attention', () => {
       await expect.poll(() => readText(out1), { timeout: 60_000, message: 'the answer never reached bctl' }).toBe('approve');
 
       // ---- 2. answered on the phone ----------------------------------------------------------------
+      // Until the terminal no longer counts as asking, what is typed at it is kept back as meant for the question.
+      await expect(processTabs(page).filter({ hasText: 'needs you' })).toHaveCount(0, { timeout: 10_000 });
       const q2 = `sa2-${token}`;
       const out2 = join(dir, 'answer-2.txt');
       await typeIn(page, asker, `& $bc surface ask ${q2} 'Rotate the keys ${token}?' --title 'Keys ${token}' `

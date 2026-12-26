@@ -9,7 +9,7 @@ namespace BeagleTerm.Tests;
 /// <para>
 /// <c>DiagnosticLog</c> is a static logger that creates <c>debug-&lt;stamp&gt;-&lt;pid&gt;.log</c>
 /// on first use and prunes all but the newest ten. Every test that reached it — any handler, any
-/// transport — wrote a file into the user's REAL <c>%APPDATA%\BeagleTerm</c>, from every agent
+/// transport — wrote a file into the user's REAL log directory, from every agent
 /// worktree's test host, and those files then pushed the app's own logs out of the retention
 /// window. A <see cref="ModuleInitializerAttribute"/> runs before any test (and is exempt from the
 /// R1 hygiene rule for that reason); an explicitly-set value is respected. The variable name is

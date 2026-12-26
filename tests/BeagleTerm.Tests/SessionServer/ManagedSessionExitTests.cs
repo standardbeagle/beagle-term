@@ -86,6 +86,25 @@ public class ManagedSessionExitTests
     }
 
     /// <summary>
+    /// The program was collected just as its terminal is packed for a live upgrade, and its exit event is still on its way.
+    /// There is no pidfd to hand on then, so without the code the new daemon could only say "unknown".
+    /// </summary>
+    [Theory]
+    [InlineData(true, 4)]
+    [InlineData(false, null)] // the new daemon asks the pidfd; nothing is waited for here
+    public async Task AnExitNotHeardYet_IsHandedOverWithItsCode_WhenNobodyElseCanBeAsked(bool nobodyToAsk, int? handed)
+    {
+        var pty = new FakePty { Code = 4, ReaderStream = new NeverEndingStream(), SupportsCancellableRead = true };
+        using var session = new ManagedSession("s-packed", "sh", "sh", "/", pty);
+        session.StartReading();
+        Assert.True(await session.FreezeAsync(TestTimeouts.Hang), "the read did not stop");
+
+        pty.Exited = true;
+
+        Assert.Equal(handed, session.ExitCodeToHand(nobodyToAsk));
+    }
+
+    /// <summary>
     /// Output reached EOF while the child lived on, and the child exited later. Only the read loop
     /// ever reported, and it had ended with nothing to report — so no <c>session.exited</c>, no
     /// <c>ExitedAt</c>, and a session the reaper never collects.

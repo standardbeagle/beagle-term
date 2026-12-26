@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
 /**
- * The question panel moving between the side of the desktop's tiles and the top, over the REAL frame, panel,
+ * The question panel beside the desktop's tiles or as a sheet over them, over the REAL frame, panel,
  * card and stores. jsdom has no layout, so the area is what `size` says it is; the browser's own layout is
  * tests/playwright/tests/question-panel-placement.spec.ts.
  */
@@ -46,7 +46,10 @@ vi.mock('$lib/stores/rpc', async (orig) => ({
 import { mount, unmount, tick, flushSync, createRawSnippet } from 'svelte';
 import NoticeFrame from './NoticeFrame.svelte';
 import { notices } from '$lib/stores/posts.svelte';
-import { noticeColumn, NOTICE_COLUMN_MAX_WIDTH, NOTICE_COLUMN_MIN_HEIGHT, NOTICE_COLUMN_MIN_WIDTH } from '$lib/stores/notice-column.svelte';
+import { questionsStore } from '$lib/stores/questions.svelte';
+import { noticeColumn, NOTICE_COLUMN_MIN_WIDTH } from '$lib/stores/notice-column.svelte';
+import { desktopStore } from '$lib/stores/desktop.svelte';
+import { postTabKey } from '$lib/utils/pane-tabs';
 
 const PROJECT = 'origin:github.com/acme/app';
 const question = {
@@ -59,8 +62,6 @@ const question = {
 };
 
 let area = { width: 1500, height: 900 };
-/** How high the layout would draw the panel on top. */
-let panelHeight = 300;
 const observers = new Set<() => void>();
 let mounted: Record<string, unknown> | null = null;
 let host: HTMLElement;
@@ -102,11 +103,10 @@ beforeEach(async () => {
   Element.prototype.scrollIntoView = vi.fn();
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     const box = this.matches('[data-testid="notice-frame"]') ? area
-      : this.matches('[data-testid="notice-column"]') ? { width: area.width, height: noticeColumn.height ?? panelHeight } : { width: 0, height: 0 };
+      : this.matches('[data-testid="notice-column"]') ? { width: area.width, height: area.height } : { width: 0, height: 0 };
     return { ...box, x: 0, y: 0, top: 0, left: 0, right: box.width, bottom: box.height, toJSON: () => box } as DOMRect;
   });
   area = { width: 1500, height: 900 };
-  panelHeight = 300;
   notices.reset();
   noticeColumn.reset();
   mockTryRequest.mockReset();
@@ -116,23 +116,25 @@ beforeEach(async () => {
   host = document.body.appendChild(document.createElement('div'));
   mounted = mount(NoticeFrame, {
     target: host,
-    props: { desktopId: 'dA', children: createRawSnippet(() => ({ render: () => '<div data-testid="tiles"></div>' })) }
+    props: { children: createRawSnippet(() => ({ render: () => '<div class="desktop-content" data-testid="tiles"></div>' })) }
   });
-  noticeColumn.open('dA', notices.find('local', 'q1')!);
+  noticeColumn.open(notices.find('local', 'q1')!);
   await settle();
   mockSend.mockClear();
 });
 
-afterEach(() => {
+afterEach(async () => {
   if (mounted) unmount(mounted);
   mounted = null;
   host.remove();
+  // A drag swallows the click that ends it until the next task (pointer-drag.ts): not the next test's.
+  await new Promise((resolve) => setTimeout(resolve, 0));
   observers.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-describe('the question panel beside the tiles or above them', () => {
+describe('the question panel beside the tiles or over them', () => {
   it('moves with the area, and a half-written answer, focus and the tiles stay', async () => {
     expect(panel().dataset.placement).toBe('side');
     const before = { panel: panel(), reply: reply(), tiles: q('[data-testid="tiles"]') };
@@ -143,7 +145,7 @@ describe('the question panel beside the tiles or above them', () => {
     reply().setSelectionRange(3, 3);
     await settle();
 
-    for (const [width, height, placement] of [[700, 900, 'top'], [1500, 900, 'side'], [1200, 1800, 'top']] as const) {
+    for (const [width, height, placement] of [[500, 900, 'sheet'], [1500, 900, 'side'], [390, 1800, 'sheet']] as const) {
       await size(width, height);
       expect(frame().dataset.placement).toBe(placement);
       expect(panel().dataset.placement).toBe(placement);
@@ -165,7 +167,6 @@ describe('the question panel beside the tiles or above them', () => {
     expect(handle().getAttribute('aria-orientation')).toBe('vertical');
     expect(handle().getAttribute('aria-valuenow')).toBe('460');
     expect(panel().style.width).toBe('460px');
-    expect(panel().style.maxHeight).toBe('');
     key('ArrowLeft');
     expect(noticeColumn.width).toBe(476);
     key('ArrowRight', true);
@@ -173,70 +174,58 @@ describe('the question panel beside the tiles or above them', () => {
     key('ArrowDown');
     expect(noticeColumn.width).toBe(412);
     key('Home');
-    expect(noticeColumn.width).toBe(NOTICE_COLUMN_MAX_WIDTH);
+    expect(noticeColumn.width).toBe(1340);
     key('End');
     expect(noticeColumn.width).toBe(NOTICE_COLUMN_MIN_WIDTH);
-    expect(noticeColumn.height).toBeNull();
     down(900, 100);
     move(860, 300);
     up(860, 300);
     expect(noticeColumn.width).toBe(NOTICE_COLUMN_MIN_WIDTH + 40);
   });
 
-  it('on top: a horizontal separator, as high as its content until the user sizes it, arrows up and down', async () => {
-    await size(700, 1000);
-    expect(handle().getAttribute('aria-orientation')).toBe('horizontal');
-    expect(handle().getAttribute('aria-valuenow')).toBe('300');
-    expect(handle().getAttribute('aria-valuemax')).toBe('700');
-    expect(panel().style.width).toBe('');
-    expect(panel().style.height).toBe('');
-    expect(panel().style.maxHeight).toBe('600px');
-
+  it('fits its content until the user sizes it, and again after a double click', async () => {
     // A press that does not move chooses nothing.
-    down(100, 300);
-    up(100, 300);
-    expect(noticeColumn.height).toBeNull();
-
-    key('ArrowDown');
-    await settle();
-    expect(noticeColumn.height).toBe(316);
-    expect(panel().style.height).toBe('316px');
-    expect(panel().style.maxHeight).toBe('700px');
-    key('ArrowUp', true);
-    expect(noticeColumn.height).toBe(252);
-    key('ArrowLeft');
-    expect(noticeColumn.height).toBe(252);
-    key('Home');
-    expect(noticeColumn.height).toBe(700);
-    key('End');
-    expect(noticeColumn.height).toBe(NOTICE_COLUMN_MIN_HEIGHT);
-
-    down(100, 140);
-    move(400, 240);
-    expect(prefs().at(-1)).toEqual({ key: 'noticeColumn.height', value: String(NOTICE_COLUMN_MIN_HEIGHT) });
-    up(400, 240);
-    expect(prefs().at(-1)).toEqual({ key: 'noticeColumn.height', value: String(NOTICE_COLUMN_MIN_HEIGHT + 100) });
-    // The width is the side's, and is untouched.
-    expect(noticeColumn.width).toBe(460);
-
+    down(1040, 100);
+    up(1040, 100);
+    expect(noticeColumn.width).toBeNull();
+    down(1040, 100);
+    move(940, 100);
+    expect(prefs()).toEqual([]);
+    up(940, 100);
+    expect(prefs()).toEqual([{ key: 'noticeColumn.width', value: '560' }]);
     handle().dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     await settle();
-    expect(noticeColumn.height).toBeNull();
-    expect(panel().style.height).toBe('');
+    expect(noticeColumn.width).toBeNull();
+    expect(panel().style.width).toBe('460px');
+  });
+
+  it('while its edge is dragged the tiles keep their width, and have the rest once it is let go', async () => {
+    expect(frame().dataset.held).toBeUndefined();
+    down(1040, 100);
+    move(900, 100);
+    await settle();
+    expect(frame().dataset.held).toBe('true');
+    expect(panel().style.width).toBe('600px');
+    up(900, 100);
+    await settle();
+    expect(frame().dataset.held).toBeUndefined();
+  });
+
+  it('as a sheet it covers the area and has no edge to drag', async () => {
+    await size(390, 844);
+    expect(panel().dataset.placement).toBe('sheet');
+    expect(panel().style.width).toBe('');
+    expect(handle().hidden).toBe(true);
   });
 
   it('stays while the handle is held, and moves when it is let go', async () => {
     down(1040, 100);
     move(1000, 100);
-    await size(700, 900);
+    await size(500, 900);
     expect(panel().dataset.placement).toBe('side');
-    move(980, 100);
-    expect(noticeColumn.width).toBe(520);
-    up(980, 100);
+    up(1000, 100);
     await settle();
-    expect(panel().dataset.placement).toBe('top');
-    expect(noticeColumn.width).toBe(520);
-    expect(noticeColumn.height).toBeNull();
+    expect(panel().dataset.placement).toBe('sheet');
   });
 
   it('Esc abandons a drag: the size goes back and the panel stays open', async () => {
@@ -245,35 +234,35 @@ describe('the question panel beside the tiles or above them', () => {
     expect(noticeColumn.width).toBe(600);
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
     await settle();
-    expect(noticeColumn.width).toBe(460);
+    expect(noticeColumn.width).toBeNull();
     expect(prefs()).toEqual([]);
     expect(panel()).toBeTruthy();
   });
 
   it('closed during a drag, the next one opens where the area puts it', async () => {
     down(1040, 100);
-    await size(700, 900);
-    noticeColumn.close('dA');
+    await size(500, 900);
+    noticeColumn.close();
     await settle();
-    noticeColumn.open('dA', notices.find('local', 'q1')!);
+    noticeColumn.open(notices.find('local', 'q1')!);
     await settle();
-    expect(panel().dataset.placement).toBe('top');
+    expect(panel().dataset.placement).toBe('sheet');
   });
 
   it('closed where the margin held it, the next one opens where the area puts it, without a new measurement', async () => {
-    await size(1010, 900);
+    await size(620, 900);
     expect(panel().dataset.placement).toBe('side');
-    noticeColumn.close('dA');
+    noticeColumn.close();
     await settle();
-    noticeColumn.open('dA', notices.find('local', 'q1')!);
+    noticeColumn.open(notices.find('local', 'q1')!);
     await settle();
-    expect(panel().dataset.placement).toBe('top');
+    expect(panel().dataset.placement).toBe('sheet');
   });
 
   it('says it is all caught up in both places', async () => {
     for (const h of handlers.get('notice:removed') ?? []) h({ sessionManagerId: 'sm1', ids: ['q1'], reason: 'withdrawn' });
     await settle();
-    for (const [width, placement] of [[1500, 'side'], [700, 'top']] as const) {
+    for (const [width, placement] of [[1500, 'side'], [500, 'sheet']] as const) {
       await size(width, 900);
       expect(panel().dataset.placement).toBe(placement);
       expect(q('[data-testid="notice-column-caught-up"]').textContent).toContain('All caught up');
@@ -284,7 +273,166 @@ describe('the question panel beside the tiles or above them', () => {
     await size(500, 400);
     expect(panel().dataset.tight).toBeUndefined();
     await size(500, 180);
-    expect(panel().style.maxHeight).toBe('180px');
     expect(panel().dataset.tight).toBe('true');
+  });
+});
+
+/** A question from another terminal, a minute later. */
+const second = { ...question, id: 'q2', key: 'ask2', title: 'Which port?', from: { processId: 'p-other', name: 'codex', agent: 'codex' }, createdAt: '2026-12-01T09:01:00Z', updatedAt: '2026-12-01T09:01:00Z' };
+const news = (post: unknown) => { for (const h of [...(handlers.get('post:changed') ?? [])]) h({ sessionManagerId: 'sm1', post }); };
+const tab = () => host.querySelector<HTMLButtonElement>('[data-testid="notice-edge-tab"]');
+
+describe('something new opens the panel by itself, and only that (model one-panel)', () => {
+  let typing: HTMLTextAreaElement;
+  beforeEach(async () => {
+    typing = host.appendChild(document.createElement('textarea'));
+    q<HTMLButtonElement>('[data-testid="notice-column-close"]').click();
+    await settle();
+    typing.focus();
+  });
+
+  it('closed, it opens at the new question; the keyboard stays where it was, and nothing is marked read', async () => {
+    expect(host.querySelector('[data-testid="notice-column"]')).toBeNull();
+    mockTryRequest.mockClear();
+    news(second);
+    await settle();
+    expect(panel().dataset.noticeId).toBe('q2');
+    expect(document.activeElement).toBe(typing);
+    expect(mockTryRequest).not.toHaveBeenCalled();
+  });
+
+  it('where it would cover the terminal it stays closed, and the edge tab says that something waits', async () => {
+    await size(390, 844);
+    news(second);
+    await settle();
+    expect(host.querySelector('[data-testid="notice-column"]')).toBeNull();
+    expect(tab()!.textContent).toContain('2');
+  });
+
+  it('leaves the side panel when another window takes it out as a pane', async () => {
+    noticeColumn.open(notices.find('local', 'q1')!);
+    await settle();
+    expect(panel()).not.toBeNull();
+    const desktop = desktopStore.createDesktop();
+    desktopStore.remote.addPanel(desktop, { id: 'panel-q1', command: postTabKey('local', 'q1') });
+    await settle();
+    expect(host.querySelector('[data-testid="notice-column"]')).toBeNull();
+    desktopStore.remote.removePanel('panel-q1');
+  });
+
+  it('open, what is shown stays; the new one is in the list, marked', async () => {
+    tab()!.click();
+    await settle();
+    typing.focus();
+    news(second);
+    await settle();
+    expect(panel().dataset.noticeId).toBe('q1');
+    expect(document.activeElement).toBe(typing);
+    const row = q('[data-testid="notice-column-row"][data-new]');
+    expect(row.textContent).toContain('Which port?');
+    row.click();
+    await settle();
+    expect(panel().dataset.noticeId).toBe('q2');
+    expect(panel().contains(document.activeElement)).toBe(true);
+    expect(host.querySelector('[data-new]')).toBeNull();
+  });
+
+  it('closed by the user it stays closed for what was already there; the edge tab says how many wait and opens them', async () => {
+    news({ ...question, title: 'Which database, again?' });
+    await settle();
+    expect(host.querySelector('[data-testid="notice-column"]')).toBeNull();
+    expect(tab()!.textContent).toBe('1 needs you');
+    tab()!.click();
+    await settle();
+    expect(panel().dataset.noticeId).toBe('q1');
+    expect(panel().contains(document.activeElement)).toBe(true);
+    expect(tab()).toBeNull();
+  });
+
+  it('closing gives the keyboard back to what opened it', async () => {
+    typing.focus();
+    questionsStore().show('post:local:q1', typing);
+    await settle();
+    expect(panel().contains(document.activeElement)).toBe(true);
+    q<HTMLButtonElement>('[data-testid="notice-column-close"]').click();
+    await settle();
+    expect(document.activeElement).toBe(typing);
+  });
+
+  it('an update to read is listed and opens nothing', async () => {
+    news({ ...second, id: 'u1', key: 'u', kind: 'update', answerable: false, question: undefined, title: 'Tests passed' });
+    await settle();
+    expect(host.querySelector('[data-testid="notice-column"]')).toBeNull();
+    tab()!.click();
+    await settle();
+    expect(q('[data-testid="notice-column-list"]').textContent).toContain('Tests passed');
+    expect(q('[data-testid="notice-column-count"]').textContent).toContain('1 of 2');
+  });
+});
+
+describe('popped out over the window', () => {
+  const pop = () => q<HTMLButtonElement>('[data-testid="notice-column-pop"]');
+  const at = () => ['left', 'top', 'width', 'height'].map((k) => parseFloat(panel().style.getPropertyValue(k)));
+  const arrow = (id: string, k: string) => q(`[data-testid="${id}"]`).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+
+  beforeEach(async () => {
+    vi.stubGlobal('innerWidth', 1600);
+    vi.stubGlobal('innerHeight', 1000);
+    window.dispatchEvent(new Event('resize'));
+    await settle();
+  });
+
+  it('is the same panel with the same half-written answer, and goes back where it was', async () => {
+    const same = panel();
+    reply().value = 'half';
+    reply().dispatchEvent(new Event('input', { bubbles: true }));
+    pop().click();
+    await settle();
+    expect(panel()).toBe(same);
+    expect(panel().dataset.placement).toBe('popped');
+    expect(reply().value).toBe('half');
+    expect(pop().getAttribute('aria-label')).toBe('Put back');
+    pop().click();
+    await settle();
+    expect(panel()).toBe(same);
+    expect(panel().dataset.placement).toBe('side');
+    expect(panel().style.left).toBe('');
+    expect(reply().value).toBe('half');
+  });
+
+  it('moves and resizes by pointer and by arrow keys, never leaves the window, and remembers its place', async () => {
+    pop().click();
+    await settle();
+    const [left, top, width, height] = at();
+    arrow('notice-column-grip', 'ArrowLeft');
+    await settle();
+    expect(at()).toEqual([left - 16, top, width, height]);
+    arrow('notice-column-corner', 'ArrowUp');
+    await settle();
+    expect(at()).toEqual([left - 16, top, width, height - 16]);
+
+    q('.notice-column > header').dispatchEvent(pointer('pointerdown', 500, 100));
+    move(-9000, -9000);
+    up(-9000, -9000);
+    await settle();
+    const [l, t] = at();
+    expect(l).toBeGreaterThanOrEqual(0);
+    expect(t).toBeGreaterThanOrEqual(0);
+    expect(l).toBeLessThan(20);
+    expect(prefs().some((p) => (p as { key: string }).key === 'noticeColumn.rect')).toBe(true);
+
+    // A smaller window moves it in, and forgets nothing.
+    vi.stubGlobal('innerWidth', 500);
+    vi.stubGlobal('innerHeight', 400);
+    window.dispatchEvent(new Event('resize'));
+    await settle();
+    const small = at();
+    expect(small[0] + small[2]).toBeLessThanOrEqual(500);
+    expect(small[1] + small[3]).toBeLessThanOrEqual(400);
+    vi.stubGlobal('innerWidth', 1600);
+    vi.stubGlobal('innerHeight', 1000);
+    window.dispatchEvent(new Event('resize'));
+    await settle();
+    expect(at()).toEqual([l, t, width, height - 16]);
   });
 });

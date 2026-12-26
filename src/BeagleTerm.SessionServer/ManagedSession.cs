@@ -316,7 +316,8 @@ internal sealed class ManagedSession : IExitedPtyHolder
 
     internal IPtyConnection Connection => _connection;
     internal (int Cols, int Rows) Geometry => (Volatile.Read(ref _cols), Volatile.Read(ref _rows));
-    internal int? CollectedExitCode => ExitCodeKnown ? PendingExitCode : null;
+    /// <summary>The exit code for the manifest (<see cref="PtyExitTracker.CodeToHand"/>).</summary>
+    internal int? ExitCodeToHand(bool nobodyToAsk) => _exit.CodeToHand(_connection, nobodyToAsk);
     private bool ExitCodeKnown => _connection is not IExitStatusKnowledge k || k.ExitCodeKnown;
     /// <summary>The program's own code, for a reply: null while it runs, and where nobody knows it.</summary>
     internal int? ReportedExitCode => ExitCodeKnown ? ExitCode : null;

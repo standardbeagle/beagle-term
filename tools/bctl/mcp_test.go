@@ -278,7 +278,9 @@ func TestMCPRunCommandPassesSecretNamesNeverValues(t *testing.T) {
 	if len(got) != 1 || got[0] != "OPENAI_API_KEY" {
 		t.Fatalf("spawn secrets = %v", spawn["secrets"])
 	}
-	if _, hasEnv := spawn["env"]; hasEnv {
-		t.Fatalf("no value may be sent in env: %v", spawn["env"])
+	// The mark of who started it is all that env may hold: anything more could be a secret's value.
+	env, _ := spawn["env"].(map[string]any)
+	if len(env) != 1 || env[startedByEnv] != "agent" {
+		t.Fatalf("env may hold only %s=agent, never a secret: %v", startedByEnv, spawn["env"])
 	}
 }

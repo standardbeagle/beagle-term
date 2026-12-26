@@ -54,7 +54,9 @@ public static class ServerImage
         if (!OperatingSystem.IsWindows() || !IsInstall(installDir) || Disabled || SourceOf(installDir) is not null) return inPlace;
         try
         {
-            return Path.Combine(Prepare(installDir, BeagleTermPaths.ServerImageDirectory, log), DaemonDll);
+            var image = Prepare(installDir, BeagleTermPaths.ServerImageDirectory, log);
+            SweepFormer(BeagleTermPaths.FormerServerImageDirectory, BeagleTermPaths.ServerImageDirectory, log);
+            return Path.Combine(image, DaemonDll);
         }
         catch (Exception ex)
         {
@@ -134,14 +136,26 @@ public static class ServerImage
     /// <paramref name="keep"/>. An image is first renamed aside, which Windows refuses while any process has a file
     /// in it mapped; only a renamed one is deleted.
     /// </summary>
-    public static void Sweep(string root, string keep, Action<string>? log = null)
+    public static void Sweep(string root, string keep, Action<string>? log = null) => Sweep(root, keep, _ => true, log);
+
+    /// <summary>Removes the program copies under <paramref name="root"/> that nothing runs from, and nothing that is not a copy.</summary>
+    internal static void SweepCopies(string root, Action<string>? log = null) => Sweep(root, keep: "", IsCopy, log);
+
+    /// <summary>A folder with one of our programs in it, or one a copy or a sweep left half done.</summary>
+    private static bool IsCopy(string dir) =>
+        Path.GetFileName(dir) is var name && (name.StartsWith(StagingPrefix, StringComparison.Ordinal) || name.StartsWith(SweepPrefix, StringComparison.Ordinal))
+        || Directory.EnumerateFiles(dir, "BeagleTerm.*.dll").Any();
+
+    private static void Sweep(string root, string keep, Func<string, bool> removable, Action<string>? log)
     {
         if (!Directory.Exists(root)) return;
         foreach (var dir in Directory.EnumerateDirectories(root))
         {
+            try { if (!removable(dir)) continue; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; } // gone meanwhile, or not ours to read
             var name = Path.GetFileName(dir);
             if (string.Equals(name, keep, StringComparison.OrdinalIgnoreCase)) continue;
-            if (name.StartsWith(StagingPrefix, StringComparison.Ordinal) && StagedByLiveProcess(name)) continue;
+            if (name.StartsWith(StagingPrefix, StringComparison.Ordinal) && StagedByLiveProcess(dir, name)) continue;
             if (ProgramCopy.IsBeingFilled(dir)) continue;
             var aside = name.StartsWith(SweepPrefix, StringComparison.Ordinal)
                 ? dir
@@ -158,6 +172,26 @@ public static class ServerImage
                 log?.Invoke($"server image: removed {name}, which nothing runs from");
             }
             catch (Exception ex) { log?.Invoke($"server image: could not remove {aside}: {ex.Message}"); }
+        }
+    }
+
+    /// <summary>
+    /// After copies moved to <paramref name="now"/>: removes those in <paramref name="former"/> that nothing runs from, and the
+    /// folder once it is empty. One a daemon still runs from goes at a later start. Never throws.
+    /// </summary>
+    public static void SweepFormer(string former, string now, Action<string>? log = null)
+    {
+        static string Full(string p) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(p));
+        if (string.Equals(Full(former), Full(now), StringComparison.OrdinalIgnoreCase)) return;
+        try
+        {
+            if (!Directory.Exists(former)) return;
+            SweepCopies(former, log);
+            if (!Directory.EnumerateFileSystemEntries(former).Any()) Directory.Delete(former);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log?.Invoke($"program copies: could not clear {former} ({ex.GetType().Name}); trying again at the next start");
         }
     }
 
@@ -199,11 +233,13 @@ public static class ServerImage
         ProgramCopy.IsWhole(target, installDir, files)
         && string.Equals(SourceOf(target), installDir, StringComparison.OrdinalIgnoreCase);
 
-    private static bool StagedByLiveProcess(string name)
+    private static bool StagedByLiveProcess(string dir, string name)
     {
         var rest = name[StagingPrefix.Length..];
         var dash = rest.IndexOf('-');
-        if (dash <= 0 || !int.TryParse(rest[..dash], out var pid)) return false;
+        // Builds before the name carried a process id: a new one may still be being filled.
+        if (dash <= 0 || !int.TryParse(rest[..dash], out var pid))
+            return DateTime.UtcNow - Directory.GetCreationTimeUtc(dir) < TimeSpan.FromHours(1);
         try { using var p = System.Diagnostics.Process.GetProcessById(pid); return !p.HasExited; }
         catch (ArgumentException) { return false; }
         catch (InvalidOperationException) { return false; }

@@ -6,7 +6,7 @@
 import type {
   Account, AccountsResult, Attention, AttentionItem, BacklogPlan, BacklogUndo, GitHubWork, Issue, LikelyRange, Machine, MachineRun,
   MachinesResult, MergedPullRequest, OverviewResult, PlanHost, PlannedItem, ProjectOverview, PullRequest, SourceRead, TrackedTask,
-  TrackedTasks, WorkFinish, WorkLate, WorkPiece, WorkResult, WorkStage
+  TrackedTasks, WorkCorrection, WorkCorrectionChange, WorkFinish, WorkLate, WorkPiece, WorkResult, WorkStage
 } from '$lib/types/project-plan';
 import type { GoalSuggestion, WorkGoal } from '$lib/types/project-goals';
 
@@ -58,6 +58,17 @@ export function parseSuggestion(s: Fields): GoalSuggestion | null {
   };
 }
 
+/** Without its version it could not be taken back. */
+const parseCorrection = (c: Fields): WorkCorrection | null =>
+  (typeof c.part !== 'string' || typeof c.piece !== 'string' || typeof c.version !== 'string' ? null
+    : { part: c.part, piece: c.piece, belongs: c.belongs === true, at: num(c.at), version: c.version });
+
+/** What `piece:correct` did. */
+export function parseCorrectionChange(v: unknown): WorkCorrectionChange {
+  const r = obj(v);
+  return { set: isObj(r.set) ? parseCorrection(r.set) : null, removed: list(r.removed, parseCorrection) };
+}
+
 export function parsePiece(p: Fields): WorkPiece | null {
   if (typeof p.id !== 'string') return null;
   const merged = isObj(p.mergedBefore) && typeof p.mergedBefore.number === 'number' ? p.mergedBefore : null;
@@ -79,7 +90,7 @@ export function parsePiece(p: Fields): WorkPiece | null {
     earlier,
     earlierTotal: Math.max(num(p.earlierTotal), earlier.length),
     backlog: list(p.backlog, (b) => (typeof b.id !== 'string' ? null : {
-      id: b.id, title: str(b.title), state: str(b.state), priority: str(b.priority), by: str(b.by)
+      id: b.id, title: str(b.title), state: str(b.state), priority: str(b.priority), by: str(b.by), processId: strOrNull(b.processId)
     })),
     issues: list(p.issues, (i) => (typeof i.number !== 'number' ? null : { number: i.number, title: str(i.title), url: link(i.url), by: str(i.by) })),
     issuesMore: p.issuesMore === true,
@@ -89,6 +100,7 @@ export function parsePiece(p: Fields): WorkPiece | null {
     late: parseLate(p.late),
     goal: parseGoal(p.goal),
     goalChoice: strOrNull(p.goalChoice),
+    corrections: list(p.corrections, parseCorrection),
     suggestions: list(p.suggestions, parseSuggestion)
   };
 }

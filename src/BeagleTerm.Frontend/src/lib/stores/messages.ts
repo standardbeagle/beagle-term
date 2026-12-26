@@ -234,11 +234,13 @@ class MessageBridge {
    * `disconnected` (or times it out) the moment the link drops. Replaying it anyway runs a
    * request whose caller has already been told it failed — a second `sm:connect`, a duplicate
    * write — with a reply that matches nothing. The RPC layer calls this as it settles, so a
-   * settled request never reaches the wire.
+   * settled request never reaches the wire. True when it was still held here: it never left this page.
    */
-  discardQueued(correlationId: string): void {
-    if (this.pendingMessages.length === 0) return;
+  discardQueued(correlationId: string): boolean {
+    const before = this.pendingMessages.length;
+    if (before === 0) return false;
     this.pendingMessages = this.pendingMessages.filter((m) => m.correlationId !== correlationId);
+    return this.pendingMessages.length < before;
   }
 
   /** Number of messages waiting on the reconnect gap. Test/diagnostic use. */
@@ -648,8 +650,8 @@ export function on<T>(type: string, handler: (payload: T) => void): () => void {
  * Drop a reconnect-gap-queued request the RPC layer has already settled, so it is not replayed
  * against a backend whose reply nobody is waiting for. See `MessageBridge.discardQueued`.
  */
-export function discardQueued(correlationId: string): void {
-  messageBridge.discardQueued(correlationId);
+export function discardQueued(correlationId: string): boolean {
+  return messageBridge.discardQueued(correlationId);
 }
 
 /** Told of every message refused while the link was down (late-delivery.ts). Returns an unsubscribe function. */

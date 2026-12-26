@@ -8,6 +8,7 @@
  */
 import { flushSync } from 'svelte';
 import { hostLabelOf } from '$lib/utils/host-name';
+import { LINK_DOWN_CODE } from './late-delivery';
 import type { Post, PostAnswerInput } from './post-model';
 import type { RpcError, RpcOutcome } from './rpc';
 
@@ -111,21 +112,38 @@ export function givenHeadline(i: GivenItem): string {
 /** For everything that is not kept for later: what was typed or chosen stays on screen. */
 export const notSentAway = (host: string): string => `Not sent: ${host} is away. Send it again when it is connected`;
 
+/** For what was tried and got no reply: it may be there, so it is not called unsent. */
+export const notConfirmed = (host: string): string => `${host} has not confirmed it, so it may or may not have arrived`;
+/** For a part of an answer (an interview's upload) that got no reply: the answer it belongs to has not been sent. */
+export const partNotSent = (host: string): string => `Not sent: ${host} did not reply. Send it again`;
+/** Whether a refusal only says that nobody knows: what goes before it then must not deny that it was done. */
+export const isUnconfirmed = (refused: string): boolean => refused.endsWith(notConfirmed(''));
+/** Whether a refusal itself says what became of the answer, so that no "Not sent to …" goes before it. */
+export const saysWhetherSent = (refused: string): boolean => refused.startsWith('Not sent') || isUnconfirmed(refused);
+
 /** What a question card says when its answer did not land: nothing was sent, or it is not known. */
 export const notDeliveredWord = (why: string): string => (why.startsWith('Not sent') ? `${why}.` : `Your answer was not delivered: ${why}`);
 
 /** A fresh id for one thing the user gives: the same for the live try and for what is kept (`DeliveryStore.IsItemId`). */
 export const mintGivenId = (): string => `d-${crypto.randomUUID().replaceAll('-', '')}`;
 
+/** The link of this page was down, and the request was dropped before it went (`rpc.ts`). */
+export const neverLeft = (e: RpcError): boolean => (e.payload as { code?: unknown } | null | undefined)?.code === LINK_DOWN_CODE;
+
 /**
  * Nobody knows whether the host has it: its bridge is gone, or it stayed silent. A link that dropped between this page
  * and its own computer is not this: nothing can be kept then either.
  */
 export function hostDidNotAnswer(e: RpcError): boolean {
+  if (neverLeft(e)) return false;
   if (e.code === 'timeout') return true;
   const p = e.payload as { code?: unknown; payload?: { code?: unknown } } | null | undefined;
   return e.code === 'backend' && (p?.code ?? p?.payload?.code) === 'unreachable';
 }
+
+/** Sent, and nothing came back: it may have arrived. Wider than `hostDidNotAnswer`, which decides what can be kept: here the link of this page counts too. */
+export const gotNoReply = (e: RpcError): boolean =>
+  hostDidNotAnswer(e) || (e.code === 'disconnected' && !neverLeft(e));
 
 /** Whether an answer to this post may be kept for later: never a program's own question or edit offer, or a page a program drew. */
 export const keepsAnswerTo = (p: Post): boolean => !p.round && p.surface?.kind !== 'frame' && !!p.updatedAt;
@@ -198,7 +216,8 @@ export function createGivenList(request: Request) {
       }
       // Answered on the phone or in another window: this page shows that answer now.
       note((outcome.error.payload as { item?: unknown } | undefined)?.item);
-      return outcome.error.message;
+      // This computer may have kept it all the same, and hands it over then.
+      return gotNoReply(outcome.error) ? notConfirmed(hostLabelOf(g.host)) : outcome.error.message;
     },
     /** Takes it back. Resolves to why it could not be (a courier has it, or it has ended), or null when it will never arrive. */
     async takeBack(i: GivenItem): Promise<string | null> {
