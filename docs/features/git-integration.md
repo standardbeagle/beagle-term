@@ -187,9 +187,11 @@ Every change is also a button in the row of versions above the columns, so you c
 **As it is now** is your branch without changes. To take a folded commit out again, choose it on the left.
 **Where it started** keeps your commits on the base they have now, for when you only want to tidy them up.
 
-There you are asked less than by `git rebase`. As soon as the oldest commits of your branch are all in the result again,
-in whatever order, their files are the ones your branch already had at that point. BeagleTerm then uses those files
-instead of asking, and the commit says "no question: files as in your history now". For example, when you swap two
+There you are asked less than by `git rebase`. Where git would stop with a conflict, or an earlier conflict is still
+open, BeagleTerm first looks whether the oldest commits of your branch are all in the result again, in whatever order.
+If so, it uses the files your branch already had at that point instead of asking, and the commit says "no question:
+files as in your history now". Where git has no conflict, the result is the one `git rebase` gives, even if that
+changes files; the bar then says so. For example, when you swap two
 commits that change the same line, only the first of them has a conflict and the final files stay the same. When you
 fold those two commits into one, there is no conflict at all. This does not apply on another base, or above a commit
 that you dropped.

@@ -329,6 +329,41 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Empty(preview.Files!);
     }
 
+    /// <summary>a, b and c take one line from 0 to 1 to 2 and back: the files at the end are those of the base.</summary>
+    [SkippableFact]
+    public async Task ACommitAfterAnOpenQuestion_IsNotCalledEmpty_BecauseTheFilesLookLikeBeforeIt()
+    {
+        StartFeature();
+        Commit("a", ("shared.txt", Lines(20, (3, "one"))));
+        Commit("b", ("shared.txt", Lines(20, (3, "two"))));
+        Commit("c", ("shared.txt", Lines(20)));
+
+        var preview = await Preview("feature~3", plan: Plan("b c a", ""));
+
+        Assert.Equal([HistoryRowOutcome.Known, HistoryRowOutcome.Conflict, HistoryRowOutcome.Unknown], preview.Rows.Select(r => r.Outcome));
+        Assert.Empty(preview.Files!);
+    }
+
+    /// <summary>
+    /// b takes a back, so the other way round git merges both without a question and ends elsewhere. That stays git's
+    /// result; the first commit git does ask about gets the files the branch has.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("b a", "c", HistoryRowOutcome.Dropped, 1)]
+    [InlineData("b a c", "", HistoryRowOutcome.Known, 0)]
+    public async Task WhereGitHasNoQuestion_ItsResultStays(string steps, string dropped, string last, int files)
+    {
+        StartFeature();
+        Commit("a", ("shared.txt", Lines(20, (3, "one"))));
+        Commit("b", ("shared.txt", Lines(20)));
+        Commit("c", ("shared.txt", Lines(20, (3, "five"))));
+
+        var preview = await Preview("feature~3", plan: Plan(steps, dropped));
+
+        Assert.Equal([HistoryRowOutcome.Replayed, HistoryRowOutcome.Empty, last], preview.Rows.Select(r => r.Outcome));
+        Assert.Equal(files, preview.Files!.Count);
+    }
+
     /// <summary>With a commit gone or another base, the branch never had these files, so nothing is known.</summary>
     [SkippableTheory]
     [InlineData("feature~4", "c b d", "a")]
