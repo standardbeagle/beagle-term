@@ -94,9 +94,10 @@ internal sealed partial class ChatQueueService
                 if (_store.IsUnread(st.ChatId)) throw new QueueUnreadException();
                 if (HasFilesOf(st.ChatId, except: st, s => s.OldQueueIds))
                     throw new IOException("the file still holds the prompts of the chat that continued this one");
-                await _store.SaveAsync(st.ChatId, items, stopped).ConfigureAwait(false);
+                await _store.SaveAsync(st.ChatId, items, stopped, st.OldQueueIds).ConfigureAwait(false);
                 st.StoppedOnDisk = stopped;
                 st.Persisted = items.Count > 0;
+                st.UnprovenIds = st.UnprovenIds.Remove(st.ChatId); // an id it got back: the file is its own now
                 wrote = true;
                 lock (st.Items)
                 {
@@ -107,6 +108,12 @@ internal sealed partial class ChatQueueService
             foreach (var id in st.OldQueueIds)
             {
                 if (_store.IsUnread(id)) throw new QueueUnreadException();
+                if (st.UnprovenIds.Contains(id)) // settled without a look at its prompts: no queue, or another chat has taken it in
+                {
+                    st.UnprovenIds = st.UnprovenIds.Remove(id);
+                    st.OldQueueIds = st.OldQueueIds.Remove(id);
+                    continue;
+                }
                 await _store.DeleteAsync(id).ConfigureAwait(false);
                 st.OldQueueIds = st.OldQueueIds.Remove(id);
             }
@@ -121,9 +128,10 @@ internal sealed partial class ChatQueueService
             _log?.Invoke($"[queue] not saved for {st.ChatId}: {ex.GetType().Name}: {ex.Message}");
             st.SaveProblem = ProblemOf(ex);
             st.Unsaved = true;
-            // Whatever is still there is behind: if this daemon ends before a save works, the next one must ask.
+            // Whatever is still there is behind: if this daemon ends before a save works, the next one must ask. So may be an unread copy of
+            // this queue, and a prompt can leave the queue before that is read.
             foreach (var id in !wrote && st.Persisted ? st.OldQueueIds.Add(st.ChatId) : st.OldQueueIds)
-                if (!_store.IsUnread(id) && !_store.MarkUnsure(id)) _log?.Invoke($"[queue] nor could it be marked as behind: {id}");
+                if ((!_store.IsUnread(id) || st.UnprovenIds.Contains(id)) && !_store.MarkUnsure(id)) _log?.Invoke($"[queue] nor could it be marked as behind: {id}");
             ArmSaveRetry(st);
             if (ex is QueueUnreadException) ArmLateRead();
             return false;

@@ -23,6 +23,15 @@ internal sealed class ChatQueueStore(TranscriptStore store, string surface = Cha
     /// <summary><see cref="TranscriptHeader.QueueState"/> of a queue nothing had paused.</summary>
     public const string Running = "running";
 
+    /// <summary>By chat id: the ids whose files the one read for it was written to replace.</summary>
+    private readonly ConcurrentDictionary<string, IReadOnlyList<string>> _formerIds = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The ids the chat had before, by the file that was read. Their files may be copies a crash left, or since then belong to another chat
+    /// that got the id.
+    /// </summary>
+    public IReadOnlyList<string> FormerIdsOf(string chatId) => _formerIds.TryGetValue(chatId, out var ids) ? ids : [];
+
     /// <summary>The files this daemon has read or written, by path.</summary>
     private readonly ConcurrentDictionary<string, byte> _known = new(StringComparer.Ordinal);
     private volatile bool _loaded;
@@ -55,7 +64,9 @@ internal sealed class ChatQueueStore(TranscriptStore store, string surface = Cha
 
     /// <summary>Writes the queue (or deletes its file when empty), completing when that is on disk.</summary>
     /// <param name="paused">Why it is paused, for the next daemon; null while it runs.</param>
-    public async Task SaveAsync(string chatId, IReadOnlyList<ChatQueueItem> items, string? paused = null, CancellationToken ct = default)
+    /// <param name="formerIds">Ids whose files this one replaces and which are deleted next: a crash in between leaves both.</param>
+    public async Task SaveAsync(string chatId, IReadOnlyList<ChatQueueItem> items, string? paused = null, IReadOnlyList<string>? formerIds = null,
+        CancellationToken ct = default)
     {
         if (items.Count == 0)
         {
@@ -63,7 +74,11 @@ internal sealed class ChatQueueStore(TranscriptStore store, string surface = Cha
             return;
         }
         MarkRead(chatId);
-        var header = new TranscriptHeader { DaemonInstanceId = SessionServer.InstanceId, Command = surface, QueueState = paused ?? Running };
+        var header = new TranscriptHeader
+        {
+            DaemonInstanceId = SessionServer.InstanceId, Command = surface, QueueState = paused ?? Running,
+            FormerKeys = formerIds is { Count: > 0 } ? formerIds : null,
+        };
         await store.ResetAsync(Kind, chatId, header, items.Select(i => i.ToLine()).ToList(), ct, callerTriesAgain: true).ConfigureAwait(false);
         ClearUnsure(chatId);
     }
@@ -122,6 +137,7 @@ internal sealed class ChatQueueStore(TranscriptStore store, string surface = Cha
         var paused = File.Exists(UnsurePath(t.Header.Key)) ? ChatQueuePauses.MaybeSent
             : t.Header.QueueState == Running ? null
             : string.IsNullOrEmpty(t.Header.QueueState) ? ChatQueuePauses.Unknown : t.Header.QueueState;
+        if (t.Header.FormerKeys is { Count: > 0 } former) _formerIds[t.Header.Key] = former;
         return (t.Header.Key, items, paused);
     }
 }
