@@ -16,7 +16,7 @@
 // variant gives up after a number of tries, one lets a press try again after a refusal, and one finds the session again
 // without taking up its command.
 //
-// Not here: answers that stay the same until somebody changes the host (no such endpoint, a certificate that is not trusted).
+// Not here: a command typed between two tries is sent to the link that is down, and fails; a stop. And answers that stay the same until somebody changes the host (no such endpoint, a certificate that is not trusted).
 // They end the tries too, and a press starts again. A session that replaced an expired one has a time of its own, which this
 // model does not count.
 // Checked only: RemoteLinkRecoveryTests drives the recovery on a test clock, and PsRemoteManagerTests behind sm.connect and sm.reconnect.
