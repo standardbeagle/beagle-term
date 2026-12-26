@@ -1,0 +1,102 @@
+// Checked only: ChatQueueServiceTests drives the cases (AQueueFileThatCannotBeReadAtStart, AQueueReadLate, ARestartedChat_GetsThePrompts,
+// AClosedChat_WhoseFileCouldNotBeRead).
+//
+// The prompts queued in a chat are in one small file, read when the session server starts. Another program can hold the file at that
+// moment. The chat then looks as if nothing were queued, and its next prompt is written to the same file.
+//
+// The protection (ChatQueueService.LateRead): nothing is written over a file that was not read. The server reads again until it works
+// and puts the earlier prompts in front of what was typed since. They wait for the user when the chat was in use by then. A chat that is
+// restarted meanwhile remembers whose file it still waits for, and a closed one gets nothing back.
+//
+// Left out: how a prompt is saved and sent otherwise, with "Send anyway" (chat-queue-save.kdl), and a file that is no queue, which
+// counts as read; a restarted chat's own new file, which can be written before the old one was read and holds only what was typed since;
+// and a message on its way to a thread, which is in two files for a moment (ChatThreadMoveTests: ACopyInAThreadsFile_ReadLate,
+// StopAndSendHere_WaitsUntilTheThreadsFileWasRead).
+// The unprotected variants: `unprotected` writes the next prompt over the file; -restart forgets the former id; -close reads a closed
+// chat's prompts back.
+model "chat-queue-late-read"
+fixture "a-queue-file-is-held-at-start"
+
+actor "server" role="server"
+actor "user" role="user"
+
+machine "Earlier" {
+    state "Unread" initial=#true terminal=#true observe="the file lists prompts that this server could not read"
+    state "Listed" terminal=#true observe="they are in the chat's queue and on disk"
+    instance "earlier"
+
+    action "read-late" description="the server can read the file, and nothing was typed since" {
+        move from="Unread" to="Listed"
+        roles "server"
+        requires "not (chat is Closed)" bound=#true
+        requires "not (typed is Unsaved)" bound=#true
+    }
+    action "read-late-and-save" description="the same, and the prompt typed since is written behind them" {
+        move from="Unread" to="Listed"
+        roles "server"
+        requires "not (chat is Closed)" bound=#true
+        effect instance="typed" from="Unsaved" to="Saved"
+    }
+}
+
+machine "Typed" {
+    state "None" initial=#true terminal=#true observe="nothing was typed since the start"
+    state "Unsaved" terminal=#true observe="a prompt waits in memory, and the chat says that it is not saved and why"
+    state "Saved" terminal=#true observe="the prompt is in the file with the earlier ones"
+    instance "typed"
+
+    action "type-while-unread" description="the user queues a prompt before the file was read" {
+        move from="None" to="Unsaved"
+        roles "user"
+        requires "earlier is Unread" bound=#true
+        requires "not (chat is Closed)" bound=#true
+    }
+    action "type" description="the user queues a prompt after that" {
+        move from="None" to="Saved"
+        roles "user"
+        requires "earlier is Listed" bound=#true
+        requires "not (chat is Closed)" bound=#true
+    }
+}
+
+machine "Chat" {
+    state "Recovered" initial=#true terminal=#true observe="the chat has the id its file is under"
+    state "Restarted" terminal=#true observe="the chat has a new id"
+    state "Closed" terminal=#true observe="the user closed the chat before its file was read"
+    instance "chat"
+
+    action "restart" description="the chat is restarted before its file was read" {
+        move from="Recovered" to="Restarted"
+        roles "user"
+        requires "earlier is Unread" bound=#true
+        effect instance="former" from="NotNeeded" to="Remembered"
+    }
+    action "close" description="the user closes the chat before its file was read" {
+        move from="Recovered" to="Closed"
+        move from="Restarted" to="Closed"
+        roles "user"
+        requires "earlier is Unread" bound=#true
+    }
+}
+
+machine "FormerId" {
+    state "NotNeeded" initial=#true terminal=#true observe="the file is under the chat's own id"
+    state "Remembered" terminal=#true observe="the chat knows the id that its earlier prompts are under"
+    instance "former"
+}
+
+invariant "nothing-is-written-over-unread-prompts" "typed is Saved => earlier is Listed"
+invariant "a-restarted-chat-knows-its-file" "chat is Restarted => former is Remembered"
+invariant "a-closed-chat-stays-closed" "chat is Closed => earlier is Unread"
+
+variant "unprotected" expect="nothing-is-written-over-unread-prompts" description="the next prompt is written to the file, read or not" {
+    remove "Typed.type" "requires" from="earlier is Listed"
+}
+
+variant "restart" expect="a-restarted-chat-knows-its-file" description="a restart finds no queue and takes nothing over" {
+    remove "Chat.restart" "effect" instance="former" from="NotNeeded"
+}
+
+variant "close" expect="a-closed-chat-stays-closed" description="the file of a closed chat is read like any other" {
+    remove "Earlier.read-late" "requires" from="not (chat is Closed)"
+}
