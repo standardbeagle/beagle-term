@@ -5,6 +5,7 @@
  * via the context object and must not own any $state signals directly.
  */
 import { panelTileId } from '$lib/utils/pane-tabs';
+import { clipName } from '$lib/utils/clip-name';
 import { refusedWhileLinkDown } from '$lib/stores/send-refusals';
 import { connectFailedStatus, setupOf } from '$lib/utils/host-setup';
 import { connectOptions } from './user-open';
@@ -717,6 +718,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
   }
 
   function renameProcess(desktopId: string, processId: string, name: string) {
+    name = clipName(name);
     // Every caller names the process on purpose (Rename, /rename, a pane title, the CLI): a chosen
     // name, which leads over the project wherever the process is listed (`chosenName`).
     ctx.updateProcess(desktopId, processId, (p) => ({ ...p, name, nameSource: 'user' }));
@@ -756,6 +758,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
   function renamePtySession(sessionId: string, name: string): void {
     const match = findPtyProcessBySessionId(sessionId);
     if (!match) return;
+    name = clipName(name);
     ctx.updateProcess(match.desktopId, match.processId, (p) => ({ ...p, name, nameSource: 'user' }));
     sendLayoutCommand('desktop:updateProcess', { processId: match.processId, name, nameSource: 'user' });
     send('session:rename', { sessionId, name });
@@ -886,7 +889,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     const owner = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === processId && p.type === 'viewer'));
     const proc = owner?.processes.find((p) => p.id === processId);
     if (!owner || !proc) return;
-    const name = change.name?.trim() || proc.name;
+    const name = clipName(change.name?.trim() || proc.name);
     if (proc.command === change.path && proc.name === name) return;
     ctx.updateProcess(owner.id, processId, (p) => ({ ...p, command: change.path, name }));
     sendLayoutCommand('desktop:updateProcess', { processId, command: change.path, name });
@@ -937,7 +940,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
   function updateBrowserProcess(processId: string, change: { url?: string; title?: string }): void {
     const owner = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === processId && p.type === 'browser'));
     if (!owner) return;
-    const name = change.title?.trim() || undefined;
+    // A page's title can be any length; refused for it, the new address was lost with it.
+    const name = clipName(change.title?.trim() ?? '') || undefined;
     ctx.updateProcess(owner.id, processId, (p) => ({
       ...p,
       ...(change.url ? { command: change.url } : {}),

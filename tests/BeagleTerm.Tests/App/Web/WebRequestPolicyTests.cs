@@ -105,7 +105,7 @@ public class WebRequestPolicyTests
     public void TheSecurityHeaders_AreTheDesignsAndNeverCors()
     {
         var headers = WebRequestPolicy.SecurityHeaders.ToDictionary(h => h.Key, h => h.Value);
-        Assert.Equal("default-src 'self'", headers["Content-Security-Policy"]);
+        Assert.Equal("default-src 'self'; img-src 'self' data:", headers["Content-Security-Policy"]);
         Assert.Equal("no-referrer", headers["Referrer-Policy"]);
         Assert.Equal("DENY", headers["X-Frame-Options"]);
         Assert.Equal("same-origin", headers["Cross-Origin-Resource-Policy"]);
