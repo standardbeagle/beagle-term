@@ -4,7 +4,7 @@
 // (kind e2e, capacity 1), and two leases l1, l2, each asked for by its own terminal, so "the second one
 // waits" and "the waiter is granted the machine when the first ends" both show.
 //
-// Observed through the daemon's own wire, never its tables: `fleet.status` (the lease's state, held or
+// The daemon's handler is observed on its own wire, never in its tables: `fleet.status` (the lease's state, held or
 // queued, and runner-a's held list) while a lease lives, and the `fleet.released` event's `why`
 // (released, released-by-user, holder-exited, expired) once it ends, since an ended lease leaves
 // fleet.status. Refusals are `data.reason` on the JSON-RPC error. A holder whose terminal exited cannot
