@@ -1,9 +1,10 @@
 <script lang="ts">
   /** Somebody else's plan for this branch: one line while the user's own draft is on screen, its reasons while it is itself. */
-  import { proposalText, type Proposal } from './git-history';
+  import { proposalText, type HistoryPreview, type Proposal } from './git-history';
 
   interface Props {
     proposal: Proposal;
+    preview: HistoryPreview;
     disabled: boolean;
     subject: (hash: string) => string;
     onLook: () => void;
@@ -13,13 +14,13 @@
     onSelect: (hash: string) => void;
   }
 
-  let { proposal, disabled, subject, onLook, onBack, onSettle, onSelect }: Props = $props();
+  let { proposal, preview, disabled, subject, onLook, onBack, onSettle, onSelect }: Props = $props();
 </script>
 
 <section class="proposal" aria-label="Proposal">
   <p>
     <strong>{proposal.by ? `${proposal.by} proposes` : 'Proposed'}: {proposal.title}</strong>
-    <span>{proposalText(proposal)}</span>
+    <span>{proposalText(proposal, preview)}</span>
     {#if !proposal.current}
       <span>{proposal.shown
         ? 'Your branch or its base has changed since then. Below is what it comes to now.'
@@ -29,7 +30,13 @@
   {#if proposal.shown && proposal.reasons.length}
     <ul>
       {#each proposal.reasons as reason, i (i)}
-        <li><button type="button" class="commit" onclick={() => onSelect(reason.hash)}>{subject(reason.hash)}</button>: {reason.text}</li>
+        <li>
+          {#if preview.rows.some((r) => r.hash === reason.hash)}
+            <button type="button" class="commit" onclick={() => onSelect(reason.hash)}>{subject(reason.hash)}</button>: {reason.text}
+          {:else}
+            <code>{reason.hash.slice(0, 7)}</code> (no longer on your branch): {reason.text}
+          {/if}
+        </li>
       {/each}
     </ul>
   {/if}

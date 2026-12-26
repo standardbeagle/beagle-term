@@ -1024,26 +1024,19 @@ internal sealed class GitRpcHandler : CapabilityHandler
             result = await _history.PreviewAsync(p.Cwd, asked.Summary.Onto, ct, _ => Once(asked.Plan)).ConfigureAwait(false);
             // Not on another branch than the one it was made for. Without a draft the view offers no edits.
             result = result.Branch != asked.Branch ? null
-                : result with { Draft = null, Proposal = await Offer(p.Cwd, asked, result.Head, shown: true, ct).ConfigureAwait(false) };
+                : result with { Draft = null, Proposal = await _history.OfferAsync(p.Cwd, asked, result.Head, shown: true, ct).ConfigureAwait(false) };
         }
         if (result is null)
         {
             result = await _history.PreviewAsync(p.Cwd, p.Onto, ct, branch => _drafts.Get(p.Cwd, branch),
                 // An older window could neither say that an answer was remembered nor change it.
                 p.Remembers && _apply.WorksHere ? _drafts.Remembered : null).ConfigureAwait(false);
-            // Not once every commit it is about has been replaced: nothing of it would be left to show.
-            if (result.Refusal is null && _drafts.Proposal(p.Cwd, result.Branch) is { } waiting
-                && waiting.Plan.Commits.Intersect(result.Rows.Select(r => r.Hash)).Any())
-                result = result with { Proposal = await Offer(p.Cwd, waiting, result.Head, shown: false, ct).ConfigureAwait(false) };
+            // Also beside a refusal: the proposal can be for another base, where there is a result.
+            if (result.Head is { } now && _drafts.Proposal(p.Cwd, result.Branch) is { } waiting
+                && await _history.IsAboutAsync(p.Cwd, waiting, now, ct).ConfigureAwait(false))
+                result = result with { Proposal = await _history.OfferAsync(p.Cwd, waiting, now, shown: false, ct).ConfigureAwait(false) };
         }
         return result with { CanApply = _apply.WorksHere, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct).ConfigureAwait(false) };
-    }
-
-    private async Task<HistoryProposalOffer> Offer(string cwd, HistoryProposal proposal, string? head, bool shown, CancellationToken ct)
-    {
-        var onto = await _git.RunGitAsync(["rev-parse", "--verify", "--quiet", "--end-of-options", proposal.Summary.Onto + "^{commit}"], cwd, ct)
-            .ConfigureAwait(false);
-        return new(proposal.Summary, head == proposal.Head && onto.Stdout.Trim() == proposal.OntoHash, shown, shown ? proposal.Reasons : null);
     }
 
     /// <summary>A plan that is nobody's draft.</summary>

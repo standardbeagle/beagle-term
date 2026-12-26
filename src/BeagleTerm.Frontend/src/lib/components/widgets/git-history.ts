@@ -117,12 +117,13 @@ function extractProposal(value: unknown): Proposal | null {
   };
 }
 
-/** What a proposal comes to, in one line. */
-export function proposalText(p: Proposal): string {
+/** What a proposal comes to, in one line, with its base when that is not the one of the preview on screen. */
+export function proposalText(p: Proposal, preview: HistoryPreview): string {
+  const base = p.onto === preview.onto ? '' : ` on ${baseName({ ...preview, onto: p.onto })}`;
   const files = p.conflicts ? 'It stops at a conflict.'
     : p.fileCount === null ? '' : `Final files: ${p.fileCount === 0 ? 'the same' : `${count(p.fileCount, 'file')} different`}.`;
   const becomes = p.becomes === p.commits ? `${count(p.commits, 'commit')}, changed` : `${count(p.commits, 'commit becomes', 'commits become')} ${p.becomes || 'none'}`;
-  return [`${becomes}.`, files, p.answers ? `${count(p.answers, 'conflict')} answered.` : ''].filter(Boolean).join(' ');
+  return [`${becomes}${base}.`, files, p.answers ? `${count(p.answers, 'conflict')} answered.` : ''].filter(Boolean).join(' ');
 }
 
 /** The reply as the view reads it, or null before the first one arrived. */
@@ -378,21 +379,22 @@ export function findCommits(p: HistoryPreview, texts: Texts, query: string): str
 
 export const rowMiddle = (index: number): number => index * (ROW + GAP) + ROW / 2;
 
-/** For a commit that an answer took everything from: it is not on the base, the user's answer leaves it out. */
-const LEFT_OUT = 'nothing left of it after your answer, left out';
+/** For a commit that an answer took everything from: it is not on the base, the answer leaves it out. */
+const leftOut = (whose: string): string => `nothing left of it after ${whose} answer, left out`;
+export const whoseAnswers = (p: HistoryPreview | null): string => (p?.proposal?.shown ? 'its' : 'your');
 
-export function outcomeText(r: { outcome: ResultOutcome; conflictFiles: string[]; sources?: HistoryRow[]; answered?: Answer[] }, base: string): string {
+export function outcomeText(r: { outcome: ResultOutcome; conflictFiles: string[]; sources?: HistoryRow[]; answered?: Answer[] }, base: string, whose = 'your'): string {
   switch (r.outcome) {
     case 'same': return 'not changed';
     case 'replayed': {
       const used = (r.sources ?? [r]).flatMap((s) => s.answered ?? []);
       if (!used.length) return 'no conflict';
-      return used.every((a) => a.rememberedAt) ? 'answered as before' : 'with your answer';
+      return used.every((a) => a.rememberedAt) ? 'answered as before' : `with ${whose} answer`;
     }
     case 'known': return 'no question: files as in your history now';
-    case 'already-there': return r.answered?.length ? LEFT_OUT : `already in ${base}, left out`;
+    case 'already-there': return r.answered?.length ? leftOut(whose) : `already in ${base}, left out`;
     case 'dropped': return 'dropped';
-    case 'empty': return r.answered?.length ? LEFT_OUT : 'nothing left of it, so no commit';
+    case 'empty': return r.answered?.length ? leftOut(whose) : 'nothing left of it, so no commit';
     case 'conflict': return r.conflictFiles.length === 1 ? `Conflict in ${r.conflictFiles[0]}` : `Conflict in ${r.conflictFiles.length} files`;
     case 'unknown': return 'depends on the conflict';
     case 'updating': return 'working it out…';
@@ -404,7 +406,7 @@ export function fateText(p: HistoryPreview, plan: Plan, row: HistoryRow): string
   if (plan.dropped.includes(row.hash)) return 'dropped';
   const lead = plan.steps.find((s) => s.includes(row.hash))?.[0];
   if (lead !== undefined && lead !== row.hash) return `folded into ${textsOf(p, plan).subject(lead) || 'another commit'}`;
-  return plan === p.plan && (row.outcome === 'already-there' || row.outcome === 'empty') ? outcomeText(row, baseName(p)) : null;
+  return plan === p.plan && (row.outcome === 'already-there' || row.outcome === 'empty') ? outcomeText(row, baseName(p), whoseAnswers(p)) : null;
 }
 
 const FILE_STATUS: Record<string, string> = { A: 'added', D: 'removed', M: 'changed', T: 'changed' };

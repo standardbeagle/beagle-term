@@ -107,7 +107,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
         head: h.head, ontoHash: 'base', canApply: h.canApply, unfinished: h.unfinished,
         rows: commits.map(([hash, subject], i) => ({
           hash, subject, message: `${subject}\n\nWhy.`, author: 'A', outcome: now.dropped.includes(hash) ? 'dropped' : 'replayed', conflictFiles: [], branches: [], onRemote: false,
-          ...(i !== 1 || !h.question ? {} : given ? { answered: [given], ...(given.take === 'below' ? { outcome: 'already-there' } : {}) }
+          ...(i !== 1 || !h.question ? {} : given ? { answered: [{ ...given, text: null }], ...(given.take === 'below' ? { outcome: 'already-there' } : {}) }
             : { outcome: 'conflict', conflictFiles: [h.question.path], questions: [{ ...h.question, remembered: !!h.kept }] }),
         })),
         steps: now.steps, messages: now.messages, draft: h.draft(), proposal: h.offer(false),
@@ -888,7 +888,7 @@ describe('a proposal in GitHistoryWidget', () => {
     expect(line()).toContain('Sort list: It fixes the first');
     expect(document.activeElement!.textContent).toBe('Work on from here');
     expect(button('Undo')).toBeUndefined();
-    expect(applyButton()).toBeNull();
+    expect(applyButton().closest('[hidden]')).not.toBeNull();
     after()[0].focus();
     press('d');
     await tick();
@@ -932,5 +932,45 @@ describe('a proposal in GitHistoryWidget', () => {
     await click('Work on from here');
     expect(text()).toContain('no longer there');
     expect(subjects()).toEqual(['Explain it', 'Add filter', 'Sort list']);
+  });
+
+  it('says where it goes, and marks a reason whose commit is gone', async () => {
+    const h = open('dev');
+    expect(line()).toContain('3 commits become 2 on dev.');
+    const offer = h.offer.bind(h);
+    h.offer = (shown) => ({ ...offer(shown)!, ...(shown ? { reasons: [{ hash: 'd'.repeat(40), text: 'Gone' }] } : {}) });
+    await click('Look at it');
+    expect(line()).toContain('ddddddd (no longer on your branch): Gone');
+  });
+
+  it('shows the text that a proposal answers a conflict with', async () => {
+    const h = fakeHost();
+    const key = { path: 'f.txt', base: '1'.repeat(40), belowHash: '2'.repeat(40), commitHash: '3'.repeat(40) };
+    h.question = { ...key, canAnswer: true, merged: 'x' };
+    h.proposal = { name: 'Answered', steps: [[A], [B], [C]], dropped: [], onto: 'main', answers: [{ ...key, take: 'text', text: 'both lines' }] };
+    render(h);
+    await click('Look at it');
+    after()[1].click();
+    await tick();
+    expect(host!.querySelector('.detail')!.textContent).toContain('The proposal answers the conflict in f.txt, with this text:');
+    expect(host!.querySelector('.detail .actions pre')!.textContent).toBe('both lines');
+    expect(after()[1].textContent).toContain('with its answer');
+    expect(button('Ask again')).toBeUndefined();
+  });
+
+  it('keeps the way back after Apply while a proposal is looked at', async () => {
+    const h = fakeHost();
+    h.save({ name: 'Mine', steps: [[A, B], [C]], dropped: [] });
+    render(h);
+    applyButton().click();
+    await waitFor(() => !!button('Go back to the earlier commits'), 'the way back');
+    h.proposal = { name: 'More', steps: [[A, C]], dropped: [], onto: 'main' };
+    host!.querySelector<HTMLInputElement>('.base input')!.value = 'main';
+    host!.querySelector<HTMLInputElement>('.base input')!.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    await click('Preview');
+    await click('Look at it');
+    await click('Back to mine');
+    expect(button('Go back to the earlier commits').closest('[hidden]')).toBeNull();
   });
 });

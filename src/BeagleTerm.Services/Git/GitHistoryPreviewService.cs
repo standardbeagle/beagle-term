@@ -622,6 +622,19 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             || File.Exists(Path.Combine(gitDir, "REVERT_HEAD"));
     }
 
+    /// <summary>False once every commit the proposal is about has been replaced: nothing of it would be left to show.</summary>
+    public async Task<bool> IsAboutAsync(string cwd, HistoryProposal proposal, string head, CancellationToken ct)
+    {
+        if (head == proposal.Head) return true;
+        var commits = await Git(cwd, ct, "rev-list", head, "^" + proposal.OntoHash).ConfigureAwait(false);
+        return commits.ExitCode == 0 && commits.Stdout.Split('\n').Intersect(proposal.Plan.Commits, StringComparer.Ordinal).Any();
+    }
+
+    public async Task<HistoryProposalOffer> OfferAsync(string cwd, HistoryProposal proposal, string? head, bool shown, CancellationToken ct) =>
+        new(proposal.Summary,
+            head == proposal.Head && await Resolve(cwd, proposal.Summary.Onto, ct).ConfigureAwait(false) == proposal.OntoHash,
+            shown, shown ? proposal.Reasons : null);
+
     private Task<string?> Resolve(string cwd, string name, CancellationToken ct) =>
         Line(cwd, ct, "rev-parse", "--verify", "--quiet", "--end-of-options", name + "^{commit}");
 

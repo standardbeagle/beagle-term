@@ -46,9 +46,8 @@ export function panelArgs(kind: WidgetKind, data: Record<string, unknown>): Pane
   if (kind === 'gitHistory') {
     const args: PanelArgs = {};
     if (typeof data.requestedOnto === 'string' && data.requestedOnto) args.onto = data.requestedOnto;
-    // A proposal that is on screen stays there through a refresh; one the host no longer has is not asked for again.
-    const offer = data.proposal as { shown?: unknown; summary?: { id?: unknown } } | null | undefined;
-    if (offer?.shown === true && typeof offer.summary?.id === 'string') args.proposal = offer.summary.id;
+    // A proposal that is on screen stays there through a refresh.
+    if (typeof data.requestedProposal === 'string' && data.requestedProposal) args.proposal = data.requestedProposal;
     return Object.keys(args).length ? args : null;
   }
   if (kind === 'gitBlame') {
@@ -113,7 +112,11 @@ export function normalizeRefill(kind: WidgetKind, value: Record<string, unknown>
       All: args?.all === true,
     };
   }
-  if (kind === 'gitHistory') return { ...value, requestedOnto: typeof args?.onto === 'string' ? args.onto : null };
+  if (kind === 'gitHistory') return {
+    ...value,
+    requestedOnto: typeof args?.onto === 'string' ? args.onto : null,
+    ...(typeof args?.proposal === 'string' ? { requestedProposal: args.proposal } : {}),
+  };
   if (kind === 'gitBlame') {
     const data: Record<string, unknown> = {
       Path: typeof value.path === 'string' ? value.path : (args?.path ?? ''),

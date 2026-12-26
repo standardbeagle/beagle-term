@@ -67,7 +67,8 @@ func historyMCPTools() []mcpTool {
 			"here with a title and a reason for each change. Changes neither the repository nor the user's own draft: the " +
 			"history view in BeagleTerm shows it as your proposal, and only the user can take it over, change it, apply it or " +
 			"dismiss it. A new proposal for the same branch replaces the one before. The user is not notified: tell them, " +
-			"for example with notice_post. Do not run git rebase yourself while a proposal is open.\n" +
+			"for example with notice_post, and ask them how it went, because you are not told either. Leave the branch's commits " +
+			"as they are meanwhile. A plan that still stops at a conflict is kept too, and shown as such.\n" +
 			"Returns {proposal, result}: the proposal's id, and what history_draft returns for the plan. No proposal: it was " +
 			"not kept, and result.refusal says why. A plan that changes nothing is an error.",
 		InputSchema: schema(plan(map[string]map[string]any{

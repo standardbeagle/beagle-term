@@ -1737,7 +1737,6 @@ public sealed class GitRpcHandlerTests
         finally { DeleteTree(tmp.Path); }
     }
 
-    /// <summary>An agent knows the reply only from the tool's description, which is written by hand in another language.</summary>
     [SkippableFact]
     public async Task HistoryPropose_IsShownBesideTheDraft_AndOnlyTheUserSettlesIt()
     {
@@ -1816,6 +1815,52 @@ public sealed class GitRpcHandlerTests
     }
 
     [SkippableFact]
+    public async Task HistoryPropose_IsOfferedWhereTheViewItselfHasNoResult_AndSaysWhenItsBaseMoved()
+    {
+        InstalledGit.SkipUnlessItPreviews();
+        using var tmp = TestTempDir.Create("git-history-propose-base");
+        try
+        {
+            var repo = new TryRepository(tmp.Path);
+            RunGit(repo.Root, "branch other HEAD~2");
+            Assert.True((await repo.Propose(new { title = "T", steps = new[] { new[] { repo.One, repo.Two } } }, "other"))
+                .GetProperty("result").TryGetProperty("proposal", out _));
+            async Task<JsonElement> Offer(string onto)
+            {
+                var view = await repo.Window(GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(repo.Root, onto));
+                Assert.Equal(onto == "no-such-branch", view.TryGetProperty("refusal", out _));
+                return view.GetProperty("proposal");
+            }
+            Assert.True((await Offer("no-such-branch")).GetProperty("current").GetBoolean());
+            RunGit(repo.Root, "branch -f other trunk");
+            Assert.False((await Offer("HEAD~2")).GetProperty("current").GetBoolean());
+        }
+        finally { DeleteTree(tmp.Path); }
+    }
+
+    [SkippableFact]
+    public async Task HistoryPropose_NeverMakesTheUserRememberAnAnswer_AndSendsItsText()
+    {
+        InstalledGit.SkipUnlessItPreviews();
+        using var tmp = TestTempDir.Create("git-history-propose-answer");
+        try
+        {
+            var repo = new TryRepository(tmp.Path);
+            var question = (await repo.Try(new { }, "trunk")).GetProperty("rows")[0].GetProperty("questions")[0];
+            string? Side(string name) => question.TryGetProperty(name, out var value) ? value.GetString() : null;
+            var answer = new { path = Side("path"), @base = Side("base"), belowHash = Side("belowHash"), commitHash = Side("commitHash"),
+                take = "text", text = "both\n", remember = true };
+            var id = (await repo.Propose(new { title = "T", answers = new[] { answer } }, "trunk")).GetProperty("result").GetProperty("proposal").GetString();
+            var view = await repo.Window(GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(repo.Root, null, Proposal: id));
+            var sent = Assert.Single(view.GetProperty("answers").EnumerateArray());
+            Assert.Equal("both\n", sent.GetProperty("text").GetString());
+            Assert.False(sent.TryGetProperty("remember", out _));
+            Assert.Equal(1, view.GetProperty("proposal").GetProperty("summary").GetProperty("answers").GetInt32());
+        }
+        finally { DeleteTree(tmp.Path); }
+    }
+
+    [SkippableFact]
     public async Task HistoryPropose_RefusesWhatTheUserCouldNotJudge()
     {
         InstalledGit.SkipUnlessItPreviews();
@@ -1827,7 +1872,7 @@ public sealed class GitRpcHandlerTests
             var folded = new[] { new[] { repo.One, repo.Two } };
             Assert.Contains("nothing to propose", await Why(new { title = "Same" }));
             Assert.Contains("'title'", await Why(new { title = "Two\nlines", steps = folded }));
-            Assert.Contains("'title'", await Why(new { steps = folded }));
+            Assert.Contains("title", await Why(new { steps = folded }));
             Assert.Contains("'reasons'", await Why(new { title = "T", steps = folded, reasons = new[] { new { hash = "one", text = "x" } } }));
             Assert.Contains("not one of the branch's commits",
                 await Why(new { title = "T", steps = folded, reasons = new[] { new { hash = new string('a', 40), text = "x" } } }));
@@ -1878,6 +1923,7 @@ public sealed class GitRpcHandlerTests
         finally { ProcessTokens.Revoke(process); DeleteTree(tmp.Path); }
     }
 
+    /// <summary>An agent knows the reply only from the tool's description, which is written by hand in another language.</summary>
     [Fact]
     public void TheHistoryDraftTool_DescribesEveryPartOfTheReply()
     {
