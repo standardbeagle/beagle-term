@@ -63,6 +63,18 @@ internal sealed class PtyHostClient : IAsyncDisposable
         if (Interlocked.Decrement(ref _inUse) == 0 && LeavesWithLast && !IsClosed) _ = LeaveAsync();
     }
 
+    /// <summary>
+    /// From now on as <see cref="LeavesWithLast"/>, and at once when nothing is held. Also from a program that does not answer:
+    /// it is asked again on a new connection, and this one would be left over.
+    /// </summary>
+    internal async Task LeaveWhenUnusedAsync()
+    {
+        LeavesWithLast = true;
+        if (Volatile.Read(ref _inUse) != 0 || IsClosed) return;
+        await LeaveAsync().ConfigureAwait(false);
+        if (Volatile.Read(ref _inUse) == 0 && !IsClosed) await DisposeAsync().ConfigureAwait(false);
+    }
+
     /// <summary>tests/Statewalk/models/checked/remote-holder-connection.kdl</summary>
     private async Task LeaveAsync()
     {

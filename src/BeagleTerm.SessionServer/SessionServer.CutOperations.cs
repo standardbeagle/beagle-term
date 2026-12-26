@@ -29,7 +29,7 @@ public sealed partial class SessionServer
     /// </summary>
     private Func<Shutdown.LedgerDecision, bool> MayStillRun()
     {
-        var any = _hostUnread || (AdoptsFromDonor && !_hasHandedTerminals);
+        var any = AnyUnread || (AdoptsFromDonor && !_hasHandedTerminals);
         var (scanDue, donor, donorRuns) = (_hostScanDue, _donorInstanceId, !_donorExit.IsCompleted);
         any |= !_heldElsewhere.IsEmpty;
         var left = LeftRunning;

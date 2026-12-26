@@ -206,6 +206,9 @@ public sealed class RemoteHolderTests : IAsyncLifetime
         using var own = new FileStream(Lock("own"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         using var other = new FileStream(Lock("other"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         Assert.Equal(1, RemoteHolderLauncher.RunningHolders(_temp.Path, Lock("own")));
+        Assert.Equal(new[] { "other", "own" }.Select(k => HostPipeEndpoint.For(RemoteHolderKey.PipeName(k))).Order(StringComparer.Ordinal),
+            RemoteHolderLauncher.Running(_temp.Path).Order(StringComparer.Ordinal));
+        Assert.Empty(RemoteHolderLauncher.Running(Path.Combine(_temp.Path, "none")));
         Assert.True(File.Exists(Lock("left")));
     }
 

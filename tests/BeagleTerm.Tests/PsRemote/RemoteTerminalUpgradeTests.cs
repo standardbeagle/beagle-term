@@ -14,9 +14,9 @@ using Xunit;
 namespace BeagleTerm.Tests.PsRemote;
 
 /// <summary>
-/// A terminal on another computer over a live upgrade: two session servers and a holder over their real pipes, the other
+/// A terminal on another computer over a live upgrade or a crash: two session servers and a holder over their real pipes, the other
 /// computer a stand-in (<see cref="FakeRemoteHost"/> for commands, <see cref="FakeRemoteTarget"/> for the terminal).
-/// Model: tests/Statewalk/models/checked/remote-manager-upgrade.kdl.
+/// Models: tests/Statewalk/models/checked/remote-manager-upgrade.kdl, remote-terminal-recovery.kdl.
 /// </summary>
 [Trait("Category", "Integration")]
 [Collection("LiveUpgrade")] // sets LiveUpgradeFaults.Override
@@ -41,18 +41,23 @@ public sealed class RemoteTerminalUpgradeTests : IAsyncLifetime
         await using (var client = await DaemonWireClient.ConnectAsync(_donor)) _managerId = await ConnectAsync(client);
 
         var (server, terminal) = await _holder.OpenAsync();
+        Hold(server, terminal, _processId);
+        _successor = Daemon.CreateSuccessorForTests(_donor);
+        ReachesTheHost(_successor);
+    }
+
+    private void Hold(PtyHostClient server, HostPtyConnection terminal, string processId)
+    {
         _connections.Add(server);
         server.LeavesWithLast = true;
         var model = new ProcessModel
         {
-            Id = _processId, SessionManagerId = _managerId, Pid = null, Kind = ProcessKind.Pty, Command = "cmd.exe", Args = [], Name = "cmd.exe",
+            Id = processId, SessionManagerId = _managerId, Pid = null, Kind = ProcessKind.Pty, Command = "cmd.exe", Args = [], Name = "cmd.exe",
             Cols = 80, Rows = 24, StartedAt = DateTime.UtcNow,
         };
         _donor.ProcessHandlerForTests.AdoptHandedOver(
             new ManagedProcess(model, terminal, _donor.ProcessHandlerForTests.OnProcessExited),
-            new HandedProcess { Id = _processId, SessionManagerId = _managerId, Pid = 0, MasterFd = -1, Command = "cmd.exe" });
-        _successor = Daemon.CreateSuccessorForTests(_donor);
-        ReachesTheHost(_successor);
+            new HandedProcess { Id = processId, SessionManagerId = _managerId, Pid = 0, MasterFd = -1, Command = "cmd.exe" });
     }
 
     public async Task DisposeAsync()
@@ -173,5 +178,84 @@ public sealed class RemoteTerminalUpgradeTests : IAsyncLifetime
         (_donor, _successor) = (_successor, Daemon.CreateSuccessorForTests(_successor));
         var outcome = await UpgradeAsync("adopter-before-remote-managers");
         Assert.Equal((false, "format"), (outcome.Upgraded, outcome.Stage));
+    }
+
+    /// <summary>The donor goes as a killed process does; the successor starts beside the holders that still run.</summary>
+    private async Task CrashAsync(bool noted = true, params TestRemoteHolder[] others)
+    {
+        if (noted) await _donor.WriteCrashNotesAsync();
+        await _donor.CrashForTestsAsync();
+        _donor.KeepStateRootOnDisposeForTests = true;
+        await _donor.DisposeAsync();
+        _successor.CrashRecovery = _successor.TakesCrashLeftovers = true;
+        _successor.RemoteHolders = () => [.. others.Prepend(_holder).Where(h => !h.Running.IsCompleted).Select(h => h.Pipe)];
+        await _successor.StartAsync().WaitAsync(TestTimeouts.Hang);
+    }
+
+    [Fact]
+    public async Task ACrash_LeavesTheTerminalRunning_AndTheNextServerTakesItOver()
+    {
+        await using (var before = await DaemonWireClient.ConnectAsync(_donor))
+        {
+            await AttachAsync(before);
+            _holder.Target.Write("one-");
+            await ShowsAsync(before, "one-");
+        }
+
+        await CrashAsync();
+        await using var client = await DaemonWireClient.ConnectAsync(_successor);
+        await AttachAsync(client);
+        await ShowsAsync(client, "one-");
+        _holder.Target.Write("two");
+        await ShowsAsync(client, "two");
+        await TypeAsync(client, "k");
+        await Until(() => _holder.Target.Only.Typed.ToString() == "k");
+        Assert.Equal((1, 1), (_holder.Target.Starts, _holder.Target.Opened));
+
+        // Nobody signs in for the user: the session waits.
+        await Until(() => _successor.SessionManagersForTests.ContainsKey(_managerId));
+        Assert.Equal((ConnectionKind.PsRemote, "host.example"),
+            (_successor.SessionManagersForTests[_managerId].ConnectionKind, _successor.SessionManagersForTests[_managerId].WaitingFor));
+        Assert.Equal(1, _host.Dials);
+
+        LiveUpgradeTests.Result(await client.RequestAsync("process.kill", new { processId = _processId }), "process.kill");
+        await _holder.Running.WaitAsync(TestTimeouts.Hang);
+    }
+
+    /// <summary>Nothing says whose it is. Left alone it would run on the other computer for ever.</summary>
+    [Fact]
+    public async Task ATerminalWithNoNote_IsEnded_AndItsHolderWithIt()
+    {
+        await CrashAsync(noted: false);
+        await _holder.Running.WaitAsync(TestTimeouts.Hang);
+        Assert.Empty(_successor.LeftRunning.StillRunning);
+        Assert.False(_successor.LeftRunning.Unnamed);
+    }
+
+    /// <summary>Each holder counts its terminals from its own start: one that answers says nothing about the same number elsewhere.</summary>
+    [Fact]
+    public async Task OfTwoHolders_TheOneThatDoesNotAnswer_IsSaidToRun_AndIsTakenOverLater()
+    {
+        await using var other = new TestRemoteHolder(PsRemoteTransportConfig.ParseUri("psremote://user@other.example?transport=wsman"));
+        var (server, terminal) = await other.OpenAsync();
+        var second = Guid.NewGuid().ToString("N");
+        Hold(server, terminal, second);
+        var silent = true;
+        _successor.UnansweredForTests = id => id == second && Volatile.Read(ref silent);
+
+        await CrashAsync(noted: true, other);
+        Assert.Equal(second, Assert.Single(_successor.LeftRunning.StillRunning));
+        await using var client = await DaemonWireClient.ConnectAsync(_successor);
+        await AttachAsync(client);
+        Assert.Contains("Still running", (await client.RequestAsync("process.attach", new { processId = second })).GetRawText());
+        Assert.False(other.Running.IsCompleted);
+
+        Volatile.Write(ref silent, false);
+        await Until(() => _successor.LeftRunning is { StillRunning.Count: 0, Unnamed: false });
+        LiveUpgradeTests.Result(await client.RequestAsync("process.attach", new { processId = second }), "process.attach");
+        Assert.Equal((1, 1), (_holder.Target.Starts, other.Target.Starts));
+        LiveUpgradeTests.Result(await client.RequestAsync("process.kill", new { processId = second }), "process.kill");
+        await other.Running.WaitAsync(TestTimeouts.Hang);
+        Assert.False(_holder.Running.IsCompleted);
     }
 }
