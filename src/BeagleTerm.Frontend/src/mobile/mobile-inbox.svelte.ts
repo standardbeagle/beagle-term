@@ -22,7 +22,7 @@
  * The daemon owns every answer; nothing here is persisted. A reload (or a phone that slept) re-lists.
  */
 import { flushSync } from 'svelte';
-import { asks, asRead, parseOver, type Post, type PostAnswerInput } from '$lib/stores/post-model';
+import { asks, asRead, errandsUp, parseOver, type Post, type PostAnswerInput } from '$lib/stores/post-model';
 import { ACCEPTED_MS, acceptedWord } from '$lib/utils/post-answer';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
@@ -1421,6 +1421,35 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     /** "Got it": a call to act the user has seen to. */
     markRead(p: Post): Promise<string | null> {
       return act(p, 'post:read', { ids: [p.id], clear: true });
+    },
+    /** What only the user can do elsewhere, and stands above everything until it is done. */
+    get errands(): Post[] {
+      return errandsUp(Object.values(posts));
+    },
+    /** The user did it, at a place that does not say so itself. */
+    async errandDone(p: Post): Promise<string | null> {
+      const key = `post:${p.id}`;
+      if (rowStatus[key]?.busy) return null;
+      if (isOffline(p.hostKey)) return notSentAway(hostLabelOf(p.hostKey));
+      setRow(key, { busy: true, error: null });
+      const outcome = await transport.request<{ ids?: unknown }>('post:dismiss', {
+        ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}), ids: [p.id], done: true, postedAt: p.postedAt
+      });
+      if (stoppedStore) return null;
+      setRow(key, null);
+      if (outcome.ok && Array.isArray(outcome.value.ids) && outcome.value.ids.includes(p.id)) dropDismissed([p]);
+      flushSync();
+      return outcome.ok ? null : outcome.error.message;
+    },
+    /** Puts away one that failed or ran out. */
+    async errandDismiss(p: Post): Promise<string | null> {
+      if (isOffline(p.hostKey)) return notSentAway(hostLabelOf(p.hostKey));
+      const outcome = await transport.request<{ ids?: unknown }>('post:dismiss', { ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}), ids: [p.id] });
+      if (stoppedStore) return null;
+      // Not taken: another was posted in its place, and waits.
+      if (outcome.ok && Array.isArray(outcome.value.ids) && outcome.value.ids.includes(p.id)) dropDismissed([p]);
+      flushSync();
+      return outcome.ok ? null : outcome.error.message;
     },
     /** Puts it off until a moment, or brings it back now (null). */
     snooze(p: Post, until: number | null): Promise<string | null> {

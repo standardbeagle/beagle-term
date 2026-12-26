@@ -11,7 +11,7 @@
  *
  * Without a list (nobody keeps one) everything is as the window sees it.
  */
-import { asksUser } from '$lib/stores/post-model';
+import { asksUser, errandWaits } from '$lib/stores/post-model';
 import { hostLabelOf } from './host-name';
 import { eligibleOf, type InboxAct, type InboxEntry, type InboxLists } from './inbox-items';
 import { waitKey, type NeedsYouList, type Wait } from './needs-you-list';
@@ -75,7 +75,7 @@ function postRow(q: QuestionItem & { kind: 'post' }): InboxEntry {
     key,
     item: { kind: 'project-notice', key, noticeId: post.id, windowKey: post.windowKey, action: true },
     section: 'needs', title: q.title, orb: 'needs', phrases: ['needs you', ...(q.asker ? [q.asker] : [])], where: q.where ? [q.where] : [],
-    since: q.since, act, open: act, clear: { act: 'read-notice', windowKey: post.windowKey, noticeId: post.id }
+    since: q.since, act, open: act, ...(errandWaits(post) ? {} : { clear: { act: 'read-notice', windowKey: post.windowKey, noticeId: post.id } as InboxAct })
   };
 }
 

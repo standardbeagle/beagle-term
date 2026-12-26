@@ -43,6 +43,7 @@ from them, post the decision as a question, and let the news ride along as its c
 - **Several decisions** → `interview_ask` (beagleterm-interview), one card per decision.
 - **One decision** → `notice_post` with `question.options`.
 - **Something to do, not to choose** (sign in, look at a failure) → kind `action` with buttons.
+- **Only the user can do it, at an https address, while you wait** → `errand: {url}`: in sight until it is done.
 - **News that needs nothing from the user** → kind `update` (or `answer`). Only then.
 
 Every question: the recommended option first and marked (`recommended`), each option with a one-line

@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: sets up its programs another way there
 /**
  * "This says it needs me but I can't figure out what to do": the project's page for an agent that stopped at its own
  * start-up question in a terminal no desktop shows, as one started from the backlog is.

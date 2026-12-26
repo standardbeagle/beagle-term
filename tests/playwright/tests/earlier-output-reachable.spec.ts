@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: starts a .cmd program there
 /**
  * What a pane printed before a terminal started stays reachable, whatever terminal is below it.
  *

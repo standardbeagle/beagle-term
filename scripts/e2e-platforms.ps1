@@ -1,11 +1,11 @@
-# Where each Playwright spec runs: the spec's own first line, "// e2e: linux" or "// e2e: windows: <why>", read
-# here for the runners (run-e2e.ps1, run-e2e-linux.ps1). Dot-sourced. The lines are checked by
-# tests/playwright/scripts/check-e2e-platforms.mjs (Fast Checks), and dev-setup's bt-e2e reads the same lines to
+# Where each Playwright spec runs: the spec's own first line, "// e2e: linux", "// e2e: windows: <why>" or
+# "// e2e: linux and windows: <why>", read here for the runners (run-e2e.ps1, run-e2e-linux.ps1). Dot-sourced.
+# The lines are checked by tests/playwright/scripts/check-e2e-platforms.mjs (Fast Checks), and dev-setup's bt-e2e reads the same lines to
 # send each tier to its machines.
 #
 # `linux` specs run per change on the Linux fleet runners; `windows` specs need WSL, ConPTY, a win32 branch or the
-# local Windows shell and run on the Windows E2E boxes. The Windows boxes can run every spec, and the nightly full
-# suite there does.
+# local Windows shell and run on the Windows E2E boxes. `linux and windows` specs take another way on Windows (a .cmd
+# program, bctl.exe): they run per change on Linux, and in the nightly full suite on both.
 
 # Spec file name -> what its first line says.
 function Read-E2ePlatforms([string]$PlaywrightDir) {
@@ -16,10 +16,12 @@ function Read-E2ePlatforms([string]$PlaywrightDir) {
     $platforms
 }
 
-# `linux` or `windows`. A spec that does not say is `windows`: that box runs everything, so an unclassified spec is
-# never silently dropped.
-function Get-E2eTier($Platforms, [string]$Spec) {
-    if ($Platforms[$Spec] -eq 'linux') { 'linux' } else { 'windows' }
+# Whether a spec runs on `linux` or `windows`. One that does not say is on Windows: that box can run everything, so an
+# unclassified spec is never silently dropped.
+function Test-E2eTier($Platforms, [string]$Spec, [string]$Tier) {
+    $said = "$($Platforms[$Spec])"
+    $both = $said -match '^linux and windows: '
+    if ($Tier -eq 'linux') { $both -or $said -eq 'linux' } else { $both -or $said -ne 'linux' }
 }
 
 # The spec file names BEAGLE_E2E_SPECS's comma-separated patterns select ('dock*', 'split-panes',

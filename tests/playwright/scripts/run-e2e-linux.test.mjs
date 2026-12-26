@@ -65,6 +65,14 @@ test('a run with no test in it is not green, and says why', (t) => {
   }
 });
 
+test('a spec marked for both runs here, and on Windows too', (t) => {
+  const both = ofTier('linux and windows');
+  assert.match(start(t, { anyTier: '', args: [`tests/${both}`] }).out, /another E2E stack still holds this machine/);
+  const tiers = spawnSync('pwsh', ['-NoProfile', '-Command', `. '${join(here, '../../../scripts/e2e-platforms.ps1')}'; $p = Read-E2ePlatforms '${join(here, '..')}'
+    foreach ($s in '${both}', '${ofTier('linux\n')}', '${ofTier('windows')}', 'unsaid.spec.ts') { "$(Test-E2eTier $p $s 'linux') $(Test-E2eTier $p $s 'windows')" }`], { encoding: 'utf8' });
+  assert.deepEqual(tiers.stdout.trim().split(/\r?\n/), ['True True', 'True False', 'False True', 'False True'], tiers.stderr);
+});
+
 test('a windows spec beside a linux one is left out by name, and the linux one goes on to the lock', (t) => {
   const r = start(t, { anyTier: '', args: [`tests/${ofTier('windows')}`, `tests/${ofTier('linux')}`] });
   assert.match(r.out, /1 selected spec\(s\) run only on Windows and are left out here/);

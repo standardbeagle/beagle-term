@@ -1,0 +1,151 @@
+// Something only the user can do at a place outside BeagleTerm (a release to approve on GitHub), while others wait for it: one line
+// above everything, until it is done.
+//
+// It is a post like any other (`Post.Errand`), with one answer of its own in the one rule for what is on the lists
+// (`PostStore.ErrandWaits`): nothing the user does to a message takes it off, only putting it off for a while
+// (snoozed-comes-back.kdl), and nothing that ends the terminal it came from. The daemon looks at the place (`ErrandWatch`) and takes
+// the line down when it says that the thing is done.
+//
+// A look takes time, and its answer is about the errand that was looked at. Its sender may post the next one under the same key
+// meanwhile (the next release), so what a look saw is applied only while that errand is still the one that stands.
+//
+// Safety, `stands-until-done`: it is not gone while its place still waits for the user. "Mark read" that puts it away like a message
+// (variant `put-away`) breaks it: marksRead. A look applied to whatever stands under the id (variant `any-errand`) breaks it:
+// approves, looksDone, reposts, lookEndsStale.
+//
+// Driven (tests/Statewalk/Driver/Follow/ErrandDriver.cs): notice.post under a key from a terminal; post.read, post.dismiss and
+// post.snooze from the window; ErrandWatch with a `gh` the driver holds; the daemon dies and another starts over the files.
+// Observed: what a window that was open all along was last told of the post.
+model "errand-stands"
+fixture "a-release-to-approve"
+
+actor "user" role="user"
+
+machine "Errand" {
+    state "Standing" initial=#true terminal=#true observe="above everything, and counted once under Needs you"
+    state "PutOff" terminal=#true observe="snoozed"
+    state "Gone" terminal=#true observe="taken down: it is done"
+    instance "m"
+
+    action "opens" description="post.read: it was seen; from the list of what is over, too" {
+        move from="Standing" to="Standing"
+        move from="PutOff" to="PutOff"
+        move from="Gone" to="Gone"
+        roles "user"
+    }
+    action "marksRead" description="post.read {clear}: also the whole list's Mark all read" {
+        move from="Standing" to="Standing"
+        move from="PutOff" to="PutOff"
+        move from="Gone" to="Gone"
+        roles "user"
+    }
+    action "dismisses" description="post.dismiss, as a whole list's" {
+        move from="Standing" to="Standing"
+        move from="PutOff" to="PutOff"
+        move from="Gone" to="Gone"
+        roles "user"
+    }
+    action "snoozes" description="post.snooze {until: in an hour}; one that is put off gets the new time" {
+        move from="Standing" to="PutOff"
+        move from="PutOff" to="PutOff"
+        move from="Gone" to="Gone"
+        roles "user"
+    }
+    action "wakes" description="post.snooze without a time; a second device may say it after the first" {
+        move from="PutOff" to="Standing"
+        move from="Standing" to="Standing"
+        move from="Gone" to="Gone"
+        roles "user"
+    }
+}
+
+machine "Place" {
+    state "Asks" initial=#true terminal=#true observe="the run waits for its approval"
+    state "Done" terminal=#true observe="it was given"
+    instance "p"
+
+    action "approves" environment=#true description="the user approves on GitHub" {
+        move from="Asks" to="Done"
+        roles "user"
+    }
+    action "reposts" environment=#true description="notice.post under the same key: the next release waits, and was not itself put off" {
+        move from="Done" to="Asks"
+        roles "user"
+        requires "w is Runs" bound=#true
+        effect instance="m" from="Gone" to="Standing"
+        effect instance="m" from="PutOff" to="Standing"
+        effect instance="k" from="SawDone" to="Stale"
+    }
+}
+
+machine "Look" {
+    state "None" initial=#true terminal=#true observe="no look is under way"
+    state "SawAsks" terminal=#true observe="GitHub said that it waits; not applied yet"
+    state "SawDone" terminal=#true observe="GitHub said that it is done; not applied yet"
+    state "Stale" terminal=#true observe="the same, and another errand stands in its place since"
+    instance "k"
+
+    action "looks" environment=#true {
+        move from="None" to="SawAsks"
+        roles "user"
+        requires "p is Asks" bound=#true
+    }
+    action "looksDone" environment=#true {
+        move from="None" to="SawDone"
+        roles "user"
+        requires "p is Done" bound=#true
+        requires "m in (Standing, PutOff)" bound=#true
+    }
+    action "lookEnds" environment=#true {
+        move from="SawAsks" to="None"
+        roles "user"
+    }
+    action "lookEndsDone" environment=#true description="it is taken down, put off or not" {
+        move from="SawDone" to="None"
+        roles "user"
+        effect instance="m" from="Standing" to="Gone"
+        effect instance="m" from="PutOff" to="Gone"
+    }
+    action "lookEndsStale" environment=#true description="what it saw is not about the one that stands" {
+        move from="Stale" to="None"
+        roles "user"
+    }
+}
+
+machine "Poster" {
+    state "Runs" initial=#true terminal=#true observe="the terminal it came from"
+    state "Ended" terminal=#true observe="it has ended"
+    instance "w"
+
+    action "posterEnds" environment=#true {
+        move from="Runs" to="Ended"
+        roles "user"
+    }
+}
+
+machine "Daemon" {
+    state "Up" initial=#true terminal=#true observe="it serves"
+    instance "d"
+
+    action "daemonDies" environment=#true description="another daemon starts over its files; a look under way is lost" {
+        move from="Up" to="Up"
+        roles "user"
+        effect instance="k" from="SawAsks" to="None"
+        effect instance="k" from="SawDone" to="None"
+        effect instance="k" from="Stale" to="None"
+    }
+}
+
+invariant "stands-until-done" "not (m is Gone and p is Asks)"
+
+variant "put-away" expect="stands-until-done" description="Mark read puts it away like any message" {
+    change "Errand.marksRead" "move" from="Standing" to="Gone"
+    change "Errand.marksRead" "move" from="PutOff" to="Gone"
+}
+
+variant "any-errand" expect="stands-until-done" description="what a look saw is applied to whatever stands under the id" {
+    add "Look.lookEndsStale" {
+        effect instance="m" from="Standing" to="Gone"
+        effect instance="m" from="PutOff" to="Gone"
+    }
+}

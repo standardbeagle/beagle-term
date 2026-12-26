@@ -53,11 +53,15 @@ for (const host of ['local', 'SSH'] as const) {
 
       await childTab.hover();
       await childTab.locator('.tab-close').click({ force: true });
-      const detachedHeader = desktopSidebar(page).locator('.detached-header');
-      await expect(detachedHeader).toBeVisible();
-      if (await detachedHeader.getAttribute('aria-expanded') === 'false') await detachedHeader.click();
-      const detached = desktopSidebar(page).locator('.detached-item').filter({ hasText: childName });
-      await expect(detached).toHaveCount(1);
+      // One of this computer is under "Closed here"; one of another computer is under "On <host>", which has no fold.
+      let detached = desktopSidebar(page).locator('[data-testid="not-open-host"][data-connection-key*="beagle-test-ssh"] .host-item').filter({ hasText: childName });
+      if (host === 'local') {
+        const detachedHeader = desktopSidebar(page).locator('.detached-header');
+        await expect(detachedHeader).toBeVisible();
+        if (await detachedHeader.getAttribute('aria-expanded') === 'false') await detachedHeader.click();
+        detached = desktopSidebar(page).locator('.detached-item').filter({ hasText: childName });
+      }
+      await expect(detached).toHaveCount(1, { timeout: 15_000 });
       // Detach must keep it alive; only the following Shut down may stop it.
       await runCommand(page, `Write-Output ('detached-alive=' + [bool](Get-Process -Id $reviewChildPid -ErrorAction SilentlyContinue))`);
       await expect(executionOutput(page).last()).toContainText('detached-alive=True');

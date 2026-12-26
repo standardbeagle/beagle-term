@@ -78,7 +78,15 @@ internal sealed class ProjectMessageHandler : IMessageHandler
             args["until"] = until;
             return args;
         }));
-        register("post:dismiss", p => RelayAsync("post:dismiss", "post.dismiss", p, q => SetArgs(q, "closed")));
+        // done: the user says that what they had to do elsewhere is done.
+        register("post:dismiss", p => RelayAsync("post:dismiss", "post.dismiss", p, q =>
+        {
+            var args = SetArgs(q, "closed");
+            if (args is null || !q.TryGetProperty("done", out var d) || d.ValueKind != JsonValueKind.True) return args;
+            args["done"] = true;
+            if (Str(q, "postedAt", 40) is { } postedAt) args["postedAt"] = postedAt;
+            return args;
+        }));
         register("post:action", p => RelayAsync("post:action", "post.action", p,
             ActionArgs));
         register("post:answer", p => RelayAsync("post:answer", "post.answer", p, AnswerArgs));

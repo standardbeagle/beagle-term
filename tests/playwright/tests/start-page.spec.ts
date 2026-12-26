@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: sets up its programs another way there
 /**
  * The start page (docs/features/start-page.md): what a desktop shows while nothing has been run in it. The list comes from the
  * session server, which here reads a folder this spec writes (BEAGLE_E2E_START_FOLDER, StartE2e) and never the box: a

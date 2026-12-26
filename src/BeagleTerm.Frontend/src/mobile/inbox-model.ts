@@ -19,7 +19,7 @@
  */
 import { readAttention, shownState, shownWhy, type AskAttention } from '$lib/utils/ask-attention';
 import { promptIdOf } from './console-prompt';
-import { asks, asksUser, isCurrent, needsYou, postSection, snoozedOf, waitedForAs, type Post } from '$lib/stores/post-model';
+import { asks, asksUser, errandWaits, isCurrent, needsYou, postSection, snoozedOf, waitedForAs, type Post } from '$lib/stores/post-model';
 import { unreadOf } from '$lib/utils/unread-messages';
 import type { Quiet } from '$lib/utils/activity-state';
 import { noStatusWord, readWhy, type ActivityWhy } from '$lib/utils/activity-why';
@@ -319,16 +319,17 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
   const asking = new Set<string>();
   // Every question still open, put away or not: its terminal's wait for the answer is the same ask. What the terminal asks
   // besides keeps its own row, and so does the wait of an agent whose post asks nothing: that post does not say it.
-  const open = input.posts.filter((p) => p.waits !== 'none' && p.dismissedAt === null && (postNeedsYou(p) || asksUser(p) || p.answerWaits));
+  const open = input.posts.filter((p) => p.waits !== 'none' && p.dismissedAt === null && !p.errand && (postNeedsYou(p) || asksUser(p) || p.answerWaits));
   for (const c of input.consents ?? []) {
     needs.push({ kind: 'consent', key: consentKey(c), section: 'needs', at: c.since, consent: c });
     held.add(c.ownerProcessId);
   }
   for (const p of input.posts) {
     // Put off, its terminal's question is put off with it (the daemon's `NeedsYou.Decide`).
-    if (p.snoozedUntil && p.from.processId && asksUser(p)) asking.add(p.from.processId);
+    if (p.snoozedUntil && p.from.processId && !p.errand && asksUser(p)) asking.add(p.from.processId);
     if (postNeedsYou(p)) {
-      if (p.from.processId) asking.add(p.from.processId);
+      // An errand is no question of its terminal's.
+      if (p.from.processId && !p.errand) asking.add(p.from.processId);
       needs.push({ kind: 'post', key: `post:${p.id}`, section: 'needs', at: postAt(p, 'needs'), post: p });
     } else if (postIsDone(p)) {
       const at = postAt(p, 'done');
@@ -388,6 +389,7 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
  * waits for Allow or Deny. A waiting question already cleared has nothing left to clear.
  */
 export function dismissible(row: InboxRow): boolean {
+  if (row.kind === 'post' && errandWaits(row.post)) return false;
   if (row.kind === 'post') return !clearsByReading(row) || !row.post.cleared;
   return row.kind === 'outcome' || (row.kind === 'terminal' && row.section === 'needs');
 }

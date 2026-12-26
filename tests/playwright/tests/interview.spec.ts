@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: runs bctl.exe there
 /**
  * `bctl interview` through the real window (docs/features/surfaces.md, Apps): a program in a
  * desktop tile asks a round of questions, the tile gets a marker, "Asks you something" (never the questions

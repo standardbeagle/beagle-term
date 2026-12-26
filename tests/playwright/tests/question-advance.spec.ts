@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: runs bctl.exe there
 /**
  * Answering, dismissing or skipping a question panel opens the next active one (`nextActiveQuestion`,
  * `lib/utils/question-round.ts`), and Skip sends the one on screen to the back of the round without answering it.

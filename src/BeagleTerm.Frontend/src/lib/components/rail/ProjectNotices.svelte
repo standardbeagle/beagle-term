@@ -17,6 +17,7 @@
   import When from '$lib/components/When.svelte';
   import { tick, untrack } from 'svelte';
   import { notices, type Notice } from '$lib/stores/posts.svelte';
+  import { errandWaits } from '$lib/stores/post-model';
   import { noticeColumn } from '$lib/stores/notice-column.svelte';
   import { railClock } from '$lib/stores/rail.svelte';
   import { ago } from '$lib/utils/review-list';
@@ -146,14 +147,14 @@
             data-testid="notice-open-beside"
             onclick={() => openBeside(n)}
           >{verb} {'⇥'}</button>
-          <button
+          {#if !errandWaits(n)}<button
             type="button"
             class="dismiss"
             aria-label={`Dismiss ${headline}`}
             title="Dismiss"
             data-testid="notice-dismiss"
             onclick={() => void notices.dismiss([n]).then(report)}
-          >{'×'}</button>
+          >{'×'}</button>{/if}
         </div>
       </li>
     {/each}

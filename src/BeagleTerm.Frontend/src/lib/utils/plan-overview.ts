@@ -125,9 +125,12 @@ export const lastKnown = (hostLabel: string): string => `as last known, ${hostIn
 /** None of the project's hosts answers now, so nothing of it is known to be so still. */
 export const isAway = (p: PlanProject): boolean => p.parts.length > 0 && p.parts.every((x) => x.old);
 
+/** What only the user can do at a place outside BeagleTerm (`PostErrand`): of all messages only these come with their place. There is nothing to answer in it. */
+const isErrand = (i: PlanAttentionItem): boolean => i.noticeId !== null && i.url !== null;
+
 /** What it is and from whom: "Permission from auth", "Question in a plan". */
 export function attentionKind(i: PlanAttentionItem): string {
-  const kind = KIND_WORDS[i.kind] ?? capitalized(i.kind.replace(/-/g, ' '));
+  const kind = KIND_WORDS[isErrand(i) ? 'waiting' : i.kind] ?? capitalized(i.kind.replace(/-/g, ' '));
   return i.owner ? `${kind} from ${i.owner.name}` : i.itemId !== null ? `${kind} in a plan` : kind;
 }
 
@@ -160,6 +163,7 @@ export function waitingTerminalsAsItems(view: ProjectView, now: number): PlanAtt
 
 export function attentionAct(i: PlanAttentionItem): { act: AttentionAct; label: string } {
   if (i.itemId !== null) return { act: 'item', label: 'Answer' };
+  if (isErrand(i)) return { act: 'answer', label: 'Show it' };
   if (i.surfaceId !== null || i.noticeId !== null) return ASKS.has(i.kind) ? { act: 'answer', label: 'Answer' } : { act: 'read', label: 'Read it' };
   if (i.url !== null) return { act: 'page', label: i.number !== null ? 'Open the pull request' : 'Open the page' };
   if (i.owner !== null) return { act: 'terminal', label: 'Open the terminal' };
