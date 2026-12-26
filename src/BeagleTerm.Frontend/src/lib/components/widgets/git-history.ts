@@ -2,6 +2,7 @@
  * The words and the layout of the before-and-after view (GitHistoryWidget): what a rebase would do,
  * worked out by the host (`git.history.preview`) without changing the repository.
  */
+import { extractAnswer, extractQuestion, type Answer, type Question } from './history-answers';
 import { leads, titleOf, type Plan, type Texts } from './history-edit';
 
 export type RowOutcome = 'same' | 'replayed' | 'known' | 'already-there' | 'dropped' | 'empty' | 'conflict' | 'unknown';
@@ -14,6 +15,10 @@ export interface HistoryRow {
   author: string;
   outcome: RowOutcome;
   conflictFiles: string[];
+  /** What is open, with the texts; empty from a host that cannot take answers. */
+  questions: Question[];
+  /** The user's answers used in it. */
+  answered: Answer[];
   branches: string[];
   onRemote: boolean;
 }
@@ -61,6 +66,8 @@ export function requestedOnto(data: Record<string, unknown>): string | null {
   return str(data.requestedOnto) || null;
 }
 
+const answers = (v: unknown): Answer[] => records(v).map(extractAnswer).filter((a) => a !== null);
+
 /** The reply as the view reads it, or null before the first one arrived. */
 export function extractHistory(data: Record<string, unknown>): HistoryPreview | null {
   if (!Array.isArray(data.rows) && !data.refusal) return null;
@@ -73,6 +80,7 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
       steps,
       dropped: rows.map((r) => str(r.hash)).filter((h) => !kept.has(h)),
       messages: Object.fromEntries(records(data.messages).map((m) => [str(m.hash), str(m.text)]).filter(([hash, text]) => hash && text)),
+      answers: answers(data.answers),
     },
     draft: extractDraft(data.draft),
     refusal: str(data.refusal) || null,
@@ -92,6 +100,8 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
       // An outcome this window does not know is never shown as a clean one.
       outcome: (OUTCOMES.includes(str(r.outcome)) ? r.outcome : 'unknown') as RowOutcome,
       conflictFiles: strings(r.conflictFiles),
+      questions: records(r.questions).map(extractQuestion),
+      answered: answers(r.answered),
       branches: strings(r.branches),
       onRemote: r.onRemote === true,
     })),
@@ -304,10 +314,10 @@ export function findCommits(p: HistoryPreview, texts: Texts, query: string): str
 
 export const rowMiddle = (index: number): number => index * (ROW + GAP) + ROW / 2;
 
-export function outcomeText(r: { outcome: ResultOutcome; conflictFiles: string[] }, base: string): string {
+export function outcomeText(r: { outcome: ResultOutcome; conflictFiles: string[]; sources?: HistoryRow[]; answered?: Answer[] }, base: string): string {
   switch (r.outcome) {
     case 'same': return 'not changed';
-    case 'replayed': return 'no conflict';
+    case 'replayed': return (r.sources ?? [r]).some((s) => s.answered?.length) ? 'with your answer' : 'no conflict';
     case 'known': return 'no question: files as in your history now';
     case 'already-there': return `already in ${base}, left out`;
     case 'dropped': return 'dropped';

@@ -14,6 +14,8 @@
   import { actionForKey, editAll, foldAllInto, leads, moveAllAfter, reword, short, type Action, type Edit } from './history-edit';
   import HistoryApply from './HistoryApply.svelte';
   import HistoryFind from './HistoryFind.svelte';
+  import HistoryQuestion from './HistoryQuestion.svelte';
+  import { answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
   import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import {
     asItIs, barCells, baseName, count, extractHistory, fateText, fileStatus, findCommits, foldRuns, hasColumns, inPlace, isRun, layout,
@@ -47,6 +49,9 @@
   let branchNames = $state<string[]>([]);
   let run = 0;
   let shown = untrack(() => requestedOnto(data));
+
+  /** Answers being typed, by question, so that looking at another commit does not lose them. */
+  const typing = new Map<string, string>();
 
   const preview = $derived(extractHistory(data));
   const draft = new DraftEditor(() => client, () => preview, () => void load(wanted), () => { run++; loading = false; });
@@ -150,6 +155,11 @@
   }
 
   const canEdit = $derived(connected && draft.editable && !peeking);
+
+  function answerQuestion(question: QuestionKey, take?: Take, text?: string): void {
+    draft.edit({ name: `${take ? 'Answered' : 'Asked again'}: ${fileName(question.path)}`, plan: answer(plan, question, take, text ?? null) });
+    if (take) typing.delete(keyOf(question));
+  }
   /** The whole selection when the commit is part of it. */
   const targets = (hash: string): string[] => (chosen.includes(hash) ? chosen : [hash]);
   const editFor = (action: Action, hash: string) =>
@@ -681,6 +691,23 @@
           {#if texts.message(selectedRow.hash)?.includes('\n')}<pre>{texts.message(selectedRow.hash)}</pre>{/if}
           {#if selectedResult?.conflictFiles.length}
             <ul>{#each selectedResult.conflictFiles as file}<li><code>{file}</code></li>{/each}</ul>
+          {/if}
+          {#if selectedResult && !draft.updating}
+            {#each selectedResult.sources as source (source.hash)}
+              {#each source.questions as question (keyOf(question))}
+                <HistoryQuestion
+                  {question} subject={source.subject} disabled={!canEdit} typed={typing.get(keyOf(question))}
+                  onType={(text) => typing.set(keyOf(question), text)}
+                  onAnswer={(take, text) => answerQuestion(question, take, text)}
+                />
+              {/each}
+              {#each source.answered as given (keyOf(given))}
+                <div class="actions">
+                  <span>You answered the conflict in <code>{given.path}</code>.</span>
+                  <button type="button" disabled={!canEdit} onclick={() => answerQuestion(given)}>Ask again</button>
+                </div>
+              {/each}
+            {/each}
           {/if}
           {#if selectedResult && selectedResult.sources.length > 1 && leads(plan, selectedRow.hash)}
             <span>Folded in: {selectedResult.sources.slice(1).map((s) => s.subject).join(', ')}</span>

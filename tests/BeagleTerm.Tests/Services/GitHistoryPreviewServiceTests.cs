@@ -392,11 +392,13 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Equal(before, Snapshot());
         Assert.True(question is { CanAnswer: true, CanWrite: true });
         Assert.Equal((Lines(20), Lines(20, (3, "main")), Lines(20, (3, "a"))), (question.BaseText, question.BelowText, question.CommitText));
-        Assert.Contains("<<<<<<<", question.Merged);
+        // The view tells its marks by this form (history-answers.ts).
+        Assert.Matches("(?m)^<<<<<<< [0-9a-f]{40}(:.*)?$", question.Merged);
+        Assert.Matches("(?m)^>>>>>>> [0-9a-f]{40}(:.*)?$", question.Merged);
         // Written over the whole file, so b no longer finds its line. The first commit is what is compared then.
         var whole = take != HistoryAnswer.Written;
         Assert.Equal([HistoryRowOutcome.Replayed, whole ? HistoryRowOutcome.Replayed : HistoryRowOutcome.Conflict], preview.Rows.Select(r => r.Outcome));
-        Assert.Equal(["shared.txt"], preview.Rows[0].Answered);
+        Assert.Equal([Answer(question, take)], preview.Rows[0].Answered);
         Assert.Equal(whole, result is not null);
 
         Assert.NotEqual(0, Run("rebase", "-q", "main").Code);
@@ -502,7 +504,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         var (preview, result) = await Answered("main", null, Plan("a", "") with { Answers = [Answer(questions[0], HistoryAnswer.Commit)] });
 
         Assert.Equal(["shared.txt", "two.txt"], questions.Select(q => q.Path));
-        Assert.Equal(["shared.txt"], preview.Rows[0].Answered);
+        Assert.Equal(["shared.txt"], preview.Rows[0].Answered.Select(a => a.Path));
         Assert.Equal(["two.txt"], preview.Rows[0].ConflictFiles);
         Assert.Null(result);
     }

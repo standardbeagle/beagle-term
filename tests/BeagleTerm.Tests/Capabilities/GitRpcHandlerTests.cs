@@ -1454,7 +1454,7 @@ public sealed class GitRpcHandlerTests
             Assert.Equal(0, before.GetProperty("draft").GetProperty("version").GetInt64());
 
             var edit = new GitHistoryEditRequest(root, 0, "Moved one up", [[hashes[1]], [hashes[0]]], [], branch,
-                [new GitHistoryMessage(hashes[1], "Two\n\nWhy.")]);
+                [new GitHistoryMessage(hashes[1], "Two\n\nWhy.")], [new GitHistoryAnswer("a b.txt", null, hashes[0], hashes[1], "text", "\uFEFFé\r\nx")]);
             var saved = await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit);
             var again = await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit);
             var after = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, look);
@@ -1466,6 +1466,9 @@ public sealed class GitRpcHandlerTests
             Assert.Equal(version, again.GetProperty("draft").GetProperty("version").GetInt64());
             Assert.Equal([hashes[1], hashes[0]], after.GetProperty("steps").EnumerateArray().Select(s => s[0].GetString()!));
             Assert.Equal("Two\n\nWhy.", Assert.Single(after.GetProperty("messages").EnumerateArray()).GetProperty("text").GetString());
+            var answer = Assert.Single(after.GetProperty("answers").EnumerateArray());
+            Assert.Equal(("a b.txt", hashes[1], "text", "\uFEFFé\r\nx"), (answer.GetProperty("path").GetString(),
+                answer.GetProperty("commitHash").GetString(), answer.GetProperty("take").GetString(), answer.GetProperty("text").GetString()));
             Assert.Equal("two", after.GetProperty("rows")[1].GetProperty("message").GetString());
             Assert.Equal("Moved one up", after.GetProperty("draft").GetProperty("versions")[0].GetString());
             Assert.Equal(0, back.GetProperty("draft").GetProperty("at").GetInt32());
@@ -1485,6 +1488,18 @@ public sealed class GitRpcHandlerTests
             {
                 var refused = await DispatchAsync(handler, GitCapabilityMethods.HistoryEdit,
                     edit with { Version = latest, Messages = bad }, CancellationToken.None);
+                Assert.Equal(-32602, refused.GetProperty("error").GetProperty("code").GetInt32());
+            }
+            var good = new GitHistoryAnswer("a", null, hashes[0], hashes[1], "below");
+            foreach (var bad in new GitHistoryAnswer[][]
+            {
+                [good, good], [null!], [good with { Path = "" }], [good with { BelowHash = "HEAD" }], [good with { Take = "ours" }],
+                [good with { Text = "x" }], [good with { Take = "text" }], [good with { Take = "text", Text = "a\0b" }],
+                [good with { Take = "text", Text = new string('x', 512 * 1024 + 1) }],
+            })
+            {
+                var refused = await DispatchAsync(handler, GitCapabilityMethods.HistoryEdit,
+                    edit with { Version = latest, Answers = bad }, CancellationToken.None);
                 Assert.Equal(-32602, refused.GetProperty("error").GetProperty("code").GetInt32());
             }
             var untouched = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, look);

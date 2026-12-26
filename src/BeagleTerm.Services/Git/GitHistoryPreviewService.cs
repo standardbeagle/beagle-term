@@ -47,8 +47,8 @@ public sealed record HistoryPreviewRow(
 {
     /// <summary>What is open in this commit, for the first <see cref="GitHistoryPreviewService.MaxQuestions"/> files.</summary>
     public IReadOnlyList<HistoryQuestion> Questions { get; init; } = [];
-    /// <summary>The files of this commit whose conflict the user has answered.</summary>
-    public IReadOnlyList<string> Answered { get; init; } = [];
+    /// <summary>The user's answers that are used in this commit, without their texts.</summary>
+    public IReadOnlyList<HistoryAnswer> Answered { get; init; } = [];
 }
 
 public sealed record HistoryPreviewFile(string Status, string Path);
@@ -77,6 +77,8 @@ public sealed record HistoryPreview
     public IReadOnlyList<IReadOnlyList<string>> Steps { get; init; } = [];
     /// <summary>The messages the user wrote for some of <see cref="Rows"/>.</summary>
     public IReadOnlyList<HistoryMessage> Messages { get; init; } = [];
+    /// <summary>All answers of the draft, also those that fit nothing now.</summary>
+    public IReadOnlyList<HistoryAnswer> Answers { get; init; } = [];
     public HistoryDraftState? Draft { get; init; }
     public IReadOnlyList<HistoryPreviewFile>? Files { get; init; }
     public int FileCount { get; init; }
@@ -109,6 +111,8 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
     internal const int MaxQuestions = 20;
     /// <summary>Longer than this, a file in conflict can only be taken whole from one side.</summary>
     internal const int MaxQuestionText = 256 * 1024;
+    /// <summary>For all texts of one commit together: they travel with every preview.</summary>
+    internal const int MaxQuestionTexts = 1024 * 1024;
 
     internal static readonly Version MinimumGit = new(2, 38);
     /// <summary>From here <c>merge-tree --merge-base</c> takes plain trees, so nothing has to be committed.</summary>
@@ -192,6 +196,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         {
             Steps = plan.Steps,
             Messages = plan.Messages,
+            Answers = plan.Answers,
             Draft = draft.State with { Gone = await Gone(cwd, draft.Plan, hashes, head, ct).ConfigureAwait(false) },
         };
         var edited = !plan.ChangesNothing(hashes);
@@ -242,7 +247,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             var outcomes = plan.Dropped.ToDictionary(
                 h => h, _ => (Outcome: HistoryRowOutcome.Dropped, Conflicts: (IReadOnlyList<string>?)null), StringComparer.Ordinal);
             var questions = new Dictionary<string, IReadOnlyList<HistoryQuestion>>(StringComparer.Ordinal);
-            var answered = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+            var answered = new Dictionary<string, IReadOnlyList<HistoryAnswer>>(StringComparer.Ordinal);
             HistoryPreview Done() => preview with
             {
                 Rows = [.. commits.Select(c => row(c, outcomes[c.Hash].Outcome, outcomes[c.Hash].Conflicts) with
@@ -302,7 +307,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                     {
                         var answers = merged.Conflicts.Select(c => (Conflict: c, Answer: plan.Answers.LastOrDefault(a => a.Fits(c)))).ToList();
                         var open = answers.Where(a => a.Answer is null).Select(a => a.Conflict).ToList();
-                        answered[hash] = [.. answers.Where(a => a.Answer is not null).Select(a => a.Conflict.Path)];
+                        answered[hash] = [.. answers.Select(a => a.Answer).OfType<HistoryAnswer>().Select(a => a with { Text = null })];
                         if (open.Count > 0)
                         {
                             outcomes[hash] = (HistoryRowOutcome.Conflict, [.. open.Select(c => c.Path)]);
@@ -434,6 +439,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                 && !blob.Stdout.Contains('\0') && !blob.Stdout.Contains('\uFFFD') ? blob.Stdout : null;
         }
         var questions = new List<HistoryQuestion>();
+        var length = 0;
         foreach (var c in open.Take(MaxQuestions))
         {
             var question = new HistoryQuestion(c.Path, c.Base?.Hash, c.Below?.Hash, c.Commit?.Hash, c.CanAnswer, CanWrite: false);
@@ -444,7 +450,8 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                 && await Text($"{tree}:{c.Path}").ConfigureAwait(false) is { } merged)
             {
                 var before = c.Base is null ? null : await Text(c.Base.Hash).ConfigureAwait(false);
-                if (c.Base is null || before is not null)
+                var all = below.Length + commit.Length + merged.Length + (before?.Length ?? 0);
+                if ((c.Base is null || before is not null) && (length += all) <= MaxQuestionTexts)
                     question = question with { CanWrite = true, BaseText = before, BelowText = below, CommitText = commit, Merged = merged };
             }
             questions.Add(question);
