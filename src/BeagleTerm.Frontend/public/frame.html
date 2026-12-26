@@ -416,7 +416,8 @@ if (parent !== window && self.origin === 'null') (() => {
     ours.push(['keydown', (e) => {
       if (e.defaultPrevented || !e.isTrusted) return;
       if (e.key === 'Enter' && e.target instanceof HTMLImageElement && !own(e.target)) { e.preventDefault(); enlarge(e.target); }
-      else if (e.key === 'Escape' && !box) say({ beagle: 1, type: 'key', key: 'escape' });
+      // Closed by an Escape, it is `box` until its `close` event, and the next Escape can come before that.
+      else if (e.key === 'Escape' && !box?.open) say({ beagle: 1, type: 'key', key: 'escape' });
       else if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') { e.preventDefault(); say({ beagle: 1, type: 'key', key: 'find' }); }
     }, false]);
   }
