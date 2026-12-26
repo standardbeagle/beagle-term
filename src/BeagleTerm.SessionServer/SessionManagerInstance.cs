@@ -1326,9 +1326,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
     /// and answering "busy" would leave it unroutable.
     /// </summary>
     public CommandAliasResolver.PtyRoutingDecision ResolveCommandForPty(string command, CancellationToken ct = default)
-        // A remote session has no terminal: every command runs in its runspace, and one that needs
-        // a terminal is refused there (ExecuteAsync) rather than started on THIS machine's PTY.
-        => _remote is not null ? new CommandAliasResolver.PtyRoutingDecision(false, null)
+        => _remote is { } remote ? RouteThere(remote, command)
             : _hosted is { } hosted ? hosted.ResolveCommandForPty(command, ct)
             : WithRunspace(() => CommandAliasResolver.ResolveForPty(command, _host.GetRunspace(), LaunchContextFor(null)),
             TimeSpan.FromSeconds(30), ct);
@@ -1361,6 +1359,8 @@ internal sealed partial class SessionManagerInstance : IDisposable
     /// </summary>
     public IReadOnlyList<string>? ResolveLaunch(string command, string? cwdOverride, CancellationToken ct = default)
     {
+        // This computer's variables, home and folders say nothing about a line for another one: the words stand as typed.
+        if (_remote is not null) return null;
         if (_hosted is { } hosted)
         {
             // The host falls back to word expansion alone when its runspace is busy, as below.

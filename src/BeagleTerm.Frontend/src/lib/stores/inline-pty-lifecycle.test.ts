@@ -597,6 +597,36 @@ describe('an inline PTY spawn in flight', () => {
     expect(fresh.outputs).toEqual([expect.objectContaining({ type: 'pty', command: 'claude', args: ['--resume'], cwd: '/work', respawnOf: 'rs-0123abcd' })]);
   });
 
+  it('a question about the other computer ends the block; Allow and start saves the yes before it asks again', async () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('vim a.txt', { command: 'vim', args: ['a.txt'], sessionManagerId: 'sm-1' })!;
+    desktopStore.registerInlineSpawn(executionId, 'corr-1', { command: 'vim', args: ['a.txt'], cols: 80, rows: 24 });
+    emit('process:error', { correlationId: 'corr-1', code: 'remote-compile', error: 'May it compile?' });
+
+    const block = () => desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId);
+    expect(block()!.endTime).toBeDefined();
+    expect(block()!.outputs).toContainEqual({ type: 'info', message: 'May it compile?', startAgain: { remoteCompile: true } });
+    expect(block()!.outputs.some((o) => o.type === 'error')).toBe(false);
+
+    const answer = (type: string, more = {}) => {
+      const asked = sent('process:allow-remote-compile').at(-1)!;
+      emit(`process:allow-remote-compile:${type}`, { correlationId: asked.correlationId, ...more });
+    };
+    // Not saved: nothing starts, and the question stays.
+    const refused = desktopStore.allowRemoteCompileAndStart(executionId);
+    answer('error', { error: 'could not be saved' });
+    expect(await refused).toMatchObject({ ok: false });
+    expect(block()).toBeDefined();
+
+    const allowed = desktopStore.allowRemoteCompileAndStart(executionId);
+    expect(block()).toBeDefined();
+    answer('result');
+    expect(await allowed).toEqual({ ok: true });
+    expect(block()).toBeUndefined();
+    const [pty] = desktopStore.executionsForDesktop('d1').at(-1)!.outputs;
+    expect(pty).toMatchObject({ type: 'pty', command: 'vim', args: ['a.txt'] });
+  });
+
   it('a program that never ran ends its block as a failed start, and Start again asks for it afresh', () => {
     restoreTwoDesktops();
     const asked = { command: 'htop', args: ['-d', '5'], cwd: '/work', continueOf: 'process:cut' };

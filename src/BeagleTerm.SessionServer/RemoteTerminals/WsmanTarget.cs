@@ -160,7 +160,7 @@ internal sealed class WsmanTarget : IRemoteTarget
         if (PsRemoteTerminalBlock.For(_config, Read("Language"), commandsOnly: found is null || Read("Language") == "NoLanguage", build) is { } block)
             throw Refused(block);
         if (!_mayCompile && WritesFiles(Read("Version")))
-            throw new RemoteTerminalRefusedException(RemoteTerminalRefusedException.CompileNotAgreed, CompileQuestion(_config.HostLabel));
+            throw new RemoteTerminalRefusedException(RemoteTerminalRefusedException.CompileNotAgreed, CompileQuestion(_config.ComputerLabel));
         await PrepareAsync(ct).ConfigureAwait(false);
         return new RemoteTargetInfo(Read("Version"), build, PsRemoteIdleLimit.Of(_runspace, _config)?.GrantedSeconds);
     }
