@@ -98,6 +98,21 @@ describe('devices of this computer', () => {
   });
 });
 
+describe('the address on the tailnet', () => {
+  it.each([true, false])('without a web host, still published: %s', async (unanswered) => {
+    render({
+      'remote:status': () => ({
+        tailscale: { state: 'running', dnsName: 'box.example.ts.net', serving: false, unanswered, url: 'https://box.example.ts.net:8443/' },
+        host: { running: false, port: null, url: null },
+        pages: null
+      })
+    });
+    await vi.waitFor(() => expect(host!.querySelector('[data-testid="remote-start"]')).not.toBeNull());
+    expect(host!.querySelector('[data-testid="remote-unanswered"]') !== null).toBe(unanswered);
+    expect(host!.textContent?.includes('Not published')).toBe(!unanswered);
+  });
+});
+
 describe('pages from this computer', () => {
   const at = (testid: string) => host!.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
   const published = (state: string, serving: boolean, open: number[] = [], more: number[] = [], lost: number[] = []) => ({

@@ -100,12 +100,15 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         var host = _host.Running();
         var note = _note();
         var serving = ts.State == "running" && host is not null && await _tailscale.IsServingAsync(host.Port, ct);
+        // Published earlier, and nothing answers there now: phones get an error from Tailscale.
+        var unanswered = host is null && ts is { State: "running", DnsName: { } name }
+            && await _tailscale.ShareAsync(TailscaleCli.ServePort, WebHostControl.StartPort, $"{name}:{TailscaleCli.ServePort}", ct) == TailscaleShare.Ours;
         // Without the app itself on the tailnet no phone gets here to open a page, so there is nothing to offer yet.
         var pages = serving ? await _pages.StateAsync(ts.DnsName!, ct) : null;
         return new Dictionary<string, object?>
         {
             ["pages"] = pages is null ? null : new { state = pages.Name, serving = pages.Serving, port = pages.Port, open = pages.Open, more = pages.More, lost = pages.Lost },
-            ["tailscale"] = new { state = ts.State, dnsName = ts.DnsName, serving, url = ts.DnsName is null ? null : $"https://{ts.DnsName}:{TailscaleCli.ServePort}/" },
+            ["tailscale"] = new { state = ts.State, dnsName = ts.DnsName, serving, unanswered, url = ts.DnsName is null ? null : $"https://{ts.DnsName}:{TailscaleCli.ServePort}/" },
             ["host"] = new { running = host is not null, port = host?.Port, url = host?.Url,
                 // Why the host ended by itself and what was done about it (WebHostKeeper); null when it did not.
                 note = note?.Text, noteAt = note?.At.ToString("o") },
