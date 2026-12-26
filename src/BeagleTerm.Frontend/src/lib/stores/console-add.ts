@@ -7,12 +7,14 @@
  * Programmatic paths that NAME a new desktop on a host (`?auto-session`, `bctl desktop new --host`, a host
  * row's "New desktop on …") keep making that desktop; they do not come here.
  */
-import { processConnectionKey } from './connection.svelte';
+import { connectionStore, processConnectionKey, type HostSetup } from './connection.svelte';
 import { desktopStore } from './desktop.svelte';
 import { cliOf, consoleStore, type ConsoleRefusal, type MachineConnectHooks, type OtherMachine } from './console.svelte';
 import type { ConsoleMachine } from '../utils/console-target';
 import type { DesktopProcess } from '../types/desktop';
 import type { ConnectFailed } from '../types/terminal';
+import { isFirstInstall, TEXT } from '../utils/first-install-text';
+import { plainInstead, sendHelper } from '../utils/first-install';
 
 /** The active desktop's CLI, when it can take machines (its daemon has console ops and has answered). */
 export function activeConsoleCli(): DesktopProcess | undefined {
@@ -46,8 +48,9 @@ export function addMachineTo(cli: DesktopProcess, other: OtherMachine, opts: Mac
   const before = consoleStore.targetOf(cli)?.hostKey;
   const added = consoleStore.addMachine(cli, other, {
     ...opts,
-    onFailed: () => {
-      opts.onFailed?.();
+    onFailed: (setup) => {
+      // A question to the user, not a failure to look into.
+      if (!isFirstInstall(setup)) opts.onFailed?.(setup);
       void added.then((r) => ('hostKey' in r ? connectFailed(cli.id, r.hostKey, other, before) : undefined));
     }
   });
@@ -79,14 +82,16 @@ async function connectFailed(cliId: string, failedKey: string, other: OtherMachi
   const cli = cliById(cliId);
   const failed = cli && consoleStore.machinesOf(cli).find((m) => m.hostKey === failedKey);
   if (!cli || !failed) return;
-  const reason = consoleStore.errorOf(failed) ?? 'The connection failed.';
+  const setup = consoleStore.setupOf(failed);
+  const asks = isFirstInstall(setup);
+  const reason = asks ? `Not connected: ${TEXT.phrase}` : consoleStore.errorOf(failed) ?? 'The connection failed.';
   const back = machineToReturnTo(cli, failedKey, before);
   const returned = back !== undefined && await returnLine(cli, failedKey, back.hostKey);
   const target = consoleStore.targetOf(cli);
   const now = returned || target?.hostKey !== failedKey
     ? `The next command runs on ${target?.label}.`
     : `The command line still points at ${failed.label}${back ? ', because something is typed on it' : ''}.`;
-  desktopStore.addConnectFailed(cliId, `Connect to ${other.label}`, `${/[.!?]$/.test(reason) ? reason : `${reason}.`} ${now}`, { cliId, hostKey: failedKey, other });
+  desktopStore.addConnectFailed(cliId, `Connect to ${other.label}`, `${/[.!?]$/.test(reason) ? reason : `${reason}.`} ${now}`, { cliId, hostKey: failedKey, other, ...(asks ? { setup } : {}) });
 }
 
 /**
@@ -111,6 +116,38 @@ export function connectFailedActs(f: ConnectFailed): { back: ConsoleMachine | nu
   if (!cli || !machine || consoleStore.statusOf(machine, cli) !== 'failed') return null;
   const aimed = consoleStore.targetOf(cli)?.hostKey === f.hostKey;
   return { back: aimed ? machineToReturnTo(cli, f.hostKey) ?? null : null, edit: connectLineOf(f.other) };
+}
+
+/** The key the backend knows a machine by, which it said with the connect: the one it was added under may lack user or port. */
+const backendKeyOf = (f: ConnectFailed): string =>
+  f.other.hostKey ?? processConnectionKey({ source: { kind: f.other.kind, uri: f.other.uri } });
+
+export type FirstInstallNow = { asks: HostSetup } | { sending: string | null; canSwitch: boolean };
+
+/**
+ * Where the first install on a machine's host stands: the question, or the helper on its way there. Null once it is
+ * settled, and while the machine's last connect ended for another reason (that has its own entry).
+ */
+export function firstInstallNow(f: ConnectFailed): FirstInstallNow | null {
+  const cli = f.setup && cliById(f.cliId);
+  const machine = cli && consoleStore.machinesOf(cli).find((m) => m.hostKey === f.hostKey);
+  if (!f.setup || !cli || !machine) return null;
+  const status = consoleStore.statusOf(machine, cli);
+  const key = backendKeyOf(f);
+  if (status === 'connecting' && connectionStore.isInstalling(key)) {
+    return { sending: connectionStore.getConnectionState(key)?.stageMessage ?? null, canSwitch: connectionStore.canStopInstall(key) };
+  }
+  const waits = status === 'failed' && (consoleStore.wasCancelled(machine) || isFirstInstall(consoleStore.setupOf(machine)));
+  return waits ? { asks: f.setup } : null;
+}
+
+/** The two answers, for a machine of a console. */
+export const sendHelperTo = (f: ConnectFailed): Promise<void> => sendHelper(backendKeyOf(f), f.other.label, () => void retryConnect(f));
+
+export function plainInsteadOf(f: ConnectFailed): Promise<void> {
+  // The connect this ends is the user's to end: not a failure to report.
+  consoleStore.cancelledOn(f.hostKey);
+  return plainInstead(backendKeyOf(f), f.other.label);
 }
 
 /** The slash command that connects to a machine named by address; null for a saved connection, which Settings edits. */

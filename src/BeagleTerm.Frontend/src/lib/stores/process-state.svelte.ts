@@ -8,6 +8,7 @@ import { panelTileId } from '$lib/utils/pane-tabs';
 import { clipName } from '$lib/utils/clip-name';
 import { refusedWhileLinkDown } from '$lib/stores/send-refusals';
 import { connectFailedStatus, setupOf } from '$lib/utils/host-setup';
+import { isFirstInstall } from '$lib/utils/first-install-text';
 import { connectOptions } from './user-open';
 import { centerFocus } from './center-focus.svelte';
 import { send } from '$lib/stores/messages';
@@ -298,7 +299,9 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // failing (or timing out) is not news, and a "Connection failed" toast for a tab they
       // already dismissed reads as a second, unrelated problem.
       if (now.presence === 'killed' || now.elsewhere) return;
-      opts.onFailed?.();
+      // A host that waits for the user's answer has not failed: its tab asks (FirstInstallCard).
+      const asks = isFirstInstall(setupOf(err)) && !opts.removeOnFailure;
+      if (!asks) opts.onFailed?.();
       if (opts.removeOnFailure) {
         // A request that did not happen leaves nothing behind but the toast that says why.
         if (now.presence === 'present') ctx.removeProcess(now.desktopId, processId);
@@ -322,7 +325,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
           retry: (byUser) => { void ctx.rebindProcess?.(processId, byUser); }
         });
       }
-      notificationStore.showToast('Connection failed', err.message, 'error',
+      if (!asks) notificationStore.showToast('Connection failed', err.message, 'error',
           // Decide: the connection the user asked for did not happen, and whether to
           // retry, pick another host or carry on is their call — so it does not fade.
           // Grouped because starting up against several unreachable hosts is one

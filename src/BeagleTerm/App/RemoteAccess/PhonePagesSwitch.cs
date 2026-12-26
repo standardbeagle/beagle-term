@@ -175,7 +175,7 @@ internal sealed class PhonePagesSwitch
             var state = await StateAsync(dnsName, ct).ConfigureAwait(false);
             if (state.Name is "on" or "unknown") return problem;
             // Not one address was to be had.
-            var why = problem is not null ? NotServed : state.Name == "taken" || host.SeveralPages ? Taken : OnlyFirst;
+            var why = problem is not null ? _notServed : state.Name == "taken" || host.SeveralPages ? Taken : OnlyFirst;
             return why + await EndPagesAsync(ct, Joined(PhonePagesChoice.Read(_choicePath))).ConfigureAwait(false);
         }
         finally
@@ -244,7 +244,7 @@ internal sealed class PhonePagesSwitch
         if (share == TailscaleShare.Ours && IsOnRecord(address, TailscaleCli.PagesPort, port)) return null;
         // On record before it is there: a share nobody knows to be ours would stay for good. One made by hand is made again by this click.
         new PhonePagesChoice(address, port, Shared: true).Write(_choicePath);
-        await _tailscale.ServeAsync(TailscaleCli.PagesPort, port, ct).ConfigureAwait(false);
+        await ServeAsync(TailscaleCli.PagesPort, port, ct).ConfigureAwait(false);
         // What tailscale says now, not the exit code: a command that was cut off may have shared the port.
         share = await LookAsync(_tailscale, address, port, ct).ConfigureAwait(false);
         if (share == TailscaleShare.Ours)
@@ -270,8 +270,14 @@ internal sealed class PhonePagesSwitch
             new PhonePagesChoice(address, port).Write(_choicePath);
             return now == "on" ? NotAdded(TailscaleCli.PagesPort) : Unsaid;
         }
-        return NotServed + await EndPagesAsync(ct, elsewhere).ConfigureAwait(false);
+        return _notServed + await EndPagesAsync(ct, elsewhere).ConfigureAwait(false);
     }
+
+    /// <summary>Why the last share did not succeed, for when none did. Only used while <see cref="_one"/> is held.</summary>
+    private string _notServed = TailscaleCli.NotServed;
+
+    private async Task ServeAsync(int httpsPort, int port, CancellationToken ct) =>
+        _notServed = await _tailscale.ServeAsync(httpsPort, port, ct).ConfigureAwait(false) ?? TailscaleCli.NotServed;
 
     private string AsidePath => PhonePagesChoice.PathFor(_choicePath, TailscaleCli.PagesPort);
 
@@ -313,7 +319,7 @@ internal sealed class PhonePagesSwitch
             if (share == TailscaleShare.Ours && IsOnRecord(address, httpsPort, port)) continue;
 
             new PhonePagesChoice(address, port, Shared: true).Write(path);
-            await _tailscale.ServeAsync(httpsPort, port, ct).ConfigureAwait(false);
+            await ServeAsync(httpsPort, port, ct).ConfigureAwait(false);
             share = await LookAsync(_tailscale, address, port, ct, httpsPort).ConfigureAwait(false);
             if (share == TailscaleShare.Ours) continue;
             if (share == TailscaleShare.Unknown) return Unsaid;
@@ -533,7 +539,6 @@ internal sealed class PhonePagesSwitch
     private const string Ended = "The web host ended while the pages were turned on. Start it again, then look here whether they are on.";
     private static readonly string OnlyFirst = $"This web host uses only port {TailscaleCli.PagesPort} for pages, and something else uses that port of your tailnet address.";
     private static string NotAdded(int httpsPort) => $"The pages are on, but tailscale serve did not succeed for port {httpsPort}. Try again for more addresses.";
-    private const string NotServed = "tailscale serve did not succeed. Check that HTTPS is enabled for your tailnet.";
     private static readonly string Taken = $"Ports {TailscaleCli.PagesPort} to {TailscaleCli.MorePagesPorts[^1]} of your tailnet address are all used for something else, so none of them was changed.";
 
     /// <summary>The web host as it was before, and what to add to the answer when it did not come back.</summary>

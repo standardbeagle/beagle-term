@@ -20,4 +20,4 @@ description: Environment variables that BeagleTerm and bctl read.
 | `BEAGLE_TRANSCRIPT_DIR` | Daemon | `off` or a directory for transcripts. |
 | `BEAGLE_TRANSCRIPT_FILE_BYTES` | Daemon | Live transcript size past which older lines move to an archive file (nothing is deleted). Default 8 MB. |
 | `BEAGLE_SPARE_HOST` | Daemon | `off` disables the pre-built spare PowerShell host. |
-| `BEAGLE_AUTO_REPLACE_SERVER` | Daemon connect | `1` auto-approves replacing an older remote server. For headless tests only; never set it for a real user. |
+| `BEAGLE_AUTO_REPLACE_SERVER` | Daemon connect | With `1`, BeagleTerm installs its session server on an SSH host, or replaces an older version, without asking. For headless automated tests only. Never set it for a real user. |

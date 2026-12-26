@@ -135,6 +135,14 @@ describe('a host that answers and cannot run the server', () => {
     expect(n.acts.map((a) => a.act)).toEqual(['reconnect', 'diagnose']);
   });
 
+  it('asks how to connect to a host without the helper, and never calls it broken', () => {
+    const asked = { state: 'failed' as const, failureReason: 'hostsetupneeded', setup: { kind: 'firstinstall', reason: 'r', advice: 'a' } };
+    expect(hostPhrases('devbox', asked)).toEqual(['devbox: helper not installed']);
+    const n = hostNote('devbox', asked)!;
+    expect(n.tone).toBe('warn');
+    expect(n.acts.map((a) => a.act)).toEqual(['send-helper', 'plain-ssh']);
+  });
+
   it('offers what works on a Windows computer, and no Try again', () => {
     const windows = { kind: 'windowshost', reason: 'it is a Windows computer', command: null, advice: 'Open a plain SSH terminal.',
       terminal: ['ssh', '-t', 'winbox'], psRemoteUri: 'psremote://winbox' };
