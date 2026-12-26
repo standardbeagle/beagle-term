@@ -606,6 +606,8 @@ internal sealed partial class SessionManagerInstance : IDisposable
             });
             // "Connected" alone would hide that the user's variables and running command are gone.
             if (outcome == PsRemote.PsRemoteRecovery.Reopened) KeepRemoteLoss(DescribeRecovery(outcome, channel));
+            // Found again by its id, the session may still run the command the drop cut off; nobody else reads its output.
+            if (channel.TakeResumedCommand() is { } running) _ = DrainResumedCommandAsync(running);
             return new(PsRemote.RemoteLinkResult.Up);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
