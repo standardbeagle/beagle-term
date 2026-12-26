@@ -841,7 +841,9 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       ? resolveTarget(target)
       : ctx.getActiveDesktop()?.processes.find((p) => p.id === foregroundProcessId);
     const execution = endedExecution({
-      id: `system-${now.getTime()}`,
+      // Never from the clock: two messages in one millisecond would share a list key. `system-` marks a row
+      // there is nothing to run again (Terminal.svelte).
+      id: `system-${crypto.randomUUID()}`,
       command,
       sessionId: proc?.sessionId ?? '',
       startTime: now,
