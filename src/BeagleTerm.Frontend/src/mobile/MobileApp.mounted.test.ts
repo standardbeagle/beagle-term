@@ -443,6 +443,29 @@ describe('MobileApp', () => {
     expect(done.querySelector('[data-testid="mobile-clear-all"]')).toBeNull();
   });
 
+  it('lists a message that wants something done and asks nothing under To review, and its ✕ puts it away on its host', async () => {
+    const todo = {
+      id: 'n-todo', projectKey: 'host:', projectName: 'This computer', kind: 'action', title: 'Look at the new pictures', state: 'open',
+      needsYou: false, answerable: false, createdAt: now, updatedAt: now, from: { processId: null, agent: 'claude', name: 'claude' }
+    };
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const host = await render(transport({ kind: 'ready' }, sent, { 'post:list': () => ({ sessionManagerId: 'sm-1', posts: [todo] }) }));
+    const section = () => host.querySelector('[data-testid="mobile-section-review"]');
+    await vi.waitFor(async () => {
+      await tick();
+      expect(section()?.textContent).toContain('Look at the new pictures');
+    });
+    expect(section()!.querySelector('h2')?.textContent).toContain('To review');
+    expect(host.querySelector('[data-testid="mobile-section-needs"] [data-testid="mobile-row"]')).toBeNull();
+
+    section()!.querySelector<HTMLButtonElement>('[data-testid="mobile-dismiss"]')!.click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(section()).toBeNull();
+    });
+    expect(sent.filter(([m]) => m === 'post:dismiss').map(([, p]) => p)).toEqual([{ sessionManagerId: 'sm-1', ids: ['n-todo'] }]);
+  });
+
   it('shows the words of a reply its terminal ended before hearing, and how the notice closed', async () => {
     const notice = { ...asked, kind: 'action', demand: 'decide', title: 'Over its booking', surface: undefined, replyable: true };
     const at = new Date().toISOString();

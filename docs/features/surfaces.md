@@ -316,7 +316,7 @@ host's localhost port forwarded, and `mailto:` and `tel:` in the app for it. A l
 says which address was opened. Any other address, a relative one included, is not opened, and the line says why. `#part` scrolls, a
 `javascript:` link does not run and the line says so (give the page a button), and a link whose click the page cancels stays the page's. A
 click made by the page's script opens nothing (`page-links.ts`). On the phone a link opens in the phone's browser; one to a host's own
-`localhost` is not opened there.
+`localhost` opens the link sheet over the page, which offers to open it on the computer.
 
 ## Lifetime
 

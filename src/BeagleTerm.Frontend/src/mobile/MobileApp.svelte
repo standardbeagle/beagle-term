@@ -7,7 +7,7 @@
    * Never imports desktop state (`mobile-import-boundary.test.ts`): desktop restore attaches every PTY with
    * takeover, and a phone must never resize or claim a desktop terminal.
    */
-  import { flushSync, onMount } from 'svelte';
+  import { flushSync, onMount, setContext } from 'svelte';
   import { chooseTransport, type MobileTransport, type SessionState } from './transport';
   import { createMobileInbox, type MobileInboxStore } from './mobile-inbox.svelte';
   import GivenSection from '$lib/components/posts/GivenSection.svelte';
@@ -16,7 +16,8 @@
   import { NO_STATUS_WORD } from '$lib/utils/activity-why';
   import TerminalView from './components/TerminalView.svelte';
   import PathSheet from './components/PathSheet.svelte';
-  import { computerLinkOf, computerOffer, type ComputerLink } from './computer-link';
+  import { ASK_COMPUTER_LINK, computerLinkOf, computerOffer, type AskComputerLink, type ComputerLink } from './computer-link';
+  import OverEverything from './components/OverEverything.svelte';
   import PhonePageLine from './components/PhonePageLine.svelte';
   import { phoneOffer, phonePage } from './phone-page.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
@@ -370,6 +371,9 @@
     e.stopPropagation();
     computerLink = link;
   }
+  // A link in a page's frame is not in this document: what shows the page asks.
+  setContext<AskComputerLink>(ASK_COMPUTER_LINK, (link) => (computerLink = link));
+  const closeComputerLink = () => (computerLink = null);
 </script>
 
 <svelte:window onclickcapture={keepComputerLink} />
@@ -440,6 +444,9 @@
       <GivenSection list={store.given} />
       <InboxSection {store} {focusKey} id="needs" title="Needs you" rows={inbox.needs} clearable
         empty={store.listed ? 'Nothing needs you right now.' : 'Looking…'} />
+      {#if inbox.review.length}
+        <InboxSection {store} {focusKey} id="review" title="To review" rows={inbox.review} clearable />
+      {/if}
       <InboxSection {store} {focusKey} id="done" title="Done" rows={inbox.done} clearable empty="Nothing finished in the last day." />
       {#if inbox.working.length}
         <InboxSection {store} {focusKey} id="working" title="Working" rows={inbox.working} />
@@ -521,8 +528,10 @@
   {/if}
 
   {#if computerLink}
-    <PathSheet link={{ kind: 'url', url: computerLink.url }} onclose={() => (computerLink = null)}
-      {...computerOffer(transport, computerLink, scopes)} {...phoneOffer(phonePage, computerLink)} />
+    <OverEverything onclose={closeComputerLink}>
+      <PathSheet link={{ kind: 'url', url: computerLink.url }} onclose={closeComputerLink} {...computerOffer(transport, computerLink, scopes)}
+        {...phoneOffer(phonePage, computerLink)} />
+    </OverEverything>
   {/if}
 
   {#if whatsNewOpen && news}

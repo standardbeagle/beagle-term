@@ -104,7 +104,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _startHandler,
+        _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _startHandler, _firstTaskHandler,
         _telemetryHandler, _buildStatusHandler, _leftoverHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
     ];
 
@@ -240,6 +240,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Capabilities.UiActions.UiActionRpcHandler _uiActionHandler = null!;
     /// <summary><c>start.found</c>: what is on this computer to start with (docs/features/start-page.md).</summary>
     private readonly Capabilities.Start.StartRpcHandler _startHandler = new();
+    /// <summary><c>firstTask.*</c>: whether the person's first task has happened, and what may be asked after it.</summary>
+    private FirstTask.FirstTaskRpcHandler _firstTaskHandler = null!;
     private Capabilities.ClaudeAccounts.ClaudeAccountsRpcHandler _claudeAccountsHandler = null!;
     /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
     private Fleet.FleetRpcHandler _fleetHandler = null!;
@@ -645,6 +647,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     /// <summary>A test daemon's private state root (its ledger, data, transcripts), or null for a production one.</summary>
     internal string? IsolatedStateRootForTests => _isolatedStateRoot;
+
+    /// <summary>Test seam: <c>firstTask.*</c> as this daemon wired it.</summary>
+    internal FirstTask.FirstTaskRpcHandler FirstTaskForTests => _firstTaskHandler;
 
     /// <summary>Test seam: the mailboxes of this daemon.</summary>
     internal ProcessMailboxes MailboxesForTests => _messageHandler.Mailboxes;
@@ -1145,7 +1150,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
         WireAgentCommands();
         WireServe();
-        _capabilities.Catalog.Register(_startHandler);
+        WireStart();
         WireClaudeAccounts();
         WireBacklog();
         WireUiActions();
@@ -1399,6 +1404,18 @@ public sealed partial class SessionServer : IAsyncDisposable
                     p.LaunchCwd, p.Model.Command, p.Model.Args, p.Model.Pid)),
         };
         _capabilities.Catalog.Register(_serveHandler);
+    }
+
+    /// <summary>The start page: what is found here, and what waits for the first task (docs/features/start-page.md). Called from <see cref="WireEvents"/>.</summary>
+    private void WireStart()
+    {
+        _capabilities.Catalog.Register(_startHandler);
+        _firstTaskHandler = new FirstTask.FirstTaskRpcHandler(
+            // The question is this computer's: a daemon on another host only tells the window that started the task.
+            new FirstTask.FirstTaskRecord(_localMode ? Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "first-task") : null),
+            (window, method, payload) => _desktopHandler.Feed.NotifyWindow(window, method, payload),
+            (method, payload) => _desktopHandler.Feed.NotifyWindows(method, payload));
+        _smHandler.PersonsTask = _processHandler.PersonsTask = _firstTaskHandler.WatchFor;
     }
 
     /// <summary><c>claudeacct.*</c> (docs/features/claude-accounts.md). Called from <see cref="WireEvents"/>.</summary>
@@ -3456,6 +3473,14 @@ internal sealed class ServerClient : IAsyncDisposable
         var remote = request.GetParam("remote") is { ValueKind: System.Text.Json.JsonValueKind.True };
         return TryDeclareWindow(remote ? WindowOrigin.Remote : WindowOrigin.Local);
     }
+
+    private int _firstTaskTold;
+
+    /// <summary>True the first time only: a connection whose person's task is done is told of once (<c>firstTask.happened</c>).</summary>
+    internal bool MarkFirstTaskTold() => Interlocked.Exchange(ref _firstTaskTold, 1) == 0;
+
+    /// <summary>It did not listen: the next task of its person's tells it.</summary>
+    internal void FirstTaskNotTold() => Volatile.Write(ref _firstTaskTold, 0);
 
     private int _telemetryCounted;
 

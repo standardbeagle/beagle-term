@@ -72,7 +72,10 @@ Paths are relative to the repository root.
   - **Never imported:** `desktop.svelte.ts`, `desktop-restore.ts`, layout stores. Desktop restore attaches every PTY with takeover. `mobile-import-boundary.test.ts` enforces this.
 - **Inbox** (`mobile-inbox.svelte.ts`):
   - Sources: each host's processes plus `process.activity`, turn outcomes, surfaces, notices, host state, desktop names.
-  - Sections in `buildInbox` order: Needs you / Done / Working, Stalled / Idle / Disconnected hosts.
+  - Sections in `buildInbox` order: Needs you / To review / Done / Working, Stalled / Idle / Disconnected hosts.
+  - **To review** (`postIsToReview`): messages that want something done and ask nothing, of any project, and every unread
+    message that belongs to no project, because no project's sheet shows those. A project's unread news stays on its sheet.
+    A row stays until it is put away, here or in the window; the section is left out when it is empty.
   - Rows show the redacted prompt lines from `process.preview`.
 - **Cards** (`card-identity.ts`, drawn by `CardHeader.svelte`): every terminal card, inbox row, question and consent
   card leads with WHO it is, so two Claude sessions are told apart at a glance.
@@ -591,8 +594,7 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   phone says "Showing the first N of M" — never a silent cut; a cut preview is never editable. Whether a file is text
   is the daemon's call (`unsupportedReason`, now also for a cut preview whose bytes hold a NUL), and the phone names a
   binary file instead of showing it. Images (PNG, JPEG, GIF, WebP, AVIF, BMP, ICO up to 10 MB) come through
-  `files:download` and are decoded in the page and drawn on a canvas: the web host's CSP (`default-src 'self'`)
-  refuses a `blob:` image, so an SVG opens as its text. Text is highlighted by the desktop editor's CodeMirror and
+  `files:download` and are decoded in the page and drawn on a canvas: the web host's CSP refuses a `blob:` image. Text is highlighted by the desktop editor's CodeMirror and
   language rule (`language-detect.ts`), loaded with `import()` when a file opens.
   **Editing** a whole, versioned text file of at most 160 KB (one save must fit a 256 KB device frame) saves through
   `files:write` → `file.write` with the content version the read returned (`expectedVersion`, mandatory on this road).
@@ -603,5 +605,19 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   was based on; reopening the file checks it with the desktop's `restoredDraftConflict` before any save. Saving needs
   the **terminal** scope (Full terminal) as well as **files**: writing any file the user can write is as much power as
   typing into a shell (`DeviceGate.Refuse`). Without it the viewer says how to turn it on.
+- **Shown, not saved** (added 2026-12-25). An SVG, a larger picture, a video, a sound and an HTML page are drawn by an
+  element of the phone's page (`<img>`, `<video>`, `<audio>`, a frame) that reads them from the web host's own address
+  (`WebViews`, `mobile/file-show.ts`): a phone cannot reach the loopback address the desktop's viewer uses. The page asks for the
+  file (`POST /api/files/view/begin`), gets a link for this device and this one file (`GET …/file/<link>`), and ends it with
+  `…/close`. Every request needs the signed-in device's cookie and the files scope, and one another site caused is refused;
+  the link is in none of our logs. One range per request (206), streamed a slice at a time, of any size; a file that
+  changed, also one that only grew, ends its link (410) on every connection and breaks off what is being sent, so no player puts
+  parts of two versions together; the page offers to open it again, except for an HTML page, whose frame does not say that it
+  got nothing. A released host that names no versions sends the file whole each time, never a part. What is in a file is not trusted: each answer
+  is a CSP sandbox without scripts that loads nothing, only the app may frame it, and the frame has an empty `sandbox` of its own. Bounds: 8 open files
+  per device (the one not read for longest goes) and 64 in all, 6 connections per device, 2 minutes without a byte taken, 4 hours
+  without a request. Revoking the device, taking the scope away or signing out ends all of it at once, also a file still being
+  opened (`docs/states/phone-view.md`). PDF and everything else is saved to the phone instead; what the phone cannot
+  play says so and offers that.
 - **Deferred:** the Web Share Target (sharing a file INTO the installed app from another app) needs a POST endpoint
   and the service worker to hand the file to a chosen terminal.

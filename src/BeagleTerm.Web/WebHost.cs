@@ -323,6 +323,7 @@ internal sealed class WebHost : IAsyncDisposable
         _sweep?.Dispose();
         // Before the server stops: it waits for the requests that are still answering.
         _auth.Downloads?.Dispose();
+        _auth.Views?.Dispose();
         _auth.Hub.Dispose();
         if (_app is { } app)
         {
@@ -429,6 +430,7 @@ internal sealed class WebHost : IAsyncDisposable
             }
             auth.Push = push;
             using var downloads = new WebDownloads(auth, router.HostFiles.OpenAsync);
+            using var views = new WebViews(auth, router.HostFiles.OpenAsync);
             await using var host = new WebHost(options, auth, push);
             try
             {

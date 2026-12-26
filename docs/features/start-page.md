@@ -8,6 +8,7 @@ Until something has been run in a desktop, it shows the start page. The heading 
 | What is found, in what order, and with what limits | `src/BeagleTerm.SessionServer/Capabilities/Start/` (`start.found`) |
 | Forwarding to the page | `StartProxy`, `StartMessageHandler` (`start:found`) |
 | The page | `StartPage.svelte`, its text in `utils/start-found.ts`, update tracking in `stores/start-look.svelte.ts` |
+| Whether the first task has happened | `src/BeagleTerm.SessionServer/FirstTask/` (`firstTask.*`) |
 
 ## What is looked at
 
@@ -54,6 +55,26 @@ The command bar has keyboard focus from the start. Pressing Tab in an empty comm
 rows, the arrow keys, Home, End, and 1 to 9 move selection, Enter starts the selected item, and Esc returns to the
 command bar. Tab goes on from the rows through the Retry buttons to the command bar, and from there to what follows
 it. After `clear`, the page stays hidden.
+
+## The first task
+
+The first task has happened once a command the person started has finished without an error, or a terminal they started
+has ended, with any exit code. Output alone is not enough. Work started by an agent, a template, or a relay does not
+count. The local session server remembers that fact and uses it to decide whether the usage-statistics question can be
+shown (`firstTask.get` with `open`: the question was neither answered nor closed). It writes the fact to disk
+(`first-task` in its data folder) only when the question is due, so a restart does not lose it. Nothing is written in a
+build without usage statistics, where they are turned off, or after an answer. A session server on another host never
+writes it.
+
+Closing the card with its X is not an answer. Nothing is counted from then on, and the question does not come back, in
+any window or after a restart. The choice stays available in Settings, where turning statistics on starts at zero.
+
+The session server that ran the task tells only the window that started it (`firstTask.happened`), so other people on a
+shared host are not told. That window records it with the session server on its own computer (`firstTask.note`), which
+tells every window there (`firstTask.noted`). Until the session server has said that the question can be shown, it is
+not shown.
+
+States: [first-task-question](../states/first-task-question.md).
 
 ## In tests
 

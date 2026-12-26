@@ -549,7 +549,7 @@ port, url }, pages: { state: "on"|"off"|"closed"|"broken"|"taken"|"unknown", ser
 | --- | --- | --- |
 | `remote:status` | status | reads `tailscale status --json` and `web.json`; changes nothing |
 | `remote:start` | status | starts `beagle-web` (allowed host: the tailscale name with `:8443`, when there is one) |
-| `remote:serve` | status | runs `tailscale serve --bg --https=8443 http://127.0.0.1:<port>` — only on this click |
+| `remote:serve` | status | runs `tailscale serve --bg --https=8443 http://127.0.0.1:<port>` — only on this click, and only when port 8443 of the tailnet address is free or already ours: it never replaces another share |
 | `remote:pagesOn` | status | paired phones may open this computer's localhost pages: starts the web host again with its pages, then runs `tailscale serve --bg --https=8444 http://127.0.0.1:<pages port>` — only on this click |
 | `remote:pagesOff` | status | `tailscale serve --https=8444 off`, only when that share is ours; then the web host starts again without the pages |
 | `remote:pairCode` | `{ code, url, expiresAt }` | the QR is drawn from `url`; the code is in its fragment |

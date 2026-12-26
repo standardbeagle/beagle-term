@@ -38,9 +38,11 @@ describe('telemetry store', () => {
     expect(send).toHaveBeenCalledWith('telemetry:note', { key: 'panel.editor' });
   });
 
-  it('shows the first-run card only while the backend says ask', () => {
+  it('shows the card only when the backend says so, not because the question is unanswered', () => {
     expect(telemetryStore.askNow).toBe(false);
     telemetryStore._setStatus(status('ask'));
+    expect(telemetryStore.askNow).toBe(false);
+    telemetryStore._setStatus({ ...status('ask'), askNow: true });
     expect(telemetryStore.askNow).toBe(true);
     telemetryStore._setStatus(status('on'));
     expect(telemetryStore.askNow).toBe(false);
@@ -62,6 +64,18 @@ describe('telemetry store', () => {
     await telemetryStore.decide(false);
     expect(tryRequest).toHaveBeenCalledWith('telemetry:decide', { allow: false });
     expect(telemetryStore.status?.mode).toBe('off');
+  });
+
+  it('closes the card at once, and gives no answer', async () => {
+    telemetryStore._setStatus({ ...status('ask'), askNow: true });
+    tryRequest.mockResolvedValue({ ok: false, error: { message: 'no' } });
+    const closing = telemetryStore.close();
+    expect(telemetryStore.askNow).toBe(false);
+    await closing;
+    expect(telemetryStore.askNow).toBe(false);
+    expect(tryRequest.mock.calls).toEqual([['telemetry:close', {}]]);
+    telemetryStore.note('panel.editor');
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("never sends a widget kind's own name unless it is on the schema's list", () => {

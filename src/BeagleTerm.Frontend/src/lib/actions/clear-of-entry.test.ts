@@ -145,6 +145,20 @@ describe('clearOfEntry', () => {
     expect(observed.has(card) || watchedPlaces.has(card)).toBe(false);
   });
 
+  it('counts the text a card scrolls inside itself, so the card takes the room it wants once there is some', () => {
+    stack().innerHTML = '<div data-scroll-body></div>';
+    const body = stack().firstElementChild!;
+    // 200px high, with 300px of its text scrolled away.
+    Object.defineProperty(stack(), 'offsetHeight', { value: 200, configurable: true });
+    Object.defineProperty(body, 'clientHeight', { value: 100, configurable: true });
+    Object.defineProperty(body, 'scrollHeight', { value: 400, configurable: true });
+    // 254px are free under the entry and 402px above it: enough for the 200 it has, not for the 500 it wants.
+    box(entry(), 0, 458, 1280, 44);
+    action = clearOfEntry(stack());
+    expect(bottom()).toBe('350px');
+    expect(stack().style.getPropertyValue('--toast-max-height')).toBe('402px');
+  });
+
   it('lets go of everything when the last notification goes', async () => {
     box(entry(), 0, 700, 1280, 60);
     const last = clearOfEntry(stack());

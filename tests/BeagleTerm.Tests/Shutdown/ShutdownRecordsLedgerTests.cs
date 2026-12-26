@@ -226,6 +226,8 @@ public sealed class ShutdownRecordsLedgerTests
             Assert.Equal(folder, (await File.ReadAllTextAsync(Path.Combine(folder, "where.txt"))).TrimEnd());
             Assert.Equal(["once"], await File.ReadAllLinesAsync(ran));
 
+            // The file can be there before the server has read what the terminal showed of the command.
+            await UntilAsync(() => ScreenOf(next, back).Contains("pwd > where.txt", StringComparison.Ordinal));
             var shown = ScreenOf(next, back);
             int At(string text) => shown.IndexOf(text, StringComparison.Ordinal);
             Assert.True(At("what-it-printed") >= 0, shown);

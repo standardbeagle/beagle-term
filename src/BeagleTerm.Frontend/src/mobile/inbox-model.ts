@@ -7,7 +7,7 @@
  * outcome it keeps for an agent that finished while nobody was looking), the redacted prompt lines of a
  * terminal that waits (`process:preview`), and whether the computer can be reached at all.
  *
- * Sections, in the desktop Inbox's order (`buildInbox`): Needs you, Done, Working, Idle; and the hosts
+ * Sections, in the desktop Inbox's order (`buildInbox`): Needs you, To review, Done, Working, Idle; and the hosts
  * that cannot be reached. The desktop's `buildInbox` itself is not reused: it projects the window's
  * desktops (rail nodes), and the phone must never load desktop state — restoring it attaches every PTY.
  *
@@ -19,7 +19,7 @@
  */
 import { readAttention, shownState, shownWhy, type AskAttention } from '$lib/utils/ask-attention';
 import { promptIdOf } from './console-prompt';
-import { asks, asksUser, isCurrent, needsYou, waitedForAs, type Post } from '$lib/stores/post-model';
+import { asks, asksUser, isCurrent, needsYou, postSection, waitedForAs, type Post } from '$lib/stores/post-model';
 import { unreadOf } from '$lib/utils/unread-messages';
 import type { Quiet } from '$lib/utils/activity-state';
 import { noStatusWord, readWhy, type ActivityWhy } from '$lib/utils/activity-why';
@@ -122,9 +122,8 @@ export interface InboxHost {
 }
 
 /**
- * `notice` is a project's own message that only informs — a status update, a direct answer, a call to act already
- * read — listed only on that project's sheet (Messages), never in the inbox's sections: the inbox is what waits on
- * the user or finished, and the project queue is everything the project's agents posted, read or not.
+ * `notice` is a message that asks the user nothing — a status update, a direct answer, something to be done. It is on
+ * its project's sheet (Messages), read or not; the inbox lists one only under To review ({@link postIsToReview}).
  */
 export type InboxSection = 'needs' | 'done' | 'working' | 'no-status' | 'idle' | 'notice';
 
@@ -178,6 +177,8 @@ export type InboxRow =
 
 export interface MobileInbox {
   needs: InboxRow[];
+  /** Messages that ask nothing and that the user should still see here ({@link postIsToReview}). */
+  review: InboxRow[];
   done: InboxRow[];
   working: InboxRow[];
   /** Agents whose state the daemon does not know. */
@@ -247,6 +248,20 @@ export function postIsNotice(p: Post): boolean {
   return p.dismissedAt === null && !postNeedsYou(p) && !postIsDone(p) && (!asks(p) || questionWaits(p));
 }
 
+/** The project key of a message that belongs to no project: it is in its host's own queue (`Post.HostProjectKey`). */
+const HOST_QUEUE = 'host:';
+
+/**
+ * A message the inbox lists under To review until it is put away: one that wants something done and asks nothing, and, of a
+ * host's own queue, what only informs too, because no project's sheet on the phone shows that queue. The window lists every
+ * project's unread news there as well; here that stays on its project's sheet.
+ */
+export function postIsToReview(p: Post): boolean {
+  if (!postIsNotice(p) || p.cleared || p.answerWaits) return false;
+  const section = postSection(p);
+  return section === 'needs' || (section === 'review' && p.projectKey === HOST_QUEUE);
+}
+
 /**
  * One project's messages on one host (the project sheet's Messages): what needs the user first, then the project's
  * notices newest first, then what is done. `inbox` is the built inbox (its rows are reused, so a row that needs the
@@ -289,6 +304,7 @@ const postAt = (p: Post, section: InboxSection): number =>
 export function buildMobileInbox(input: InboxInput): MobileInbox {
   const { now } = input;
   const needs: InboxRow[] = [];
+  const review: InboxRow[] = [];
   const done: InboxRow[] = [];
   const working: InboxRow[] = [];
   const noStatus: InboxRow[] = [];
@@ -299,7 +315,7 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
   // Terminals with a question listed: a turn that ended on a question too asked the same thing twice.
   const asking = new Set<string>();
   // Every question still open, put away or not: its terminal's wait for the answer is the same ask. What the terminal asks
-  // besides keeps its own row, and so does the wait of an agent whose post asks nothing: that post is not listed.
+  // besides keeps its own row, and so does the wait of an agent whose post asks nothing: that post does not say it.
   const open = input.posts.filter((p) => p.waits !== 'none' && p.dismissedAt === null && (postNeedsYou(p) || asksUser(p) || p.answerWaits));
   for (const c of input.consents ?? []) {
     needs.push({ kind: 'consent', key: consentKey(c), section: 'needs', at: c.since, consent: c });
@@ -312,6 +328,8 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
     } else if (postIsDone(p)) {
       const at = postAt(p, 'done');
       if (now - at <= DONE_WINDOW_MS) done.push({ kind: 'post', key: `post:${p.id}`, section: 'done', at, post: p });
+    } else if (postIsToReview(p)) {
+      review.push({ kind: 'post', key: `post:${p.id}`, section: 'notice', at: postAt(p, 'notice'), post: p });
     }
   }
 
@@ -337,8 +355,9 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
     }
   }
 
-  // Needs you: longest waiting first. Done: newest first, bounded. Working and Idle: longest first.
+  // Needs you: longest waiting first. To review: newest first. Done: newest first, bounded. Working and Idle: longest first.
   needs.sort((x, y) => x.at - y.at || (x.key < y.key ? -1 : 1));
+  review.sort((x, y) => y.at - x.at || (x.key < y.key ? -1 : 1));
   done.sort((x, y) => y.at - x.at || (x.key < y.key ? -1 : 1));
   working.sort((x, y) => x.at - y.at || (x.key < y.key ? -1 : 1));
   noStatus.sort((x, y) => x.at - y.at || (x.key < y.key ? -1 : 1));
@@ -346,6 +365,7 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
 
   return {
     needs,
+    review,
     done: done.slice(0, DONE_LIMIT),
     working,
     noStatus,
@@ -531,7 +551,7 @@ export function ago(at: number, now: number): string {
  */
 export function rowKeyForRef(ref: string | null, inbox: MobileInbox): string | null {
   if (!ref) return null;
-  const rows = [...inbox.needs, ...inbox.done, ...inbox.working, ...inbox.noStatus, ...inbox.idle];
+  const rows = [...inbox.needs, ...inbox.review, ...inbox.done, ...inbox.working, ...inbox.noStatus, ...inbox.idle];
   if (rows.some((r) => r.key === ref)) return ref;
   if (ref.startsWith('term:')) {
     const pid = ref.slice('term:'.length);

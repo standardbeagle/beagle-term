@@ -17,7 +17,7 @@
    * What the user has picked is this row's own state until it is sent; the store holds the rest, the typed text too
    * (a post whose terminal ends moves section, and the words must not go with the old row).
    */
-  import { untrack } from 'svelte';
+  import { getContext, untrack } from 'svelte';
   import { askText } from '$lib/utils/ask-text';
   import StateRing from '$lib/components/StateRing.svelte';
   import RichBody from '$lib/components/rich/RichBody.svelte';
@@ -26,17 +26,17 @@
   import type { ActivityState } from '$lib/utils/activity-state';
   import { noStatusWord } from '$lib/utils/activity-why';
   import { HOLD_MS } from '$lib/utils/question-hold.svelte';
-  import { type Post } from '$lib/stores/post-model';
+  import { postSection, type Post } from '$lib/stores/post-model';
   import { postPageKey } from '$lib/stores/pages';
   import { saveText } from '../save-text';
   import { openOnPhone } from '../open-link';
-  import { ago, clearsByReading, dismissible, postHeadline, type InboxRow } from '../inbox-model';
+  import { ago, clearsByReading, dismissible, postHeadline, postIsToReview, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import { swipeToDismiss } from '../swipe-dismiss';
   import { swipePanel, type SwipeDirection } from '$lib/utils/swipe-gesture';
   import { quickAnswersFromLines } from '../screen-model';
   import { quickReplies } from '../quick-replies.svelte';
-  import { linkRouteOf } from '../computer-link';
+  import { ASK_COMPUTER_LINK, linkRouteOf, type AskComputerLink } from '../computer-link';
   import { cardAccessibleName, cardIdentity, chosenName, type CardIdentity } from '$lib/utils/card-identity';
   import { cardFactsOf, phoneCardOf } from '../card-facts';
   import CardHeader from './CardHeader.svelte';
@@ -214,6 +214,9 @@
   // --- who it is (card-identity.ts): every row leads with its project and agent --------------------
   /** The terminal the row is about: its own, a post's asker's, a consent card's held terminal. */
   const subjectId = $derived(activity?.processId ?? post?.from.processId ?? consent?.ownerProcessId ?? null);
+  const linkRoute = $derived(linkRouteOf(activity?.via, post?.sessionManagerId, consent?.via));
+  const askComputerLink = getContext<AskComputerLink | undefined>(ASK_COMPUTER_LINK);
+  const askPageLink = askComputerLink && ((url: string) => askComputerLink({ url, processId: subjectId, sessionManagerId: linkRoute ?? null }));
   const look = $derived(subjectId ? store.look(subjectId) : undefined);
   const identity = $derived.by((): CardIdentity => {
     if (look) return look.identity;
@@ -241,7 +244,7 @@
   });
   const stateWord = $derived(
     consent ? 'Asks to use a terminal'
-      : post ? (row.section === 'needs' ? 'Asks you' : row.section === 'notice' ? (toAnswer ? 'Not answered' : post.readAt === null ? 'Unread' : 'Read') : 'Answered')
+      : post ? (row.section === 'needs' ? 'Asks you' : row.section === 'notice' ? (postIsToReview(post) && postSection(post) === 'needs' ? 'Something to do' : toAnswer ? 'Not answered' : post.readAt === null ? 'Unread' : 'Read') : 'Answered')
       : terminalWord
   );
 
@@ -266,7 +269,7 @@
   data-section={row.section}
   data-surface-id={post?.surface?.id}
   data-link-process={subjectId}
-  data-link-route={linkRouteOf(activity?.via, post?.sessionManagerId, consent?.via)}
+  data-link-route={linkRoute}
   data-unread={row.section === 'notice' && post?.readAt === null ? 'true' : undefined}
   data-dismissible={canDismiss || undefined}
   aria-busy={busy}
@@ -381,7 +384,7 @@
           <p class="note" role="status">Loading the page…</p>
         {:then { default: PageReader }}
           <PageReader title={postHeadline(post)} {pageKey} load={(onProgress) => store.page(post, onProgress)} data={post.surface?.data ?? undefined}
-            place={`${post.hostKey}/${post.id}`} save={saveText} openLink={openOnPhone(hostLabelOf(post.hostKey))}
+            place={`${post.hostKey}/${post.id}`} save={saveText} openLink={openOnPhone(hostLabelOf(post.hostKey), askPageLink)}
             onaction={post.surface && post.answerable && !interview ? (actionId, values) => store.answer(post, { actionId, ...(values ? { values } : {}) }) : undefined}
             below={toAnswer ? asked : undefined} onback={() => (reading = false)} />
         {:catch}

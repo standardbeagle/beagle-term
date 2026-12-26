@@ -41,6 +41,16 @@ internal sealed class WebAuth : IDisposable
     /// <summary>The files the paired devices are saving, when this host can read files; what ends a device's access ends them.</summary>
     internal WebDownloads? Downloads { get; set; }
 
+    /// <summary>The files the paired devices are looking at, likewise.</summary>
+    internal WebViews? Views { get; set; }
+
+    /// <summary>Every file on its way to a device that may no longer have any.</summary>
+    internal void CutFiles(string deviceId)
+    {
+        Downloads?.Cut(deviceId);
+        Views?.Cut(deviceId);
+    }
+
     /// <summary>The dev server page a paired device has open, when this host relays them.</summary>
     internal WebPages? Pages { get; set; }
 
@@ -54,7 +64,7 @@ internal sealed class WebAuth : IDisposable
         var revoked = Store.RevokeWebDevice(deviceId, _time.GetUtcNow().UtcDateTime);
         Sessions.Forget(deviceId);
         Approvals.Forget(deviceId);
-        Downloads?.Cut(deviceId);
+        CutFiles(deviceId);
         Pages?.Cut(deviceId);
         var cut = Hub.Cut(deviceId, DeviceSocketHub.ClosedRevoked, "revoked");
         _ = CancelGivenAsync();
@@ -73,25 +83,26 @@ internal sealed class WebAuth : IDisposable
         Sessions.Sweep();
         Approvals.Sweep();
         Downloads?.Sweep();
+        Views?.Sweep();
         try
         {
             var (expired, deleted) = Store.PruneWebDevices(_time.GetUtcNow().UtcDateTime);
             if (expired.Count > 0 || deleted > 0)
                 DiagnosticLog.Log($"[WebAuth] sweep: {expired.Count} device(s) expired, {deleted} old row(s) deleted");
             var live = Sessions.DevicesWithSessions().Concat(Hub.Connected.Keys)
-                .Concat(Downloads?.Devices() ?? []).Distinct(StringComparer.Ordinal);
+                .Concat(Downloads?.Devices() ?? []).Concat(Views?.Devices() ?? []).Distinct(StringComparer.Ordinal);
             foreach (var id in live)
                 if (Store.GetWebDevice(id) is not { IsActive: true } device)
                 {
                     Sessions.Forget(id);
                     Approvals.Forget(id);
-                    Downloads?.Cut(id);
+                    CutFiles(id);
                     Hub.Cut(id, DeviceSocketHub.ClosedRevoked, "revoked");
                 }
                 // A scope change written while web.sock was unreachable reaches the open sockets and downloads here.
                 else
                 {
-                    if (!device.Scopes.Contains(DeviceGate.Files)) Downloads?.Cut(id);
+                    if (!device.Scopes.Contains(DeviceGate.Files)) CutFiles(id);
                     Hub.Rescope(id, DeviceGate.Known(device.Scopes));
                 }
             Pages?.Sweep();
@@ -135,7 +146,7 @@ internal sealed class WebAuth : IDisposable
     public bool Rescope(string deviceId)
     {
         if (Store.GetWebDevice(deviceId) is not { IsActive: true } device) return false;
-        if (!device.Scopes.Contains(DeviceGate.Files)) Downloads?.Cut(deviceId);
+        if (!device.Scopes.Contains(DeviceGate.Files)) CutFiles(deviceId);
         if (!device.Scopes.Contains(DeviceGate.Terminal)) Pages?.Cut(deviceId);
         var n = Hub.Rescope(deviceId, DeviceGate.Known(device.Scopes));
         DiagnosticLog.Log($"[WebAuth] rescoped {deviceId} ({n} socket(s))");
