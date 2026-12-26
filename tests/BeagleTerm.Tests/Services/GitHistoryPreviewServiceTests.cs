@@ -502,7 +502,8 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         var (preview, result) = await Answered("main", null, Plan("a", "") with { Answers = [Answer(questions[0], HistoryAnswer.Commit)] });
 
         Assert.Equal(["shared.txt", "two.txt"], questions.Select(q => q.Path));
-        Assert.Equal((["shared.txt"], ["two.txt"]), (preview.Rows[0].Answered, preview.Rows[0].ConflictFiles));
+        Assert.Equal(["shared.txt"], preview.Rows[0].Answered);
+        Assert.Equal(["two.txt"], preview.Rows[0].ConflictFiles);
         Assert.Null(result);
     }
 
@@ -525,8 +526,9 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
 
         Assert.Empty(asked.Files!);
         Assert.Empty(preview.Files!);
-        Assert.Equal([HistoryRowOutcome.Known, HistoryRowOutcome.Replayed, HistoryRowOutcome.Replayed, HistoryRowOutcome.Replayed],
-            preview.Rows.Select(r => r.Outcome));
+        // With all of b taken the files are already those after b, so a has nothing left to change.
+        Assert.Equal(take == HistoryAnswer.Commit ? HistoryRowOutcome.Empty : HistoryRowOutcome.Known, preview.Rows[0].Outcome);
+        Assert.All(preview.Rows.Skip(1), r => Assert.Equal(HistoryRowOutcome.Replayed, r.Outcome));
         Assert.Equal(Git("rev-parse", "feature^{tree}"), result!.Commits[^1].Tree);
     }
 
