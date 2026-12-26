@@ -223,7 +223,8 @@ public interface ISessionBridgeManager
     /// ends, the daemon's plan is cancelled, and the key is reported on its older server again.
     /// False when this manager does not own the key.
     /// </summary>
-    bool CancelPendingReplace(string connectionKey) => false;
+    /// <param name="planId">The plan the user was shown: no other one that waits there is cancelled. Null: whichever waits.</param>
+    bool CancelPendingReplace(string connectionKey, string? planId = null) => false;
 
     /// <summary>
     /// What replacing the key's server would end, from its daemon (<c>server.shutdownPreview</c>):
