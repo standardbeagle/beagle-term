@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { computerLinkOf, computerOffer, openOnComputer } from './computer-link';
+import { computerLinkOf, computerOffer, linkRouteOf, openOnComputer } from './computer-link';
 
 afterEach(() => { document.body.innerHTML = ''; });
 
@@ -14,6 +14,11 @@ describe('a tapped link to a page on the computer', () => {
     expect(tapped('<section data-link-process="p1" data-link-route="host:me@box:22"><a href="http://localhost:5173/a"><b>x</b></a></section>'))
       .toEqual({ url: 'http://localhost:5173/a', processId: 'p1', sessionManagerId: 'host:me@box:22' });
     expect(tapped('<a href="http://127.0.0.1:80/"></a>')).toMatchObject({ processId: null, sessionManagerId: null });
+  });
+
+  it('takes its route from the first id that names another computer', () => {
+    expect(linkRouteOf(undefined, 'sm-1', 'host:me@box:22', 'host:me@other:22')).toBe('host:me@box:22');
+    expect(linkRouteOf(null, undefined)).toBeUndefined();
   });
 
   it('leaves every other link, and this page’s own, alone', () => {

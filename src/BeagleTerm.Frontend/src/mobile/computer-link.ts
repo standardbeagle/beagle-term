@@ -4,6 +4,7 @@
  * link's terminal does that, as for a page the program itself opens (`process:open-url`).
  */
 import { onComputerOnly } from '$lib/utils/link-actions';
+import { isRemoteRoute } from './inbox-model';
 import type { MobileTransport } from './transport';
 
 export interface ComputerLink {
@@ -12,6 +13,9 @@ export interface ComputerLink {
   processId: string | null;
   sessionManagerId: string | null;
 }
+
+/** The route to the computer a card's terminal is on (`data-link-route`): the first of `ids` that names another one. */
+export const linkRouteOf = (...ids: unknown[]): string | undefined => ids.find(isRemoteRoute);
 
 /** What a tap was on, when it was a link to a page on the computer. The part of the page a terminal's links are in names it (`data-link-process`, `data-link-route`). */
 export function computerLinkOf(target: EventTarget | null, origin: string = location.origin): ComputerLink | null {

@@ -27,12 +27,13 @@
   import { noStatusWord } from '$lib/utils/activity-why';
   import { HOLD_MS } from '$lib/utils/question-hold.svelte';
   import { type Post } from '$lib/stores/post-model';
-  import { ago, clearsByReading, dismissible, isRemoteRoute, postHeadline, type InboxRow } from '../inbox-model';
+  import { ago, clearsByReading, dismissible, postHeadline, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import { swipeToDismiss } from '../swipe-dismiss';
   import { swipePanel, type SwipeDirection } from '$lib/utils/swipe-gesture';
   import { quickAnswersFromLines } from '../screen-model';
   import { quickReplies } from '../quick-replies.svelte';
+  import { linkRouteOf } from '../computer-link';
   import { cardAccessibleName, cardIdentity, chosenName, type CardIdentity } from '$lib/utils/card-identity';
   import { cardFactsOf, phoneCardOf } from '../card-facts';
   import CardHeader from './CardHeader.svelte';
@@ -258,7 +259,7 @@
   data-section={row.section}
   data-surface-id={post?.surface?.id}
   data-link-process={subjectId}
-  data-link-route={[activity?.via, post?.sessionManagerId, consent?.via].find(isRemoteRoute)}
+  data-link-route={linkRouteOf(activity?.via, post?.sessionManagerId, consent?.via)}
   data-unread={row.section === 'notice' && post?.readAt === null ? 'true' : undefined}
   data-dismissible={canDismiss || undefined}
   aria-busy={busy}
