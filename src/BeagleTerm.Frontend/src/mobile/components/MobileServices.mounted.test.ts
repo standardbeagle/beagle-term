@@ -16,10 +16,12 @@ afterEach(async () => { if (mounted) await unmount(mounted); mounted = null; doc
 const settle = async () => { for (let i = 0; i < 12; i++) { await Promise.resolve(); await tick(); } };
 const service = (name: string, over: object = {}) => ({ name, command: 'x', state: 'running', enabled: true, supervisedBy: 'beagleterm', ...over });
 
-async function open(scopes: string[], here: object[]) {
+async function open(scopes: string[], here: object[], { slow = false, refuse = '' } = {}) {
   const calls: [string, any][] = [];
   const request = async (method: string, args: any) => {
     calls.push([method, args]);
+    if (slow && args.sessionManagerId) return new Promise(() => {});
+    if (refuse && method !== 'service:list') return { ok: false, error: { message: refuse } };
     return { ok: true, value: method === 'service:list' ? { services: args.sessionManagerId ? [service('far', { state: 'crash-loop' })] : here } : {} };
   };
   mounted = mount(MobileServices, { target: document.body, props: { transport: { request } as any, scopes, remote: [{ via: 'host:b', key: 'b', label: 'box' }] } });
@@ -42,6 +44,26 @@ describe('services on the phone', () => {
     await settle();
     expect(calls.filter(([m]) => m !== 'service:list')).toEqual([
       ['service:restart', { name: 'far', sessionManagerId: 'host:b' }], ['service:stop', { name: 'a' }]]);
+  });
+
+  it('do not wait for a slow host, and say why a press was refused', async () => {
+    await open(['observe', 'agents'], [service('a')], { slow: true, refuse: 'It is being changed' });
+    expect(line().textContent).toBe('Background · 1 running');
+    line().click();
+    await settle();
+    rows()[0].querySelector<HTMLButtonElement>('[data-action="stop"]')!.click();
+    await settle();
+    expect(rows()[0].querySelector('[role="alert"]')!.textContent).toBe('It is being changed');
+    expect(rows()[0].querySelector<HTMLButtonElement>('[data-action="stop"]')!.disabled).toBe(false);
+  });
+
+  it('open outside the page, whose pull to refresh must not hear them', async () => {
+    await open(['observe'], [service('a')]);
+    const page = document.createElement('main');
+    page.append(line());
+    line().click();
+    await settle();
+    expect(document.querySelector('[data-testid="mobile-services"]')!.closest('main')).toBeNull();
   });
 
   it('are only shown on a phone that may not start programs, which is told how', async () => {

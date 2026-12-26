@@ -5,6 +5,7 @@
    * stopping one takes the device's "Start agents" or "Full terminal" scope; without it the list says so.
    */
   import { onMount, untrack } from 'svelte';
+  import { portal } from '$lib/actions/portal';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { inTrouble, lastStartWords, parseServices, serviceActions, servicesLine, serviceWords, sortServices, type ServiceRow } from '$lib/utils/services';
   import type { MobileTransport } from '../transport';
@@ -26,29 +27,43 @@
   const POLL_MS = 15_000;
   const COMPUTER: Host = { via: null, key: 'local' };
 
-  let rows = $state.raw<Row[]>([]);
+  /** Each host's last answer: a slow one holds up no other. */
+  let byHost = $state.raw<Record<string, Row[]>>({});
   let open = $state(false);
   let busy = $state<string | null>(null);
   let refused = $state<{ uid: string; text: string } | null>(null);
   let gone = false;
-  /** The newest read: an older one that answers late says nothing. */
-  let asked = 0;
+  /** The read under way at each host, and whether something changed there meanwhile. */
+  const reading = new Map<string, { done: Promise<void>; again: boolean }>();
 
+  const rows = $derived(sortServices([COMPUTER, ...remote].flatMap((h) => byHost[h.via ?? ''] ?? [])));
   const mayAct = $derived(scopes.includes('agents') || scopes.includes('terminal'));
   const facts = (r: Row): string => [lastStartWords(r), remote.length ? (r.host.via ? hostLabelOf(r.host.key, r.host.label) : 'Your computer') : null,
     r.outside ? 'run by its own supervisor' : null].filter(Boolean).join(' · ');
   const to = (host: Host) => (host.via ? { sessionManagerId: host.via } : {});
 
-  async function read(): Promise<void> {
-    const mine = ++asked;
-    const lists = await Promise.all([COMPUTER, ...remote].map(async (host): Promise<Row[]> => {
-      const r = await transport.request<{ services?: unknown }>('service:list', to(host));
-      // Could not ask is not "has none"; a computer from before services has never answered.
-      if (!r.ok) return rows.filter((x) => x.host.via === host.via);
-      return parseServices(r.value.services).map((s) => ({ ...s, uid: `${host.via ?? ''}/${s.name}`, host }));
-    }));
-    if (!gone && mine === asked) rows = sortServices(lists.flat());
+  /** Reads one host again; a call during its read makes one more. */
+  function readHost(host: Host): Promise<void> {
+    const key = host.via ?? '';
+    const now = reading.get(key);
+    if (now) {
+      now.again = true;
+      return now.done;
+    }
+    const mine = { done: Promise.resolve(), again: false };
+    reading.set(key, mine);
+    mine.done = (async () => {
+      do {
+        mine.again = false;
+        const r = await transport.request<{ services?: unknown }>('service:list', to(host));
+        // Could not ask is not "has none"; a computer from before services has never answered.
+        if (r.ok && !gone) byHost = { ...byHost, [key]: parseServices(r.value.services).map((s) => ({ ...s, uid: `${key}/${s.name}`, host })) };
+      } while (mine.again && !gone);
+    })().finally(() => reading.delete(key));
+    return mine.done;
   }
+
+  const read = () => { for (const host of [COMPUTER, ...remote]) void readHost(host); };
 
   async function act(row: Row, action: Action): Promise<void> {
     if (busy) return;
@@ -56,12 +71,12 @@
     refused = null;
     const r = await transport.request(`service:${action}`, { name: row.name, ...to(row.host) });
     if (!r.ok) refused = { uid: row.uid, text: r.error.message };
-    await read();
+    await readHost(row.host);
     busy = null;
   }
 
   onMount(() => {
-    const timer = setInterval(() => { if (document.visibilityState !== 'hidden') void read(); }, POLL_MS);
+    const timer = setInterval(() => { if (document.visibilityState !== 'hidden') read(); }, POLL_MS);
     return () => {
       gone = true;
       clearInterval(timer);
@@ -69,14 +84,16 @@
   });
   // Asked at once, and again when a host comes or goes.
   const hosts = $derived(remote.map((h) => h.via).join(' '));
-  $effect(() => { void hosts; untrack(() => void read()); });
+  $effect(() => { void hosts; untrack(read); });
 </script>
 
 {#if rows.length}
-  <button type="button" class="line" data-testid="mobile-services-line" aria-haspopup="dialog" onclick={() => { open = true; void read(); }}>{servicesLine(rows)}</button>
+  <button type="button" class="line" data-testid="mobile-services-line" aria-haspopup="dialog" onclick={() => { open = true; read(); }}>{servicesLine(rows)}</button>
 {/if}
 
 {#if open}
+  <!-- Out of the page it is on: a pull on the sheet must not refresh that. -->
+  <div use:portal>
   <BottomSheet title="Background" onclose={() => (open = false)} testid="mobile-services">
     <div class="scroll">
       {#if !mayAct}
@@ -105,6 +122,7 @@
       </ul>
     </div>
   </BottomSheet>
+  </div>
 {/if}
 
 <style>
