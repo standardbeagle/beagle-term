@@ -11,6 +11,8 @@ export interface Suggestion {
   target: string | null;
   text: string;
   reason: string;
+  /** A new message is not used. */
+  leavesOut?: boolean;
   edit: Edit;
 }
 
@@ -24,20 +26,61 @@ const ASKS = /^(fixup|squash|amend)! +/;
 /** The whole line, as `git revert` writes it, also with `--reference`: "… only for Windows" is not a revert of all of it. */
 const REVERTS = /^This reverts commit ([0-9a-f]{7,64})(?: \(.*, \d{4}-\d\d-\d\d\))?\.?$/m;
 
-/** Left out of the result, so there is nothing to fold into or to take back. */
-const isGone = (c: Original): boolean => c.outcome === 'already-there';
+/** Nothing of it is in the result, so there is nothing to fold into or to take back. */
+const isGone = (c: Original): boolean => c.outcome === 'already-there' || c.outcome === 'empty';
 
-/** What this commit's title asks for, of the ones before it: that title, else that hash, else one that begins so. */
-function askOf(commits: readonly Original[], hash: string, texts: Texts): Ask | null {
-  let rest = texts.subject(hash);
-  const kind = ASKS.exec(rest)?.[1] as Kind | undefined;
-  if (!kind) return null;
-  while (ASKS.test(rest)) rest = rest.replace(ASKS, '');
-  if (!rest) return null;
-  const older = commits.slice(0, commits.findIndex((c) => c.hash === hash)).filter((c) => !isGone(c));
-  const named = /^[0-9a-f]{4,64}$/i.test(rest) ? older.filter((c) => c.hash.startsWith(rest.toLowerCase())) : [];
-  const target = older.find((c) => c.subject === rest) ?? (named.length === 1 ? named[0] : older.find((c) => c.subject.startsWith(rest)));
-  return target ? { kind, target: target.hash } : null;
+/** The branch and what its messages ask for, each worked out once. */
+class Branch {
+  private readonly places: Map<string, number>;
+  private readonly asks = new Map<string, Ask | null>();
+  private readonly reverts = new Map<string, string | null>();
+
+  constructor(readonly commits: readonly Original[], public texts: Texts) {
+    this.places = new Map(commits.map((c, i) => [c.hash, i]));
+  }
+
+  place(hash: string): number { return this.places.get(hash) ?? -1; }
+
+  /** With another message, a commit can ask for something else. */
+  changed(hash: string, texts: Texts): void {
+    this.texts = texts;
+    this.asks.delete(hash);
+  }
+
+  ask(hash: string): Ask | null {
+    if (!this.asks.has(hash)) this.asks.set(hash, this.askOf(hash));
+    return this.asks.get(hash)!;
+  }
+
+  reverted(hash: string): string | null {
+    if (!this.reverts.has(hash)) this.reverts.set(hash, this.revertedBy(hash));
+    return this.reverts.get(hash)!;
+  }
+
+  private older(hash: string): Original[] { return this.commits.slice(0, Math.max(this.place(hash), 0)).filter((c) => !isGone(c)); }
+
+  /** What the title asks for, of the commits before it: that title, else that hash, else one that begins so. */
+  private askOf(hash: string): Ask | null {
+    let rest = this.texts.subject(hash);
+    const kind = ASKS.exec(rest)?.[1] as Kind | undefined;
+    if (!kind) return null;
+    while (ASKS.test(rest)) rest = rest.replace(ASKS, '');
+    if (!rest) return null;
+    const older = this.older(hash);
+    const named = /^[0-9a-f]{4,64}$/i.test(rest) ? older.filter((c) => c.hash.startsWith(rest.toLowerCase())) : [];
+    const target = older.find((c) => c.subject === rest) ?? (named.length === 1 ? named[0] : older.find((c) => c.subject.startsWith(rest)));
+    return target ? { kind, target: target.hash } : null;
+  }
+
+  /** The one earlier commit that it says it reverts, whole. Null when it names any other: that one's change would come back. */
+  private revertedBy(hash: string): string | null {
+    const message = (this.texts.message(hash) ?? '').replace(/\r\n?/g, '\n');
+    const named = REVERTS.exec(message)?.[1];
+    if (!named) return null;
+    const older = this.older(hash).filter((c) => c.hash.startsWith(named));
+    const others = message.match(/\b[0-9a-f]{7,64}\b/gi)?.some((h) => !older[0]?.hash.startsWith(h.toLowerCase()));
+    return older.length === 1 && !others ? older[0].hash : null;
+  }
 }
 
 /** The message without its title paragraph. */
@@ -48,36 +91,38 @@ const bodyOf = (message: string | null): string =>
  * The message git gives these commits as one: `squash!` adds its text, and `amend!` puts its own in place of
  * the first one's, or adds it once a `squash!` is in there.
  */
-function messageOf(step: readonly string[], commits: readonly Original[], texts: Texts): string | null {
-  let message = commits.find((c) => c.hash === step[0])?.message ?? null;
+function messageOf(step: readonly string[], branch: Branch): string | null {
+  let message = branch.commits[branch.place(step[0])]?.message ?? null;
   let joined = false;
   for (const hash of step.slice(1)) {
-    const ask = askOf(commits, hash, texts);
-    const body = bodyOf(texts.message(hash));
-    if (message === null || !ask || ask.kind === 'fixup' || !body) continue;
-    if (ask.kind === 'amend' && ask.target !== step[0]) continue;
-    message = ask.kind === 'amend' && !joined ? body : joinMessages(message, body, true);
+    const ask = branch.ask(hash);
+    if (message === null || !ask || ask.kind === 'fixup') continue;
+    const body = bodyOf(branch.texts.message(hash));
+    if (body && (ask.kind === 'squash' || ask.target === step[0])) {
+      message = ask.kind === 'amend' && !joined ? body : joinMessages(message, body, true);
+    }
     joined ||= ask.kind === 'squash';
   }
   return message;
 }
 
 /** `step` among the ones folded into `into`, in the order they have on the branch. */
-function foldInOrder(plan: Plan, step: readonly string[], into: number, commits: readonly Original[]): string[][] {
-  const place = (hash: string): number => commits.findIndex((c) => c.hash === hash);
+function foldInOrder(plan: Plan, step: readonly string[], into: number, branch: Branch): string[][] {
   const target = plan.steps[into];
-  const later = target.findIndex((h, i) => i > 0 && place(h) > place(step[0]));
+  const later = target.findIndex((h, i) => i > 0 && branch.place(h) > branch.place(step[0]));
   const at = later < 0 ? target.length : later;
   return plan.steps.flatMap((s) => (s === target ? [[...s.slice(0, at), ...step, ...s.slice(at)]] : s[0] === step[0] ? [] : [s]));
 }
 
-function fold(plan: Plan, hash: string, commits: readonly Original[], texts: Texts): Suggestion | null {
-  const ask = askOf(commits, hash, texts);
+function fold(plan: Plan, hash: string, branch: Branch): Suggestion | null {
+  const { texts } = branch;
+  const ask = branch.ask(hash);
   const at = ask ? stepOf(plan, ask.target) : -1;
   if (!ask || at < 0 || plan.steps[at][0] === hash) return null;
+  // The user wrote or joined a message here, which a fixup would leave out.
+  if (ask.kind === 'fixup' && plan.messages[hash] !== undefined) return null;
   const into = plan.steps[at][0];
-  const step = plan.steps[stepOf(plan, hash)];
-  const steps = foldInOrder(plan, step, at, commits);
+  const steps = foldInOrder(plan, plan.steps[stepOf(plan, hash)], at, branch);
   const name = `“${short(texts.subject(into))}”`;
   const body = bodyOf(texts.message(hash));
   const now = texts.message(into);
@@ -85,18 +130,22 @@ function fold(plan: Plan, hash: string, commits: readonly Original[], texts: Tex
 
   let messages = plan.messages;
   let how = `${name} keeps its message`;
+  let leavesOut = false;
   if (ask.kind !== 'fixup' && body) {
-    // A message the user wrote or joined is only ever added to.
-    const own = plan.messages[into] !== undefined && plan.messages[into] !== messageOf(plan.steps[at], commits, texts);
-    const next = own ? null : messageOf(steps.find((s) => s[0] === into)!, commits, texts);
-    if (ask.kind === 'squash') {
-      messages = { ...messages, [into]: next ?? joinMessages(now!, body, true) };
+    // Only the message these rules gave is worked out again. The user's choice, also to keep the old one, is only added to.
+    const ours = now === messageOf(plan.steps[at], branch);
+    const step = steps.find((s) => s[0] === into)!;
+    if (!ours && `\n\n${now}\n\n`.includes(`\n\n${body}\n\n`)) {
+      how = 'its message is already there';
+    } else if (ask.kind === 'squash') {
+      messages = { ...messages, [into]: ours ? messageOf(step, branch)! : joinMessages(now!, body, true) };
       how = 'the messages are joined';
-    } else if (next !== null && ask.target === into) {
-      messages = { ...messages, [into]: next };
-      how = plan.steps[at].some((h) => askOf(commits, h, texts)?.kind === 'squash') ? 'its message is added' : 'its message replaces the earlier one';
+    } else if (ours && ask.target === into) {
+      messages = { ...messages, [into]: messageOf(step, branch)! };
+      how = step.slice(0, step.indexOf(hash)).some((h) => branch.ask(h)?.kind === 'squash') ? 'its message is added' : 'its message replaces the earlier one';
     } else {
       how = `${name} keeps its message, and the new one is left out`;
+      leavesOut = true;
     }
   }
   const text = `“${short(texts.subject(hash))}” into ${name}`;
@@ -104,27 +153,19 @@ function fold(plan: Plan, hash: string, commits: readonly Original[], texts: Tex
     hash, target: into,
     text: `Fold ${text}`,
     reason: `Its title starts with “${ask.kind}!”: ${how}.`,
+    leavesOut,
     edit: { name: `Folded ${text}`, plan: { ...plan, steps, messages } },
   };
 }
 
-/** The one earlier commit that this one says it reverts, whole. Null when it names more: some of it would come back. */
-function revertedBy(hash: string, commits: readonly Original[], texts: Texts): string | null {
-  const message = (texts.message(hash) ?? '').replace(/\r\n?/g, '\n');
-  const named = REVERTS.exec(message)?.[1];
-  if (!named || message.match(/\breverts\s+commit\b/gi)?.length !== 1) return null;
-  const older = commits.slice(0, commits.findIndex((c) => c.hash === hash)).filter((c) => c.hash.startsWith(named));
-  return older.length === 1 && !isGone(older[0]) ? older[0].hash : null;
-}
-
-function undo(plan: Plan, hash: string, commits: readonly Original[], texts: Texts): Suggestion | null {
-  const target = revertedBy(hash, commits, texts);
+function undo(plan: Plan, hash: string, branch: Branch): Suggestion | null {
+  const target = branch.reverted(hash);
   // With something folded in, dropping would take that along.
   const alone = (h: string): boolean => plan.steps[stepOf(plan, h)]?.length === 1;
   if (!target || !alone(hash) || !alone(target)) return null;
   // Reverted in turn: those two go together, and the first commit stays with its message.
-  if (plan.steps.some((s) => revertedBy(s[0], commits, texts) === hash)) return null;
-  const names = `“${short(texts.subject(target))}” and “${short(texts.subject(hash))}”`;
+  if (plan.steps.some((s) => branch.reverted(s[0]) === hash)) return null;
+  const names = `“${short(branch.texts.subject(target))}” and “${short(branch.texts.subject(hash))}”`;
   return {
     hash, target: null,
     text: `Drop ${names}`,
@@ -135,18 +176,24 @@ function undo(plan: Plan, hash: string, commits: readonly Original[], texts: Tex
 
 /** `commits` is the branch as it is, oldest first. */
 export function suggest(plan: Plan, commits: readonly Original[], texts: Texts): Suggestion[] {
-  const open = commits.filter((c) => leads(plan, c.hash) && !isGone(c)).map((c) => c.hash);
-  return [fold, undo].flatMap((rule) => open.flatMap((hash) => rule(plan, hash, commits, texts) ?? []));
+  const branch = new Branch(commits, texts);
+  const open = commits.filter((c) => !isGone(c) && leads(plan, c.hash)).map((c) => c.hash);
+  return [fold, undo].flatMap((rule) => open.flatMap((hash) => rule(plan, hash, branch) ?? []));
 }
 
-/** Every fold as one edit. A drop takes files along when the revert did more than it says, so each is chosen by itself. */
+/**
+ * Every fold that keeps all text, as one edit. A fold that leaves a message out is chosen by itself, and so is a
+ * drop: it takes files along when the revert did more than it says.
+ */
 export function foldAll(plan: Plan, commits: readonly Original[], textsFor: (plan: Plan) => Texts): (Edit & { count: number }) | null {
+  const branch = new Branch(commits, textsFor(plan));
   let next = plan;
   let count = 0;
   for (const commit of commits) {
-    const made = leads(next, commit.hash) && !isGone(commit) ? fold(next, commit.hash, commits, textsFor(next)) : null;
-    if (!made) continue;
+    const made = !isGone(commit) && leads(next, commit.hash) ? fold(next, commit.hash, branch) : null;
+    if (!made || made.leavesOut) continue;
     next = made.edit.plan;
+    branch.changed(made.target!, textsFor(next));
     count++;
   }
   return count ? { name: `Took ${count} suggested ${count === 1 ? 'fold' : 'folds'}`, plan: next, count } : null;

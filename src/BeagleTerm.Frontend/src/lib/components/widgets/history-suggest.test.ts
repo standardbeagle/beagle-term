@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { Plan, Texts } from './history-edit';
+import { putBack, type Plan, type Texts } from './history-edit';
 import { foldAll, suggest, type Original } from './history-suggest';
 
 const hashOf = (i: number): string => String(i + 1).repeat(40);
@@ -58,6 +58,34 @@ describe('suggestions from titles', () => {
     expect(squash.all({ ...squash.plan, messages: own })[0].edit.plan.messages[one]).toBe('Mine\n\nDates.');
   });
 
+  it('adds only to the message a commit was folded by hand to keep', () => {
+    const b = branch('X\n\nold', 'amend! X\n\nN', 'squash! X\n\nS');
+    const s = b.all({ ...b.plan, steps: [[one, two], [three]] })[0];
+    expect(s.edit.plan.messages[one]).toBe('X\n\nold\n\nS');
+  });
+
+  it('offers no fixup that holds a message the user joined into it', () => {
+    const b = branch('X', 'fixup! X', 'N\n\nWhy.');
+    expect(b.all({ ...b.plan, steps: [[one], [two, three]], messages: { [two]: 'fixup! X\n\nN\n\nWhy.' } })).toEqual([]);
+  });
+
+  it('adds nothing twice when a commit was taken out and is folded again', () => {
+    for (const [m, message] of [['squash! X\n\nS', 'X\n\nold\n\nS'], ['amend! X\n\nN', 'N']]) {
+      const b = branch('X\n\nold', m);
+      const out = putBack(b.all()[0].edit.plan, two, [one, two])!;
+      const [again] = b.all(out);
+      expect(again.edit.plan.messages[one]).toBe(message);
+      expect(again.reason).toContain('already there');
+    }
+  });
+
+  it('says whether the new message replaces or is added', () => {
+    const b = branch('X\n\nold', 'squash! X', 'amend! X\n\nN');
+    const last = b.all(b.all()[0].edit.plan)[0];
+    expect(last.reason).toContain('is added');
+    expect(last.edit.plan.messages[one]).toBe('X\n\nold\n\nN');
+  });
+
   it('keeps trailers in one last paragraph, each once', () => {
     const b = branch('Add filter\n\nSigned-off-by: A', 'squash! Add filter\n\nSigned-off-by: A\nCo-authored-by: B');
     expect(b.all()[0].edit.plan.messages[one]).toBe('Add filter\n\nSigned-off-by: A\nCo-authored-by: B');
@@ -103,6 +131,7 @@ describe('suggestions from reverts', () => {
   it('offers nothing for a revert of several commits, or of part of one', () => {
     expect(branch('Try cache', 'Sort', `Revert two\n\nThis reverts commit ${one}.\nThis reverts commit ${two}.`).all()).toEqual([]);
     expect(branch('Try cache', `Revert\n\nThis reverts commit ${one} only for Windows.`).all()).toEqual([]);
+    expect(branch('Try cache', `Revert\n\nThis reverts commit ${one}.\nAlso reverts abcdef12345.`).all()).toEqual([]);
     expect(branch('Try cache', `Revert\n\nThis reverts commit ${one.slice(0, 7)} (Try cache, 2026-12-01).`).all()).toHaveLength(1);
   });
 
@@ -125,6 +154,11 @@ describe('foldAll', () => {
     expect(all('Add filter', 'fixup! Add filter', 'Sort', 'fixup! Add filter', `Revert\n\nThis reverts commit ${three}.`))
       .toMatchObject({ name: 'Took 2 suggested folds', count: 2, plan: { steps: [[one, two, four], [three], [hashOf(4)]], dropped: [] } });
     expect(all('Add filter', 'Sort')).toBeNull();
+  });
+
+  it('leaves a fold that would leave a message out to the user', () => {
+    const made = all('X', 'fixup! X', `amend! ${two}\n\nN`)!;
+    expect(made).toMatchObject({ count: 1, plan: { steps: [[one, two], [three]] } });
   });
 
   it('gives the message git gives', () => {

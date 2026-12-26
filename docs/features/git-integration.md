@@ -185,7 +185,8 @@ then it is a change like the others.
   in the draft is never replaced.
 - A commit and a later one that says "This reverts commit …" are dropped together. Not when it names several
   commits, or says more on that line. Anything else the later one changed goes too, which **Final files**
-  shows. These are chosen one by one, never with **Put all folds in the draft**.
+  shows. These are chosen one by one, never with **Put all folds in the draft**. So is a fold that
+  leaves a message out.
 
 To answer a conflict, choose its commit. For each file you see the places where both sides changed the same lines:
 **Already in the result** on one side, **From your commit** on the other. Choose **Use this** for each place, edit the

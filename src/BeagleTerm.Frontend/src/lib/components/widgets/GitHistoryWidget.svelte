@@ -189,7 +189,7 @@
   /** The whole selection when the commit is part of it. */
   const targets = (hash: string): string[] => (chosen.includes(hash) ? chosen : [hash]);
   const editFor = (action: Action, hash: string) =>
-    (canEdit ? editAll(action, plan, targets(hash), order, (p) => textsOf(preview, p)) : null);
+    (canEdit && !(action === 'squash' && writingNow) ? editAll(action, plan, targets(hash), order, (p) => textsOf(preview, p)) : null);
   const quoted = (hash: string): string => `“${short(texts.subject(hash))}”`;
   /** The commit on the right that this one is, or is folded into. */
   function resultWith(hash: string | null): ResultRow | undefined {
@@ -202,7 +202,7 @@
 
   /** One suggestion, or every fold. The button that was used goes, and the keys act on a commit. */
   function take(one: Suggestion | null): void {
-    if (!canEdit || !preview) return;
+    if (!canEdit || writingNow) return;
     const made = one?.edit ?? folds;
     if (!made) return;
     folding = null;
@@ -246,6 +246,8 @@
 
   /** The message being written. It stays open, whatever else is selected, until it is saved or left. */
   let writing = $state<string | null>(null);
+  /** A message being written was started from the old one: saving it would undo a joined one. */
+  const writingNow = $derived(writing !== null && order.includes(writing));
   /** Not cleared with `writing`: the text field reads it once more after its last input. */
   let written = $state('');
   let messageField = $state<HTMLTextAreaElement | null>(null);
@@ -659,7 +661,7 @@
           {connected}
           after={result.after.length}
           busy={loading || draft.updating}
-          writing={writing !== null && order.includes(writing)}
+          writing={writingNow}
           onSettled={(applied) => { if (applied) ticked.clear(); void load(wanted); }}
         />
       {:else}
@@ -704,7 +706,7 @@
           <ul>
             {#each allSuggestions ? suggestions : suggestions.slice(0, 3) as one (one.hash + one.text)}
               <li>
-                <button type="button" title="A goes to the first suggestion" disabled={!canEdit} aria-label="Put in the draft: {one.text}" onclick={() => take(one)}>Put in the draft</button>
+                <button type="button" title="A goes to the first suggestion" disabled={!canEdit || writingNow} aria-label="Put in the draft: {one.text}" onclick={() => take(one)}>Put in the draft</button>
                 <span>{one.text}. <span class="why">{one.reason}</span></span>
               </li>
             {/each}
@@ -712,7 +714,7 @@
           {#if suggestions.length > 3 || (folds && folds.count > 1)}
             <div class="actions">
               {#if folds && folds.count > 1}
-                <button type="button" title="Put all folds in the draft (Shift+A)" disabled={!canEdit} onclick={() => take(null)}>Put all {folds.count} folds in the draft</button>
+                <button type="button" title="Put all folds in the draft (Shift+A)" disabled={!canEdit || writingNow} onclick={() => take(null)}>Put all {folds.count} folds in the draft</button>
               {/if}
               {#if suggestions.length > 3}
                 <button type="button" aria-expanded={allSuggestions} onclick={() => (allSuggestions = !allSuggestions)}>{allSuggestions ? 'Show fewer' : `Show all ${suggestions.length}`}</button>
@@ -722,7 +724,7 @@
         </section>
       {/if}
 
-      {#if writing && order.includes(writing)}
+      {#if writing && writingNow}
         <form class="detail" onsubmit={(e) => { e.preventDefault(); saveMessage(); }}>
           <label for="{listId}-message">Message of {quoted(writing)}</label>
           <textarea

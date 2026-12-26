@@ -627,6 +627,24 @@ describe('suggested clean-up', () => {
     expect(host!.querySelector('.suggestions')).toBeNull();
   });
 
+  it('waits while a message is being written', async () => {
+    const h = fakeHost(messy);
+    render(h);
+    await tick();
+    after()[3].focus();
+    press('r');
+    await tick();
+    expect(cards()[0].querySelector('button')!.disabled).toBe(true);
+    after()[0].focus();
+    press('A', { shiftKey: true });
+    press('s');
+    await tick();
+    expect(h.calls).toEqual([]);
+    button('Cancel').click();
+    await tick();
+    expect(cards()[0].querySelector('button')!.disabled).toBe(false);
+  });
+
   it('ends choosing a commit to fold into, and shows only the first few', async () => {
     const many = [...messy, ...['1', '2'].map((c): [string, string] => [c.repeat(40), 'fixup! Sort list'])];
     const h = fakeHost(many);
