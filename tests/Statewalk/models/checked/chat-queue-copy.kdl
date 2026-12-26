@@ -1,0 +1,158 @@
+// Checked only: ChatQueueServiceTests drives the cases (ACrashBetweenTheTwoFiles, AFormerId_ThatAnotherChatHasNow, AFormerIdsFile_ReadLate).
+//
+// A restarted chat gets a new id. Its queued prompts are written to a file under that id, and then the file under the old id is deleted.
+// A server that ends between the two leaves the prompts in both files. The next one showed them in two chats, and each could send them.
+//
+// The protection (ChatQueueService.Copies): the new file names the old id. The next server lists the prompts in the new chat only, and
+// deletes the old file before it sends anything. The name alone proves nothing, as it stays in the file after the old one is gone, and
+// another chat can get the id. So the old file is a copy only when both list the same prompt, which takes reading both.
+//
+// Left out: how a file that cannot be read holds a chat back and is tried again (chat-queue-late-read), a delete that fails and a prompt
+// sent without its record (chat-queue-save), two files that name each other, of which the later counts, and a new file that is read only
+// after the old one's prompts were sent: then the user is asked.
+// The unprotected variants: `unprotected` lists what each file says; `name-only` deletes the file without a look at its prompts; `send`
+// sends while the copy is there.
+model "chat-queue-copy"
+fixture "a-chat-with-queued-prompts-is-restarted"
+
+actor "server" role="server"
+actor "user" role="user"
+
+machine "Server" {
+    state "Serving" initial=#true terminal=#true observe="the chat was restarted under a new id"
+    state "Down" observe="the server ended, and the prompts are in files only"
+    state "Next" terminal=#true observe="the next server has read the queue files"
+    instance "server"
+
+    action "end" environment=#true description="the server crashes or is stopped, at any moment" {
+        move from="Serving" to="Down"
+    }
+    action "read-old" description="the next server finds the file under the old id only" {
+        move from="Down" to="Next"
+        roles "server"
+        requires "files is OnlyOld" bound=#true
+        effect instance="listed" from="Nowhere" to="OldChat"
+    }
+    action "read-new" description="it finds the prompts under the new id, and perhaps another chat's under the old one" {
+        move from="Down" to="Next"
+        roles "server"
+        requires "files is OnlyNew or files is Reused" bound=#true
+        effect instance="listed" from="Nowhere" to="NewChat"
+    }
+    action "read-both" description="it finds both files, and the new one names the old id" {
+        move from="Down" to="Next"
+        roles "server"
+        requires "files is Both" bound=#true
+        requires "name is Named" bound=#true
+        effect instance="listed" from="Nowhere" to="NewChat"
+    }
+    action "read-both-unnamed" description="it finds both files, and nothing says that they belong together" {
+        move from="Down" to="Next"
+        roles "server"
+        requires "files is Both" bound=#true
+        requires "name is Missing" bound=#true
+        effect instance="listed" from="Nowhere" to="BothChats"
+    }
+}
+
+machine "Files" {
+    state "OnlyOld" initial=#true terminal=#true observe="the prompts are in the file under the old id"
+    state "Both" terminal=#true observe="the prompts are in both files"
+    state "OnlyNew" terminal=#true observe="the prompts are in the file under the new id"
+    state "Reused" terminal=#true observe="another chat has the old id now, with its own prompts in the file"
+    state "OthersLost" terminal=#true observe="the prompts of that other chat are gone"
+    instance "files"
+
+    action "write-new" description="the restarted chat's queue is written under the new id" {
+        move from="OnlyOld" to="Both"
+        roles "server"
+        requires "server is Serving" bound=#true
+    }
+    action "delete-old" description="then the file under the old id is deleted" {
+        move from="Both" to="OnlyNew"
+        roles "server"
+        requires "server is Serving" bound=#true
+    }
+    action "use-id-again" description="a chat gets the old id and queues a prompt" {
+        move from="OnlyNew" to="Reused"
+        roles "user"
+        requires "server is Serving" bound=#true
+    }
+    action "delete-named" description="the next server deletes the file whose id the new one names" {
+        move from="Both" to="OnlyNew"
+        move from="Reused" to="OthersLost"
+        roles "server"
+        requires "server is Next" bound=#true
+        requires "name is Named" bound=#true
+        requires "compared is SamePrompt" bound=#true
+    }
+}
+
+machine "Name" {
+    state "Named" initial=#true terminal=#true observe="the new file names the id it replaces"
+    state "Missing" terminal=#true observe="the file is from a server that did not write that down"
+    instance "name"
+
+    action "older-server" environment=#true description="the server is from before the id was written" {
+        move from="Named" to="Missing"
+        requires "server is Serving" bound=#true
+        requires "files is OnlyOld" bound=#true
+    }
+}
+
+machine "Compared" {
+    state "NotYet" initial=#true terminal=#true observe="the next server has not looked at the prompts of the file under the old id"
+    state "SamePrompt" terminal=#true observe="both files list the same prompt"
+    state "OtherPrompts" terminal=#true observe="the two files have no prompt in common"
+    instance "compared"
+
+    action "compare" description="the next server reads the file under the old id, at once or when nobody holds it any more" {
+        move from="NotYet" to="SamePrompt"
+        roles "server"
+        requires "server is Next" bound=#true
+        requires "files is Both" bound=#true
+    }
+    action "compare-other" description="the same, and another chat's prompts are in it" {
+        move from="NotYet" to="OtherPrompts"
+        roles "server"
+        requires "server is Next" bound=#true
+        requires "files is Reused" bound=#true
+    }
+}
+
+machine "Listed" {
+    state "Nowhere" initial=#true terminal=#true observe="the next server has not read the files"
+    state "OldChat" terminal=#true observe="the next server shows the prompts in the old chat"
+    state "NewChat" terminal=#true observe="the next server shows the prompts in the new chat"
+    state "BothChats" terminal=#true observe="the next server shows the prompts in both chats"
+    instance "listed"
+}
+
+machine "Prompt" {
+    state "Waiting" initial=#true terminal=#true observe="the prompt waits"
+    state "Sent" terminal=#true observe="an agent has the prompt"
+    instance "prompt"
+
+    action "send" description="the next server sends the prompt" {
+        move from="Waiting" to="Sent"
+        roles "server"
+        requires "server is Next" bound=#true
+        requires "not (files is Both) or name is Missing" bound=#true
+    }
+}
+
+invariant "a-prompt-is-in-one-chat" "listed is BothChats => name is Missing"
+invariant "a-sent-prompt-has-no-copy" "(prompt is Sent and name is Named) => not (files is Both)"
+invariant "another-chats-prompts-stay" "not (files is OthersLost)"
+
+variant "unprotected" expect="a-prompt-is-in-one-chat" description="each file's prompts are listed in the chat it is under" {
+    remove "Server.read-both-unnamed" "requires" from="name is Missing"
+}
+
+variant "name-only" expect="another-chats-prompts-stay" description="the file is deleted because its id is named" {
+    remove "Files.delete-named" "requires" from="compared is SamePrompt"
+}
+
+variant "send" expect="a-sent-prompt-has-no-copy" description="a prompt is sent while the copy is still there" {
+    remove "Prompt.send" "requires" from="not (files is Both) or name is Missing"
+}

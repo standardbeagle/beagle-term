@@ -94,7 +94,7 @@ internal sealed partial class ChatQueueService
                 if (_store.IsUnread(st.ChatId)) throw new QueueUnreadException();
                 if (HasFilesOf(st.ChatId, except: st, s => s.OldQueueIds))
                     throw new IOException("the file still holds the prompts of the chat that continued this one");
-                await _store.SaveAsync(st.ChatId, items, stopped).ConfigureAwait(false);
+                await _store.SaveAsync(st.ChatId, items, stopped, st.OldQueueIds).ConfigureAwait(false);
                 st.StoppedOnDisk = stopped;
                 st.Persisted = items.Count > 0;
                 wrote = true;

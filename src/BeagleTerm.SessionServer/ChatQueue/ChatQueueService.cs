@@ -120,6 +120,8 @@ internal sealed partial class ChatQueueService : IDisposable
         /// </summary>
         public ImmutableList<string> OldQueueIds { get; set; } = [];
         public ImmutableList<string> OldThreadIds { get; set; } = [];
+        /// <summary>Those of <see cref="OldQueueIds"/> whose file is not read yet: a copy of this queue, or another chat's (<c>ChatQueueService.Copies</c>).</summary>
+        public ImmutableList<string> UnprovenIds { get; set; } = [];
         /// <summary>Paused only because a prompt due to be sent could not be recorded first: it goes once that is on disk.</summary>
         public bool SendWhenSaved { get; set; }
         /// <summary>
@@ -166,9 +168,11 @@ internal sealed partial class ChatQueueService : IDisposable
     {
         if (_store is null) return 0;
         var count = 0;
-        foreach (var (chatId, items, paused) in _store.LoadAll())
+        var queues = _store.LoadAll().Where(q => q.Items.Count > 0).ToList();
+        var copies = CopiesIn(queues);
+        foreach (var (chatId, items, paused) in queues)
         {
-            if (items.Count == 0) continue;
+            if (copies.Contains(chatId)) continue;
             var st = new ChatState(chatId) { Persisted = true, Stopped = paused, StoppedOnDisk = paused };
             if (items.Any(i => i.State is ChatQueueStates.Dispatching or ChatQueueStates.Uncertain)) st.Stopped = ChatQueuePauses.MaybeSent;
             st.Paused = st.Stopped ?? ChatQueuePauses.Restored;
@@ -179,8 +183,11 @@ internal sealed partial class ChatQueueService : IDisposable
                 item.Judged = true;
                 st.Items.Add(item);
                 st.OnDisk[item.Id] = item.Text;
+                _readInto[item.Id] = st;
             }
-            if (_chats.TryAdd(chatId, st)) count++;
+            if (!_chats.TryAdd(chatId, st)) continue;
+            count++;
+            TakeFormerIds(st, copies);
         }
         SettleRecoveredMoves();
         ArmLateRead();
@@ -536,7 +543,8 @@ internal sealed partial class ChatQueueService : IDisposable
             st.Forgotten = true;
             st.SaveRetry?.Dispose();
             // Listed until its files are gone or due to go: a chat that takes one of these ids writes its own file only then.
-            try { await DeleteFilesAsync(st, st.OldQueueIds.Add(chatId), st.OldThreadIds.Add(chatId), ct).ConfigureAwait(false); }
+            // One that may be another chat's stays.
+            try { await DeleteFilesAsync(st, st.OldQueueIds.RemoveRange(st.UnprovenIds).Add(chatId), st.OldThreadIds.Add(chatId), ct).ConfigureAwait(false); }
             finally { _chats.TryRemove(new KeyValuePair<string, ChatState>(chatId, st)); }
         }
         finally { st.Gate.Release(); }
