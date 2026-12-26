@@ -222,10 +222,15 @@ say whether it also restarted, so the pane says "restarted or you signed out". O
 Nothing that needs an administrator: no service, no scheduled task with elevation, no machine-wide key.
 
 - **The restart that Windows itself offers.** `RegisterApplicationRestart` tells Windows how to start
-  BeagleTerm again. Windows then reopens it after an update restart or a crash, and after a sign-in if
+  BeagleTerm again. Windows then reopens it after an update restart, and after a sign-in if
   the user has "Automatically save my restartable apps" on. It is the user's own Windows setting, it adds no startup
-  entry, and only runs if BeagleTerm was open. Recommended on by default. Decision 1.
+  entry, and only runs if BeagleTerm was open. **Done** (`WindowsRestart`), on by default (decision 1), for the installed app only: a named
+  instance would come back as the ordinary one. After a crash our own dialog offers Try again instead, so there are never two windows.
 - **Start at sign-in**, an ordinary per-user `Run` entry, in Settings and in Windows' own Startup Apps list. Opt-in.
+  **Done** (`SignInStart`), for the installed app only. When Windows' own list or a Group Policy holds it back, Settings says which.
+
+After an update restart both can start BeagleTerm. Each start says which of the two it is, and one window opens
+(`WindowStart`). A window the user opens is never refused.
 
 ## 7. Corporate machines
 

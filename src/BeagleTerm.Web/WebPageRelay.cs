@@ -17,8 +17,9 @@ using Microsoft.Extensions.Primitives;
 namespace BeagleTerm.Web;
 
 /// <summary>
-/// The address a dev server's page has on a paired phone: a listener of its own on 127.0.0.1, which <c>tailscale serve</c> gives a port
-/// of its own (docs/design/web-client/DESIGN.md, "Localhost pages"). So the page has an origin of its own and never the app's.
+/// The addresses dev servers' pages have on a paired phone: a listener of its own on 127.0.0.1, which <c>tailscale serve</c> gives ports
+/// of its own (docs/design/web-client/DESIGN.md, "Localhost pages"). They are told apart by the exact Host, so each page has an origin of
+/// its own: never the app's, and never another page's.
 /// <para><b>Who gets in:</b> the browser that swapped a ticket for the page's cookie, for as long as <see cref="WebPages"/> finds the
 /// page by it. Everything else gets a page that says it is closed, and no server is contacted.</para>
 /// <para><b>Cookies ignore ports</b>, so the app's sign-in cookie arrives here. It and the page's own are taken out of every request, and
@@ -32,8 +33,10 @@ internal sealed class WebPageRelay : IAsyncDisposable
     public const string TicketPath = "/.beagleterm/open/";
     private const string OwnPaths = "/.beagleterm/";
 
-    internal const int MaxConnections = 64;
-    internal const int MaxSockets = 16;
+    /// <summary>Of one page, so that it leaves the others theirs.</summary>
+    internal const int MaxConnections = 64, MaxSockets = 16;
+    /// <summary>Of all pages together.</summary>
+    internal const int MaxConnectionsInAll = 4 * MaxConnections, MaxSocketsInAll = 4 * MaxSockets;
     private const int PieceBytes = 64 * 1024;
 
     /// <summary>From the end of a request to the first byte of its answer. A first build is slow.</summary>
@@ -58,18 +61,24 @@ internal sealed class WebPageRelay : IAsyncDisposable
     private readonly WebPages _pages;
     private readonly TimeProvider _time;
     private readonly int _wantedPort;
-    private readonly string _host, _origin;
+    /// <summary>The origins by the Host a browser sends for each.</summary>
+    private readonly Dictionary<string, string> _origins;
+    private readonly string[] _addresses;
+    private readonly Func<string, bool>? _isShared;
     private WebApplication? _app;
     private int _connections, _sockets;
-    /// <summary>By device, the page it last asked something of: what that one stored is what the device still has.</summary>
-    private readonly Dictionary<string, WebPages.Page> _shown = [];
 
-    /// <param name="host">The one name this address has, <c>name:port</c>, exactly as the browser sends Host.</param>
-    public WebPageRelay(WebPages pages, int port, string host, TimeProvider? time = null)
+    /// <param name="hosts">The names these addresses have, <c>name:port</c>, exactly as the browser sends Host; pages get them in this order.</param>
+    /// <param name="isShared">Whether a phone reaches one of them now; a page gets no other. Null when all are.</param>
+    public WebPageRelay(WebPages pages, int port, IReadOnlyList<string> hosts, TimeProvider? time = null, Func<string, bool>? isShared = null)
     {
-        _host = host.Trim().ToLowerInvariant();
-        if (!WebRequestPolicy.IsValidHostEntry(_host)) throw new ArgumentException($"Not a host name: {_host}", nameof(host));
-        (_pages, _wantedPort, _origin, _time) = (pages, port, "https://" + _host, time ?? TimeProvider.System);
+        _isShared = isShared;
+        var names = hosts.Select(h => h.Trim().ToLowerInvariant()).ToArray();
+        if (names.Length == 0 || names.FirstOrDefault(n => !WebRequestPolicy.IsValidHostEntry(n)) is not null)
+            throw new ArgumentException($"Not host names: {string.Join(", ", names)}", nameof(hosts));
+        _addresses = names.Select(n => "https://" + n).ToArray();
+        _origins = names.ToDictionary(n => n, n => "https://" + n, StringComparer.OrdinalIgnoreCase);
+        (_pages, _wantedPort, _time) = (pages, port, time ?? TimeProvider.System);
     }
 
     /// <summary>A page's address is one of its own, or its page would be the app's.</summary>
@@ -95,8 +104,8 @@ internal sealed class WebPageRelay : IAsyncDisposable
             kestrel.AddServerHeader = false;
             kestrel.Listen(IPAddress.Loopback, _wantedPort, listen => listen.Protocols = HttpProtocols.Http1);
             // A little above our own, so the next one is told in words (503) and not only cut off.
-            kestrel.Limits.MaxConcurrentConnections = MaxConnections + 16;
-            kestrel.Limits.MaxConcurrentUpgradedConnections = MaxSockets + 4;
+            kestrel.Limits.MaxConcurrentConnections = MaxConnectionsInAll + 16;
+            kestrel.Limits.MaxConcurrentUpgradedConnections = MaxSocketsInAll + 4;
             kestrel.Limits.MaxRequestBodySize = null;
             kestrel.Limits.MaxRequestHeadersTotalSize = CookieJar.MaxHeaderBytes;
             kestrel.Limits.MaxRequestLineSize = 64 * 1024;
@@ -114,15 +123,16 @@ internal sealed class WebPageRelay : IAsyncDisposable
         _app = app;
         var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()?.Addresses ?? [];
         Port = addresses.Select(a => Uri.TryCreate(a, UriKind.Absolute, out var u) ? u.Port : 0).FirstOrDefault(p => p > 0);
-        _pages.Address = _origin;
+        if (_isShared is { } shared) _pages.IsShared = address => shared(address["https://".Length..]);
+        _pages.Addresses = _addresses;
     }
 
     private async Task HandleAsync(HttpContext context)
     {
         try
         {
-            if (Interlocked.Increment(ref _connections) <= MaxConnections) await DecideAsync(context).ConfigureAwait(false);
-            else await SayAsync(context, 503, "Too many connections", "This page has too many connections open. Try again in a moment.", null).ConfigureAwait(false);
+            if (Interlocked.Increment(ref _connections) <= MaxConnectionsInAll) await DecideAsync(context).ConfigureAwait(false);
+            else await SayTooManyAsync(context, null).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -134,21 +144,24 @@ internal sealed class WebPageRelay : IAsyncDisposable
         finally { Interlocked.Decrement(ref _connections); }
     }
 
+    private static Task SayTooManyAsync(HttpContext context, PageTarget? page) =>
+        SayAsync(context, 503, "Too many connections", "This page has too many connections open. Try again in a moment.", page);
+
     private async Task DecideAsync(HttpContext context)
     {
         var request = context.Request;
         var upgrade = context.WebSockets.IsWebSocketRequest;
-        if (!string.Equals(request.Host.Value, _host, StringComparison.OrdinalIgnoreCase))
+        if (request.Host.Value is not { } host || !_origins.TryGetValue(host, out var address))
         {
             await SayAsync(context, 400, "Bad host", "This is not the address of a page.", null).ConfigureAwait(false);
             return;
         }
-        // Another port of this name is the same site, so its pages come with the cookie: only the page itself, or a tab, may ask.
+        // Another port of this name is the same site, the other pages' too, and what they ask comes with the cookie: only the page itself, or a tab, may.
         // A sign-in elsewhere may lead back to any path here, so no path is excepted.
         var origin = request.Headers.Origin;
         if (!WebRequestPolicy.CallerAllowed(request.Method, "/", upgrade, request.Headers["Sec-Fetch-Site"], request.Headers["Sec-Fetch-Mode"],
                 request.Headers["Sec-Fetch-Dest"])
-            || (origin.Count > 0 ? !string.Equals(origin.ToString(), _origin, StringComparison.OrdinalIgnoreCase) : upgrade))
+            || (origin.Count > 0 ? !string.Equals(origin.ToString(), address, StringComparison.OrdinalIgnoreCase) : upgrade))
         {
             await SayAsync(context, 403, "Not allowed", "Another page asked for this one.", null).ConfigureAwait(false);
             return;
@@ -173,32 +186,37 @@ internal sealed class WebPageRelay : IAsyncDisposable
         }
         if (target.StartsWith(OwnPaths, StringComparison.OrdinalIgnoreCase))
         {
-            await SwapTicketAsync(context, target).ConfigureAwait(false);
+            await SwapTicketAsync(context, address, target).ConfigureAwait(false);
             return;
         }
-        var cookie = OwnCookie(request.Headers.Cookie);
-        if (_pages.Find(cookie) is not { } page)
+        var cookie = OwnCookie(request.Headers.Cookie, WebPages.CookieFor(address));
+        if (_pages.Find(address, cookie) is not { } page)
         {
             await SayAsync(context, 403, "This page is closed", "Open it again from BeagleTerm.", _pages.Closed(cookie)).ConfigureAwait(false);
             return;
         }
-        Shows(page);
-        if (upgrade) await RelaySocketAsync(context, page, target).ConfigureAwait(false);
-        else await RelayAsync(context, page, target).ConfigureAwait(false);
+        _pages.Shows(page);
+        try
+        {
+            if (Interlocked.Increment(ref page.Connections) > MaxConnections) await SayTooManyAsync(context, page.Target).ConfigureAwait(false);
+            else if (upgrade) await RelaySocketAsync(context, page, target).ConfigureAwait(false);
+            else await RelayAsync(context, page, target).ConfigureAwait(false);
+        }
+        finally { Interlocked.Decrement(ref page.Connections); }
     }
 
-    private async Task SwapTicketAsync(HttpContext context, string target)
+    private async Task SwapTicketAsync(HttpContext context, string address, string target)
     {
         var ticket = target.StartsWith(TicketPath, StringComparison.Ordinal) ? target[TicketPath.Length..] : "";
-        if (!HttpMethods.IsGet(context.Request.Method) || ticket.Length != WebDownloads.LinkChars || _pages.Redeem(ticket) is not { } opened)
+        if (!HttpMethods.IsGet(context.Request.Method) || ticket.Length != WebDownloads.LinkChars || _pages.Redeem(address, ticket) is not { } opened)
         {
             await SayAsync(context, 403, "This link was used already", "It works once, and for a minute. Open the page again from BeagleTerm.", null).ConfigureAwait(false);
             return;
         }
         var headers = context.Response.Headers;
         // Lax, not Strict: a sign-in elsewhere that leads back here is a navigation from another site. The caller check does the rest.
-        headers.SetCookie = $"{WebPages.CookieName}={opened.Cookie}; Path=/; Max-Age={(int)WebPages.LongestLife.TotalSeconds}; HttpOnly; Secure; SameSite=Lax";
-        // Another dev server had this address: what its page stored, its workers, cached files and cookies are not this one's. Never
+        headers.SetCookie = $"{WebPages.CookieFor(address)}={opened.Cookie}; Path=/; Max-Age={(int)WebPages.LongestLife.TotalSeconds}; HttpOnly; Secure; SameSite=Lax";
+        // Another dev server had this address, or it is not known which: what its page stored, its workers, cached files and cookies are not this one's. Never
         // "cookies", which would take the app's sign-in along, and those of every other program and computer of the tailnet.
         if (TakeCookies(opened.Page, context.Request) is { } expiries)
         {
@@ -207,39 +225,27 @@ internal sealed class WebPageRelay : IAsyncDisposable
         }
         headers.CacheControl = "no-store";
         headers["Referrer-Policy"] = "no-referrer";
-        headers.Location = _origin + opened.Page.Target.Path;
+        headers.Location = address + opened.Page.Target.Path;
         context.Response.StatusCode = 302;
     }
 
     // --- Cookies ------------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// Says whose the cookies are that the browser has as this page opens, and gives what expires those of the page this device had
-    /// before; null when that was the same server's, which keeps what it has. After a web host restart nothing is known of the page
-    /// before: what it left is taken for another program's.
+    /// Says whose the cookies are that the browser has as this page opens, and gives what expires those of the page this device had at this
+    /// address before; null when that was the same server's, which keeps what it has. After a web host restart nothing is known of the
+    /// cookies of the page before: what it left is taken for another program's.
     /// </summary>
     private string[]? TakeCookies(WebPages.Page page, HttpRequest request)
     {
-        WebPages.Page? before;
-        lock (_shown) before = _shown.GetValueOrDefault(page.DeviceId);
-        if (before is not null && (before.Target.Host, before.Target.Port) == (page.Target.Host, page.Target.Port))
-        {
-            page.Cookies = before.Cookies;
-            page.Cookies.OpenedAgain(request.Headers.Cookie);
-            return null;
-        }
-        page.Cookies = new PageCookies(request.Headers.Cookie, before?.Cookies);
-        return before?.Cookies.Expiries(request.Host.Host) ?? [];
+        var before = _pages.TakeCookies(page, request.Headers.Cookie);
+        // An earlier version uses the first address alone, and does not say so: after a restart another server's page may have been there since.
+        var sure = before?.Cookies is not null || page.Address != _addresses[0];
+        return sure && before?.Is(page.Target.Host, page.Target.Port) == true ? null
+            : before?.Cookies?.Expiries(request.Host.Host, _pages.CookiesBeside(page)) ?? [];
     }
 
-    /// <summary>Only now: the page's cookie came back, so the browser did what the same answer said about the page before.</summary>
-    private void Shows(WebPages.Page page)
-    {
-        // A page ends before the next one gets its ticket, so a late request of this one cannot take the next one's place.
-        lock (_shown) if (!page.Ended.IsCancellationRequested) _shown[page.DeviceId] = page;
-    }
-
-    /// <summary>The app's sign-in cookie and the page's own, in any spelling: no dev server gets or sets one.</summary>
+    /// <summary>The app's sign-in cookie and every page's own, in any spelling: no dev server gets or sets one.</summary>
     internal static bool IsOurs(ReadOnlySpan<char> cookie)
     {
         // "=name=value" is a cookie without a name, which some browsers send back as "name=value".
@@ -247,18 +253,18 @@ internal sealed class WebPageRelay : IAsyncDisposable
         var equals = cookie.IndexOf('=');
         var name = (equals < 0 ? cookie : cookie[..equals]).Trim();
         return name.Equals(Auth.DeviceSessions.CookieName, StringComparison.OrdinalIgnoreCase)
-            || name.Equals(WebPages.CookieName, StringComparison.OrdinalIgnoreCase);
+            || name.StartsWith(WebPages.CookieName, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>The page's own cookie by its exact name. Two of them are none.</summary>
-    internal static string? OwnCookie(StringValues headers)
+    internal static string? OwnCookie(StringValues headers, string name)
     {
         string? found = null;
         foreach (var part in headers.SelectMany(h => (h ?? "").Split(';', StringSplitOptions.TrimEntries)))
         {
-            if (!part.StartsWith(WebPages.CookieName + "=", StringComparison.Ordinal)) continue;
+            if (!part.StartsWith(name + "=", StringComparison.Ordinal)) continue;
             if (found is not null) return null;
-            found = part[(WebPages.CookieName.Length + 1)..];
+            found = part[(name.Length + 1)..];
         }
         return found;
     }
@@ -279,16 +285,20 @@ internal sealed class WebPageRelay : IAsyncDisposable
                 || name.StartsWith("Tailscale-", StringComparison.OrdinalIgnoreCase)) continue;
             if (name.Equals("Cookie", StringComparison.OrdinalIgnoreCase))
             {
-                if (page.Cookies.Own(values, target) is { } theirs) yield return (name, theirs);
+                if (page.Cookies.Own(values, target, _pages.CookiesBeside(page)) is { } theirs) yield return (name, theirs);
                 continue;
             }
             var ours = name.Equals("Origin", StringComparison.OrdinalIgnoreCase) || name.Equals("Referer", StringComparison.OrdinalIgnoreCase);
             foreach (var value in values)
                 if (value is not null)
-                    yield return (name, ours && value.StartsWith(_origin, StringComparison.OrdinalIgnoreCase)
-                        ? $"http://localhost:{page.Target.Port}{value[_origin.Length..]}" : value);
+                    yield return (name, ours && IsAt(value, page.Address)
+                        ? $"http://localhost:{page.Target.Port}{value[page.Address.Length..]}" : value);
         }
     }
+
+    /// <summary>The address itself or something under it, and not one that only begins like it.</summary>
+    private static bool IsAt(string url, string address) =>
+        url.StartsWith(address, StringComparison.OrdinalIgnoreCase) && (url.Length == address.Length || url[address.Length] is '/' or '?' or '#');
 
     private static HashSet<string> Named(IEnumerable<string?> connection) =>
         new(connection.SelectMany(v => (v ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)), StringComparer.OrdinalIgnoreCase);
@@ -358,7 +368,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
                 var kept = values.AsEnumerable();
                 if (name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase)) kept = kept.Where(c => !IsOurs(c.Split(';')[0])).Select(HereNotLocalhost)
                     .Where(c => page.Cookies.Sets(c, target, page.Ended));
-                else if (name.Equals("Location", StringComparison.OrdinalIgnoreCase)) kept = kept.Select(l => Shown(l, page.Target.Port));
+                else if (name.Equals("Location", StringComparison.OrdinalIgnoreCase)) kept = kept.Select(l => Shown(l, page.Target.Port, page.Address));
                 var copied = kept.ToArray();
                 if (copied.Length > 0) response.Headers[name] = copied;
             }
@@ -369,13 +379,13 @@ internal sealed class WebPageRelay : IAsyncDisposable
         .Where((part, i) => i == 0 || !part.Replace(" ", "").TrimEnd('.').Replace("=.", "=").Equals("domain=localhost", StringComparison.OrdinalIgnoreCase)));
 
     /// <summary>A redirect to the dev server's own address, as the phone reaches it. Any other stays as it is.</summary>
-    internal string Shown(string location, int port)
+    internal static string Shown(string location, int port, string address)
     {
         if (!location.StartsWith("http", StringComparison.OrdinalIgnoreCase) || !Uri.TryCreate(location, UriKind.Absolute, out var to)
             || to.Port != port || to.Host is not ("localhost" or "127.0.0.1" or "[::1]")) return location;
         var after = location.IndexOf("://", StringComparison.Ordinal) + 3;
         var rest = location.IndexOfAny(['/', '?', '#'], after);
-        return rest < 0 ? _origin + "/" : _origin + (location[rest] == '/' ? "" : "/") + location[rest..];
+        return rest < 0 ? address + "/" : address + (location[rest] == '/' ? "" : "/") + location[rest..];
     }
 
     /// <summary>The phone's body, one buffer at a time.</summary>
@@ -414,7 +424,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
     {
         try
         {
-            if (Interlocked.Increment(ref _sockets) > MaxSockets)
+            if (Interlocked.Increment(ref page.Sockets) > MaxSockets | Interlocked.Increment(ref _sockets) > MaxSocketsInAll)
             {
                 await SayAsync(context, 503, "Too many connections", "This page has too many live connections open.", page.Target).ConfigureAwait(false);
                 return;
@@ -452,7 +462,11 @@ internal sealed class WebPageRelay : IAsyncDisposable
             else await stop.CancelAsync().ConfigureAwait(false);
             await Task.WhenAll(up, down).ConfigureAwait(false);
         }
-        finally { Interlocked.Decrement(ref _sockets); }
+        finally
+        {
+            Interlocked.Decrement(ref page.Sockets);
+            Interlocked.Decrement(ref _sockets);
+        }
     }
 
     private static async Task PumpAsync(WebSocket from, WebSocket to, CancellationToken ct)

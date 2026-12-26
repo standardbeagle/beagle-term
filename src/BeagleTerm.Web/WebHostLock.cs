@@ -13,7 +13,7 @@ internal sealed class WebHostLock : IDisposable
 {
     private readonly FileStream _handle;
     private string? _infoPath;
-    private (int Port, string StartedAt, IReadOnlyList<string> Args, (string Host, int Port)? Pages)? _published;
+    private (int Port, string StartedAt, IReadOnlyList<string> Args, (string Host, int Port)? Pages, bool SeveralPages)? _published;
 
     private WebHostLock(FileStream handle) => _handle = handle;
 
@@ -44,9 +44,9 @@ internal sealed class WebHostLock : IDisposable
     /// Publishes where this host listens, and the arguments it was started with (<c>args</c>) so the app's update
     /// path can start it again the same way, and <paramref name="pages"/> where it serves dev servers' pages. Written to a temp file and renamed, so a reader never sees half.
     /// </summary>
-    public void PublishInfo(string infoPath, int port, IReadOnlyList<string>? args = null, (string Host, int Port)? pages = null)
+    public void PublishInfo(string infoPath, int port, IReadOnlyList<string>? args = null, (string Host, int Port)? pages = null, bool severalPages = false)
     {
-        _published = (port, DateTimeOffset.UtcNow.ToString("o"), args ?? [], pages);
+        _published = (port, DateTimeOffset.UtcNow.ToString("o"), args ?? [], pages, severalPages);
         Write(infoPath, ended: null);
         _infoPath = infoPath;
     }
@@ -65,7 +65,7 @@ internal sealed class WebHostLock : IDisposable
 
     private void Write(string infoPath, string? ended)
     {
-        var (port, startedAt, args, pages) = _published!.Value;
+        var (port, startedAt, args, pages, several) = _published!.Value;
         var info = new
         {
             pid = Environment.ProcessId,
@@ -73,7 +73,7 @@ internal sealed class WebHostLock : IDisposable
             url = $"http://127.0.0.1:{port}/",
             startedAt,
             args,
-            pages = pages is { } p ? new { host = p.Host, port = p.Port } : null,
+            pages = pages is { } p ? new { host = p.Host, port = p.Port, several } : null,
             ended,
         };
         var temp = infoPath + ".tmp";

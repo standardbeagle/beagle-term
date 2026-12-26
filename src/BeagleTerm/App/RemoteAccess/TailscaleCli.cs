@@ -38,8 +38,11 @@ internal sealed class TailscaleCli
     public const string ExecutableEnvVar = "BEAGLE_TAILSCALE";
     public const int ServePort = 8443;
 
-    /// <summary>The HTTPS port of dev servers' pages (<see cref="PhonePagesSwitch"/>).</summary>
+    /// <summary>The first HTTPS port of dev servers' pages (<see cref="PhonePagesSwitch"/>).</summary>
     public const int PagesPort = 8444;
+
+    /// <summary>Three more, so that several pages can be open, each at an address of its own.</summary>
+    public static readonly IReadOnlyList<int> MorePagesPorts = [8445, 8446, 8447];
 
     private readonly CommandRunner _run;
     private readonly Func<IEnumerable<IPEndPoint>> _listeners;
@@ -169,10 +172,16 @@ internal sealed class TailscaleCli
 
     /// <summary>What <paramref name="httpsPort"/> is used for, seen from the loopback port <paramref name="port"/>.</summary>
     /// <param name="host">The <c>name:port</c> it is shared under; null for any.</param>
-    public async Task<TailscaleShare> ShareAsync(int httpsPort, int port, string? host, CancellationToken ct)
+    /// <param name="toShare">Asked to share it: a port that another program listens on is <c>Taken</c>, not <c>Free</c>.</param>
+    public async Task<TailscaleShare> ShareAsync(int httpsPort, int port, string? host, CancellationToken ct, bool toShare = false) =>
+        (await SharesAsync([(httpsPort, host)], port, ct, toShare).ConfigureAwait(false))[0];
+
+    /// <summary>The same for several ports, from one answer.</summary>
+    public async Task<TailscaleShare[]> SharesAsync(IReadOnlyList<(int HttpsPort, string? Host)> asked, int port, CancellationToken ct, bool toShare = false)
     {
-        var result = await _run(_executable, ["serve", "status", "--json"], TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
-        return result is { ExitCode: 0 } r ? ParseShare(r.Stdout, httpsPort, port, host) : TailscaleShare.Unknown;
+        if (await ServeStatusAsync(ct).ConfigureAwait(false) is not { } said) return [.. asked.Select(_ => TailscaleShare.Unknown)];
+        return [.. asked.Select(a => ParseShare(said, a.HttpsPort, port, a.Host) is var share
+            && toShare && share == TailscaleShare.Free && IsListenedOnByAnother(said, a.HttpsPort) ? TailscaleShare.Taken : share)];
     }
 
     /// <summary>
