@@ -488,4 +488,85 @@ public sealed class ServiceSupervisorTests : IDisposable
         var listed = (await CallAsync(handler, c, "service.list", new { })).GetProperty("result").GetProperty("services");
         Assert.Equal("running", Assert.Single(listed.EnumerateArray()).GetProperty("state").GetString());
     }
+
+    private static ProgramStatusRecord Word(string state, string? msg = null, string? kind = null) =>
+        new(null, state, kind, null, "watcher", null, msg, new DateTime(2026, 12, 26, 12, 0, 0, DateTimeKind.Utc), ProgramStatusProtocol.SourceOsc7501);
+
+    [Fact]
+    public async Task What_it_says_of_itself_is_listed_and_without_a_word_it_is_just_running()
+    {
+        using var s = NewServer();
+        var id = (await s.AddAsync(Lane(), replace: false)).ProcessId!;
+        var c = NewWindow();
+        async Task<System.Text.Json.JsonElement> ListedAsync() => Assert.Single((await CallAsync(new ServiceRpcHandler(s), c, "service.list", new { }))
+            .GetProperty("result").GetProperty("services").EnumerateArray());
+
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, (await ListedAsync()).GetProperty("says").ValueKind);
+        _host.Words[id] = Word("idle", "waits for a review of PR 12");
+        var listed = await ListedAsync();
+        Assert.Equal("running", listed.GetProperty("state").GetString());
+        Assert.Equal("waits for a review of PR 12", listed.GetProperty("says").GetProperty("msg").GetString());
+    }
+
+    [Fact]
+    public async Task Only_an_error_it_reports_raises_a_notice_once_and_it_goes_with_the_error()
+    {
+        using var s = NewServer();
+        var id = (await s.AddAsync(Lane(), replace: false)).ProcessId!;
+        _host.Notices.Clear();
+        foreach (var quiet in new[] { "idle", "working", "done" })
+        {
+            _host.Words[id] = Word(quiet, "all well");
+            await s.ReconcileAsync();
+        }
+        Assert.Empty(_host.Notices);
+
+        _host.Words[id] = Word("error", "The token was refused");
+        await s.ReconcileAsync();
+        await s.ReconcileAsync();
+        var notice = Assert.Single(_host.Notices);
+        Assert.Equal("Service lane reports an error", notice.Title);
+        Assert.Contains("The token was refused", notice.Body);
+
+        _host.Words[id] = Word("working");
+        await s.ReconcileAsync();
+        Assert.Null(_host.Notices[^1].Title);
+        Assert.Equal(2, _host.Notices.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_notice_of_its_error_goes_when_it_is_stopped_or_removed(bool removed)
+    {
+        using var s = NewServer();
+        var id = (await s.AddAsync(Lane(), replace: false)).ProcessId!;
+        _host.Words[id] = Word("error");
+        await s.ReconcileAsync();
+        Assert.NotNull(_host.Notices[^1].Title);
+
+        if (removed) await s.RemoveAsync("lane");
+        else await s.SetEnabledAsync("lane", false);
+        await s.ReconcileAsync();
+        Assert.Null(_host.Notices[^1].Title);
+    }
+
+    [Fact]
+    public async Task A_crash_loop_after_an_error_keeps_its_own_notice()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        for (var i = 1; i <= 3; i++)
+        {
+            _host.Words[(await ViewAsync(s)).ProcessId!] = Word("error", "no disk");
+            await s.ReconcileAsync();
+            await EndsAsync(s, 1);
+            if (i == 3) break;
+            _time.Advance(AddonRules.Backoff(i));
+            await s.ReconcileAsync();
+        }
+        await s.ReconcileAsync();
+        Assert.Equal(AddonStates.CrashLoop, (await ViewAsync(s)).State);
+        Assert.Equal("Service lane keeps crashing", _host.Notices[^1].Title);
+    }
 }

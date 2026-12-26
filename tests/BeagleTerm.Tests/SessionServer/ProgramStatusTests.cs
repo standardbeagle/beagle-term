@@ -640,6 +640,24 @@ public class ProgramStatusProcessTests
             if (!rig.Proc.ProgramStatus.Any(v => v.Record.Id == "zz-marker")) break;
     }
 
+    /// <summary>A service's screen is never read for a state (docs/features/services.md): only its own report counts.</summary>
+    [Fact]
+    public async Task AService_IsOnlyWhatItSays_NeverWhatItsScreenLooksLike()
+    {
+        const string screen = "\u001b[2J\u001b[HDo you want to proceed?\r\n\u276f 1. Yes\r\n  2. No\r\n\r\nEsc to cancel\r\n";
+        var plain = Make("claude", "p-plain");
+        await FeedAndSettle(plain, screen);
+        Assert.Equal("needs-input", plain.Proc.CurrentActivity(DateTime.UtcNow.AddMinutes(1))!.State);
+
+        var service = Make("claude", "p-service");
+        service.Proc.IsService = true;
+        await FeedAndSettle(service, screen);
+        Assert.Equal(ActivityClassifier.Unknown, service.Proc.CurrentActivity(DateTime.UtcNow)!.State);
+        await FeedAndSettle(service, Osc("7501;state=blocked:kind=question:msg=" + M("Which branch?")));
+        Assert.Equal(("needs-input", "Which branch?"),
+            service.Proc.CurrentActivity(DateTime.UtcNow.AddMinutes(1)) is { } v ? (v.State, v.Evidence) : default);
+    }
+
     private static IEnumerable<string?> Ids(Rig rig) => rig.Proc.ProgramStatus.Select(v => v.Record.Id);
 
     /// <summary>

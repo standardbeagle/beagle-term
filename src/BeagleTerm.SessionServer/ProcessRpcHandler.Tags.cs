@@ -97,9 +97,11 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>Sets a new process's tags before anything is said about it (process.started carries them).</summary>
-    private void SetInitialTags(string processId, IReadOnlyList<string>? tags)
+    private void SetInitialTags(ManagedProcess managed, IReadOnlyList<string>? tags)
     {
-        if (tags is { Count: > 0 }) _tags[processId] = tags.ToArray();
+        if (tags is not { Count: > 0 }) return;
+        _tags[managed.Id] = tags.ToArray();
+        managed.IsService = tags.Any(IsServiceTag);
     }
 
     /// <summary>
@@ -182,7 +184,7 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     internal bool TagOutsideService(string processId, string tag)
     {
-        while (TryGetLiveProcess(processId, out _))
+        while (TryGetLiveProcess(processId, out var managed))
         {
             var had = _tags.TryGetValue(processId, out var current) ? current : null;
             if (had?.Contains(tag, StringComparer.Ordinal) == true) return true;
@@ -191,6 +193,7 @@ internal sealed partial class ProcessRpcHandler
             if (!(had is null ? _tags.TryAdd(processId, next) : _tags.TryUpdate(processId, next, had))) continue;
             // It may have exited while we wrote: an exited process keeps no tags.
             if (!TryGetLiveProcess(processId, out _)) { ForgetTags(processId); return false; }
+            managed.IsService = true;
             ReportTags(processId, next);
             return true;
         }

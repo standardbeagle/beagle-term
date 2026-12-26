@@ -1,3 +1,4 @@
+using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Addons;
 using Microsoft.Extensions.Time.Testing;
 
@@ -29,6 +30,10 @@ internal sealed class FakeAddonHost(FakeTimeProvider time) : IAddonHost
     /// <summary>The tman of this host; null: none that restarts services.</summary>
     public FakeServiceRunner? Tman;
     public IServiceRunner? Runner => Tman;
+
+    /// <summary>What the programs say of themselves, by process.</summary>
+    public readonly Dictionary<string, ProgramStatusRecord> Words = [];
+    public ProgramStatusRecord? WordOf(string processId) => Words.GetValueOrDefault(processId);
 
     public string Live(string tag)
     {

@@ -1256,6 +1256,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     internal ActivityQuiet.Quiet? QuietOf(ActivityClassifier.Verdict? verdict, DateTime utcNow)
     {
+        if (IsService) return null; // it may be silent for days
         ActivityQuiet.Facts facts;
         lock (_activityLock)
             facts = new ActivityQuiet.Facts(_pump.LastOutputAt, _work.LastHeardAt, _work.Running(), IsSuspended,
@@ -1653,7 +1654,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             _handedWaits.RemoveAll(h => utcNow >= h.Until);
             if (_programStatus.ExpireStaleWorking(utcNow, ProgramStatusSet.StaleWorkingAge, _runningTaskIds))
                 ServerLog.Log($"activity: {Model.Id} expired working status records older than {ProgramStatusSet.StaleWorkingAge.TotalHours:0}h");
-            if (!_pump.HasScreen || SpokenLocked(_pump.LastOutputAt).Verdict is not null)
+            if (!_pump.HasScreen || IsService || SpokenLocked(_pump.LastOutputAt).Verdict is not null)
                 return DecidedLocked(ActivityClassifier.Verdict.UnknownVerdict, utcNow, out changes);
             reading = ++_screenReadings;
         }
@@ -1718,7 +1719,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             var sinceOutput = last is null ? (TimeSpan?)null : utcNow - last.Value;
             verdict = match;
-            if (_pump.HasScreen)
+            if (_pump.HasScreen && !IsService)
             {
                 // The screen's own verdict is what holds a prompt or an idle through its repaints; the
                 // background hold goes on top, so an idle footer's ticking timers do not unsettle it.
@@ -3263,6 +3264,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>The PTY's session leader is a <see cref="JobControlParent"/>, not the program itself.</summary>
     internal bool UnderJobParent { get; set; }
+
+    /// <summary>
+    /// It runs a declared service (docs/features/services.md): its state is what it says itself, never read off its screen, and
+    /// a turn of its that ends is no news to the user.
+    /// </summary>
+    internal bool IsService { get => Volatile.Read(ref _isService); set => Volatile.Write(ref _isService, value); }
+    private bool _isService;
 
     /// <summary>What a Windows shell's terminal is called, its computer included (<c>WindowsShellCommand.TitleOf</c>); null for any other.</summary>
     internal string? ShellTitle { get; init; }

@@ -65,13 +65,15 @@ internal interface IAddonHost
     void ForgetCut(string processId);
     /// <summary>What restarts services on this host, when something does.</summary>
     IServiceRunner? Runner => null;
+    /// <summary>What the program in that terminal says of itself (OSC 7501); null when it says nothing.</summary>
+    ProgramStatusRecord? WordOf(string processId) => null;
 }
 
 /// <summary>An add-on as <c>addon.list</c>, Settings and <c>bctl addon list</c> show it.</summary>
 internal sealed record AddonView(
     string Name, string Command, string Host, bool Enabled, bool Service, string State, string? ProcessId,
     DateTimeOffset? StartedAt, DateTimeOffset? RetryAt, string? LastError, DateTimeOffset? LastErrorAt, string? LastOutput,
-    int RecentCrashes, AddonEntry? Entry = null)
+    int RecentCrashes, AddonEntry? Entry = null, ProgramStatusRecord? Says = null)
 {
     public object Wire() => new
     {
@@ -274,6 +276,7 @@ internal sealed partial class AddonSupervisor : IDisposable
         {
             if (_cts.IsCancellationRequested || _host.Stopping) break;
             await StepAsync(rt, ct).ConfigureAwait(false);
+            SayItsError(rt);
         }
         Save();
     }
@@ -367,6 +370,11 @@ internal sealed partial class AddonSupervisor : IDisposable
     /// <summary>The user was told that this add-on does not work, and that no longer holds: it is off, removed, another machine's, or its entry is another now.</summary>
     private void TakeBackNotice(string name, AddonRecord record)
     {
+        if (record.SaidError is not null)
+        {
+            record.SaidError = null;
+            if (record.NotifiedState is null) _host.Notice(name, null, "");
+        }
         if (record.NotifiedState is null) return;
         // Wanted again, it is tried again, and the same trouble is said again.
         record.NotifiedState = null;
@@ -704,6 +712,26 @@ internal sealed partial class AddonSupervisor : IDisposable
             + LastOutput(rt));
     }
 
+    /// <summary>What it says of itself, while its terminal is one of this server's.</summary>
+    private ProgramStatusRecord? WordOf(Runtime rt) => _kind.HasRules && rt.State == AddonStates.Running && rt.ShownProcessId is { } id ? _host.WordOf(id) : null;
+
+    /// <summary>
+    /// A service that runs and says it is in error needs the user, once for each thing it says; taken back when it says something
+    /// else. One that waits for the user (<c>blocked</c>) is under Needs you as any terminal that does.
+    /// </summary>
+    private void SayItsError(Runtime rt)
+    {
+        var word = WordOf(rt);
+        var said = word?.State == ProgramStatusProtocol.Error ? StateSummary.ScreenRedactor.Redact(word.Msg ?? word.Title ?? "It gave no reason.") : null;
+        if (said == rt.Record.SaidError) return;
+        rt.Record.SaidError = said;
+        // A crash loop or a missing command has a notice of its own in this place.
+        if (rt.Record.NotifiedState is not null) return;
+        if (said is null) _host.Notice(rt.Entry.Name, null, "");
+        else _host.Notice(rt.Entry.Name, $"{_kind.Title} {rt.Entry.Name} reports an error",
+            $"It said:\n```\n{said.Replace('`', '\'')}\n```\n\nIt still runs. Restart it with {_kind.Restart(rt.Entry.Name)}.");
+    }
+
     private static string LastOutput(Runtime rt) =>
         rt.Record.LastOutput is { } output ? "\n\nIts last output:\n```\n" + output + "\n```" : "";
 
@@ -812,7 +840,7 @@ internal sealed partial class AddonSupervisor : IDisposable
                 views = _addons.Values.OrderBy(r => r.Entry.Name, StringComparer.OrdinalIgnoreCase).Select(rt => new AddonView(
                     rt.Entry.Name, rt.Entry.CommandLine, rt.Entry.Host, rt.Entry.Enabled, rt.Entry.Service, rt.State, rt.ShownProcessId,
                     rt.StartedAt, rt.RetryAt, rt.Record.LastError, rt.Record.LastErrorAt, rt.Record.LastOutput,
-                    rt.RunCrashes ?? AddonRules.InWindow(rt.Crashes, now).Count, rt.Entry)).ToList();
+                    rt.RunCrashes ?? AddonRules.InWindow(rt.Crashes, now).Count, rt.Entry, WordOf(rt))).ToList();
             return (views, _problems);
         }
         finally { _gate.Release(); }
@@ -976,7 +1004,7 @@ internal sealed partial class AddonSupervisor : IDisposable
             if (!_addons.TryGetValue(name, out var rt)) return null;
             return new AddonView(rt.Entry.Name, rt.Entry.CommandLine, rt.Entry.Host, rt.Entry.Enabled, rt.Entry.Service, rt.State,
                 rt.ShownProcessId, rt.StartedAt, rt.RetryAt, rt.Record.LastError, rt.Record.LastErrorAt, rt.Record.LastOutput,
-                rt.RunCrashes ?? AddonRules.InWindow(rt.Crashes, _time.GetUtcNow()).Count, rt.Entry);
+                rt.RunCrashes ?? AddonRules.InWindow(rt.Crashes, _time.GetUtcNow()).Count, rt.Entry, WordOf(rt));
         }
     }
 }

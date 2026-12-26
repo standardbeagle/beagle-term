@@ -31,6 +31,11 @@ internal sealed class DaemonAddonHost(
 
     public IServiceRunner? Runner => processes.ServiceRuns;
 
+    /// <summary>The record of the program as a whole, else the newest of its parts'.</summary>
+    public ProgramStatusRecord? WordOf(string processId) =>
+        processes.TryGetLiveProcess(processId, out var managed) && managed.ProgramStatus is { Count: > 0 } records
+            ? (records.FirstOrDefault(r => r.Record.Id is null) ?? records.MaxBy(r => r.Record.UpdatedAt))!.Record : null;
+
     public string MachineName => Posts.PostRpcHandler.HostName();
     public string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     public bool Stopping => stopping();

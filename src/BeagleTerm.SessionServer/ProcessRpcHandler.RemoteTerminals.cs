@@ -85,7 +85,7 @@ internal sealed partial class ProcessRpcHandler
             if (start is not null) start.StartedAs(managed.Id);
             else TileStarts.Unnamed(SessionManagerRegistry.SessionKeyOf(sm.IndexKey), managed.Id, TileStarts.DigestOf(command, args));
             RecordStarter(managed.Id, CallerIdentity.Of(client, request).ProcessId);
-            SetInitialTags(managed.Id, tags);
+            SetInitialTags(managed, tags);
             WireIndexed(managed);
             // The record of the terminal it takes the place of is used up, as for one of this computer.
             if (continueOf is not null && Ledger?.Peek(continueOf) is not null) _successors.TryAdd(continueOf, managed.Id);

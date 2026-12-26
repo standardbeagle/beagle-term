@@ -36,7 +36,8 @@ internal sealed class ServiceRpcHandler : SupervisedRpcHandler
         // The user's stop has a word of its own: a service is stopped, an add-on is turned off.
         state = v.State == AddonStates.Disabled ? "stopped" : v.State,
         processId = v.ProcessId, startedAt = v.StartedAt, retryAt = v.RetryAt, lastError = v.LastError, lastErrorAt = v.LastErrorAt,
-        lastOutput = v.LastOutput, recentCrashes = v.RecentCrashes, about = v.Entry?.About, addedBy = v.Entry?.AddedBy, secrets = v.Entry?.Secrets,
+        lastOutput = v.LastOutput, recentCrashes = v.RecentCrashes, says = v.Says is { } s ? new { state = s.State, kind = s.Kind, title = s.Title, msg = s.Msg, at = s.UpdatedAt } : null,
+        about = v.Entry?.About, addedBy = v.Entry?.AddedBy, secrets = v.Entry?.Secrets,
     };
 
     private async Task HandleListAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)

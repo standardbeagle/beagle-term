@@ -25,6 +25,8 @@ internal sealed class AddonRecord
     public string? RanFingerprint { get; set; }
     /// <summary>When this configuration was first started under tman: an older run of its name says nothing about it.</summary>
     public DateTimeOffset? RunsSince { get; set; }
+    /// <summary>What it said when it reported an error, while the notice of it stands.</summary>
+    public string? SaidError { get; set; }
     /// <summary>The tman run whose end was decided on.</summary>
     public string? SettledRun { get; set; }
     /// <summary>The file does not name it any more; kept until tman names no live run of it.</summary>

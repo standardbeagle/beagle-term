@@ -2,8 +2,8 @@
 
 A program tells the terminal what it is doing — idle, working, waiting on the user, finished,
 failed — by writing one escape sequence to its own tty. BeagleTerm implements the
-[Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status), revision 0.4,
-as the recommended way for a program, script or agent to drive its terminal's state, dock card and
+[Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status), revision 0.4
+(the current one on 2026-12-26), as the recommended way for a program, script or agent to drive its terminal's state, dock card and
 Projects lines. Rex and other terminals implement the same protocol, so a program written for one
 works in the others unmodified.
 
@@ -80,7 +80,8 @@ All of revision 0.4 is implemented. `ProgramStatusTests` pins each rule.
   written just before exiting is applied first. RIS removes every record. DECSTR and the
   alternate-screen switches (`?1049`, `?47`) do not: the emulator raises `Terminal.FullReset` for
   RIS only.
-- **Stale-state guards (beyond the spec).** A record must not outlive the work it describes, and
+- **Stale-state guards (beyond the spec).** A service's terminal has one more rule: only its own reports count, and its screen is never
+  read for a state ([services](services.md)). A record must not outlive the work it describes, and
   programs do not always say when work ends. Claude Code opens a child record per background shell
   and subagent and never closes one; such records held a terminal at "working" for days. The daemon
   therefore also drops records in these cases:
