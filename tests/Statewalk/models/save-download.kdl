@@ -7,9 +7,9 @@
 //
 // Safety: only a cancel costs the user what arrived (`nothing-that-arrived-is-lost`). Each protection has a variant without it,
 // and statewalk check finds the loss in each:
-//   unprotected/save-download.kdl          a rename replaces what has the name
-//   unprotected/save-download-giveup.kdl   a file that nobody could rename is deleted
-//   unprotected/save-download-later.kdl    a later download takes the kept part file for a leftover
+//   variant `unprotected`          a rename replaces what has the name
+//   variant `giveup`   a file that nobody could rename is deleted
+//   variant `later`    a later download takes the kept part file for a leftover
 //
 // Driven without pause points in the product: the driver stands in for the rename and the wait (FinishedDownload.Steps), and
 // each rename that goes ahead is the real one. The two saves reach their renames together but do them one after the other: two
@@ -74,3 +74,18 @@ machine "Download" {
 
 invariant "nothing-that-arrived-is-lost" "count(Download, Lost) == 0"
 invariant "one-file-has-the-name" "count(Download, First) <= 1"
+
+variant "unprotected" expect="nothing-that-arrived-is-lost" description="a rename replaces what has the name" {
+    change "Download.renameTaken" "move" from="Renaming" to="First"
+    add "Download.renameTaken" {
+        effect machine="Download" from="First" to="Lost"
+    }
+}
+
+variant "giveup" expect="nothing-that-arrived-is-lost" description="a file that nobody could rename is deleted" {
+    change "Download.giveUpInPlace" "move" from="Held" to="Lost"
+}
+
+variant "later" expect="nothing-that-arrived-is-lost" description="a later download takes the kept part file for a leftover" {
+    change "Download.laterDownload" "move" from="KeptInPlace" to="Lost"
+}

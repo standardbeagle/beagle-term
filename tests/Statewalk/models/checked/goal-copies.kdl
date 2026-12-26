@@ -314,3 +314,84 @@ invariant "a-second-change-there-is-kept" "thirdThere is Made => (goalThere in (
 invariant "there-keeps-a-later-change" "thirdThere is Made => goalThere in (There3, There3OnHere, Here3, Here3OnThere)"
 invariant "a-link-stays" "choice is Under => (linkHere is Linked or linkThere is Linked)"
 invariant "a-removed-link-stays-removed" "choice is TakenOff => linkHere is Removed"
+
+variant "drop" expect="a-change-here-is-kept a-change-there-is-kept a-second-change-there-is-kept" description="a change that loses is not kept, so what the user chose on the other host is gone" {
+    change "GoalHere.takeThere3OverHere2Here" {
+        description "the newer copy arrives"
+    }
+    remove "GoalHere.takeThere3OverHere2Here" "effect" instance="historyHere2" from="NotKept"
+    change "GoalThere.takeHere2OverThere2There" {
+        description "the newer copy arrives"
+    }
+    remove "GoalThere.takeHere2OverThere2There" "effect" instance="historyThere2" from="NotKept"
+    change "GoalThere.takeHere3OverThere2There" {
+        description "the newer copy arrives"
+    }
+    remove "GoalThere.takeHere3OverThere2There" "effect" instance="historyThere2" from="NotKept"
+    change "GoalThere.takeHere3OverThere3There" {
+        description "the newer copy arrives"
+    }
+    remove "GoalThere.takeHere3OverThere3There" "effect" instance="historyThere3" from="NotKept"
+    change "GoalThere.takeHere3OnThereOverThere3There" {
+        description "the newer copy arrives"
+    }
+    remove "GoalThere.takeHere3OnThereOverThere3There" "effect" instance="historyThere3" from="NotKept"
+    change "GoalThere.takeHere3OverThere3OnHereThere" {
+        description "the newer copy arrives"
+    }
+    remove "GoalThere.takeHere3OverThere3OnHereThere" "effect" instance="historyThere3" from="NotKept"
+}
+
+variant "forget" expect="a-change-here-is-kept here-does-not-go-back" description="a deleted goal leaves no record, so a copy of it that arrives looks new" {
+    add "GoalHere" {
+        action "takeDeletedAgain" environment=#true description="the copy of the host that was away arrives and is taken for a new goal" {
+            move from="Here2" to="First"
+            roles "window"
+            requires "connection is Together" bound=#true
+            requires "goalThere is First" bound=#true
+            requires "secondHere is Deleted" bound=#true
+        }
+    }
+}
+
+variant "overwrite" expect="a-change-here-is-kept here-does-not-go-back" description="the copy that arrives last is taken, whichever is newer" {
+    add "GoalHere" {
+        action "takeOldCopy" environment=#true description="the copy of the host that was away arrives and is taken" {
+            move from="Here2" to="First"
+            roles "window"
+            requires "connection is Together" bound=#true
+            requires "goalThere is First" bound=#true
+        }
+    }
+}
+
+variant "overwrite-there" expect="a-change-there-is-kept there-does-not-go-back there-keeps-a-later-change" description="the copy that arrives last is taken on the other host, whichever is newer" {
+    add "GoalThere" {
+        action "takeOldCopyThere" environment=#true description="the copy of the host that was away arrives and is taken" {
+            move from="There2" to="First"
+            roles "window"
+            requires "connection is Together" bound=#true
+            requires "goalHere is First" bound=#true
+        }
+        action "takeOldCopyOverLaterThere" environment=#true description="the older copy arrives and is taken; the one it replaces goes to the history" {
+            move from="There3" to="Here2"
+            roles "window"
+            requires "connection is Together" bound=#true
+            requires "goalHere is Here2" bound=#true
+            effect instance="historyThere3" from="NotKept" to="Kept"
+        }
+    }
+}
+
+variant "together" expect="a-link-stays" description="the links are part of the goal's record, so the newer goal replaces those that were made there" {
+    add "GoalThere" {
+        action "takeChangeWithItsLinks" environment=#true description="the newer copy arrives with the links it has here, which are none" {
+            move from="First" to="Here2"
+            roles "window"
+            requires "connection is Together" bound=#true
+            requires "goalHere is Here2" bound=#true
+            requires "linkHere is None" bound=#true
+            effect instance="linkThere" from="Linked" to="None"
+        }
+    }
+}

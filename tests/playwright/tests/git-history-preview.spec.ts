@@ -1,7 +1,7 @@
 // e2e: linux
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, runCommand } from '../fixtures';
 
@@ -176,6 +176,30 @@ test('Apply moves the branch to the result, leaves uncommitted work alone, and g
   await expect(view).toContainText('feature is back on its earlier commits.');
   await expect(after.getByRole('button')).toHaveText([/Fix the filter/, /Add a filter/]);
   expect(git('rev-parse', 'feature')).toBe(old);
+  expect(files()).toBe(before);
+
+  // The same from the status panel, which has the restore points after the preview is closed.
+  const points = () => git('for-each-ref', '--format=%(objectname)', 'refs/beagle/restore').split('\n');
+  await page.getByRole('tab', { name: `git status · ${basename(repo)}` }).click({ position: { x: 20, y: 10 } });
+  await status.getByRole('button', { name: 'Restore points' }).press('Enter');
+  const rows = status.locator('.refs-panel .ref-row');
+  await expect(rows).toHaveCount(2);
+  await expect(status).toContainText('feature is on these commits now.');
+  // The preview read itself again as its tab was left: its answer is not this panel's.
+  await expect(status.locator('.branch-name')).toHaveText('feature');
+  await rows.first().getByRole('button', { name: 'Go back' }).press('Enter');
+  await expect(status).toContainText('2 commits will leave feature. A new restore point keeps them.');
+  const restoreShot = test.info().outputPath('restore-points.png');
+  await status.screenshot({ path: restoreShot });
+  await test.info().attach('restore-points', { path: restoreShot, contentType: 'image/png' });
+  await rows.first().getByRole('button', { name: 'Confirm go back' }).press('Enter');
+  await expect(rows).toHaveCount(3);
+  expect(git('log', '--format=%s', 'main..feature')).toBe('Add a filter');
+  await rows.first().getByRole('button', { name: 'Delete' }).press('Enter');
+  await expect(status).toContainText('2 commits are on no branch or tag here.');
+  await rows.first().getByRole('button', { name: 'Confirm delete' }).press('Enter');
+  await expect(rows).toHaveCount(2);
+  expect(points()).toHaveLength(2);
   expect(files()).toBe(before);
   expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe('not committed\n');
 });

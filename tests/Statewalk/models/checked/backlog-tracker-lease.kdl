@@ -27,10 +27,10 @@
 // Safety: BeagleTerm never changes a task another worker has (`never-touches-anothers-task`), and a run that is over holds
 // no lease (`an-ended-run-holds-nothing`). An item that is dropped leaves no task taken with nobody on it
 // (`a-dropped-item-leaves-nothing-taken`), and work an agent may be on is not offered to anyone (`work-that-may-go-on-is-not-offered`).
-// Four unprotected variants. unprotected/backlog-tracker-lease.kdl writes without the version it read: a worker that took the
-// task in between has it closed under them. unprotected/backlog-tracker-lease-unrecorded.kdl claims before the item has the
-// lease on record: a daemon stopped then leaves the task taken by nothing. unprotected/backlog-tracker-lease-unsaved.kdl claims although the
-// record could not be saved: killed then, the daemon leaves the same behind. unprotected/backlog-tracker-lease-unsure.kdl gives the
+// Four unprotected variants. variant `unprotected` writes without the version it read: a worker that took the
+// task in between has it closed under them. variant `unrecorded` claims before the item has the
+// lease on record: a daemon stopped then leaves the task taken by nothing. variant `unsaved` claims although the
+// record could not be saved: killed then, the daemon leaves the same behind. variant `unsure` gives the
 // task back at once when nobody can tell whether its agent runs.
 //
 // Check and TLC only: the tracker is another program. WorktrackSourceTests and BacklogSourcesTests drive the cases against
@@ -302,3 +302,21 @@ invariant "never-touches-anothers-task" "l is Others => t is Doing"
 invariant "an-ended-run-holds-nothing" "(r is Completed or r is Refused or r is GivenBack or r is Left) => (l is Free or l is Stale or l is Others)"
 invariant "a-dropped-item-leaves-nothing-taken" "r is Dropped => (t is Todo or l is Others)"
 invariant "work-that-may-go-on-is-not-offered" "a is Maybe => not (t is Todo)"
+
+variant "unprotected" expect="never-touches-anothers-task" description="the task is closed without the version that was read" {
+    change "Run.complete-after-the-session" "requires" from="t is Doing and w is Read and (l is Free or l is Stale)" to="t is Doing and (w is Read or w is Outdated) and (l is Free or l is Stale or l is Others)"
+}
+
+variant "unrecorded" expect="a-dropped-item-leaves-nothing-taken" description="the task is claimed before the item has the lease on record" {
+    change "Lease.claim-unanswered" "requires" from="r is Starting and t is Todo and n is Kept" to="r is Starting and t is Todo"
+    change "Run.start" "requires" from="t is Todo and l is Free and n is Kept" to="t is Todo and l is Free"
+}
+
+variant "unsaved" expect="a-dropped-item-leaves-nothing-taken" description="the claim is sent although the record of it was not saved" {
+    change "Lease.claim-unanswered" "requires" from="r is Starting and t is Todo and n is Kept" to="r is Starting and t is Todo and (n is Kept or f is Fails)"
+    change "Run.start" "requires" from="t is Todo and l is Free and n is Kept" to="t is Todo and l is Free and (n is Kept or f is Fails)"
+}
+
+variant "unsure" expect="work-that-may-go-on-is-not-offered" description="a start nobody can be sure of counts as failed, and its task is given back" {
+    change "Run.start-unsure" "move" from="Starting" to="Failed"
+}

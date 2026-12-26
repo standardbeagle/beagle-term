@@ -15,7 +15,7 @@
 // line is not run, and that --once and --end-with-parent still hold after a press (ShutdownLedgerTests, ResumeRestTests);
 // the report to a parent terminal (MessageRpcTests); a server that dies without a word, which leaves no record, so nothing
 // runs again.
-// The unprotected variants: unprotected/cut-off-command.kdl starts again whatever was cut off, as before (statewalk check finds
+// The unprotected variants: variant `unprotected` starts again whatever was cut off, as before (statewalk check finds
 // stop, start, await, open, comeBack); cut-off-command-silent.kdl lets clients in without a word about it;
 // cut-off-command-second-copy.kdl starts one that has not answered yet.
 // Checked only: ShutdownLedgerTests and ResumeRestTests drive it.
@@ -178,3 +178,15 @@ machine "Operation" {
 invariant "no-command-runs-twice-by-itself" "again is ByItself => wish is Asked"
 invariant "no-second-copy" "(again is ByItself or again is ByHand) => first is Cut"
 invariant "who-waits-is-told" "server is Open => not (op is Unsaid)"
+
+variant "unprotected" expect="no-command-runs-twice-by-itself" description="the next server starts again whatever was cut off" {
+    change "Again.comeBack" "requires" from="server is Open and first is Cut and wish is Asked" to="server is Open and first is Cut"
+}
+
+variant "second-copy" expect="no-second-copy" description="one that has not answered yet is taken for one that was cut off" {
+    change "Again.comeBack" "requires" from="server is Open and first is Cut and wish is Asked" to="server is Open and wish is Asked"
+}
+
+variant "silent" expect="who-waits-is-told" description="clients are let in before anybody said what became of the operation" {
+    remove "Server.open" "requires" from="not (op is Unsaid)"
+}

@@ -85,3 +85,14 @@ machine "Letters" {
 }
 
 invariant "none-behind-an-enter" "(line is Sent or line is Read or line is ProgramRuns) => letters is Counted"
+
+variant "ends-after-write" expect="none-behind-an-enter" description="the line ends when the write of its Enter returns, so for a shell that reads it sooner the old proof still stands" {
+    add "Line.readsEarly" {
+        effect instance="letters" from="Counted" to="MayShow"
+    }
+    remove "Line.drawsPrompt" "effect" instance="letters" from="Counted"
+}
+
+variant "not-told" expect="none-behind-an-enter" description="nobody tells the window of an Enter somebody else pressed, so it goes on showing letters" {
+    remove "Line.readsAnothers" "effect" instance="letters" from="MayShow"
+}

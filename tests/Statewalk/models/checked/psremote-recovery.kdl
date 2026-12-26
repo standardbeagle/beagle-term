@@ -129,3 +129,16 @@ machine "SignIn" {
 invariant "a-kept-session-is-tried" "link is Down and session is Kept => recovery in (Trying, Waiting, Refused)"
 invariant "done-means-up" "recovery is Idle => link is Up"
 invariant "refused-once" "not (sign-in is RefusedAgain)"
+
+variant "unprotected" expect="a-kept-session-is-tried" description="it gives up after a number of tries, whatever the host keeps" {
+    change "Recovery.gives-up" {
+        description "a number of tries failed"
+    }
+    change "Recovery.gives-up" "requires" from="link is Down and host is Silent and session is Expired" to="link is Down and host is Silent"
+}
+
+variant "refused" expect="deadlock refused-once" description="a press after a refused sign-in tries again" {
+    add "Recovery.asked-after-the-end" {
+        move from="Refused" to="Trying"
+    }
+}

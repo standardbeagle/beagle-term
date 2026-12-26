@@ -118,7 +118,12 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
     {
         _time = time;
         Grants = new HeldTerminalGrants(time);
+        _pages = new RateLimiter(PagesPerMinute, TimeSpan.FromMinutes(1), time);
     }
+
+    /// <summary>Pages a device may have the computer open in a minute (<c>process:open-url</c>): each is a tab there.</summary>
+    internal const int PagesPerMinute = 10;
+    private readonly RateLimiter _pages;
 
     /// <summary>The device sessions' "Type anyway" grants (<see cref="HeldTerminalGrants"/>).</summary>
     public HeldTerminalGrants Grants { get; }
@@ -267,6 +272,7 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
             refusal = type is null ? "no-type" : DeviceGate.Refuse(client.Session.Scopes, type, payload);
             if (refusal is null && WatchFamily(type!) is { } family && type!.EndsWith("watch", StringComparison.Ordinal))
                 refusal = AdmitWatch(client, type, family, payload, ids);
+            if (refusal is null && type == "process:open-url" && !_pages.TryTake(client.Session.DeviceId, out _)) refusal = "page-limit";
             if (refusal is null && DeviceGate.IsPrivateReply(type!)) refusal = AdmitPrivate(client, ids);
         }
         catch (JsonException)
@@ -277,10 +283,15 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
         if (refusal is not null)
         {
             DiagnosticLog.Log($"[WebSockets] {client.Session.DeviceId} refused {MessageDispatcher.LoggableType(type ?? "?")} ({refusal})");
-            var error = refusal is "limit" or "file-limit"
+            var error = refusal is "limit" or "file-limit" or "page-limit"
                 ? new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
-                    ["message"] = refusal == "limit" ? "Too many terminal views open on this device" : "Too many file transfers at once on this device",
+                    ["message"] = refusal switch
+                    {
+                        "limit" => "Too many terminal views open on this device",
+                        "page-limit" => "Too many pages at once. Try again in a minute.",
+                        _ => "Too many file transfers at once on this device",
+                    },
                     ["code"] = "limit",
                 }
                 : new Dictionary<string, object?>(StringComparer.Ordinal) { ["message"] = "Not allowed", ["code"] = "forbidden" };

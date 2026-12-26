@@ -7,7 +7,7 @@
    * Where this device may not answer (`mayNot`), the question's text and its choices stay to read, with that sentence in
    * place of the buttons.
    *
-   * Used by the project panel and the phone. It stays mounted when the question goes, to say what came of the press.
+   * Used by the project's page and the phone. It stays mounted when the question goes, to say what came of the press.
    */
   import { cardAgent } from '$lib/utils/card-identity';
   import { PROMPT_SETTLE_MS, type PromptAnswerResult } from '$lib/utils/prompt-answer';

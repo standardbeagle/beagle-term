@@ -122,3 +122,30 @@ machine "Start" {
 
 invariant "runs-from-a-whole-copy" "folder is Whole or not (first is Running or second is Running)"
 invariant "one-fills-at-a-time" "not (first is Filling and second is Filling)"
+
+variant "unprotected" expect="runs-from-a-whole-copy" description="a folder counts as a copy when the program is in it" {
+    change "Start.find" "requires" from="folder is Whole" to="folder is Whole or folder is Half"
+}
+
+variant "marker-kept" expect="runs-from-a-whole-copy" description="a repair leaves the marker where it is" {
+    add "Folder" {
+        state "MarkedHalf" observe="a file is half written, and the marker is there"
+    }
+    change "Start.find" "requires" from="folder is Whole" to="folder is Whole or folder is MarkedHalf"
+    change "Start.repair" "effect" instance="folder" from="Damaged" to="MarkedHalf"
+}
+
+variant "rename-only" expect="deadlock" description="a refused rename is the end of it, as before" {
+    remove "Folder.Half"
+    remove "Folder.Damaged"
+    remove "Folder.quarantine"
+    remove "Turn"
+    remove "Start.Filling"
+    remove "Start.fill"
+    remove "Start.complete"
+    remove "Start.repair"
+    remove "Start.mark"
+    remove "Start.killed"
+    remove "Start.quit"
+    remove "one-fills-at-a-time"
+}

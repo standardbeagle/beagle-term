@@ -95,3 +95,14 @@ machine "Block" {
 invariant "no-ended-command-runs-on-screen" "(link is Read and command is Ended) => not (block is ShownRunning)"
 invariant "a-running-command-stays" "command is Running => not (block is ShownEnded)"
 invariant "nothing-pending-after-a-drop" "link in (Down, Back, Read) => not (block is Pending)"
+
+variant "unprotected" expect="deadlock no-ended-command-runs-on-screen nothing-pending-after-a-drop" description="the page keeps what it had when the link dropped" {
+    change "Link.drops" {
+        description "nothing on screen changes"
+    }
+    remove "Link.drops" "effect" instance="block" from="Pending"
+    change "Link.readsAnEnd" {
+        description "the history is not compared with what is on screen"
+    }
+    remove "Link.readsAnEnd" "effect" instance="block" from="ShownRunning"
+}

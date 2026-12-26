@@ -7,8 +7,8 @@
 // user was asked about and no other (`only-the-window-asked-about`); another one is asked about anew.
 //
 // Unprotected, only a send that goes in at once empties the box, and statewalk check finds: send, refused, accept. Unprotected
-// (unprotected/phone-held-accept-emptied-early.kdl) the box empties on Send, and it finds: send, refused. Unprotected
-// (unprotected/phone-held-accept-any-window.kdl) an accept names whichever window has the terminal by then, and it finds: send,
+// (variant `emptied-early`) the box empties on Send, and it finds: send, refused. Unprotected
+// (variant `any-window`) an accept names whichever window has the terminal by then, and it finds: send,
 // refused by A, B takes it, accept.
 //
 // Not here: that an accept is remembered for the sign-in and the terminal (HeldTerminalGrants, on the web host), so a LATER send goes in
@@ -117,3 +117,28 @@ machine "Words" {
 invariant "words-kept" "not (words is Empty and line in (Written, RefusedByA, RefusedByB, Ended))"
 invariant "not-sent-twice" "not (words is InBox and line in (Typed, TypedPastA, TypedPastB))"
 invariant "only-the-window-asked-about" "not (line is TypedPastA and terminal is OpenInB)"
+
+variant "unprotected" expect="not-sent-twice" description="an accepted line leaves its words in the box" {
+    remove "Line.acceptA" "effect" instance="words" from="InBox"
+    remove "Line.acceptB" "effect" instance="words" from="InBox"
+    remove "Line.acceptFree" "effect" instance="words" from="InBox"
+}
+
+variant "any-window" expect="only-the-window-asked-about" description="an accept types past whichever window has the terminal by then" {
+    change "Line.acceptAfterChange" "move" from="RefusedByA" to="TypedPastA"
+    add "Line.acceptAfterChange" {
+        effect instance="words" from="InBox" to="Empty"
+    }
+}
+
+variant "emptied-early" expect="words-kept" description="the box empties when Send is pressed, not when the line is typed" {
+    add "Line.sendHeldA" {
+        effect instance="words" from="InBox" to="Empty"
+    }
+    add "Line.sendHeldB" {
+        effect instance="words" from="InBox" to="Empty"
+    }
+    remove "Line.acceptA" "effect" instance="words" from="InBox"
+    remove "Line.acceptB" "effect" instance="words" from="InBox"
+    remove "Line.acceptFree" "effect" instance="words" from="InBox"
+}

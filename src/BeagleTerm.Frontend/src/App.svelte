@@ -5,7 +5,7 @@
 
 <script lang="ts">
   import { startSendRefusals } from '$lib/stores/send-refusals';
-  import { loadAddWork, loadSettingsOverlay, loadPlanHost, loadProjectPanel } from '$lib/components/lazy-components';
+  import { loadAddWork, loadSettingsOverlay, loadPlanHost } from '$lib/components/lazy-components';
   import { onMount, tick, flushSync, untrack } from 'svelte';
   import { closeDesktopQuestion } from '$lib/utils/desktop-menu';
   import { startProcessLook } from '$lib/stores/process-look.svelte';
@@ -103,10 +103,8 @@
   import { questionsStore } from '$lib/stores/questions.svelte';
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
-  import { projectPanel } from '$lib/stores/project-summary.svelte';
   import { addWork } from '$lib/stores/add-work.svelte';
   import { planView } from '$lib/stores/plan-view.svelte';
-  import { showTerminal } from '$lib/stores/show-terminal';
   import { unplacedStore } from '$lib/stores/unplaced.svelte';
   import type { FleetAgent } from '$lib/types/fleet';
   import ReportProblem from '$lib/components/ReportProblem.svelte';
@@ -332,18 +330,6 @@
     desktopStore.foregroundProcess(pane.desktopId, pane.processId);
     centerFocus.request(pane.desktopId, { executionId: pane.executionId });
     fleetPanel.close();
-    return true;
-  }
-
-  /** The project panel's terminal and prompt rows: the terminal, put on this desktop when it is on none. */
-  function focusProjectTerminal(processId: string): boolean {
-    if (!showTerminal(processId)) return false;
-    projectPanel.close();
-    if (planView.isOpen) {
-      // The panel was opened from a planning page, which hides the desktop: the terminal takes the keyboard once that is gone.
-      planView.close();
-      void tick().then(() => showTerminal(processId));
-    }
     return true;
   }
 
@@ -1638,12 +1624,6 @@
   {/if}
   {#if fleetPanel.isOpen}
     <FleetPanel onClose={() => fleetPanel.close()} onFocusAgent={focusFleetAgent} />
-  {/if}
-  {#if projectPanel.key}
-    {#await loadProjectPanel() then { default: ProjectPanel }}
-      <ProjectPanel projectKey={projectPanel.key} onClose={() => projectPanel.close()}
-        onFocusTerminal={(processId) => focusProjectTerminal(processId)} />
-    {/await}
   {/if}
   {#if reportDialog.open}
     <ReportProblem onClose={() => reportDialog.hide()} />

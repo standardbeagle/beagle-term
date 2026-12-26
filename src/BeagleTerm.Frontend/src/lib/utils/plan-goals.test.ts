@@ -101,7 +101,7 @@ describe('how far a goal is', () => {
   });
 
   it('knows a piece by its backlog item and by the choice too', () => {
-    const byItem = groupOf(a, [under(a, 'branch:x', { backlog: [{ id: 'i-1', title: 'I', state: 'running', priority: 'normal', by: 'terminal' }] })], ['item:i-1']);
+    const byItem = groupOf(a, [under(a, 'branch:x', { backlog: [{ id: 'i-1', title: 'I', state: 'running', priority: 'normal', by: 'terminal', processId: null }] })], ['item:i-1']);
     expect(goalProgress(byItem, whole)).toEqual({ total: 1, closed: 0, unsure: 0 });
     const byChoice = goalGroups(mergeGoals([host(goalAnswers.normal)]), openOf([{ ...PASSKEYS, id: 'pr:7', goalChoice: 'v-2' }])).open[0];
     expect(goalProgress(byChoice, whole)).toEqual({ total: 1, closed: 0, unsure: 0 });
@@ -172,7 +172,7 @@ describe('what a move does to the goals', () => {
   const a = goal('a', { title: 'Sign-in', dueOn: '2026-03-11' });
   const plan = (...items: PlannedItem[]): BacklogPlan => ({ ...scenes.normal().backlog[0].result!, items });
   const item = (id: string, hours: number | null, o: Partial<PlannedItem> = {}) => planned(id, id, { ends: hours === null ? null : range(NOW + (hours - 1) * HOUR, NOW + hours * HOUR), ...o });
-  const queued = (...ids: string[]) => ids.map((id) => under(a, `item:${id}`, { stage: stage('task', 'queued', { done: [] }), finish: null, backlog: [{ id, title: id, state: 'queued', priority: 'normal', by: 'backlog' }] }));
+  const queued = (...ids: string[]) => ids.map((id) => under(a, `item:${id}`, { stage: stage('task', 'queued', { done: [] }), finish: null, backlog: [{ id, title: id, state: 'queued', priority: 'normal', by: 'backlog', processId: null }] }));
   const lines = (g: GoalGroup, real: PlannedItem[], next: PlannedItem[]) => goalsOfMove([g], [plan(...real)], [plan(...next)], NOW);
 
   it('names a day that would be missed and is not now', () => {

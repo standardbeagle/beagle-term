@@ -6,7 +6,7 @@
 // them off, they are on again only by another Face ID (`one-face-id-once`).
 //
 // Unprotected, the answer is judged by what the phone was allowed when it asked, and statewalk check finds: ask, Approve taken away,
-// grant. Unprotected (unprotected/phone-turns-on-chats-answer-kept.kdl) a used answer is taken again, and it finds: ask, grant, turned
+// grant. Unprotected (variant `answer-kept`) a used answer is taken again, and it finds: ask, grant, turned
 // off, the same answer again.
 //
 // Not here: an answer that is too old, for something else, or made without the user being verified (WebApprovalsApiTests); Approve
@@ -73,3 +73,12 @@ machine "Chats" {
 
 invariant "needs-approve" "not (chats in (On, OnAgain) and approve is Taken)"
 invariant "one-face-id-once" "not (chats is OnAgain and second in (None, Asked))"
+
+variant "unprotected" expect="needs-approve" description="the answer is judged by what the phone was allowed when it asked" {
+    remove "Chats.grant" "requires" from="approve is Given"
+}
+
+variant "answer-kept" expect="one-face-id-once" description="a used answer is taken again" {
+    change "Chats.grantAgain" "requires" from="second is Asked" to="first is Used"
+    remove "Chats.grantAgain" "effect" instance="second" from="Asked"
+}

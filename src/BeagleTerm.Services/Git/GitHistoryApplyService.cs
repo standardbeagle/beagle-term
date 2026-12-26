@@ -147,7 +147,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
         if (!WorksHere) return Refused(HistoryApplyRefusal.NotOnThisHostYet);
         if (await _preview.BranchHere(cwd, ct).ConfigureAwait(false) is not { } name) return Refused(HistoryApplyRefusal.NoBranch);
         HistoryApplied No(string reason) => Refused(reason) with { Branch = name };
-        if (!IsRestorePointOf(restorePoint, name) || await RefAt(cwd, restorePoint, ct).ConfigureAwait(false) is not { } to)
+        if (GitRestorePointService.BranchOf(restorePoint) != name || await RefAt(cwd, restorePoint, ct).ConfigureAwait(false) is not { } to)
             return No(HistoryApplyRefusal.NoRestorePoint);
         if (await RefAt(cwd, "refs/heads/" + name, ct).ConfigureAwait(false) != head) return No(HistoryApplyRefusal.BranchMoved);
         if (to == head) return No(HistoryApplyRefusal.NothingToApply);
@@ -214,8 +214,9 @@ public sealed class GitHistoryApplyService : GitServiceBase
     private async Task<bool> Contains(string cwd, string tip, string commit, CancellationToken ct) =>
         (await RunGitAsync(["merge-base", "--is-ancestor", commit, tip], cwd, ct).ConfigureAwait(false)).ExitCode == 0;
 
-    private static bool IsRestorePointOf(string name, string branch) =>
-        name.StartsWith(RestoreRefs, StringComparison.Ordinal) && name[RestoreRefs.Length..].Split('/', 2) is [_, var rest] && rest == "heads/" + branch;
+    /// <summary>When the Apply was whose refs carry <paramref name="id"/>, or null when it is not one of ours.</summary>
+    internal static DateTimeOffset? MadeAt(string id) =>
+        DateTimeOffset.TryParseExact(id.Split('-')[0], IdTime, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var made) ? made : null;
 
     /// <summary>Writes the commits into the private folder: the user's name and signature, each author's own name and date.</summary>
     private async Task<(string Tip, List<(string Old, string New)> Rewritten, string? Failure)> MakeCommits(
@@ -304,8 +305,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
         foreach (var left in all.Where(r => r[1].StartsWith(ApplyingRefs, StringComparison.Ordinal)))
         {
             var id = left[1][ApplyingRefs.Length..];
-            if (!DateTimeOffset.TryParseExact(id.Split('-')[0], IdTime, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var made)
-                || _time.GetUtcNow() - made < LeftBehindAfter) continue;
+            if (MadeAt(id) is not { } made || _time.GetUtcNow() - made < LeftBehindAfter) continue;
             var delete = $"delete {left[1]} {left[0]}";
             var saved = $"{RestoreRefs}{id}/";
             string[] both = [.. all.Where(r => r[1].StartsWith(saved, StringComparison.Ordinal))

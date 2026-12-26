@@ -83,3 +83,7 @@ machine "Connect" {
 }
 
 invariant "a-marked-server-is-kept" "server is Upgraded => mark is Ended"
+
+variant "unprotected" expect="a-marked-server-is-kept" description="`upgrade` does not require that the mark has ended" {
+    remove "Server.upgrade" "requires" from="mark is Ended"
+}

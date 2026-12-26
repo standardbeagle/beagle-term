@@ -18,10 +18,10 @@
 // `typeOverheard`, and proved by the browser test only. A page that is loaded anew, and a dialog that gives the focus back, are in
 // frame-focus.test.ts.
 //
-// Unprotected variants: unprotected/frame-focus.kdl leaves the focus wherever it went, and the page hears the user's keys;
-// unprotected/frame-focus-not-shut.kdl only gives the focus back, and the terminal looks focused while what is typed is lost;
-// unprotected/frame-focus-press-lost.kdl only opens the page to a press, and the button under it does nothing;
-// unprotected/frame-focus-asks-heard.kdl gives an ordinary page the focus it asks for, and a key typed meanwhile is dropped.
+// Unprotected variants: variant `unprotected` leaves the focus wherever it went, and the page hears the user's keys;
+// variant `not-shut` only gives the focus back, and the terminal looks focused while what is typed is lost;
+// variant `press-lost` only opens the page to a press, and the button under it does nothing;
+// variant `asks-heard` gives an ordinary page the focus it asks for, and a key typed meanwhile is dropped.
 // Checked only: frame-focus.test.ts drives its steps, and the browser test frame-focus.spec.ts the window itself.
 model "frame-focus"
 fixture "one-terminal-one-page"
@@ -178,3 +178,39 @@ invariant "keys-only-where-the-user-went" "count(Typed, Overheard) == 0"
 invariant "a-focused-terminal-gets-the-keys" "count(Typed, Lost) == 0"
 invariant "an-ordinary-page-costs-no-key" "not (typed is Dropped and kind is Ordinary)"
 invariant "a-press-does-something" "count(Press, Swallowed) == 0"
+
+variant "unprotected" expect="keys-only-where-the-user-went" description="the focus stays wherever it went" {
+    change "Guard.Shuts" {
+        initial #null
+    }
+    change "Guard.Open" {
+        initial #true
+    }
+}
+
+variant "asks-heard" expect="an-ordinary-page-costs-no-key" description="an ordinary page gets the focus it asks for" {
+    change "Ask.Unheard" {
+        initial #null
+    }
+    change "Ask.Heard" {
+        initial #true
+    }
+}
+
+variant "not-shut" expect="a-focused-terminal-gets-the-keys" description="the focus only goes back, and the page stays open" {
+    change "Guard.Shuts" {
+        initial #null
+    }
+    change "Guard.OnlyGivesBack" {
+        initial #true
+    }
+}
+
+variant "press-lost" expect="a-press-does-something" description="a press on a shut page only opens it" {
+    change "Hand.HandsOn" {
+        initial #null
+    }
+    change "Hand.OnlyOpens" {
+        initial #true
+    }
+}

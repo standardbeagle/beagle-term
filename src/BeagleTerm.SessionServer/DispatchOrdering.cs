@@ -334,7 +334,7 @@ internal static class DispatchOrdering
             // A wait reads activity for up to an hour: queued on the process's chain it would hold its input.
             "process.waitActivity",
             // A request to the window, not to the process: nothing of the process's own is touched.
-            "process.openUrl",
+            "process.openUrl", "process.followUrl",
             // Flow control acts on the reader, not the stream: an ack must never queue behind the
             // process's own chain (an input or attach stuck there would hold the reader).
             "process.ackOutput");
@@ -395,7 +395,7 @@ internal static class DispatchOrdering
         Add(Unordered, "project.overview");
         // The user's goals. What they click holds in the order they clicked it; a suggestion waits for git and is judged by the store.
         Add(Unordered, "project.goals", "goal.records", "goal.history", "goal.suggest");
-        Add((_, _) => "goals", "goal.create", "goal.edit", "goal.delete", "goal.restore", "goal.link", "goal.unlink", "goal.merge", "goal.take", "goal.refuse");
+        Add((_, _) => "goals", "goal.create", "goal.edit", "goal.delete", "goal.restore", "goal.link", "goal.unlink", "goal.merge", "goal.take", "goal.refuse", "piece.correct");
         // machines.outlook reads a snapshot, or measures this computer. No stream.
         Add(Unordered, "machines.outlook");
         // accounts.outlook waits for one shared read of the providers, under its own lock. No stream.
@@ -497,13 +497,13 @@ internal static class DispatchOrdering
             G.CherryPick, G.CherryPickAbort, G.CherryPickContinue,
             G.ResolveFile, G.CheckoutConflict,
             G.WorktreeAdd, G.WorktreeRemove, G.BranchCreate, G.BranchDelete,
-            G.HistoryApply, G.HistoryGoBack);
+            G.HistoryApply, G.HistoryGoBack, G.HistoryForget);
         Add(Unordered,
             G.Version, G.Status, G.Diff, G.Blame, G.StashList, G.StashShow, G.Reflog, G.TagList,
             G.CommitDetail, G.BisectStatus, G.Branches, G.Log, G.MergeState, G.RebaseState,
             G.ConflictFile, G.DiffSinceBase, G.ChangesSinceBase, G.WorktreeList, G.WorktreeStatus, G.Dag,
             // A draft edit names the version it was made on, which decides the order.
-            G.HistoryPreview, G.HistoryEdit, G.HistoryGoTo);
+            G.HistoryPreview, G.HistoryEdit, G.HistoryGoTo, G.HistoryRestorePoints);
 
         // Stateless capability reads.
         Add(Unordered,

@@ -21,7 +21,7 @@ the repository.
 
 | Command | Panel | What it shows |
 |---|---|---|
-| `Get-GitStatus` | Git status | The branch, ahead/behind, staged, unstaged and untracked files, and diffs, plus Log, Branches, Stash, Tags and Reflog tabs |
+| `Get-GitStatus` | Git status | The branch, ahead/behind, staged, unstaged and untracked files, and diffs, plus Log, Branches, Stash, Tags, Reflog and Restore points tabs |
 | `Show-GitDag [-Count 50] [-All]` | Commit graph | The last `Count` commits of HEAD (or of every ref with `-All`) as a lane graph, with commit details and range selection |
 | `Get-GitBlame <path> [-StartLine n] [-EndLine m]` | Blame | Authorship line by line, with author totals |
 | `Start-GitBisect`, `Step-GitBisect`, `Get-GitBisectStatus` | Bisect | The commit under test, progress, and good, bad and skip actions |
@@ -46,7 +46,7 @@ There are two ways to stop a panel:
 
 ## The git status panel
 
-The panel has six tabs. Number keys `1` to `6` switch between them when the panel has focus.
+The panel has seven tabs. Number keys `1` to `7` switch between them when the panel has focus.
 
 - **Changes:**
   - Stage or unstage a file, a single hunk, or everything.
@@ -74,6 +74,15 @@ The panel has six tabs. Number keys `1` to `6` switch between them when the pane
 - **Reflog:**
   - The last 50 moves of HEAD.
   - **Branch here** recovers a lost commit by creating a branch at it.
+- **Restore points:**
+  - The commits each branch had before you applied a [rebase preview](#apply-it), newest first, with how many of them
+    are on none of your branches and tags. A copy on a remote doesn't count, because your next push can take it away.
+  - **Go back** puts the branch you are on back on those commits, after telling you how many commits leave the branch.
+    Where it was becomes a restore point too. It is grey, with the reason below it, when files on disk would change;
+    **Branch here** works then.
+  - A restore point stays until you **Delete** it. After that, git can clean up the commits that are on no branch or tag.
+    If more commits depend on it by then than you were shown, nothing is deleted and the list is read again.
+    If you rewrote history to take a secret out, the old commits still hold it until you do.
 
 Branch and tag names are checked as you type, against the same rules as `git check-ref-format`.
 
@@ -87,6 +96,7 @@ These actions are:
 - Rebase onto
 - Cherry-pick
 - Stash Drop
+- Restore point Go back and Delete
 - Tag Delete
 - Abort and Skip in the conflict view
 
@@ -125,7 +135,7 @@ typing. They are also listed in the F1 help under **Git panel**.
 
 | Key | Action |
 |---|---|
-| `1`–`6` | Changes, Log, Branches, Stash, Tags, Reflog |
+| `1`–`7` | Changes, Log, Branches, Stash, Tags, Reflog, Restore points |
 | `R` | Refresh the status and the open tab |
 | `F` / `L` / `P` | Fetch / Pull / Push |
 | `A` / `U` | Stage everything / Unstage everything |
@@ -198,7 +208,7 @@ change is touched. **Where it started** leaves out the changes of the new base, 
   meantime, it says so and shows the new result.
 - The commits you had keep a name, a *restore point* (`refs/beagle/restore/…`), so git never cleans them up.
   **Go back to the earlier commits** puts the branch back on them, as long as nothing was committed on top. The button
-  goes when you close the panel; the restore point stays, and `git for-each-ref refs/beagle/restore` lists them.
+  goes when you close the panel; the restore point stays, in the **Restore points** tab of the git status panel.
 - Each commit keeps its author and date. New commits are signed if `commit.gpgSign` is on. The hooks `pre-rebase`,
   `commit-msg` (for messages you changed) and `post-rewrite` run (`post-rewrite` needs git 2.40).
   Notes go along when `notes.rewriteRef` is set, as with `git rebase`.
@@ -251,6 +261,8 @@ fetches its contents fresh:
 | Go to a version of it | `git:historyGoTo` | `version`, `at`, `branch` |
 | Apply it | `git:historyApply` | `head`, `ontoHash`, `version`, `onto` |
 | Go back to a restore point | `git:historyGoBack` | `restorePoint`, `head` |
+| List the restore points | `git:historyRestorePoints` | none |
+| Delete a restore point | `git:historyForget` | `restorePoint`, `hash`, `onlyHere` |
 
 A blame object that names no file can't be refilled, so it is not stored. A panel you
 disconnected comes back disconnected.

@@ -116,3 +116,17 @@ machine "Start" {
 
 invariant "a-kept-server-does-not-drain" "choice is Kept => not (flow is Draining)"
 invariant "no-press-is-lost" "not (press is Lost)"
+
+variant "unprotected" expect="deadlock a-kept-server-does-not-drain no-press-is-lost" description="a late refusal is taken as a new drain, and each wait forgets the press before it" {
+    change "Start.refusedLate" {
+        description "the refusal is taken as a new drain"
+    }
+    add "Start.refusedLate" {
+        effect instance="flow" from="Kept" to="Draining"
+    }
+    change "Start.refusedPressed" {
+        description "the press went with the wait before"
+    }
+    change "Start.refusedPressed" "move" from="Asked" to="Waiting"
+    change "Start.refusedPressed" "effect" instance="press" from="Pressed" to="Lost"
+}

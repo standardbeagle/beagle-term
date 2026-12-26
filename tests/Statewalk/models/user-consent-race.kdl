@@ -73,3 +73,12 @@ machine "Answer" {
 
 invariant "an-accepted-yes-counts" "not (answer is Yes and request in (Declined, Unanswered))"
 invariant "an-accepted-no-counts" "not (answer is No and request in (Allowed, Unanswered))"
+
+variant "unprotected" expect="an-accepted-no-counts an-accepted-yes-counts" description="the end of the minute does not look for an answer" {
+    change "Request.endCounts" {
+        description "the end of the minute settles the question, whatever was answered since"
+    }
+    remove "Request.endCounts" "requires" from="answer is None"
+    remove "Request.yesCounts"
+    remove "Request.noCounts"
+}

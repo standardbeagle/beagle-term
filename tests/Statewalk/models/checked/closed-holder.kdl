@@ -8,8 +8,8 @@
 //
 // Safety: nothing is refused for a window that has gone (`not-refused-for-one-that-went`), a window that is there keeps what
 // it holds (`a-window-keeps-its-own`), and nobody waits once there is nothing left to read (`nobody-waits-for-nothing`).
-// Without the protection (unprotected/closed-holder.kdl) statewalk check finds: close, ask. With one that waits only for the end
-// itself (unprotected/closed-holder-unread.kdl) it finds: send, close, ask.
+// Without the protection (variant `unprotected`) statewalk check finds: close, ask. With one that waits only for the end
+// itself (variant `unread`) it finds: send, close, ask.
 // Checked only: ClosedHolderTests stops the daemon in that moment and asks, for a shell (connect, attach, command), a terminal,
 // one that has ended, a plain session and an agent chat; the unread message with the chat.
 // Not in the model: the 10 s after which a request is judged as things stand; that a waiting request looks again every 50 ms and
@@ -97,3 +97,44 @@ invariant "a-window-keeps-its-own" "not (first is Open and ask is Given)"
 invariant "a-window-that-just-sent-keeps-its-own" "not (first is Sent and ask is Given)"
 invariant "nobody-waits-for-nothing" "not (first is Open and ask is Waiting)"
 invariant "nobody-waits-for-one-that-went" "not (first is Noticed and ask is Waiting)"
+
+variant "unprotected" expect="not-refused-for-one-that-went" description="a holder counts as there until its read loop has run" {
+    change "Connection.read" {
+        description "the read loop takes the message"
+    }
+    remove "Connection.read" "effect" machine="Request" from="Waiting"
+    change "Connection.notice" {
+        description "the read loop reads the end"
+    }
+    remove "Connection.notice" "effect" machine="Request" from="Waiting"
+    remove "Request.Waiting"
+    change "Request.askAfterAMessage" {
+        description "refused at once: the first window is there"
+    }
+    change "Request.askAfterAMessage" "move" from="Unsent" to="Refused"
+    change "Request.askAfterAMessageAndTheEnd" {
+        description "the read loop has not said that it is gone: refused"
+    }
+    change "Request.askAfterAMessageAndTheEnd" "move" from="Unsent" to="Wronged"
+    change "Request.askWhileClosed" {
+        description "the read loop has not said that it is gone: refused"
+    }
+    change "Request.askWhileClosed" "move" from="Unsent" to="Wronged"
+    remove "nobody-waits-for-nothing"
+    remove "nobody-waits-for-one-that-went"
+}
+
+variant "unread" expect="not-refused-for-one-that-went" description="a request waits for the end only when nothing is unread before it" {
+    change "Connection.read" {
+        description "the read loop takes the message"
+    }
+    remove "Connection.read" "effect" machine="Request" from="Waiting"
+    change "Request.askAfterAMessage" {
+        description "not the end: refused, and the first window is there"
+    }
+    change "Request.askAfterAMessage" "move" from="Unsent" to="Refused"
+    change "Request.askAfterAMessageAndTheEnd" {
+        description "the message hides the end: refused"
+    }
+    change "Request.askAfterAMessageAndTheEnd" "move" from="Unsent" to="Wronged"
+}

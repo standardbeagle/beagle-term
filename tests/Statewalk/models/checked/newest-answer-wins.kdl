@@ -66,3 +66,9 @@ machine "View" {
 }
 
 invariant "the-newest-shows" "second is Used => view is Second"
+
+variant "unprotected" expect="the-newest-shows" description="an answer is shown whenever it arrives" {
+    add "First.firstArrivesLate" {
+        effect instance="view" from="Second" to="First"
+    }
+}

@@ -5,8 +5,8 @@
 // The protection: a page is closed only while it is the very record that was read as due; and a wait on one that closed is refused.
 //
 // Safety: `a-new-question-is-never-closed`: a question posted meanwhile is not taken away unanswered. Without the protection
-// (unprotected/answered-page-closes.kdl) statewalk check finds answer, timeOver, askAnew, closeById.
-// `nobody-waits-on-a-closed-page`: without the refusal (unprotected/answered-page-closes-wait.kdl) it finds answer, timeOver, close, waitAgain.
+// (variant `unprotected`) statewalk check finds answer, timeOver, askAnew, closeById.
+// `nobody-waits-on-a-closed-page`: without the refusal (variant `wait`) it finds answer, timeOver, close, waitAgain.
 // Checked only: AnsweredPageTests forces that order.
 model "answered-page-closes"
 fixture "a-page-with-its-answer"
@@ -92,3 +92,22 @@ machine "Closer" {
 invariant "a-new-question-is-never-closed" "not (p is QuestionLost)"
 invariant "nobody-waits-on-a-closed-page" "not (w is OnNothing)"
 invariant "an-answered-page-is-looked-at" "c is Done => not (p is Answered)"
+
+variant "unprotected" expect="a-new-question-is-never-closed" description="the page is closed by its id, whatever it asks by then" {
+    change "Closer.leave" {
+        description "it is kept: it stays"
+    }
+    change "Closer.leave" "requires" from="p in (Kept, AskingAnew)" to="p is Kept"
+    add "Closer" {
+        action "closeById" description="it closes whatever has the page's id now" {
+            move from="Due" to="Done"
+            roles "daemon"
+            requires "p is AskingAnew" bound=#true
+            effect instance="p" from="AskingAnew" to="QuestionLost"
+        }
+    }
+}
+
+variant "wait" expect="nobody-waits-on-a-closed-page" description="a wait on a page that has closed is not refused" {
+    change "Wait.waitAgain" "move" from="None" to="OnNothing"
+}
