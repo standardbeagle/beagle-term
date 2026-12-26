@@ -3503,7 +3503,7 @@ internal sealed class ServerClient : IAsyncDisposable
     {
         _socket = socket;
         Id = Guid.NewGuid().ToString("N");
-        _stream = new NetworkStream(socket, ownsSocket: false);
+        _stream = BeagleTerm.Utilities.LocalSocketStream.Over(socket, ownsSocket: false);
         _reader = new StreamReader(_stream, leaveOpen: true);
         _writer = new StreamWriter(_stream, leaveOpen: true) { AutoFlush = true };
         _rawOut = _stream;
