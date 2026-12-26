@@ -394,7 +394,7 @@
     const key = noticeColumn.shownKey;
     if (key && !untrack(() => visited.has(key))) visited = new Set([...untrack(() => visited), key]);
   });
-  const items = $derived(panelItems(questions.items, notices.all, (key) => key === noticeColumn.shownKey || visited.has(key)));
+  const items = $derived(panelItems(questions.items, notices.all, (key) => visited.has(key), noticeColumn.shownKey));
   /** What was in the list when the panel opened: anything else came since, and says so until it is looked at. */
   const before = new Set(untrack(() => items).map((i) => i.key));
   const isNew = (key: string) => !before.has(key) && !visited.has(key);
@@ -433,7 +433,12 @@
   function markReadAndNext() {
     const p = live;
     if (!p) return;
-    if (!p.cleared) void posts.clear([p]).then(report);
+    if (!p.cleared || p.snoozedUntil) void posts.clear([p]).then(report);
+    moveOn(p, 'Marked read');
+  }
+
+  /** `p` was put away or put off: the next message opens; with none other, the column has nothing left to show and goes. */
+  function moveOn(p: Post, said: string) {
     hold.replaced(true);
     const next = following(postItemKey(p));
     if (!next) {
@@ -441,7 +446,7 @@
       return;
     }
     openItem(next);
-    announcement = 'Marked read';
+    announcement = said;
   }
 
   async function dismissShown() {
@@ -913,7 +918,7 @@
       {#if shown}
         {#key `${shown.hostKey}/${shown.id}`}
           <PostCard post={shown} live={status === 'live'} {overlays} onError={report}
-            onDismissed={() => afterDismiss(shown)} onMarkRead={markReadAndNext} />
+            onDismissed={() => afterDismiss(shown)} onMarkRead={markReadAndNext} onSnoozed={() => moveOn(shown, 'Snoozed')} />
         {/key}
       {:else if otherSurface}
         {#key noticeColumn.otherKey}

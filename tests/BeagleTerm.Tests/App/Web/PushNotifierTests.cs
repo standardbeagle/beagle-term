@@ -217,6 +217,25 @@ public sealed class PushNotifierTests : IDisposable
     }
 
     [Fact]
+    public async Task ASnoozedQuestion_TakesItsPushBack_AndIsPushedAgainWhenItComesBack()
+    {
+        var phone = Subscribe(DeviceId('a'));
+        await Settled();
+        Frame("post:changed", new { post = Post("q1", "p2", open: true) });
+        await Advance(TimeSpan.FromSeconds(11));
+        Assert.Single(_service.Requests);
+
+        Frame("post:changed", new { post = Post("q1", "p2", open: true, readAt: "2026-12-01T10:00:00Z", snoozedUntil: "2026-12-01T11:00:00Z") });
+        await _push.Notifier.DrainAsync();
+        Assert.Equal(PushNotifier.ClearKind, phone.DecryptJson(_service.Requests[1].Body).GetProperty("kind").GetString());
+
+        Frame("post:changed", new { post = Post("q1", "p2", open: true) });
+        await Advance(TimeSpan.FromSeconds(11));
+        Assert.Equal(3, _service.Requests.Count);
+        Assert.Equal("ask", phone.DecryptJson(_service.Requests[2].Body).GetProperty("kind").GetString());
+    }
+
+    [Fact]
     public async Task ATerminalThatStopsWaiting_AfterItsPush_IsCleared_AndOneThatEndsToo()
     {
         var phone = Subscribe(DeviceId('a'));
@@ -582,12 +601,13 @@ public sealed class PushNotifierTests : IDisposable
         Assert.Empty(_service.Requests);
     }
 
-    private static object Post(string id, string? processId, bool open, string? readAt = null) => new
+    private static object Post(string id, string? processId, bool open, string? readAt = null, string? snoozedUntil = null) => new
     {
         id,
         state = open ? "open" : "answered",
         dismissedAt = (string?)null,
         readAt,
+        snoozedUntil,
         resolved = (object?)null,
         question = new { options = new[] { new { id = "y", label = "Yes" } } },
         answerable = open,

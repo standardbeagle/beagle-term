@@ -456,6 +456,14 @@ The window shows "not saved" for it rather than losing it silently.
   moved and resized by pointer, touch or arrow keys; it remembers its place and always fits inside the window
   (`utils/floating-rect.ts`). A surface posted with `placement: "overlay"` is shown in the panel too.
 
+  **Snooze** puts any item off: an hour, this evening, tomorrow morning or a picked time, on the reader's own clock
+  (`utils/snooze-choices.ts`, `posts/SnoozeControl.svelte`, the same control on the phone). It leaves Needs you and every
+  count on every device, stands under "Snoozed" in the Inbox (window and phone) with the time it comes back, and can be
+  woken there. The daemon keeps the time with the post (`post.snooze {ids, until}`, `Post.SnoozedUntil`) and brings it
+  back as new, also when the time passed while no daemon ran. A correction by its sender does not wake it; answering,
+  dismissing, withdrawing and "Mark read" end it. A wait on it goes on, and says `snoozedUntil` each time it is asked
+  again. Model [`snoozed-comes-back`](../states/snoozed-comes-back.md).
+
   An interview is never drawn in a pane. The strip (terminal pane and /claude chat), the process's dock card and the
   Inbox carry a button (`InterviewChip`: "Questions · round 2 · 3 to answer" in the needs-you accent, "Sent — waiting
   for the agent", "the agent is working", "summary to confirm"), and each opens it in the panel with the keyboard;

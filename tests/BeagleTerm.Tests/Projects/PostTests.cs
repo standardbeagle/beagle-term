@@ -20,7 +20,7 @@ namespace BeagleTerm.Tests.Projects;
 /// stores it replaced are imported once, copy-never-move, with a failed import leaving them live.
 /// Every store lives in a temp directory, never the developer's real files.
 /// </summary>
-public sealed class PostTests : IDisposable
+public sealed partial class PostTests : IDisposable
 {
     private readonly TestTempDir _rootTemp = TestTempDir.Create("posts");
     private string _root => _rootTemp.Path;

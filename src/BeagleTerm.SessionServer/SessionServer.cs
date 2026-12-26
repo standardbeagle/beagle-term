@@ -582,6 +582,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             _noticeHandler.Store.PutAwayReadQuestions();
             // A terminal that ended while no daemon ran, or before this rule: what it asked is told so now.
             foreach (var pid in _noticeHandler.Store.GonePosters()) PosterGone(pid);
+            // What the user put off until a time that passed while no daemon ran.
+            _noticeHandler.Store.WakeDue();
         };
         void PosterGone(string pid)
         {
@@ -1900,6 +1902,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             _follow.Freeze();
             _messageHandler.Mailboxes.KeepAll();
         }
+        _noticeHandler.Store.StopAlarm();
         // A daemon that handed its terminals on must not write its now-empty session list over the
         // one its successor keeps (docs/design/live-upgrade.md).
         if (!HandedOver)
@@ -3030,6 +3033,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
         // Before anything is taken down: a hand-over under way decides whose the terminals are.
         await HandoverDecidedAsync().ConfigureAwait(false);
+        _noticeHandler.Store.StopAlarm();
         _messageHandler.StopDeliveries();
 
         _acceptCts?.Cancel();

@@ -71,8 +71,8 @@ internal static class HandoverPolicy
         // one back (posts.db, in memory). The same item again is the same item.
         "delivery.give", "delivery.takeBack", "delivery.cancelDevice", "delivery.settle",
         // Posts, questions and surfaces (posts.db, in memory; a terminal's surfaces are in the manifest).
-        "notice.post", "notice.read", "notice.dismiss", "notice.action", "notice.answer", "notice.withdraw", "notice.takeOver",
-        "post.post", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw",
+        "notice.post", "notice.read", "notice.snooze", "notice.dismiss", "notice.action", "notice.answer", "notice.withdraw", "notice.takeOver",
+        "post.post", "post.read", "post.snooze", "post.dismiss", "post.action", "post.answer", "post.withdraw",
         "surface.post", "surface.publish", "surface.update", "surface.close", "surface.action", "surface.ack",
         "surface.usePick", "surface.cancelPick",
         // Desktops (desktops.db, the whole layout in memory).

@@ -184,7 +184,9 @@ type pqRound struct {
 	ExpiresAt *string `json:"expiresAt"`
 	ClosedAt  *string `json:"closedAt"`
 	Reason    string  `json:"reason,omitempty"`
-	Answer    *struct {
+	// SnoozedUntil is when the user has put an open round off to.
+	SnoozedUntil string `json:"snoozedUntil,omitempty"`
+	Answer       *struct {
 		Questions map[string]pqAnswer `json:"questions"`
 		At        string              `json:"at"`
 	} `json:"answer,omitempty"`

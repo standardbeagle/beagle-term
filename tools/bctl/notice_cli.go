@@ -912,6 +912,7 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		var reply struct {
 			ActionID string `json:"actionId"`
 			TimedOut bool   `json:"timedOut"`
+			Snoozed  string `json:"snoozedUntil"`
 			Answer   *struct {
 				Choices []string `json:"choices"`
 				Text    *string  `json:"text"`
@@ -929,7 +930,7 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		}
 		if reply.TimedOut || reply.ActionID == "" {
 			if !asJSON {
-				fmt.Fprintln(errOut, "bctl: no answer before the timeout")
+				fmt.Fprintln(errOut, "bctl: no answer before the timeout"+snoozedWords(reply.Snoozed, time.Now()))
 			}
 			return exitTimedOut
 		}

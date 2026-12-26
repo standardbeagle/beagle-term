@@ -8,7 +8,7 @@
  * you and Ctrl+Alt+J all go by it, as the bar and the planning pages do. That list is made from what is `seen` here, never from
  * what is shown.
  *
- * Nothing is snoozed yet (2b). To review holds interruptions, notices and ended agent turns
+ * What the user snoozed is not in it (`posts.snoozed`). To review holds interruptions, notices and ended agent turns
  * (`turn-outcomes.svelte.ts`), which opening settles.
  */
 import { clearedAsks } from './cleared-asks.svelte';

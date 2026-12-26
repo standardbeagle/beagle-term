@@ -247,6 +247,8 @@ internal sealed class PushNotifier : IDisposable
         // Read is "seen or cleared", in any window or phone: a question the user knows of buzzes nobody.
         if (post.TryGetProperty("readAt", out var read) && read.ValueKind == JsonValueKind.String) return false;
         if (post.TryGetProperty("needsYou", out var needs) && needs.ValueKind == JsonValueKind.False) return false;
+        // Put off: it buzzes when it comes back, not when its agent corrects it meanwhile.
+        if (Str(post, "snoozedUntil") is not null) return false;
         if (post.TryGetProperty("resolved", out var r) && r.ValueKind == JsonValueKind.Object) return false;
         static bool Has(JsonElement e, string n) => e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Object;
         var asks = Has(post, "question") || Has(post, "surface") || Has(post, "round")

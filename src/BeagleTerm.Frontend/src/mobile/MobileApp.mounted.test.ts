@@ -496,6 +496,28 @@ describe('MobileApp', () => {
     expect(host.querySelector('[data-testid="mobile-section-needs"] [data-testid="mobile-row"]')).toBeNull();
   });
 
+  it('a question that was put off is under Snoozed, and takes its answer there', async () => {
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const off = {
+      ...asked, kind: 'action', title: 'Which one?', surface: undefined, cleared: true, needsYou: false, readAt: now, snoozable: true,
+      question: { options: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }], recommended: ['yes'], multiple: false, freeText: true },
+      snoozedUntil: new Date(Date.now() + 3_600_000).toISOString()
+    };
+    const host = await render(transport({ kind: 'ready' }, sent, { 'post:list': () => ({ sessionManagerId: 'sm-1', posts: [off] }) }));
+    const row = await vi.waitFor(async () => {
+      await tick();
+      const el = host.querySelector<HTMLElement>('[data-testid="mobile-section-snoozed"] [data-testid="mobile-row"]');
+      if (!el) throw new Error('not yet');
+      return el;
+    });
+    expect(host.querySelector('[data-testid="mobile-section-needs"] [data-testid="mobile-row"]')).toBeNull();
+    expect(row.querySelector('[data-testid="snooze-wake"]')).not.toBeNull();
+    [...row.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) => b.textContent?.startsWith('No'))!.click();
+    await tick();
+    row.querySelector<HTMLButtonElement>('[data-testid="mobile-send"]')!.click();
+    await vi.waitFor(() => expect(sent.filter(([m]) => m === 'post:answer').map(([, p]) => p)).toEqual([expect.objectContaining({ id: 'n-ask', choices: ['no'] })]));
+  });
+
   it('says to pair the phone, and asks nothing of the host, when the session is not a paired device', async () => {
     const sent: Array<[string, Record<string, unknown>]> = [];
     const host = await render(transport({ kind: 'unpaired', message: 'This phone is not paired.' }, sent));

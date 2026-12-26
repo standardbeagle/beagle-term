@@ -287,7 +287,7 @@ refused whatever the device's scopes.
 | `surface:action` | refused when the surface is a session-server question (id under the reserved `beagle-` prefix: `UserConsent`, overuse), whatever the scopes — a consent card is answered over §2.5 |
 | `surface:dismiss` | allowed for any surface (dismissing a consent card declines it) |
 | `notice:answer`, `notice:action`, `notice:dismiss`, `notice:read` | an agent's notice question |
-| `post:answer`, `post:action`, `post:dismiss`, `post:read` | the same, under the new name |
+| `post:answer`, `post:action`, `post:dismiss`, `post:read`, `post:snooze` | the same, under the new name; `post:snooze` puts one off until a time |
 | `process:settle-outcome` `{ processId, sessionManagerId? }` | clear an agent's ended turn (the inbox's "Finished its turn" row): the desktop window's own read, so it leaves every window and stays gone after a reload; it changes no terminal |
 | `process:set-attention` `{ processId, clear \| ignored, sessionManagerId? }` | clear the ask a terminal waits on (named by its id), or ignore the terminal until it is turned back on: the desktop window's own act, kept by the session server; it answers nothing and changes no terminal |
 | `screen:input` `{ processId, data, force? }` | W5: keys into an **agent's** terminal (§3.6) |

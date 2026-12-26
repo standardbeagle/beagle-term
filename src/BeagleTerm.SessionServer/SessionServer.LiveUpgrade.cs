@@ -697,6 +697,7 @@ public sealed partial class SessionServer
 
             // Before the successor reads the mailboxes: mail taken after that would be saved where nobody looks.
             _follow.Freeze();
+            _noticeHandler.Store.StopAlarm();
             _messageHandler.Mailboxes.Freeze();
 
             // ── The endpoint goes to the successor. The terminals stay ours until it serves. ──
@@ -886,6 +887,7 @@ public sealed partial class SessionServer
                     {
                         _messageHandler.Mailboxes.Thaw();
                         _follow.Thaw();
+                        _noticeHandler.Store.ResumeAlarm();
                         // A program that ends from here on ended by itself: its resume record goes.
                         if (_transcripts is { } records) records.DaemonStopping = false;
                     }

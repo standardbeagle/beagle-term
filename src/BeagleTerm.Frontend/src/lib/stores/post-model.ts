@@ -103,8 +103,16 @@ function waitOfOldDaemon(r: Record<string, unknown>): PostWait {
 export const asRead = <P extends Post>(p: P, at: string, clear = false): P =>
   ({
     ...p, readAt: p.readAt ?? at, cleared: p.cleared || clear || !(needsUser(p) || stillBroken(p)), waits: p.waits === 'new' ? 'seen' : p.waits,
-    ...(clear ? { needsYou: false } : {})
+    ...(clear ? { needsYou: false, snoozedUntil: null } : {})
   });
+
+/** The user's own snooze (`until`, ISO) or its end (null), shown before the daemon confirms it (`PostStore.Snooze`). */
+export const asSnoozed = <P extends Post>(p: P, until: string | null, at: string): P => {
+  if (until) return { ...p, snoozedUntil: until, readAt: p.readAt ?? at, cleared: true, needsYou: false, waits: p.waits === 'new' ? 'seen' : p.waits };
+  const back = { ...p, snoozedUntil: null, cleared: false };
+  // What reading takes off the lists is listed while it is unread. Whether it is counted as "Needs you" is the daemon's word, a moment later.
+  return { ...back, readAt: needsUser(back) || stillBroken(back) ? p.readAt : null };
+};
 
 export interface Post {
   id: string;
@@ -147,6 +155,10 @@ export interface Post {
   cleared: boolean;
   /** Counted and listed as "Needs you", the daemon's word (`PostStore.NeedsYou`); absent from a daemon from before it said so. Read {@link needsYou}. */
   needsYou?: boolean;
+  /** The user put it off until then (ISO): off their lists, and it comes back by itself. Null while it is not. */
+  snoozedUntil: string | null;
+  /** The user may put it off; false from a daemon that cannot. */
+  snoozable: boolean;
   /** `said`: what came of the press, in the daemon's words, where it asked the question itself. */
   pressed: { actionId: string; at: string; said?: string } | null;
   /**
@@ -293,6 +305,8 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     // A daemon from before it said so: a question that was only opened still waits, as in `waitOfOldDaemon`.
     cleared: typeof r.cleared === 'boolean' ? r.cleared : typeof r.readAt === 'string' && r.answerable !== true,
     ...(typeof r.needsYou === 'boolean' ? { needsYou: r.needsYou } : {}),
+    snoozedUntil: str(r.snoozedUntil),
+    snoozable: r.snoozable === true,
     pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '', ...(str(pressed.said) ? { said: str(pressed.said)! } : {}) } : null,
     resolved: resolved && typeof resolved.reason === 'string'
       ? { reason: resolved.reason, at: str(resolved.at) ?? '', ...(clientKindOf(resolved.on) ? { on: clientKindOf(resolved.on)! } : {}) }
@@ -413,9 +427,14 @@ export const waitedForAs = (p: Post): string => p.title ?? p.surface?.id ?? p.su
 
 /**
  * Whether a post is on the default lists of notices — the rail's, the column's walk, the phone's: unread, or read and
- * still needing the user. Reading one takes it off them and deletes nothing: the rest are "Earlier".
+ * still needing the user. Reading one takes it off them and deletes nothing: the rest are "Earlier", and so is one put off.
  */
-export const isCurrent = (p: Post): boolean => inQueue(p) && (p.readAt === null || needsUser(p));
+export const isCurrent = (p: Post): boolean => inQueue(p) && p.snoozedUntil === null && (p.readAt === null || needsUser(p));
+
+/** What the user put off, the one that comes back first on top. */
+export const snoozedOf = <P extends Post>(posts: readonly P[]): P[] =>
+  posts.filter((p) => inQueue(p) && p.snoozedUntil !== null)
+    .sort((a, b) => Date.parse(a.snoozedUntil!) - Date.parse(b.snoozedUntil!) || (a.id < b.id ? -1 : 1));
 
 /** Whether a post asks the user something: a question, a reply box, or a surface waiting on an answer. */
 export const asks = (p: Post): boolean => p.question !== null || p.surface !== null || p.round !== null || p.replyable;

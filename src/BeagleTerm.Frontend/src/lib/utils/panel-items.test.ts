@@ -38,6 +38,12 @@ describe('panelItems', () => {
     expect(panelItems([], [read, putAway], () => false)).toEqual([]);
     expect(panelItems([], [read], (k) => k === 'post:local:r')).toHaveLength(1);
   });
+
+  it('what was put off leaves the list at once, looked at or not, unless it is the one on screen', () => {
+    const off = post('off', { cleared: true, snoozedUntil: '2026-12-01T18:00:00Z' });
+    expect(panelItems([], [off], () => true)).toEqual([]);
+    expect(panelItems([], [off], () => false, 'post:local:off').map((i) => i.what)).toEqual(['snoozed']);
+  });
 });
 
 describe('createArrivals', () => {
@@ -56,5 +62,15 @@ describe('createArrivals', () => {
     arrived([], ['local', 'far']);
     expect(arrived([post('f', { hostKey: 'far' })], ['local', 'far'])).toHaveLength(1);
     expect(arrived([post('f', { hostKey: 'far', postedAt: '2026-12-01T11:00:00Z' })], ['local', 'far'])).toHaveLength(1);
+  });
+
+  it('one that comes back by itself after a snooze arrives again; one the user woke does not', () => {
+    const arrived = createArrivals();
+    const [due, woken] = [post('due'), post('woken')];
+    arrived([due, woken], ['local']);
+    const off = { readAt: '2026-12-01T10:00:00Z', cleared: true, snoozedUntil: '2026-12-01T11:00:00Z' };
+    expect(arrived([post('due', off), post('woken', off)], ['local'])).toEqual([]);
+    expect(arrived([due, post('woken', { readAt: off.readAt })], ['local']).map((p) => p.id)).toEqual(['due']);
+    expect(arrived([due, woken], ['local'])).toEqual([]);
   });
 });
