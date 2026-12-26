@@ -310,7 +310,8 @@ for (const port of ${JSON.stringify(ports)}) {
     }, network.pages[1]);
     expect(tried).toEqual({ read: 'refused', socket: 'refused' });
     expect(pages[0].frames()).toHaveLength(2);
-    await expect(pages[0].frames()[1].getByRole('heading')).toHaveText('Not allowed');
+    // Not even our refusal is drawn in a frame: the browser shows its own error there.
+    await expect.poll(() => pages[0].frames()[1].url()).toBe('chrome-error://chromewebdata/');
     expect(told().filter((t) => t.url.includes('from-first'))).toEqual([]);
 
     // Every address has a page, and the first one's was unused longest: it is named, and nothing closes before the user says so.
