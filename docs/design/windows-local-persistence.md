@@ -185,11 +185,14 @@ was ever printed. It is encrypted with the user's Windows key (DPAPI, current us
 out of anything that syncs, and deleted when the terminal is closed. Decision 3.
 
 Built (part N) as `Shutdown/RestartScreens.cs`: one file a terminal in `%LOCALAPPDATA%\beagle-term\screens`, under a key of
-its own. Where Windows does not protect the key nothing is saved, and there is no plain form. The old file goes only once the
+its own. On Linux that key is in memory only (`Shutdown/MemoryKeyProtector.cs`), so there the lines survive an update and not a
+restart of the computer. Where the key has no protection nothing is saved, and there is no plain form. A stop or an update saves
+the screens of the plain shells it ends once more, and the reopened shell names its last command without running it. The old file goes only once the
 reopened terminal has one of its own (`docs/states/restart-screen.md`). Settings > Privacy turns it off, and so does the policy
 value `SaveTerminalScreens`; both delete what was saved, and nothing else in the folder. Closing the terminal or dismissing a
 lost one deletes its file at once; after a plain `exit` it can stay a few minutes. An older server neither deletes these files
-nor honours the switch. An uninstall leaves the files, encrypted, like all user data.
+nor honours the switch. The switch is one for all hosts: the window tells each connected host the choice and its age, and the
+host keeps the newest (`docs/states/saved-screens-on-hosts.md`). A line with a credential is left out (`Shutdown/SavedLines.cs`). An uninstall leaves the files, encrypted, like all user data.
 
 ### 6.2 What reopens
 

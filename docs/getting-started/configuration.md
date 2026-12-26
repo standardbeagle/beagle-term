@@ -144,9 +144,24 @@ To see where everything is and which setting decided it, run `BeagleTerm.Session
 
 ### The last lines of each terminal
 
-On Windows, BeagleTerm saves the last 500 lines of each terminal about once a minute. After a restart of the computer it shows
-them above the terminal it opens again. They are encrypted with a key that Windows protects for your user account. On other
-systems, and on WSL and SSH hosts, nothing is saved.
+On Windows and Linux, BeagleTerm saves the last 500 lines of each terminal about once a minute, and once more when an update
+or a stop ends the terminal. It shows them above the shell it opens again, in the same folder. Under them it names the last
+command, if it can tell which one that was. It never runs that command.
+
+- **On Windows** the lines are encrypted with a key that Windows protects for your user account. They also survive a restart of
+  the computer.
+- **On Linux** the key is only in memory, in `$XDG_RUNTIME_DIR/beagle-term-keys`. The lines survive an update of BeagleTerm, but
+  can't be read after the computer restarts or your last session there ends. One exception: Linux can move memory to its swap
+  space, so use encrypted swap if that matters to you. Where that folder isn't in memory, nothing is saved.
+- **WSL and SSH hosts** save their own terminals' lines on the host, by the rule for Linux. The switch below covers them too:
+  BeagleTerm tells each connected host what you chose, and one that isn't connected at its next connection. Settings names a
+  host that hasn't confirmed it yet. A host that was never told saves, as the default is.
+- **On macOS** nothing is saved. The switch in Settings is for the hosts you connect to.
+
+Some lines are never saved: one that holds a password or a key BeagleTerm can recognize, and what you cleared from the screen.
+After you clear a terminal, its saved copy follows within about a minute.
+
+What to know about these files:
 
 - To turn it off, go to **Settings > Privacy > Save the last lines of each terminal**. That deletes everything saved.
 - The lines of one terminal are deleted when you close it. After you type `exit` they can stay for a few minutes: at first,
@@ -155,7 +170,9 @@ systems, and on WSL and SSH hosts, nothing is saved.
   knows the setting.
 - An administrator can turn it off for everyone: a DWORD value `SaveTerminalScreens` = `0` in
   `Software\Policies\BeagleTerm`, under `HKEY_LOCAL_MACHINE` or `HKEY_CURRENT_USER`. It always wins, and what was saved is
-  deleted. No value turns saving on. If the value can't be read, nothing is saved.
+  deleted. No value turns saving on. If the value can't be read, nothing is saved. Connected hosts are told to turn it off
+  too, within about a minute, and stay off after the value is removed, until you set the switch again.
+- If you use the same host from two computers, the host keeps the newest choice.
 - Uninstalling BeagleTerm keeps these files, still encrypted. To remove them, delete `%LOCALAPPDATA%\beagle-term\screens`
   (for a named instance, `%LOCALAPPDATA%\beagle-term\instances\<name>\screens`). If you moved the `data` folder, the
   folder's name starts with `screens-`.

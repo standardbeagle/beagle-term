@@ -157,6 +157,112 @@ public sealed class ShutdownRecordsLedgerTests
     }
 
     /// <summary>
+    /// An update ends a plain shell. The one opened in its place starts in its folder, under its old lines, and names its last
+    /// command without running it: the command adds a line to a file, and that file has one line to the end. A real shell on both
+    /// servers. SIMULATED: both servers are in this process, and the test's folder is called memory for the key.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("update")]
+    [InlineData("stop")]
+    [InlineData("signal")]
+    public async Task AShellAnUpdateEnds_ComesBackWithItsText_InItsFolder_AndItsLastCommandIsOnlyShown(string how)
+    {
+        SkipUnlessUnixShell();
+        var server = Daemon.CreateIsolatedForTests();
+        server.KeepStateRootOnDisposeForTests = true;
+        var root = server.IsolatedStateRootForTests!;
+        var folder = Directory.CreateDirectory(Path.Combine(root, "work", "project")).FullName;
+        var ran = Path.Combine(folder, "ran.txt");
+        var runtime = Directory.CreateDirectory(Path.Combine(root, "runtime")).FullName;
+        var dir = Path.Combine(root, "test-screens");
+        RestartScreens Screens() => new(dir, Path.Combine(root, "test-screens.json"), new MemoryKeyProtector(runtime, _ => true),
+            () => BeagleTerm.Utilities.PolicyAnswer.None);
+        const string command = "echo once >> ran.txt; echo what-it-printed";
+        Daemon? next = null;
+        try
+        {
+            server.SetRestartScreens(Screens());
+            server.EnableRemoteShutdown(_ => { });
+            server.OnlyWhenSomethingChangesForTests();
+            string id;
+            await using (var client = await DaemonWireClient.ConnectAsync(server))
+            {
+                id = await SpawnBashAsync(client);
+                await TypeAsync(client, id, $"cd '{folder}'\n");
+                await TypeAsync(client, id, command + "\n");
+                await UntilAsync(() => ScreenOf(server, id).Split('\n').Any(l => l.TrimEnd() == "what-it-printed"));
+                if (how == "signal") server.RecordAndSaveOnSignal();
+                else
+                {
+                    var told = how == "stop" ? await client.RequestAsync("server.shutdown", new { reason = "a stop", immediately = true })
+                        : await client.RequestAsync("server.announceShutdown", new { action = "replace", reason = "an update", immediately = true });
+                    Assert.False(told.TryGetProperty("error", out var e), $"{how}: {e}");
+                }
+                // A stop saves them after its answer. An update has by then: whoever replaces this server may end it on that.
+                if (how == "stop") await UntilAsync(() => Screens().Read(id) is not null);
+                Assert.Equal(command, Screens().Read(id)?.Command);
+                foreach (var file in Directory.GetFiles(dir))
+                    Assert.DoesNotContain("what-it-printed", System.Text.Encoding.Latin1.GetString(await File.ReadAllBytesAsync(file)), StringComparison.Ordinal);
+            }
+            await server.DisposeAsync();
+
+            next = Daemon.CreateSuccessorForTests(server);
+            // In-process both daemons share the static instance id, and a daemon never acts on its own records.
+            next.ProcessHandlerForTests.Ledger = NextDaemonsView(root);
+            next.SetRestartScreens(Screens());
+            await using var after = await DaemonWireClient.ConnectAsync(next);
+            var smId = (await after.RequestAsync("sm.connect", new { connectionKind = "local" })).GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+            var reply = await after.RequestAsync("process.spawn", new
+            {
+                sessionManagerId = smId, command = "bash", args = new[] { "--norc", "--noprofile" }, cols = 80, rows = 24, cwd = root, continueOf = id,
+            });
+            Assert.False(reply.TryGetProperty("error", out var e2), $"process.spawn: {e2}");
+            var back = reply.GetProperty("result").GetProperty("processId").GetString()!;
+            Assert.Equal(folder, reply.GetProperty("result").GetProperty("cwd").GetString());
+
+            // The new shell answers, so whatever had been typed into it before this would have run by now.
+            await TypeAsync(after, back, "pwd > where.txt\n");
+            await UntilAsync(() => File.Exists(Path.Combine(folder, "where.txt")) && File.ReadAllText(Path.Combine(folder, "where.txt")).EndsWith('\n'));
+            Assert.Equal(folder, (await File.ReadAllTextAsync(Path.Combine(folder, "where.txt"))).TrimEnd());
+            Assert.Equal(["once"], await File.ReadAllLinesAsync(ran));
+
+            var shown = ScreenOf(next, back);
+            int At(string text) => shown.IndexOf(text, StringComparison.Ordinal);
+            Assert.True(At("what-it-printed") >= 0, shown);
+            Assert.True(At($"Reopened after {(how == "update" ? "an update" : "a stop")} of BeagleTerm at ") > At("what-it-printed"), shown);
+            Assert.True(At("Last command, not run again: " + command) > At("Reopened after"), shown);
+            Assert.True(At("pwd > where.txt") > At("Last command"), shown);
+            await after.RequestAsync("process.kill", new { processId = back });
+        }
+        finally
+        {
+            await server.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+            try { Directory.Delete(root, recursive: true); } catch { /* a test's temp dir */ }
+        }
+    }
+
+    private static string ScreenOf(Daemon server, string id) =>
+        server.ProcessHandlerForTests.TryGetLiveProcess(id, out var p) && p.Pump.TryPastRows(500) is { } past
+            ? System.Text.RegularExpressions.Regex.Replace(past.Rows, "\u001b\\[[0-9;:]*m", "") : "";
+
+    private static async Task TypeAsync(DaemonWireClient client, string processId, string text)
+    {
+        var reply = await client.RequestAsync("process.input", new { processId, data = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text)) });
+        Assert.False(reply.TryGetProperty("error", out var e), $"process.input: {e}");
+    }
+
+    private static async Task UntilAsync(Func<bool> done)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (!done())
+        {
+            if (sw.Elapsed > TestTimeouts.Hang) throw new TimeoutException("it never came to that");
+            await Task.Delay(100);
+        }
+    }
+
+    /// <summary>
     /// A program that is no window and runs another command may not go on as a cut-off terminal. It starts as itself, and the
     /// window's Run again then starts the terminal's own command instead of being given that program.
     /// </summary>

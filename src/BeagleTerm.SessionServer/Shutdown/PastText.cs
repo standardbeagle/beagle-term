@@ -86,6 +86,9 @@ internal static class PastText
         return text[from..];
     }
 
+    /// <summary>As much as is kept: lines above it were probably left out.</summary>
+    internal static bool IsFull(string cleaned) => cleaned.AsSpan().Count('\n') >= MaxLines - 2 || Encoding.UTF8.GetByteCount(cleaned) >= MaxBytes - 4096;
+
     private static bool HasText(ReadOnlySpan<char> text)
     {
         for (var i = 0; i < text.Length; i++)
@@ -115,9 +118,11 @@ internal static class PastText
     /// The lines as the new terminal is given them: <paramref name="said"/> below them, then all of it moved up into the
     /// scrollback, so the shell starts on an empty screen and clearing that (ConPTY's first paint does) takes nothing away.
     /// </summary>
-    internal static byte[] AsSeed(string past, string said, int rows)
+    /// <param name="intoScrollback">False where nothing clears the screen first: the prompt then comes right below them.</param>
+    internal static byte[] AsSeed(string past, string said, int rows, bool intoScrollback = true)
     {
         var lines = Clean(past);
+        if (!intoScrollback) return Encoding.UTF8.GetBytes($"{lines}\u001b[0m{(lines.EndsWith('\n') ? "" : "\r\n")}\u001b[2m{Clean(said)}\u001b[0m\r\n");
         // As many line ends as the screen is high scroll out exactly the lines above the cursor, wherever it is.
         return Encoding.UTF8.GetBytes($"{lines}\u001b[0m{(lines.EndsWith('\n') ? "" : "\r\n")}\u001b[2m{Clean(said)}\u001b[0m"
             + new StringBuilder().Insert(0, "\r\n", Math.Max(1, rows)) + "\u001b[H");

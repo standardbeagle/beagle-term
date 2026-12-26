@@ -225,6 +225,12 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
         }
     }
 
+    /// <summary>The terminal whose saved screen stood for <paramref name="id"/> when its server ended, whoever answers for it now.</summary>
+    public string? ScreenOf(string id)
+    {
+        lock (_gate) return Load() is { } servers ? ScreenOfLocked(servers, id, hasScreen: null) : null;
+    }
+
     /// <summary>
     /// It is back as <paramref name="now"/>. In one write the file stops naming the lost terminal and names the new one, with
     /// what was known of the lost one until the next pass describes it: at no moment does it name both, or neither.

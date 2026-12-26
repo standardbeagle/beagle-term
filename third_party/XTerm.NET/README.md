@@ -265,5 +265,9 @@ a fix that disappears on the next sync and never reaches upstream.
   alternate one, as text and SGR alone: no links, marks, images, modes or cursor. `WriteLineCells` gained a `links` switch
   for it; `Serialize` is unchanged. Covered by `tests/BeagleTerm.Tests/Shutdown/PastTextTests.cs`.
 
+- **ED 3 erases the scrollback** (2026-12-25, fix). `CSI 3 J`, which `clear` sends, blanked the screen and left the lines above
+  it. It now drops those lines (`TerminalBuffer.ClearScrollback`) and leaves the screen, as xterm does. `CircularList.TrimStart`
+  lets go of what it drops. Covered by `tests/BeagleTerm.Tests/Shutdown/PastTextTests.cs`.
+
 For the fork's `EMULATOR-GAPS.md`: none of these opens a gap; the insert fix closes a silent
 rendering defect that was not listed there (add it as fixed when porting).

@@ -70,6 +70,21 @@ public sealed class PastTextTests
         Assert.Equal(["three"], Text(TerminalSerializer.SerializePastRows(t, 1)));
     }
 
+    /// <summary>What the user cleared is not among the lines: <c>clear</c> also erases the scrollback (<c>CSI 3 J</c>), which leaves the screen alone.</summary>
+    [Fact]
+    public void WhatWasCleared_IsNotRead_AndTheScreenGoesOn()
+    {
+        var t = Terminal(20, 4);
+        Feed(t, string.Concat(Enumerable.Range(1, 30).Select(i => $"old {i}\r\n")));
+        Feed(t, $"{Esc}[H{Esc}[2J{Esc}[3J$ new");
+        Assert.Equal(["$ new"], Text(TerminalSerializer.SerializePastRows(t, 500)));
+
+        Feed(t, string.Concat(Enumerable.Range(1, 6).Select(i => $"\r\nmore {i}")));
+        Assert.Equal(["$ new", .. Enumerable.Range(1, 6).Select(i => $"more {i}")], Text(TerminalSerializer.SerializePastRows(t, 500)));
+        Feed(t, $"{Esc}[3J");
+        Assert.Equal(["more 3", "more 4", "more 5", "more 6"], Text(TerminalSerializer.SerializePastRows(t, 500)));
+    }
+
     /// <summary>
     /// What clears the screen first thing (ConPTY's first paint does, see <see cref="PastText.AsSeed"/>) takes nothing of the
     /// old lines away. SIMULATED: the bytes are written here, no Windows console sent them.

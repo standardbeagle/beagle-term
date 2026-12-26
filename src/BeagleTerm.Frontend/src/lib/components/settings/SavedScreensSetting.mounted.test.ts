@@ -46,8 +46,30 @@ describe('saving the last lines of each terminal', () => {
     expect(theSwitch()).toBeNull();
   });
 
-  it('is not shown where nothing is saved', async () => {
-    await show({ supported: false, on: false, why: null });
-    expect(document.body.textContent?.trim()).toBe('');
+  it('says how long the lines can be read', async () => {
+    await show({ supported: true, on: true, why: null, untilRestart: true });
+    expect(document.body.textContent).toContain('a key that is gone when the computer restarts');
+    expect(document.body.textContent).not.toContain('or a restart of your computer');
+  });
+
+  it('names the hosts that have not confirmed it, and those with a newer choice', async () => {
+    await show({ supported: true, on: false, why: null, hosts: [{ host: 'box', state: 'same' }, { host: 'far', state: 'waiting' }, { host: 'other', state: 'differs' }] });
+    expect(document.querySelector('[data-testid="saved-screens-waiting"]')?.textContent).toContain('by far.');
+    expect(document.querySelector('[data-testid="saved-screens-differs"]')?.textContent).toContain('on other.');
+    expect(document.body.textContent).not.toContain('box');
+  });
+
+  it('is there for the hosts where this computer saves nothing itself, and says so', async () => {
+    await show({ supported: false, on: false, why: null, choice: null, hosts: [] });
+    expect(theSwitch()?.getAttribute('aria-checked')).toBe('true');
+    expect(document.body.textContent).toContain('This computer saves none of its own.');
+    theSwitch()!.click();
+    await settle();
+    expect(h.calls.at(-1)).toEqual(['savedScreens:set', { on: false }]);
+  });
+
+  it('says where an administrator turned it off', async () => {
+    await show({ supported: true, on: true, why: null, hosts: [{ host: 'box', state: 'organization' }] });
+    expect(document.querySelector('[data-testid="saved-screens-organization"]')?.textContent).toContain('on box.');
   });
 });
