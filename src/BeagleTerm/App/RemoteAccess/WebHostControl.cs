@@ -27,6 +27,10 @@ internal sealed class WebHostControl
     public const string PortEnvVar = "BEAGLE_WEB_PORT";
     public const int DefaultPort = 5290;
 
+    /// <summary>The port <see cref="StartAsync"/> gives a host.</summary>
+    public static int StartPort =>
+        int.TryParse(Environment.GetEnvironmentVariable(PortEnvVar), out var p) && p is > 0 and <= 65535 ? p : DefaultPort;
+
     private readonly string _infoPath;
     private readonly string _socketPath;
 
@@ -188,9 +192,8 @@ internal sealed class WebHostControl
         var baseDirectory = AppContext.BaseDirectory;
         if (WebHostLauncher.Locate(baseDirectory, File.Exists, OperatingSystem.IsWindows()) is not { } target)
             return (null, WebHostLauncher.NotInstalled);
-        var port = int.TryParse(Environment.GetEnvironmentVariable(PortEnvVar), out var p) && p is > 0 and <= 65535 ? p : DefaultPort;
 
-        var args = new List<string> { "--port", port.ToString() };
+        var args = new List<string> { "--port", StartPort.ToString() };
         if (allowHost is not null)
         {
             args.Add("--allow-host");

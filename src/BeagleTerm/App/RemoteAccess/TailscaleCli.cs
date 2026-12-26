@@ -23,7 +23,7 @@ internal enum TailscaleShare
     Taken,
 }
 
-/// <summary>Runs one command; null when the executable could not be started at all.</summary>
+/// <summary>Runs one command; null when the executable could not be started at all. One that failed without an answer gives its complaint instead.</summary>
 internal delegate Task<(int ExitCode, string Stdout)?> CommandRunner(string fileName, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct);
 
 /// <summary>
@@ -123,9 +123,15 @@ internal sealed class TailscaleCli
         }
         if (IsListenedOnByAnother(said!, ServePort))
             return $"Another program on this computer already uses port {ServePort} of your tailnet address, so nothing was changed.";
-        return await ServeAsync(ServePort, port, ct).ConfigureAwait(false) ? null
-            : "tailscale serve did not succeed. Check that HTTPS is enabled for your tailnet.";
+        return await ServeAsync(ServePort, port, ct).ConfigureAwait(false);
     }
+
+    /// <summary>What to tell the user when <c>tailscale serve</c> failed and did not say why.</summary>
+    public const string NotServed = "tailscale serve did not succeed. Check that HTTPS is enabled for your tailnet.";
+
+    /// <summary>On Linux only root may share something, until root names a user who may too.</summary>
+    internal static readonly string NotAllowed = "Tailscale does not let your user account share anything on the tailnet, so nothing was shared."
+        + (OperatingSystem.IsLinux() ? " Run this once in a terminal, then try again: sudo tailscale set --operator=$USER" : "");
 
     private async Task<string?> ServeStatusAsync(CancellationToken ct) =>
         await _run(_executable, ["serve", "status", "--json"], TimeSpan.FromSeconds(5), ct).ConfigureAwait(false) is { ExitCode: 0 } r ? r.Stdout : null;
@@ -152,15 +158,16 @@ internal sealed class TailscaleCli
 
     /// <summary>
     /// <c>tailscale serve --bg --https=&lt;httpsPort&gt; http://127.0.0.1:&lt;port&gt;</c>. It replaces what the port was used for: the
-    /// caller makes sure that it is free.
+    /// caller makes sure that it is free. Null when it succeeded, else what to tell the user.
     /// </summary>
-    public async Task<bool> ServeAsync(int httpsPort, int port, CancellationToken ct)
+    public async Task<string?> ServeAsync(int httpsPort, int port, CancellationToken ct)
     {
-        if (port is <= 0 or > 65535) return false;
+        if (port is <= 0 or > 65535) return NotServed;
         var result = await _run(_executable, ["serve", "--bg", $"--https={httpsPort}", $"http://127.0.0.1:{port}"],
             TimeSpan.FromSeconds(30), ct).ConfigureAwait(false);
         DiagnosticLog.Log($"[RemoteAccess] tailscale serve {httpsPort} for 127.0.0.1:{port}: {(result is { } r ? "exit " + r.ExitCode : "not started")}");
-        return result is { ExitCode: 0 };
+        if (result is { ExitCode: 0 }) return null;
+        return result is { } failed && failed.Stdout.Contains("access denied", StringComparison.OrdinalIgnoreCase) ? NotAllowed : NotServed;
     }
 
     /// <summary><c>tailscale serve --https=&lt;port&gt; off</c>. The caller makes sure that the share is ours.</summary>
@@ -262,9 +269,10 @@ internal sealed class TailscaleCli
             try
             {
                 var stdout = process.StandardOutput.ReadToEndAsync(cts.Token);
-                _ = process.StandardError.ReadToEndAsync(cts.Token);
+                var stderr = process.StandardError.ReadToEndAsync(cts.Token);
                 await process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
                 var text = await stdout.ConfigureAwait(false);
+                if (process.ExitCode != 0 && string.IsNullOrWhiteSpace(text)) text = await stderr.ConfigureAwait(false);
                 return (process.ExitCode, text.Length > 1_000_000 ? text[..1_000_000] : text);
             }
             catch (OperationCanceledException)
