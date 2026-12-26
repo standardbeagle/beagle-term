@@ -6,9 +6,9 @@
 // read the screen before does not write it back (`closed-leaves-nothing`).
 // Dismissing the lost terminal deletes its lines too, but the word of it can come late, after the terminal was opened again:
 // then the old file stands for the new terminal, and is left alone.
-// The unprotected variants: unprotected/restart-screen.kdl deletes the old file when it is shown, and loses the lines in a
-// power cut; unprotected/restart-screen-closed.kdl writes without looking, and leaves lines of a closed terminal on disk;
-// unprotected/restart-screen-dismissed.kdl deletes the old file on a late dismissal, and leaves the new terminal without any.
+// The unprotected variants: variant `unprotected` deletes the old file when it is shown, and loses the lines in a
+// power cut; variant `closed` writes without looking, and leaves lines of a closed terminal on disk;
+// variant `dismissed` deletes the old file on a late dismissal, and leaves the new terminal without any.
 // Checked only: RestartScreensTests drives the files and the record, RestartRecordServerTests a server that reopens a shell.
 model "restart-screen"
 fixture "one-terminal-across-restarts"
@@ -119,3 +119,23 @@ machine "Pass" {
 
 invariant "never-neither" "not (old is Deleted and new is None and not (t is Closed))"
 invariant "closed-leaves-nothing" "not (t is Closed and (old is Kept or new is Saved))"
+
+variant "unprotected" expect="never-neither" description="the old file is deleted as soon as it was shown" {
+    add "Terminal.show" {
+        effect instance="old" from="Kept" to="Deleted"
+    }
+}
+
+variant "closed" expect="closed-leaves-nothing" description="a pass writes what it read without asking whether the terminal was closed meanwhile" {
+    remove "Pass.write" "requires" from="not (t is Closed)"
+}
+
+variant "dismissed" expect="never-neither" description="a dismissal deletes the lost terminal's file without asking whether the terminal was opened again meanwhile" {
+    add "OldFile" {
+        action "dismissLate" description="the dismissal of the lost terminal arrives after it was opened again" {
+            move from="Kept" to="Deleted"
+            roles "user"
+            requires "t is Open" bound=#true
+        }
+    }
+}
