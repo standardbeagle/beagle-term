@@ -34,6 +34,8 @@
       /** The HTTPS ports pages have now, and those the button would add. */
       open: number[];
       more: number[];
+      /** Something else uses them now, and turning it on leaves them out. */
+      lost: number[];
     } | null;
   }
   interface Device {
@@ -345,6 +347,7 @@
   {@const pages = status.pages}
   {@const canTurnOn = pages.state === 'off' || pages.state === 'closed' || pages.state === 'broken'}
   {@const canAdd = pages.state === 'on' && pages.more.length > 0}
+  {@const canDrop = pages.state === 'on' && !canAdd && pages.lost.length > 0}
   <SettingGroup title="Pages from this computer"
     description="Open a page that runs on this computer, such as http://localhost:5173, on a paired phone that has Full terminal: press its link on the phone.">
     <p class="ra-pages-state" data-testid="remote-pages-state" data-state={pages.state}>
@@ -362,10 +365,15 @@
         Off
       {/if}
     </p>
+    {#if pages.lost.length > 0}
+      <p class="ra-note" data-testid="remote-pages-lost">Something else uses {listed(pages.lost)} of your tailnet address now. A page that opens there does not work until you leave {pages.lost.length > 1 ? 'them' : 'it'} out.</p>
+    {/if}
     <div class="ra-actions">
-      {#if canTurnOn || canAdd}
+      {#if canTurnOn || canAdd || canDrop}
         <button class="sk-btn" class:sk-btn-primary={canTurnOn} disabled={busy !== null} onclick={() => switchPages(true)} data-testid="remote-pages-on">
-          {#if canAdd}
+          {#if canDrop}
+            Leave out {listed(pages.lost)}
+          {:else if canAdd}
             Open {addresses(pages.more.length, 'more ')} in your tailnet
           {:else if pages.state === 'broken'}
             Turn on again

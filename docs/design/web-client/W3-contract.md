@@ -544,7 +544,7 @@ live device's scopes in case a write was missed.
 Settings → Remote access, over the desktop window's own transport. Each request is answered with
 `<type>:result` (the payload below) or `<type>:error` (`{ error }`, in words the page can show), as `rpc.ts`
 expects. `status` is `{ tailscale: { state: "missing"|"stopped"|"running", dnsName, serving, url }, host: { running,
-port, url }, pages: { state: "on"|"off"|"closed"|"broken"|"taken"|"unknown", serving, port, open, more } }`. `open` are the HTTPS ports pages have, `more` those that turning it on would add. `pages` is null until the app itself is published.
+port, url }, pages: { state: "on"|"off"|"closed"|"broken"|"taken"|"unknown", serving, port, open, more, lost } }`. `open` are the HTTPS ports pages have, `more` those that turning it on would add, `lost` those a page may still be given although something else uses them now (turning it on leaves them out). `pages` is null until the app itself is published.
 
 | Request | `:result` payload | |
 | --- | --- | --- |

@@ -100,10 +100,10 @@ describe('devices of this computer', () => {
 
 describe('pages from this computer', () => {
   const at = (testid: string) => host!.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
-  const published = (state: string, serving: boolean, open: number[] = [], more: number[] = []) => ({
+  const published = (state: string, serving: boolean, open: number[] = [], more: number[] = [], lost: number[] = []) => ({
     tailscale: { state: 'running', dnsName: 'box.example.ts.net', serving: true, url: 'https://box.example.ts.net:8443/' },
     host: { running: true, port: 5290, url: 'http://127.0.0.1:5290/' },
-    pages: { state, serving, port: 5291, open, more }
+    pages: { state, serving, port: 5291, open, more, lost }
   });
 
   it.each([
@@ -136,6 +136,19 @@ describe('pages from this computer', () => {
   it('says how many pages can be open, and offers nothing when all addresses are', async () => {
     render({ 'remote:status': () => published('on', true, [8444, 8445, 8446, 8447]) });
     await vi.waitFor(() => expect(at('remote-pages-state')?.textContent).toContain('up to 4 pages at once'));
+    expect(at('remote-pages-on')).toBeNull();
+  });
+
+  it('says which address something else uses now, and leaves it out with a press', async () => {
+    render({
+      'remote:status': () => published('on', true, [8445, 8446, 8447], [], [8444]),
+      'remote:pagesOn': () => published('on', true, [8445, 8446, 8447])
+    });
+    await vi.waitFor(() => expect(at('remote-pages-lost')?.textContent).toContain('port 8444'));
+    expect(at('remote-pages-on')?.textContent?.trim()).toBe('Leave out port 8444');
+    await vi.waitFor(() => expect((at('remote-pages-on') as HTMLButtonElement).disabled).toBe(false));
+    at('remote-pages-on')!.click();
+    await vi.waitFor(() => expect(at('remote-pages-lost')).toBeNull());
     expect(at('remote-pages-on')).toBeNull();
   });
 

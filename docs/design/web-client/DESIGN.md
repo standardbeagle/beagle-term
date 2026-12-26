@@ -507,7 +507,7 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   :8445 to :8447; turning it off goes the other way round. So neither button leaves the port shared without the pages
   (`docs/states/phone-pages-switch.md`). A share of these ports that is not ours, Funnel included, is never changed: such an address
   is left out, :8444 too, as is one a program listens on at the tailnet address without `tailscale serve`; the button says which
-  it opens. When all four are used, it is refused with that reason and nothing changes. Whoever has one address from an earlier
+  it opens. When all four are used, it is refused with that reason and nothing changes. When something else takes an address later, Settings says so and leaves it out with a press. Whoever has one address from an earlier
   version keeps that one until they press "Open three more addresses".
 - **When another program has the port** as the web host starts, the web host takes the share back by itself, because that only closes
   something. It does so for the shares on record alone, each when name, port and target are still exactly that. While tailscale

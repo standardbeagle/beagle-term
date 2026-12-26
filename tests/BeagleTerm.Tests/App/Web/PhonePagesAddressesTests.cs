@@ -24,6 +24,8 @@ public sealed class PhonePagesAddressesTests : IDisposable
     private readonly PhonePagesSwitch _switch;
     private WebHostInfo? _host = new(1, 5290, "http://127.0.0.1:5290/");
     private string _name = Dns;
+    private string? _earlier;
+    private Action<string>? _after;
     private bool _notConnected, _portIsTaken, _knowsOne, _ruleAtRest = true, _onRecordAtRest = true;
 
     private string Choice => Path.Combine(_dir.Path, PhonePagesChoice.FileName);
@@ -56,6 +58,7 @@ public sealed class PhonePagesAddressesTests : IDisposable
             if (_serveFails.Contains(on)) answer = (1, "");
             else _shared[on] = Pages;
             Changed($"share {on}");
+            _after?.Invoke($"share {on}");
         }
         else if (args is ["serve", var end, "off"] && PortOf(end) is { } off)
         {
@@ -77,6 +80,12 @@ public sealed class PhonePagesAddressesTests : IDisposable
             tcp[$"{port}"] = new JsonObject { ["HTTPS"] = true };
             web[$"{_name}:{port}"] = new JsonObject { ["Handlers"] = new JsonObject { ["/"] = new JsonObject { ["Proxy"] = to } } };
         }
+        if (_earlier is not null)
+            foreach (var port in new[] { 8444, 8445, 8446, 8447 })
+            {
+                tcp[$"{port}"] = new JsonObject { ["HTTPS"] = true };
+                web[$"{_earlier}:{port}"] = new JsonObject { ["Handlers"] = new JsonObject { ["/"] = new JsonObject { ["Proxy"] = Pages } } };
+            }
         return new JsonObject { ["TCP"] = tcp, ["Web"] = web }.ToJsonString();
     }
 
@@ -158,6 +167,13 @@ public sealed class PhonePagesAddressesTests : IDisposable
         _shared.Remove(8444);
         _changes.Clear();
         await StateIsAsync("on", [8445, 8446, 8447], [8444]);
+        _serveFails.Add(8444);
+        Assert.Contains("The pages are on, but", await _switch.TurnOnAsync(Dns, default));
+        Assert.Equal(["share 8444"], _changes);
+        await StateIsAsync("on", [8445, 8446, 8447], [8444]);
+        Assert.False(options.PagesHostIsShared($"{Dns}:8444"));
+        _serveFails.Clear();
+        _changes.Clear();
         Assert.Null(await _switch.TurnOnAsync(Dns, default));
         Assert.Equal(["share 8444"], _changes);
         Assert.True(options.PagesHostIsShared($"{Dns}:8444"));
@@ -227,6 +243,71 @@ public sealed class PhonePagesAddressesTests : IDisposable
         // The port is free again: nothing is served before the user's click.
         _portIsTaken = false;
         await RestartAsync(default);
+        Assert.Null(_host!.PagesPort);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheWebHostEndsWhileItIsTurnedOn_EveryShareStaysOnRecord(bool withoutTheFirst)
+    {
+        if (withoutTheFirst) _shared[8444] = Another;
+        _ruleAtRest = false;
+        _after = _ => _host = null;
+        Assert.Contains("The web host ended", await _switch.TurnOnAsync(Dns, default));
+        var ours = Shares.Where(s => s.Item2 == Pages).Select(s => s.Item1).ToArray();
+        Assert.NotEmpty(ours);
+        Assert.All(ours, p => Assert.True(OnRecord(p)));
+        Assert.True(PhonePagesSwitch.MustTakeBack(Choice, null));
+    }
+
+    [Fact]
+    public async Task SomethingElseComesInBetween_ItIsLeftAloneAndWhatMayBeOursIsOnRecord()
+    {
+        _after = what => { if (what is "share 8444" or "share 8446") _shared[int.Parse(what[^4..])] = Another; };
+        Assert.Null(await _switch.TurnOnAsync(Dns, default));
+        await StateIsAsync("on", [8445, 8447], []);
+        Assert.True(File.Exists(PhonePagesChoice.PathFor(Choice, 8444)));
+        Assert.True(File.Exists(PhonePagesChoice.PathFor(Choice, 8446)));
+        Assert.False(OnRecord(8444));
+        Assert.False(OnRecord(8446));
+    }
+
+    [Theory]
+    [InlineData(8444)]
+    [InlineData(8446)]
+    public async Task AnAddressThatSomethingElseTookLater_IsSaid_AndLeftOutWithAPress(int port)
+    {
+        await AllOnAsync();
+        _shared[port] = Another;
+        Assert.Equal([port], (await _switch.StateAsync(Dns, default)).Lost);
+        Assert.Null(await _switch.TurnOnAsync(Dns, default));
+        Assert.Empty((await _switch.StateAsync(Dns, default)).Lost);
+        Assert.False(OnRecord(port));
+        Assert.Empty(_changes);
+    }
+
+    [Fact]
+    public async Task UnderANewName_TailscalesOwnListenersAreNoOtherProgram()
+    {
+        await AllOnAsync();
+        foreach (var port in new[] { 8444, 8445, 8446, 8447 }) _listeners.Add(new(System.Net.IPAddress.Parse("100.64.0.2"), port));
+        // The shares under the old name are still in what tailscale says.
+        (_earlier, _name) = (_name, "box.other.ts.net");
+        _shared.Clear();
+        Assert.Null(await _switch.TurnOnAsync(_name, default));
+        Assert.Equal([8444, 8445, 8446, 8447], (await _switch.StateAsync(_name, default)).Open);
+    }
+
+    [Fact]
+    public async Task TurnOff_WithoutTheFirstAddress_DoesNotStopAtARecordOfAnEarlierName()
+    {
+        _shared[8444] = Another;
+        Assert.Null(await _switch.TurnOnAsync(Dns, default));
+        _shared[8446] = Another;
+        new PhonePagesChoice("box.other.ts.net:8446", Port, Shared: true).Write(PhonePagesChoice.PathFor(Choice, 8446));
+        Assert.Null(await _switch.TurnOffAsync(default));
+        Assert.Equal([(8444, Another), (8446, Another)], Shares);
         Assert.Null(_host!.PagesPort);
     }
 
