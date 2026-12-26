@@ -65,6 +65,8 @@ internal interface IAddonHost
     void ForgetCut(string processId);
     /// <summary>What restarts services on this host, when something does.</summary>
     IServiceRunner? Runner => null;
+    /// <summary>Whether this process, just started, is a run of <see cref="Runner"/>.</summary>
+    bool IsRun(string processId) => false;
 }
 
 /// <summary>An add-on as <c>addon.list</c>, Settings and <c>bctl addon list</c> show it.</summary>
@@ -626,7 +628,7 @@ internal sealed partial class AddonSupervisor : IDisposable
             rt.Adopted = false;
             ForgetNoWord(rt);
             rt.Record.ProcessId = pid;
-            rt.Record.Direct = _kind.HasRules && under is not { Here: true } ? pid : null;
+            rt.Record.Direct = _kind.HasRules && !_host.IsRun(pid) ? pid : null;
             ServerLog.Log($"{_kind.Log}: {entry.Name}: started as {pid}{(booking is null ? "" : " (service booking)")}: {CommandLog.Name(program, args)}");
             Save(); // which process it is, before anything can end this server
             if (rt.Record.NotifiedState is AddonStates.Missing or AddonStates.Unsure)
@@ -874,7 +876,9 @@ internal sealed partial class AddonSupervisor : IDisposable
             await AddonConfigFile.WriteAsync(_configPath, entries, ct, current.Off, _kind).ConfigureAwait(false);
             if (!enabled || rt is null) return;
             StartOver(rt);
-            if (_host.Runner is { Missing: true }) rt.Record.NoRun(); // the user's own start, as in RestartAsync
+            if (RunnerOf(rt.Record, rt.Entry) is not { Missing: true } gone) return;
+            ForgetRuns();
+            if (await RunsAsync(gone, fresh: true, ct).ConfigureAwait(false) is null) rt.Record.NoRun(); // the user's own start, as in RestartAsync
         }, ct);
 
     /// <summary>Ends the running copy (if any) and starts it again now, whatever stopped it.</summary>

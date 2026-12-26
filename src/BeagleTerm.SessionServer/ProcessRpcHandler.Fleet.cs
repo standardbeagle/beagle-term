@@ -30,6 +30,9 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>This host's tman as what restarts its services; null when this daemon asks no tman.</summary>
     internal Addons.IServiceRunner? ServiceRuns { get; private set; }
 
+    /// <summary>Whether a live process was started as a tman run: what became of the start, not what tman could do before or after it.</summary>
+    internal bool IsTmanRun(string processId) => TryGetLiveProcess(processId, out var p) && p.Model.Command == TmanExec.LocalTman;
+
     /// <summary>Spawns refused because their slot wait ended, kept for "Start again" (<c>respawnOf</c>).</summary>
     internal RefusedSpawns RefusedSpawns { get; } = new();
 

@@ -30,6 +30,7 @@ internal sealed class DaemonAddonHost(
     private readonly AddonStarts _starts = new();
 
     public IServiceRunner? Runner => processes.ServiceRuns;
+    public bool IsRun(string processId) => processes.IsTmanRun(processId);
 
     public string MachineName => Posts.PostRpcHandler.HostName();
     public string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
