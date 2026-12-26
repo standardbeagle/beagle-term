@@ -112,7 +112,7 @@ export function showTerminal(processId: string, opts: ShowOptions = {}): boolean
   if (goTo(processId, opts)) return true;
   const away = desktopStore.detachedDesktopShowing(processId);
   if (away) {
-    desktopStore.reattachDesktop(away.desktopId, () => { goTo(processId, opts); });
+    desktopStore.reattachDesktop(away.desktopId, () => { goTo(processId, opts); }, { keepKeyboard: opts.stay });
     return true;
   }
   const found = unplaced(processId);

@@ -24,7 +24,7 @@ public sealed class TmuxWindowDesktopCloseTests : IAsyncDisposable
     {
         _client = new ServerClient(new StreamReader(new MemoryStream()),
             new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
-        _desktops = new DesktopRpcHandler(new LayoutService(_store));
+        _desktops = new DesktopRpcHandler(new LayoutService(_store, keepsAWindowTab: false));
     }
 
     public async ValueTask DisposeAsync()
