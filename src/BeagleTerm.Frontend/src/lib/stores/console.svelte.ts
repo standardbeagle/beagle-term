@@ -207,6 +207,18 @@ function createConsoleStore() {
       });
   }
 
+  /**
+   * The key the CLI already holds this address under. The backend's answer to a connect, a refusal too, can teach the
+   * page another key for the same address (with user and port): asked again under that one, the daemon would add the
+   * machine a second time.
+   */
+  function heldKeyOf(cliId: string, other: OtherMachine): string | undefined {
+    return openHosts(settings.get(cliId)).find((h) => {
+      const shell = h.processId ? shells.get(h.processId) : undefined;
+      return shell?.kind === other.kind && shell.uri === other.uri && shell.profileId === other.profileId;
+    })?.hostKey;
+  }
+
   const readyListeners = new Set<(processId: string) => void>();
 
   function markCancelled(shell: MachineShell): void {
@@ -381,7 +393,7 @@ function createConsoleStore() {
       Promise<{ hostKey: string } | ConsoleRefusal> {
       const hostKey = other.kind === 'local'
         ? LOCAL_CONNECTION_KEY
-        : other.hostKey ?? processConnectionKey({ source: { kind: other.kind, uri: other.uri } });
+        : heldKeyOf(cli.id, other) ?? other.hostKey ?? processConnectionKey({ source: { kind: other.kind, uri: other.uri } });
       const processId = crypto.randomUUID();
       const r = await op('addMachineShell', cli.id, {
         consoleId: cli.id, homeHostKey: homeKeyOf(cli), hostKey,

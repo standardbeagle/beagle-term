@@ -12,7 +12,7 @@ vi.mock('./session-manager.svelte', () => ({
 }));
 vi.mock('./connection.svelte', () => ({
   LOCAL_CONNECTION_KEY: 'local',
-  processConnectionKey: (p: { source?: { uri?: string } }) => (p.source?.uri ? p.source.uri.replace(/^\w+:\/\//, '') : 'local'),
+  processConnectionKey: (p: { source?: { uri?: string } }) => (p.source?.uri ? p.source.uri.replace(/^\w+:\/\//, '') + install.port : 'local'),
   connectionStore: {
     cancelConnect: vi.fn(),
     isInstalling: () => install.sending,
@@ -20,7 +20,7 @@ vi.mock('./connection.svelte', () => ({
     getConnectionState: () => ({ stage: install.stage, stageMessage: 'Uploading' })
   }
 }));
-const install = vi.hoisted(() => ({ sending: false, stage: 'bootstrap:upload', answers: [] as unknown[][], retry: () => {} }));
+const install = vi.hoisted(() => ({ sending: false, stage: 'bootstrap:upload', port: '', answers: [] as unknown[][], retry: () => {} }));
 vi.mock('../utils/first-install', () => ({
   sendHelper: async (key: string, label: string, retry: () => void) => { install.answers.push(['send', key, label]); install.retry = retry; },
   plainInstead: async (key: string, label: string) => { install.answers.push(['plain', key, label]); }
@@ -64,7 +64,7 @@ beforeEach(() => {
   desk.folded = [];
   daemon = { hosts: [{ hostKey: 'local', number: 1 }], target: 'local' };
   onTarget = undefined;
-  Object.assign(install, { sending: false, stage: 'bootstrap:upload', answers: [] });
+  Object.assign(install, { sending: false, stage: 'bootstrap:upload', port: '', answers: [] });
   showToast.mockReset();
   createSessionManager.mockReset();
   tryRequest.mockReset();
@@ -138,6 +138,21 @@ describe('a machine without the session server', () => {
     expect(install.answers).toEqual([['send', 'me@dead', 'me@dead'], ['plain', 'me@dead', 'me@dead']]);
     expect(showToast).not.toHaveBeenCalled(); // the user ended that connect
     expect(firstInstallNow(failure())).toEqual({ asks: SETUP });
+  });
+
+  it('stays one machine when the refusal taught the page its full key', async () => {
+    createSessionManager.mockRejectedValueOnce(refused());
+    await addMachineTo(cli, DEAD);
+    await settled();
+    install.port = ':22'; // what learnConnectionKey does with the backend's answer
+    await sendHelperTo(failure());
+    createSessionManager.mockImplementationOnce(() => new Promise(() => {}));
+    install.sending = true;
+    install.retry();
+    await settled();
+    expect(install.answers).toEqual([['send', 'me@dead:22', 'me@dead']]);
+    expect(consoleStore.machinesOf(cli).map((m) => m.hostKey)).toEqual(['local', 'me@dead']);
+    expect(firstInstallNow(failure())).toEqual({ sending: 'Uploading', canSwitch: true });
   });
 
   it('leaves a connect that broke off after the yes to its own entry', async () => {
