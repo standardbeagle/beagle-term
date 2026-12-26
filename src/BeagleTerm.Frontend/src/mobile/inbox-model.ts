@@ -19,7 +19,7 @@
  */
 import { readAttention, shownState, shownWhy, type AskAttention } from '$lib/utils/ask-attention';
 import { promptIdOf } from './console-prompt';
-import { asks, asksUser, isCurrent, needsYou, postSection, snoozedOf, waitedForAs, type Post } from '$lib/stores/post-model';
+import { asks, asksUser, errandWaits, isCurrent, needsYou, postSection, snoozedOf, waitedForAs, type Post } from '$lib/stores/post-model';
 import { unreadOf } from '$lib/utils/unread-messages';
 import type { Quiet } from '$lib/utils/activity-state';
 import { noStatusWord, readWhy, type ActivityWhy } from '$lib/utils/activity-why';
@@ -388,6 +388,7 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
  * waits for Allow or Deny. A waiting question already cleared has nothing left to clear.
  */
 export function dismissible(row: InboxRow): boolean {
+  if (row.kind === 'post' && errandWaits(row.post)) return false;
   if (row.kind === 'post') return !clearsByReading(row) || !row.post.cleared;
   return row.kind === 'outcome' || (row.kind === 'terminal' && row.section === 'needs');
 }

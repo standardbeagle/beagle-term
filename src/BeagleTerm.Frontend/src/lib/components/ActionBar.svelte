@@ -9,17 +9,29 @@
    * - A host's server is about to stop or be replaced (`ShutdownAlertBar`). It has a countdown.
    * - Hosts on an older server, and replacements in flight (`ReplaceServersBar`).
    * - Restore did not finish (`RestoreStatusPanel`).
+   * - Something only the user can do elsewhere, and others wait for it (`ErrandBar`). It stands until it is done.
    *
    * They used to be four separate strips, each with its own border and position, and several at once pushed
    * the desktop down by an unbounded amount. Now they share one landmark, a bounded height that scrolls, and
    * one divider between rows. When nothing is up, the bar takes no room.
    */
+  import { untrack } from 'svelte';
   import IsolatedRegion from '$lib/components/IsolatedRegion.svelte';
   import LocalHolderBar from '$lib/components/LocalHolderBar.svelte';
   import LocalServerBar from '$lib/components/LocalServerBar.svelte';
   import ShutdownAlertBar from '$lib/components/ShutdownAlertBar.svelte';
   import ReplaceServersBar from '$lib/components/ReplaceServersBar.svelte';
   import RestoreStatusPanel from '$lib/components/RestoreStatusPanel.svelte';
+  import ErrandBar from '$lib/components/posts/ErrandBar.svelte';
+  import { posts } from '$lib/stores/posts.svelte';
+  import { errandsUp } from '$lib/stores/post-model';
+  import { railClock } from '$lib/stores/rail.svelte';
+  import { openPage } from '$lib/stores/browser-open';
+
+  const errands = $derived(errandsUp(posts.all));
+  const anyErrand = $derived(errands.length > 0);
+  // "since" gains its day once the day is over.
+  $effect(() => (anyErrand ? untrack(() => railClock.acquire()) : undefined));
 </script>
 
 <section class="action-bar" aria-label="Needs your action" data-testid="action-bar">
@@ -29,6 +41,10 @@
   <IsolatedRegion name="server replace bar"><ReplaceServersBar /></IsolatedRegion>
   <!-- Above the tabs, so the blank-window case (no layout ever arrived) has something to say and a button. -->
   <IsolatedRegion name="restore status"><RestoreStatusPanel /></IsolatedRegion>
+  <IsolatedRegion name="errand bar">
+    <ErrandBar {errands} now={railClock.now} open={(p, url) => openPage({ url, sessionManagerId: p.sessionManagerId })}
+      done={(p) => posts.errandDone(p)} dismiss={(p) => posts.dismiss([p])} snooze={(p, until) => posts.snooze([p], until)} />
+  </IsolatedRegion>
 </section>
 
 <style>

@@ -29,9 +29,11 @@
     onresume?: () => Promise<string | null>;
     /** A slot under the settings for the chat's permission level (Ask, Accept edits, BeagleTerm reviews, Allow all), when one is offered. */
     permission?: Snippet<[{ chatId: string; via: string | null; disabled: boolean; level: AcpPermissionLevel; agent: string }]>;
+    /** What stands above everything on the phone, this view included. */
+    above?: Snippet;
   }
 
-  let { transport, target, where = null, onclose, onresume, permission }: Props = $props();
+  let { transport, target, where = null, onclose, onresume, permission, above }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   const view = createChatView(transport, target);
@@ -102,6 +104,7 @@
 
 <section class="chat" use:fitVisualViewport data-testid="chat-view" data-chat-id={target.chatId} data-state={ring}
   data-busy={chat.busy || undefined} aria-label="Agent chat {title}">
+  {@render above?.()}
   <header class="head">
     <button type="button" class="back" onclick={onclose} data-testid="chat-back" aria-label="Back to the chats">‹</button>
     <StateRing state={ring} still announce={false} />

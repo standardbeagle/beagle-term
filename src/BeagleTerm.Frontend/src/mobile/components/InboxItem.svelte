@@ -29,7 +29,7 @@
   import { postSection, type Post } from '$lib/stores/post-model';
   import { postPageKey } from '$lib/stores/pages';
   import { saveText } from '../save-text';
-  import { openOnPhone } from '../open-link';
+  import { openOnPhone, openUrlOnPhone } from '../open-link';
   import { ago, clearsByReading, dismissible, postHeadline, postIsToReview, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import { swipeToDismiss } from '../swipe-dismiss';
@@ -49,6 +49,7 @@
   import MobileInterview from './MobileInterview.svelte';
   import MobileRound from './MobileRound.svelte';
   import SnoozeControl from '$lib/components/posts/SnoozeControl.svelte';
+  import ErrandActs from '$lib/components/posts/ErrandActs.svelte';
   import { postIsInterview } from '$lib/utils/post-placement';
   import { promptIdOf } from '../console-prompt';
 
@@ -78,6 +79,7 @@
 
   const status = $derived(store.rowStatus(row.key));
   const busy = $derived(status?.busy === true);
+  let errandRefused = $state<string | null>(null);
 
   const ring = $derived.by((): ActivityState | null => {
     if (row.section === 'needs') return 'needs-input';
@@ -337,7 +339,14 @@
       </div>
     {/if}
 
-    {#if noticeActs.length || (post.kind === 'action' && !post.question && !post.surface && !post.replyable && !post.round)}
+    {#if post.errand}
+      <div class="actions">
+        <ErrandActs touch errand={post.errand} disabled={busy} open={(url) => openUrlOnPhone(hostLabelOf(post.hostKey), url)} done={() => store.errandDone(post)}
+          onerror={(m) => (errandRefused = m)} />
+      </div>
+      {#if errandRefused}<p class="error" role="alert">{errandRefused}</p>{/if}
+    {/if}
+    {#if noticeActs.length || (!post.errand && post.kind === 'action' && !post.question && !post.surface && !post.replyable && !post.round)}
       <div class="actions">
         {#each noticeActs as a (a.id)}
           <button type="button" class="act" disabled={busy || held} aria-busy={(busy && pressing === a.id) || undefined}

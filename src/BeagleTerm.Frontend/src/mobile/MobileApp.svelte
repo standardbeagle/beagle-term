@@ -56,6 +56,8 @@
   import { quickReplies } from './quick-replies.svelte';
   import { groupAt, type ProjectAt, type ProjectGroup } from './terminals-model';
   import ChatsView from './components/ChatsView.svelte';
+  import ErrandBar from '$lib/components/posts/ErrandBar.svelte';
+  import { openUrlOnPhone } from './open-link';
   import ChatView from './components/ChatView.svelte';
   import { createMobileChats, type MobileChats } from './chats.svelte';
   import { startInputMode, inputMode } from '$lib/stores/input-mode.svelte';
@@ -409,6 +411,14 @@
         d="M12 4a8 8 0 0 1 7.75 6h-2.1A6 6 0 1 0 18 14h2.05A8 8 0 1 1 12 4zm5 1h3v5h-5V8h1.9A6 6 0 0 0 12 6V4c2 0 3.8.7 5 1.9z"/></svg>
     </button>
   </header>
+  {#snippet waitsForYou()}
+    {#if store}
+      <ErrandBar touch errands={store.errands} now={store.now} open={(p, url) => openUrlOnPhone(hostLabelOf(p.hostKey), url)}
+        done={(p) => store!.errandDone(p)} dismiss={(p) => store!.errandDismiss(p)} snooze={(p, until) => store!.snooze(p, until)} />
+    {/if}
+  {/snippet}
+  <!-- An open terminal or chat covers this page, and has the line itself. -->
+  {#if !opened && !openedChat}{@render waitsForYou()}{/if}
   <!-- A terminal covers this screen and shows the line itself: twice, it would be read out twice. -->
   {#if !opened}<PhonePageLine />{/if}
   <main class="scroll" bind:this={scrollEl} use:pullToRefresh={{ onRefresh: refresh, onPull: (distance, phase) => (pull = { distance, phase }) }}>
@@ -555,7 +565,7 @@
 
   {#if chats && openedChat && transport && !opened}
     {#key openedChat.chatId}
-      <ChatView {transport} target={openedChat} onclose={() => chats?.close()}
+      <ChatView {transport} target={openedChat} above={waitsForYou} onclose={() => chats?.close()}
         where={chatWhere(openedChat.chatId)}
         onresume={scopes.includes('agents') ? () => chats!.resume(openedChat) : undefined}>
         {#snippet permission(p)}
@@ -567,7 +577,7 @@
 
   {#if store && opened && transport}
     {#key opened.processId}
-      <TerminalView {transport} {scopes} name={terminalName(opened)} onclose={() => store?.close()}
+      <TerminalView {transport} {scopes} above={waitsForYou} name={terminalName(opened)} onclose={() => store?.close()}
         target={{ processId: opened.processId, sessionManagerId: opened.via, agent: opened.agent }}
         takeLine={() => store?.run.takeLine(opened!.processId) ?? null} onunrun={(line) => store?.run.giveBack(line)}
         when={store.openedListed ? knownTime(opened) : null} now={store.now}

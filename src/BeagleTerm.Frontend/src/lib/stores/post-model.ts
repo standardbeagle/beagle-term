@@ -114,6 +114,18 @@ export const asSnoozed = <P extends Post>(p: P, until: string | null, at: string
   return { ...back, readAt: needsUser(back) || stillBroken(back) ? p.readAt : null };
 };
 
+/**
+ * What only the user can do, at a place outside BeagleTerm, while others wait for it (daemon `PostErrand`). `watched`: the place says
+ * itself when it is done; otherwise the user does. `said`: how it ended, in a few words.
+ */
+export interface PostErrand {
+  url: string;
+  state: 'waiting' | 'failed' | 'ran-out';
+  until: string | null;
+  watched: boolean;
+  said: string | null;
+}
+
 export interface Post {
   id: string;
   /** `host`: about the machine as a whole (its server, its disk), filed in the host's own queue. */
@@ -159,6 +171,8 @@ export interface Post {
   snoozedUntil: string | null;
   /** The user may put it off; false from a daemon that cannot. */
   snoozable: boolean;
+  /** Set on one that stands above everything until it is done. */
+  errand?: PostErrand;
   /** `said`: what came of the press, in the daemon's words, where it asked the question itself. */
   pressed: { actionId: string; at: string; said?: string } | null;
   /**
@@ -261,6 +275,15 @@ function parseSurface(v: unknown): PostSurface | null {
   };
 }
 
+function parseErrand(v: unknown): PostErrand | null {
+  const e = objOf(v);
+  if (!e || typeof e.url !== 'string' || !/^https:\/\//i.test(e.url)) return null;
+  return {
+    url: e.url, state: e.state === 'failed' || e.state === 'ran-out' ? e.state : 'waiting',
+    until: str(e.until), watched: e.watched === true, said: str(e.said)
+  };
+}
+
 /** A wire record made safe to hold, or null. */
 export function parsePost(raw: unknown, hostKey: string, sessionManagerId: string): Post | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -269,6 +292,7 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
   const from = (r.from && typeof r.from === 'object' ? r.from : {}) as Record<string, unknown>;
   const pressed = r.pressed && typeof r.pressed === 'object' ? (r.pressed as Record<string, unknown>) : null;
   const resolved = r.resolved && typeof r.resolved === 'object' ? (r.resolved as Record<string, unknown>) : null;
+  const errand = parseErrand(r.errand);
   return {
     id: r.id,
     scope: r.scope === 'host' ? 'host' : 'project',
@@ -307,6 +331,7 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     ...(typeof r.needsYou === 'boolean' ? { needsYou: r.needsYou } : {}),
     snoozedUntil: str(r.snoozedUntil),
     snoozable: r.snoozable === true,
+    ...(errand ? { errand } : {}),
     pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '', ...(str(pressed.said) ? { said: str(pressed.said)! } : {}) } : null,
     resolved: resolved && typeof resolved.reason === 'string'
       ? { reason: resolved.reason, at: str(resolved.at) ?? '', ...(clientKindOf(resolved.on) ? { on: clientKindOf(resolved.on)! } : {}) }
@@ -430,6 +455,15 @@ export const waitedForAs = (p: Post): string => p.title ?? p.surface?.id ?? p.su
  * still needing the user. Reading one takes it off them and deletes nothing: the rest are "Earlier", and so is one put off.
  */
 export const isCurrent = (p: Post): boolean => inQueue(p) && p.snoozedUntil === null && (p.readAt === null || needsUser(p));
+
+/** Whether it is still to be done elsewhere: it is not cleared or dismissed, only done or put off (the daemon's `PostStore.ErrandWaits`). */
+export const errandWaits = (p: Post): boolean =>
+  p.errand?.state === 'waiting' && inQueue(p) && p.state === 'open' && p.resolved === null;
+
+/** The errands that stand above everything, the one that waits longest first: put off they are gone, ended they say so until they are put away. */
+export const errandsUp = <P extends Post>(posts: readonly P[]): P[] =>
+  posts.filter((p) => p.errand && inQueue(p) && p.state === 'open' && p.resolved === null && p.snoozedUntil === null && (errandWaits(p) || !p.cleared))
+    .sort((a, b) => Date.parse(a.postedAt) - Date.parse(b.postedAt) || (a.id < b.id ? -1 : 1));
 
 /** What the user put off, the one that comes back first on top. */
 export const snoozedOf = <P extends Post>(posts: readonly P[]): P[] =>
