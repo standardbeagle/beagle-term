@@ -62,10 +62,10 @@ public sealed class ShutdownPlannerTests
         public void NotifyClients(string method, object payload) => Notified.Add((method, payload));
         public Task FinalStopAsync(string reason, CancellationToken ct) { FinalStops.Add(reason); return Task.CompletedTask; }
 
-        /// <summary>The services, which leave when this completes; how often they were asked, and told to go on.</summary>
+        /// <summary>Its services leave when this completes, and at once when it has none; how often they were asked, and told to go on.</summary>
         public TaskCompletionSource Services = new();
         public int AskedToLeave, Stayed;
-        public Task LeaveServicesAsync() { AskedToLeave++; return Services.Task; }
+        public Task LeaveServicesAsync() { AskedToLeave++; return Live.Any(t => t.Service) ? Services.Task : Task.CompletedTask; }
         public void StayServices() { Stayed++; Services = new(); }
         public void Service(string id, string state)
         {
