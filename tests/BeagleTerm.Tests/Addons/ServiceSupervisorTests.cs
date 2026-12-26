@@ -612,7 +612,7 @@ public sealed class ServiceSupervisorTests : IDisposable
         async Task<System.Text.Json.JsonElement> ListedAsync() => Assert.Single((await CallAsync(new ServiceRpcHandler(s), c, "service.list", new { }))
             .GetProperty("result").GetProperty("services").EnumerateArray());
 
-        Assert.Equal(System.Text.Json.JsonValueKind.Null, (await ListedAsync()).GetProperty("says").ValueKind);
+        Assert.False((await ListedAsync()).TryGetProperty("says", out _)); // a reply leaves out what is null
         _host.Words[id] = Word("idle", "waits for a review of PR 12");
         var listed = await ListedAsync();
         Assert.Equal("running", listed.GetProperty("state").GetString());
