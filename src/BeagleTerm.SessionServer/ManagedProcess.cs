@@ -493,6 +493,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (state == ActivityClassifier.NeedsInput) AnotherQuestionLocked();
             Volatile.Write(ref _handedState, state);
         }
+        (_askedBefore, _reportAsked) = (null, false);
         _activityChanges = new(_activityChanges.All + 1, _activityChanges.Stated + (stated ? 1 : 0));
         SignalActivityChange();
     }
@@ -865,6 +866,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // Output within this long of a report is the program drawing the very prompt it reported.
     private static readonly TimeSpan ReportGrace = TimeSpan.FromSeconds(1);
     private (string State, string? Evidence, DateTime At)? _reported;
+    // A report has asked since the state in force became needs-input; it may be settled by now (SettleReported) and the state the same.
+    private bool _reportAsked;
     // The last input that answered nothing (an arrow, a focus event). What the program prints right after it is that
     // key's effect — the choice redrawn one line down — not the program moving on from what it reported.
     // Being resumed counts as one too: what follows is the program drawing itself again.
@@ -895,10 +898,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         lock (_activityLock)
         {
             // The first one may only say what the screen has shown already; the same words with nothing printed since are the same question.
-            var asks = state == ActivityClassifier.NeedsInput && _reported is { State: ActivityClassifier.NeedsInput } had
-                && (had.Evidence != evidence || _pump.LastOutputAt > had.At);
+            var asks = state == ActivityClassifier.NeedsInput && (_reported is { State: ActivityClassifier.NeedsInput } had
+                ? had.Evidence != evidence || _pump.LastOutputAt > had.At : _reportAsked);
             _reported = (state, evidence, now);
             CountStatementLocked(now, asks: asks);
+            _reportAsked |= state == ActivityClassifier.NeedsInput && _handedState == state;
         }
         SignalActivityChange();
     }
@@ -906,6 +910,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // The agent's lifecycle, as its own hooks report it (AgentLifecycle): held until the next report, never
     // expired by output or input. Null until the agent reports one; then it is the authority on this terminal.
     private LifecycleReport? _lifecycle;
+
+    // The report that asked, once one that does not ask has replaced it while the state in force is needs-input still: the
+    // screen shows a dialog, or was not read since. Claude reports "working" between any two of its permission questions.
+    private LifecycleReport? _askedBefore;
+
+    /// <summary>The last report that asked of the question in force. Under <c>_activityLock</c>.</summary>
+    private LifecycleReport? LastAskLocked => _lifecycle is { State: ActivityClassifier.NeedsInput } ? _lifecycle : _askedBefore;
 
     /// <summary>
     /// The agent's lifecycle hook says where its turn is (<c>hook:Stop</c> → idle, <c>hook:UserPromptSubmit</c> →
@@ -922,8 +933,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         lock (_activityLock)
         {
-            var asks = state == ActivityClassifier.NeedsInput && _lifecycle is { State: ActivityClassifier.NeedsInput } had
-                && !RepeatsLocked(had, source, evidence);
+            var asks = state == ActivityClassifier.NeedsInput && LastAskLocked is { } had && !RepeatsLocked(had, source, evidence);
             if (ReportLifecycleLocked(state, source, evidence, now, fired, wakeUps, asked)) CountStatementLocked(now, asks: asks);
         }
         SignalActivityChange();
@@ -1002,6 +1012,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _lifecycle = had is not null && fired is { } f && f < had.Fired
             ? had with { Source = source, Evidence = evidence, Fired = f }
             : new LifecycleReport(state, source, evidence, now, InputCount, fired, Draft.AnswerSeq);
+        if (_lifecycle.State == ActivityClassifier.NeedsInput) _askedBefore = null;
+        else if (had is { State: ActivityClassifier.NeedsInput } && _handedState == had.State) _askedBefore = had;
         if (fired is { } at && (_turnFloor is not { } floor || at > floor)
             && !(state == ActivityClassifier.Idle && source == NotificationHookSource)) _turnFloor = at;
         // A Stop's account speaks for the rest it began, and only a Stop gives one: every Stop replaces it, with "did not
@@ -1994,7 +2006,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     // lifecycle statement, held until the next one rather than until the program next prints.
                     if (AgentLifecycle.StateOf(s.Value) is { } lifecycleState)
                     {
-                        asks = lifecycleState == ActivityClassifier.NeedsInput && _lifecycle is { State: ActivityClassifier.NeedsInput };
+                        asks = lifecycleState == ActivityClassifier.NeedsInput && LastAskLocked is not null;
                         ReportLifecycleLocked(lifecycleState, "hook:beagle-state", s.Evidence, DateTime.UtcNow);
                         statusChanged = true;
                     }
@@ -2583,13 +2595,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (answers is not { } name)
         {
             if (meant is null || typist is null) return WriteInputUnless(null, base64Data, fromUser, typist);
-            var began = System.Diagnostics.Stopwatch.GetTimestamp();
+            long? began = null;
             while (true)
             {
                 var outcome = WriteInputUnless(() => IsStillAt(meant, typist) ? null : InputOutcome.Refused(InputRefusalCodes.TypedElsewhere), base64Data, fromUser, typist);
                 if (outcome is not { Reason: InputOutcome.DraftPresent }) return outcome;
                 // Another input is under way, and what it leaves the program asking is known in a moment.
-                var left = OtherInputWait - System.Diagnostics.Stopwatch.GetElapsedTime(began);
+                // Counted from here: the wait for the terminal's input to be free is not part of it.
+                began ??= System.Diagnostics.Stopwatch.GetTimestamp();
+                var left = OtherInputWait - System.Diagnostics.Stopwatch.GetElapsedTime(began.Value);
                 if (left <= TimeSpan.Zero || !SpinWait.SpinUntil(() => Volatile.Read(ref _inputsUnderWay) == 0, left))
                     return InputOutcome.Refused(InputRefusalCodes.TypedElsewhere);
             }
