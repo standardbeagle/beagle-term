@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.NetworkInformation;
 using System.Text.Json;
 
 namespace BeagleTerm.App.RemoteAccess;
@@ -40,10 +42,13 @@ internal sealed class TailscaleCli
     public const int PagesPort = 8444;
 
     private readonly CommandRunner _run;
+    private readonly Func<IEnumerable<IPEndPoint>> _listeners;
     private readonly string _executable;
 
-    public TailscaleCli(CommandRunner? run = null, string? executable = null)
+    /// <param name="listeners">What listens on this computer; none with a <paramref name="run"/> of a test's own that does not say.</param>
+    public TailscaleCli(CommandRunner? run = null, string? executable = null, Func<IEnumerable<IPEndPoint>>? listeners = null)
     {
+        _listeners = listeners ?? (run is null ? () => IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners() : () => []);
         _run = run ?? RunProcessAsync;
         _executable = executable ?? (Environment.GetEnvironmentVariable(ExecutableEnvVar) is { Length: > 0 } env ? env : DefaultExecutable());
     }
@@ -98,12 +103,54 @@ internal sealed class TailscaleCli
     }
 
     /// <summary>
-    /// <c>tailscale serve --bg --https=8443 http://127.0.0.1:&lt;port&gt;</c>: publishes the loopback web host on
-    /// the tailnet with a real certificate. Only ever called from the user's click.
+    /// Publishes the loopback web host on the tailnet at <see cref="ServePort"/>, with a real certificate. Only ever called from the
+    /// user's click. Null when it is there, else what to tell the user. <c>tailscale serve</c> replaces what the port was used for
+    /// without asking, so a port that is used for anything else is refused first.
     /// </summary>
-    public Task<bool> ServeAsync(int port, CancellationToken ct) => ServeAsync(ServePort, port, ct);
+    /// <param name="dnsName">This machine's name, from <see cref="StatusAsync"/>.</param>
+    public async Task<string?> PublishAsync(string dnsName, int port, CancellationToken ct)
+    {
+        var said = await ServeStatusAsync(ct).ConfigureAwait(false);
+        switch (said is null ? TailscaleShare.Unknown : ParseShare(said, ServePort, port, $"{dnsName}:{ServePort}"))
+        {
+            case TailscaleShare.Ours: return null;
+            case TailscaleShare.Taken:
+                return $"Port {ServePort} of your tailnet address is already used for something else, so nothing was changed. \"tailscale serve status\" shows what it is.";
+            case TailscaleShare.Unknown: return "Tailscale did not say what it shares, so nothing was changed. Try again.";
+        }
+        if (IsListenedOnByAnother(said!, ServePort))
+            return $"Another program on this computer already uses port {ServePort} of your tailnet address, so nothing was changed.";
+        return await ServeAsync(ServePort, port, ct).ConfigureAwait(false) ? null
+            : "tailscale serve did not succeed. Check that HTTPS is enabled for your tailnet.";
+    }
 
-    /// <summary>The same for another HTTPS port of this machine.</summary>
+    private async Task<string?> ServeStatusAsync(CancellationToken ct) =>
+        await _run(_executable, ["serve", "status", "--json"], TimeSpan.FromSeconds(5), ct).ConfigureAwait(false) is { ExitCode: 0 } r ? r.Stdout : null;
+
+    /// <summary>
+    /// Whether a program has this port of the tailnet address for itself. <c>tailscale serve status</c> does not know of it, and a share
+    /// of the port would lead phones to that program. Tailscale listens there itself for a share it has, under an earlier name of this
+    /// computer too, so then nothing can be said.
+    /// </summary>
+    /// <param name="said">What <c>serve status --json</c> answered.</param>
+    private bool IsListenedOnByAnother(string said, int port)
+    {
+        if (ParseShare(said, port, port) != TailscaleShare.Free) return false;
+        try { return _listeners().Any(l => l.Port == port && IsTailnetAddress(l.Address)); }
+        catch (NetworkInformationException) { return false; }
+    }
+
+    /// <summary>100.64.0.0/10 or fd7a:115c:a1e0::/48, the addresses Tailscale gives.</summary>
+    private static bool IsTailnetAddress(IPAddress address)
+    {
+        var b = (address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address).GetAddressBytes();
+        return b.Length == 4 ? b[0] == 100 && (b[1] & 0xC0) == 64 : b.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0]);
+    }
+
+    /// <summary>
+    /// <c>tailscale serve --bg --https=&lt;httpsPort&gt; http://127.0.0.1:&lt;port&gt;</c>. It replaces what the port was used for: the
+    /// caller makes sure that it is free.
+    /// </summary>
     public async Task<bool> ServeAsync(int httpsPort, int port, CancellationToken ct)
     {
         if (port is <= 0 or > 65535) return false;
