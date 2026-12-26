@@ -7,8 +7,7 @@
 // (`a-silent-connection-is-left-alone`), and the place goes back only with the end (`a-place-goes-back-with-the-end`).
 // Progress: a missed end is no resting state, so the check fails when nothing leads out of it.
 //
-// The unprotected variant (unprotected/local-socket-end.kdl) has no look: statewalk check finds that the reader waits for
-// ever and the place stays taken.
+// Without the look (variant `unprotected`) statewalk check finds that the reader waits for ever and the place stays taken.
 //
 // Not here: bytes that arrive together with the look. The read that took them returns them (LocalSocketEndTests). The look can
 // then take the socket for ended although the other side is there: one read is started again, and no byte is lost.
@@ -68,3 +67,7 @@ machine "Place" {
 invariant "a-silent-connection-is-left-alone" "not (read is GivenUp and peer is There)"
 invariant "a-place-goes-back-with-the-end" "not (place is Free and not (read is Ended))"
 invariant "who-has-ended-holds-no-place" "not (place is Taken and read is Ended)"
+
+variant "unprotected" expect="deadlock" description="nobody looks, so a read that missed the end waits for ever" {
+    remove "Read.look"
+}
