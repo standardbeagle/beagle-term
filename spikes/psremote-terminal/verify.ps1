@@ -1,5 +1,5 @@
 # Stops the ticker, then compares every byte received with the remote ring, and looks for stalls in its own clock.
-param($r) $null=$r.TrySend('t',++$r.Seq,'Q',8000); for($i=0;$i -lt 200 -and -not $r.End;$i++){Start-Sleep -m 100}; $r.Log.Flush()
+param($r) $null=[Holder]::Key($r,'t','Q'); for($i=0;$i -lt 200 -and -not $r.End;$i++){Start-Sleep -m 100}; $r.Log.Flush()
 $remote=[IO.MemoryStream]::new(); $o=0L; while($true){ $x="$($r.RunRs("param(`$o) [BtTerm]::Get('t').Read(`$o,262144,100)",$o))"; if($x -notmatch '^\d'){break}; $b=[Convert]::FromBase64String($x.Split(' ')[1]); $remote.Write($b); $o+=$b.Length }
 $got=[byte[]]::new($r.Log.Length); $f=[IO.File]::Open($r.Log.Name,'Open','Read','ReadWrite'); $f.ReadExactly($got); $f.Dispose()
 $same=[Linq.Enumerable]::SequenceEqual([byte[]]$got,[byte[]]$remote.ToArray()); $text=[Text.Encoding]::UTF8.GetString($got)

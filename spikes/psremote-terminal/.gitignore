@@ -3,3 +3,10 @@ target.txt
 *.bin
 *.json
 proxy*.txt*
+*.pw
+*.out
+*.err
+*.ready
+*.back
+*.verified
+*.holder.txt
