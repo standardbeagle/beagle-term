@@ -603,7 +603,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     outcome = await ShutdownNegotiation.WaitUntilIdleAsync(
                         (m, a, t) => attached.SendRequestAsync(m, a, t), "replaced by a newer build", null, Log, cts.Token,
                         onDrain: DrainReporter(connectionKey, cts.Token), liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled,
-                        onPlan: id => _ownPlans[connectionKey] = id).ConfigureAwait(false);
+                        onPlan: id => _ownPlans[connectionKey] = id, askUnsaved: true).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
                 catch (Exception ex) { Log($"waiting for idle failed: {ex.Message}"); outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
@@ -641,7 +641,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 // that cannot warn is replaced as before. A cancelled shutdown keeps the server the user was told is older.
                 if (mode != ServerReplaceMode.Immediately
                     && !await ShutdownNegotiation.WaitForGoAheadAsync(attached, "replaced by a newer build", null, Log, CancellationToken.None,
-                        liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled, onPlan: id => _ownPlans[connectionKey] = id).ConfigureAwait(false))
+                        liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled, onPlan: id => _ownPlans[connectionKey] = id, resumes: true).ConfigureAwait(false))
                 {
                     ReportOlderServer(connectionKey, attached, actOnAnswer: false);
                     return;

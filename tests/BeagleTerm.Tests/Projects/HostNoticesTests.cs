@@ -203,6 +203,24 @@ public sealed class HostNoticesTests
         Assert.Empty(Open(store));
     }
 
+    /// <summary>A phone sees the question too. A press on an earlier one names an action that is gone.</summary>
+    [Fact]
+    public void APlanThatAsksAboutUnsavedText_NamesTheShells_AndAsks()
+    {
+        var store = new PostStore(null, _time);
+        var notices = new HostNotices(store, _time, "box");
+        UnsavedQuestion Question(long number) => new(number, [new ShutdownTerminal("p1", null, "bash", "idle", "~/work"), new ShutdownTerminal("p2", null, "pwsh", "idle")]);
+        ShutdownNotice Asks(long number) => new("sd-1", ShutdownPlanner.StatePending, ShutdownPlanner.ActionReplace, "newer build", Live: false, UntilIdle: true)
+            { Question = Question(number) };
+
+        notices.Shutdown(Asks(1));
+        notices.Shutdown(Asks(2));
+
+        var post = Assert.Single(Open(store));
+        Assert.Contains("bash in ~/work, pwsh", post.Body);
+        Assert.Equal([HostNotices.ActGoOn(Question(2)), HostNotices.ActCancel], post.Actions.Select(a => a.Id));
+    }
+
     [Fact]
     public void AShutdownNoticeAnEarlierDaemonLeft_IsTakenBackAtStart()
     {

@@ -148,9 +148,10 @@ internal static class HandoverPolicy
 
     private static readonly HashSet<string> Served = new(StringComparer.Ordinal)
     {
-        // The daemon's own, and the plan of a stop or replace, which is this daemon's.
+        // The daemon's own, and the plan of a stop or replace, which is this daemon's: a successor has never heard of its id. That
+        // holds for the answer to its question (GoOn) too. It can save for ten seconds first, and no hand-over waits for that.
         "health", "auth", "server.shutdown", SessionServer.UpgradeMethod, SessionServer.ClientSupersedeMethod, ServerCapabilities.Method,
-        Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod,
+        Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.GoOn, Shutdown.ShutdownRpcHandler.Cancel, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod,
         // What this connection has taken of a terminal's output: nothing to take back once the terminal has moved.
         "process.ackOutput",
         // Sessions, conversations and database connections: rebuilt, resumed or ended with this daemon, never handed over.

@@ -117,6 +117,7 @@ test('a localhost link of a terminal on another computer opens that computer’s
   const code = /#c=([0-9a-z]{26})$/.exec((await desktop.getByTestId('remote-pair-url').textContent())!.trim())?.[1];
   expect(code).toBeTruthy();
   const context = await browser.newContext({ ...devices['iPhone 13'], proxy: { server: network.proxy }, ignoreHTTPSErrors: true });
+  const paired = desktop.getByTestId('remote-device').filter({ hasText: 'iPhone' });
   try {
     const phone = await context.newPage();
     await phone.goto(`${network.app}/pair#c=${code}`);
@@ -124,7 +125,7 @@ test('a localhost link of a terminal on another computer opens that computer’s
     await desktop.getByTestId('web-device-allow').click({ timeout: 15_000 });
     await expect.poll(() => phone.url(), { timeout: 15_000 }).toBe(`${network.app}/m/`);
     await expect(phone.getByTestId('mobile-link')).toHaveAttribute('data-link', 'connected', { timeout: 60_000 });
-    await desktop.getByTestId('remote-device').filter({ hasText: 'iPhone' }).getByTestId('remote-full-terminal').check();
+    await paired.getByTestId('remote-full-terminal').check();
 
     await phone.getByTestId('mobile-tab-terminals').tap();
     const card = phone.locator(`[data-testid="mobile-terminal-card"][data-process-id$="${terminal}"]`);
@@ -139,11 +140,14 @@ test('a localhost link of a terminal on another computer opens that computer’s
     await open.tap();
     const page = await opening;
     await expect(page.locator('h1')).toHaveText(new RegExp(`^the page of .+-${token}$`), { timeout: 60_000 });
-    expect(page.url()).toBe(`${network.pages}/`);
+    expect(page.url()).toBe(`${network.pages[0]}/`);
     await expect(phone.getByTestId('phone-page-name')).toContainText(`localhost:${port} on `);
     await phone.screenshot({ path: testInfo.outputPath('phone-other-computer.png') });
     expect(askedHere, 'this computer’s own port was asked').toBe(0);
   } finally {
+    // The specs after this one share the list of paired devices. Not awaited for long: a failure above stays the one reported.
+    await paired.getByTestId('remote-revoke').click({ timeout: 5_000 }).catch(() => {});
+    await expect.soft(paired, 'the phone is still paired').toHaveCount(0);
     await context.close();
   }
 });
