@@ -3,11 +3,13 @@
  * This is the backend E2E already drives the desktop frontend against, so the mobile shell is tested against
  * the same daemon state the window sees. Never used by a built bundle (`chooseTransport`).
  */
+import { planAccess } from '$lib/stores/plan-access.svelte';
 import { downloadFromHost } from '$lib/utils/host-file-transfer';
 import type { SaveFile } from './device-download';
 import { wireTransport, type MobileTransport } from './transport';
 
 export function devTransport(): MobileTransport {
+  planAccess.unasked();
   return {
     ...wireTransport('dev', async (load) => {
       await load();
@@ -15,7 +17,11 @@ export function devTransport(): MobileTransport {
     }),
     // The dev server is the desktop's own backend: what a newly paired device gets (no Full terminal), plus what the
     // page's `?scopes=` names, so a test can show the controls a granted scope offers (there is no gate here to ask).
-    scopes: async () => [...DEV_SCOPES, ...devGrantedScopes(typeof location === 'undefined' ? '' : location.search)],
+    scopes: async () => {
+      const scopes = [...DEV_SCOPES, ...devGrantedScopes(typeof location === 'undefined' ? '' : location.search)];
+      planAccess.ofDevice(scopes.includes('agents'), scopes.includes('respond'));
+      return scopes;
+    },
     saveFile: devSaveFile
   };
 }

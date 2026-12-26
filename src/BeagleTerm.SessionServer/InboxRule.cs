@@ -114,6 +114,7 @@ internal static class InboxRule
         };
     }
 
-    /// <summary>An action whose press only the poster hears (<c>event</c>, <c>command:</c>, <c>open-panel:</c>); the window performs <c>open-file:</c> itself.</summary>
-    private static bool ReportsToPoster(PostAction a) => !a.Effect.StartsWith("open-file:", StringComparison.Ordinal);
+    /// <summary>An action whose press only the poster hears (<c>event</c>, <c>command:</c>, <c>open-panel:</c>); the window performs <c>open-file:</c> and <c>open-terminal:</c> itself.</summary>
+    private static bool ReportsToPoster(PostAction a) => !a.Effect.StartsWith("open-file:", StringComparison.Ordinal)
+        && !a.Effect.StartsWith(TerminalReference.Effect, StringComparison.Ordinal);
 }

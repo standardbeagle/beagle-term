@@ -45,7 +45,7 @@ func TestNoticeToolsAreListed(t *testing.T) {
 	for _, tool := range mcpTools() {
 		names[tool.Name] = true
 	}
-	for _, want := range []string{"notice_post", "notice_list", "notice_wait"} {
+	for _, want := range []string{"notice_post", "notice_list", "notice_wait", "notice_takeover"} {
 		if !names[want] {
 			t.Errorf("missing tool %s", want)
 		}

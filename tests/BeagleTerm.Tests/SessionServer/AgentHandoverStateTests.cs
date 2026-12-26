@@ -174,6 +174,16 @@ public class AgentHandoverStateTests
         Assert.Equal("done", turns.Snapshot().LastOutcome?.Outcome);
     }
 
+    /// <summary>A server that reads output again for the file only, and is upgraded before it is through, says how far its readers are.</summary>
+    [Fact]
+    public void WhatTheReadersKnowAhead_IsHandedOn()
+    {
+        var donor = NewProcess(new FeedablePipe(), hasScreen: false);
+        donor.RestorePipeState(new HandedPipeState { ReadThrough = 500 }, transcripts: null, claudeResume: null);
+
+        Assert.Equal(500, OverTheWire(donor.DescribePipeState()).ReadThrough);
+    }
+
     [Fact]
     public void AScreenTerminal_HasNoLineProtocolState()
     {

@@ -119,7 +119,10 @@ internal sealed class PostStore
     /// what takes one off. One that only informs goes when it is read. One that asks for an answer or an act stays, opened or not,
     /// until it is answered, pressed or dismissed, or the user says so (<see cref="Post.ClearedAt"/>); its terminal stays marked even then.
     /// </summary>
-    internal bool Cleared(Post n) => AwaitsAnswer(n) || AwaitsAct(n) ? n.ClearedAt is not null : n.ReadAt is not null;
+    internal bool Cleared(Post n) => AwaitsAnswer(n) || AwaitsAct(n) || StillBroken(n) ? n.ClearedAt is not null : n.ReadAt is not null;
+
+    /// <summary>An add-on that does not work: reading that mends nothing.</summary>
+    private static bool StillBroken(Post n) => n.InQueue && n.State == Post.Open && n.Resolved is null && HostNotices.IsAddonFault(n);
 
     /// <summary>
     /// A call to act that nobody has seen to: by what it says it asks, else by its kind. News that says its terminal is blocked asks
@@ -583,7 +586,7 @@ internal sealed class PostStore
         // Closed and read first, then read, then the rest; the oldest of each first.
         static int Rank(Post n) => n.ReadAt is null ? 2 : n.State != Post.Open || n.Resolved is not null || !n.InQueue ? 0 : 1;
         Post? Oldest(Func<Post, bool> scope) =>
-            _posts.Where(n => n.Id != adding.Id && !StillWaits(n) && scope(n)).OrderBy(Rank).ThenBy(n => n.UpdatedAt).FirstOrDefault();
+            _posts.Where(n => n.Id != adding.Id && !StillWaits(n) && !ConversationFollow.IsUndecided(n) && scope(n)).OrderBy(Rank).ThenBy(n => n.UpdatedAt).FirstOrDefault();
 
         while (_posts.Count(n => n.ProjectKey == adding.ProjectKey) > _maxPerProject
                && Oldest(n => n.ProjectKey == adding.ProjectKey) is { } v)
@@ -809,11 +812,23 @@ internal sealed class PostStore
         internal bool Any => Answers.Count + Open.Count > 0;
     }
 
+    /// <summary>Whether a post that still waits for the user leads them to <paramref name="processId"/>, whoever posted it (<see cref="Post.IsAbout"/>).</summary>
+    internal bool LeadsTo(string processId)
+    {
+        lock (_lock) return _posts.Any(p => InboxRule.IsOpen(p) && p.IsAbout(processId));
+    }
+
     /// <summary>What waits for <paramref name="processId"/>; null when it cannot be read now.</summary>
     internal Waiting? WaitingOf(string processId)
     {
         IReadOnlyList<Surfaces.SurfaceEvent>? answers = Answers.IsDurable ? Answers.Read(processId) : [];
         return answers is null ? null : new Waiting(answers, [.. OpenFrom(processId).Where(p => p.OfAgent)]);
+    }
+
+    /// <summary>Whether another process asked again, under its key, what <paramref name="processId"/> had asked: whoever resumes that agent is told so.</summary>
+    internal bool WasReplaced(string processId)
+    {
+        lock (_lock) return _posts.Exists(p => p.From.ProcessId != processId && p.AskedBefore?.Contains(processId) == true);
     }
 
     /// <summary>
@@ -852,6 +867,9 @@ internal sealed class PostStore
             // What another process asked again under its key: the agent that comes back to it is told so.
             changed.AddRange(_posts.Where(p => p.From.ProcessId != from && p.From.ProcessId != to && p.AskedBefore?.Contains(from) == true)
                 .Select(p => p with { AskedBefore = [.. p.AskedBefore!.Select(b => b == from ? to : b).Distinct()] }));
+            // Whoever posted it: what is about the terminal that ended is about the one its agent goes on in.
+            var about = _posts.Where(p => p.IsAbout(from) && changed.All(c => c.Id != p.Id)).ToList();
+            changed = [.. changed.Concat(about).Select(p => p.IsAbout(from) ? p.About(from, to, paneId) : p)];
             string[] except = [.. threads.Where(asked.Contains)];
             foreach (var thread in except)
                 ServerLog.Log($"post store: an answer in {from}/{thread} is not given to {to}, which asks something else there now (its post keeps the answer)");
@@ -927,7 +945,7 @@ internal sealed class PostStore
     /// Replaces an open post's surface content (the emitter redrew the question: a corrected title, an interview's
     /// "thinking…"), keeping everything else. Null when there is no such open post.
     /// </summary>
-    public Post? Refresh(string id, string? title, PostSurface surface)
+    public Post? Refresh(string id, string? title, PostSurface surface, PostTerminal? terminal = null)
     {
         Post updated;
         lock (_lock)
@@ -935,8 +953,9 @@ internal sealed class PostStore
             var at = _posts.FindIndex(n => n.Id == id);
             if (at < 0 || _posts[at].State != Post.Open) return null;
             var prior = _posts[at];
-            if (prior.Title == title && prior.Surface is { } s && s.Placement == surface.Placement && s.Shows(surface)) return prior;
-            updated = prior with { Title = title, Surface = surface, UpdatedAt = Now };
+            if (prior.Title == title && prior.Surface is { } s && s.Placement == surface.Placement && s.Shows(surface)
+                && prior.Terminal == terminal) return prior;
+            updated = prior with { Title = title, Surface = surface, Terminal = terminal, UpdatedAt = Now };
             _posts[at] = updated;
             DropUnusedPagesLocked();
         }
@@ -1136,6 +1155,8 @@ internal sealed class PostStore
         htmlPath = PagePathOf(n),
         actions = n.Actions.Where(a => Offers(n, a)).Select(a => new { id = a.Id, label = a.Label, effect = a.Effect }).ToArray(),
         from = new { processId = n.From.ProcessId, name = n.From.Name, agent = n.From.Agent, paneId = n.From.PaneId, owner = n.From.Owner?.Name },
+        // The terminal it is about, when its poster named one: "Go to terminal" goes there.
+        terminal = n.Terminal?.Wire(),
         createdAt = n.CreatedAt,
         updatedAt = n.UpdatedAt,
         // Changes only when it is posted (again): a client drops what was written for the one before.

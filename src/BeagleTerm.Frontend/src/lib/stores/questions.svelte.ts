@@ -1,6 +1,6 @@
 /**
  * What waits on the user: each daemon's own list, with what only this window sees (`utils/needs-you-list.ts`), the one list
- * behind the bar's count and the planning pages (`needs-you.svelte.ts`), and
+ * behind the bar's count, the Inbox and the planning pages (`needs-you.svelte.ts`), and
  * this window's ROUND through them: which one is on screen, which ones were skipped. The top bar's pill
  * shows the count and opens the queue; the queue pages through them and draws each with the renderer
  * its source already has. The notice column and the interview popup ask the same round what comes
@@ -15,6 +15,7 @@
  * graph, which must exist first).
  */
 import { untrack } from 'svelte';
+import { asksUser } from './post-model';
 import { notices } from './posts.svelte';
 import { reviews } from './reviews.svelte';
 import { inboxStore, waitingUnplaced } from './inbox.svelte';
@@ -22,6 +23,7 @@ import { interruptions } from './interruptions.svelte';
 import { railClock } from './rail.svelte';
 import { hostKeyOfRoute, hostLinks } from './host-links.svelte';
 import { needsYou } from './needs-you.svelte';
+import { clearedAsks } from './cleared-asks.svelte';
 import { createSource, REQUEST_TIMEOUT_MS } from './plan-source.svelte';
 import { processStore } from './process.svelte';
 import { tryRequest } from './rpc';
@@ -47,9 +49,10 @@ function hostOfTerminal(processId: string): string | null {
 function createQuestions() {
   const inbox = inboxStore();
   const held = $derived<QuestionItem[]>(questionsFrom({
-    posts: notices.questions,
+    posts: notices.all.filter(asksUser),
     surfaces: reviews.pending,
-    needs: inbox.lists.needs,
+    needs: inbox.seen.needs,
+    whyWaits: (id) => processActivity.telemetryCell(id)?.evidence,
     now: railClock.now
   }));
   /** How many asks went out. */
@@ -74,7 +77,8 @@ function createQuestions() {
   let lastSeen: Seen = NOTHING_SEEN;
   const seen = $derived((lastSeen = look(lastSeen, ids, asks)));
   const list = $derived(needsYouFrom({
-    hosts: ownOrRead(attention.hosts, needsYou.read), stopped, seen, posts: everyPost(), held, hostOf: hostOfTerminal, holds: (id) => processActivity.holds(id)
+    hosts: ownOrRead(attention.hosts, needsYou.read), stopped, seen, posts: everyPost(), held, hostOf: hostOfTerminal, holds: (id) => processActivity.holds(id),
+    isHidden: (key) => clearedAsks.has(key)
   }));
   const items = $derived(list.waits.map((w) => w.question));
   const keys = $derived(items.map((q) => q.key));

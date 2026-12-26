@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveFormats, useFormats } from './formats.svelte';
 import {
-  backlogLines, effectWords, finishWords, lateDetail, lateWords, likelyText, mergeAccounts, mergeMachines, mergeOverviews, mergePieces, piecesFrom, plannedWords, rangeText, silentHosts, sourcesOf, spanText,
+  backlogLines, effectWords, finishWords, lateDetail, lateWords, likelyText, mergeAccounts, mergeMachines, mergeOverviews, mergePieces, piecesFrom, plannedWords, rangeText, silentHosts, sourcesOf, spanText, summarySourceOf,
   stageWords, stepMarks, whenText
 } from './project-plan';
 import {
-  DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, PASSKEYS, SECOND, account, counts, finish, host, late, machine, piece, planned, previewOf, project, range, scenes, stage, waiting
+  DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, PASSKEYS, SECOND, SUGGESTS, account, counts, finish, host, late, machine, piece, planned, previewOf, project, range, scenes, stage, waiting
 } from '$lib/components/plan/plan-fixtures';
 import type { OverviewCounts, OverviewResult, ProjectOverview, WorkPiece, WorkStage } from '$lib/types/project-plan';
 
@@ -374,6 +374,8 @@ describe('late', () => {
   it('keeps a first commit that is still being read apart from no basis', () => {
     const none = finish({ state: 'no-basis', startedAt: null, halfBy: null, mostBy: null });
     const without = (missing: string) => piece('a', 'A', { finish: none, late: late({ state: 'no-basis', by: null, limitAt: null, samples: null, missing }) });
+    expect(lateDetail(without('merged-not-read'), NOW)?.text).toBe('Whether it is late cannot be said yet: no merged pull requests were read to compare with');
+    expect(finishWords(without('merged-not-read'), NOW)).toEqual({ main: 'No basis yet', basis: 'no merged pull requests were read to compare with', tone: 'quiet' });
     expect(lateDetail(without('start-not-read'), NOW)?.text).toBe('Whether it is late is not known yet: its first commit is still being read');
     expect(finishWords(without('start-not-read'), NOW)).toEqual({ main: 'Not read yet', basis: 'its first commit is still being read', tone: 'quiet' });
     expect(finishWords(without('start-unknown'), NOW).basis).toBe('its first commit is not known');
@@ -433,12 +435,36 @@ describe('the line of sources', () => {
   });
 });
 
+describe('the terminals and checks among the sources', () => {
+  const read = (ago: number) => ({ at: NOW - ago, error: null });
+
+  it('says its age as the other sources do', () => {
+    expect(summarySourceOf([read(3 * MIN), read(0)], null, NOW)).toEqual({ id: 'summary', label: 'Terminals and checks', state: 'ok', text: 'read 3 min ago' });
+    expect(summarySourceOf([read(20 * MIN)], null, NOW)?.state).toBe('old');
+    expect(summarySourceOf([], null, NOW)).toBeNull();
+  });
+
+  it('is old when a read failed, with why and when it was read last', () => {
+    expect(summarySourceOf([read(4 * MIN)], 'The computer did not answer in time.', NOW))
+      .toMatchObject({ state: 'old', text: 'The computer did not answer in time, last read 4 min ago' });
+    expect(summarySourceOf([read(0), { at: NOW - 4 * MIN, error: 'The connection was lost.' }], null, NOW))
+      .toMatchObject({ state: 'old', text: 'The connection was lost (1 of 2 computers), last read 4 min ago' });
+    expect(summarySourceOf([], 'The connection was lost.', NOW)).toMatchObject({ state: 'error', text: 'The connection was lost' });
+    expect(summarySourceOf([{ at: null, error: 'This host is too old', unsupported: true }], null, NOW)).toMatchObject({ state: 'off', text: 'This host is too old' });
+  });
+});
+
 describe('the goal of a piece two hosts have', () => {
   it('comes with its own choice, from a host where the user chose', () => {
     const at = (hostKey: string, o: Partial<WorkPiece>) => piecesFrom([{ ...PASSKEYS, goal: null, goalChoice: null, ...o }], { hostKey, hostLabel: hostKey });
     const goal = PASSKEYS.goal!;
-    expect(mergePieces([at('a', {}), at('b', { goal, goalChoice: 'v-2' })])).toMatchObject([{ goal, goalChoice: 'v-2' }]);
+    expect(mergePieces([at('a', {}), at('b', { goal, goalChoice: 'v-2' })])).toMatchObject([{ goal, goalChoice: 'v-2', goalHost: 'b' }]);
     // Taken off on the first host: its choice, without the goal the other still shows.
-    expect(mergePieces([at('a', { goalChoice: 'v-3' }), at('b', { goal, goalChoice: 'v-2' })])).toMatchObject([{ goal: null, goalChoice: 'v-3' }]);
+    expect(mergePieces([at('a', { goalChoice: 'v-3' }), at('b', { goal, goalChoice: 'v-2' })])).toMatchObject([{ goal: null, goalChoice: 'v-3', goalHost: 'a' }]);
+  });
+
+  it('keeps with each suggestion the host that can take it', () => {
+    const at = (hostKey: string, id: string) => piecesFrom([{ ...PASSKEYS, suggestions: [{ ...SUGGESTS, id }] }], { hostKey, hostLabel: hostKey });
+    expect(mergePieces([at('a', 'sg-1'), at('b', 'sg-2')])[0].suggestions).toMatchObject([{ id: 'sg-1', hostKey: 'a' }, { id: 'sg-2', hostKey: 'b' }]);
   });
 });

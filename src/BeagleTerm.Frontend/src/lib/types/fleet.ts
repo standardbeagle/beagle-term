@@ -74,6 +74,16 @@ export interface FleetCapacity {
   memMb?: number;
 }
 
+/** A run of a machine that does not answer, as its last report had it (FleetAwayRunWire). */
+export interface FleetAwayRun {
+  id: string;
+  state: 'running' | 'waiting';
+  kind: string;
+  name?: string;
+  repo?: string;
+  origin?: FleetOrigin;
+}
+
 export interface FleetMachine {
   name: string;
   role: FleetMachineRole | string;
@@ -123,6 +133,8 @@ export interface FleetMachine {
   alerts?: HostAlert[] | null;
   /** Its tman's "trust real use" switch (on | observe | off), as its queues report it; absent from an older tman. */
   trustMode?: string | null;
+  /** While it does not answer: what was started from here and ran or waited there when it last did. Absent when nothing was. */
+  away?: { lastSeenAt: FleetTime; runs: FleetAwayRun[]; omitted?: number };
 }
 
 /** One set of hardware and the tman surfaces on it (a WSL distro and the Windows beside it). */
@@ -482,7 +494,7 @@ export interface FleetRunHostStats {
   total: FleetRunDay;
 }
 
-export type FleetRunTrendVerdict = 'more-efficient' | 'less-efficient' | 'mixed' | 'steady' | 'not-enough-data';
+export type FleetRunTrendVerdict = 'more-efficient' | 'less-efficient' | 'mixed' | 'steady' | 'not-comparable' | 'not-enough-data';
 
 export interface FleetRunTrend {
   verdict: FleetRunTrendVerdict | string;

@@ -10,15 +10,20 @@
   import TimeLane from './TimeLane.svelte';
   import WhenDone from './WhenDone.svelte';
 
-  interface Props { piece: PlanPiece; axis: PlanAxis; now: number; open: boolean; manyHosts?: boolean; onOpen: () => void }
-  let { piece, axis, now, open, manyHosts = false, onOpen }: Props = $props();
+  interface Props {
+    piece: PlanPiece;
+    /** What it is part of, where the page does not say so already: its project, or its goal. */
+    under?: string | null;
+    axis: PlanAxis; now: number; open: boolean; manyHosts?: boolean; onOpen: () => void;
+  }
+  let { piece, under = null, axis, now, open, manyHosts = false, onOpen }: Props = $props();
 
   const who = $derived(pieceWho(piece, manyHosts));
   const late = $derived(lateWords(piece, now));
 </script>
 
 <button type="button" class="plan-row piece" aria-pressed={open} data-piece={piece.id} data-testid="plan-piece" onclick={onOpen}>
-  <span class="what"><span class="title" title={piece.title}>{piece.title}</span>{#if who}<span class="who">{who}</span>{/if}{#if late}<span class="late" data-tone="trouble" data-testid="plan-late">{[late.since, late.by, late.holds].filter(Boolean).join(', ')}</span>{/if}</span>
+  <span class="what"><span class="title" title={piece.title}>{piece.title}</span>{#if under}<span class="who" data-testid="piece-under">{under}</span>{/if}{#if who}<span class="who">{who}</span>{/if}{#if late}<span class="late" data-tone="trouble" data-testid="plan-late">{[late.since, late.by, late.holds].filter(Boolean).join(', ')}</span>{/if}</span>
   <span class="stage"><StageSquares stage={piece.stage} {now} /></span>
   <span class="lane"><TimeLane lane={pieceLane(piece, axis)} {axis} /></span>
   <span class="done"><WhenDone words={finishWords(piece, now)} /></span>

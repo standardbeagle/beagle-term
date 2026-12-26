@@ -137,8 +137,7 @@ typing. They are also listed in the F1 help under **Git panel**.
 
 In the status panel's **Branches** tab, **Preview rebase** on a branch opens the **rebase preview**: your
 branch as it is now on the left, and as it would be on top of that branch on the right. Nothing in the
-repository changes: no branch, no file and nothing you staged. The preview cannot apply the result yet; to
-do the rebase, use **Rebase onto** or `git rebase`.
+repository changes until you choose **Apply**: no branch, no file and nothing you staged.
 
 Above the two columns, the bar says:
 
@@ -189,6 +188,26 @@ host. It does not work for a branch with merge commits of its own, or with more 
 With git 2.49 or newer one git process does the whole branch; an older git on Windows can need several
 seconds for a long branch.
 
+### Apply it
+
+**Apply** makes the result real when the files stay as they are now, which is so for most tidying up: folding, new
+messages, a new order. Your branch moves to the new commits. No file on disk, nothing you staged and no uncommitted
+change is touched. **Where it started** leaves out the changes of the new base, so that Apply can do the rest.
+
+- Apply does exactly the result you see, or nothing. When the branch, the new base or the draft has changed in the
+  meantime, it says so and shows the new result.
+- The commits you had keep a name, a *restore point* (`refs/beagle/restore/…`), so git never cleans them up.
+  **Go back to the earlier commits** puts the branch back on them, as long as nothing was committed on top. The button
+  goes when you close the panel; the restore point stays, and `git for-each-ref refs/beagle/restore` lists them.
+- Each commit keeps its author and date. New commits are signed if `commit.gpgSign` is on. The hooks `pre-rebase`,
+  `commit-msg` (for messages you changed) and `post-rewrite` run (`post-rewrite` needs git 2.40).
+  Notes go along when `notes.rewriteRef` is set, as with `git rebase`.
+- A commit with text or a date that git would change on the way is not rewritten: Apply says so and does nothing.
+- Other branches on the commits that are replaced stay where they are.
+
+Apply is grey, with the reason beside it, when files would change, when there is a conflict, or when you are not on a
+branch. It works on Linux hosts, WSL and SSH included. On Windows and macOS use `git rebase` for now.
+
 ## Panels follow the repository
 
 An open panel refreshes itself when the repository changes, whatever made the change: the panel,
@@ -230,6 +249,8 @@ fetches its contents fresh:
 | Rebase preview | `git:historyPreview` | `onto` (nothing when the host picks the main branch) |
 | Edit the rebase preview | `git:historyEdit` | `version`, `name`, `steps`, `dropped`, `messages`, `branch` |
 | Go to a version of it | `git:historyGoTo` | `version`, `at`, `branch` |
+| Apply it | `git:historyApply` | `head`, `ontoHash`, `version`, `onto` |
+| Go back to a restore point | `git:historyGoBack` | `restorePoint`, `head` |
 
 A blame object that names no file can't be refilled, so it is not stored. A panel you
 disconnected comes back disconnected.

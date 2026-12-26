@@ -66,6 +66,9 @@ internal sealed class TypedEcho
     /// <summary>The field's text after the keys typed so far; null when that can't be told.</summary>
     private string? _expected;
     private bool _pasting, _acted;
+    /// <summary>The keys that wait were typed into an agent's box, and since when that box has not been on the screen.</summary>
+    private bool _intoBox;
+    private DateTime? _goneAt;
     /// <summary>The field as the shown keys left it.</summary>
     private string _shown = "";
 
@@ -117,6 +120,7 @@ internal sealed class TypedEcho
             _shown = Bare(_expected);
             _pasting = false;
             Follows = field is { Inside: false };
+            (_intoBox, _goneAt) = (field is { Box: true }, null);
             if (field is { Box: true, Text: "" } empty) _sign = InFront(empty);
         }
         _acted = false;
@@ -168,6 +172,11 @@ internal sealed class TypedEcho
         if (_keys.Count == 0)
         {
             Follows = field is { Inside: false };
+            return;
+        }
+        if (!echoed && BoxMayComeBack(field, unread, now))
+        {
+            Follows = false;
             return;
         }
         if (echoed || (field is null && unread is null or 0))
@@ -238,6 +247,29 @@ internal sealed class TypedEcho
         }
         while (_keys.Count > 0 && _keys[0].ChangesNothing && (unread is null || _keys[0].ReadAt is not null)) _keys.RemoveAt(0);
         if (_keys.Count == 0) AllShown(text, field);
+    }
+
+    /// <summary>
+    /// The box the keys were typed into is not on the screen. A program clears the screen and draws it again, and that output may
+    /// come in two parts: between them there is no box, and that says nothing about the keys. If it stays away, something
+    /// else has taken its place. A program that read late may well draw late too, and is given longer. An Enter or an Escape often
+    /// does put something else there: an unhurried program's answer to one is not waited for until a window calls it late.
+    /// </summary>
+    private bool BoxMayComeBack(TypingField? field, int? unread, DateTime now)
+    {
+        if (!_intoBox || field is { Box: true })
+        {
+            _goneAt = null;
+            return false;
+        }
+        if (unread == 0) foreach (var k in _keys) k.ReadAt ??= now;
+        else if (unread > 0) (_keys[^1].ReadAt, _keys[^1].DrewAt) = (null, null);
+        var gone = _goneAt ??= now;
+        var late = _keys[^1].ReadAt is { } read && read - _keys[^1].TypedAt > Prompt;
+        if (now - gone < (late ? Ignored : ActsPending ? SettlePrompt : Settle)) return true;
+        // Its box went away: it has drawn.
+        foreach (var k in _keys) if (unread is null || k.ReadAt is not null) k.DrewAt ??= gone;
+        return false;
     }
 
     /// <summary>

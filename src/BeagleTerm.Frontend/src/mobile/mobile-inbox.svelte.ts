@@ -22,7 +22,7 @@
  * The daemon owns every answer; nothing here is persisted. A reload (or a phone that slept) re-lists.
  */
 import { flushSync } from 'svelte';
-import { asks, asRead, parsePost, type Post, type PostAnswerInput } from '$lib/stores/post-model';
+import { asks, asRead, parseOver, type Post, type PostAnswerInput } from '$lib/stores/post-model';
 import { ACCEPTED_MS, acceptedWord } from '$lib/utils/post-answer';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
@@ -294,14 +294,16 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   const rowHostVia = (routing: string | null): RowHost =>
     routing && hosts.has(routing) ? { key: hosts.get(routing)!.key, via: routing } : THIS_COMPUTER;
 
-  function put(raw: unknown, sessionManagerId: string | null): void {
-    const p = parsePost(raw, hostKeyOf(sessionManagerId), sessionManagerId ?? '');
+  /** `before`: what was held of the post, where the list it stood in has been replaced. */
+  function put(raw: unknown, sessionManagerId: string | null, before: Record<string, Post> = posts): void {
+    const p = parseOver(raw, hostKeyOf(sessionManagerId), sessionManagerId ?? '', (id) => before[id]);
     if (!p) return;
     const prior = posts[p.id];
     // A late frame never undoes a newer one.
     if (prior && prior.updatedAt > p.updatedAt) return;
     // Posted again in place: what was typed was for the one before.
-    if (prior && prior.postedAt !== p.postedAt) setDraft(`post:${p.id}`, '');
+    const held = prior ?? before[p.id];
+    if (held && held.postedAt !== p.postedAt) setDraft(`post:${p.id}`, '');
     posts = { ...posts, [p.id]: p };
   }
 
@@ -364,9 +366,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     else feed.delete(host);
     // The host's set, replaced: a post missing from a fresh listing is gone.
     const kept: Record<string, Post> = {};
-    for (const [id, p] of Object.entries(posts)) if (p.hostKey !== host) kept[id] = p;
+    const before = posts;
+    for (const [id, p] of Object.entries(before)) if (p.hostKey !== host) kept[id] = p;
     posts = kept;
-    for (const raw of outcome.value.posts ?? []) put(raw, via);
+    for (const raw of outcome.value.posts ?? []) put(raw, via, before);
     listed = true;
     listError = null;
     flushSync();
@@ -809,6 +812,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       flushSync();
       return outcome.error.message;
     }
+    // A daemon that does not say `cleared` answers, and echoes, no more than that it was read.
+    if (payload.clear === true) markReadHere([p]);
     // The daemon answers with the post as it now stands; post:changed brings the same, whichever lands first.
     const updated = outcome.value.post ?? outcome.value.notice;
     if (updated) put(updated, p.sessionManagerId || null);
@@ -817,6 +822,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     flushSync();
     return null;
   }
+
+  /** Whether the post is still the one that was shown: posted again in place since, it is news. */
+  const isStillShown = (p: Post): boolean => !posts[p.id] || posts[p.id].postedAt === p.postedAt;
+  const stillShown = (shown: readonly Post[]): string[] => shown.filter(isStillShown).map((p) => p.id);
 
   /** The row of an accepted press leaves Needs you at once, so the page says what came of it for a moment. */
   function sayAccepted(p: Post, actionId: string, said: unknown): void {
@@ -831,10 +840,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   }
 
   /** A post has left the queue: what only informed is gone, what asked is kept closed (the host's frames confirm it). */
-  function dropDismissed(ids: readonly string[]): void {
+  function dropDismissed(shown: readonly Post[]): void {
     const at = new Date(clock()).toISOString();
     const next = { ...posts };
-    for (const id of ids) {
+    for (const id of stillShown(shown)) {
       setDraft(`post:${id}`, '');
       const p = next[id];
       if (!p) continue;
@@ -845,10 +854,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   }
 
   /** Cleared questions leave Needs you with their host's word; its post:changed brings the same. */
-  function markReadHere(ids: readonly string[]): void {
+  function markReadHere(shown: readonly Post[]): void {
     const at = new Date(clock()).toISOString();
     const next = { ...posts };
-    for (const id of ids) if (next[id]) next[id] = asRead(next[id], at, true);
+    for (const id of stillShown(shown)) if (next[id]) next[id] = asRead(next[id], at, true);
     posts = next;
   }
 
@@ -868,7 +877,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
    * row, with the refusal on it. Resolves to the first refusal in words, or null.
    */
   async function clear(rows: readonly InboxRow[]): Promise<string | null> {
-    const todo = rows.filter((r) => dismissible(r) && !rowStatus[r.key]?.busy);
+    // The host clears by id: a question asked anew while Undo was offered would go unseen with the one that was swiped away.
+    const todo = rows.filter((r) => dismissible(r) && !rowStatus[r.key]?.busy && (r.kind !== 'post' || isStillShown(r.post)));
     if (!todo.length) return null;
     for (const r of todo) setRow(r.key, { busy: true, error: null });
     flushSync();
@@ -909,10 +919,11 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         });
         if (stoppedStore) return;
         if (!outcome.ok) return settleRows(group, outcome.error.message);
-        if (method === 'post:read') markReadHere(ids);
+        const shown = group.map((r) => r.post);
+        if (method === 'post:read') markReadHere(shown);
         else {
           const gone = outcome.value?.ids;
-          dropDismissed(closed && Array.isArray(gone) ? ids.filter((id) => gone.includes(id)) : ids);
+          dropDismissed(closed && Array.isArray(gone) ? shown.filter((p) => gone.includes(p.id)) : shown);
         }
         // Refused, the terminal's wait stays, and gets its own row to clear.
         await Promise.all(waits.map(({ a, ask }) => setAttention(a, { clear: ask })));

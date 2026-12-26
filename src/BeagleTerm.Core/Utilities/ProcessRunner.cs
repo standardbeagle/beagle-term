@@ -28,7 +28,7 @@ public static class ProcessRunner
         public IReadOnlyDictionary<string, string>? Environment { get; init; }
         /// <summary>Redirect stdin and close it immediately, so a child that reads stdin sees EOF instead of inheriting the daemon's.</summary>
         public bool NullStandardInput { get; init; }
-        /// <summary>Text written to stdin, which is then closed. Takes precedence over <see cref="NullStandardInput"/>.</summary>
+        /// <summary>Text written to stdin as UTF-8, which is then closed. Takes precedence over <see cref="NullStandardInput"/>.</summary>
         public string? StandardInput { get; init; }
     }
 
@@ -131,6 +131,10 @@ public static class ProcessRunner
             psi.StandardOutputEncoding = options.OutputEncoding;
             psi.StandardErrorEncoding = options.OutputEncoding;
         }
+
+        // Windows would use the console's code page, which drops or replaces what it has no character for.
+        if (options.StandardInput is not null)
+            psi.StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
         if (options.Environment is not null)
             foreach (var (key, value) in options.Environment)

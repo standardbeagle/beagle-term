@@ -32,7 +32,7 @@ func objArg(a map[string]any, k string) (any, bool, error) {
 
 // surfaceParams copies the optional surface fields an agent passed into the RPC's params.
 func surfaceParams(a map[string]any, params map[string]any) error {
-	for _, k := range []string{"title", "placement", "state", "kind", "keep"} {
+	for _, k := range []string{"title", "placement", "state", "kind", "terminal", "keep"} {
 		if v := strArg(a, k); v != "" {
 			params[k] = v
 		}
@@ -57,7 +57,7 @@ func surfaceCall(s *mcpServer, a map[string]any, method string, params map[strin
 		if err != nil {
 			return "", errors.New(msgRefusalText(err))
 		}
-		return string(r), nil
+		return withTerminalNote(params, r), nil
 	})
 }
 
@@ -158,6 +158,7 @@ func postedSurfaceMCPTools() []mcpTool {
 				"kind":      str(surfaceKinds),
 				"title":     str("Shown in the surface's header."),
 				"placement": {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
+				"terminal":  str(aboutTerminal),
 				"data":      dataProp,
 				"actions":   actionsProp,
 				"keep":      keepProp,
@@ -185,6 +186,7 @@ func postedSurfaceMCPTools() []mcpTool {
 				"id":        str("The surface's id."),
 				"title":     str("New title."),
 				"placement": {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
+				"terminal":  str(aboutTerminal),
 				"state":     {"type": "string", "enum": []string{"fresh", "stale"}},
 				"data":      dataProp,
 				"actions":   actionsProp,
@@ -305,6 +307,7 @@ func postedSurfaceMCPTools() []mcpTool {
 				"actions":      actionsProp,
 				"keep":         keepProp,
 				"placement":    {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
+				"terminal":     str(aboutTerminal),
 				"comment":      {"type": "boolean", "description": "false: no field for the user's own words (default true). Only when you cannot use them."},
 				"wait_seconds": num("How long to wait for the answer (default 600)."),
 				"as":           asProp,
@@ -358,7 +361,8 @@ func askSurface(c caller, self, id string, params map[string]any, waitSeconds fl
 	if err != nil {
 		return "", err
 	}
-	if _, err := c.Call("surface.post", params); err != nil {
+	posted, err := c.Call("surface.post", params)
+	if err != nil {
 		return "", errors.New(msgRefusalText(err))
 	}
 	// Acknowledged with the wait below, so they cannot answer it, and only once the new question is up.
@@ -372,6 +376,9 @@ func askSurface(c caller, self, id string, params map[string]any, waitSeconds fl
 		return "", err
 	}
 	got.ackAll()
+	if terminalNotTaken(params, posted) {
+		return withTerminalNote(params, []byte(answer)), nil
+	}
 	return answer, nil
 }
 

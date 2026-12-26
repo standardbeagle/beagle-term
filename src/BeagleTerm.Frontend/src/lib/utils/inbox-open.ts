@@ -18,6 +18,8 @@ import { surfaces } from '$lib/stores/surfaces.svelte';
 import { interviewPopup, isInterview } from '$lib/stores/interview-popup.svelte';
 import { openReviewHome } from './review-homes';
 import type { InboxAct } from './inbox-items';
+import { desktopStore } from '$lib/stores/desktop.svelte';
+import { flashTerminal } from './flash-terminal';
 import { openNode, type ChatSelector } from './rail-open';
 import { workFocusOf } from './rail-nodes';
 import { hostReconnect } from './connection-summary';
@@ -27,6 +29,7 @@ import { openSurfacePost } from './post-open';
 import { clearAsk, ignoreTerminal } from '$lib/stores/ask-clear';
 import { clearedAsks } from '$lib/stores/cleared-asks.svelte';
 import { pressShowTerminal, showTerminal } from '$lib/stores/show-terminal';
+import { openWait } from '$lib/stores/plan-open';
 import { planView } from '$lib/stores/plan-view.svelte';
 
 export interface InboxActContext {
@@ -44,7 +47,7 @@ export interface InboxActContext {
 /** Whether the act moves the user to the work (and so should move focus there). */
 export function actGoes(act: InboxAct): boolean {
   return act.act === 'open' || act.act === 'go-terminal' || act.act === 'answer-in-chat' || act.act === 'open-review'
-    || act.act === 'show-terminal';
+    || act.act === 'show-terminal' || act.act === 'open-listed';
 }
 
 export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void {
@@ -55,6 +58,15 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       // An ended turn's row is read by being opened.
       if (act.act === 'open' && act.settles) turnOutcomes.settle(act.settles);
       openNode(act.ref, ctx.chats);
+      // The user may be there already, or it may have left meanwhile: the press is answered either way.
+      if (act.act === 'go-terminal' && act.ref.to === 'process') {
+        const { desktopId, processId } = act.ref;
+        if (!desktopStore.desktops.find((d) => d.id === desktopId)?.processes.some((p) => p.id === processId)) {
+          (ctx.notice ?? ctx.say)?.('That terminal is no longer on its desktop.');
+          return;
+        }
+        flashTerminal(act.ref);
+      }
       if (!ctx.stay) ctx.focusWork?.(workFocusOf(act.ref));
       return;
     case 'show-terminal': {
@@ -66,6 +78,7 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
         }
         // Also where the sidebar keeps the keyboard: a planning page would hide the terminal.
         planView.close();
+        flashTerminal(id);
         if (!ctx.stay) ctx.focusWork?.();
       });
       return;
@@ -159,6 +172,9 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       });
       return;
     }
+    case 'open-listed':
+      void openWait(act.wait).then((refused) => { if (refused) (ctx.notice ?? ctx.say)?.(refused); });
+      return;
     case 'clear-ask':
       void clearAsk(act.daemonProcessId, act.ask).then((refused) => { if (refused) (ctx.notice ?? ctx.say)?.(refused); });
       return;

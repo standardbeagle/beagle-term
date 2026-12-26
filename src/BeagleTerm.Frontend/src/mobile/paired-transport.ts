@@ -10,6 +10,7 @@
  * pairing screen.
  */
 import { currentSession, ensureDeviceSession, type SessionState as DeviceSession } from '$lib/web/device-auth';
+import { planAccess } from '$lib/stores/plan-access.svelte';
 import { downloadToDevice } from './device-download';
 import { wireTransport, type MobileTransport, type SessionState } from './transport';
 
@@ -31,6 +32,7 @@ export function gateOf(session: DeviceSession): 'connect' | 'wait' | 'stop' {
 }
 
 export function pairedTransport(ensure: () => Promise<DeviceSession> = () => ensureDeviceSession()): MobileTransport {
+  planAccess.unasked();
   const lost = new Set<(state: SessionState) => void>();
   const report = (session: DeviceSession) => {
     if (session === 'unpaired') for (const l of lost) l(sessionStateOf(session));
@@ -54,7 +56,9 @@ export function pairedTransport(ensure: () => Promise<DeviceSession> = () => ens
   return {
     ...base,
     async scopes() {
-      return (await currentSession())?.scopes ?? ['observe'];
+      const session = await currentSession();
+      if (session) planAccess.ofDevice(session.mayMovePlan === true, session.mayAnswerPrompt ?? null);
+      return session?.scopes ?? ['observe'];
     },
     saveFile: downloadToDevice,
     onSessionLost(handler) {

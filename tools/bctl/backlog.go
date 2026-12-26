@@ -20,7 +20,7 @@ import (
 // start the next one, and starts it on that host. This passes facts (a prompt, a cwd, a priority) and
 // prints what the daemon answers.
 
-const backlogUsage = `bctl backlog — queue agent sessions for a project; they start when there is room
+const backlogUsage = `bctl backlog — queue agent sessions for a project; they start when they are ready and there is room
 
   bctl backlog add [--project P] [--agent claude|agy] [--title T] [--cwd DIR]
                         [--priority urgent|high|normal|low] [--desktop D] [--cores N] [--mem MB]
@@ -59,6 +59,7 @@ const backlogUsage = `bctl backlog — queue agent sessions for a project; they 
   bctl backlog source remove ID
                                     Stop importing (its queued items leave the backlog; refused while
                                     one of them runs)
+` + backlogReadyUsage + `
 
 Every command takes --host and --json.`
 
@@ -190,8 +191,10 @@ type backlogItem struct {
 	ProcessID   *string `json:"processId"`
 	Activity    *string `json:"activity"`
 	// Slot is set while a running item's agent is not working: whether it still counts towards the running cap.
-	Slot     *backlogSlot `json:"slot"`
-	ExitCode *int         `json:"exitCode"`
+	Slot *backlogSlot `json:"slot"`
+	// Planning is absent on a host that starts items without a plan.
+	Planning *backlogPlanning `json:"planning"`
+	ExitCode *int             `json:"exitCode"`
 	Source   *struct {
 		Kind string  `json:"kind"`
 		Ref  *string `json:"ref"`
@@ -327,6 +330,9 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 			if note == "" {
 				note = deref(it.WaitingFor)
 			}
+			if it.State == "entered" {
+				note = it.Planning.note()
+			}
 			if it.Slot != nil && it.State == "running" {
 				note = it.Slot.note()
 			}
@@ -399,7 +405,8 @@ func filterFinished(raw json.RawMessage) json.RawMessage {
 
 func init() {
 	// --project left out: pause, resume and clear mean every project.
-	declareTargets("backlog", map[string]int{"remove": 1, "rm": 1, "move": 1, "retry": 1, "source": 2}, "--project")
+	declareTargets("backlog", map[string]int{"remove": 1, "rm": 1, "move": 1, "retry": 1, "source": 2,
+		"show": 1, "plan_now": 1, "set_plan": 1, "start": 1, "hold": 1, "release": 1, "done": 1}, "--project")
 }
 
 func cmdBacklog(args []string) {
@@ -494,7 +501,11 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 		_ = json.Unmarshal(raw, &r)
 		fmt.Fprintln(out, r.Item.ID)
 		line := fmt.Sprintf("%s: %s, %s", verb, r.Item.State, r.Item.Priority)
-		if w := deref(r.Item.WaitingText); w != "" {
+		w := deref(r.Item.WaitingText)
+		if r.Item.State == "entered" {
+			w = r.Item.Planning.note()
+		}
+		if w != "" {
 			line += " - " + w
 		}
 		if p := r.Item.ProjectName; p != "" {
@@ -750,6 +761,9 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 			return code
 		}
 		return item(raw, "queued again")
+	}
+	if code, ok := runBacklogReady(sub, flags, backlogReadyCall{call, item, fail, asJSON, env, out}); ok {
+		return code
 	}
 	return fail("unknown backlog command %q (bctl backlog --help)", sub)
 }

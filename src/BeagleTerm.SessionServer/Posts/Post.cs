@@ -5,7 +5,7 @@ using BeagleTerm.Capabilities;
 
 namespace BeagleTerm.SessionServer.Posts;
 
-/// <summary>A button on a post. <see cref="Effect"/>: <c>event</c>, <c>open-panel:&lt;id&gt;</c>, <c>open-file:&lt;path&gt;[:&lt;line&gt;]</c>, <c>command:&lt;line&gt;</c>.</summary>
+/// <summary>A button on a post. <see cref="Effect"/>: <c>event</c>, <c>open-panel:&lt;id&gt;</c>, <c>open-file:&lt;path&gt;[:&lt;line&gt;]</c>, <c>open-terminal:&lt;process id&gt;</c>, <c>command:&lt;line&gt;</c>.</summary>
 internal sealed record PostAction(string Id, string Label, string Effect);
 
 /// <summary>
@@ -13,6 +13,16 @@ internal sealed record PostAction(string Id, string Label, string Effect);
 /// secret, for a program that is another process next time.
 /// </summary>
 internal sealed record PostFrom(string? ProcessId, string? Name, string? Agent, string? PaneId = null, NoticeOwner? Owner = null);
+
+/// <summary>
+/// The terminal a post is about, when that is not the one that posted it: where "Go to terminal" goes, and the name its label
+/// says. <see cref="Host"/> is another host's owner key, as a window reported it; null for this host. Checked when it is
+/// posted (<see cref="TerminalReference"/>); it may have ended since, which the window says.
+/// </summary>
+internal sealed record PostTerminal(string ProcessId, string Name, string? PaneId = null, string? Host = null)
+{
+    internal object Wire() => new { processId = ProcessId, name = Name, paneId = PaneId, host = Host };
+}
 
 /// <summary>
 /// The user pressed one of a post's actions. <see cref="Said"/>: what came of it, in words for the user, where the daemon asked the
@@ -159,6 +169,20 @@ internal sealed record Post(
     /// </summary>
     public DateTime? PostedAt { get; init; } = PostedAt;
 
+    /// <summary>The terminal it is about, when its poster named one; null: the poster's own.</summary>
+    public PostTerminal? Terminal { get; init; }
+
+    /// <summary>Whether it leads the user to <paramref name="processId"/>: as the terminal it is about, or by a button.</summary>
+    internal bool IsAbout(string processId) =>
+        Terminal?.ProcessId == processId || Actions.Any(a => a.Effect == TerminalReference.Effect + processId);
+
+    /// <summary>It leads to <paramref name="to"/>, where the agent of <paramref name="from"/> goes on.</summary>
+    internal Post About(string from, string to, string? paneId) => this with
+    {
+        Terminal = Terminal?.ProcessId == from ? Terminal with { ProcessId = to, PaneId = paneId } : Terminal,
+        Actions = [.. Actions.Select(a => a.Effect == TerminalReference.Effect + from ? a with { Effect = TerminalReference.Effect + to } : a)],
+    };
+
     /// <summary><see cref="Scope"/>: about the host as a whole (a server, a disk), not one project. Filed under <see cref="HostProjectKey"/>.</summary>
     internal const string HostScope = "host";
 
@@ -211,6 +235,7 @@ internal sealed record Post(
         string Said(Post p) => JsonSerializer.Serialize(p with
         {
             From = asked.From, ReadAt = null, ClearedAt = null, UpdatedAt = default, PostedAt = null, Pressed = null, Resolved = null, DismissedAt = null,
+            Terminal = null, Actions = [.. p.Actions.Select(a => a.Effect.StartsWith(TerminalReference.Effect, StringComparison.Ordinal) ? a with { Effect = TerminalReference.Effect } : a)],
             Answer = null, Cwd = null, Repo = null, Routing = null, AskedBefore = null,
             Surface = p.Surface is null ? null : p.Surface with { Placement = "" },
             Round = p.Round is null ? null : p.Round with

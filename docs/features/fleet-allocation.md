@@ -67,6 +67,21 @@ Linux mode) is off in the other mode. When it does not answer, the host's always
 is not dialled, counts as using nothing, and its host's line stays what its other surfaces make it. Nobody able to say leaves it
 `unreachable`. Rules: [fleet-machine-contact](../states/fleet-machine-contact.md).
 
+**The runs of a machine that does not answer** (`FleetAwayRuns`). Its last runs leave the allocations with its queue: over-use,
+budgets, counts and start-now would take them for live. What was started from here (a traced origin, or its agent's own session; a
+name alone does not count) stays beside the machine as `machines[].away` (`lastSeenAt`, `runs`, at most 100, and `omitted`), and the panel
+and `bctl fleet top` say "waiting for buildhost3, last seen 7:12 AM" or "was running on buildhost3, last seen 7:12 AM". Silence is no loss,
+and after one lost answer (`stale`) the last report stays on show. When the machine answers again and its run list was read, each run that
+is no longer listed is looked up (`tman status <id> --json`), after one lost answer too: a machine can restart within it. For ten
+minutes after an interruption a run that came through it is looked up when it goes, because a machine that is back can still list what the
+interruption ended. A restart so quick that no answer is lost is not noticed. The user is told
+only when tman's record says the run was taken away, in one notice for the machine, once: its processes were gone and nobody had read their
+exit (a restart), tman had to end it because what ran it was gone, or it was still waiting when its caller was gone. A run ended by a signal
+(a shutdown, or the connection it was started over closing) counts as lost only after a real silence; after one lost answer it is more likely
+somebody's stop. A normal end says nothing, and neither does a run without a record: tman keeps a lost run's for a day and a summary of every
+run for a week, so a missing one proves nothing. The daemon remembers all this only while it runs: after a
+restart or a live upgrade, the runs of a machine that is silent then are not shown, and no loss is told. Rules: [away-run](../states/away-run.md).
+
 **A budget of nothing says who has it** (`noCoresWhy`). A surface's budget is what its sibling leaves of the machine, so a healthy
 Windows box beside a busy distro reads `0/0`; the panel and `bctl fleet top` name the side that has the cores.
 Its bookings and other work can add up to more than the hardware: then it has all of them, never 10 of 8. Every budget is the one of
@@ -164,8 +179,9 @@ against capacity). `program` is a program NAME, never its arguments (they can ca
 
 **Free disk per machine** (`volumes`, `alerts`; `Fleet/FleetDisk.cs`). tman's queue report has no disk figure,
 so the poller reads the filesystem holding the machine's home (where builds and worktrees live) itself, every
-2 minutes (`FleetMachinePoller.DiskEvery`): this host through `DriveInfo`, a POSIX machine (ssh, a WSL distro)
-with one bounded `df -Pk "$HOME"` through its tman transport's shell, and a Windows machine reached over ssh
+2 minutes (`FleetMachinePoller.DiskEvery`): a POSIX machine (this host, ssh, a WSL distro) with one bounded script of
+`df` through its tman transport's shell, which also reads how many files can still be made and the same two for the temporary
+folder; a Windows host this daemon runs on through `DriveInfo` (its home's drive, space only), and a Windows machine reached over ssh
 with one PowerShell line for the drive of the user's profile, every 10 minutes (`WindowsDiskEvery`),
 over a connection of its own and after the poll is out, so a slow PowerShell costs the polls nothing (the next one shows it).
 A read that keeps failing is tried after 2, 4 and 8 minutes, then as often as a good one. `volumes`
@@ -177,6 +193,16 @@ panel draws it on the machine's line (`/ 675 MB free` and the ◧ icon); where B
 measures the same host, its fuller `volumes` replace the fleet's figure and its verdict replaces the fleet's
 disk alert. `bctl fleet status` and `fleet top` print it per machine (`unknown` where it is absent) with
 the daemon's warnings.
+
+**A disk that is almost full** (`Fleet/FleetDiskNotices.cs`). When the filesystem of a machine's home or of its temporary folder
+is at the error level (under 3% or 5 GB; for a folder kept in memory, and for the number of files, under 3% alone) and
+stays there for 3 minutes and two readings (a Windows machine over ssh is read every 10 minutes), the aggregating daemon tells the user, in the Inbox: what is short, how much is left, the largest files
+and folders there (`du`, read once, at the lowest priority, at most a minute; else "not known") and what can be done. One notice per
+machine, about everything that is short there, the home first. What it says goes by itself when there is room to spare: when the disk would
+not be short with two thirds of what is free. Read or dismissed, that does not come back before then; something else that runs short
+is said. A live upgrade or a restart does not hand the notice over, nor that it was read: what is still short is said again after 3 minutes.
+A machine that does not answer says nothing about its disk, nor does a reading that lacks the temporary folder or the number of files about
+those, so what was said stays as it is and nothing is raised. Files a filesystem does not count (btrfs), and macOS's, are not judged. Nothing is ever deleted. States: [disk-notice](../states/disk-notice.md).
 
 `actions` (`cancel`, `unreserve`) is what the asker may do, from the daemon's rules: the window may
 cancel anything; a terminal may act on what it owns (what it or a process it provably started runs). A lease's
@@ -367,8 +393,10 @@ classified runs, cancelled ones included; `verdicts` are the work's result; `fai
 `unclassifiedFailures`, for older readers; the two `bookedOver…` ratios are booked over used, 1 = exact) (`usedCores` = cpu-hours over the hours of the day so far; `utilisation` = that
 over the host's cores, the largest any of its machines reported); `trend {verdict, windowDays,
 runsPerDayBefore/Recent, cpuHoursPerDayBefore/Recent, waitP90Before/Recent}` — the later half of the
-complete days against the earlier: `more-efficient` (more work at the same or lower p90 wait, or the
-same work at a clearly lower one), `less-efficient`, `mixed`, `steady`, or `not-enough-data`; and
+complete days against the earlier: `more-efficient` (more work without a clearly longer p90 wait, or the
+same work at a clearly shorter one; clearly is over 10% and 30 s), `less-efficient` (a clearly longer wait without
+more work), `mixed`, `steady` (no more work, about the same wait), `not-comparable` (older hours may count containers'
+holds as runs that never waited, and the verdict would differ without them), or `not-enough-data`; and
 `collection [{machine, collectedAt, attemptedAt, error, counted, behind}]`, when each machine of the inventory was last
 read; `behind` when that was over 30 minutes ago or never, so its latest work may be missing. Both views name those
 machines above the figures.
@@ -771,7 +799,12 @@ grant for the run its page named and asks once more with `grant`, which the daem
 -` on stdin. A grant is for one run on one machine, once, within a minute (`WindowGrantKey`; the format is tman's
 `WindowGrant`). It is never an argument, never logged and never forwarded between daemons. The private key is sealed
 in the instance's data directory (`window-key/`) under the platform's key store; `window-key/window-grant.pub` is the
-line each machine needs in `~/.tman/window-keys`. Only the desktop window on Windows signs
+line each machine needs in `~/.tman/window-keys`. The window offers it to every other host it is connected to
+(`fleet.windowKey {publicKey}` → `{state}`, window only), whose daemon puts it in when tman is set up there and has no
+key file yet (`added`). A file that is there is never changed: it has the key (`present`), or the window tells the user
+that the host trusts another window's (`other`), that others may write the file, which tman then ignores
+(`not-private`), or that no key in it can be used (`unusable`). To change the key, remove the file on that host and connect again. The window's own computer is not
+offered one. Only the desktop window on Windows signs
 in this version (`MessageRouterOptions.SignsWindowGrants`). The dev server, the web host and a window without a readable
 key ask unsigned.
 

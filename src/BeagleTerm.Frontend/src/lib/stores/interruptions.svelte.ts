@@ -13,6 +13,7 @@
  */
 
 import { hostLabelOf } from '$lib/utils/host-name';
+import { describeGone, reopenedNote, type GoneWork, type ReopenedNote } from '$lib/utils/gone-work';
 import type { RestartChoice, RestartResult, ResumeCommand, ReturnsBy } from '$lib/utils/process-resume';
 import { resumeRecords, type ResumeTarget } from '$lib/stores/resume-records';
 import { flushSync } from 'svelte';
@@ -166,6 +167,8 @@ export interface Interruption {
    * reporter reads the daemon's answer; this store only acts on it. No answer is no permission.
    */
   autoRestart?: (sessionId: string) => ReturnsBy | null;
+  /** The session ended with the computer: what the daemon knows of it. */
+  gone?: (sessionId: string) => GoneWork | undefined;
   at: Date;
 }
 
@@ -235,6 +238,12 @@ export function describeInterruption(i: Interruption): string {
     }
     return `${n} ${noun} may still be running, but ${REASON_TEXT[i.reason]}.`;
   }
+  const gone = i.gone?.(i.sessionIds[0]);
+  if (gone && n === 1) return describeGone(gone, hostKeyOfSessionManager(i.sessionManagerId));
+  if (gone) {
+    const how = gone.cause === 'machine' ? 'restarted' : 'restarted or you signed out';
+    return `${n} terminals ended when the computer they ran on ${how}. Each one says how to get it back.`;
+  }
   if (i.lostWith) return `${n} ${noun} ended because ${LOST_WITH_TEXT[i.lostWith]}.`;
   return `${n} ${noun} could not be reattached because ${REASON_TEXT[i.reason]}.`;
 }
@@ -302,6 +311,8 @@ export interface ReportInput {
   resumeTarget?: (sessionId: string) => ResumeTarget | undefined;
   /** How the daemon said it comes back by itself (see `Interruption.autoRestart`). */
   autoRestart?: (sessionId: string) => ReturnsBy | null;
+  /** It ended with the computer (see `Interruption.gone`). */
+  gone?: (sessionId: string) => GoneWork | undefined;
   /**
    * Try `retry` quietly before showing anything ({@link QUIET_RETRY_DELAYS_MS}). Honoured only
    * for `unverified` with a retry: every other reason is a verdict, not a blip.
@@ -405,7 +416,7 @@ function createInterruptionStore() {
   };
 
   /** What a successful auto-restart settles, like the marker's own Restart (removes the tombstone). */
-  let settleLost: (sessionId: string, cameBackAs?: string, by?: ReturnsBy) => void = (sessionId) => store.dismissSession(sessionId);
+  let settleLost: (sessionId: string, cameBackAs?: string, by?: ReturnsBy, reopened?: ReopenedNote) => void = (sessionId) => store.dismissSession(sessionId);
 
   /** How `sessionId` comes back with nobody asking, or null. A conversation only from its resume record. */
   function comesBackBy(entry: Interruption, sessionId: string): ReturnsBy | null {
@@ -428,7 +439,8 @@ function createInterruptionStore() {
           // The new block says how it came back: its conversation goes on, or it started again.
           if (result.ok) {
             console.info(`[interruptions] restarted ${sessionId} by itself after the server ${expected ? 'replace' : 'restart'}`);
-            settleLost(sessionId, result.executionId, by);
+            const gone = entry.gone?.(sessionId);
+            settleLost(sessionId, result.executionId, by, gone && reopenedNote(gone, host === entry.sessionManagerId ? undefined : host));
           } else {
             console.info(`[interruptions] ${sessionId} not restarted by itself: ${result.message}`);
             refused.push(result.message);
@@ -476,12 +488,14 @@ function createInterruptionStore() {
         }
         if (refusedIds.length > 0) {
           // The tombstone stays, with its Restart, and says an automatic one was tried and why it did not happen.
-          const tried = `an automatic restart was tried: ${refused[0]}`;
+          const gone = entry.gone?.(refusedIds[0]) !== undefined;
+          const tried = gone ? `It was not reopened: ${refused[0]}` : `an automatic restart was tried: ${refused[0]}`;
           interruptions = interruptions.map((i) => (i.id === entry.id
             ? { ...i, detail: i.detail ? `${i.detail}; ${tried}` : tried }
             : i));
         }
-        if (refused.length > 0) {
+        // A shell that was not reopened after a restart of the computer says why in its own pane.
+        if (refused.length > 0 && !refusedIds.some((id) => entry.gone?.(id))) {
           // One toast for the whole replace, however many hosts it covered; each host is a
           // failure line of its own, with "Go to" its pane.
           notificationStore.showToast(
@@ -586,6 +600,7 @@ function createInterruptionStore() {
         resume: input.resume,
         resumeTarget: input.resumeTarget,
         autoRestart: input.autoRestart,
+        gone: input.gone,
         at: new Date()
       };
 
@@ -753,7 +768,7 @@ function createInterruptionStore() {
      * actions (they own the tombstone block, which this store cannot reach). Defaults to dismissing
      * the marker alone.
      */
-    setLostSessionSettler(fn: (sessionId: string, cameBackAs?: string, by?: ReturnsBy) => void) {
+    setLostSessionSettler(fn: (sessionId: string, cameBackAs?: string, by?: ReturnsBy, reopened?: ReopenedNote) => void) {
       settleLost = fn;
     },
 

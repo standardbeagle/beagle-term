@@ -54,6 +54,15 @@ export interface ProjectGroup {
   waiting: number;
 }
 
+/** One project on one host, as that host keys it. */
+export interface ProjectAt { hostKey: string; key: string; name: string }
+
+/** Its group as the lists have it, else one with nothing running in it, so that its sheet can be opened all the same. */
+export function groupAt(hosts: readonly HostGroup[], at: ProjectAt, via: string | null): ProjectGroup {
+  const id = `${at.hostKey}|${at.key}`;
+  return hosts.find((h) => h.hostKey === at.hostKey)?.projects.find((g) => g.id === id) ?? { ...at, id, via, cards: [], waiting: 0 };
+}
+
 export interface HostGroup {
   hostKey: string;
   via: string | null;

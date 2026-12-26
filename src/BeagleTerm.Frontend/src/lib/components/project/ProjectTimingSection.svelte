@@ -44,9 +44,9 @@
       {#if observed > 0}
         <span class="bar" role="img"
           aria-label="Working {shares.working}%, waiting on you {shares.needsInput}%, idle {shares.idle}%">
-          <span class="seg working" style="flex-grow: {shares.working}"></span>
-          <span class="seg needs-input" style="flex-grow: {shares.needsInput}"></span>
-          <span class="seg idle" style="flex-grow: {shares.idle}"></span>
+          <span class="seg working" style:flex-grow={shares.working}></span>
+          <span class="seg needs-input" style:flex-grow={shares.needsInput}></span>
+          <span class="seg idle" style:flex-grow={shares.idle}></span>
         </span>
         <span class="legend">
           working {durationText(t.workingMs)} · waiting {durationText(t.needsInputMs)} · idle {durationText(t.idleMs)}

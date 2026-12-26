@@ -300,6 +300,8 @@ internal static class DispatchOrdering
             "fleet.retry", "fleet.stats");
         // One bounded read of this host's tman, shared by whoever asks at once.
         Add(Unordered, "fleet.hostRead");
+        // One small file, made under its name or not at all: whichever offer comes first has it.
+        Add(Unordered, "fleet.windowKey");
         // An agent's answer to an over-use incident: one field set under the check's own lock. The queue
         // controls (start-now, prio) are one tman call on another machine each: no stream of ours to order.
         Add(Unordered, "fleet.overuseReply", "fleet.startNow", "fleet.prio");
@@ -379,7 +381,8 @@ internal static class DispatchOrdering
         Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");
         // backlog.*: the service locks for itself and a start runs on its own loop, never on the request. No stream.
         Add(Unordered, "backlog.add", "backlog.list", "backlog.plan", "backlog.remove", "backlog.reorder", "backlog.update",
-            "backlog.pause", "backlog.resume", "backlog.retry", "backlog.clear", "backlog.choseHost",
+            "backlog.pause", "backlog.resume", "backlog.retry", "backlog.clear", "backlog.choseHost", "backlog.fit",
+            "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings",
             "backlog.sources", "backlog.addSource", "backlog.removeSource");
         // project.summary reads stores that lock for themselves; turn.report writes the turn ledger, which does too.
         Add(Unordered, "project.summary", "turn.report");
@@ -387,6 +390,9 @@ internal static class DispatchOrdering
         Add(Unordered, "project.work");
         Add(Unordered, "project.attention");
         Add(Unordered, "project.overview");
+        // The user's goals. What they click holds in the order they clicked it; a suggestion waits for git and is judged by the store.
+        Add(Unordered, "project.goals", "goal.records", "goal.history", "goal.suggest");
+        Add((_, _) => "goals", "goal.create", "goal.edit", "goal.delete", "goal.restore", "goal.link", "goal.unlink", "goal.merge", "goal.take", "goal.refuse");
         // machines.outlook reads a snapshot, or measures this computer. No stream.
         Add(Unordered, "machines.outlook");
         // accounts.outlook waits for one shared read of the providers, under its own lock. No stream.
@@ -394,7 +400,7 @@ internal static class DispatchOrdering
         // notice.* / post.* (one handler): the store locks for itself; a wait holds its reply for a press, so it must not
         // stand in front of anything. No stream.
         Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.dismiss",
-            "notice.action", "notice.answer", "notice.withdraw", "notice.waitAction", "notice.owner",
+            "notice.action", "notice.answer", "notice.withdraw", "notice.waitAction", "notice.owner", "notice.takeOver",
             "post.post", "post.list", "post.get", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw", "post.wait",
             "post.roundDiff");
         Add(Unordered, "msg.directory", "msg.recv", "msg.waiting", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");
@@ -487,7 +493,8 @@ internal static class DispatchOrdering
             G.Rebase, G.RebaseContinue, G.RebaseAbort, G.RebaseSkip, G.RebaseEditTodo,
             G.CherryPick, G.CherryPickAbort, G.CherryPickContinue,
             G.ResolveFile, G.CheckoutConflict,
-            G.WorktreeAdd, G.WorktreeRemove, G.BranchCreate, G.BranchDelete);
+            G.WorktreeAdd, G.WorktreeRemove, G.BranchCreate, G.BranchDelete,
+            G.HistoryApply, G.HistoryGoBack);
         Add(Unordered,
             G.Version, G.Status, G.Diff, G.Blame, G.StashList, G.StashShow, G.Reflog, G.TagList,
             G.CommitDetail, G.BisectStatus, G.Branches, G.Log, G.MergeState, G.RebaseState,
