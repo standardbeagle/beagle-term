@@ -112,6 +112,9 @@ import type { Execution } from '$lib/types';
   import PaneCorner from './PaneCorner.svelte';
   import { wayTo, type ConsoleLive, type MovedItem } from '$lib/stores/console-live-items';
   import HostSetupCard from './HostSetupCard.svelte';
+  import FirstInstallCard from './FirstInstallCard.svelte';
+  import { plainInstead, sendHelper } from '$lib/utils/first-install';
+  import { isFirstInstall } from '$lib/utils/first-install-text';
   import ConsoleHeader from './ConsoleHeader.svelte';
   import { cleanLine } from '$lib/utils/live-shelf';
   import { consoleMoves, type MoveStub } from '$lib/stores/console-moves.svelte';
@@ -1596,6 +1599,13 @@ import type { Execution } from '$lib/types';
   /** The front process's failed connect when its host needs setup first (HostSetupCard): shown in the output area. */
   const setupFailure = $derived(foregroundId ? restoreStatus.connectFailure(foregroundId) : undefined);
 
+  /** The front process's host, while the helper the user agreed to is on its way there (FirstInstallCard). */
+  const sendingTo = $derived.by(() => {
+    const p = foregroundId ? processById.get(foregroundId) : undefined;
+    const key = p ? processConnectionKey(p) : undefined;
+    return p && key && connectionStore.isInstalling(key) ? { key, label: hostLabelOf(key) } : undefined;
+  });
+
   /** The front process when it is already gone, with its Close (process-clear.ts). */
   const endedForeground = $derived.by(() => {
     const desktop = desktopId
@@ -2907,7 +2917,16 @@ import type { Execution } from '$lib/types';
       cli={consoleLive} />
     <!-- What stands in for the pane's content, at the list's far end from the entry: never between the output and the bar. -->
     {#snippet paneNotices()}
-      {#if setupFailure?.setup}
+      {#if sendingTo}
+        <FirstInstallCard host={sendingTo.label} progress={connectionStore.getConnectionState(sendingTo.key)?.stageMessage}
+          onPlain={() => void plainInstead(sendingTo.key, sendingTo.label)} />
+      {:else if setupFailure?.setup && isFirstInstall(setupFailure.setup)}
+        {@const p = processById.get(setupFailure.processId)}
+        {@const key = p ? processConnectionKey(p) : undefined}
+        <FirstInstallCard host={key ? hostLabelOf(key) : (setupFailure.host ?? 'The host')} setup={setupFailure.setup}
+          onSend={() => key && void sendHelper(key, () => restoreStatus.retryConnect(setupFailure.processId, true))}
+          onPlain={() => key && void plainInstead(key, hostLabelOf(key))} />
+      {:else if setupFailure?.setup}
         <!-- A host that needs setup before it connects: the pane's content until it does (the bar is tinted meanwhile). -->
         <HostSetupCard
           setup={setupFailure.setup}

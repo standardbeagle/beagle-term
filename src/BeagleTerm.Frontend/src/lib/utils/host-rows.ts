@@ -15,6 +15,7 @@ import { shutdownAlerts } from '$lib/stores/shutdown-alerts.svelte';
 import { replaceFlows } from '$lib/stores/replace-flows.svelte';
 import { hostFlowPhrase, type ReplaceFlow } from './replace-flow';
 import { managerConnectionKey } from '$lib/utils/connection';
+import { isFirstInstall, TEXT } from './first-install-text';
 import { awayPhrases, hostLabelOf, hostNote, isHostDown, type HostActButton, type HostActView } from './connection-summary';
 
 export interface HostRowFacts {
@@ -100,7 +101,9 @@ export function buildHostRow(f: HostRowFacts): HostRow {
   }
   const state = f.state ?? 'connected';
   let phrases: string[];
-  if (state === 'failed' && f.failureReason === 'hostsetupneeded') {
+  if (state === 'failed' && f.failureReason === 'hostsetupneeded' && isFirstInstall(f.setup)) {
+    phrases = [TEXT.phrase];
+  } else if (state === 'failed' && f.failureReason === 'hostsetupneeded') {
     phrases = ['needs setup', ...(f.setup?.reason ? [f.setup.reason] : [])];
   } else if (isHostDown(state)) {
     phrases = f.sessions > 0 ? ['unreachable', `${plural(f.sessions, 'session')} kept`] : ['unreachable'];

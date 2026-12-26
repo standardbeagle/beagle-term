@@ -85,6 +85,8 @@ export interface HostSetup {
   opens?: string | null;
   /** With kind `windowshost`: the same computer over PowerShell remoting; `terminal` is then plain `ssh` to it. */
   psRemoteUri?: string | null;
+  /** With kind `firstinstall`: the megabytes a yes would send there. `terminal` is then plain `ssh` to it too. */
+  sizeMb?: number | null;
 }
 
 export interface ConnectionState {
@@ -576,6 +578,32 @@ function createConnectionStore() {
     }, CANCEL_CONFIRM_MS));
   }
 
+  /** Hosts the user agreed to put the session server on, while that connect runs: what the tab says it is sending. */
+  let installing = $state<ReadonlySet<string>>(new Set());
+
+  function setInstalling(connectionKey: string, on: boolean): void {
+    if (installing.has(connectionKey) === on) return;
+    const next = new Set(installing);
+    if (on) next.add(connectionKey);
+    else next.delete(connectionKey);
+    installing = next;
+  }
+
+  /** The user's yes to the first install on a host. It connects nothing: the caller retries once this says true. */
+  async function allowInstall(connectionKey: string): Promise<boolean> {
+    const r = await tryRequest<{ allowed?: boolean }>('connection:allowInstall', { connectionKey });
+    const allowed = r.ok && r.value?.allowed === true;
+    if (allowed) setInstalling(connectionKey, true);
+    return allowed;
+  }
+
+  /** Plain SSH instead: ends a connect in flight and takes a yes back. The argv of the user's own `ssh`, or null. */
+  async function plainSsh(connectionKey: string): Promise<string[] | null> {
+    const r = await tryRequest<{ terminal?: string[] | null }>('connection:plainSsh', { connectionKey });
+    setInstalling(connectionKey, false);
+    return r.ok && r.value?.terminal?.length ? r.value.terminal : null;
+  }
+
   /** How long a Cancel waits for the backend's Failed(cancelled) before settling the badge itself. */
   const CANCEL_CONFIRM_MS = 10_000;
   const cancelTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -675,6 +703,7 @@ function createConnectionStore() {
             stages
           });
           connectionStates = newStates;
+          if (!inProgress) setInstalling(payload.connectionKey, false);
           if (payload.state !== 'connected') {
             forgetOlderServer(payload.connectionKey);
             forgetEarlyBuild(payload.connectionKey);
@@ -845,6 +874,9 @@ function createConnectionStore() {
     disconnect,
     cancelReconnect,
     cancelConnect,
+    allowInstall,
+    plainSsh,
+    isInstalling: (connectionKey: string): boolean => installing.has(connectionKey),
     initialize,
     cleanup
   };

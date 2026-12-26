@@ -921,6 +921,20 @@ describe('connectionStore', () => {
       expect(formatFailureReason({ state: 'failed' })).toBe('Connection failed');
     });
 
+    it('shows a host as being installed on only after the backend took the yes, and until that connect ends', async () => {
+      const say = (state: string) => emit('connection:stateChanged', { connectionKey: 'u@fresh:22', state });
+      mockTryRequest.mockResolvedValueOnce({ ok: true, value: { allowed: false } });
+      expect(await connectionStore.allowInstall('u@fresh:22')).toBe(false);
+      expect(connectionStore.isInstalling('u@fresh:22')).toBe(false);
+
+      mockTryRequest.mockResolvedValueOnce({ ok: true, value: { allowed: true } });
+      expect(await connectionStore.allowInstall('u@fresh:22')).toBe(true);
+      say('connecting');
+      expect(connectionStore.isInstalling('u@fresh:22')).toBe(true);
+      say('failed');
+      expect(connectionStore.isInstalling('u@fresh:22')).toBe(false);
+    });
+
     it('cancelConnect sends workspace:cancel with connectionKey', () => {
       connectionStore.cancelConnect('user@host:22');
       expect(mockSend).toHaveBeenCalledWith('workspace:cancel', {
