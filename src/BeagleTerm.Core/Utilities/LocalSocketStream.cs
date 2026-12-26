@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using BeagleTerm.Core.Utilities;
 
 namespace BeagleTerm.Utilities;
 
@@ -70,7 +71,8 @@ internal sealed class MissedEndReader : IDisposable
     {
         _read = read;
         _endIsThere = endIsThere;
-        _timer = time.CreateTimer(static me => ((MissedEndReader)me!).Look(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _timer = time.CreateTimer(CallbackGuard.ForTimer("missed end look", m => CoreLog.Note("LocalSocketStream", m), Look, time),
+            null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     public async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken)
