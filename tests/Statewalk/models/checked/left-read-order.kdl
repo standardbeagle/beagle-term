@@ -8,7 +8,7 @@
 //
 // Safety: a terminal that runs is never answered as gone (`a-running-terminal-is-not-gone`). The request reads what is
 // left first and what is held second.
-// The unprotected variant (unprotected/left-read-order.kdl) reads them the other way round, as before: statewalk
+// The unprotected variant reads them the other way round, as before: statewalk
 // check finds readFirst, adopt, settle, readSecond.
 // Checked only: CrashRecoveryTests and MessageRpcTests complete the take-over between the request's two reads.
 model "left-read-order"
@@ -62,3 +62,22 @@ machine "Request" {
 }
 
 invariant "a-running-terminal-is-not-gone" "count(Request, Gone) == 0"
+
+variant "unprotected" expect="a-running-terminal-is-not-gone" description="what is held is read first" {
+    change "Request.findFirst" {
+        description "what the daemon holds has it"
+    }
+    change "Request.findFirst" "requires" from="terminal is Left or terminal is Adopted" to="terminal is Adopted or terminal is Held"
+    change "Request.readFirst" {
+        description "what the daemon holds does not have it"
+    }
+    change "Request.readFirst" "requires" from="terminal is Held" to="terminal is Left"
+    change "Request.findSecond" {
+        description "what is left running has it"
+    }
+    change "Request.findSecond" "requires" from="terminal is Adopted or terminal is Held" to="terminal is Left or terminal is Adopted"
+    change "Request.readSecond" {
+        description "what is left running does not have it either"
+    }
+    change "Request.readSecond" "requires" from="terminal is Left" to="terminal is Held"
+}

@@ -34,7 +34,7 @@
 // agents whose conversation id the daemon cannot prove (they behave as in `answers` and `mailbox-durable`), the 90 days after which
 // what nobody resumed is let go.
 //
-// Unprotected (unprotected/follow-resumed-agent.kdl), what waits stays with the process that ended: statewalk check finds send,
+// Unprotected, what waits stays with the process that ended: statewalk check finds send,
 // coldRestart, resume.
 model "follow-resumed-agent"
 fixture "one-conversation-three-agents"
@@ -247,3 +247,10 @@ invariant "one-holder" "count(Agent, Holding) <= 1"
 invariant "offered-only-to-a-holder" "count(Agent, Holding) == 0 => count(Mail, Offered) + count(Question, Open, AnswerOffered, DismissalOffered) + count(ScriptQuestion, Asked) == 0"
 invariant "nothing-kept-from-a-holder" "count(Agent, Holding) == 1 => count(Mail, Kept) + count(Question, OpenKept, AnswerKept, DismissalKept) == 0"
 invariant "a-second-has-a-holder" "count(Agent, Second) >= 1 => count(Agent, Holding) == 1"
+
+variant "unprotected" expect="nothing-kept-from-a-holder" description="what waits stays with the process that ended, so the agent that resumes the conversation is never given it" {
+    remove "Agent.resume" "effect" machine="Mail" from="Kept"
+    remove "Agent.resume" "effect" machine="Question" from="OpenKept"
+    remove "Agent.resume" "effect" machine="Question" from="AnswerKept"
+    remove "Agent.resume" "effect" machine="Question" from="DismissalKept"
+}

@@ -8,8 +8,8 @@
 //
 // Safety: a window never draws a page put together from two (`one-page-in-one-read`), and a question's page can be read for as
 // long as the question is kept, answered and dismissed ones too (`a-question-keeps-its-page`).
-// Without the first protection (unprotected/page-read.kdl: the parts are asked for by post) statewalk check finds a mixed page:
-// the first part of one, the rest of the other. Without the second (unprotected/page-read-dropped.kdl: the page goes when its question
+// Without the first protection (variant `unprotected`: the parts are asked for by post) statewalk check finds a mixed page:
+// the first part of one, the rest of the other. Without the second (variant `dropped`: the page goes when its question
 // closes) it finds the closed question whose page is gone.
 //
 // Driven: post.post with a page sent in parts, and page.read as the window sends it, over one posts.db.
@@ -129,3 +129,21 @@ machine "Read" {
 
 invariant "one-page-in-one-read" "count(Read, Mixed) == 0"
 invariant "a-question-keeps-its-page" "not (question is Unasked) => not (page is None)"
+
+variant "unprotected" expect="one-page-in-one-read" description="the parts are asked for by post, so the rest comes from what stands there" {
+    change "Read.restOfReplaced" {
+        description "the same for a page that has been replaced: the rest of the other one"
+    }
+    change "Read.restOfReplaced" "move" from="Stale" to="Mixed"
+}
+
+variant "dropped" expect="a-question-keeps-its-page" description="a page goes when its question closes" {
+    add "Question.answer" {
+        effect instance="page" from="First" to="None"
+        effect instance="page" from="Second" to="None"
+    }
+    add "Question.dismiss" {
+        effect instance="page" from="First" to="None"
+        effect instance="page" from="Second" to="None"
+    }
+}

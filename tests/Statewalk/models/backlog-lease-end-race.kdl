@@ -11,8 +11,8 @@
 //
 // Safety: a lease is given back once (`given-back-once`), never under a run (`work-under-way-is-not-offered`), and not forgotten
 // with its item (`nothing-is-left-taken`).
-// Two unprotected variants. unprotected/backlog-lease-end-race.kdl: the removal asks after it, by the copy it took.
-// unprotected/backlog-lease-end-race-late.kdl: the exit's report asks without looking at the item again.
+// Two unprotected variants. variant `unprotected`: the removal asks after it, by the copy it took.
+// variant `late`: the exit's report asks without looking at the item again.
 //
 // Left out: work that ended well (closed instead of given back, by the same path) and a live upgrade. Orders BacklogSourcesTests
 // has: a removed source (RemovingTheSource…), a tracker that cannot be reached (RemovingAnItemAsItsReleaseFails_…), and a run
@@ -142,3 +142,63 @@ machine "Task" {
 invariant "given-back-once" "not (task is TwiceBack)"
 invariant "work-under-way-is-not-offered" "item is SecondRun => task is Taken"
 invariant "nothing-is-left-taken" "(item is Out and end is Free) => not (task is Taken)"
+
+variant "unprotected" expect="given-back-once" description="the removal takes a copy of the item, and has the copy's lease given back after it" {
+    change "Item.removedRunning" {
+        description "the user takes it out while its agent works"
+    }
+    remove "Item.removedRunning" "requires" from="end is Free"
+    change "Item.removedRunning" "effect" instance="removal" from="Idle" to="Owing"
+    remove "Item.removedRunning" "effect" instance="end" from="Free"
+    change "Item.removedOwing" {
+        description "the user takes it out; the removal's copy has the lease"
+    }
+    remove "Item.removedOwing" "requires" from="end is Free"
+    change "Item.removedOwing" "effect" instance="removal" from="Idle" to="Owing"
+    remove "Item.removedOwing" "effect" instance="end" from="Free"
+    remove "Item.removedWhileAsking"
+    add "Removal" {
+        state "Owing" observe="the item is out, and the removal still has its copy with the lease"
+        action "removalAsks" environment=#true description="the removal has the lease of its copy given back" {
+            move from="Owing" to="Done"
+            roles "daemon"
+            requires "end is Free" bound=#true
+            effect instance="end" from="Free" to="Asking"
+        }
+        action "removalLeavesIt" environment=#true description="it is being given back already" {
+            move from="Owing" to="Done"
+            roles "daemon"
+            requires "end is Asking" bound=#true
+        }
+    }
+    change "End.answeredForGone" "requires" from="item is Out" to="item is Out and task is Taken"
+    add "End" {
+        action "answeredAgain" environment=#true description="the tracker is told a second time" {
+            move from="Asking" to="Free"
+            roles "daemon"
+            requires "item is Out and task is Ready" bound=#true
+            effect instance="task" from="Ready" to="TwiceBack"
+        }
+    }
+    change "nothing-is-left-taken" from="(item is Out and end is Free) => not (task is Taken)" to="(item is Out and end is Free and not (removal is Owing)) => not (task is Taken)"
+}
+
+variant "late" expect="given-back-once work-under-way-is-not-offered" description="the exit's report has the lease given back without looking at the item again" {
+    change "Report.reportAsks" "requires" from="item is Over and end is Free" to="not (item is Settled) and end is Free"
+    change "Report.reportLeavesIt" "requires" from="not (item is Over) or end is Asking" to="item is Settled or end is Asking"
+    change "End.answeredForGone" "requires" from="item is Out" to="item is Out and task is Taken"
+    add "End" {
+        action "answeredAgain" environment=#true description="the tracker is told a second time" {
+            move from="Asking" to="Free"
+            roles "daemon"
+            requires "item is Out and task is Ready" bound=#true
+            effect instance="task" from="Ready" to="TwiceBack"
+        }
+        action "answeredUnderARun" environment=#true description="the tracker has the task back while an agent works on it" {
+            move from="Asking" to="Free"
+            roles "daemon"
+            requires "item is SecondRun and task is Taken" bound=#true
+            effect instance="task" from="Taken" to="Ready"
+        }
+    }
+}

@@ -184,14 +184,17 @@ so the poller reads the filesystem holding the machine's home (where builds and 
 folder; a Windows host this daemon runs on through `DriveInfo` (its home's drive, space only), and a Windows machine reached over ssh
 with one PowerShell line for the drive of the user's profile, every 10 minutes (`WindowsDiskEvery`),
 over a connection of its own and after the poll is out, so a slow PowerShell costs the polls nothing (the next one shows it).
-A read that keeps failing is tried after 2, 4 and 8 minutes, then as often as a good one. `volumes`
+A read that keeps failing is tried after 2, 4 and 8 minutes, then as often as a good one.
+A machine whose inventory entry says `disk-read "off"` is read by no other machine, and neither is a Windows surface with `inventory-copy "off"`:
+no reader is made, `diskNotMeasured` is true, and `bctl` says `not measured`. Its own daemon still looks at its own drive. A change of either
+counts from the next look at the file. `volumes`
 is that one `{mount, totalMb, freeMb, level}` and `alerts` the `disk` alert under the floor — the same
 `HostHealth` verdict and bars as a host BeagleTerm measures itself (low under 10% or 20 GB, an error under 3%
 or 5 GB, `BEAGLE_DISK_*` on the aggregating daemon). Unknown is absent, never an ok volume: a failed read (the
 figure before it is not kept) and an unreachable machine have neither field. The
 panel draws it on the machine's line (`/ 675 MB free` and the ◧ icon); where BeagleTerm's own session server
 measures the same host, its fuller `volumes` replace the fleet's figure and its verdict replaces the fleet's
-disk alert. `bctl fleet status` and `fleet top` print it per machine (`unknown` where it is absent) with
+disk alert. `bctl fleet status` and `fleet top` print it per machine (`unknown` where a read failed) with
 the daemon's warnings.
 
 **A disk that is almost full** (`Fleet/FleetDiskNotices.cs`). When the filesystem of a machine's home or of its temporary folder

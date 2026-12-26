@@ -63,3 +63,9 @@ machine "Package" {
 
 invariant "an-install-has-its-package" "not (package is Deleted and upload in (Installing, InstallingAlone))"
 invariant "nothing-is-left-behind" "not (package is OnDisk and upload is Ended)"
+
+variant "unprotected" expect="an-install-has-its-package" description="the connection's clean-up deletes a package being installed" {
+    add "Upload.leave" {
+        effect instance="package" from="OnDisk" to="Deleted"
+    }
+}

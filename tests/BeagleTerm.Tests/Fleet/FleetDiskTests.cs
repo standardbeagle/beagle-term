@@ -239,6 +239,45 @@ public sealed class FleetDiskTests
         Assert.Equal((FleetMachinePoller.DiskEvery, false), How("runner-a"));
     }
 
+    [Theory]
+    [InlineData("windows", "", true)]
+    [InlineData("windows", "disk-read \"off\"", false)]
+    [InlineData("windows", "disk-read #false", false)]
+    [InlineData("windows", "inventory-copy \"off\"", false)]   // a side that gets nothing of ours, before the file knows disk-read
+    [InlineData("linux", "", true)]
+    [InlineData("linux", "disk-read \"off\"", false)]
+    [InlineData("linux", "inventory-copy \"off\"", true)]
+    public async Task AMachineWhoseDiskIsNotToBeRead_GetsNoReader_AndIsShownAsNotMeasured(string os, string setting, bool read)
+    {
+        using var dir = TestTempDir.Create("disk-off");
+        var inv = dir.File("fleet.kdl");
+        await File.WriteAllTextAsync(inv, Box(os, setting));
+        // A real daemon's pollers, made with their readers. Nothing starts: the closed tool gate refuses tman, and a disk is read only after its answer.
+        using var alloc = new FleetAllocations(aggregates: true, inventoryPath: inv, new FleetAllocationRpcTests.FakeLauncher(),
+            transportOf: s => new SshTmanTransport(s.Name, s.Name, s.Os == "windows"), startPolling: true, localName: "testbox", isMe: _ => false,
+            runHistoryPath: dir.File("runs.json"));
+        await alloc.InventoryLoaded.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(read, alloc.Poller("box")!.ReadDisk is not null);
+        Assert.Equal(read ? null : true, alloc.Snapshot().Machines.Single(m => m.Name == "box").DiskNotMeasured);
+
+        // Switched the other way in the file: counts without a restart.
+        await File.WriteAllTextAsync(inv, Box(os, read ? "disk-read \"off\"" : ""));
+        await alloc.ReloadInventoryAsync().WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(!read, alloc.Poller("box")!.ReadDisk is not null);
+
+        static string Box(string os, string setting) =>
+            $"machine \"box\" {{ ssh \"box\"; role \"dev\"; host \"box\"; os \"{os}\"; surface \"native\"\n    {setting}\n}}\n";
+    }
+
+    [Fact]
+    public void AMachinesOwnDaemon_StillReadsItsOwnDrive()
+    {
+        const string file = "machine \"box\" { ssh \"box\"; role \"dev\"; os \"windows\"; disk-read \"off\" }";
+        FleetMachineSpec Read(bool here) => Assert.Single(FleetInventory.Parse(file, "testbox", "windows", _ => here).Machines);
+        Assert.False(Read(here: false).ReadsDisk);
+        Assert.True(Read(here: true).ReadsDisk);
+    }
+
     [SkippableFact]
     public async Task TheWindowsLine_SaysTheDriveOfTheProfile()
     {

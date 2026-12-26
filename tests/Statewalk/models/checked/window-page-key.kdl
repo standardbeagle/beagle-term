@@ -9,7 +9,7 @@
 // Safety: nothing the other document posts is acted on, in a frame or on top, before or after the page is gone
 // (`only-the-page-acts`). Nothing of the page's is lost: what it sends before it has the key is held, an answer that is
 // lost is asked for again, and a reloaded page starts over and gets the same key.
-// The unprotected variant (unprotected/window-page-key.kdl) lets any origin have what the answer alone does not give, which is
+// The unprotected variant lets any origin have what the answer alone does not give, which is
 // a whole key posted to the top document. statewalk check then finds: the window navigates, the other document says hello,
 // hears the answer, and posts with the key.
 //
@@ -141,3 +141,12 @@ machine "Others" {
 }
 
 invariant "only-the-page-acts" "count(Others, ActedOn) == 0"
+
+variant "unprotected" expect="only-the-page-acts" description="any origin can complete what the answer gives" {
+    change "Half.OwnOriginOnly" {
+        initial #null
+    }
+    change "Half.AnyOrigin" {
+        initial #true
+    }
+}

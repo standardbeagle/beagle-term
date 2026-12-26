@@ -69,3 +69,13 @@ machine "Answer" {
 }
 
 invariant "answer-is-for-this-question" "count(Question, WrongAnswer) == 0"
+
+variant "unprotected" expect="answer-is-for-this-question" description="the answer is recorded on whatever stands there" {
+    change "Answer.saveOutdated" {
+        description "it is recorded on the second question"
+    }
+    change "Answer.saveOutdated" "move" from="Outdated" to="Given"
+    add "Answer.saveOutdated" {
+        effect instance="question" from="Changed" to="WrongAnswer"
+    }
+}

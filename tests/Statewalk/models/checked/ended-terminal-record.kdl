@@ -64,3 +64,10 @@ machine "Record" {
 }
 
 invariant "forgets-only-an-ended-terminal" "record is Forgotten => terminal is Ended"
+
+variant "unprotected" expect="forgets-only-an-ended-terminal" description="the record goes with the request" {
+    add "Block.closes" {
+        effect instance="record" from="Kept" to="Forgotten"
+    }
+    remove "Block.settles" "effect" instance="record" from="Kept"
+}

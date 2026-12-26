@@ -7,7 +7,7 @@
 //
 // Safety: the window has the prompt before the answer (`the-prompt-comes-before-its-answer`), and hears of Claude's end after both
 // (`the-end-comes-last`).
-// Unprotected variants: unprotected/sent-notice-first.kdl gives the output to the window as it comes; unprotected/sent-notice-first-end.kdl
+// Unprotected variants: variant `unprotected` gives the output to the window as it comes; variant `end`
 // tells of the end without waiting for the notice, and so for the output behind it.
 //
 // Not modelled: a window whose connection breaks, which is given the chat from the top when it is back; a window that does not read, which
@@ -83,3 +83,11 @@ machine "End" {
 
 invariant "the-prompt-comes-before-its-answer" "output is Shown => notice is Shown"
 invariant "the-end-comes-last" "end is Told => not (notice is OnItsWay) and not (output is Held)"
+
+variant "unprotected" expect="the-prompt-comes-before-its-answer" description="the output goes to the window as it comes, as before it waited for the notice. An answer that is faster than the notice stands above the prompt it answers" {
+    change "Output.deliver" "requires" from="notice is Shown" to="notice in (OnItsWay, Shown)"
+}
+
+variant "end" expect="the-end-comes-last" description="the window is told of the end without waiting for the notice, so what waits behind the notice comes after the end, when nobody takes it any more" {
+    change "End.tell" "requires" from="not (notice is OnItsWay) and not (output is Held)" to="end is Ended"
+}

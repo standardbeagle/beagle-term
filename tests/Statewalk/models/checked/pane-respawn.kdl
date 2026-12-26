@@ -3,11 +3,11 @@
 // starts, and a second respawn, on a connection of its own, can put its program there first.
 //
 // Safety: once the respawn is over its program is in the pane, or it was ended (`none-without-a-pane`).
-// The unprotected variant (unprotected/pane-respawn.kdl) goes on whether or not it got the pane: statewalk check finds start,
+// The unprotected variant goes on whether or not it got the pane: statewalk check finds start,
 // paneGoes, settleAnyway. The program then ran in no pane, and no window was told of it.
 // Nor is a program that was ended ever what the pane's tile was started as (`no-tile-names-an-ended-one`, TileStarts.Replaced): a
 // shutdown of the desktop ends what the tile names, and would miss the one that has the pane. A record written before the pane is
-// taken (unprotected/pane-respawn-recorded-early.kdl) gives: start, record, paneGoes, endIt.
+// taken (variant `recorded-early`) gives: start, record, paneGoes, endIt.
 //
 // Checked only: PaneRpcTests ends the pane's program, or respawns it a second time, in the middle of the start.
 model "pane-respawn"
@@ -62,3 +62,28 @@ machine "Program" {
 
 invariant "none-without-a-pane" "not (program is Settled and pane is Gone)"
 invariant "no-tile-names-an-ended-one" "not (program is Ended and tile is NamesNew)"
+
+variant "unprotected" expect="none-without-a-pane" description="the respawn goes on whether or not its program got the pane" {
+    remove "Tile"
+    remove "Program.settle" "effect" instance="tile" from="NamesOld"
+    remove "Program.endIt"
+    add "Program" {
+        action "settleAnyway" description="the pane is gone, and the respawn goes on as if it had it" {
+            move from="Starting" to="Settled"
+            roles "daemon"
+            requires "pane is Gone"
+        }
+    }
+    remove "no-tile-names-an-ended-one"
+}
+
+variant "recorded-early" expect="no-tile-names-an-ended-one" description="the tile is recorded as the new program before that has the pane" {
+    add "Tile" {
+        action "record" description="the program is there; whether it gets the pane is not known yet" {
+            move from="NamesOld" to="NamesNew"
+            roles "daemon"
+            requires "program is Starting"
+        }
+    }
+    remove "Program.settle" "effect" instance="tile" from="NamesOld"
+}

@@ -3,7 +3,7 @@
 //
 // Safety: no answered question is shown as waiting (`an-answered-question-is-not-shown`): the count of answering keys is taken before
 // the screen is read, and the guess is gone once the count has moved on.
-// The unprotected variant (unprotected/screen-guess-answered.kdl) ends a guess only with the program's own newer word, as before:
+// The unprotected variant ends a guess only with the program's own newer word, as before:
 // the question stays in the Needs you list until the next guess.
 //
 // Not covered: a key that can answer and did not. The question is not shown then until the screen changes and is read again.
@@ -62,3 +62,9 @@ machine "Guess" {
 }
 
 invariant "an-answered-question-is-not-shown" "not (q is Answered and shown is Shown)"
+
+variant "unprotected" expect="an-answered-question-is-not-shown" description="only the program's own newer word ends a guess" {
+    remove "Question.answersShown" "effect" instance="shown" from="Shown"
+    remove "Reading.lands" "requires" from="q is Open"
+    remove "Reading.landsLate"
+}

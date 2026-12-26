@@ -21,9 +21,9 @@
 // has to stay up (they hold no slot), a room that could not be booked after all (it waits again, without its slot, as on
 // an ending server), a message removed while its start is under way (that start goes on, and if it has to wait after all, the Resume is over),
 // and a second doubt after a Resume, which is handled as the first.
-// The unprotected variants: unprotected/thread-wake.kdl lets any message start the CLI again after an unsure start;
-// unprotected/thread-wake-late-slot.kdl gives a slot back after the next start may have begun;
-// unprotected/thread-wake-old-resume.kdl keeps a Resume whose message was removed; unprotected/thread-wake-ending.kdl makes
+// The unprotected variants: variant `unprotected` lets any message start the CLI again after an unsure start;
+// variant `late-slot` gives a slot back after the next start may have begun;
+// variant `old-resume` keeps a Resume whose message was removed; variant `ending` makes
 // the CLI of a thread that had its slot when the server was told to end (message, room, stop, spawn).
 model "thread-wake"
 fixture "one-resting-thread"
@@ -138,3 +138,29 @@ invariant "no-second-cli-unasked" "earlier is Maybe => not (thread is Booked or 
 invariant "every-cli-is-counted" "(thread is Booked or thread is Waking or thread is CutOff or thread is Awake) => slot is Held"
 invariant "a-resume-ends-with-its-message" "earlier is Resumed => thread is Waiting"
 invariant "no-cli-on-an-ending-server" "server is Ending => not (thread is Waking)"
+
+variant "unprotected" expect="no-second-cli-unasked" description="any message starts the CLI again after an unsure start" {
+    add "Thread.message" {
+        move from="Unsure" to="Waiting"
+    }
+    change "Thread.room" "requires" from="server is Serving and (earlier is None or earlier is Accepted)" to="server is Serving and not (earlier is Resumed)"
+}
+
+variant "ending" expect="no-cli-on-an-ending-server" description="the CLI is made without a second look at whether the server ends" {
+    remove "Thread.spawn" "requires" from="server is Serving"
+}
+
+variant "late-slot" expect="every-cli-is-counted" description="the slot of a failed start goes back after the next start may have begun" {
+    change "Thread.fail" "effect" instance="slot" from="Held" to="Late"
+    add "Slot" {
+        state "Late" observe="a start failed, and its slot is still to go back"
+        action "give-back" description="the failed start gives back the slot the thread has by now" {
+            move from="Late" to="Free"
+            roles "server"
+        }
+    }
+}
+
+variant "old-resume" expect="a-resume-ends-with-its-message" description="a Resume whose message was removed still counts" {
+    remove "Thread.remove" "requires" from="earlier is None or earlier is Accepted"
+}

@@ -53,3 +53,14 @@ machine "Answer" {
 }
 
 invariant "no-answer-is-stranded" "count(Answer, Stranded) == 0"
+
+variant "unprotected" expect="no-answer-is-stranded" description="the answer is saved for whoever it read first" {
+    remove "Answer.saveMoved"
+    add "Answer" {
+        action "saveStranded" environment=#true description="it saves the answer for the ended agent, whose questions are the resumed one's now" {
+            move from="Addressed" to="Stranded"
+            roles "daemon"
+            requires "follow is Followed" bound=#true
+        }
+    }
+}

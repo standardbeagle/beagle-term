@@ -4,10 +4,10 @@
 //
 // Safety: while any name leads to the connection the window hears it, once, and does what the daemon asks once. The subscription ends with the
 // connection or with the last name that uses it; a name that moves to another connection does not end it for the other. If the
-// subscription went with whichever name leaves, statewalk check finds a host in use that nobody listens to (unprotected/window-subscription.kdl).
+// subscription went with whichever name leaves, statewalk check finds a host in use that nobody listens to (variant `unprotected`).
 // A question asked on a connected host is shown, with a tab on that host or without; one asked while the window was not connected is shown when
 // it is. If the page asked for a host's questions only for a tab there, as it did, a window whose tabs are all on other hosts never shows the
-// question (unprotected/window-subscription-by-tab.kdl).
+// question (variant `by-tab`).
 //
 // Driven: the real backend, host links, routes and notification forwarding over two connections without a transport. The driver is the page: told of a
 // link, it asks for the host's posts, as the page's stores do.
@@ -122,3 +122,22 @@ invariant "a-host-in-use-is-heard" "count(Name, Here) >= 1 => s is One"
 invariant "nothing-is-heard-for-nobody" "count(Name, Here) == 0 => s is None"
 invariant "done-once" "count(Request, Twice) == 0"
 invariant "a-connected-host-s-question-is-shown" "s is One => count(Question, Waiting) == 0"
+
+variant "unprotected" expect="a-host-in-use-is-heard" description="the subscription ends with whichever name leaves" {
+    add "Name.moves" {
+        effect instance="s" from="One" to="None"
+    }
+}
+
+variant "by-tab" expect="a-connected-host-s-question-is-shown" description="the page asks for a host's questions when a tab connects there, as it did" {
+    remove "Name.first" "effect" instance="w" from="Waiting"
+    remove "Name.connects" "effect" instance="w" from="Waiting"
+    add "Tab.opens" {
+        effect instance="w" from="Waiting" to="Heard"
+    }
+    change "Question.posted" "requires" from="s is One and count(Name, Moved) == 0" to="s is One and t is Open and count(Name, Moved) == 0"
+    change "Question.missed" {
+        description "a program on the host asks, and no tab is there to hear it"
+    }
+    change "Question.missed" "requires" from="s is None and count(Name, Moved) == 0" to="t is Closed and count(Name, Moved) == 0"
+}

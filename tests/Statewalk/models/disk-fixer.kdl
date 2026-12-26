@@ -128,3 +128,24 @@ machine "Disk" {
     invariant "no-more-than-its-time" "(self is WithFixer or self is FixerDone) => time == 'left'"
     invariant "never-two" "program != 'two'"
 }
+
+variant "unprotected" expect="late-means-it-works with-the-fixer-means-it-works" description="the user is not told when the fixer fails" {
+    change "Disk.fixerFails" "move" from="WithFixer" to="WithFixer"
+}
+
+variant "no-limit" expect="no-more-than-its-time" description="the fixer has as long as it takes" {
+    change "Disk.timeIsUp" "move" from="WithFixer" to="WithFixer"
+    change "Disk.timeIsUp" "move" from="FixerDone" to="FixerDone"
+}
+
+variant "silent" expect="no-more-than-its-time" description="the user is not told while the machine does not answer" {
+    change "Disk.silentPastItsTime" "move" from="WithFixer" to="WithFixer"
+    change "Disk.silentPastItsTime" "move" from="FixerDone" to="FixerDone"
+}
+
+variant "twice" expect="late-means-it-works never-two no-more-than-its-time with-the-fixer-means-it-works" description="the fixer is started again beside a call that has not ended" {
+    change "Disk.fillsAgainWhileItWorks" "move" from="QuietLate" to="WithFixer"
+    add "Disk.fillsAgainWhileItWorks" {
+        set "program" "'two'"
+    }
+}

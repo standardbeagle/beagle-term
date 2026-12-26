@@ -12,8 +12,8 @@
 // conversation opens again with nothing sent, and without the ledger's word the user resumes it. Either way a restart takes the terminal
 // out of both (ProcessRpcHandler.TakeContinuation). Progress: a lost terminal can always be brought back (`statewalk check`
 // reports a deadlock otherwise).
-// The unprotected variant (unprotected/restart-record.kdl) lets each file answer for itself, and starts it twice;
-// unprotected/restart-record-command.kdl lets the ledger answer after a restart of the computer, and runs a command.
+// The unprotected variant lets each file answer for itself, and starts it twice;
+// variant `command` lets the ledger answer after a restart of the computer, and runs a command.
 // Checked only: RestartRecordTests drives the two files and the spawn that takes from both, LostWorkAnswerTests the answer.
 model "restart-record"
 fixture "one-lost-terminal"
@@ -143,3 +143,30 @@ machine "Terminal" {
 
 invariant "never-started-twice" "not ((t is Opened or t is Pressed) and (l is Holds or r is Holds))"
 invariant "no-command-by-itself" "not (t is Opened and k is Command and c is Restarted)"
+
+variant "unprotected" expect="deadlock never-started-twice" description="each file answers for itself and is taken by itself, so the one that is left starts the terminal a second time (`BackTwice`)" {
+    remove "Terminal.restartFromLedger" "effect" instance="r" from="Holds"
+    remove "Terminal.restartFromRecord" "requires" from="not (l is Holds)"
+    remove "Terminal.reopenShell" "effect" instance="l" from="Holds"
+    remove "Terminal.runItAgain" "effect" instance="l" from="Holds"
+    add "Terminal" {
+        state "BackTwice" terminal=#true observe="two processes continue it" description="Both files had it started again."
+        action "startedAgainByTheLedger" description="its entry is still there after the terminal is back" {
+            move from="Opened" to="BackTwice"
+            move from="Pressed" to="BackTwice"
+            roles "window"
+            requires "l is Holds" bound=#true
+        }
+        action "startedAgainByTheRecord" description="its entry is still there after the terminal is back" {
+            move from="Opened" to="BackTwice"
+            move from="Pressed" to="BackTwice"
+            roles "window"
+            requires "r is Holds" bound=#true
+        }
+    }
+    change "never-started-twice" from="not ((t is Opened or t is Pressed) and (l is Holds or r is Holds))" to="not (t is BackTwice)"
+}
+
+variant "command" expect="no-command-by-itself" description="the ledger answers after a restart of the computer as it does after a replace, and a command runs by itself" {
+    remove "Terminal.restartFromLedger" "requires" from="c is SameStart"
+}
