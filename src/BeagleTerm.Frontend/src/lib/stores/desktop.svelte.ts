@@ -110,6 +110,8 @@ export interface InlineSpawnRequest {
 const SESSION_MANAGER_GONE = 'session-manager-gone';
 /** The `code` on a spawn refusal after the user cancelled its wait for an agent slot. */
 const SLOT_CANCELLED = 'slot-cancelled';
+/** The `code` on a refusal that asks the user: may the terminal's helper be compiled on the other computer. */
+const REMOTE_COMPILE = 'remote-compile';
 
 const inlinePtyCorrelations = new Set<string>();
 
@@ -1419,7 +1421,7 @@ function createDesktopStore() {
    * reusing a dead request or spawning again), its Stop goes straight to Dismiss, and a mounted
    * terminal is told so it stops waiting.
    */
-  function failInlineSpawn(executionId: string, message: string, cancelled = false, respawnId?: string) {
+  function failInlineSpawn(executionId: string, message: string, cancelled = false, startAgain?: { respawnId?: string; remoteCompile?: true }) {
     if (!abandonInlineSpawn(executionId)) return;
 
     const processId = ctx.getExecutionProcess(executionId);
@@ -1431,7 +1433,7 @@ function createDesktopStore() {
         // they caused, so nothing is filed to come back to.
         // A cancelled agent-slot wait carries the id the daemon kept its request under: "Start again".
         e.outputs = [...e.outputs, cancelled
-          ? { type: 'info', message, ...(respawnId ? { startAgain: { respawnId } } : {}) }
+          ? { type: 'info', message, ...(startAgain ? { startAgain } : {}) }
           : { type: 'error', message },
           // A tile can be started again whatever went wrong: if it did start after all, the daemon gives that process.
           ...(!cancelled && tileStartOf(executionId) ? [{ type: 'info' as const, message: 'Not started in this window.', startAgain: {} }] : [])];
@@ -1658,6 +1660,15 @@ function createDesktopStore() {
     return { ok: true };
   }
 
+  /** "Allow and start": saves the yes for the computer of the block's session, then starts again. Not saved: nothing starts. */
+  async function allowRemoteCompileAndStart(executionId: string): Promise<{ ok: boolean; message?: string }> {
+    const owner = ctx.getExecutionProcess(executionId);
+    const block = owner ? ctx.getProcessState(owner)?.executions.find((e) => e.id === executionId) : undefined;
+    const sessionManagerId = (owner && membership.ownerOf(owner)?.process.sessionManagerId) ?? block?.sessionManagerId;
+    const saved = await tryRequest('process:allow-remote-compile', { sessionManagerId });
+    return saved.ok ? startAgainAfterSlotWait(executionId) : { ok: false, message: saved.error.message };
+  }
+
   /**
    * A block retired while its spawn was out (cleared, its process closed, its desktop shut down):
    * the spawn is abandoned, so the process it brings up is killed when its reply lands instead of
@@ -1800,7 +1811,10 @@ function createDesktopStore() {
           } else if (payload.code === SLOT_CANCELLED) {
             // The user cancelled its wait for an agent slot (fleet-allocation.md): nothing started.
             failInlineSpawn(executionId, slotCancelledNote(payload.why, inlineSpawnProgram(executionId)), true,
-              typeof payload.respawnId === 'string' && payload.respawnId ? payload.respawnId : undefined);
+              typeof payload.respawnId === 'string' && payload.respawnId ? { respawnId: payload.respawnId } : undefined);
+          } else if (payload.code === REMOTE_COMPILE) {
+            // Nothing started: the block ends with the question, and its button is the yes. No answer is a no.
+            failInlineSpawn(executionId, payload.error ?? 'A helper has to be compiled on the other computer first.', true, { remoteCompile: true });
           } else {
             // A refusal is the spawn's outcome: the block ends with it. Merely forgetting the
             // spawn left the block open with nothing pending, so its next mount (a tab switch)
@@ -2946,6 +2960,7 @@ function createDesktopStore() {
     inlineSpawnPlacement,
     tileStartOf,
     startAgainAfterSlotWait,
+    allowRemoteCompileAndStart,
     onInlineSpawnFailed,
     onInlineSpawnResent,
     /** The server-side process an execution block is still running, if any — see DesktopContext. */

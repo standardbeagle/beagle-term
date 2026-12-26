@@ -149,6 +149,7 @@ public sealed class RemoteTerminalConnectionTests : IAsyncLifetime
         _target.Broken = true;
         await Type(terminal, "k");
         await Until(() => terminal.State!["silentBecause"]?.GetValue<string>() == "host refused the password.");
+        Assert.True(terminal.State!["signInRefused"]!.GetValue<bool>()); // the window must not say that it is tried again
         await Task.Delay(TimeSpan.FromSeconds(2)); // 20 s of the connection's time: it would have tried four times more
         Assert.Equal(1, _target.Reattached);
         var no = await Assert.ThrowsAsync<RemoteTerminalRefusedException>(() => _connection.OpenAsync("cmd.exe", null, 80, 24, CancellationToken.None));
@@ -159,6 +160,7 @@ public sealed class RemoteTerminalConnectionTests : IAsyncLifetime
 
         await _connection.ConnectAsync(() => throw new InvalidOperationException("the session is still there"), Credential("new"), CancellationToken.None);
         await Until(() => _target.Only.Typed.ToString() == "k" && terminal.State!["link"]!.GetValue<string>() == "up");
+        Assert.False(terminal.State!["signInRefused"]!.GetValue<bool>());
         Assert.Null(terminal.LostBecause);
     }
 

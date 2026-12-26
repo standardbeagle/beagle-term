@@ -27,7 +27,7 @@ sealed class HistoryApplyFilesRaceDriver(string directory) : IScenarioDriver
     private string _server = "Up";
     private HistoryRecovery? _recovered;
     private string? _theirs;
-    private bool _saved, _staged;
+    private bool _saved, _staged, _unlocked;
 
     private sealed record Stop(string Step, TaskCompletionSource Go);
     private Stop? _stop;
@@ -86,7 +86,7 @@ sealed class HistoryApplyFilesRaceDriver(string directory) : IScenarioDriver
                 };
                 _apply = Task.Run(() => service.ApplyAsync(directory, "main", _seen));
                 return await RunOnAsync();
-            case "swap" or "swapLeavesTheirs" when _server == "Back":
+            case "swap" or "swapUnlocked" or "swapLeavesTheirs" when _server == "Back":
             case "recoverNothing":
             case "recoverSome":
             case "recoverAll":
@@ -105,6 +105,7 @@ sealed class HistoryApplyFilesRaceDriver(string directory) : IScenarioDriver
             case "move":
             case "moveRefused":
             case "swap":
+            case "swapUnlocked":
             case "swapLeavesTheirs":
             case "returnNone":
             case "returnSome":
@@ -113,7 +114,7 @@ sealed class HistoryApplyFilesRaceDriver(string directory) : IScenarioDriver
                 _stop = null;
                 at.Go.SetResult();
                 var ran = await RunOnAsync();
-                return r.Action is "swap" or "swapLeavesTheirs" ? Told(r.Action, (await _apply!.WaitAsync(Bound)).IndexLeft) : ran;
+                return r.Action is "swap" or "swapUnlocked" or "swapLeavesTheirs" ? Told(r.Action, (await _apply!.WaitAsync(Bound)).IndexLeft) : ran;
             case "dies":
                 if (_stop is not { } last) return Reply.Fault("apply was not at a pause point");
                 last.Go.SetException(new ScenarioOver());
@@ -132,6 +133,10 @@ sealed class HistoryApplyFilesRaceDriver(string directory) : IScenarioDriver
             case "userSaves":
                 Write("new.env", Mine);
                 _saved = true;
+                return Reply.Done();
+            case "otherDeletesLock":
+                File.Delete(At(".git/index.lock"));
+                _unlocked = true;
                 return Reply.Done();
             case "otherDeletesLockAndStages":
                 File.Delete(At(".git/index.lock"));
@@ -189,7 +194,7 @@ sealed class HistoryApplyFilesRaceDriver(string directory) : IScenarioDriver
                 return Reply.Ok(!_saved ? "Elsewhere" : Read("new.env") == Mine ? "InTheWay" : "Lost");
             case "Index":
                 if (_staged) return Reply.Ok(Git("ls-files", "--", "extra.txt").Length > 0 ? "Theirs" : "TheirsLost");
-                return Reply.Ok(IndexHash() == _index ? "Old"
+                return Reply.Ok(IndexHash() == _index ? (_unlocked ? "Unlocked" : "Old")
                     : Run("diff-index", "--cached", "--quiet", "main", "--", "edit.txt", "gone.txt", "new.env").Code == 0 ? "New" : "Other");
             case "Restore":
                 var kept = Git("for-each-ref", "--format=%(objectname)", GitHistoryApplyService.RestoreRefs);

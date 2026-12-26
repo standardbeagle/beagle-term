@@ -72,6 +72,18 @@ public sealed record HistoryPreview
     public int UntrackedFiles { get; init; }
     /// <summary>This host can apply a result that changes no file (<see cref="GitHistoryApplyService"/>).</summary>
     public bool CanApply { get; init; }
+    /// <summary>Also one that changes files on disk.</summary>
+    public bool CanChangeFiles { get; init; }
+    /// <summary>What became of an Apply that had died halfway, when there was one.</summary>
+    public HistoryRecoveryNote? Recovered { get; init; }
+}
+
+/// <summary><see cref="HistoryRecovered"/> as the view reads it: <see cref="HistoryRecovery"/> in words with dashes.</summary>
+/// <param name="Id">Names it for <c>git.history.seen</c>. A recovery that has not ended yet has none: each look tells it anew.</param>
+public sealed record HistoryRecoveryNote(
+    string Outcome, string? Detail = null, string? Kept = null, string? Branch = null, IReadOnlyList<string>? Saved = null, string? Id = null)
+{
+    internal bool HasEnded => Outcome is not ("busy" or "refs-refused" or "worktree-broken");
 }
 
 /// <summary>A commit that does not exist yet. <c>Date</c> is git's raw form; <c>From</c> are the commits it replaces.</summary>

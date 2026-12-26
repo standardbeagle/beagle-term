@@ -1121,6 +1121,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             // A read-only terminal (process.createReadonly), and whether its feed has ended.
             @readonly = ReadonlyFlag(managed),
             ended = FeedEndedFlag(managed),
+            // A terminal on another computer: how its link is, as process.activity says it.
+            remote = managed.RemoteLink,
             badges = ProcessBadges.Wire(managed.Badges),
             // The program's own status records (OSC 7501; ProgramStatus.cs), root first; null when none.
             programStatus = ProgramStatusActivity.Wire(managed.ProgramStatus),
@@ -2689,6 +2691,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             exitCode,
             exitCodeKnown,
             lostWith = lostWithHost ? PtyHost.LostWithHost.TerminalHost : null,
+            // A terminal on another computer: whether it ended or was lost, and why.
+            remote = exiting?.RemoteLink,
             // Not an end but a start that failed, in words for the user.
             failedStart = neverRan ? ProgramNeverRan.Message(exiting!.Model.Command) : null,
             // What to start again: a window that reloaded has the block, but not the request it was started with.

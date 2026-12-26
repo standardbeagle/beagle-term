@@ -38,11 +38,12 @@ export function viewerSourceOf(
 /**
  * The host a `window.call` came from (its connection key) as a source a viewer row records: a live or
  * known session manager on that host says its URI. Undefined for this machine, or a host this page
- * holds no manager for.
+ * holds no manager for. A retired manager still says it: "undefined" would open this machine's file.
  */
 export function viewerSourceForHostKey(hostKey: string | null | undefined): (ProcessSource & { uri: string }) | undefined {
   if (!hostKey || hostKey === 'local') return undefined;
-  const sm = sessionManagerStore.managersOn(hostKey).find((m) => m.connectionKind !== 'local' && m.connectionUri);
+  const sm = [...sessionManagerStore.sessionManagers.values()]
+    .find((m) => m.connectionKind !== 'local' && m.connectionUri && managerConnectionKey(m) === hostKey);
   return sm?.connectionUri ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
 }
 

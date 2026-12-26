@@ -164,7 +164,7 @@ test('Apply moves the branch to the result, leaves uncommitted work alone, and g
   expect(git('rev-parse', 'feature')).toBe(old);
   await apply.click();
 
-  await expect(view).toContainText('Applied to feature: 2 commits became 1. Your files and uncommitted changes are as you left them.');
+  await expect(view).toContainText('Applied to feature: 2 commits became 1. Your uncommitted changes are as you left them.');
   await expect(view.getByRole('region', { name: 'Your branch now' }).getByRole('button')).toHaveText([/Add a filter/]);
   expect(git('log', '--format=%s', 'main..feature')).toBe('Add a filter');
   expect(files()).toBe(before);

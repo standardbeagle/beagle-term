@@ -11,8 +11,8 @@ const SHOTS = resolve(__dirname, '../../../test-results/frame-focus-shots');
 const EVERY_MS = 300;
 
 /**
- * For a page's own script: `takeFocus(field)` takes the focus without asking, by a dialog that opens and shuts at once. What an ordinary
- * page asks for while the user is elsewhere is not heard (SurfaceFrame.svelte), and the window's own guard would never be tried.
+ * For a page's own script: `takeFocus(field)` takes the focus without asking, by a click it makes itself on the field's label. What an ordinary page
+ * asks for, or opens, while the user is elsewhere gets no focus (public/frame.html), and the window's own guard would never be tried.
  */
 export const TAKE_FOCUS = `
   let taking = false;
@@ -20,12 +20,9 @@ export const TAKE_FOCUS = `
     // Its own steps move the focus too, and a page can call this whenever that moves.
     if (taking) return;
     taking = true;
-    let box = document.getElementById('grab');
-    if (!box) {
-      box = document.body.appendChild(Object.assign(document.createElement('dialog'), { id: 'grab' }));
-      box.append(document.createElement('input'));
-    }
-    try { box.showModal(); box.close(); field.focus(); } finally { taking = false; }
+    const label = document.getElementById('grab') ?? document.body.appendChild(Object.assign(document.createElement('label'), { id: 'grab' }));
+    label.htmlFor = field.id;
+    try { label.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); } finally { taking = false; }
   };`;
 
 /** A page with a button, a box and a field, which takes the focus on a timer. */
@@ -74,6 +71,81 @@ execFileSync(${JSON.stringify(buildBctl())}, ['surface', 'post', '${id}', '--kin
 console.log('ready');
 `);
   return { id, command: `/x node "${script}"`, inTerminal: () => (existsSync(typed) ? readFileSync(typed, 'utf8') : '') };
+}
+
+/** What an ordinary page does that moves the focus besides, one after another; each says whether it did its work. */
+const OPENERS = `<h3>A page that opens things</h3><p><button id="start" command="show-modal" commandfor="late" style="padding:8px 20px">Start</button> <button id="mine" style="padding:8px 20px">Open for me</button></p>
+<p><label id="label" for="tick">tick</label> <input type="checkbox" id="tick"> <button id="popButton" popovertarget="pop">menu</button></p>
+<form><input id="must" required></form><dialog id="box"><input id="inBox"></dialog><dialog id="late"><input><button id="userMenu" popovertarget="auto">my menu</button><div id="auto" popover><input id="inAuto" autofocus></div></dialog><dialog id="last"><input id="inLast"></dialog><div id="toast" popover="manual">saved</div><div id="pop" popover="manual"><input autofocus></div>
+<p hidden id="did">0</p><p hidden id="active">0</p><p hidden id="took"></p><p hidden id="wrong"></p>
+<script>
+  const at = (id) => document.getElementById(id), add = (id, n) => { at(id).textContent = Number(at(id).textContent) + n; };
+  const [box, late, pop, must, tick] = ['box', 'late', 'pop', 'must', 'tick'].map(at);
+  const auto = at('auto');
+  const menu = () => pop.matches(':popover-open') && !pop.inert;
+  const ways = {
+    closeAuto() { const was = auto.matches(':popover-open'); auto.hidePopover(); return was && !auto.matches(':popover-open'); },
+    closeLate() { const was = late.open; late.close(); return was && !late.open; },
+    showModal() { box.showModal(); const ok = box.matches(':modal') && !box.inert; box.close(); return ok && !box.open; },
+    show() { box.show(); const ok = box.open && !box.inert; box.close(); return ok && !box.open; },
+    showPopover() { pop.showPopover(); const ok = menu(); pop.hidePopover(); return ok && !menu(); },
+    togglePopover() { pop.togglePopover(); const ok = menu(); pop.togglePopover(); return ok && !menu(); },
+    popoverButton() { at('popButton').click(); const ok = menu(); at('popButton').click(); return ok && !menu(); },
+    label() { const was = tick.checked; at('label').click(); return tick.checked !== was; },
+    reportValidity() { return must.reportValidity() === false && must.form.reportValidity() === false; }
+  };
+  let way = '', rounds = 0;
+  addEventListener('focus', (e) => { if (way && e.target === window) at('took').textContent += way + ' '; }, true);
+  at('mine').addEventListener('click', () => box.showModal());
+  // The menu they open in the dialog is the last thing the user did in here: the browser lets a page take the focus for a few seconds after it.
+  at('userMenu').addEventListener('click', () => {
+    setTimeout(() => {
+      const names = Object.keys(ways), timer = setInterval(() => {
+        way = names[rounds % names.length];
+        if (navigator.userActivation?.isActive !== false) add('active', 1);
+        if (rounds > 1 && way.startsWith('close')) way = names[2];
+        if (document.hasFocus()) at('wrong').textContent += 'still in the page ';
+        try { if (!ways[way]()) at('wrong').textContent += way + ' '; } catch (e) { at('wrong').textContent += way + ': ' + e + ' '; }
+        add('did', 1);
+        if (++rounds === 32) { clearInterval(timer); way = 'last'; at('last').showModal(); at('toast').showPopover(); way = ''; }
+      }, 100);
+    }, 1200);
+  });
+</script>`;
+
+export const openersPoster = (temp: TestTempDir) => pressPoster(temp, OPENERS);
+
+/** A page that opens dialogs and menus, clicks a label and checks a form while the user types costs them no key, and all of it still works. */
+export async function openersCostNoKey(page: Page, poster: ReturnType<typeof pressPoster>): Promise<void> {
+  const { card, pty } = await shown(page, poster);
+  const inPage = card.frameLocator('iframe');
+  // For the user themselves a dialog takes the keyboard, as in any page.
+  await inPage.locator('#mine').click();
+  await page.waitForTimeout(EVERY_MS * 2);
+  await page.keyboard.type('mine');
+  await expect(inPage.locator('#inBox'), 'a dialog the user opened did not get the keyboard').toHaveValue('mine');
+  await page.keyboard.press('Escape');
+
+  await inPage.locator('#start').click();
+  await inPage.locator('#userMenu').click();
+  await expect(inPage.locator('#inAuto'), 'a menu the user opened did not get the keyboard').toBeFocused();
+  const already = poster.inTerminal().length;
+  await pressTerminal(page, pty.locator('.xterm-screen'));
+  await expect(pty.locator('.xterm-helper-textarea')).toBeFocused();
+  await page.waitForTimeout(400);
+  const keys = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234567';
+  await page.keyboard.type(keys, { delay: 50 });
+  await expect(inPage.locator('#did'), 'the page did not open anything: this proves nothing').toHaveText('32');
+  expect(Number(await inPage.locator('#active').textContent()), 'the browser would not have given it the focus: this proves nothing').toBeGreaterThan(15);
+  await expect(inPage.locator('#took'), 'the page got the focus').toHaveText('');
+  await expect(inPage.locator('#wrong'), 'something it did no longer works').toHaveText('');
+  await expect.poll(() => poster.inTerminal().slice(already), 'the terminal lost what was typed').toBe(keys);
+  await expect(card.getByTestId('frame-dropped')).toHaveCount(0);
+
+  await card.getByRole('button', { name: 'Go into the page' }).press('Enter');
+  await page.waitForTimeout(EVERY_MS * 2);
+  await page.keyboard.type('last');
+  await expect(inPage.locator('#inLast'), 'a dialog that opened meanwhile did not get the keyboard when the user came').toHaveValue('last');
 }
 
 export const ordinaryPoster = (temp: TestTempDir) => pressPoster(temp, ORDINARY);

@@ -1,5 +1,5 @@
 /** The words of Apply in the rebase preview: when it can be done, what it did, and why not. */
-import { count, inPlace, type HistoryPreview } from './git-history';
+import { count, inPlace, type HistoryPreview, type Recovered } from './git-history';
 
 /** What the host did. `restorePoint` keeps the commits the branch had before. */
 export interface Applied {
@@ -9,15 +9,18 @@ export interface Applied {
   restorePoint: string;
   commitsBefore: number;
   commitsAfter: number;
+  /** What is staged was changed meanwhile, so it was left alone and still belongs to the earlier commits. */
+  indexLeft: boolean;
 }
 
-export function extractApplied(value: Record<string, unknown>): Applied | { refusal: string } {
+export function extractApplied(value: Record<string, unknown>): Applied | { refusal: string; file: string | null } {
   const text = (key: string): string => (typeof value[key] === 'string' ? value[key] : '');
   const number = (key: string): number => (typeof value[key] === 'number' ? value[key] : 0);
-  if (value.refusal || !text('restorePoint')) return { refusal: text('refusal') || 'failed' };
+  if (value.refusal || !text('restorePoint')) return { refusal: text('refusal') || 'failed', file: text('file') || null };
   return {
     branch: text('branch'), before: text('before'), after: text('after'), restorePoint: text('restorePoint'),
     commitsBefore: number('commitsBefore'), commitsAfter: number('commitsAfter'),
+    indexLeft: value.indexLeft === true,
   };
 }
 
@@ -33,13 +36,25 @@ export function blockedText(p: HistoryPreview): string | null {
   if (!p.canApply) return applyRefusalText('not-on-this-host-yet');
   if (!p.branch) return applyRefusalText('no-branch');
   if (p.files === null) return applyRefusalText('open-question');
-  if (p.fileCount > 0) {
+  if (p.fileCount > 0 && !p.canChangeFiles) {
     const why = `This would change ${count(p.fileCount, 'file')} on disk, which Apply cannot do yet.`;
     return p.newOnBase > 0 && !inPlace(p)
       ? `${why} To only tidy up your commits, choose “Where it started”.`
       : why;
   }
   return nothingNew(p) ? applyRefusalText('nothing-to-apply') : null;
+}
+
+/** What a click would do. */
+export function applyHint(p: HistoryPreview): string {
+  return p.fileCount === 0
+    ? 'Nothing has been changed yet. Apply moves your branch and changes no file.'
+    : `Nothing has been changed yet. Apply moves your branch and changes ${count(p.fileCount, 'file')} on disk. If one of them has uncommitted changes, it stops first.`;
+}
+
+/** Why it was refused, with the file that stopped it when the host named one. */
+export function refusedText(reply: { refusal: string; file: string | null }, words = applyRefusalText): string {
+  return words(reply.refusal) + (reply.file ? ` The file: ${reply.file}` : '');
 }
 
 export function applyRefusalText(refusal: string): string {
@@ -59,8 +74,46 @@ export function applyRefusalText(refusal: string): string {
     case 'hook-refused': return 'A git hook of this repository refused it.';
     case 'cannot-keep': return 'A commit has text or a date that Apply cannot keep exactly. Use git rebase for this branch.';
     case 'outcome-unknown': return 'git did not say whether it was applied. Look below at where your branch is now. Your earlier commits are kept as a restore point.';
+    case 'apply-running': return 'Another Apply is running in this repository. Try again when it is done.';
+    case 'unfinished-apply': return 'An earlier Apply stopped halfway and has to be finished first. Refresh the rebase preview to do that.';
+    case 'git-busy': return 'git is working in this folder, or left its index.lock behind. Nothing was changed.';
+    case 'file-in-the-way': return 'A file on disk has changes that are not committed, and it would have to be replaced. Commit or stash them first.';
+    case 'staged-in-the-way': return 'A file that would change has staged changes. Commit or unstage them first.';
+    case 'saved-meanwhile': return 'Apply stopped, and your branch was not moved. A file was saved meanwhile, on top of its new version, so it was left alone and can hold text of the new commits. Look at git diff before you commit.';
+    case 'files-left': return 'Something else was checked out while Apply ran, so it stopped. Your branch was not moved, but some new files can still be on disk. See git status. The earlier files are kept with the restore point.';
+    case 'lock-taken': return 'Another program changed git’s index while Apply ran, so Apply stopped. Your branch was not moved.';
+    case 'cannot-do-files': return 'Apply cannot change the files of this repository, for example because of submodules or a sparse checkout. Use git rebase for this branch.';
     case 'no-restore-point': return 'The earlier commits have no restore point any more.';
     default: return 'git could not do it.';
+  }
+}
+
+/** Recovery could not end, so it is tried again with every look. */
+export const isPending = (r: Recovered): boolean => ['busy', 'refs-refused', 'worktree-broken'].includes(r.outcome);
+
+/** What became of an Apply that stopped halfway, for example because its process was killed. */
+export function recoveredText(r: Recovered): string {
+  const branch = r.branch ?? 'Your branch';
+  const more = r.saved.length > 5 ? ` and ${count(r.saved.length - 5, 'more file')}` : '';
+  const saved = r.saved.length
+    ? ` Not as before: ${r.saved.slice(0, 5).join(', ')}${more}. Something was saved there since, so it was left alone and can hold text of the new commits. Look at git diff before you commit.`
+    : '';
+  const kept = r.kept ? ` Copies of files that could not go back are in ${r.kept}.` : '';
+  switch (r.outcome) {
+    case 'went-back': return `An Apply stopped halfway. It was undone: ${branch} and your ${saved ? 'other ' : ''}files are as they were before.${saved}${kept}`;
+    case 'finished': return `An Apply stopped halfway, after ${branch} had moved. It is finished now.`;
+    case 'finished-index-left': return `An Apply stopped halfway, after ${branch} had moved. What is staged was changed since, so it was left alone and can still show the old files. Look at git status before you commit.`;
+    case 'busy': return r.detail
+      ? `An Apply stopped halfway, and ${r.detail} could not be put back yet. Refresh to try again.`
+      : 'An Apply is still running, or one stopped halfway and git is busy here. Refresh to look again.';
+    case 'refs-refused': return `An Apply stopped halfway, and git does not let BeagleTerm finish it: ${r.detail ?? 'it gave no reason'}. If no git is running, a left-over lock file can be the cause.`;
+    case 'worktree-broken': return `An Apply stopped halfway in ${r.detail ?? 'another worktree'}, which git no longer knows. Run git worktree repair there, then refresh.`;
+    case 'unreadable': return 'An Apply stopped halfway, and its record is damaged, so BeagleTerm cannot tell how far it got. No file was changed now. Look at git status and at the Restore points tab.'
+      + (r.kept ? ` Files it had set aside are kept in ${r.kept}.` : '');
+    default: return (r.detail
+      ? `An Apply stopped halfway in ${r.detail}, which is not there now.`
+      : 'An Apply stopped halfway, and something else was checked out or committed since. That was left alone.')
+      + (r.kept ? ` The earlier files are kept in ${r.kept}.` : '');
   }
 }
 
@@ -68,5 +121,12 @@ export function appliedText(done: Applied, wentBack: boolean): string {
   return wentBack
     ? `${done.branch} is back on its earlier commits.`
     : `Applied to ${done.branch}: ${count(done.commitsBefore, 'commit')}${done.commitsBefore === done.commitsAfter ? '' : ` became ${done.commitsAfter}`}.`;
+}
+
+/** What became of the user's own work. */
+export function filesText(done: Applied): string {
+  return done.indexLeft
+    ? 'What is staged was changed meanwhile, so it was left alone and can still show the earlier files. Look at git status before you commit.'
+    : 'Your uncommitted changes are as you left them.';
 }
 

@@ -5,7 +5,7 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 import { closeAllSessions, textarea } from '../fixtures';
-import { firstPressLands, ordinaryPageCostsNoKey, ordinaryPoster, pressPoster } from '../fixtures/press-page';
+import { firstPressLands, openersCostNoKey, openersPoster, ordinaryPageCostsNoKey, ordinaryPoster, pressPoster } from '../fixtures/press-page';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 // The installed Edge, or the run fails: Playwright takes no other browser in its place.
@@ -41,6 +41,16 @@ test('a page that only asks for the focus costs no key, in Edge on Windows', asy
   await open(page);
   try {
     await ordinaryPageCostsNoKey(page, ordinaryPoster((temp = testTempDir('edge-ordinary'))));
+  } finally {
+    await closeAllSessions().catch(() => {});
+  }
+});
+
+test('a page that opens dialogs and menus costs no key, in Edge on Windows', async ({ page }) => {
+  test.setTimeout(120_000);
+  await open(page);
+  try {
+    await openersCostNoKey(page, openersPoster((temp = testTempDir('edge-openers'))));
   } finally {
     await closeAllSessions().catch(() => {});
   }

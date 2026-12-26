@@ -174,6 +174,12 @@ public sealed partial record PsRemoteTransportConfig : TransportConfig
         _ => DefaultWsmanHttpPort,
     };
 
+    /// <summary>
+    /// Which computer an answer of the user is for: the host name, with the port when it is not WinRM's own. Behind forwarded
+    /// ports one name stands for several computers.
+    /// </summary>
+    public string ComputerLabel => EffectivePort is DefaultWsmanHttpPort or DefaultWsmanHttpsPort ? Hostname : $"{Hostname}:{EffectivePort}";
+
     /// <summary>True when any certificate check is switched off: the UI labels such a connection insecure.</summary>
     public bool SkipsCertificateChecks => SkipCaCheck || SkipCnCheck || SkipRevocationCheck;
 

@@ -11,7 +11,8 @@ vi.mock('svelte', async () => {
 });
 
 import { mount, tick, unmount } from 'svelte';
-import SurfaceFrame from './SurfaceFrame.svelte';
+import { pageIn } from '../../../test-setup/program-page';
+import SurfaceFrame, { DROPPED_SHOWN_MS } from './SurfaceFrame.svelte';
 import { frameFocus } from './frame-focus';
 
 let mounted: Record<string, unknown> | null = null;
@@ -38,5 +39,36 @@ describe('a page put in the place of another', () => {
     const next = document.querySelector('iframe')!;
     expect(next, 'the page was not loaded anew').not.toBe(first);
     expect(document.activeElement).toBe(inside ? next : terminal);
+  });
+});
+
+describe('a key that reached nobody', () => {
+  it('is told until a while after the last one', async () => {
+    vi.useFakeTimers();
+    try {
+      mounted = mount(SurfaceFrame, { target: document.body, props: { html: '<p>1</p>', title: 'A page' } });
+      await tick();
+      const page = pageIn(document.querySelector('iframe')!);
+      const told = async () => {
+        await tick();
+        return document.querySelector('[data-testid="frame-dropped"]') !== null;
+      };
+      expect(await told()).toBe(false);
+      page.say({ type: 'dropped' });
+      expect(await told()).toBe(true);
+      vi.advanceTimersByTime(DROPPED_SHOWN_MS - 1);
+      page.say({ type: 'dropped' });
+      vi.advanceTimersByTime(DROPPED_SHOWN_MS - 1);
+      expect(await told(), 'the later key had its time cut short').toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(await told()).toBe(false);
+
+      page.say({ type: 'dropped' });
+      await unmount(mounted);
+      mounted = null;
+      expect(vi.getTimerCount(), 'a timer is left behind').toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

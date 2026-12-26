@@ -56,7 +56,7 @@ internal sealed class ActivityPublisher : IDisposable
     private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
     // Heard: the clients that have been told this state; a client in the audience that is not in it (a
     // new window, a new owner) is told on the next tick, and a change resets it to the audience.
-    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, TerminalPlace Place, int? Mail, ActivityQuiet.Quiet? Quiet, ActivityWhy.Why? Why, WaitAttention.View? Attention, HashSet<string> Heard)> _sent = new();
+    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, TerminalPlace Place, int? Mail, ActivityQuiet.Quiet? Quiet, ActivityWhy.Why? Why, WaitAttention.View? Attention, System.Text.Json.Nodes.JsonObject? Remote, HashSet<string> Heard)> _sent = new();
 
     /// <summary>
     /// A turn shorter than this is not news. The classifier reports working on ANY output, including the echo of
@@ -407,6 +407,8 @@ internal sealed class ActivityPublisher : IDisposable
                 var had = _sent.TryGetValue(id, out var previous);
                 // A read-only terminal's feed ending is news even when its state was already idle.
                 var ended = process.Feed is { IsEnded: true };
+                // A silence of the other computer, or its end, is news whatever the program says.
+                var remote = process.RemoteLink;
                 // What it is called is part of the record: a rename, or a title the agent sets, is news on its own.
                 var name = _processes.TerminalNameOf(process);
                 // Who holds it (ProcessHolding): a window refused it ("held in another window") is told when that ends.
@@ -427,12 +429,12 @@ internal sealed class ActivityPublisher : IDisposable
                 var same = had && previous.State == verdict.State && previous.InBackground == verdict.InBackground && previous.Surface == surface
                     && previous.Background == verdict.Background && previous.Outcome == outcome && previous.Agent == agent
                     && previous.Ended == ended && previous.Name == name && previous.Holder == holder && previous.Place == place
-                    && previous.Mail == mail && previous.Quiet == quiet && previous.Attention == attention && ActivityWhy.SameShown(previous.Why, why, now);
+                    && previous.Mail == mail && previous.Quiet == quiet && previous.Attention == attention && ReferenceEquals(previous.Remote, remote) && ActivityWhy.SameShown(previous.Why, why, now);
                 // A read-only terminal is announced before it draws anything: the window marks it read-only. A terminal
                 // that has said nothing is still announced once it is somewhere: a shell started after a window's listing
                 // (`/x pwsh` running a silent command) was never pushed, so the window never learned its name or project.
                 if (!had && verdict.State == ActivityClassifier.Unknown && surface == EmptySurface && agent is null && !process.IsReadOnly
-                    && place.Project is null && place.Folder is null && attention is null && mail is null or 0) continue;
+                    && place.Project is null && place.Folder is null && attention is null && remote is null && mail is null or 0) continue;
                 List<ServerClient> targets;
                 if (same)
                 {
@@ -444,7 +446,7 @@ internal sealed class ActivityPublisher : IDisposable
                 else
                 {
                     targets = audience;
-                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, place, mail, quiet, why, attention, audience.Select(c => c.Id).ToHashSet());
+                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, place, mail, quiet, why, attention, remote, audience.Select(c => c.Id).ToHashSet());
                 }
                 if (targets.Count == 0) continue;
                 // One frame per way a recipient sees the holder: the rest of it is the same for all.
@@ -508,6 +510,8 @@ internal sealed class ActivityPublisher : IDisposable
                     // feed has ended (its screen kept). Absent for every other terminal.
                     @readonly = process.IsReadOnly ? true : (bool?)null,
                     ended = ended ? true : (bool?)null,
+                    // A terminal on another computer: how its link is (ManagedProcess.RemoteLink). Absent for every other.
+                    remote,
                     // The program's own status badges (ProcessBadges): bounded, sanitized display text; a
                     // badge with an action is pressable (process.pressBadge). Never an attention state.
                     badges = ProcessBadges.Wire(surface.Badges),

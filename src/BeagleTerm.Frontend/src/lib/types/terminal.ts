@@ -382,7 +382,8 @@ export type TerminalOutput =
        */
       startAgain?: { /** None for a tile, whose block holds its own request. */ respawnId?: string;
         /** The daemon process that was started and whose program never ran; the new start takes its place. */ replaces?: string;
-        /** What that process was to run, for a block that was restored and does not hold it. */ launch?: FailedLaunch };
+        /** What that process was to run, for a block that was restored and does not hold it. */ launch?: FailedLaunch;
+        /** The message is a question: may its helper be compiled on that computer. "Allow and start" is the yes. */ remoteCompile?: true };
       /** The line that ran in this shell before the computer restarted, offered as "Run again" (`gone-work.ts`). */
       runAgain?: string }
   | { type: 'pty'; command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; cwd?: string; sessionManagerId?: string;
