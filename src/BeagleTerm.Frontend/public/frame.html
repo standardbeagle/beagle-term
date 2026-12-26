@@ -1,0 +1,427 @@
+<!doctype html>
+<html>
+<head>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'">
+<meta charset="utf-8">
+<title>Page</title>
+<script>
+/*
+ * The empty page every program's page is drawn in (SurfaceFrame.svelte), in the window and on the phone. It stands in a frame with an
+ * opaque origin, says hello to the window with one end of a channel, and gets the program's page over it: nothing is in its address,
+ * and it needs no cookie and no key. The policy above holds for what is written into it later, which can only narrow it; the web
+ * host and the dev server send it as headers too, with `sandbox` and `frame-ancestors` (WebRequestPolicy.FramePageHeaders).
+ *
+ * What the window sends is handed on to the program's code over a second channel, of this document alone. It does nothing in a frame
+ * that is not sandboxed.
+ */
+if (parent !== window && self.origin === 'null') (() => {
+  'use strict';
+  const { port1: port, port2 } = new MessageChannel();
+  const say = port.postMessage.bind(port);
+  const { port1: relay, port2: inner } = new MessageChannel();
+  const pass = relay.postMessage.bind(relay);
+  const get = Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'data').get;
+  const read = get.call.bind(get);
+  const copy = structuredClone;
+  port.onmessage = (e) => {
+    const m = read(e);
+    if (m.type === 'there') say({ beagle: 1, type: 'here', n: m.n }); else if (m.type === 'keys') keys = within = m.allowed === true;
+    // Read here, where the page cannot put another in its place, and done outside this port's event.
+    else if (m.type === 'press') later(() => press(m)); else pass(m);
+  };
+  // After its own load, so the next one the window sees is the program's page.
+  addEventListener('load', () => parent.postMessage({ beagle: 1, type: 'hello' }, '*', [port2]), { once: true });
+
+  let data = null; const fns = [];
+  window.beagle = Object.freeze({
+    get data() { return data; },
+    onData(fn) { if (typeof fn === 'function') { fns.push(fn); if (data !== null) fn(data); } },
+    action(id, values) { say({ beagle: 1, type: 'action', actionId: String(id), values: copy(values ?? null) }); },
+  });
+  const root = () => document.documentElement;
+
+  inner.onmessage = (e) => {
+    const m = e.data;
+    if (m.type === 'page' && typeof m.html === 'string') draw(m.html, m.reader === true);
+    else if (m.type === 'data') { data = m.data; for (const fn of fns) { try { fn(data); } catch (err) { console.error(err); } } }
+    else if (m.type === 'html' && typeof m.html === 'string') { document.body.innerHTML = m.html; drawnAt = echoes = 0; if (innerWidth < asked - 2) asked = 0; measure(); report(); }
+    else if (m.type === 'room' && typeof m.top === 'number' && typeof m.height === 'number') { seen = m; measure(); }
+    else if (m.type === 'scheme' && (m.scheme === 'light' || m.scheme === 'dark')) root().style.colorScheme = m.scheme;
+    else if (m.type === 'size' && typeof m.factor === 'number') { factor = m.factor; drawnAt = 0; report(); }
+    else if (m.type === 'find' && typeof m.text === 'string') {
+      if (m.fresh) getSelection()?.removeAllRanges();
+      const found = !!m.text && window.find(m.text, false, m.back === true, true);
+      say({ beagle: 1, type: 'found', found });
+      if (found) show(getSelection().getRangeAt(0), false);
+    }
+  };
+
+  // The focus is the user's: until they went in here themselves (frame-focus.ts), no key reaches the page.
+  let keys = false;
+  // The window's word alone: they are still in here when the whole app is in the background, and the page may move its focus then (after the half second below).
+  let within = false, blurredAt = -Infinity;
+  // As they are now: a page can put its own in their place.
+  const own = (of, name) => Object.getOwnPropertyDescriptor(of.prototype, name), call = (fn) => Function.prototype.call.bind(fn);
+  const refuse = call(Event.prototype.preventDefault), end = call(Event.prototype.stopImmediatePropagation);
+  const madeAt = call(own(Event, 'timeStamp').get), now = performance.now.bind(performance);
+  const target = call(own(Event, 'target').get), kind = call(own(InputEvent, 'inputType').get);
+  // What the user drops into the page is meant for it.
+  const dropped = (e) => { try { return kind(e) === 'insertFromDrop'; } catch { return false; } };
+  const block = (e) => {
+    if (keys || !e.isTrusted || dropped(e)) return;
+    refuse(e);
+    end(e);
+  };
+  let pressedAt = -Infinity;
+  const pressed = (e) => {
+    if (!e.isTrusted) return;
+    pressedAt = now();
+    say({ beagle: 1, type: 'pressed', age: pressedAt - madeAt(e) });
+  };
+  // A finger that comes down may be about to swipe, which leads nowhere: it has pressed when it is lifted where it came down.
+  const pointerOf = call(own(PointerEvent, 'pointerType').get), xOf = call(own(MouseEvent, 'clientX').get), yOf = call(own(MouseEvent, 'clientY').get);
+  const far = Math.hypot;
+  let finger = null;
+  const down = (e) => {
+    if (!e.isTrusted) return;
+    if (pointerOf(e) === 'touch') finger = { x: xOf(e), y: yOf(e) }; else pressed(e);
+  };
+  const up = (e) => {
+    if (!e.isTrusted) return;
+    if (pointerOf(e) !== 'touch' || (finger && far(xOf(e) - finger.x, yOf(e) - finger.y) < 10)) pressed(e);
+  };
+  // A page that asks for the focus while the user is elsewhere is not heard: each time it got it, a key typed in that instant was dropped.
+  // Before the user's first press in here the browser does not give it away, and the page may choose its field. This is no protection:
+  // a page can take the focus in other ways (a modal dialog does), and is then shut (frame-focus.ts).
+  const ON_THE_WAY_MS = 500; // The same as in frame-focus.ts.
+  const hasFocus = Document.prototype.hasFocus.bind(document);
+  // A page that wants the focus back the moment it loses it has to wait too: the window's word that the user left is still on its way.
+  const mayAsk = () => (within && now() - blurredAt > ON_THE_WAY_MS) || hasFocus() || navigator.userActivation?.hasBeenActive === false || now() - pressedAt < ON_THE_WAY_MS;
+  for (const [on, name] of [[window, 'focus'], [HTMLElement.prototype, 'focus'], [SVGElement.prototype, 'focus'],
+    [HTMLInputElement.prototype, 'select'], [HTMLTextAreaElement.prototype, 'select']]) {
+    const asks = on[name];
+    on[name] = function () { if (mayAsk()) return run(asks, this, arguments); };
+  }
+
+  // The height is the root's box, never `scrollHeight`: that is at least the frame's own viewport, so a page
+  // could only ever report itself taller and its panel never shrank back after its content did.
+  const measured = Function.prototype.call.bind(Element.prototype.getBoundingClientRect), ceil = Math.ceil, max = Math.max;
+  // This document never scrolls: the window's box around the frame does (page-room.ts), so the page is as high as its content, and one
+  // that needs more width than there is is drawn smaller rather than cut off.
+  let factor = 1, seen = null, asked = 0, drawnAt = 0;
+  // The zoom in force; whether the page itself hides what is wider than it (a closed menu beside it): that is no reason to shrink.
+  let zoomed = 1, hides = false;
+  const LEAST = 0.25;
+  // A table or code wider than its place scrolls sideways by itself; the page around it does not.
+  const boxes = 'table, pre';
+  // Which sides of such a box have more: a soft edge there says so, as a phone draws no scrollbar until it is scrolled.
+  const edges = (el) => {
+    const more = el.scrollWidth - el.clientWidth, x = getComputedStyle(el).direction === 'rtl' ? more + el.scrollLeft : el.scrollLeft;
+    el.classList.toggle('beagle-more-left', more > 1 && x > 1);
+    el.classList.toggle('beagle-more-right', more > 1 && more - x > 1);
+  };
+  const allEdges = () => { for (const el of document.querySelectorAll('.beagle-scroll')) edges(el); };
+  const tooWide = (el, r) => el.localName === 'pre' ? el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX === 'visible'
+    : el.offsetWidth > (el.parentElement?.clientWidth || r.clientWidth) + 1 || el.offsetWidth > r.clientWidth + 1;
+  const fit = () => {
+    const r = root();
+    if (!r || !innerWidth) return;
+    r.classList.remove('beagle-narrow');
+    const at = new Map();
+    for (const el of document.querySelectorAll('.beagle-scroll')) { at.set(el, el.scrollLeft); el.classList.remove('beagle-scroll', 'beagle-more-left', 'beagle-more-right'); }
+    const zoomTo = (z) => { zoomed = z; r.style.zoom = z === 1 ? '' : String(z); viewport(); };
+    zoomTo(factor);
+    const wished = r.scrollWidth / (r.clientWidth || 1);
+    for (const el of document.querySelectorAll(boxes)) {
+      if (el.parentElement?.closest('.beagle-scroll') || !tooWide(el, r)) continue;
+      el.classList.add('beagle-scroll');
+      if (at.get(el)) el.scrollLeft = at.get(el);
+    }
+    if (hides) return;
+    // Of one element in one unit, whatever that is under a zoom.
+    const over = () => r.scrollWidth / (r.clientWidth || 1);
+    if (wished > 1.005) ask(wished * innerWidth);
+    let share = over();
+    if (share <= 1.005) return;
+    // Code in a line may break before the letters get too small to read.
+    if (share > 1.7) { r.classList.add('beagle-narrow'); share = over(); }
+    for (let i = 0; i < 3 && share > 1.005; i++, share = over()) zoomTo(max(LEAST, zoomed / share));
+  };
+  const viewport = () => { if (seen) root().style.setProperty('--page-vh', `${seen.height / 100 / zoomed}px`); };
+  // The width the page would like: what its widest part or picture needs. One that is always a little wider than what it was given
+  // (`100vw` and a margin) is not given more each time.
+  const ask = (width) => { if (ceil(width) > (asked && innerWidth >= asked - 2 ? asked * 1.25 : asked)) { asked = ceil(width); say({ beagle: 1, type: 'width', width: asked }); } };
+  const askForPictures = () => {
+    for (const img of document.images) {
+      const own = Number(img.getAttribute('width')) || img.naturalWidth;
+      if (own > img.clientWidth + 1 && img.clientWidth > innerWidth / 2) ask(own + innerWidth - img.clientWidth);
+    }
+  };
+  // What is outside the root's box (more than a part of fixed height holds, a menu placed by itself) counts too. The document's scroll
+  // height tells it only while it is more than the frame shows, so it is remembered for as long as what the page draws is the same:
+  // without that the frame would be made high enough, hear the box's height, and be made too low again.
+  let beyond = null;
+  // What is folded away (a closed `details`) keeps the place it had in the layout, but is not drawn.
+  const check = Element.prototype.checkVisibility, drawn = check ? call(check) : () => true;
+  const reach = () => {
+    let low = 0;
+    if (!document.body) return 0;
+    // What a box of its own scrolls or cuts off is not the page's, and what is fixed to the frame goes where the frame's end goes.
+    const parts = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT, (part) => {
+      const style = getComputedStyle(part);
+      // One without a box of its own (`display: contents`) is never drawn itself, and what it holds may be.
+      if (style.position === 'fixed' || (style.display !== 'contents' && !drawn(part))) return NodeFilter.FILTER_REJECT;
+      low = max(low, measured(part).bottom);
+      return style.overflowY === 'visible' ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+    });
+    while (parts.nextNode());
+    return ceil(low);
+  };
+  const outside = (r, box) => {
+    const over = r.scrollHeight > r.clientHeight + 1;
+    if (!over && !beyond) return 0;
+    const low = reach();
+    if (over) beyond = { height: r.scrollHeight * (innerHeight / (r.clientHeight || innerHeight)), box, low, width: innerWidth };
+    else if (beyond.box !== box || beyond.low !== low || beyond.width !== innerWidth) beyond = low > box + 1 ? { height: low, box, low, width: innerWidth } : null;
+    return beyond?.height ?? 0;
+  };
+  // A page whose height follows its frame's grows each time the frame has just done so; after a few times in a row it keeps what it has.
+  const ECHOES = 8;
+  let echoes = 0, wasWide = 0, wasHigh = 0, said = 0;
+  const report = () => {
+    const r = root();
+    if (!r) return;
+    if (innerWidth !== drawnAt || r.scrollWidth > r.clientWidth + 1) { drawnAt = innerWidth; fit(); }
+    allEdges();
+    askForPictures();
+    const box = ceil(measured(r).height), height = ceil(max(box, outside(r, box)));
+    if (innerWidth !== wasWide) echoes = 0;
+    else if (innerHeight !== wasHigh) echoes = height > innerHeight + 1 && innerHeight >= said - 1 ? echoes + 1 : 0;
+    wasWide = innerWidth;
+    wasHigh = innerHeight;
+    if (echoes > ECHOES && height > said) return;
+    said = height;
+    say({ beagle: 1, type: 'height', height });
+  };
+  /** Asks the window to bring a part of the page into view; it does so for the reader alone. */
+  const show = (part, start) => {
+    const { top, height } = part.getBoundingClientRect();
+    say({ beagle: 1, type: 'show', top, height, start });
+  };
+  const sizes = new ResizeObserver(report), observe = sizes.observe.bind(sizes), forget = sizes.disconnect.bind(sizes);
+  const measure = () => {
+    forget();
+    if (root()) observe(root());
+    if (document.body) observe(document.body);
+    if (!root()) return;
+    viewport();
+    hides = false;
+    for (const el of [root(), document.body]) {
+      if (!el) continue;
+      if (/hidden|clip/.test(getComputedStyle(el).overflowX)) hides = true; else el.style.setProperty('overflow', 'visible', 'important');
+    }
+    if (!root().querySelector('style[data-beagle]')) {
+      const narrow = document.createElement('style');
+      narrow.dataset.beagle = '';
+      narrow.textContent = '.beagle-narrow :not(pre)>code{overflow-wrap:anywhere!important;white-space:normal!important}'
+        + '.beagle-scroll{max-width:100%!important;overflow:auto hidden!important}table.beagle-scroll{display:block!important}'
+        // A word breaks only where it is longer than a wide column.
+        + '.beagle-scroll :is(td,th){max-width:36ch;overflow-wrap:break-word!important}'
+        + '.beagle-more-left{--beagle-left:transparent}.beagle-more-right{--beagle-right:transparent}'
+        + ':is(.beagle-more-left,.beagle-more-right){mask-image:linear-gradient(to right,var(--beagle-left,#000),#000 32px calc(100% - 32px),var(--beagle-right,#000))!important}';
+      document.head?.append(narrow);
+    }
+  };
+  const hrefOf = (a) => {
+    const href = (a.getAttribute('href') ?? a.getAttributeNS('http://www.w3.org/1999/xlink', 'href') ?? '\0').trim();
+    // An empty javascript: address (`javascript:void(0)`) belongs to a click handler of the page's, which has done the work.
+    return href === '\0' || /^javascript:(void)?\W*(0|null)?\W*$/i.test(href.replace(/[\t\n\r]/g, '')) ? null : href;
+  };
+  // From the event's path, so a link around a shadow root counts.
+  const linkAt = (e) => {
+    for (const at of e.composedPath()) if (at instanceof Element && at.matches('a, area') && hrefOf(at) !== null) return at;
+    return null;
+  };
+  // A press the user made while this page was shut, which the window hands on (`press` below).
+  let handed = null;
+  const byUser = (e) => e.isTrusted || e === handed;
+  const follow = (e, a, theirs = byUser(e)) => {
+    const href = hrefOf(a);
+    if (href === null) return;
+    if (href[0] !== '#') {
+      // One character over what the window takes (MAX_HREF in page-links.ts), so that it can say it was too long.
+      if (theirs) say({ beagle: 1, type: 'link', href: href.slice(0, 8193), middle: e.button === 1, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey });
+      return;
+    }
+    if (e.button === 1) return;
+    let id = href.slice(1);
+    try { id = decodeURIComponent(id); } catch {}
+    const part = id && (document.getElementById(id) || document.getElementsByName(id)[0]);
+    if (part) show(part, true); else if (!id || id === 'top') show(root(), true);
+  };
+  const followed = (e) => {
+    const a = e.defaultPrevented || e.button > 1 ? null : linkAt(e);
+    if (!a) return;
+    e.preventDefault();
+    follow(e, a);
+  };
+  // A handler of the page's that stops the event keeps it from `followed`; the engine would then load the address in here.
+  const later = setTimeout.bind(window);
+  const unstopped = (e) => {
+    const a = e.button > 1 ? null : linkAt(e);
+    if (!a) return;
+    const prevent = e.preventDefault.bind(e);
+    let declined = false;
+    const theirs = byUser(e);
+    define(e, 'preventDefault', { value: () => { declined = true; prevent(); } });
+    for (const name of ['stopPropagation', 'stopImmediatePropagation']) {
+      const stop = e[name].bind(e);
+      define(e, name, { value: () => {
+        stop();
+        if (e.defaultPrevented) return;
+        prevent();
+        later(() => { if (!declined) follow(e, a, theirs); });
+      } });
+    }
+  };
+  const under = Document.prototype.elementFromPoint, underIn = ShadowRoot.prototype.elementFromPoint, dispatch = EventTarget.prototype.dispatchEvent;
+  const rootOf = own(Element, 'shadowRoot').get, Mouse = MouseEvent, Pointer = PointerEvent;
+  const elementAt = (x, y) => {
+    let at = run(under, document, [x, y]);
+    for (let root, inner; at && (root = run(rootOf, at, [])) && (inner = run(underIn, root, [x, y])) && inner !== at;) at = inner;
+    return at;
+  };
+  // The element and all that holds it, out of shadow roots too.
+  const holders = (at) => { const all = []; for (; at; at = at.parentNode || at.host) if (at instanceof Element) all.push(at); return all; };
+  // Does here what the press would have done. As in a browser, one that ends on another element clicks what holds both.
+  const press = ({ fromX, fromY, x, y, shiftKey, ctrlKey, altKey, metaKey }) => {
+    const at = elementAt(fromX, fromY), end = elementAt(x, y);
+    if (!at || !end) return;
+    pressedAt = now();
+    const from = holders(at), both = holders(end).find((el) => from.includes(el));
+    const off = 'button:disabled, input:disabled, select:disabled, textarea:disabled';
+    const send = (Kind, type, on, clientX, clientY) => {
+      if (!on || on.closest(off)) return false;
+      const e = new Kind(type, { bubbles: true, cancelable: true, composed: true, view: window, detail: Kind === Mouse ? 1 : 0, clientX, clientY, shiftKey, ctrlKey, altKey, metaKey });
+      if (type === 'click') handed = e;
+      try { return run(dispatch, on, [e]); } finally { handed = null; }
+    };
+    send(Pointer, 'pointerdown', at, fromX, fromY);
+    if (send(Mouse, 'mousedown', at, fromX, fromY)) {
+      const field = from.find((el) => el.matches('input, textarea, select, button, a[href], summary, iframe, [tabindex], [contenteditable]'));
+      // On nothing that takes the keyboard, it leaves the field that had it.
+      if (field) field.focus({ preventScroll: true }); else if (document.activeElement) document.activeElement.blur();
+    }
+    send(Pointer, 'pointerup', end, x, y);
+    send(Mouse, 'mouseup', end, x, y);
+    send(Mouse, 'click', both, x, y);
+  };
+  /** What this script hears in the document: a page that writes itself anew drops every listener, and these are put back each time. */
+  const ours = [
+    ['pagehide', () => say({ beagle: 1, type: 'gone' }), true],
+    ['load', (e) => {
+      if (!e.isTrusted) return;
+      say({ beagle: 1, type: 'loaded' });
+      report();
+      measure();
+    }, true],
+    ['pointerdown', down, true], ['pointerup', up, true], ['click', pressed, true],
+    ['blur', (e) => {
+      if (!e.isTrusted) return;
+      // A field hears it before the window does, and a page may take the focus back there.
+      if (target(e) === window) keys = false; else if (hasFocus()) return;
+      blurredAt = now();
+    }, true],
+    ['focus', (e) => { if (e.isTrusted && target(e) === window) say({ beagle: 1, type: 'focused' }); }, true],
+    ...['keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'paste', 'compositionstart', 'compositionupdate', 'compositionend'].map((type) => [type, block, true]),
+    // A picture that came, and the frame made wider or narrower by the user's drag.
+    ['load', (e) => { if (target(e) !== document) report(); }, true],
+    ['resize', () => report(), false],
+    ['scroll', (e) => { const el = target(e); if (el instanceof Element && el.classList.contains('beagle-scroll')) edges(el); }, true],
+    // The reader goes on to the next field or link with the keyboard: it is brought into view by the box outside.
+    ['focusin', (e) => { if (e.isTrusted && target(e) instanceof Element && target(e) !== document.body) show(target(e), false); }, true],
+    // This document has no address of the program's: left to the browser, a link would load something else in here.
+    // "#part" scrolls; any other is the window's to open, and only when the user followed it (page-links.ts).
+    ['click', unstopped, true],
+    ['auxclick', unstopped, true],
+    ['click', followed, false],
+    ['auxclick', followed, false],
+    // Middle-button down would start the engine's autoscroll over a link.
+    ['mousedown', (e) => { if (e.button === 1 && linkAt(e)) e.preventDefault(); }, false],
+  ];
+
+  const run = Reflect.apply, define = Object.defineProperty, all = Document.prototype, hear = EventTarget.prototype.addEventListener.bind(window), write = Document.prototype.write;
+  const listen = () => { for (let i = 0; i < ours.length; i++) hear(ours[i][0], ours[i][1], ours[i][2]); };
+
+  /** The program's page takes this one's place in the same document: opened, then ours, then what the program wrote. */
+  function draw(html, reader) {
+    if (reader) forReading();
+    for (const name of ['open', 'write', 'writeln']) {
+      const own = Document.prototype[name];
+      const ourOwn = function () {
+        // Writing nothing begins the new document, so ours are there before what is written runs.
+        if (name !== 'open') { run(write, this, ['']); listen(); }
+        try { return run(own, this, arguments); } finally { listen(); measure(); }
+      };
+      // A page may still set one of its own, for its document or for all.
+      let now = ourOwn;
+      define(Document.prototype, name, {
+        get: () => now, configurable: false,
+        set(value) { if (this === all) now = value; else define(this, name, { value, writable: true, enumerable: true, configurable: true }); },
+      });
+    }
+    document.open();
+    document.write(html);
+    document.close();
+  }
+
+  /**
+   * What a whole document gets besides: a backdrop of its own light or dark when it paints none (the window behind may be the other
+   * one), pictures that enlarge by a click or Enter, and Escape and Ctrl+F told to the window, which cannot see keys pressed in here.
+   */
+  function forReading() {
+    const clear = (e) => { const s = getComputedStyle(e); return s.backgroundImage === 'none' && /^(transparent|rgba\(0, 0, 0, 0\))$/.test(s.backgroundColor); };
+    let box = null;
+    const enlarge = (img) => {
+      box?.remove();
+      box = document.createElement('dialog');
+      box.setAttribute('aria-label', img.alt || 'Picture');
+      box.style.cssText = 'all:revert;box-sizing:border-box;position:absolute;left:0;top:'
+        + (seen ? seen.top : 0) / zoomed + 'px;width:100%;height:' + (seen ? seen.height : innerHeight) / zoomed + 'px;max-width:none;max-height:none;margin:0;padding:0;border:0;overflow:auto;background:#111;cursor:zoom-out';
+      const big = new Image();
+      big.src = img.currentSrc || img.src; big.alt = img.alt;
+      const fit = 'display:block;margin:auto;width:100%;height:100%;object-fit:contain;cursor:zoom-in', full = 'display:block;max-width:none;cursor:zoom-out';
+      big.style.cssText = fit;
+      big.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (big.style.objectFit === 'contain' && (big.naturalWidth > box.clientWidth || big.naturalHeight > box.clientHeight)) big.style.cssText = full;
+        else box.close();
+      });
+      box.addEventListener('click', () => box.close());
+      box.addEventListener('close', () => { box.remove(); box = null; img.focus({ preventScroll: true }); report(); });
+      box.append(big); document.body.append(box); box.showModal(); report();
+    };
+    const own = (img) => img.closest('a[href],button,[onclick],dialog,[role=button]:not(img)');
+    ours.push(['DOMContentLoaded', () => {
+      if (clear(root()) && clear(document.body)) root().style.backgroundColor = 'Canvas';
+      for (const img of document.images) if (!own(img)) {
+        img.tabIndex = 0; img.setAttribute('role', 'button'); img.setAttribute('aria-label', 'Enlarge picture' + (img.alt ? ': ' + img.alt : ''));
+        img.style.cursor = 'zoom-in';
+      }
+    }, false]);
+    ours.push(['click', (e) => {
+      if (e.defaultPrevented || !(e.target instanceof HTMLImageElement) || own(e.target)) return;
+      enlarge(e.target);
+    }, false]);
+    ours.push(['keydown', (e) => {
+      if (e.defaultPrevented || !e.isTrusted) return;
+      if (e.key === 'Enter' && e.target instanceof HTMLImageElement && !own(e.target)) { e.preventDefault(); enlarge(e.target); }
+      else if (e.key === 'Escape' && !box) say({ beagle: 1, type: 'key', key: 'escape' });
+      else if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') { e.preventDefault(); say({ beagle: 1, type: 'key', key: 'find' }); }
+    }, false]);
+  }
+})();
+</script>
+</head>
+<body></body>
+</html>

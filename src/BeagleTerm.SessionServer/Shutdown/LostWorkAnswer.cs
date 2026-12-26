@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Terminal;
 
@@ -21,8 +20,8 @@ internal static class LostWorkAnswer
     /// </summary>
     internal const bool ShellsReopen = true;
 
-    /// <summary>A folder on a share that is not there can hold a look at it for a minute.</summary>
-    private static readonly TimeSpan FolderWait = TimeSpan.FromSeconds(2);
+    /// <summary>Sixteen: folders on a share that does not answer must not hold a thread each, nor soon keep the others from being looked at.</summary>
+    private static readonly FolderLooks Looks = new(most: 16, wait: TimeSpan.FromSeconds(2));
 
     internal static object? For(string id, ShutdownLedger? ledger, RestartRecord? record) => For([id], ledger, record)?.GetValueOrDefault(id);
 
@@ -66,20 +65,8 @@ internal static class LostWorkAnswer
     }
 
     /// <summary>Each folder: <c>there</c>, <c>gone</c>, or <c>unreachable</c> (its drive or share is not there, or does not answer).</summary>
-    private static Dictionary<string, string> LookAt(IEnumerable<string?> folders)
-    {
-        var looks = folders.OfType<string>().Distinct(StringComparer.Ordinal).ToDictionary(f => f,
-            f => Looks.GetOrAdd(f, f => new(() => Task.Run(() =>
-            {
-                try { return Look(f); }
-                finally { Looks.TryRemove(f, out _); }
-            }))).Value, StringComparer.Ordinal);
-        Task.WaitAll([.. looks.Values], FolderWait);
-        return looks.ToDictionary(l => l.Key, l => l.Value.IsCompletedSuccessfully ? l.Value.Result : "unreachable", StringComparer.Ordinal);
-    }
-
-    /// <summary>The looks under way: a share that does not answer holds one thread, however often it is asked about.</summary>
-    private static readonly ConcurrentDictionary<string, Lazy<Task<string>>> Looks = new(StringComparer.Ordinal);
+    internal static Dictionary<string, string> LookAt(IEnumerable<string?> folders, Func<string, string>? look = null) =>
+        Looks.At(folders.OfType<string>(), look ?? Look);
 
     internal static string Look(string folder) =>
         // A folder of another system (a WSL shell's /home/x on Windows) can't be looked for here, so nothing says it is gone.

@@ -65,6 +65,7 @@ describe('post answers', () => {
     const form = (...names: unknown[]) => ({ kind: 'form', data: { fields: names.map((name) => ({ name })) } });
     expect(takesOwnWords(form('host', 'comment'))).toBe(true);
     expect(takesOwnWords(form('host'))).toBe(false);
+    expect(takesOwnWords({ ...form('comment'), kind: 'frame' })).toBe(true); // a page with the field under it
     expect(takesOwnWords({ kind: 'form', data: { fields: [null] } })).toBe(false);
     expect(takesOwnWords({ kind: 'form', data: {} })).toBe(false);
     expect(takesOwnWords({ kind: 'table', data: { fields: [{ name: 'comment' }] } })).toBe(false);

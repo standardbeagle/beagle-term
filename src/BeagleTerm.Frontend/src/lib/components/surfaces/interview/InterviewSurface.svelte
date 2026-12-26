@@ -9,12 +9,12 @@
    *
    * Drafts live in `interviewState`, not here: a desktop switch destroys this component.
    */
-  import { onMount, tick, untrack } from 'svelte';
+  import { onMount, tick, untrack, type Snippet } from 'svelte';
   import { surfaceKey } from '$lib/utils/surface-key';
   import type { AppAct, AppSurface } from '../surface-apps';
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
   import {
-    answeredByHand, closingField, collectAnswers, hasRecommendation, logMarkdown, pressId, progress, readInterview, recordActivity, summaryEdits, useRecommendation
+    answeredByHand, closingField, collectAnswers, hasRecommendation, logMarkdown, pressId, progress, progressText, readInterview, recordActivity, summaryEdits, useRecommendation
   } from './interview-model';
   import { interviewState } from './interview-state.svelte';
   import { attachMedia, needsMedia } from './interview-media';
@@ -27,13 +27,15 @@
     /** How its answers are sent: through the window's surface store, or the phone's inbox. */
     act: AppAct;
     /**
-     * Inside a container whose header already says the interview's title (the popup, a post card in
-     * the notice column): the title is not said twice, only the round.
+     * Inside a container whose header already says the interview's title (a post card in
+     * the panel): the title is not said twice, only the round.
      */
     bare?: boolean;
+    /** The holder draws the buttons in a row of its own, outside what scrolls: it is given them, and null when they are gone. */
+    onacts?: (acts: Snippet | null) => void;
   }
 
-  let { surface, act, bare = false }: Props = $props();
+  let { surface, act, bare = false, onacts }: Props = $props();
 
   let busy = $state(false);
   let uploading = $state(false);
@@ -52,13 +54,25 @@
   const closed = $derived(surface.state === 'closed');
   const waiting = $derived(!!session && session.sentRound === data.round && (data.status === 'asking' || data.status === 'summary'));
   const locked = $derived(closed || waiting || busy);
-  const counts = $derived(session ? progress(data.questions, session.drafts) : { answered: 0, total: 0, complete: false, partial: false });
+  const counts = $derived(session ? progress(data.questions, session.drafts) : { answered: 0, preselected: 0, total: 0, complete: false, partial: false });
   /** The asker's own "Anything else?", drawn as the round's last field; without one the page has its own. */
   const closing = $derived(closingField(data.questions));
   const cards = $derived(closing ? data.questions.slice(0, -1) : data.questions);
   const anyRecommendation = $derived(data.questions.some(hasRecommendation));
 
-  let error = $state<string | null>(null);
+  /** What was refused, and the questions on screen when it was said: it goes with them. */
+  let refused = $state.raw<{ about: string; text: string } | null>(null);
+  const about = $derived(JSON.stringify([key, data.status, data.round, data.title, data.questions.map((q) => [q.id, q.title])]));
+  const error = $derived(refused?.about === about ? refused.text : null);
+  /**
+   * One that comes after the agent moved on is said too, as what it was about. No more than that: it may be about any of
+   * the buttons, and when the host stayed silent nobody knows whether the answer arrived.
+   */
+  function refuse(text: string, askedAbout: string) {
+    refused = { about, text: askedAbout === about ? text : `About the step before this one: ${text}` };
+  }
+  /** Beside the button that was refused, where it is seen however far the questions are scrolled. */
+  const errorInRow = $derived(data.status === 'asking' || data.status === 'summary');
   let copied = $state<string | null>(null);
   let copyBox = $state<string | null>(null);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -69,8 +83,9 @@
     const round = data.round;
     // As the user saw it: the agent may replace it while a drawing is still going up.
     const asked = surface;
+    const askedAbout = about;
     busy = true;
-    error = null;
+    refused = null;
     // A sketch's drawing and recording go up first, as `upload` actions; the answer then names them.
     const answers = values.answers as Record<string, Record<string, unknown>> | undefined;
     if (answers && needsMedia(data.questions, session.drafts)) {
@@ -82,7 +97,7 @@
       if (failed) {
         if (!destroyed) {
           busy = false;
-          error = failed;
+          refuse(failed, askedAbout);
         }
         return;
       }
@@ -94,7 +109,7 @@
       return;
     }
     busy = false;
-    if (refusal) error = refusal;
+    if (refusal) refuse(refusal, askedAbout);
     else session.sentRound = round;
   }
 
@@ -159,9 +174,11 @@
   /**
    * The footer stays at the bottom of whatever scrolls the interview. Its height (it wraps in a narrow place) is told
    * to the controls above it, so one that is scrolled to by Tab, or by the page, stops above the footer, not behind it.
+   * The holder's row is below what scrolls and hides nothing, but as it grows it takes the room from there all the same.
    */
   let ivEl = $state<HTMLElement>();
-  let footerEl = $state<HTMLElement>();
+  let mainAct = $state<HTMLElement>();
+  const footerEl = $derived(mainAct?.parentElement ?? null);
   let footerHeight = $state(0);
   $effect(() => {
     const el = footerEl;
@@ -176,6 +193,22 @@
     });
     observer.observe(el);
     return () => observer.disconnect();
+  });
+
+  $effect(() => {
+    const give = onacts;
+    if (!give) return;
+    untrack(() => give(acts));
+    return () => give(null);
+  });
+  // Ctrl+Enter sends from these buttons too, and in the holder's row they are not inside the interview.
+  $effect(() => {
+    const row = footerEl;
+    if (!onacts || !row) return;
+    // Not from the holder's own buttons there: Dismiss sends nothing.
+    const key = (e: KeyboardEvent) => { if ((e.target as Element).closest('[data-interview-act]')) keydown(e); };
+    row.addEventListener('keydown', key);
+    return () => row.removeEventListener('keydown', key);
   });
 
   /**
@@ -200,8 +233,34 @@
 
 <svelte:window onkeydowncapture={() => (pressed = false)} />
 
+<!-- In the holder's row the buttons have the holder's look, and its height is the holder's to keep clear. -->
+{#snippet acts()}
+  {#if data.status === 'asking'}
+    <button type="button" data-interview-act class="primary" class:btn={!onacts} disabled={locked || !counts.complete} onclick={() => submit()} bind:this={mainAct}>Send answers</button>
+    {#if counts.partial || onlyWords}
+      <button type="button" data-interview-act class:btn={!onacts} disabled={locked} title="The questions still open go back as skipped, to be asked later"
+        onclick={() => submit(true)}>{onlyWords ? 'Send only my words' : "Send what I've answered"}</button>
+    {/if}
+    {#if anyRecommendation}
+      <button type="button" data-interview-act class:btn={!onacts} disabled={locked} onclick={acceptAll}>Accept all recommendations</button>
+    {/if}
+    <span class="hint count" class:held={!!onacts} data-testid="interview-count">{progressText(counts)}</span>
+    {#if !onacts}<span class="spacer"></span>{/if}
+    {#if copied}<span class="hint">{copied}</span>{/if}
+    <span class="hint keys" class:held={!!onacts} class:if-room={!!onacts}>Ctrl+Enter sends · 1–9 picks</span>
+    <button type="button" data-interview-act class:btn={!onacts} disabled={locked} onclick={end}>End interview</button>
+  {:else if data.status === 'summary'}
+    <button type="button" data-interview-act class="primary" class:btn={!onacts} disabled={locked} onclick={() => summaryAct('confirm')} bind:this={mainAct}>Looks right</button>
+    <button type="button" data-interview-act class:btn={!onacts} disabled={locked} onclick={() => summaryAct('revise')}>Needs changes</button>
+    <span class="spacer" class:held={!!onacts}></span>
+    {#if copied}<span class="hint">{copied}</span>{/if}
+    <span class="hint keys" class:held={!!onacts}>Edit any line: Looks right confirms with your edits</span>
+  {/if}
+  {#if error && errorInRow}<div class="error held" role="alert">{error}</div>{/if}
+{/snippet}
+
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="iv" data-testid="interview" data-status={data.status} data-round={data.round} style:--iv-footer={`${footerHeight}px`}
+<div class="iv" data-testid="interview" data-status={data.status} data-round={data.round} style:--iv-footer={onacts ? '0px' : `${footerHeight}px`}
   onkeydown={keydown} onfocusin={showWhole} bind:this={ivEl}
   onpointerdowncapture={() => (pressed = true)}>
   <header>
@@ -273,32 +332,10 @@
     </details>
   {/if}
 
-  {#if data.status === 'asking'}
-    <footer bind:this={footerEl}>
-      <button type="button" class="btn primary" disabled={locked || !counts.complete} onclick={() => submit()}>Send answers</button>
-      {#if counts.partial || onlyWords}
-        <button type="button" class="btn" disabled={locked} title="The questions still open go back as skipped, to be asked later"
-          onclick={() => submit(true)}>{onlyWords ? 'Send only my words' : "Send what I've answered"}</button>
-      {/if}
-      {#if anyRecommendation}
-        <button type="button" class="btn" disabled={locked} onclick={acceptAll}>Accept all recommendations</button>
-      {/if}
-      <span class="hint" data-testid="interview-count">{counts.total ? `${counts.answered} of ${counts.total} answered` : 'Nothing here is required'}</span>
-      <span class="spacer"></span>
-      {#if copied}<span class="hint">{copied}</span>{/if}
-      <span class="hint keys">Ctrl+Enter sends · 1–9 picks</span>
-      <button type="button" class="btn" disabled={locked} onclick={end}>End interview</button>
-    </footer>
-  {:else if data.status === 'summary'}
-    <footer bind:this={footerEl}>
-      <button type="button" class="btn primary" disabled={locked} onclick={() => summaryAct('confirm')}>Looks right</button>
-      <button type="button" class="btn" disabled={locked} onclick={() => summaryAct('revise')}>Needs changes</button>
-      <span class="spacer"></span>
-      {#if copied}<span class="hint">{copied}</span>{/if}
-      <span class="hint keys">Edit any line: Looks right confirms with your edits</span>
-    </footer>
+  {#if !onacts && (data.status === 'asking' || data.status === 'summary')}
+    <footer>{@render acts()}</footer>
   {/if}
-  {#if error}<div class="error" role="alert">{error}</div>{/if}
+  {#if error && !errorInRow}<div class="error" role="alert">{error}</div>{/if}
 </div>
 
 <style>
@@ -440,8 +477,37 @@
     color: var(--fg-muted);
     font-size: calc(11 * var(--px));
   }
+  /*
+   * In the holder's row this hint has what the buttons leave, whole or not at all: it never costs them a second row. Without
+   * the room its words go to a second line, which is cut off.
+   */
+  .keys.if-room {
+    display: flex;
+    flex: 1 1 0;
+    flex-wrap: wrap;
+    place-content: flex-start flex-end;
+    min-width: 0;
+    height: 1lh;
+    overflow: hidden;
+  }
+  .keys.if-room::before {
+    content: '';
+    height: 100%;
+  }
   @media (pointer: coarse) {
-    .keys {
+    .keys,
+    .keys.if-room {
+      display: none;
+    }
+  }
+  /* A narrow panel: the count on a line above the buttons, so that they need no third row. */
+  @container (max-width: 420px) {
+    .count.held {
+      order: -1;
+      flex-basis: 100%;
+    }
+    .spacer.held,
+    .keys.held {
       display: none;
     }
   }
@@ -480,5 +546,9 @@
   }
   .error {
     color: var(--accent-red);
+  }
+  .error.held {
+    order: -1;
+    flex-basis: 100%;
   }
 </style>

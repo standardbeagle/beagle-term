@@ -12,7 +12,7 @@ import { tryRequest } from '$lib/stores/rpc';
 import { noteDesktopEdit } from './desktop-edits';
 import { ownEditId, sendLayoutCommand } from './layout-commands';
 import { given } from './given.svelte';
-import { mintGivenId } from './given-list.svelte';
+import { isUnconfirmed, mintGivenId } from './given-list.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
 import { paneTabs } from '$lib/stores/pane-tabs.svelte';
@@ -343,7 +343,7 @@ export function createDesktopCore(ctx: DesktopContext) {
       () => show(was));
     if (!refused) return;
     show(was);
-    notificationStore.showToast('Desktop not renamed', refused, 'warning', { groupKey: 'layout:not-saved' });
+    notificationStore.showToast(isUnconfirmed(refused) ? 'Rename not confirmed' : 'Desktop not renamed', refused, 'warning', { groupKey: 'layout:not-saved' });
   }
 
   function renameDesktop(id: string, name: string) {

@@ -112,6 +112,23 @@ public sealed class HistoryDraftStoreTests : IDisposable
     }
 
     [Fact]
+    public void AForgottenDraft_IsGone_ButNotOneEditedSince_AndItsVersionGoesOn()
+    {
+        using var store = new HistoryDraftStore(File, _time);
+        var first = store.Edit("/r", "f", 0, Named("one")).Draft;
+        var second = store.Edit("/r", "f", first.Version, Named("two")).Draft;
+
+        store.Forget("/r", "f", first.Version);
+        Assert.Equal(second.State.Versions, store.Get("/r", "f").State.Versions);
+        store.Forget("/r", "f", second.Version);
+        var forgotten = store.Get("/r", "f");
+        Assert.Null(forgotten.Plan);
+        Assert.Empty(forgotten.Versions);
+        Assert.True(forgotten.Version > second.Version);
+        Assert.False(store.Edit("/r", "f", 0, Named("from before the draft")).Accepted);
+    }
+
+    [Fact]
     public void AFileThatIsNoDatabase_IsLeftAlone()
     {
         System.IO.File.WriteAllText(File, "not a database, but somebody's file");

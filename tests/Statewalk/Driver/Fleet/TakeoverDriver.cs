@@ -97,13 +97,14 @@ sealed class TakeoverDriver : IScenarioDriver
                 var until = DateTime.UtcNow + TimeSpan.FromSeconds(10);
                 while (_table.Get(L1) is null && DateTime.UtcNow < until) await Task.Delay(5);
                 // Every request that waited for the gate goes through it to the table (or answers).
-                foreach (var f in _flights.Values) await _seams.SettleAsync(f.Actor, f.Reply);
+                foreach (var f in _flights.Values) await _seams.ParkedOrEndedAsync(f.Actor, f.Reply);
                 return Reply.Done();
             }
             case "renewSentEarly" or "renewSentLate":
-                return await SendAsync("r1", "t1", "fleet.renew", new JsonObject { ["leaseId"] = L1 });
+                return await SendAsync("r1", "t1", "fleet.renew", new JsonObject { ["leaseId"] = L1 }, waitsAtGate: r.Action == "renewSentEarly");
             case "askSentEarly" or "askSentLate":
-                return await SendAsync("n1", "t2", "fleet.lease", new JsonObject { ["target"] = Resource, ["reason"] = "statewalk n1" });
+                return await SendAsync("n1", "t2", "fleet.lease", new JsonObject { ["target"] = Resource, ["reason"] = "statewalk n1" },
+                    waitsAtGate: r.Action == "askSentEarly");
             case "renewActs" or "renewMisses":
                 return await AnswerAsync("r1");
             case "askQueues" or "askTakes":
@@ -112,14 +113,15 @@ sealed class TakeoverDriver : IScenarioDriver
         return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
     }
 
-    private async Task<Reply> SendAsync(string actor, string terminal, string method, JsonObject args)
+    private async Task<Reply> SendAsync(string actor, string terminal, string method, JsonObject args, bool waitsAtGate)
     {
         if (_flights.ContainsKey(actor)) return Reply.Unsupported($"{actor} is one request and was sent");
         args["callerToken"] = _tokens[terminal];
         _seams.Arm(actor, "fleet.route.owned");
         var f = Flight.Send(actor, _handler, new Peer(), method, args);
         _flights[actor] = f;
-        await _seams.SettleAsync(actor, f.Reply);
+        if (waitsAtGate) await _seams.SettleAsync(actor, f.Reply);
+        else await _seams.ParkedOrEndedAsync(actor, f.Reply);
         return Reply.Done();
     }
 

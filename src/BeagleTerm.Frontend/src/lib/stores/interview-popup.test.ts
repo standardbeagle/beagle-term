@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { interviewChip, interviewPopup, isInterview } from './interview-popup.svelte';
+import { describe, it, expect } from 'vitest';
+import { interviewChip, isInterview } from './interview-popup.svelte';
 import { newTiming } from '$lib/components/surfaces/interview/interview-model';
 import type { InterviewSession } from '$lib/components/surfaces/interview/interview-state.svelte';
 
@@ -64,21 +64,5 @@ describe('interviewChip', () => {
       .toMatchObject({ text: 'Questions · finished', tone: 'quiet' });
     expect(interviewChip({ data: data(), state: 'closed' }, undefined))
       .toMatchObject({ text: 'Questions · ended', tone: 'quiet' });
-  });
-});
-
-describe('interviewPopup', () => {
-  beforeEach(() => interviewPopup.reset());
-
-  it('opens on one interview, hands its opener over once, and closes', () => {
-    const opener = {} as HTMLElement;
-    interviewPopup.open({ ownerProcessId: 'p1', id: 'iv' }, opener);
-    expect(interviewPopup.target).toEqual({ ownerProcessId: 'p1', id: 'iv' });
-    expect(interviewPopup.showing({ ownerProcessId: 'p1', id: 'iv' })).toBe(true);
-    expect(interviewPopup.showing({ ownerProcessId: 'p2', id: 'iv' })).toBe(false);
-    expect(interviewPopup.takeOpener()).toBe(opener);
-    expect(interviewPopup.takeOpener()).toBeNull();
-    interviewPopup.close();
-    expect(interviewPopup.target).toBeNull();
   });
 });

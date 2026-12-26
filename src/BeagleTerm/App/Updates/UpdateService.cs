@@ -1,3 +1,5 @@
+using BeagleTerm.Networking;
+
 namespace BeagleTerm.App.Updates;
 
 public enum UpdatePhase { Disabled, Idle, Checking, Available, Downloading, Ready, Error }
@@ -91,12 +93,13 @@ internal sealed class UpdateService : IDisposable
                 });
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!_cts.IsCancellationRequested)
         {
             // A failed check is routine (offline, rate limit, bad signature): record it quietly and
-            // let the next tick retry. The reason is kept short and free of internals.
+            // let the next tick retry. The reason is kept short and free of internals. A request that ran out of time
+            // arrives as a cancellation that is not ours; it used to leave "Checking for updates…" up.
             DiagnosticLog.Log($"[Update] check failed: {ex.Message}");
-            Set(_state with { Phase = UpdatePhase.Error, Error = "Couldn't check for updates.", LastCheckedAt = _time.GetUtcNow() });
+            Set(_state with { Phase = UpdatePhase.Error, Error = $"Couldn't check for updates. {Reason(ex) ?? OutboundFailure.TriesAgain}", LastCheckedAt = _time.GetUtcNow() });
         }
         finally { _gate.Release(); }
     }
@@ -112,12 +115,20 @@ internal sealed class UpdateService : IDisposable
             await _engine.DownloadAsync(offer, p => Set(_state with { Progress = p }), _cts.Token).ConfigureAwait(false);
             Set(_state with { Phase = UpdatePhase.Ready, Progress = 100, EndsSessions = _serverHoldsInstall() });
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!_cts.IsCancellationRequested)
         {
             DiagnosticLog.Log($"[Update] download failed: {ex.Message}");
-            Set(_state with { Phase = UpdatePhase.Available, Error = "The download failed. Try again." });
+            Set(_state with { Phase = UpdatePhase.Available, Error = $"The download failed. {Reason(ex) ?? "Try again."}" });
         }
         finally { _gate.Release(); }
+    }
+
+    /// <summary>The words for the user, from the request that failed. Null for any other failure: its text is not for them.</summary>
+    private static string? Reason(Exception? ex)
+    {
+        for (; ex is not null; ex = ex.InnerException)
+            if (ex is OutboundRequestException known) return known.Reason;
+        return null;
     }
 
     /// <summary>

@@ -22,13 +22,14 @@ import { on } from './messages';
 import { onSessionManagerGone } from './session-manager-gone';
 import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
 import { tryRequest } from './rpc';
+import { loadPostPage, type PageProgress, type PageResult } from './pages';
 import { askedAs, ownActs } from '$lib/utils/question-hold.svelte';
 import { desktopStore } from './desktop.svelte';
 import { attentionStore } from './attention.svelte';
 import { editRounds } from './edit-rounds.svelte';
 import { noticeColumn } from './notice-column.svelte';
 import { followGiven, given } from './given.svelte';
-import { answerToGive, hostDidNotAnswer, isUnderway, keepsAnswerTo, mintGivenId, notSentAway, withGiven } from './given-list.svelte';
+import { answerToGive, gotNoReply, hostDidNotAnswer, isUnderway, keepsAnswerTo, mintGivenId, notConfirmed, notSentAway, withGiven } from './given-list.svelte';
 import { surfaces } from './surfaces.svelte';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { parseRoundDiff, type RoundDiff } from '$lib/utils/post-round';
@@ -37,9 +38,9 @@ export type {
   NoticeKind, NoticeSeverity, NoticeAction, PostOption, PostQuestion, PostAnswer, PostSurface, PostState, Post, Notice,
   PostAnswerInput
 } from './post-model';
-export { parsePost, inQueue, asks, isCurrent, needsUser } from './post-model';
+export { parsePost, inQueue, asks, isCurrent, needsUser, needsYou, putsQuestion } from './post-model';
 import { resetPostDrafts } from './post-drafts';
-import { noticeHeadline, parsePost, asRead, asks, inQueue, isCurrent, str, objOf, type Post, type Notice, type PostAnswerInput } from './post-model';
+import { noticeHeadline, parseOver, parsePost, asRead, asks, inQueue, isCurrent, objOf, putsQuestion, type Post, type Notice, type PostAnswerInput } from './post-model';
 
 /** Bounds what one window holds from one host (the daemon keeps 2000). */
 export const MAX_NOTICES_PER_HOST = 2000;
@@ -213,7 +214,7 @@ export function createPostsStore() {
   function changed(p: Stamped & Revisioned & { notice?: unknown; post?: unknown }) {
     const s = stampOf(p);
     if (!s || !inOrder(s.host, s.sm, p)) return;
-    const n = parsePost(p.post ?? p.notice, s.host, s.sm);
+    const n = parseOver(p.post ?? p.notice, s.host, s.sm, (id) => byHost[s.host]?.[id]);
     if (!n) return;
     put(n);
     unforget(n.hostKey, [n.id]);
@@ -263,7 +264,7 @@ export function createPostsStore() {
     else feed.delete(host);
     const next: Record<string, Notice> = {};
     for (const raw of outcome.value.posts ?? outcome.value.notices ?? []) {
-      const n = parsePost(raw, host, sessionManagerId);
+      const n = parseOver(raw, host, sessionManagerId, (id) => byHost[host]?.[id]);
       if (n && Object.keys(next).length < MAX_NOTICES_PER_HOST) next[n.id] = n;
     }
     // What left while this window was not listening: gone, for a reason nobody told us.
@@ -314,9 +315,6 @@ export function createPostsStore() {
     return outcome.ok ? parsePost(outcome.value.post ?? outcome.value.notice, n.hostKey, n.sessionManagerId) : null;
   }
 
-  /** Whether the window has no connection to a host now; a tab there is not needed. This computer's own daemon keeps what is given, so it is never away. */
-  const isAway = (host: string): boolean => host !== 'local' && !hostLinks.get(host);
-
   /**
    * An answer, given to its host, or kept on this computer while that host is away. Both under one id, so one that arrived although
    * its reply was lost is not given twice. `settled`: the question ended before it.
@@ -332,7 +330,8 @@ export function createPostsStore() {
     const waits = given.find('answer', n.hostKey, n.id);
     if (waits && isUnderway(waits)) return { refused: 'You answered this already. Take that answer back to give another' };
     const answerId = mintGivenId();
-    if (!isAway(n.hostKey)) {
+    const tried = !hostLinks.isAway(n.hostKey);
+    if (tried) {
       const [sessionManagerId] = [...byManager([n]).keys()];
       const outcome = await tryRequest<{ post?: unknown; notice?: unknown }>(postHosts.has(n.hostKey) ? 'post:answer' : 'notice:answer', {
         sessionManagerId, id: n.id,
@@ -367,10 +366,13 @@ export function createPostsStore() {
         if (SETTLED_ELSEWHERE.has(code)) return { refused: null, settled: true };
       }
       // Not its host's word: the host did not answer, or it went meanwhile and another daemon spoke for it.
-      if (n.hostKey === 'local' || !(hostDidNotAnswer(outcome.error) || (code === 'not-found' && isAway(n.hostKey)))) return { refused: outcome.error.message };
+      if (n.hostKey === 'local' || !(hostDidNotAnswer(outcome.error) || (code === 'not-found' && hostLinks.isAway(n.hostKey))))
+        return { refused: gotNoReply(outcome.error) ? notConfirmed(hostLabelOf(n.hostKey)) : outcome.error.message };
     }
-    if (!keepsAnswerTo(n)) return { refused: notSentAway(hostLabelOf(n.hostKey)) };
-    return { refused: await given.give(answerToGive(n, input, answerId, noticeHeadline(n))) };
+    if (!keepsAnswerTo(n)) return { refused: (tried ? notConfirmed : notSentAway)(hostLabelOf(n.hostKey)) };
+    const notKept = await given.give(answerToGive(n, input, answerId, noticeHeadline(n)));
+    // Not kept, but tried before: that try may have arrived.
+    return { refused: notKept && tried ? notConfirmed(hostLabelOf(n.hostKey)) : notKept };
   }
 
   const everyPost = (): Post[] => Object.values(byHost).flatMap((h) => Object.values(h)).map((p) => withGiven(p, given)).sort(newestFirst);
@@ -388,7 +390,7 @@ export function createPostsStore() {
     },
     /** Every post asking the user something it can still answer, newest first (the question views). */
     get questions(): Post[] {
-      return allNotices().filter((p) => p.answerable);
+      return allNotices().filter(putsQuestion);
     },
     /** Whether a host's daemon keeps posts (its closed questions are here, not in the old review archive). */
     keepsPosts(hostKey: string): boolean {
@@ -407,15 +409,14 @@ export function createPostsStore() {
     },
     /**
      * A project's notices as its lists show them, newest first: `current` (unread, or still needing the user) and
-     * `earlier` (read). One the user is reading now — in the notice column of the desktop in front — stays current until they close
-     * it or move on, so it never goes from under them.
+     * `earlier` (read). The one the panel shows stays current until the user closes it or moves on, so it never goes from under them.
      */
-    listsFor(windowKey: string, desktopId: string | null = desktopStore.activeDesktopId): { current: Notice[]; earlier: Notice[] } {
+    listsFor(windowKey: string): { current: Notice[]; earlier: Notice[] } {
       const current: Notice[] = [];
       const earlier: Notice[] = [];
       for (const n of allNotices()) {
         if (n.windowKey !== windowKey) continue;
-        (isCurrent(n) || noticeColumn.isShown(desktopId, n) ? current : earlier).push(n);
+        (isCurrent(n) || noticeColumn.isShown(n) ? current : earlier).push(n);
       }
       return { current, earlier };
     },
@@ -431,6 +432,10 @@ export function createPostsStore() {
     /** Whether the host's list has been heard, so a notice absent from it is gone rather than loading. */
     listed(hostKey: string): boolean {
       return listedHosts[hostKey] === true;
+    },
+    /** The hosts heard so far. */
+    get listedHosts(): string[] {
+      return Object.keys(listedHosts);
     },
     /** The last copy of a notice that left, and why; undefined while it is live or never seen. */
     gone(hostKey: string, id: string): GoneNotice | undefined {
@@ -509,11 +514,10 @@ export function createPostsStore() {
       const diff = parseRoundDiff(outcome.value);
       return diff ? { ok: true, diff } : { ok: false, error: 'The diff could not be read.' };
     },
-    /** The full notice, with its HTML page. */
-    async get(n: Notice): Promise<{ html: string | null } | null> {
+    /** A post's page: a notice's own, or the one its surface showed. */
+    async page(n: Notice, onProgress?: PageProgress): Promise<PageResult> {
       const [sessionManagerId] = [...byManager([n]).keys()];
-      const outcome = await tryRequest<{ notice?: { html?: unknown } }>(postHosts.has(n.hostKey) ? 'post:get' : 'notice:get', { sessionManagerId, id: n.id });
-      return outcome.ok ? { html: str(outcome.value.notice?.html) } : null;
+      return loadPostPage(n, sessionManagerId ?? null, postHosts.has(n.hostKey) ? 'post:get' : 'notice:get', tryRequest, onProgress);
     },
     /** The whole post — a closed one's surface data included — or null. */
     full: fetchPost,
@@ -587,9 +591,7 @@ surfaces.useAnswerer((s, actionId, values) => {
     && (host ? p.hostKey === host : p.sessionManagerId === s.sessionManagerId));
   if (!post) return null;
   if (!posts.keepsPosts(post.hostKey) || s.kind === 'frame' || !post.surface?.actions.some((a) => a.id === actionId && a.effect.type === 'event')) {
-    // Answered as its surface, and shown as its post.
-    ownActs.mark(askedAs(post));
-    return null;
+    return { shownAs: askedAs(post) };
   }
   return posts.give(post, { actionId, ...(values ? { values } : {}) });
 });

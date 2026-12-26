@@ -16,7 +16,14 @@ internal sealed partial class ProcessRpcHandler
         && a.TryGetProperty("seq", out var s) && s.ValueKind == JsonValueKind.Number && s.TryGetInt64(out var seq) && seq >= 0
         && a.TryGetProperty("index", out var i) && i.ValueKind == JsonValueKind.Number && i.TryGetInt32(out var index) && index >= 0
         && a.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String && t.GetString() is { Length: > 0 and <= AnswerName.MaxTextLength } text
-            ? new AnswerName(seq, text, index) : null;
+            ? new AnswerName(seq, text, index, AsksOf(a), SizeOf(a, "cols"), SizeOf(a, "rows")) : null;
+
+    private static string? AsksOf(JsonElement answers) =>
+        answers.TryGetProperty("asks", out var v) && v.ValueKind == JsonValueKind.String
+        && v.GetString() is { Length: > 0 and <= AnswerName.MaxTextLength } asks ? asks : null;
+
+    private static int SizeOf(JsonElement answers, string side) =>
+        answers.TryGetProperty(side, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var cells) && cells > 0 ? cells : 0;
 
     /// <summary>
     /// The terminal block that typed these keys: an id its window made up, and only a window's. Agents and tools name

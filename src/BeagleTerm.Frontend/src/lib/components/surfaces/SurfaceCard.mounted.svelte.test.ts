@@ -25,6 +25,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { ge
 import { mount, unmount, tick } from 'svelte';
 import SurfaceCard from './SurfaceCard.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
+import { shownIn } from '../../../test-setup/program-page';
 import { processActivity } from '$lib/stores/process-activity.svelte';
 
 // A published widget as the daemon sends it: the typed table it rebuilt (surface.publish).
@@ -55,9 +56,9 @@ afterEach(() => {
 });
 
 /** Mounts a card that follows the store's copy, the way SurfaceStrip draws it. */
-async function render(raw: Record<string, unknown>): Promise<{ el: HTMLElement; update: (next: Record<string, unknown>) => Promise<void> }> {
-  surfaces.changed({ sessionId: 'sm1', surface: raw });
-  const props = $state({ surface: surfaces.get('sm1', 'p1', raw.id as string)! });
+async function render(raw: Record<string, unknown>, sessionId = 'sm1'): Promise<{ el: HTMLElement; update: (next: Record<string, unknown>) => Promise<void> }> {
+  surfaces.changed({ sessionId, surface: raw });
+  const props = $state({ surface: surfaces.get(sessionId, 'p1', raw.id as string)! });
   host = document.createElement('div');
   document.body.appendChild(host);
   mounted = mount(SurfaceCard, { target: host, props });
@@ -65,8 +66,8 @@ async function render(raw: Record<string, unknown>): Promise<{ el: HTMLElement; 
   return {
     el: host,
     async update(next) {
-      surfaces.changed({ sessionId: 'sm1', surface: next });
-      props.surface = surfaces.get('sm1', 'p1', next.id as string)!;
+      surfaces.changed({ sessionId, surface: next });
+      props.surface = surfaces.get(sessionId, 'p1', next.id as string)!;
       await tick();
     }
   };
@@ -213,6 +214,49 @@ describe('an answered question', () => {
   });
 });
 
+describe('SurfaceCard: a page', () => {
+  const HASH = 'e'.repeat(64);
+  const html = '<!doctype html><title>Backlog</title><h1>Two layouts</h1>';
+  const page = (extra: Record<string, unknown> = {}) => ({
+    id: 'design', ownerProcessId: 'p1', kind: 'frame', placement: 'panel', state: 'fresh', seq: 1, title: 'Two layouts', emitter: { name: 'claude' },
+    actions: [{ id: 'approve', label: 'Approve', style: 'primary' }, { id: 'reject', label: 'Reject' }],
+    data: { html, fields: [{ name: 'comment', label: 'Anything else', type: 'textarea' }] }, ...extra
+  });
+
+  it('is there to read, with its decision and a field for own words under it, sent together', async () => {
+    const { el } = await render(page());
+    expect(shownIn(el.querySelector('iframe'))).toContain('Two layouts');
+    const words = el.querySelector('textarea')!;
+    words.value = 'the left one';
+    words.dispatchEvent(new Event('input', { bubbles: true }));
+    mockTryRequest.mockResolvedValue({ ok: true, value: {} });
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Approve')!.click();
+    await vi.waitFor(() => expect(mockTryRequest).toHaveBeenCalled());
+    expect(JSON.stringify(mockTryRequest.mock.calls[0])).toContain('the left one');
+  });
+
+  it('is fetched from its host when it is only named', async () => {
+    mockTryRequest.mockImplementation(async (method: string) =>
+      method === 'page:read' ? { ok: true, value: { hash: HASH, offset: 0, bytes: html.length, data: btoa(html) } } : { ok: true, value: {} });
+    const { el } = await render(page({ data: { page: { hash: HASH, bytes: html.length } } }));
+    await vi.waitFor(() => expect(shownIn(el.querySelector('iframe'))).toContain('Two layouts'));
+    expect(mockTryRequest).toHaveBeenCalledWith('page:read', { sessionManagerId: 'sm1', hash: HASH, offset: 0 });
+  });
+
+  it('an interview about a report shows the report beside its questions; one without shows only the questions', async () => {
+    const interview = (data: Record<string, unknown>) => page({
+      id: 'iv', actions: [],
+      data: { app: 'beagle-interview/1', round: 1, status: 'asking', title: 'Layout', questions: [{ id: 'which', kind: 'choice', title: 'Which layout?', options: [{ id: 'a', label: 'Board' }, { id: 'b', label: 'List' }] }], html, ...data }
+    });
+    const { el, update } = await render(interview({ report: true }));
+    await vi.waitFor(() => expect(el.textContent).toContain('Which layout?'), { timeout: 10_000 });
+    expect(shownIn(el.querySelector('iframe'))).toContain('Two layouts');
+    await update({ ...interview({}), seq: 2 });
+    expect(el.querySelector('iframe')).toBeNull();
+    expect(el.textContent).toContain('Which layout?');
+  });
+});
+
 describe('a pressed button', () => {
   const page = (seq: number, extra: Record<string, unknown> = {}) => ({
     id: 'pictures', ownerProcessId: 'p1', kind: 'markdown', placement: 'panel', state: 'fresh', seq, title: 'Pictures',
@@ -316,6 +360,21 @@ describe('a pressed button', () => {
     expect(el.querySelector('[role="alert"]')?.textContent).toBe('Not sent to claude. It is full');
     await update(page(3, { updatedAt: '2026-12-01T09:06:00Z' }));
     expect(el.querySelector('[role="alert"]')?.textContent).toBe('Not sent to claude. It is full');
+  });
+
+  it('does not call an answer unsent that got no reply', async () => {
+    mockTryRequest.mockResolvedValue({ ok: false, error: { code: 'timeout', message: 'timed out', payload: undefined } });
+    const { el } = await render(page(1));
+    button(el, 'Looks good').click();
+    await settle();
+    expect(el.querySelector('[role="alert"]')?.textContent).toBe('Its computer has not confirmed it, so it may or may not have arrived');
+  });
+
+  it('says once that nothing was sent while its host is away', async () => {
+    const { el } = await render(page(1), 'host:u@away:22');
+    button(el, 'Looks good').click();
+    await settle();
+    expect(el.querySelector('[role="alert"]')?.textContent).toBe('Not sent: its computer is away. Send it again when it is connected');
   });
 
   it('stops changing the answer when its terminal asks again', async () => {

@@ -111,6 +111,17 @@ public class TerminalNamingTests
         Assert.Equal(expected, Name(command: command, args: ["-NoLogo"]).Name);
     }
 
+    [Fact]
+    public void APowerShellThatStaysOpen_OrRunsAnEncodedCommand_IsTheShell()
+    {
+        Assert.Equal("PowerShell", Name(command: "pwsh", args: ["-NoLogo", "-NoProfile", "-NoExit", "-EncodedCommand", new string('A', 400)]).Name);
+        Assert.Equal("PowerShell", Name(command: "powershell.exe", args: ["-enc", "ZQBjAGgAbwA="]).Name);
+        Assert.Equal("PowerShell", Name(command: "pwsh", args: ["-noexit", "-File", "setup.ps1"]).Name);
+        Assert.Equal("pwsh -NoProfile -File build.ps1", Name(command: "pwsh", args: ["-NoProfile", "-File", "build.ps1"]).Name);
+        Assert.Equal("pwsh -File build.ps1 -e", Name(command: "pwsh", args: ["-File", "build.ps1", "-e"]).Name);
+        Assert.Equal("pwsh -ExecutionPolicy Bypass -File build.ps1", Name(command: "pwsh", args: ["-ExecutionPolicy", "Bypass", "-File", "build.ps1"]).Name);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("shell")]

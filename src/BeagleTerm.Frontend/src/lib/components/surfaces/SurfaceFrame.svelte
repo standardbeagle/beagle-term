@@ -1,252 +1,33 @@
 <script lang="ts" module>
   import { MAX_HREF, type PageLink } from './page-links';
-  import { frameFocus, ON_THE_WAY_MS } from './frame-focus';
+  import { ownViewportUnits } from './page-room';
 
   /**
-   * The document a `frame` surface runs in. The policy is the FIRST thing in the head, before any of
-   * the program's markup: a page's own `<head>` cannot come earlier, and a policy met later (in the
-   * body, where a second head's tags land) can only narrow this one. `connect-src`, `frame-src` and
-   * `form-action` are 'none': the page can draw and script itself, never reach out.
+   * The empty page a program's page is drawn in (public/frame.html: its policy, and what a page reaches the window through). The same one
+   * in the window and on the phone; it gets the program's page over the load's own channel, never in its address.
    */
-  export const FRAME_CSP =
-    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; " +
-    "font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'";
+  export const FRAME_PAGE = '/frame.html';
 
   /**
-   * What a page reaches the app through: window.beagle.action(id, values), onData(fn), data. It also tells the
-   * window the page's height and scroll position, and takes a new body in place (`html`, see `swapsInPlace`) or a
-   * scroll position to return to (`scroll`). All of it goes over one port, made here and handed to the window
-   * with the load's key (frame-life.ts); `there` asks whether the page is still in its frame.
-   * What the window sends is handed on over a second channel, so the program's code never runs inside an event of that port.
-   *
-   * The height is the root's box, never `scrollHeight`: that is at least the frame's own viewport, so a page
-   * could only ever report itself taller and its panel never shrank back after its content did.
+   * A page is as high as its content and as wide as its frame: the box around the frame is the only one that scrolls. So a page that
+   * fills "the window" is as high as what is in it, pictures and long lines keep to its width, and nothing in it is cut off. What the
+   * page says itself about pictures and lines wins (`:where` has no weight).
    */
-  const bridge = (key: string) => `(() => {
-    'use strict';
-    const { port1: port, port2 } = new MessageChannel();
-    const say = port.postMessage.bind(port);
-    const { port1: relay, port2: inner } = new MessageChannel();
-    const pass = relay.postMessage.bind(relay);
-    const get = Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'data').get;
-    const read = get.call.bind(get);
-    const copy = structuredClone;
-    parent.postMessage({ beagle: 1, type: 'hello', key: ${JSON.stringify(key)} }, '*', [port2]);
-    // The focus is the user's: until they went in here themselves (frame-focus.ts), no key reaches the page.
-    let keys = false;
-    // The window's word alone: they are still in here when the whole app is in the background, and the page may move its focus then (after the half second below).
-    let within = false, blurredAt = -Infinity;
-    // As they are now: a page can put its own in their place.
-    const own = (of, name) => Object.getOwnPropertyDescriptor(of.prototype, name);
-    const call = (fn) => Function.prototype.call.bind(fn);
-    const refuse = call(Event.prototype.preventDefault), end = call(Event.prototype.stopImmediatePropagation);
-    const madeAt = call(own(Event, 'timeStamp').get), now = performance.now.bind(performance);
-    const target = call(own(Event, 'target').get), kind = call(own(InputEvent, 'inputType').get);
-    // What the user drops into the page is meant for it.
-    const dropped = (e) => { try { return kind(e) === 'insertFromDrop'; } catch { return false; } };
-    const block = (e) => {
-      if (keys || !e.isTrusted || dropped(e)) return;
-      refuse(e);
-      end(e);
-    };
-    let pressedAt = -Infinity;
-    const pressed = (e) => {
-      if (!e.isTrusted) return;
-      pressedAt = now();
-      say({ beagle: 1, type: 'pressed', age: pressedAt - madeAt(e) });
-    };
-    // A finger that comes down may be about to swipe, which leads nowhere: it has pressed when it is lifted where it came down.
-    const pointerOf = call(own(PointerEvent, 'pointerType').get), xOf = call(own(MouseEvent, 'clientX').get), yOf = call(own(MouseEvent, 'clientY').get);
-    const far = Math.hypot;
-    let finger = null;
-    const down = (e) => {
-      if (!e.isTrusted) return;
-      if (pointerOf(e) === 'touch') finger = { x: xOf(e), y: yOf(e) }; else pressed(e);
-    };
-    const up = (e) => {
-      if (!e.isTrusted) return;
-      if (pointerOf(e) !== 'touch' || (finger && far(xOf(e) - finger.x, yOf(e) - finger.y) < 10)) pressed(e);
-    };
-    // A page that asks for the focus while the user is elsewhere is not heard: each time it got it, a key typed in that instant was dropped.
-    // Before the user's first press in here the browser does not give it away, and the page may choose its field. This is no protection:
-    // a page can take the focus in other ways (a modal dialog does), and is then shut (frame-focus.ts).
-    const hasFocus = Document.prototype.hasFocus.bind(document);
-    // A page that wants the focus back the moment it loses it has to wait too: the window's word that the user left is still on its way.
-    const mayAsk = () => (within && now() - blurredAt > ${ON_THE_WAY_MS}) || hasFocus() || navigator.userActivation?.hasBeenActive === false || now() - pressedAt < ${ON_THE_WAY_MS};
-    for (const [on, name] of [[window, 'focus'], [HTMLElement.prototype, 'focus'], [SVGElement.prototype, 'focus'],
-      [HTMLInputElement.prototype, 'select'], [HTMLTextAreaElement.prototype, 'select']]) {
-      const asks = on[name];
-      on[name] = function () { if (mayAsk()) return run(asks, this, arguments); };
-    }
-    // Writing the document anew drops every listener and the root: ours are put back before the program goes on.
-    const hear = addEventListener.bind(window), run = Reflect.apply, define = Object.defineProperty;
-    const box = Function.prototype.call.bind(Element.prototype.getBoundingClientRect), ceil = Math.ceil;
-    const report = () => { const root = document.documentElement; if (root) say({ beagle: 1, type: 'height', height: ceil(box(root).height) }); };
-    const sizes = new ResizeObserver(report), observe = sizes.observe.bind(sizes), forget = sizes.disconnect.bind(sizes);
-    const measure = () => {
-      forget();
-      if (document.documentElement) observe(document.documentElement);
-      if (document.body) observe(document.body);
-    };
-    const hrefOf = (a) => {
-      const href = (a.getAttribute('href') ?? a.getAttributeNS('http://www.w3.org/1999/xlink', 'href') ?? '\\0').trim();
-      // An empty javascript: address (\`javascript:void(0)\`) belongs to a click handler of the page's, which has done the work.
-      return href === '\\0' || /^javascript:(void)?\\W*(0|null)?\\W*$/i.test(href.replace(/[\\t\\n\\r]/g, '')) ? null : href;
-    };
-    // From the event's path, so a link around a shadow root counts.
-    const linkAt = (e) => {
-      for (const at of e.composedPath()) if (at instanceof Element && at.matches('a, area') && hrefOf(at) !== null) return at;
-      return null;
-    };
-    // A press the user made while this page was shut, which the window hands on (\`press\` below).
-    let handed = null;
-    const byUser = (e) => e.isTrusted || e === handed;
-    const follow = (e, a, theirs = byUser(e)) => {
-      const href = hrefOf(a);
-      if (href === null) return;
-      if (href[0] !== '#') {
-        if (theirs) say({ beagle: 1, type: 'link', href: href.slice(0, ${MAX_HREF + 1}), middle: e.button === 1, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey });
-        return;
-      }
-      if (e.button === 1) return;
-      let id = href.slice(1);
-      try { id = decodeURIComponent(id); } catch {}
-      const part = id && (document.getElementById(id) || document.getElementsByName(id)[0]);
-      if (part) part.scrollIntoView(); else if (!id || id === 'top') scrollTo(0, 0);
-    };
-    const followed = (e) => {
-      const a = e.defaultPrevented || e.button > 1 ? null : linkAt(e);
-      if (!a) return;
-      e.preventDefault();
-      follow(e, a);
-    };
-    // A handler of the page's that stops the event keeps it from \`followed\`; the engine would then load the address in here.
-    const later = setTimeout.bind(window);
-    const unstopped = (e) => {
-      const a = e.button > 1 ? null : linkAt(e);
-      if (!a) return;
-      const prevent = e.preventDefault.bind(e);
-      let declined = false;
-      const theirs = byUser(e);
-      define(e, 'preventDefault', { value: () => { declined = true; prevent(); } });
-      for (const name of ['stopPropagation', 'stopImmediatePropagation']) {
-        const stop = e[name].bind(e);
-        define(e, name, { value: () => {
-          stop();
-          if (e.defaultPrevented) return;
-          prevent();
-          later(() => { if (!declined) follow(e, a, theirs); });
-        } });
-      }
-    };
-    const under = Document.prototype.elementFromPoint, underIn = ShadowRoot.prototype.elementFromPoint, dispatch = EventTarget.prototype.dispatchEvent;
-    const rootOf = own(Element, 'shadowRoot').get, Mouse = MouseEvent, Pointer = PointerEvent;
-    const elementAt = (x, y) => {
-      let at = run(under, document, [x, y]);
-      for (let root, inner; at && (root = run(rootOf, at, [])) && (inner = run(underIn, root, [x, y])) && inner !== at;) at = inner;
-      return at;
-    };
-    // The element and all that holds it, out of shadow roots too.
-    const holders = (at) => { const all = []; for (; at; at = at.parentNode || at.host) if (at instanceof Element) all.push(at); return all; };
-    // Does here what the press would have done. As in a browser, one that ends on another element clicks what holds both.
-    const press = ({ fromX, fromY, x, y, shiftKey, ctrlKey, altKey, metaKey }) => {
-      const at = elementAt(fromX, fromY), end = elementAt(x, y);
-      if (!at || !end) return;
-      pressedAt = now();
-      const from = holders(at), both = holders(end).find((el) => from.includes(el));
-      const off = 'button:disabled, input:disabled, select:disabled, textarea:disabled';
-      const send = (Kind, type, on, clientX, clientY) => {
-        if (!on || on.closest(off)) return false;
-        const e = new Kind(type, { bubbles: true, cancelable: true, composed: true, view: window, detail: Kind === Mouse ? 1 : 0, clientX, clientY, shiftKey, ctrlKey, altKey, metaKey });
-        if (type === 'click') handed = e;
-        try { return run(dispatch, on, [e]); } finally { handed = null; }
-      };
-      send(Pointer, 'pointerdown', at, fromX, fromY);
-      if (send(Mouse, 'mousedown', at, fromX, fromY)) {
-        const field = from.find((el) => el.matches('input, textarea, select, button, a[href], summary, iframe, [tabindex], [contenteditable]'));
-        // On nothing that takes the keyboard, it leaves the field that had it.
-        if (field) field.focus({ preventScroll: true }); else if (document.activeElement) document.activeElement.blur();
-      }
-      send(Pointer, 'pointerup', end, x, y);
-      send(Mouse, 'mouseup', end, x, y);
-      send(Mouse, 'click', both, x, y);
-    };
-    let top = -1;
-    const ours = [
-      ['pagehide', () => say({ beagle: 1, type: 'gone' }), true],
-      ['load', (e) => {
-        if (!e.isTrusted) return;
-        say({ beagle: 1, type: 'loaded' });
-        report();
-        measure();
-      }, true],
-      ['pointerdown', down, true], ['pointerup', up, true], ['click', pressed, true],
-      ['blur', (e) => {
-        if (!e.isTrusted) return;
-        // A field hears it before the window does, and a page may take the focus back there.
-        if (target(e) === window) keys = false; else if (hasFocus()) return;
-        blurredAt = now();
-      }, true],
-      ['focus', (e) => { if (e.isTrusted && target(e) === window) say({ beagle: 1, type: 'focused' }); }, true],
-      ...['keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'paste', 'compositionstart', 'compositionupdate', 'compositionend'].map((type) => [type, block, true]),
-      ['scroll', () => {
-        const t = Math.round(scrollY);
-        if (t !== top) { top = t; say({ beagle: 1, type: 'scroll', top: t }); }
-      }, { passive: true }],
-      // This document has no address of its own: left to the browser, "#part" would load the window's page in here.
-      // Any other link is the window's to open, and only when the user followed it (page-links.ts).
-      ['click', unstopped, true],
-      ['auxclick', unstopped, true],
-      ['click', followed, false],
-      ['auxclick', followed, false],
-      // Middle-button down would start the engine's autoscroll over a link.
-      ['mousedown', (e) => { if (e.button === 1 && linkAt(e)) e.preventDefault(); }, false],
-    ];
-    const listen = () => { for (let i = 0; i < ours.length; i++) hear(ours[i][0], ours[i][1], ours[i][2]); };
-    listen();
-    const write = Document.prototype.write;
-    for (const name of ['open', 'write', 'writeln']) {
-      const own = Document.prototype[name];
-      const ourOwn = function () {
-        if (name !== 'open') { run(write, this, ['']); listen(); }
-        try { return run(own, this, arguments); } finally { listen(); measure(); }
-      };
-      // A page may give its document one of its own, as it could before.
-      define(Document.prototype, name, {
-        get: () => ourOwn, configurable: false,
-        set(value) { define(this, name, { value, writable: true, enumerable: true, configurable: true }); },
-      });
-    }
-    let data = null; const fns = [];
-    window.beagle = Object.freeze({
-      get data() { return data; },
-      onData(fn) { if (typeof fn === 'function') { fns.push(fn); if (data !== null) fn(data); } },
-      action(id, values) { say({ beagle: 1, type: 'action', actionId: String(id), values: copy(values ?? null) }); },
-    });
-    port.onmessage = (e) => {
-      const m = read(e);
-      if (m.type === 'there') say({ beagle: 1, type: 'here', n: m.n }); else if (m.type === 'keys') keys = within = m.allowed === true;
-      // Read here, where the page cannot put another in its place, and done outside this port's event.
-      else if (m.type === 'press') later(() => press(m)); else pass(m);
-    };
-    inner.onmessage = (e) => {
-      const m = e.data;
-      if (m.type === 'data') { data = m.data; for (const fn of fns) { try { fn(data); } catch (err) { console.error(err); } } }
-      else if (m.type === 'html' && typeof m.html === 'string') { const top = scrollY; document.body.innerHTML = m.html; scrollTo(0, top); }
-      else if (m.type === 'scroll' && typeof m.top === 'number') scrollTo(0, m.top);
-    };
-  })();`;
+  const ROOM_STYLE = 'html,body{height:auto!important;min-height:0!important;max-height:none!important;overflow-y:visible!important}'
+    + ':where(img,video,canvas,svg){max-width:100%}:where(img,video){height:auto}:where(pre){white-space:pre-wrap}:where(body){overflow-wrap:break-word}';
+  const FRAME_STYLE = (scheme: string) => `html{color-scheme:${scheme};font:12px system-ui,sans-serif}`;
+  /** A whole document keeps a browser's own defaults: it was written and looked at with them (a rem is 16px, light unless it says dark). */
+  const DOCUMENT_STYLE = '::selection{background:#ffb000;color:#000}';
 
-  /**
-   * The frame's document scrolls itself and never hands a wheel or a swipe on to the panel, the terminal or the
-   * column around it (overscroll-behavior on the root scroller is what stops chaining out of an iframe).
-   */
-  const FRAME_STYLE = 'html{color-scheme:light dark;font:12px system-ui,sans-serif;overscroll-behavior:contain}';
+  export type Scheme = 'light' | 'dark';
 
-  export function frameDocument(html: string, key: string): string {
-    return `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${FRAME_CSP}">` +
-      `<meta charset="utf-8"><script>${bridge(key)}<\/script>` +
-      `<style>${FRAME_STYLE}</style></head><body>${html}</body></html>`;
+  /** Whether the html is a page of its own (a report, a design) and not a piece of one drawn as part of the panel: what it begins with says. */
+  export function isDocument(html: string): boolean {
+    return /^\uFEFF?(?:\s|<!--[\s\S]*?-->|<\?xml[^>]*>)*<\s*(?:!doctype|html|head|title|meta|body)\b/i.test(html);
+  }
+
+  export function frameDocument(html: string, scheme: Scheme | 'light dark' = 'light dark'): string {
+    return `<!doctype html><html><head><meta charset="utf-8"><style>${ROOM_STYLE}${isDocument(html) ? DOCUMENT_STYLE : FRAME_STYLE(scheme)}</style></head><body>${ownViewportUnits(html)}</body></html>`;
   }
 
   /**
@@ -257,25 +38,24 @@
    * and the frame's scroll position is restored after.
    */
   export function swapsInPlace(html: string): boolean {
-    return !/<\s*(script|html|head|body|base)\b/i.test(html);
+    return !isDocument(html) && !/<\s*(script|html|head|body|base)\b/i.test(html);
   }
 
-  /** The tallest a frame is drawn, whatever it reports; the panel's CSS caps it lower (`--surface-frame-max`). */
-  export const MAX_FRAME_HEIGHT = 10_000;
+  /** The tallest a frame is drawn, whatever it reports. */
+  export const MAX_FRAME_HEIGHT = 200_000;
   export const MIN_FRAME_HEIGHT = 40;
 
-  /**
-   * The frame's height for the content height the page reported, given the height it has. It grows with its
-   * content at once, and keeps its height while its content shrinks a little: every change of a panel's height
-   * resizes the terminal under it (a redraw of its whole screen) and moves what is below it, and a refreshing
-   * page whose rows come and go would otherwise do that on every refresh. Content that halves gives the room
-   * back. `current` null: the first measurement, taken as it is.
-   */
-  export function nextFrameHeight(current: number | null, content: number): number {
-    const want = Math.max(MIN_FRAME_HEIGHT, Math.min(MAX_FRAME_HEIGHT, Math.ceil(content)));
-    if (current === null || want >= current || want < current / 2) return want;
-    return current;
+  /** The frame's height for the content height the page reported: exactly that, so nothing is cut off and nothing is empty under it. */
+  export function nextFrameHeight(content: number): number {
+    return Math.max(MIN_FRAME_HEIGHT, Math.min(MAX_FRAME_HEIGHT, Math.ceil(content)));
   }
+
+  /** More than this many times in GROWTH_MS a page of one width grows no further until it has been quiet (frame.html stops one that follows its own frame). */
+  export const MAX_GROWTHS = 40;
+  export const GROWTH_MS = 4_000;
+
+  /** The widest a page may ask for; its holder gives what there is. */
+  export const MAX_PAGE_WIDTH = 4_000;
 
   export const ACTION_ID = /^[A-Za-z0-9_.:-]{1,64}$/;
   export const MAX_VALUES_BYTES = 16 * 1024;
@@ -287,18 +67,21 @@
   export function readFrameMessage(raw: unknown):
     | { type: 'action'; actionId: string; values: Record<string, unknown> | undefined }
     | { type: 'height'; height: number }
-    | { type: 'scroll'; top: number }
+    | { type: 'width'; width: number }
+    | { type: 'show'; top: number; height: number; start: boolean }
     | { type: 'here'; n: number }
-    | { type: 'pressed'; age: number }
     | { type: 'gone' | 'loaded' | 'focused' }
+    | { type: 'pressed'; age: number }
+    | { type: 'found'; found: boolean }
     | ({ type: 'link' } & PageLink)
+    | { type: 'key'; key: 'escape' | 'find' }
     | null {
     if (!raw || typeof raw !== 'object') return null;
-    const m = raw as { beagle?: unknown; type?: unknown; actionId?: unknown; values?: unknown; height?: unknown; top?: unknown; n?: unknown; age?: unknown };
+    const m = raw as { beagle?: unknown; type?: unknown; actionId?: unknown; values?: unknown; height?: unknown; width?: unknown; start?: unknown; top?: unknown; found?: unknown; key?: unknown; n?: unknown; age?: unknown };
     if (m.beagle !== 1) return null;
     if (m.type === 'here') return typeof m.n === 'number' ? { type: 'here', n: m.n } : null;
-    if (m.type === 'pressed') return typeof m.age === 'number' && m.age >= 0 ? { type: 'pressed', age: m.age } : null;
     if (m.type === 'gone' || m.type === 'loaded' || m.type === 'focused') return { type: m.type };
+    if (m.type === 'pressed') return typeof m.age === 'number' && m.age >= 0 ? { type: 'pressed', age: m.age } : null;
     if (m.type === 'link') {
       const { href, middle, shiftKey, ctrlKey, metaKey } = raw as Record<string, unknown>;
       if (typeof href !== 'string') return null;
@@ -306,7 +89,14 @@
       return { type: 'link', href: href.slice(0, MAX_HREF + 1), middle: middle === true, shiftKey: shiftKey === true, ctrlKey: ctrlKey === true, metaKey: metaKey === true };
     }
     if (m.type === 'height') return typeof m.height === 'number' && Number.isFinite(m.height) ? { type: 'height', height: m.height } : null;
-    if (m.type === 'scroll') return typeof m.top === 'number' && Number.isFinite(m.top) && m.top >= 0 ? { type: 'scroll', top: m.top } : null;
+    if (m.type === 'width') return typeof m.width === 'number' && Number.isFinite(m.width) && m.width > 0 ? { type: 'width', width: Math.min(MAX_PAGE_WIDTH, m.width) } : null;
+    if (m.type === 'show') {
+      const { top, height } = m;
+      if (typeof top !== 'number' || !Number.isFinite(top) || typeof height !== 'number' || !Number.isFinite(height) || height < 0) return null;
+      return { type: 'show', top: Math.max(0, top), height, start: m.start === true };
+    }
+    if (m.type === 'found') return typeof m.found === 'boolean' ? { type: 'found', found: m.found } : null;
+    if (m.type === 'key') return m.key === 'escape' || m.key === 'find' ? { type: 'key', key: m.key } : null;
     if (m.type !== 'action' || typeof m.actionId !== 'string' || !ACTION_ID.test(m.actionId)) return null;
     let values: Record<string, unknown> | undefined;
     if (m.values !== null && m.values !== undefined) {
@@ -322,15 +112,19 @@
 
 <script lang="ts">
   /**
-   * A program's HTML page, in an iframe with an opaque origin (`sandbox="allow-scripts"` and nothing else — no same-origin, forms,
-   * popups or navigation of this window). The only way out is the port of the document the window put there (frame-life.ts), in the
-   * shapes `readFrameMessage` accepts (an action, a link the user followed, its height, its scroll position). An action goes to `onaction`, which sends it to the
+   * A program's HTML page (a `frame` surface, a notice's page, a self-contained file), in an iframe with an opaque origin
+   * (`sandbox="allow-scripts"` and nothing else — no same-origin, forms, popups or navigation of this window). The only way out is the port of the document the window put there (frame-life.ts), in the
+   * shapes `readFrameMessage` accepts (an action, a link the user followed, its height, a part to bring into view). An action goes to `onaction`, which sends it to the
    * emitter like a button press; without one the page answers nothing. A page that leaves its frame is put back once, then taken down.
    */
-  import { onMount, untrack } from 'svelte';
+  import { getContext, onMount, untrack } from 'svelte';
+  import { themeStore } from '$lib/theme/theme.svelte';
+  import { FrameLife, LAST_WORD_MS, OPENS_WITHIN_MS, STILL_THERE_MS } from './frame-life';
+  import { frameFocus } from './frame-focus';
+  import { pagePlaces } from './page-places';
+  import { offsetIn, PAGE_WANTS, scrollerOf, scrollToShow } from './page-room';
   import { originOf } from '$lib/stores/link-open.svelte';
-  import { followPageLink, notNow, type LinkOutcome } from './page-links';
-  import { FrameLife, LAST_WORD_MS, STILL_THERE_MS } from './frame-life';
+  import { followPageLink, notNow, type LinkOutcome, type OpenPageLink } from './page-links';
 
   interface Props {
     html: string;
@@ -339,12 +133,19 @@
     data?: Record<string, unknown>;
     /** Sends an action the page raised; resolves to a refusal in words, or null. */
     onaction?: (actionId: string, values: Record<string, unknown> | undefined) => Promise<string | null>;
-    /** Takes the height it is given, not its content's. */
-    fill?: boolean;
+    /** Names where the reader is in this page, kept over closing it and a reload. */
+    place?: string;
+    /** 1 is the page's own size. */
+    textSize?: number;
+    onfound?: (found: boolean) => void;
+    onkey?: (key: 'escape' | 'find') => void;
+    /** Opens a link the user followed, where that is not done the window's way (the phone). */
+    openLink?: OpenPageLink;
   }
 
-  let { html, title, data, onaction, fill = false }: Props = $props();
+  let { html, title, data, onaction, place, textSize = 1, onfound, onkey, openLink }: Props = $props();
 
+  const wants = getContext<((width: number) => void) | undefined>(PAGE_WANTS);
   let iframe = $state<HTMLIFrameElement | null>(null);
   /** Null until the page has reported its height once; drawn at 160px until then. */
   let height = $state<number | null>(null);
@@ -354,32 +155,54 @@
   const actions = allowance();
   const links = allowance();
 
+  const scheme = $derived<Scheme>(themeStore.current.appearance);
   const life = new FrameLife();
-  /** The page left twice: its frame is taken down. */
-  let left = $state(false);
+  /** `left`: the page left twice and its frame is taken down. `silent`: it has not come yet; the frame stays, for it may still. */
+  let left = $state<'left' | 'silent' | null>(null);
   // Only a new `html` changes the page; other data is pushed. A new `html` is swapped into the running page
-  // when it can be (swapsInPlace), and otherwise reloads it, back at the scroll position the user left it at.
-  // The first document is set before the frame is first drawn, so it loads once and never as an empty page.
-  let srcdoc = $state(untrack(() => frameDocument(html, life.key)));
+  // when it can be (swapsInPlace), and otherwise opens it anew, back at the scroll position the user left it at.
+  /** Each load has an iframe element of its own, whose window has never held another document (frame-life.ts). */
+  let load = $state(life.load);
   /** Plain: the html the frame shows (or is loading), whether its document has loaded, where it was scrolled. */
   let shownHtml: string = untrack(() => html);
   let loaded = false;
-  let scrollTop = 0;
+  /** How far the reader is down the page. */
+  let scrollTop = untrack(() => (place ? pagePlaces.get(place) : 0));
+  /** Not yet put back there: the page has to be that high first. */
+  let returning = scrollTop > 0;
   /** The frame's window when its document spoke: another one means the frame was moved in this window's own document. */
   let frameWindow: Window | null = null;
   let asked: ReturnType<typeof setTimeout> | undefined;
   /** Numbers the questions, so a late answer to an earlier one does not stand for the last. */
   let question = 0;
 
+  /** The load the frame in the document was made for. */
+  let drawnLoad = 0;
   /** The user was in the page when the window put another in its place: they still are. */
   let wasWithin = false;
 
-  function open(key: string, keepFocus = true) {
+  function open(next: number, keepFocus = true) {
     clearTimeout(asked);
     wasWithin = keepFocus && frameFocus.holds(iframe);
     loaded = false;
-    left = false;
-    srcdoc = frameDocument(shownHtml, key);
+    left = null;
+    load = next;
+    watchOpening();
+  }
+
+  /** Its server may be gone, or the way to it. */
+  function watchOpening() {
+    asked = setTimeout(() => { left = 'silent'; }, OPENS_WITHIN_MS);
+  }
+
+  function drawn(node: HTMLIFrameElement, forLoad: number) {
+    iframe = node;
+    drawnLoad = forLoad;
+    const tell = (message: Record<string, unknown>) => { if (iframe === node) life.tell(message); };
+    const unguard = frameFocus.guard(node, (allowed) => tell({ type: 'keys', allowed }), (press) => tell({ type: 'press', ...press }));
+    if (wasWithin) frameFocus.enter(node);
+    wasWithin = false;
+    return { destroy: () => { unguard(); if (iframe === node) iframe = null; } };
   }
 
   $effect(() => {
@@ -388,7 +211,7 @@
       if (next === shownHtml) return;
       const prior = shownHtml;
       shownHtml = next;
-      if (loaded && life.state === 'live' && swapsInPlace(prior) && swapsInPlace(next)) life.tell({ type: 'html', html: next });
+      if (loaded && life.state === 'live' && swapsInPlace(prior) && swapsInPlace(next)) life.tell({ type: 'html', html: ownViewportUnits(next) });
       else {
         link = null;
         open(life.openFresh());
@@ -396,7 +219,7 @@
     });
   });
   const pageData = $derived.by(() => {
-    const { html: _html, ...rest } = data ?? {};
+    const { html: _html, page: _page, ...rest } = data ?? {};
     return rest;
   });
 
@@ -404,29 +227,115 @@
     if (data) life.tell({ type: 'data', data: $state.snapshot(pageData) });
   }
 
+  // A document says itself whether it is light or dark; a piece is drawn in the app's.
+  const pushScheme = () => { if (!isDocument(html)) life.tell({ type: 'scheme', scheme }); };
+
   $effect(() => {
     void pageData;
     push();
   });
-
   $effect(() => {
-    const frame = iframe;
-    if (!frame) return;
-    const unguard = frameFocus.guard(frame, (allowed) => life.tell({ type: 'keys', allowed }), (press) => life.tell({ type: 'press', ...press }));
-    if (wasWithin) frameFocus.enter(frame);
-    wasWithin = false;
-    return unguard;
+    void scheme;
+    untrack(pushScheme);
   });
+  $effect(() => life.tell({ type: 'size', factor: textSize }));
+
+  /** When the reader last had something found. */
+  let finding = 0;
+  /** Goes to the next (or previous) place `text` stands; `onfound` hears whether there is one. `fresh`: from the top. */
+  export function find(text: string, back = false, fresh = false) {
+    finding = Date.now();
+    life.tell({ type: 'find', text, back, fresh });
+  }
+  /** For the user, who asked to be in the page. */
+  export function focus() {
+    if (iframe) frameFocus.enter(iframe);
+  }
+
+  // --- The box around the frame, which scrolls the page -------------------------------------
+  let grown: number[] = [];
+  let grownAt = 0;
+  let refused: ReturnType<typeof setTimeout> | undefined;
+  function setHeight(content: number) {
+    const next = nextFrameHeight(content);
+    clearTimeout(refused);
+    if (next === height) return;
+    // Another width wraps its lines anew: that is no growth of its own.
+    const width = iframe?.clientWidth ?? 0;
+    if (width !== grownAt) grown = [];
+    grownAt = width;
+    if (height !== null && next > height) {
+      const now = Date.now();
+      grown = grown.filter((t) => now - t < GROWTH_MS);
+      if (grown.length >= MAX_GROWTHS) {
+        // Late, but never cut off.
+        refused = setTimeout(() => setHeight(content), GROWTH_MS);
+        return;
+      }
+      grown.push(now);
+    }
+    height = next;
+    // Laid out before the next frame is painted, so the page is never seen at its top first.
+    if (returning) requestAnimationFrame(goBack);
+  }
+
+  /** Puts the reader back where they were, once the page is that high. */
+  function goBack() {
+    const box = iframe && scrollerOf(iframe);
+    if (!box || !returning) return;
+    const to = offsetIn(box, iframe!) + scrollTop;
+    if (box.scrollHeight - box.clientHeight < to - 1) return;
+    box.scrollTop = to;
+    returning = false;
+  }
+
+  /** After the frame was given another box to be scrolled by (the whole window, and back). */
+  export function reseat() {
+    returning = scrollTop > 0;
+    goBack();
+    tellRoom();
+  }
+
+  function tellRoom() {
+    const box = iframe && scrollerOf(iframe);
+    if (!box || !iframe) return;
+    const seen = Math.max(0, box.scrollTop - offsetIn(box, iframe));
+    life.tell({ type: 'room', top: seen, height: box.clientHeight });
+  }
+
+  let telling = 0;
+  // Capture: a scroll does not bubble, and which box scrolls the page can change.
+  function onScroll(e: Event) {
+    if (!iframe || !loaded || e.target !== scrollerOf(iframe)) return;
+    const box = e.target as HTMLElement;
+    if (!returning) {
+      scrollTop = Math.max(0, Math.round(box.scrollTop - offsetIn(box, iframe)));
+      if (place) pagePlaces.set(place, scrollTop);
+    }
+    telling ||= requestAnimationFrame(() => { telling = 0; tellRoom(); });
+  }
+
+  /** The reader moved it themselves: they are not put back any more. */
+  const stay = () => { returning = false; };
+
+  function show(m: { top: number; height: number; start: boolean }) {
+    const box = iframe && scrollerOf(iframe);
+    if (!box) return;
+    const at = offsetIn(box, iframe!);
+    // A part of the page is inside its frame, whatever the page says.
+    const top = Math.min(m.top, iframe!.clientHeight);
+    box.scrollTop = scrollToShow(box.scrollTop, box.clientHeight, at + top, Math.min(m.height, iframe!.clientHeight - top), m.start);
+  }
 
   function gone() {
     clearTimeout(asked);
     const moved = !!iframe && iframe.contentWindow !== frameWindow;
     // A page that left does not get the keyboard back by itself: the user may be typing elsewhere by the time it is there.
     if (life.gone(moved) === 'again') open(life.open(), moved);
-    else left = true;
+    else left = 'left';
   }
 
-  /** Asks the page whether it is still there (frame-life.ts). */
+  /** What loaded in the frame may not be the page (frame-life.ts): only the page can answer. */
   function check() {
     clearTimeout(asked);
     if (!life.doubtful) return;
@@ -435,10 +344,8 @@
   }
 
   function onLoad() {
-    loaded = true;
     life.loaded();
-    if (scrollTop > 0) life.tell({ type: 'scroll', top: scrollTop });
-    check();
+    if (life.state === 'live') check();
   }
 
   /** What a page may send of one kind; the user's links do not wait for its actions. */
@@ -460,27 +367,37 @@
     const m = readFrameMessage(raw);
     if (!m) return;
     if (m.type === 'gone') return gone();
+    if (m.type === 'pressed') return iframe ? frameFocus.pressed(iframe, m.age) : undefined;
+    if (m.type === 'focused') return iframe ? frameFocus.arrived(iframe) : undefined;
     if (m.type === 'here') {
       if (m.n === question) clearTimeout(asked);
       return;
     }
-    if (m.type === 'pressed') return iframe ? frameFocus.pressed(iframe, m.age) : undefined;
-    if (m.type === 'focused') return iframe ? frameFocus.arrived(iframe) : undefined;
     if (m.type === 'loaded') {
+      loaded = true;
       life.saidLoaded();
+      returning = scrollTop > 0;
+      goBack();
       return check();
     }
     if (m.type === 'height') {
-      const next = nextFrameHeight(height, m.height);
-      if (next !== height) height = next;
-      return;
+      return setHeight(m.height);
     }
-    if (m.type === 'scroll') {
-      scrollTop = m.top;
-      return;
+    if (m.type === 'width') return wants?.(m.width);
+    if (m.type === 'found') {
+      finding = m.found ? Date.now() : 0;
+      return onfound?.(m.found);
     }
+    // A key or a press of the user's is in the page only while the page has the focus. Said at any other time, it is the page's own idea.
+    const within = document.activeElement === iframe;
+    // What the reader looks at moves for the reader only: they are in the page, or asked the window to find something in it.
+    if (m.type === 'show') return within || Date.now() - finding < 500 ? show(m) : undefined;
+    if (m.type === 'key') return within ? onkey?.(m.key) : undefined;
     if (m.type === 'link') {
-      if (iframe) link = links() ? await followPageLink(m, originOf(iframe)) : notNow(m);
+      if (!iframe) return;
+      // A middle press gives a frame no focus, but the pointer is on it.
+      const followed = within || (m.middle && iframe.matches(':hover'));
+      link = followed && links() ? await followPageLink(m, openLink ?? originOf(iframe)) : notNow(m);
       return;
     }
     if (m.type !== 'action' || !onaction || !actions()) return;
@@ -490,26 +407,39 @@
   onMount(() => {
     const onHello = (event: MessageEvent) => {
       if (!iframe || event.source !== iframe.contentWindow) return;
-      const m = event.data as { beagle?: unknown; type?: unknown; key?: unknown } | null;
+      const m = event.data as { beagle?: unknown; type?: unknown } | null;
       const port = event.ports[0];
       if (!port || m?.beagle !== 1 || m.type !== 'hello') return;
-      // The frame was moved in this window's own document, which loads the document it had once more.
-      if (life.state === 'live' && m.key === life.key && iframe.contentWindow !== frameWindow) return gone();
-      if (!life.hello(m.key, port)) return;
+      // The frame was moved in this window's own document, which loads the empty page in it once more.
+      if (life.state === 'live' && iframe.contentWindow !== frameWindow) return gone();
+      if (!life.hello(drawnLoad, port)) return;
+      clearTimeout(asked);
+      left = null;
       frameWindow = iframe.contentWindow;
       port.onmessage = (e) => void onPage(port, e.data);
-      // Chromium tells when the document is gone.
+      // Where the browser tells (Chromium): the document is gone, even one that did not say so.
       port.addEventListener('close', () => { if (life.speaks(port)) gone(); });
+      life.tell({ type: 'page', html: frameDocument(shownHtml, scheme), reader: isDocument(shownHtml) });
       push();
+      if (textSize !== 1) life.tell({ type: 'size', factor: textSize });
+      tellRoom();
       frameFocus.fresh(iframe);
-      // A small page can be done loading before its first word is read here.
-      if (loaded && scrollTop > 0) life.tell({ type: 'scroll', top: scrollTop });
-      check();
     };
+    watchOpening();
     window.addEventListener('message', onHello);
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    for (const type of ['wheel', 'touchmove', 'keydown']) document.addEventListener(type, stay, { capture: true, passive: true });
+    const box = iframe && scrollerOf(iframe);
+    const sizes = box && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(tellRoom) : null;
+    if (box) sizes?.observe(box);
     return () => {
       window.removeEventListener('message', onHello);
+      document.removeEventListener('scroll', onScroll, { capture: true });
+      for (const type of ['wheel', 'touchmove', 'keydown']) document.removeEventListener(type, stay, { capture: true });
+      sizes?.disconnect();
+      cancelAnimationFrame(telling);
       clearTimeout(asked);
+      clearTimeout(refused);
       life.end();
     };
   });
@@ -517,19 +447,19 @@
 
 {#if left}
   <div class="left" role="status" data-testid="frame-left">
-    <p>This page left or reloaded itself twice within a few seconds, so it was closed.</p>
-    <button type="button" onclick={() => open(life.openFresh())}>Show the page again</button>
+    <p>{left === 'left' ? 'This page left or reloaded itself twice within a few seconds, so it was closed.' : 'This page is taking long to open. It is shown here as soon as it comes.'}</p>
+    <button type="button" onclick={() => open(life.openFresh())}>{left === 'left' ? 'Show the page again' : 'Try again'}</button>
   </div>
-{:else}
+{/if}
+{#if left !== 'left'}
   <!-- A screen reader can move the focus into a frame by ways nobody can tell from the page's own; this one is always the user's. -->
   <div class="way-in">
-    <button type="button" class="go-in" data-testid="frame-go-in" aria-label={`Go into the page: ${title}`}
+    <button type="button" class="go-in" data-answers-nothing data-testid="frame-go-in" aria-label={`Go into the page: ${title}`}
       onclick={() => iframe && frameFocus.enter(iframe)}>Go into the page</button>
   </div>
-  <!-- A new frame for each load the window starts (each has a key of its own). -->
-  {#key srcdoc}
-    <iframe bind:this={iframe} {title} sandbox="allow-scripts" {srcdoc} class:fill
-      referrerpolicy="no-referrer" style:height={fill ? null : `${height ?? 160}px`} onload={onLoad}></iframe>
+  {#key load}
+    <iframe use:drawn={load} {title} sandbox="allow-scripts" src={FRAME_PAGE} scrolling="no"
+      referrerpolicy="no-referrer" style:height={`${height ?? 160}px`} onload={onLoad}></iframe>
   {/key}
 {/if}
 {#if link}
@@ -540,21 +470,13 @@
 {#if error}<div class="error" role="alert">{error}</div>{/if}
 
 <style>
-  /* The page's own document is the panel's one scroller: the frame is as tall as its content up to the cap its
-     container sets (`--surface-frame-max`; SurfaceCard), or shrinks to the room a fixed box leaves it (a flex
-     item there: the agent carousel), and the page scrolls past that. */
+  /* As high as its page: the box around it is the one that scrolls (page-room.ts). */
   iframe {
     width: 100%;
     border: none;
     display: block;
     background: transparent;
-    max-height: var(--surface-frame-max, 60vh);
-    flex: 0 1 auto;
-    min-height: 40px;
-  }
-  iframe.fill {
-    flex: 1 1 0;
-    max-height: none;
+    flex: none;
   }
   /* Seen while it has the focus; out of the layout, so the frame does not move. At the end of the line: a page's heading is at its start. */
   .way-in {
@@ -572,6 +494,7 @@
     border-radius: 3px;
     background: var(--bg-secondary);
     color: var(--fg-primary);
+    font-family: inherit;
     font-size: calc(11 * var(--px));
     cursor: pointer;
   }

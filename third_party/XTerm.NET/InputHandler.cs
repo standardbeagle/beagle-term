@@ -2496,6 +2496,7 @@ public class InputHandler
         _buffer.SavedCursorState.X = _buffer.X;
         _buffer.SavedCursorState.Y = _buffer.Y;
         _buffer.SavedCursorState.Attr = _curAttr;
+        _buffer.SavedCursorState.IsSet = true;
     }
 
     private void RestoreCursor()

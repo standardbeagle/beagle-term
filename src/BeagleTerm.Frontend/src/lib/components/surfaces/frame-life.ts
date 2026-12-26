@@ -1,9 +1,11 @@
 /**
- * The life of a page in a frame (`SurfaceFrame.svelte`). Each load the window starts gets a key of its own and is spoken with over a
- * MessagePort, which belongs to one document and ends with it.
+ * The life of a page in a frame (`SurfaceFrame.svelte`). Each load the window starts has a frame element of its own and is spoken with
+ * over a MessagePort of the first document in it (public/frame.html), which belongs to that document and ends with it.
  */
 
-/** How long a page may take to say it is still there, when something loaded in its frame (`doubtful`). */
+/** How long the empty page may take to say hello before the user is told: a phone fetches it over its own connection. */
+export const OPENS_WITHIN_MS = 20_000;
+/** How long a page may take to say it is still there, when something loaded in its frame that may not be it (`doubtful`). */
 export const STILL_THERE_MS = 5_000;
 /** A window that was busy itself reads what came meanwhile before it counts the page as gone. */
 export const LAST_WORD_MS = 250;
@@ -15,14 +17,10 @@ export type FrameState = 'opening' | 'live' | 'left';
 
 type Port = Pick<MessagePort, 'postMessage' | 'close'>;
 
-function newKey(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
 export class FrameLife<P extends Port = MessagePort> {
   state: FrameState = 'opening';
-  /** Names the load the window started last; its document says it once. */
-  key = newKey();
+  /** The load the window started last. */
+  load = 1;
   #port: P | null = null;
   #putBackAt = -Infinity;
   /** Put back, and not heard of yet: its time starts when it is there again, however long it takes to open. */
@@ -34,24 +32,24 @@ export class FrameLife<P extends Port = MessagePort> {
   constructor(private readonly now: () => number = Date.now) {}
 
   /** The window starts a load: whatever was in the frame is no longer spoken with. */
-  open(): string {
+  open(): number {
     this.#drop();
     this.state = 'opening';
     this.#loads = 0;
     this.#said = 0;
-    return (this.key = newKey());
+    return ++this.load;
   }
 
   /** Another page, or the user asked for this one again: what the last one did does not count against it. */
-  openFresh(): string {
+  openFresh(): number {
     this.#putBackAt = -Infinity;
     this.#returning = false;
     return this.open();
   }
 
-  /** A document gave its key and its port. Only the load the window started last is taken, and only once. */
-  hello(key: unknown, port: P): boolean {
-    if (this.state !== 'opening' || key !== this.key) {
+  /** The first document of the frame made for `load` gave its port. Only the load the window started last is taken, and only once. */
+  hello(load: number, port: P): boolean {
+    if (this.state !== 'opening' || load !== this.load) {
       port.close();
       return false;
     }
@@ -72,14 +70,14 @@ export class FrameLife<P extends Port = MessagePort> {
     this.#loads += 1;
   }
 
-  /** The page's own word that it has loaded, said once for each load. */
+  /** The page's own word that it has loaded, said once for each load, before any script of its program hears of it. */
   saidLoaded(): void {
     this.#said += 1;
   }
 
-  /** A load the page has not spoken of. A page that is only busy is not in doubt. */
+  /** Whether what loaded may be another document: after the empty page's, a load the page did not speak of. A page that is only busy is not in doubt. */
   get doubtful(): boolean {
-    return this.state === 'live' && this.#loads > this.#said;
+    return this.state === 'live' && this.#loads > this.#said + 1;
   }
 
   /** Whether `port` is the one spoken over now: what an earlier one still had on its way is not the page's any more. */

@@ -20,6 +20,12 @@ public sealed partial class SessionServer
     /// </summary>
     internal const int MaxRequestTries = 3;
 
+    /// <summary>How long an upgrade waits before the next try when the system gave no handle for a program that runs (<see cref="HandlesStage"/>). A window gives a host 30 s for the whole swap.</summary>
+    internal TimeSpan HandlesRetryWait { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>Test seam: opens the handle of a program in place of <see cref="UnixHandles.PidfdOpen"/>; the descriptor, or -1 and the errno.</summary>
+    internal Func<int, (int Fd, int Error)>? OpenPidfdForTests { get; set; }
+
     /// <inheritdoc cref="MaxRequestTries"/>
     internal TimeSpan RequestRetryWait { get; set; } = TimeSpan.FromSeconds(30);
 
@@ -37,6 +43,8 @@ public sealed partial class SessionServer
 
     internal const string UpgradingReason = "upgrading";
     private const string RequestsStage = "requests";
+    /// <summary>The system gave no handle for a program that runs. Tried again: what holds the descriptors may let go of them.</summary>
+    private const string HandlesStage = "handles";
     /// <summary>Not tried again: what a file refuses now it refuses in half a minute too.</summary>
     private const string SaveStage = "save";
     private const string BacklogNotSaved = "the backlog could not be saved";
@@ -58,7 +66,8 @@ public sealed partial class SessionServer
     internal Func<Task>? WhileRequestsWaitForTests { get; set; }
 
     /// <summary>
-    /// Runs the hand-over, and again when a request that did not finish in time called it off and has finished since. Here and not at
+    /// Runs the hand-over, and again when a request that did not finish in time called it off and has finished since, or when a
+    /// program's handle could not be opened. Here and not at
     /// whoever asked (the window, a deploy, an installer, a command line), so that all of them have it. Between two tries the gate is
     /// open and everything is served.
     /// </summary>
@@ -70,7 +79,13 @@ public sealed partial class SessionServer
             var outcome = await UpgradeCoreAsync(startAdopter, ct).ConfigureAwait(false);
             if (!outcome.Upgraded && outcome.Stage == SaveStage) RefusedOverSave(outcome.Reason);
             else _saveRefusal = null; // not over a save: the next such refusal is a first one again
-            if (outcome.Upgraded || outcome.Stage != RequestsStage || attempt == MaxRequestTries) return outcome;
+            if (outcome.Upgraded || outcome.Stage is not (RequestsStage or HandlesStage) || attempt == MaxRequestTries) return outcome;
+            if (outcome.Stage == HandlesStage)
+            {
+                await Task.Delay(HandlesRetryWait, ct).ConfigureAwait(false);
+                ServerLog.Log($"live-upgrade: trying again ({attempt + 1} of {MaxRequestTries})");
+                continue;
+            }
             var waiting = System.Diagnostics.Stopwatch.StartNew();
             if ((await Task.WhenAll(_handoverGate.OverdueDoneAsync(left), BacklogSettledAsync(left)).WaitAsync(ct).ConfigureAwait(false)).Contains(false))
             {
