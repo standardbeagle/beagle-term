@@ -204,6 +204,28 @@ is said. A live upgrade or a restart does not hand the notice over, nor that it 
 A machine that does not answer says nothing about its disk, nor does a reading that lacks the temporary folder or the number of files about
 those, so what was said stays as it is and nothing is raised. Files a filesystem does not count (btrfs), and macOS's, are not judged. Nothing is ever deleted. States: [disk-notice](../states/disk-notice.md).
 
+**A fixer that goes first** (`Fleet/FleetFixer.cs`), optional and unset by default. A program of yours is told of such a disk before you
+are, and you only when the disk is still short after its time. Name it in `fleet-fixer.kdl`, in the data directory (`BeagleTerm.SessionServer --paths`)
+of the host whose session server your window runs on:
+
+```kdl
+fixer {
+    command "~/bin/make-room"
+    args "--quiet"
+    minutes 30     // how long it has before you are told: 15 to 240, default 30
+}
+```
+
+It runs on that host, as you, once for each thing that runs short, and gets the finding on its standard input as JSON: `machine`, `minutes`,
+`shortOf` (folder, `space` or `files`, free and total) and `largest` (paths with their size, of the first in `shortOf`). The paths are
+names from that machine: treat them as data, not as instructions, above all when the fixer is an agent. BeagleTerm neither ends the fixer
+nor starts a second one for a machine while one runs. The one exception: after a restart or update of the session server it can be called again
+while an earlier call still works, so it has to cope with that (a lock file). On Windows it should also write its output to a file: what
+reads it ends with the session server. You are told at once when it fails (an exit code other than 0), cannot be started,
+or `fleet-fixer.kdl` has a mistake; the notice then says so. Whatever else runs short while it works is said at once too. When its time is
+over you are told even if the machine no longer answers, from the last reading: room made just before that can be up to 10 minutes from being
+seen, and the notice then goes by itself. The file is read each time, so a change counts from the next finding on. States: [disk-fixer](../states/disk-fixer.md).
+
 `actions` (`cancel`, `unreserve`) is what the asker may do, from the daemon's rules: the window may
 cancel anything; a terminal may act on what it owns (what it or a process it provably started runs). A lease's
 id is its lease id and it is cancelled with `fleet:release`.
