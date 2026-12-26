@@ -63,6 +63,7 @@
   import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
   import SlotWaitStrip from './SlotWaitStrip.svelte';
   import DrainHoldStrip from './DrainHoldStrip.svelte';
+  import { remoteLinks, remoteLinkText } from '$lib/stores/remote-links.svelte';
   import UnreadTypingStrip from './UnreadTypingStrip.svelte';
   import { TYPIST, unreadTyping } from '$lib/stores/unread-typing.svelte';
   import { listenForTyping, typingQueues, type InputRefusal } from '$lib/stores/typing-queues.svelte';
@@ -282,6 +283,12 @@
    * while it drains, and the backend holds this spawn until the flow moves on. Same correlation id as the slot wait.
    */
   const drainHeld = $derived(!exited && !completed && !spawnFailure && !!replaceFlows.heldFor(slotCorrelationId));
+  /** A terminal on another computer: that it does not answer, was lost, or lost output. */
+  const linkNews = $derived.by(() => {
+    const link = remoteLinks.of(processId ?? attachSessionId);
+    const text = link && remoteLinkText(link, Date.now());
+    return text ? { text, link: link.link } : null;
+  });
   let focused = $state(false);
 
   /**
@@ -2009,6 +2016,10 @@
   {/if}
   <!-- In the flow, above the terminal: the live fit counts what sits above the terminal, so the
        block grows to show it, and it is gone the moment the program draws. -->
+  {#if linkNews}
+    <div class="remote-link" class:lost={linkNews.link === 'lost'} role="status" aria-live="polite" data-testid="pty-remote-link"
+      data-link={linkNews.link}>{linkNews.text}</div>
+  {/if}
   {#if drainHeld && slotCorrelationId}
     <DrainHoldStrip correlationId={slotCorrelationId} program={programName} />
   {:else if slotWaiting && slotCorrelationId}
@@ -2142,6 +2153,15 @@
     margin: var(--spacing-xs) 0;
     transition: border-color 0.15s;
   }
+
+  .remote-link {
+    padding: 3px 8px;
+    font-size: calc(11 * var(--px));
+    color: var(--fg-muted);
+    overflow-wrap: anywhere;
+  }
+
+  .remote-link.lost { color: var(--tx-error); }
 
   .pty-waiting {
     display: flex;

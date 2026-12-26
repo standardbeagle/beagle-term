@@ -10,6 +10,9 @@ A terminal over WinRM runs in a PowerShell remoting session of the user who sign
 nothing there: no service, no scheduled task, no program. Closing a terminal ends its program. The session ends when it has had no
 terminal and no BeagleTerm session server for a minute.
 
+When the other computer does not answer, the terminal says so and since when, and BeagleTerm keeps trying. A break of up to a minute
+is bridged; after a longer one the terminal may be lost. It then says why, and how much output did not arrive.
+
 If BeagleTerm is killed or uninstalled, or the user's own computer restarts, nothing tells the other computer. Programs in open
 terminals then run on there until the session's idle limit, for which BeagleTerm asks 24 hours; a lower limit set there applies.
 

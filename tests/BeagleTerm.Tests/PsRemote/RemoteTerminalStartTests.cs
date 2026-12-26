@@ -93,6 +93,28 @@ public sealed class RemoteTerminalStartTests : IAsyncLifetime
         await _holder.Running.WaitAsync(TestTimeouts.Hang);
     }
 
+    /// <summary>The window hears of a silence, of what is missing, and at the end why the terminal was lost.</summary>
+    [Fact]
+    public async Task HowTheLinkIs_IsSaidToTheWindow_AndWhyItWasLost()
+    {
+        var started = LiveUpgradeTests.Result(await _client.RequestAsync("process.spawn",
+            new { sessionManagerId = _managerId, command = "cmd.exe", cols = 80, rows = 24, remote = new { mayCompile = true } }), "process.spawn");
+        var id = started.GetProperty("processId").GetString()!;
+        var managed = _server.ProcessHandlerForTests.LiveProcesses().Single(p => p.Id == id);
+        await Until(() => managed.RemoteLink?["link"]?.GetValue<string>() == "up");
+        async Task<string?> ListedAsync() => LiveUpgradeTests.Result(await _client.RequestAsync("process.listActivity", new { }), "process.listActivity")
+            .GetProperty("processes").EnumerateArray().Single(p => p.GetProperty("processId").GetString() == id)
+            .GetProperty("remote").GetProperty("host").GetString();
+        Assert.Equal("host.example", await ListedAsync());
+
+        _holder.Target.Found = false;
+        _holder.Target.Broken = true;
+        LiveUpgradeTests.Result(await _client.RequestAsync("process.input",
+            new { processId = id, data = Convert.ToBase64String(Encoding.UTF8.GetBytes("k")) }), "process.input");
+        await Until(() => managed.RemoteLink?["link"]?.GetValue<string>() == "lost");
+        Assert.False(string.IsNullOrEmpty(managed.RemoteLink!["reason"]!.GetValue<string>()));
+    }
+
     /// <summary>What the command bar asks: only a program that needs a terminal is given one, and nothing ran before.</summary>
     [Fact]
     public async Task ATypedLine_IsRoutedToATerminal_OnlyWhenItsProgramNeedsOne()

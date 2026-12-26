@@ -10,8 +10,9 @@ namespace BeagleTerm.PowerShell.Remoting;
 /// <para>
 /// PSRP carries objects and text; it has no terminal. A full-screen or interactive program run
 /// through it either hangs waiting for keystrokes that can never arrive, or — on the terminal
-/// path a local session takes — would start on THIS computer instead of the remote one. Both are
-/// worse than a clear refusal that names an SSH session to the same host as the way to run it.
+/// path a local session takes — would start on THIS computer instead of the remote one. Such a program
+/// gets a terminal there where one is possible (<see cref="TerminalArgvFor"/>); else a clear refusal says
+/// why, and names an SSH session to the same host as the way to run it.
 /// Non-interactive native commands (<c>ipconfig</c>, <c>git status</c>, <c>hostname</c>) run in the
 /// remote runspace and come back as text.
 /// </para>
@@ -51,7 +52,8 @@ public static class PsRemoteTerminalPolicy
     {
         var trimmed = command?.Trim() ?? "";
         if (explicitTerminal)
-            return Refusal(FirstWord(trimmed) is { Length: > 0 } p ? $"'{p}'" : "A terminal", hostLabel, block);
+            return Refusal(FirstWord(trimmed) is { Length: > 0 } p ? $"'{p}'" : "This", hostLabel, block,
+                "BeagleTerm can't open one there for this.");
         if (trimmed.Length == 0) return null;
 
         var program = FirstWord(trimmed);
@@ -66,7 +68,8 @@ public static class PsRemoteTerminalPolicy
         // `bash -c "…"`, `cmd /c …`, `node script.js`, `sqlite3 db "select …"`.
         var args = trimmed[program.Length..].Trim();
         if (args.Length > 0 && IsOneShot(name, args)) return null;
-        return Refusal($"'{name}'", hostLabel, block);
+        return Refusal($"'{name}'", hostLabel, block,
+            "BeagleTerm opens one there when the program stands alone on the line, without a variable, a pipeline or a redirection.");
     }
 
     /// <summary>
@@ -125,8 +128,9 @@ public static class PsRemoteTerminalPolicy
         return end < 0 ? text : text[..end];
     }
 
-    private static string Refusal(string what, string hostLabel, PsRemoteTerminalBlock? block) =>
-        $"{what} needs a terminal, and a PowerShell remoting session to {hostLabel} has none (PSRP carries " +
-        "objects and text, not keystrokes). " + (block is null ? "" : block.Sentence + " ") +
-        $"Open an SSH session to the same host (workspace://{hostLabel}) to run it there.";
+    /// <param name="possible">Said when nothing on the host rules a terminal out: what BeagleTerm does there.</param>
+    private static string Refusal(string what, string hostLabel, PsRemoteTerminalBlock? block, string possible) =>
+        $"{what} needs a terminal, and commands in a PowerShell remoting session to {hostLabel} run without one. " +
+        (block?.Sentence ?? possible) +
+        $" An SSH session to the same host (workspace://{hostLabel}) has a terminal.";
 }
