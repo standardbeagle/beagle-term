@@ -628,12 +628,14 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
     /// Reads its keys late and draws its box and spinner as Claude Code does. It reads nothing while the file $1 is there, and asks for
     /// a key in the same box while $1.asks is. A read that fails may still have a key: bash 5.2 on a busy host reads it, finds its
     /// time over and reports that. So the key is taken whatever the read says; without one it is empty.
+    /// A frame has no line end in it: bash writes what it prints line by line to a terminal, and the session server then now and then
+    /// read a frame up to the row of the box and no further, which is no box yet.
     /// </summary>
     private const string LateClaude = """
         #!/bin/bash
         stty -echo -icanon -icrnl min 1 time 0
         rule=$(printf '─%.0s' {1..60}); text=; n=0
-        draw() { n=$((n+1)); printf '\e[?25l\e[H\e[2J%s (%ss)\r\n%s\r\n❯ %s\e[7m \e[0m\r\n%s\r\n  ? for shortcuts' "$title" "$n" "$rule" "$text" "$rule"; }
+        draw() { n=$((n+1)); printf '\e[?25l\e[H\e[2J%s (%ss)\e[2;1H%s\e[3;1H❯ %s\e[7m \e[0m\e[4;1H%s\e[5;1H  ? for shortcuts' "$title" "$n" "$rule" "$text" "$rule"; }
         while :; do
           title='✻ Working…'
           if [ -e "$1.asks" ]; then title='Paste your API key'; text=; fi
