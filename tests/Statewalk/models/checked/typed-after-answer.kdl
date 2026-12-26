@@ -10,9 +10,8 @@
 // was told is kept and the user is asked: nobody can say which question it was for.
 // A window whose link was away when the question began was last told "nothing is asked". Told the same once more, when the
 // question is over, it must still ask: what it was told before the link went away counts no more.
-// The unprotected variants: typed-after-answer-held (the window is told and does not ask for the place, as before),
-// typed-after-answer-missed (it takes that word for one it knows already) and typed-after-answer-astray (the session server
-// types what waited wherever the program is by then).
+// The variants without it: `held` (the window is told and does not ask for the place, as before), `missed` (it takes that word
+// for one it knows already) and `astray` (the session server types what waited wherever the program is by then).
 //
 // What becomes of keys while a link is away, and another program in front, are typing-queue.kdl.
 // Check and TLC only: typing-queues.test.ts drives the window's own code through these steps.
@@ -119,3 +118,51 @@ machine "Line" {
 
 invariant "no-other-question-answered" "count(Line, AnsweredAnother) == 0"
 invariant "not-held-for-nothing" "count(Line, HeldForNothing) == 0"
+
+variant "held" expect="not-held-for-nothing" description="the window is told and does not ask for the place" {
+    change "Word.Told" {
+        terminal #true
+        observe "the window was told of a change, and does not ask for the place"
+    }
+    remove "Word.hearsOver"
+    remove "Word.hearsAnother"
+    change "Line.typeUntold" "requires" from="(word is KnowsAsked and question is Over) or (word is KnowsAsked and question is Another) or (word is FoundAsked and question is Over) or (word is FoundAsked and question is Another) or word is Told" to="(word is KnowsAsked and question is Over) or (word is KnowsAsked and question is Another) or (word is FoundAsked and question is Over) or (word is FoundAsked and question is Another)"
+    add "Line" {
+        action "typeToldButNotAsked" environment=#true description="the user types after the word; the line still names the question that is over, and is refused" {
+            move from="NotTyped" to="HeldForNothing"
+            roles "user"
+            requires "word is Told and question is Over" bound=#true
+        }
+    }
+}
+
+variant "missed" expect="not-held-for-nothing" description="after a link that was away, the window takes the word for one it knows" {
+    add "Word" {
+        state "TakenForKnown" terminal=#true observe="told that nothing is asked, as before its link went away: the window does not ask for the place"
+        action "isToldTheSame" environment=#true description="the session server says that nothing is asked, which is what the window was told last" {
+            move from="FoundAsked" to="TakenForKnown"
+            roles "host"
+            requires "question is Over" bound=#true
+        }
+    }
+    remove "Word.isTold" "move" from="FoundAsked"
+    change "Word.isTold" "requires" from="(word is KnowsAsked and question is Over) or (word is KnowsAsked and question is Another) or (word is FoundAsked and question is Over) or (word is FoundAsked and question is Another) or (word is KnowsOver and question is Another)" to="(word is KnowsAsked and question is Over) or (word is KnowsAsked and question is Another) or (word is KnowsOver and question is Another)"
+    add "Line" {
+        action "typeAfterTheSame" environment=#true description="the user types after the word; the line still names the question that is over, and is refused" {
+            move from="NotTyped" to="HeldForNothing"
+            roles "user"
+            requires "word is TakenForKnown and question is Over" bound=#true
+        }
+    }
+}
+
+variant "astray" expect="no-other-question-answered" description="the session server types what waited wherever the program is by then" {
+    remove "Line.cameTooLate"
+    add "Line" {
+        action "goesAstray" environment=#true description="another question came up meanwhile, and the line is typed at it" {
+            move from="ForOver" to="AnsweredAnother"
+            roles "host"
+            requires "question is Another" bound=#true
+        }
+    }
+}
