@@ -1,0 +1,143 @@
+// Checked only: UnsavedChoicesTests drives the cases (AChoiceThatCouldNotBeSaved, NothingIsWrittenOnceHandedOver, TheNotice_*).
+//
+// The user's own choices (which projects are trusted, an agent's permission level) apply at once and live in small files, written whole
+// (ChoiceFile). Windows can refuse a write for as long as another program holds the file, and a disk can stay full. The choice is then in
+// memory alone and a restart would lose it, so it is written again in the background (UnsavedChoices), and the user is told as soon as a
+// second try failed.
+//
+// The next daemon of a live upgrade reads the files and writes them from then on. This one tries no more, or its old choices would land on
+// newer ones. A choice that stays unsaved holds an upgrade up for ten minutes, not for good: then it may be lost, which the next daemon says.
+//
+// Left out: a stop, which tries once more and tells, and then goes as the hand-over does; a daemon that is killed before the second try
+// (nobody is told); a write under way as the files are handed over, which is waited for; a second change meanwhile (the next try writes the choices as they are then).
+// The unprotected variants: nothing is said; -late tries on after the hand-over; -forgotten takes the notice for an old one.
+model "choices-saved-later"
+fixture "a-choice-that-cannot-be-saved"
+
+actor "server" role="server"
+actor "user" role="user"
+
+machine "Disk" {
+    state "Works" initial=#true terminal=#true observe="the file can be written"
+    state "Refuses" terminal=#true observe="the file is held by another program, or the disk is full"
+    instance "disk"
+
+    action "refuse" environment=#true description="another program holds the file, or the disk fills up" {
+        move from="Works" to="Refuses"
+    }
+    action "work-again" environment=#true description="the file is let go, or there is room again" {
+        move from="Refuses" to="Works"
+    }
+}
+
+machine "Choice" {
+    state "Saved" initial=#true terminal=#true observe="what this daemon knows is on disk"
+    state "Failed" observe="the user chose, it applies, and the first write failed"
+    state "Behind" terminal=#true observe="a later try failed too"
+    instance "choice"
+
+    action "choose-not-written" description="the user chooses and the write fails" {
+        move from="Saved" to="Failed"
+        roles "user"
+        requires "disk is Refuses" bound=#true
+        requires "server is Serving" bound=#true
+    }
+    action "try-again-fails" description="the server tries again and says that the choice is not saved" {
+        move from="Failed" to="Behind"
+        roles "server"
+        requires "disk is Refuses" bound=#true
+        requires "server is Serving" bound=#true
+        effect instance="notice" from="Quiet" to="Said"
+    }
+    action "try-again" description="the server tries again and the choice is on disk" {
+        move from="Failed" to="Saved"
+        roles "server"
+        requires "disk is Works" bound=#true
+        requires "server is Serving" bound=#true
+    }
+    action "try-again-later" description="the same, after the user was told" {
+        move from="Behind" to="Saved"
+        roles "server"
+        requires "disk is Works" bound=#true
+        requires "server is Serving" bound=#true
+        effect instance="notice" from="Said" to="Quiet"
+    }
+}
+
+machine "Notice" {
+    state "Quiet" initial=#true terminal=#true observe="nothing is said about saving"
+    state "Said" terminal=#true observe="the window says which choice is not saved and why"
+    state "MayBeLost" terminal=#true observe="the window says that the choice may be lost, and to look at it"
+    instance "notice"
+}
+
+machine "File" {
+    state "Ours" initial=#true terminal=#true observe="the file holds what this daemon wrote last"
+    state "Newer" terminal=#true observe="the file holds a choice made on the next daemon"
+    instance "file"
+}
+
+machine "Next" {
+    state "Unused" initial=#true terminal=#true observe="no choice was made on the next daemon"
+    state "Chosen" terminal=#true observe="the user made a choice on the next daemon"
+    instance "next"
+
+    action "choose-on-next" description="the user chooses on the next daemon, which writes the file" {
+        move from="Unused" to="Chosen"
+        roles "user"
+        requires "server is HandedOn" bound=#true
+        effect instance="file" from="Ours" to="Newer"
+    }
+}
+
+machine "Server" {
+    state "Serving" initial=#true terminal=#true observe="this daemon serves"
+    state "HandingOver" observe="a live upgrade: this daemon writes no choices"
+    state "HandedOn" terminal=#true observe="the next daemon has read the files and serves"
+    instance "server"
+
+    action "hand-over" description="a live upgrade begins, unless a choice failed to be saved a moment ago" {
+        move from="Serving" to="HandingOver"
+        roles "server"
+        requires "not (choice is Failed)" bound=#true
+    }
+    action "hand-on" description="the next daemon reads the files" {
+        move from="HandingOver" to="HandedOn"
+        roles "server"
+        requires "choice is Saved" bound=#true
+    }
+    action "hand-on-behind" description="the same, with a choice that stayed unsaved: the next daemon finds the notice" {
+        move from="HandingOver" to="HandedOn"
+        roles "server"
+        requires "choice is Behind" bound=#true
+        effect instance="notice" from="Said" to="MayBeLost"
+    }
+    action "call-off" description="the hand-over fails: this daemon carries on" {
+        move from="HandingOver" to="Serving"
+        roles "server"
+    }
+}
+
+invariant "unsaved-is-said" "(choice is Behind and server is Serving) => notice is Said"
+invariant "saved-is-quiet" "choice is Saved => notice is Quiet"
+invariant "lost-is-said" "(choice is Behind and server is HandedOn) => notice is MayBeLost"
+invariant "a-newer-choice-stays" "next is Chosen => file is Newer"
+
+variant "unprotected" expect="unsaved-is-said" description="a failed write is only logged" {
+    remove "Choice.try-again-fails" "effect" instance="notice" from="Quiet"
+}
+
+variant "late" expect="a-newer-choice-stays" description="the daemon that handed over still tries" {
+    remove "Choice.try-again-later" "requires" from="server is Serving"
+    remove "Choice.try-again-later" "effect" instance="notice" from="Said"
+    add "Choice.try-again-later" {
+        effect instance="file" from="Newer" to="Ours"
+    }
+}
+
+variant "forgotten" expect="lost-is-said" description="the next daemon takes the notice for one that is over" {
+    remove "Server.hand-on-behind" "effect" instance="notice" from="Said"
+    add "Server.hand-on-behind" {
+        effect instance="notice" from="Said" to="Quiet"
+    }
+}

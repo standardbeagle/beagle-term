@@ -46,6 +46,9 @@ public sealed partial class SessionServer
     /// <summary>Tells the user when new terminals would not survive this server. Program only: the route to the PTY host is the process's.</summary>
     internal void SayWhenTerminalsWontSurvive() => PtyHostRouting.ReportTo(_hostNotices.TerminalHost, _hostNotices.TerminalHostNotLooked);
 
+    /// <summary>Tells the user which choices the server before this one could not save. Once this one serves: until then that one may carry on, and save them.</summary>
+    internal void SayWhichChoicesMayBeLost() => _hostNotices.ChoicesMayBeLost();
+
     /// <summary>
     /// It looks for a crashed predecessor's terminals at start. Not for a live upgrade's successor: what it finds unheld
     /// is what its donor is handing it at that moment.
