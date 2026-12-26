@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
@@ -21,6 +23,36 @@ internal sealed class ChatQueueStore(TranscriptStore store, string surface = Cha
     /// <summary><see cref="TranscriptHeader.QueueState"/> of a queue nothing had paused.</summary>
     public const string Running = "running";
 
+    /// <summary>The files this daemon has read or written, by path.</summary>
+    private readonly ConcurrentDictionary<string, byte> _known = new(StringComparer.Ordinal);
+    private volatile bool _loaded;
+
+    /// <summary>
+    /// A file is there for this chat that <see cref="LoadAll"/> did not get to read: another program held it, or the time was up. It may
+    /// list prompts nobody has seen, so it is neither written nor taken for an empty queue until <see cref="ReadLateAsync"/> read it.
+    /// </summary>
+    public bool IsUnread(string chatId) => _loaded && IsUnreadPath(store.PathFor(Kind, chatId)) && File.Exists(store.PathFor(Kind, chatId));
+
+    private bool IsUnreadPath(string path) => !_known.ContainsKey(path);
+
+    /// <summary>The paths of all such files, of either surface.</summary>
+    public List<string> Unread() => _loaded ? [.. store.FilesOf(Kind).Where(IsUnreadPath)] : [];
+
+    /// <summary>What the file lists is in the chat's queue now.</summary>
+    public void MarkRead(string chatId) => _known.TryAdd(store.PathFor(Kind, chatId), 0);
+
+    /// <summary>
+    /// Reads one of <see cref="Unread"/>. It stays unread until <see cref="MarkRead"/>, or a write in between would lose it. Null, and
+    /// settled, when it holds no queue of this surface. Throws while it still cannot be read.
+    /// </summary>
+    public async Task<(string ChatId, List<ChatQueueItem> Items, string? Paused)?> ReadLateAsync(string path)
+    {
+        if (await store.LoadFileAsync(path).ConfigureAwait(false) is { } t && QueueOf(t) is { } queue && store.PathFor(Kind, queue.ChatId) == path)
+            return queue;
+        _known.TryAdd(path, 0);
+        return null;
+    }
+
     /// <summary>Writes the queue (or deletes its file when empty), completing when that is on disk.</summary>
     /// <param name="paused">Why it is paused, for the next daemon; null while it runs.</param>
     public async Task SaveAsync(string chatId, IReadOnlyList<ChatQueueItem> items, string? paused = null, CancellationToken ct = default)
@@ -30,6 +62,7 @@ internal sealed class ChatQueueStore(TranscriptStore store, string surface = Cha
             await DeleteAsync(chatId, ct).ConfigureAwait(false);
             return;
         }
+        MarkRead(chatId);
         var header = new TranscriptHeader { DaemonInstanceId = SessionServer.InstanceId, Command = surface, QueueState = paused ?? Running };
         await store.ResetAsync(Kind, chatId, header, items.Select(i => i.ToLine()).ToList(), ct, callerTriesAgain: true).ConfigureAwait(false);
         ClearUnsure(chatId);
@@ -74,14 +107,21 @@ internal sealed class ChatQueueStore(TranscriptStore store, string surface = Cha
         var result = new List<(string, List<ChatQueueItem>, string?)>();
         foreach (var t in store.LoadAll(Kind))
         {
-            if (string.IsNullOrEmpty(t.Header.Key)) continue;
-            if ((t.Header.Command ?? AcpSurface) != surface) continue;
-            var items = t.Lines.Select(ChatQueueItem.FromLine).OfType<ChatQueueItem>().ToList();
-            var paused = File.Exists(UnsurePath(t.Header.Key)) ? ChatQueuePauses.MaybeSent
-                : t.Header.QueueState == Running ? null
-                : string.IsNullOrEmpty(t.Header.QueueState) ? ChatQueuePauses.Unknown : t.Header.QueueState;
-            result.Add((t.Header.Key, items, paused));
+            if (!string.IsNullOrEmpty(t.Header.Key)) MarkRead(t.Header.Key);
+            if (QueueOf(t) is { } queue) result.Add(queue);
         }
+        _loaded = true;
         return result;
+    }
+
+    /// <summary>Null for a file of the other surface, or one that names no chat.</summary>
+    private (string ChatId, List<ChatQueueItem> Items, string? Paused)? QueueOf(RecoveredTranscript t)
+    {
+        if (string.IsNullOrEmpty(t.Header.Key) || (t.Header.Command ?? AcpSurface) != surface) return null;
+        var items = t.Lines.Select(ChatQueueItem.FromLine).OfType<ChatQueueItem>().ToList();
+        var paused = File.Exists(UnsurePath(t.Header.Key)) ? ChatQueuePauses.MaybeSent
+            : t.Header.QueueState == Running ? null
+            : string.IsNullOrEmpty(t.Header.QueueState) ? ChatQueuePauses.Unknown : t.Header.QueueState;
+        return (t.Header.Key, items, paused);
     }
 }

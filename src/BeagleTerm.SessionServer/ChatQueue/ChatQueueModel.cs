@@ -33,6 +33,8 @@ internal static class ChatQueuePauses
     public const string MaybeSent = "BeagleTerm can't tell whether one of these prompts was already sent before the restart. Check, then press Continue.";
     /// <summary>Written by a server that did not record it.</summary>
     public const string Unknown = "BeagleTerm can't tell whether you had stopped this queue before the restart.";
+    /// <summary>Another program held the file at the start, and the chat went on meanwhile.</summary>
+    public const string ReadLate = "BeagleTerm could read these earlier prompts only now. Check that they still make sense, then press Continue.";
     public const string FreshSession = "The agent started a fresh conversation. Check that these prompts still make sense, then press Continue.";
     public const string NotSaved = "The queue could not be saved, so nothing was sent.";
     public const string ThreadFailed = "The thread's folder could not be made, so the prompt is still here.";

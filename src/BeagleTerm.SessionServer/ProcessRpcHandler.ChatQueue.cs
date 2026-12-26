@@ -138,7 +138,7 @@ internal sealed partial class ProcessRpcHandler
     private void ExpectQueueAdoption(ManagedProcess managed, string? adoptQueueOf, string command, string[]? args)
     {
         if (adoptQueueOf is not { Length: > 0 and <= 64 } donor || donor == managed.Id) return;
-        if (TryGetLiveProcess(donor, out _) || (!_chatQueue.Has(donor) && !_chatQueue.IsThread(donor))) return;
+        if (TryGetLiveProcess(donor, out _) || (!_chatQueue.MayHave(donor) && !_chatQueue.IsThread(donor))) return;
         var argv = new List<string> { command };
         if (args is not null) argv.AddRange(args);
         _claudeQueue.ExpectAdoption(managed.Id, donor, ClaudeTurnTail.FromArgv(argv)?.SessionId);
