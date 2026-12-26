@@ -1,0 +1,172 @@
+// A terminal that is lost with its server may be named by two files on disk. The shutdown ledger (ShutdownLedger) is written
+// by a server that ends in an orderly way; the restart record (RestartRecord) is written all along, for the end that gives no
+// notice. An orderly end leaves the terminal in both. Whoever starts it again names it (process.spawn {continueOf}).
+//
+// One terminal, a shell, one command or a chat. Its server may go with a word or without one; the computer may start again too, also
+// after an orderly end, because it tells every program to go; the ledger's entry may expire before anyone comes.
+//
+// Safety: it is started again once: when it is back, neither file has it left to start (`never-started-twice`). While the
+// computer ran on, the ledger's word comes first and the record answers only for a terminal the ledger does not hold
+// (RestartRecord.Peek). After a restart of the computer the record answers and the ledger does not (LostWorkAnswer): a shell
+// opens by itself, and a command waits for the user's press (`no-command-by-itself`). A chat is the ledger's also then: its
+// conversation opens again with nothing sent, and without the ledger's word the user resumes it. Either way a restart takes the terminal
+// out of both (ProcessRpcHandler.TakeContinuation). Progress: a lost terminal can always be brought back (`statewalk check`
+// reports a deadlock otherwise).
+// The unprotected variant lets each file answer for itself, and starts it twice;
+// variant `command` lets the ledger answer after a restart of the computer, and runs a command.
+// Checked only: RestartRecordTests drives the two files and the spawn that takes from both, LostWorkAnswerTests the answer.
+model "restart-record"
+fixture "one-lost-terminal"
+
+actor "window" role="window"
+actor "daemon" role="daemon"
+
+machine "Ledger" {
+    state "Empty" initial=#true terminal=#true observe="shutdown-ledger.json does not name the terminal" description="No server said goodbye while the terminal ran."
+    state "Holds" observe="shutdown-ledger.json names the terminal, cut by another server" description="The server that went recorded the terminal at its orderly end."
+    state "Done" terminal=#true observe="the entry was taken by a restart, or expired after 24 hours" description="The ledger does not answer for the terminal any more."
+    instance "l"
+
+    action "orderlyEnd" environment=#true description="the server is stopped or replaced, or the system asks it to go: it records what it cuts off" {
+        move from="Empty" to="Holds"
+        roles "daemon"
+        requires "t is Running" bound=#true
+        effect instance="t" from="Running" to="Lost"
+    }
+    action "expire" environment=#true description="nobody took the entry for 24 hours" {
+        move from="Holds" to="Done"
+        roles "daemon"
+        requires "t is Lost" bound=#true
+    }
+}
+
+machine "Computer" {
+    state "SameStart" initial=#true terminal=#true observe="the boot identity is the one the files name" description="Only the server changed."
+    state "Restarted" terminal=#true observe="the boot identity is another one (BootIdentity.EndedEverything)" description="The computer started again, or the user signed out and in."
+    instance "c"
+
+    action "restart" environment=#true description="an update, a reboot or a power cut, whether or not the server got to say goodbye" {
+        move from="SameStart" to="Restarted"
+        roles "daemon"
+        requires "t is Lost" bound=#true
+    }
+}
+
+machine "Kind" {
+    state "Shell" initial=#true terminal=#true observe="PlainShell.Is" description="A shell and nothing else."
+    state "Command" terminal=#true observe="not PlainShell.Is" description="One command."
+    state "Chat" terminal=#true observe="RestartEntry.Chat" description="A chat: it has no screen, and comes back as its conversation."
+    instance "k"
+
+    action "isACommand" environment=#true description="the terminal was opened for one command" {
+        move from="Shell" to="Command"
+        roles "daemon"
+        requires "t is Running" bound=#true
+    }
+    action "isAChat" environment=#true description="the terminal-less program of a /claude chat was started" {
+        move from="Shell" to="Chat"
+        roles "daemon"
+        requires "t is Running" bound=#true
+    }
+}
+
+machine "Record" {
+    state "Holds" initial=#true terminal=#true observe="restart-record.json names the terminal" description="Written while the terminal runs, and still there when it is lost."
+    state "Done" terminal=#true observe="restart-record.json does not name the terminal" description="A restart took the terminal, so nothing answers for the old one."
+    instance "r"
+}
+
+machine "Terminal" {
+    state "Running" initial=#true terminal=#true observe="the server lists the terminal" description="Nothing is wrong."
+    state "Lost" observe="no server lists it, and a desktop still shows it" description="The server that ran it is gone, and so is the terminal."
+    state "Opened" terminal=#true observe="one new process continues it, and nobody pressed for it" description="It came back by itself, once."
+    state "Pressed" terminal=#true observe="one new process continues it, at the user's press" description="The user started it again, once."
+    instance "t"
+
+    action "goneWithoutAWord" environment=#true description="a power cut, a forced restart or a crash" {
+        move from="Running" to="Lost"
+        roles "daemon"
+    }
+    action "restartFromLedger" description="process.spawn {continueOf} after a stop or a replace: what the ledger holds comes back by itself" {
+        move from="Lost" to="Opened"
+        roles "window"
+        requires "l is Holds" bound=#true
+        requires "c is SameStart" bound=#true
+        effect instance="l" from="Holds" to="Done"
+        effect instance="r" from="Holds" to="Done"
+    }
+    action "restartFromRecord" description="process.spawn {continueOf} after a crash of the server alone, at a press" {
+        move from="Lost" to="Pressed"
+        roles "window"
+        requires "not (l is Holds)" bound=#true
+        requires "c is SameStart" bound=#true
+        requires "r is Holds" bound=#true
+        effect instance="r" from="Holds" to="Done"
+    }
+    action "reopenShell" description="after a restart of the computer a shell opens by itself, in the folder it was in" {
+        move from="Lost" to="Opened"
+        roles "window"
+        requires "c is Restarted" bound=#true
+        requires "k is Shell" bound=#true
+        requires "r is Holds" bound=#true
+        effect instance="r" from="Holds" to="Done"
+        effect instance="l" from="Holds" to="Done"
+    }
+    action "reopenChat" description="after an orderly restart of the computer a chat opens again by itself; nothing is sent" {
+        move from="Lost" to="Opened"
+        roles "window"
+        requires "c is Restarted" bound=#true
+        requires "k is Chat" bound=#true
+        requires "l is Holds" bound=#true
+        effect instance="l" from="Holds" to="Done"
+        effect instance="r" from="Holds" to="Done"
+    }
+    action "resumeChat" description="after a power cut the user presses Resume on the chat" {
+        move from="Lost" to="Pressed"
+        roles "window"
+        requires "c is Restarted" bound=#true
+        requires "k is Chat" bound=#true
+        requires "not (l is Holds)" bound=#true
+        requires "r is Holds" bound=#true
+        effect instance="r" from="Holds" to="Done"
+    }
+    action "runItAgain" description="after a restart of the computer the user presses Run again (or Reopen)" {
+        move from="Lost" to="Pressed"
+        roles "window"
+        requires "c is Restarted" bound=#true
+        requires "not (k is Chat)" bound=#true
+        requires "r is Holds" bound=#true
+        effect instance="r" from="Holds" to="Done"
+        effect instance="l" from="Holds" to="Done"
+    }
+}
+
+invariant "never-started-twice" "not ((t is Opened or t is Pressed) and (l is Holds or r is Holds))"
+invariant "no-command-by-itself" "not (t is Opened and k is Command and c is Restarted)"
+
+variant "unprotected" expect="deadlock never-started-twice" description="each file answers for itself and is taken by itself, so the one that is left starts the terminal a second time (`BackTwice`)" {
+    remove "Terminal.restartFromLedger" "effect" instance="r" from="Holds"
+    remove "Terminal.restartFromRecord" "requires" from="not (l is Holds)"
+    remove "Terminal.reopenShell" "effect" instance="l" from="Holds"
+    remove "Terminal.runItAgain" "effect" instance="l" from="Holds"
+    add "Terminal" {
+        state "BackTwice" terminal=#true observe="two processes continue it" description="Both files had it started again."
+        action "startedAgainByTheLedger" description="its entry is still there after the terminal is back" {
+            move from="Opened" to="BackTwice"
+            move from="Pressed" to="BackTwice"
+            roles "window"
+            requires "l is Holds" bound=#true
+        }
+        action "startedAgainByTheRecord" description="its entry is still there after the terminal is back" {
+            move from="Opened" to="BackTwice"
+            move from="Pressed" to="BackTwice"
+            roles "window"
+            requires "r is Holds" bound=#true
+        }
+    }
+    change "never-started-twice" from="not ((t is Opened or t is Pressed) and (l is Holds or r is Holds))" to="not (t is BackTwice)"
+}
+
+variant "command" expect="no-command-by-itself" description="the ledger answers after a restart of the computer as it does after a replace, and a command runs by itself" {
+    remove "Terminal.restartFromLedger" "requires" from="c is SameStart"
+}

@@ -47,6 +47,8 @@ internal sealed class PostStore
     internal const int MaxPosts = 3000;
     internal const long MaxBytes = 192L * 1024 * 1024;
     internal const int SchemaVersion = 1;
+    /// <summary>A notice page up to this size is in its row, as every build wrote it; a larger one is in <c>pages</c>.</summary>
+    internal const int MaxPageInRow = 1024 * 1024;
     private const string ImportedMarker = "imported-legacy";
 
     internal static readonly JsonSerializerOptions Json = new()
@@ -119,7 +121,16 @@ internal sealed class PostStore
     /// what takes one off. One that only informs goes when it is read. One that asks for an answer or an act stays, opened or not,
     /// until it is answered, pressed or dismissed, or the user says so (<see cref="Post.ClearedAt"/>); its terminal stays marked even then.
     /// </summary>
-    internal bool Cleared(Post n) => AwaitsAnswer(n) || AwaitsAct(n) ? n.ClearedAt is not null : n.ReadAt is not null;
+    internal bool Cleared(Post n) => AwaitsAnswer(n) || AwaitsAct(n) || StillBroken(n) ? n.ClearedAt is not null : n.ReadAt is not null;
+
+    /// <summary>An add-on that does not work: reading that mends nothing.</summary>
+    private static bool StillBroken(Post n) => n.InQueue && n.State == Post.Open && n.Resolved is null && HostNotices.IsAddonFault(n);
+
+    /// <summary>
+    /// Whether a post is one of the user's "Needs you": <see cref="Capabilities.ProjectWork.NeedsYou"/>'s word on it, for a client that reads
+    /// posts and not that list (the phone), and not put away.
+    /// </summary>
+    internal bool NeedsYou(Post n) => Capabilities.ProjectWork.NeedsYou.Of(n) is { } kind && kind != BeagleTerm.Capabilities.AttentionKinds.Notice && !Cleared(n);
 
     /// <summary>
     /// A call to act that nobody has seen to: by what it says it asks, else by its kind. News that says its terminal is blocked asks
@@ -260,23 +271,32 @@ internal sealed class PostStore
     private void Load()
     {
         using var db = Open();
-        using (var read = db.CreateCommand())
-        {
-            read.CommandText = "SELECT post_json FROM posts ORDER BY seq";
-            using var r = read.ExecuteReader();
-            while (r.Read())
-                if (Parse(r.GetString(0)) is { } p)
-                {
-                    _posts.Add(p);
-                    _fromDisk.Add(p.Id);
-                }
-        }
         using (var pages = db.CreateCommand())
         {
             pages.CommandText = "SELECT hash, body FROM pages";
             using var r = pages.ExecuteReader();
             while (r.Read()) _pages[r.GetString(0)] = r.GetString(1);
         }
+        using (var read = db.CreateCommand())
+        {
+            read.CommandText = "SELECT post_json, page_hash FROM posts ORDER BY seq";
+            using var r = read.ExecuteReader();
+            while (r.Read())
+                if (Parse(r.GetString(0)) is { } p)
+                {
+                    // A row with a page and no surface is a notice whose page was too large for the row.
+                    if (p.Surface is null && p.Html is null && !r.IsDBNull(1) && _pages.TryGetValue(r.GetString(1), out var html))
+                        p = p with { Html = html };
+                    // An older daemon, back for a while, drops such a page from the file and leaves the copy written for the viewer.
+                    // One with a body has no page: a file beside it is a left-over.
+                    else if (p.Surface is null && p.Html is null && p.Body is null && ReadPage(p.Id) is { } kept)
+                        p = p with { Html = kept };
+                    _posts.Add(p);
+                    _fromDisk.Add(p.Id);
+                }
+        }
+        // Held by their notices now, not twice.
+        DropUnusedPagesLocked();
         _posts.Sort((a, b) => a.CreatedAt.CompareTo(b.CreatedAt));
     }
 
@@ -396,6 +416,12 @@ internal sealed class PostStore
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
+    /// <summary>
+    /// Posted again in its own place within the last second: a press that does not say which version it was made on
+    /// (a client from before <c>seen</c>) may have been meant for the one before.
+    /// </summary>
+    internal bool JustReplaced(Post p) => p.PostedAt is { } at && at > p.CreatedAt && Now - at < TimeSpan.FromSeconds(1);
+
     private static readonly AsyncLocal<string?> Acting = new();
 
     /// <summary>
@@ -467,6 +493,13 @@ internal sealed class PostStore
         return JsonSerializer.SerializeToElement(obj);
     }
 
+    /// <summary>The page with this hash, when a post shows it: a surface's, or a notice's own (<c>page.read</c>).</summary>
+    internal string? PageOf(string hash)
+    {
+        lock (_lock)
+            return _pages.TryGetValue(hash, out var page) ? page : _posts.FirstOrDefault(p => p.HtmlHash == hash)?.Html;
+    }
+
     // ---- writes ----------------------------------------------------------------------------------
 
     /// <summary>
@@ -480,7 +513,8 @@ internal sealed class PostStore
     }
 
     /// <summary><see cref="Add(Post)"/>, with the post it replaced as it was; null when it replaced none.</summary>
-    internal Post Add(Post draft, out Post? before)
+    /// <param name="answer">Its answer, when it was given before there was a post: it is added as answered, and never as a question.</param>
+    internal Post Add(Post draft, out Post? before, PostAnswer? answer = null)
     {
         before = null;
         Post stored;
@@ -501,10 +535,12 @@ internal sealed class PostStore
             {
                 stored = draft with { Id = string.IsNullOrEmpty(draft.Id) ? NewId() : draft.Id, CreatedAt = now, UpdatedAt = now, PostedAt = now, ReadAt = null, ClearedAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null };
             }
+            if (answer is not null)
+                stored = stored with { Answer = answer, State = Post.Answered, ReadAt = now, Resolved = new PostResolved(InboxRule.Answered, answer.At) };
             _posts.Add(stored);
             evicted = EvictLocked(stored);
             // BeagleTerm's own posts are few and keyed; what terminals post is what the bounds are for.
-            full = stored.From.ProcessId is not null && OverBoundsLocked();
+            full = answer is null && stored.From.ProcessId is not null && OverBoundsLocked();
             if (full)
             {
                 _posts.Remove(stored);
@@ -574,7 +610,7 @@ internal sealed class PostStore
         // Closed and read first, then read, then the rest; the oldest of each first.
         static int Rank(Post n) => n.ReadAt is null ? 2 : n.State != Post.Open || n.Resolved is not null || !n.InQueue ? 0 : 1;
         Post? Oldest(Func<Post, bool> scope) =>
-            _posts.Where(n => n.Id != adding.Id && !StillWaits(n) && scope(n)).OrderBy(Rank).ThenBy(n => n.UpdatedAt).FirstOrDefault();
+            _posts.Where(n => n.Id != adding.Id && !StillWaits(n) && !ConversationFollow.IsUndecided(n) && scope(n)).OrderBy(Rank).ThenBy(n => n.UpdatedAt).FirstOrDefault();
 
         while (_posts.Count(n => n.ProjectKey == adding.ProjectKey) > _maxPerProject
                && Oldest(n => n.ProjectKey == adding.ProjectKey) is { } v)
@@ -600,6 +636,11 @@ internal sealed class PostStore
 
     /// <summary>Test seam: the bytes counted against <see cref="MaxBytes"/>.</summary>
     internal long TotalBytes { get { lock (_lock) return TotalBytesLocked(); } }
+
+    private int? PageBytes(string hash)
+    {
+        lock (_lock) return _pages.TryGetValue(hash, out var p) ? Encoding.UTF8.GetByteCount(p) : null;
+    }
 
     private void DropUnusedPagesLocked()
     {
@@ -634,10 +675,10 @@ internal sealed class PostStore
 
     /// <summary>
     /// The user dismissed, or the poster withdrew, posts (by id, or every one in a project). One that only informed
-    /// is deleted; one that asked is closed (<c>dismissed</c> / <c>withdrawn</c>) and kept as the record of the
-    /// question — an answered one keeps its state and only leaves the queue. Returns every post that left the queue,
-    /// as it was. <see cref="Removed"/> announces the deleted ones with <paramref name="reason"/>; the closed ones are
-    /// announced as changed.
+    /// is deleted, except a <see cref="Post.Standing"/> one the user dismissed, which is kept closed; one that asked is closed
+    /// (<c>dismissed</c> / <c>withdrawn</c>) and kept as the record of the question — an answered one keeps its state and
+    /// only leaves the queue. Returns every post that left the queue, as it was. <see cref="Removed"/> announces the deleted ones with
+    /// <paramref name="reason"/>; the closed ones are announced as changed.
     /// </summary>
     public IReadOnlyList<Post> Dismiss(IReadOnlyCollection<string>? ids, string? projectKey, Func<Post, bool>? allow = null, string reason = "dismissed")
     {
@@ -647,7 +688,7 @@ internal sealed class PostStore
             var now = Now;
             foreach (var n in _posts.Where(n => Matches(n, ids, projectKey) && (allow?.Invoke(n) ?? true)).ToList())
             {
-                if (InboxRule.WasQuestion(n))
+                if (InboxRule.WasQuestion(n) || (n.Standing && reason != "withdrawn"))
                 {
                     if (!n.InQueue) continue;
                     // An answered (or otherwise closed) one keeps its state and only leaves the queue.
@@ -699,17 +740,19 @@ internal sealed class PostStore
     }
 
     /// <summary>Records the user's press of an action. Null when there is no such post or action.</summary>
-    public Post? Press(string id, string actionId)
+    /// <param name="said">What came of it, where the daemon did it itself (<see cref="PostPressed.Said"/>).</param>
+    /// <param name="asked">As in <see cref="SaveAnswer"/>: null too when the post asks something else by now.</param>
+    public Post? Press(string id, string actionId, string? said = null, Post? asked = null)
     {
         Post updated;
         lock (_lock)
         {
             var at = _posts.FindIndex(n => n.Id == id);
-            if (at < 0 || _posts[at].Actions.All(a => a.Id != actionId)) return null;
+            if (at < 0 || _posts[at].Actions.All(a => a.Id != actionId) || ChangedLocked(id, asked)) return null;
             var now = Now;
             updated = _posts[at] with
             {
-                Pressed = new PostPressed(actionId, now),
+                Pressed = new PostPressed(actionId, now, said),
                 ReadAt = _posts[at].ReadAt ?? now,
                 Resolved = _posts[at].Resolved ?? new PostResolved("pressed", now, ActingOn),
             };
@@ -798,11 +841,23 @@ internal sealed class PostStore
         internal bool Any => Answers.Count + Open.Count > 0;
     }
 
+    /// <summary>Whether a post that still waits for the user leads them to <paramref name="processId"/>, whoever posted it (<see cref="Post.IsAbout"/>).</summary>
+    internal bool LeadsTo(string processId)
+    {
+        lock (_lock) return _posts.Any(p => InboxRule.IsOpen(p) && p.IsAbout(processId));
+    }
+
     /// <summary>What waits for <paramref name="processId"/>; null when it cannot be read now.</summary>
     internal Waiting? WaitingOf(string processId)
     {
         IReadOnlyList<Surfaces.SurfaceEvent>? answers = Answers.IsDurable ? Answers.Read(processId) : [];
         return answers is null ? null : new Waiting(answers, [.. OpenFrom(processId).Where(p => p.OfAgent)]);
+    }
+
+    /// <summary>Whether another process asked again, under its key, what <paramref name="processId"/> had asked: whoever resumes that agent is told so.</summary>
+    internal bool WasReplaced(string processId)
+    {
+        lock (_lock) return _posts.Exists(p => p.From.ProcessId != processId && p.AskedBefore?.Contains(processId) == true);
     }
 
     /// <summary>
@@ -841,6 +896,9 @@ internal sealed class PostStore
             // What another process asked again under its key: the agent that comes back to it is told so.
             changed.AddRange(_posts.Where(p => p.From.ProcessId != from && p.From.ProcessId != to && p.AskedBefore?.Contains(from) == true)
                 .Select(p => p with { AskedBefore = [.. p.AskedBefore!.Select(b => b == from ? to : b).Distinct()] }));
+            // Whoever posted it: what is about the terminal that ended is about the one its agent goes on in.
+            var about = _posts.Where(p => p.IsAbout(from) && changed.All(c => c.Id != p.Id)).ToList();
+            changed = [.. changed.Concat(about).Select(p => p.IsAbout(from) ? p.About(from, to, paneId) : p)];
             string[] except = [.. threads.Where(asked.Contains)];
             foreach (var thread in except)
                 ServerLog.Log($"post store: an answer in {from}/{thread} is not given to {to}, which asks something else there now (its post keeps the answer)");
@@ -916,7 +974,7 @@ internal sealed class PostStore
     /// Replaces an open post's surface content (the emitter redrew the question: a corrected title, an interview's
     /// "thinking…"), keeping everything else. Null when there is no such open post.
     /// </summary>
-    public Post? Refresh(string id, string? title, PostSurface surface)
+    public Post? Refresh(string id, string? title, PostSurface surface, PostTerminal? terminal = null)
     {
         Post updated;
         lock (_lock)
@@ -924,8 +982,9 @@ internal sealed class PostStore
             var at = _posts.FindIndex(n => n.Id == id);
             if (at < 0 || _posts[at].State != Post.Open) return null;
             var prior = _posts[at];
-            if (prior.Title == title && prior.Surface is { } s && s.Placement == surface.Placement && s.Shows(surface)) return prior;
-            updated = prior with { Title = title, Surface = surface, UpdatedAt = Now };
+            if (prior.Title == title && prior.Surface is { } s && s.Placement == surface.Placement && s.Shows(surface)
+                && prior.Terminal == terminal) return prior;
+            updated = prior with { Title = title, Surface = surface, Terminal = terminal, UpdatedAt = Now };
             _posts[at] = updated;
             DropUnusedPagesLocked();
         }
@@ -1024,7 +1083,10 @@ internal sealed class PostStore
 
     private void WriteRow(SqliteConnection db, SqliteTransaction tx, Post n)
     {
-        if (_table == "posts" && n.Surface?.PageHash is { } hash && _pages.TryGetValue(hash, out var page))
+        // A large notice page is kept once in `pages`, not rewritten into the row each time the notice is read or answered.
+        var ownPage = _table == "posts" && n.HtmlBytes > MaxPageInRow;
+        var pageHash = ownPage ? n.HtmlHash : n.Surface?.PageHash;
+        if (_table == "posts" && pageHash is { } hash && (ownPage ? n.Html : _pages.GetValueOrDefault(hash)) is { } page)
         {
             using var p = db.CreateCommand();
             p.Transaction = tx;
@@ -1040,8 +1102,8 @@ internal sealed class PostStore
                 ? "INSERT INTO posts(id, post_json, page_hash) VALUES ($i, $j, $h) ON CONFLICT(id) DO UPDATE SET post_json = excluded.post_json, page_hash = excluded.page_hash"
                 : $"INSERT INTO {_table}(id, {_column}) VALUES ($i, $j) ON CONFLICT(id) DO UPDATE SET {_column} = excluded.{_column}";
             cmd.Parameters.AddWithValue("$i", n.Id);
-            cmd.Parameters.AddWithValue("$j", JsonSerializer.Serialize(n, Json));
-            if (_table == "posts") cmd.Parameters.AddWithValue("$h", (object?)n.Surface?.PageHash ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$j", JsonSerializer.Serialize(ownPage ? n with { Html = null } : n, Json));
+            if (_table == "posts") cmd.Parameters.AddWithValue("$h", (object?)pageHash ?? DBNull.Value);
             cmd.ExecuteNonQuery();
         }
         if (_table == "posts")
@@ -1087,11 +1149,23 @@ internal sealed class PostStore
             Directory.CreateDirectory(_pagesDir);
             var tmp = file + ".tmp";
             File.WriteAllText(tmp, n.Html, new UTF8Encoding(false));
-            File.Move(tmp, file, overwrite: true);
+            SharedFile.Replace(tmp, file);
         }
         catch (Exception ex)
         {
             ServerLog.Log($"post store: page of {n.Id} not written ({ex.GetType().Name}); the window shows it inline");
+        }
+    }
+
+    private string? ReadPage(string id)
+    {
+        if (_pagesDir is null) return null;
+        var file = Path.Combine(_pagesDir, id + ".html");
+        try { return File.Exists(file) ? File.ReadAllText(file, Encoding.UTF8) : null; }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"post store: page of {id} not read ({ex.GetType().Name})");
+            return null;
         }
     }
 
@@ -1122,15 +1196,19 @@ internal sealed class PostStore
         body = n.Body,
         html = withHtml ? n.Html : null,
         hasHtml = n.Html is not null,
+        // Which page it is, for a window that fetches it in parts and keeps it while it is the same.
+        page = n.HtmlHash is { } hash ? new { hash, bytes = n.HtmlBytes } : null,
         htmlPath = PagePathOf(n),
         actions = n.Actions.Where(a => Offers(n, a)).Select(a => new { id = a.Id, label = a.Label, effect = a.Effect }).ToArray(),
         from = new { processId = n.From.ProcessId, name = n.From.Name, agent = n.From.Agent, paneId = n.From.PaneId, owner = n.From.Owner?.Name },
+        // The terminal it is about, when its poster named one: "Go to terminal" goes there.
+        terminal = n.Terminal?.Wire(),
         createdAt = n.CreatedAt,
         updatedAt = n.UpdatedAt,
         // Changes only when it is posted (again): a client drops what was written for the one before.
         postedAt = n.PostedAt ?? n.CreatedAt,
         readAt = n.ReadAt,
-        pressed = n.Pressed is { } p ? new { actionId = p.ActionId, at = p.At } : null,
+        pressed = n.Pressed is { } p ? new { actionId = p.ActionId, at = p.At, said = p.Said } : null,
         resolved = n.Resolved is { } r ? new { reason = r.Reason, at = r.At, on = r.On } : null,
         routing = n.Routing,
         scope = n.Scope ?? "project",
@@ -1149,7 +1227,8 @@ internal sealed class PostStore
         {
             id = s.Id, kind = s.Kind, placement = s.Placement,
             data = !withData ? (JsonElement?)null : withHtml ? DataWithPage(s) : s.Data,
-            hasPage = s.PageHash is not null,
+            hasPage = s.HasPageToRead,
+            page = s.PageHash is { } h && PageBytes(h) is { } size ? new { hash = h, bytes = size } : null,
             actions = s.Actions,
         } : null,
         // The daemon's verdict: the window offers a reply box on this post.
@@ -1160,6 +1239,8 @@ internal sealed class PostStore
         waits = Waits(n),
         // Whether it is off the user's lists: read, for one that only informs; answered or put away, for one that asks.
         cleared = Cleared(n),
+        // Whether it is counted and listed as "Needs you", on every client.
+        needsYou = NeedsYou(n),
         // Its agent has ended and can be resumed: an answer is kept for it, and nobody hears it until then.
         awaitsResume = n.From.ProcessId is { } poster && TakesAnswer(n) && AwaitsResume(poster) ? true : (bool?)null,
         cwd = n.Cwd,

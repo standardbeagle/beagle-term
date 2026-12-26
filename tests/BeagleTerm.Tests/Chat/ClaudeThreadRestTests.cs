@@ -271,6 +271,23 @@ public sealed class ClaudeThreadRestTests : IAsyncLifetime
         Assert.Equal(["a"], _agent.Sent);
     }
 
+    /// <summary>The words come from whoever counts the agents. Such a wait is nobody's stop, also for the next daemon.</summary>
+    [Fact]
+    public async Task AWaitForRoom_InWordsOfItsOwn_IsNotAStop()
+    {
+        const string full = "1 of 1 agents running (1 in chat threads)";
+        await _svc.TryHoldEmptyAsync(Chat, () => _rests.TryBegin(Record()));
+        await _svc.ApplyAsync(Chat, "add", "a", null);
+        await _svc.HoldAsync(Chat, full);
+        Assert.Equal(full, _svc.Snapshot(Chat).Paused);
+        Assert.Null(Assert.Single(new ChatQueueStore(_store).LoadAll()).Paused);
+
+        await _svc.HoldAsync(Chat, ChatQueuePauses.Resting); // there is room, and it starts
+        _rests.Remove(Chat);
+        await _svc.RestartedAsync(Chat);
+        Assert.Equal(["a"], _agent.Sent);
+    }
+
     [Fact]
     public void TheWindowIsTold_ThatTheChatIsStopping()
     {

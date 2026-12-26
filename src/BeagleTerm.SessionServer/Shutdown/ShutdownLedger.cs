@@ -91,6 +91,9 @@ internal sealed record LedgerTerminal(string ProcessId, string State, string? Ag
     /// </summary>
     public string? Cwd { get; init; }
 
+    /// <summary>For work that is no terminal: the folder it works in on this host, for the preview (<see cref="CutItem"/>). Not recorded.</summary>
+    public string? Folder { get; init; }
+
     /// <summary>An agent chat (<c>/acp</c>, a <c>/claude</c> pipes process), never told to park: see <see cref="ShutdownLedger.Restate"/>.</summary>
     public bool Chat { get; init; }
 
@@ -149,6 +152,12 @@ internal sealed record LedgerDecision(string ProcessId, bool Restart, bool Conti
     /// <see cref="Continue"/>, which is for a chat the cut stopped mid-turn.
     /// </summary>
     public bool Ready { get; init; }
+
+    /// <summary>
+    /// The computer started again since the cut (<see cref="BootIdentity.EndedEverything"/>): no command runs again by itself,
+    /// and <see cref="RestartRecord"/> says what the terminal was.
+    /// </summary>
+    public bool ComputerRestarted { get; init; }
 
     /// <summary>The run a re-run of this operation is: one more than the one cut off.</summary>
     public int NextAttempt => Attempt + 1;
@@ -252,6 +261,7 @@ internal sealed class ShutdownLedger
     private readonly string _path;
     private readonly string _instanceId;
     private readonly TimeProvider _time;
+    private readonly BootIdentity _boot;
     private readonly object _gate = new();
     private Dictionary<string, Entry>? _entries;
     /// <summary>The stop is final: this daemon's records are its successor's now.</summary>
@@ -260,6 +270,10 @@ internal sealed class ShutdownLedger
     private HandoverRecords? _handover;
     /// <summary>The file is the next daemon's: this one writes it no more.</summary>
     private bool _handedOn;
+    /// <summary>Why the last save failed, in fixed words: the file is not what <see cref="_entries"/> says. Null when it is.</summary>
+    private string? _saveProblem;
+
+    internal const string NotSavedWords = "the list of what to bring back after the upgrade could not be saved";
     /// <summary>
     /// Lines given up once the stop was final, by the terminal whose record carries them (<see cref="PutBack"/>), with the record
     /// they came from: that one is needed after all when the terminal's own goes.
@@ -283,11 +297,12 @@ internal sealed class ShutdownLedger
         public HashSet<string> Stopped { get; } = new(StringComparer.Ordinal);
     }
 
-    public ShutdownLedger(string path, string? instanceId = null, TimeProvider? time = null)
+    public ShutdownLedger(string path, string? instanceId = null, TimeProvider? time = null, BootIdentity? boot = null)
     {
         _path = path;
         _instanceId = instanceId ?? SessionServer.InstanceId;
         _time = time ?? TimeProvider.System;
+        _boot = boot ?? BootIdentity.Current;
     }
 
     public static ShutdownLedger In(string dataDirectory) => new(Path.Combine(dataDirectory, FileName));
@@ -297,6 +312,9 @@ internal sealed class ShutdownLedger
 
     /// <summary>The not-re-runnable patterns beyond the built-ins; null reads <see cref="RerunPolicy.ExtraEnvVar"/>. Test seam.</summary>
     internal string? ExtraNoRerun { get; set; }
+
+    /// <summary>Set by the server: another one took its place and keeps the file now, so a save that failed is not tried again.</summary>
+    internal Func<bool> FileIsAnothers { get; set; } = static () => false;
 
     // ---- the daemon that is going ---------------------------------------------------------------------------
 
@@ -343,6 +361,7 @@ internal sealed class ShutdownLedger
                 entries[t.ProcessId] = new Entry
                 {
                     Cut = _instanceId,
+                    Boot = _boot,
                     Action = action,
                     State = kept?.State ?? t.State,
                     Agent = kept?.Agent ?? t.Agent,
@@ -374,7 +393,8 @@ internal sealed class ShutdownLedger
                     (relaunch is null ? "" : $" an operation (attempt {t.Attempt})") +
                     (line is not null ? $" resumes its {t.Agent} in the shell" : noLine is { } why ? $" ({why})" : ""));
             }
-            if (added == 0) return;
+            // Nothing new, but what is known may never have reached the file: a stop has no later moment to save it.
+            if (added == 0 && (_saveProblem is null || FileIsAnothers())) return;
             Trim(entries);
             Save(entries);
         }
@@ -453,12 +473,20 @@ internal sealed class ShutdownLedger
     /// operation, what is still running under it. The rest of <paramref name="work"/> is cut off and recorded.
     /// <see cref="HandoverFailed"/> takes both back. A stop meanwhile records the moving ones again: whether they move is
     /// decided later than this process may be killed. Once they have, <see cref="HandedOn"/> and <see cref="Adopted"/> drop them.
+    /// Null when the file says all that; else why it does not, for the user: the upgrade must not go on, or what it ends would be
+    /// gone without a trace (tests/Statewalk/models/checked/upgrade-needs-its-record.kdl).
     /// </summary>
-    public void HandOver(string action, IReadOnlyList<LedgerTerminal> work, IReadOnlySet<string> moved)
+    public string? HandOver(string action, IReadOnlyList<LedgerTerminal> work, IReadOnlySet<string> moved)
     {
         lock (_gate)
         {
             var entries = Load();
+            // A change from before that never reached the file. From here on the file is read again each time, which would forget it.
+            if (_saveProblem is not null) Save(entries);
+            if (_saveProblem is not null) return NotSavedNow();
+            // Copies: a line that moves between records changes them in place.
+            var asBefore = entries.ToDictionary(e => e.Key, e => e.Value.Copy(), StringComparer.Ordinal);
+            var givenUpBefore = _givenUp.ToList();
             var own = entries.Where(e => e.Value.Cut == _instanceId).ToDictionary(StringComparer.Ordinal);
             _handover = new HandoverRecords(own, moved);
             var gone = own.Where(e => IsOwnCut(e.Value) && moved.Contains(e.Key)).Select(e => e.Key).ToList();
@@ -468,9 +496,33 @@ internal sealed class ShutdownLedger
                 PutBackGivenUp(entries, id, own[id]);
             }
             if (gone.Count > 0) Save(entries);
-            Record(action, work.Where(t => !moved.Contains(t.ProcessId)).ToList(), handingOver: true);
+            if (_saveProblem is null) Record(action, work.Where(t => !moved.Contains(t.ProcessId)).ToList(), handingOver: true);
+            if (NotSavedNow() is not { } why) return null;
+            // Undone here and not by HandoverFailed, which goes by the file: what could not be saved is not in it.
+            _handover = null;
+            _entries = asBefore;
+            _givenUp.Clear();
+            foreach (var (id, line) in givenUpBefore) _givenUp[id] = line;
+            Save(asBefore); // the file may hold the first half
+            return why;
         }
     }
+
+    /// <summary>
+    /// What an upgrade would be refused over now, for the user, or null. A save that failed is tried again first, so that this goes
+    /// away by itself for whoever asks until it does (<c>SessionServer.NotSavedForUpgrade</c>).
+    /// </summary>
+    public string? NotSaved()
+    {
+        lock (_gate)
+        {
+            // During a hand-over the file is the next daemon's too, and HandoverFailed writes it.
+            if (_saveProblem is not null && _handover is null && !_handedOn && !FileIsAnothers()) Save(Load());
+            return NotSavedNow();
+        }
+    }
+
+    private string? NotSavedNow() => _saveProblem is { } why ? $"{NotSavedWords}: {why}" : null;
 
     /// <summary>
     /// The hand-over failed and this daemon carries on: what only the hand-over cut off is not, and the records it took away are
@@ -665,7 +717,7 @@ internal sealed class ShutdownLedger
     }
 
     /// <summary>The same for a request's <c>resumeFor</c>.</summary>
-    public Task WhenGoneAsync(JsonElement? asked, CancellationToken ct) => WhenGoneAsync(AskedIds(asked) ?? [], ct);
+    public Task WhenGoneAsync(JsonElement? asked, CancellationToken ct) => WhenGoneAsync(Asked(asked) ?? [], ct);
 
     /// <summary>The <c>continuable</c> answer for the ids a client asks about: only those a previous daemon recorded.</summary>
     public Dictionary<string, object>? Wire(IEnumerable<string>? ids)
@@ -681,12 +733,13 @@ internal sealed class ShutdownLedger
     }
 
     /// <summary>The <c>continuable</c> answer for a request's <c>resumeFor</c> (an array of ids), or null when not asked.</summary>
-    public Dictionary<string, object>? Wire(JsonElement? asked) => Wire(AskedIds(asked));
+    public Dictionary<string, object>? Wire(JsonElement? asked) => Wire(Asked(asked));
 
-    private static List<string>? AskedIds(JsonElement? asked) =>
+    /// <summary>The ids of a <c>resumeFor</c>, bounded, or null when it names none.</summary>
+    internal static IReadOnlyList<string>? Asked(JsonElement? asked) =>
         asked is { ValueKind: JsonValueKind.Array } ids
-            ? [.. ids.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!)
-                .Where(id => id.Length is > 0 and <= 256)]
+            ? ids.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!)
+                .Where(id => id.Length is > 0 and <= 256).Take(ProgramResumeStore.MaxAsked).ToList()
             : null;
 
     /// <summary>
@@ -706,7 +759,7 @@ internal sealed class ShutdownLedger
             if (heldBy is not null && (e.ShellResume is { Count: > 0 } || e.Then is not null))
                 entries[heldBy] = new Entry
                 {
-                    Cut = _instanceId, Held = true, Action = e.Action, Agent = e.Agent, RecordedAt = _time.GetUtcNow(),
+                    Cut = _instanceId, Boot = _boot, Held = true, Action = e.Action, Agent = e.Agent, RecordedAt = _time.GetUtcNow(),
                     State = autoContinueOff ? ActivityClassifier.Idle : e.State,
                     Back = heldByShell ? ComesBack.Shell : ComesBack.No, ShellResume = e.ShellResume, ResumeByHand = true, Then = autoContinueOff ? e.Then?.NotContinued() : e.Then, Cwd = e.Cwd,
                 };
@@ -795,7 +848,7 @@ internal sealed class ShutdownLedger
                 && (had.Held != true || !replace && now - had.RecordedAt < HeldRefresh)) return;
             entries[runningAs] = new Entry
             {
-                Cut = _instanceId, Held = true, Action = held.Decision.Action, Agent = held.Agent, RecordedAt = now,
+                Cut = _instanceId, Boot = _boot, Held = true, Action = held.Decision.Action, Agent = held.Agent, RecordedAt = now,
                 State = held.Decision.Continue ? ActivityClassifier.Working : ActivityClassifier.Idle,
                 Back = shell ? ComesBack.Shell : ComesBack.No, ShellResume = [.. held.Argv], ResumeByHand = true, Then = held.Decision.Then, Cwd = held.Decision.Cwd,
             };
@@ -841,10 +894,17 @@ internal sealed class ShutdownLedger
     {
         var agent = e.Agent is not null;
         var idle = e.State == ActivityClassifier.Idle;
+        // An orderly end can also be the computer's: it tells every program to go. The user then comes back hours later, and a
+        // command that was safe to repeat a second after a replace is not. Only a conversation opens again, with nothing sent.
+        // Where the sign-in alone changed, an announced replace is still one (an installer run as administrator).
+        var restarted = BootIdentity.CauseOf(e.Boot, _boot) == LossCauses.Machine
+            || e.Action != ShutdownPlanner.ActionReplace && BootIdentity.EndedEverything(e.Boot, _boot);
+        var chat = e.Kind == LedgerKinds.Acp || e.Chat == true;
         var back = e.Back ?? ComesBack.ForOlderRecord(e);
-        var restart = AutoRestart && e.NoRerun is null && back != ComesBack.No;
-        var cont = agent && !idle;
+        var restart = AutoRestart && e.NoRerun is null && back != ComesBack.No && (chat || !restarted);
+        var cont = agent && !idle && !restarted;
         var why = !AutoRestart ? "auto-restart-off"
+            : restarted ? "computer-restarted"
             : e.NoRerun is not null ? e.NoRerun switch
             {
                 "once" => "run-once",
@@ -873,11 +933,12 @@ internal sealed class ShutdownLedger
             ReportTo = e.ReportTo,
             StartedAs = e.StartedAs,
             ShellResume = e.ShellResume,
-            ResumeByHand = e.ResumeByHand == true,
+            ResumeByHand = e.ResumeByHand == true || restarted,
+            ComputerRestarted = restarted,
             Then = e.Then,
             ShellResumeWhy = e.ShellResumeWhy,
             Cwd = e.Cwd,
-            Ready = restart && agent && idle && e.Resumable == true,
+            Ready = restart && agent && (idle || restarted) && e.Resumable == true,
         };
     }
 
@@ -943,6 +1004,13 @@ internal sealed class ShutdownLedger
         lock (_gate)
             return Load().Where(e => e.Value.Cut != _instanceId && e.Value.Relaunch is not null && !_handedHere.Contains(e.Key))
                 .OrderBy(e => e.Value.RecordedAt).Select(e => Decide(e.Key, e.Value)).ToList();
+    }
+
+    /// <summary>The terminals an earlier server cut off that open again as a shell: what they showed is still wanted (<see cref="RestartScreens"/>).</summary>
+    public IReadOnlyCollection<string> ShellsToOpenAgain()
+    {
+        lock (_gate)
+            return [.. Load().Where(e => e.Value.Cut != _instanceId && Decide(e.Key, e.Value).Back == ComesBack.Shell).Select(e => e.Key)];
     }
 
     /// <summary>These operations were announced as cut off; a later server says so when asked, without announcing it again.</summary>
@@ -1061,6 +1129,7 @@ internal sealed class ShutdownLedger
             if (entries.Count == 0)
             {
                 if (File.Exists(_path)) File.Delete(_path);
+                _saveProblem = null;
                 return;
             }
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
@@ -1069,12 +1138,14 @@ internal sealed class ShutdownLedger
                 JsonSerializer.Serialize(stream, entries);
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(tmp, _path, overwrite: true);
+            SharedFile.Replace(tmp, _path);
+            _saveProblem = null;
         }
         catch (Exception ex)
         {
-            // Losing it costs the automatic restart: the tombstones still offer Restart.
-            ServerLog.Log($"shutdownLedger: not saved ({ex.GetType().Name})");
+            // A stop goes on without it, which costs the automatic restart: the tombstones still offer Restart. An upgrade does not (HandOver).
+            _saveProblem = ChatQueueService.ProblemOf(ex);
+            ServerLog.Log($"shutdownLedger: not saved ({ex.GetType().Name}): {_saveProblem}");
             try { File.Delete(tmp); } catch { }
         }
     }
@@ -1082,6 +1153,8 @@ internal sealed class ShutdownLedger
     internal sealed class Entry
     {
         public string Cut { get; set; } = "";
+        /// <summary>The start of the computer it was recorded in. Absent in a record of an older daemon.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public BootIdentity? Boot { get; set; }
         public string Action { get; set; } = ShutdownPlanner.ActionReplace;
         public string State { get; set; } = ActivityClassifier.Unknown;
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Agent { get; set; }
@@ -1108,6 +1181,8 @@ internal sealed class ShutdownLedger
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Cwd { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Chat { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Resumable { get; set; }
+
+        public Entry Copy() => (Entry)MemberwiseClone();
     }
 }
 

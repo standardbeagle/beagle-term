@@ -357,6 +357,13 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
     /// </summary>
     private const int StageTimeoutMs = 60_000;
 
+    /// <summary>
+    /// The same for an archive of only the changed files, which also copies and hashes the whole payload. Longer, because
+    /// running out of time here is not answered with the whole archive (the script may still be working in the staging
+    /// directory), so a slow host must not run out of it on every connect.
+    /// </summary>
+    private const int ChangedStageTimeoutMs = 3 * StageTimeoutMs;
+
     /// <summary>Timeout for the free-space preflight that runs before anything is uploaded.</summary>
     private const int PreflightTimeoutMs = 15_000;
 
@@ -1169,7 +1176,8 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
     /// budget and a failure names its step:
     /// <list type="number">
     ///   <item>preflight — sweep leftovers, check there is room for the upload AND the unpacked payload;</item>
-    ///   <item>SFTP upload beside the install;</item>
+    ///   <item>SFTP upload beside the install, of only the files the host lacks when its install has most of them
+    ///     (<see cref="ChangedFilesUpload"/>, after one more exec that asks it), of the whole archive otherwise;</item>
     ///   <item>stage and verify — nothing running is touched;</item>
     ///   <item>swap and start — stop the old daemon, swap by rename (rolled back on failure), start.</item>
     /// </list>
@@ -1189,6 +1197,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         StagedDeploy.SweepLocalTempTars(LocalTempTarPrefix, LogDeploy);
 
         var (localTar, tempTar) = await ResolveLocalTarAsync(server.EmbeddedDir!, ct).ConfigureAwait(false);
+        (string Path, long Unpacked)? changed = null;
         try
         {
             var unpacked = StagedDeploy.MeasureUnpackedBytes(server.EmbeddedDir!);
@@ -1207,53 +1216,22 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
                 return;
             }
 
-            // 2. Upload, beside the install. Named for this lock's owner, so even a deployer that
-            // did steal the lock could never write into the file being unpacked here.
-            step.Progress?.Report(new ConnectionProgress("bootstrap:upload", "Uploading session server..."));
-            try
+            // 2 and 3. Upload beside the install, stage and verify: only the files the host lacks when it has most of them,
+            // and the whole archive when it does not, or when what it has could not be proven to add up.
+            changed = await TryBuildChangedFilesAsync(server, localTar, tarBytes, ct).ConfigureAwait(false);
+            StagedDeploy.Report? staged = null;
+            if (changed is { } sent)
             {
-                await RunUploadWithInactivityTimeoutAsync(ct, ComputeUploadTimeoutMs(),
-                    async c =>
-                    {
-                        await UploadTarAsync(localTar, remoteTar, c.Progress, c.CancellationToken);
-                        return true;
-                    },
-                    step.Progress);
+                staged = await UploadAndStageAsync(step, sent.Path, remoteTar, unpacked + sent.Unpacked, changedOnly: true, ct).ConfigureAwait(false);
+                if (staged is null) return;
+                if (ChangedFilesUpload.NeedsWholeArchive(staged))
+                {
+                    LogDeploy($"{Host}: the changed files did not make the new version ({staged.FailedStage ?? "no report"}: {staged.FailedDetail}); sending all of it");
+                    staged = null;
+                }
             }
-            catch (Exception ex)
-            {
-                // A cancelled or failed upload leaves a partial payload of up to ~100 MB; remove
-                // it on the cleanup budget, which still works once the connect is cancelled.
-                // (The next deploy also sweeps any upload left untouched for ten minutes.)
-                await CleanupHostAsync($"rm -f {tarWord}", "a partial upload").ConfigureAwait(false);
-                if (ex is OperationCanceledException || ct.IsCancellationRequested) throw;
-                LogDeploy($"{Host}: upload failed: {ex}");
-                if (!await TryKeepPreviousServerAsync(step, Failure("upload", ex.Message), ct).ConfigureAwait(false))
-                    throw;
-                return;
-            }
-
-            // 3. Stage and verify, beside the running install.
-            step.Progress?.Report(new ConnectionProgress(DeployStage, "Unpacking session server..."));
-            StagedDeploy.Report staged;
-            try
-            {
-                staged = StagedDeploy.Parse(await RunWithStageTimeoutAsync(ct, StageTimeoutMs, "bootstrap:deploy",
-                    c => RunCommandAsync(BuildPrepareScript(layout, token, tarWord, server.UseFd, server.LocalHash,
-                        StagedDeploy.RequiredKb(unpacked), _dotnetPath), c)).ConfigureAwait(false));
-            }
-            catch (Exception ex)
-            {
-                await CleanupHostAsync(
-                    $"{StagedDeploy.PathsScript(layout, token)}; rm -rf \"$_ST\"; rm -f {tarWord}",
-                    "the staging directory and upload").ConfigureAwait(false);
-                if (ex is OperationCanceledException || ct.IsCancellationRequested) throw;
-                LogDeploy($"{Host}: staging failed: {ex}");
-                if (!await TryKeepPreviousServerAsync(step, Failure("extract", ex.Message), ct).ConfigureAwait(false))
-                    throw;
-                return;
-            }
-            LogReport("stage", staged);
+            staged ??= await UploadAndStageAsync(step, localTar, remoteTar, unpacked, changedOnly: false, ct).ConfigureAwait(false);
+            if (staged is null) return;
             if (!staged.Staged)
             {
                 await KeepPreviousServerAsync(step, staged.Failed ? staged : Failure("extract", "no report"), ct)
@@ -1293,12 +1271,112 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         }
         finally
         {
-            if (tempTar is not null)
+            DeleteLocalPayload(tempTar);
+            DeleteLocalPayload(changed?.Path);
+        }
+    }
+
+    private static void DeleteLocalPayload(string? path)
+    {
+        if (path is null) return;
+        try { File.Delete(path); }
+        catch (Exception ex) { LogDeploy($"could not remove the local payload {Path.GetFileName(path)}: {ex.Message}"); }
+    }
+
+    /// <summary>
+    /// Steps 2 and 3 of the staged upgrade: upload the archive beside the install, then stage and verify it there. Null when
+    /// an exec or the upload itself threw and the previous server was kept (the connect goes on with it); a cancelled connect
+    /// and a host with nothing to keep throw.
+    /// </summary>
+    private async Task<StagedDeploy.Report?> UploadAndStageAsync(DeployStep step, string archive, string remoteTar, long unpacked,
+        bool changedOnly, CancellationToken ct)
+    {
+        var server = step.Server;
+        var layout = RemoteHostLayout.Current;
+        var token = step.Lock.Token;
+        var tarWord = PosixShell.Quote(remoteTar);
+
+        // Named for this lock's owner, so even a deployer that did steal the lock could never write
+        // into the file being unpacked here.
+        step.Progress?.Report(new ConnectionProgress("bootstrap:upload", "Uploading session server..."));
+        try
+        {
+            await RunUploadWithInactivityTimeoutAsync(ct, ComputeUploadTimeoutMs(),
+                async c =>
+                {
+                    await UploadTarAsync(archive, remoteTar, c.Progress, c.CancellationToken);
+                    return true;
+                },
+                step.Progress);
+        }
+        catch (Exception ex)
+        {
+            // A cancelled or failed upload leaves a partial payload of up to ~100 MB; remove
+            // it on the cleanup budget, which still works once the connect is cancelled.
+            // (The next deploy also sweeps any upload left untouched for ten minutes.)
+            await CleanupHostAsync($"rm -f {tarWord}", "a partial upload").ConfigureAwait(false);
+            if (ex is OperationCanceledException || ct.IsCancellationRequested) throw;
+            LogDeploy($"{Host}: upload failed: {ex}");
+            if (!await TryKeepPreviousServerAsync(step, Failure("upload", ex.Message), ct).ConfigureAwait(false))
+                throw;
+            return null;
+        }
+
+        step.Progress?.Report(new ConnectionProgress(DeployStage, "Unpacking session server..."));
+        try
+        {
+            var staged = StagedDeploy.Parse(await RunWithStageTimeoutAsync(ct, changedOnly ? ChangedStageTimeoutMs : StageTimeoutMs, "bootstrap:deploy",
+                c => RunCommandAsync(BuildPrepareScript(layout, token, tarWord, server.UseFd, server.LocalHash,
+                    StagedDeploy.RequiredKb(unpacked), _dotnetPath, changedOnly), c)).ConfigureAwait(false));
+            LogReport("stage", staged);
+            return staged;
+        }
+        catch (Exception ex)
+        {
+            await CleanupHostAsync(
+                $"{StagedDeploy.PathsScript(layout, token)}; rm -rf \"$_ST\"; rm -f {tarWord}",
+                "the staging directory and upload").ConfigureAwait(false);
+            if (ex is OperationCanceledException || ct.IsCancellationRequested) throw;
+            LogDeploy($"{Host}: staging failed: {ex}");
+            if (!await TryKeepPreviousServerAsync(step, Failure("extract", ex.Message), ct).ConfigureAwait(false))
+                throw;
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// A local archive of only the files the host's install lacks (<see cref="ChangedFilesUpload"/>), which the caller deletes,
+    /// or null when the whole one must be sent. Never fails the deploy: only a cancelled connect throws.
+    /// </summary>
+    private async Task<(string Path, long Unpacked)?> TryBuildChangedFilesAsync(SelectedServer server, string localTar, long tarBytes, CancellationToken ct)
+    {
+        if (server.LocalHash is null) return null;
+        var target = Path.Combine(Path.GetTempPath(), $"{LocalTempTarPrefix}{Guid.NewGuid():N}.tar.gz");
+        try
+        {
+            var inventory = ChangedFilesUpload.InventoryScript(RemoteHostLayout.Current,
+                Utilities.ServerVersionHash.EnumerateManifestFiles(server.EmbeddedDir!).Select(f => f.Relative));
+            if (inventory is not null)
             {
-                try { File.Delete(tempTar); }
-                catch (Exception ex) { LogDeploy($"could not remove the local payload {Path.GetFileName(tempTar)}: {ex.Message}"); }
+                var have = ChangedFilesUpload.ParseInventory(await RunWithStageTimeoutAsync(ct, PreflightTimeoutMs, "bootstrap:deploy",
+                    c => RunCommandAsync(inventory, c)).ConfigureAwait(false));
+                if (await ChangedFilesUpload.BuildAsync(localTar, server.LocalHash, have, target, ct).ConfigureAwait(false) is { } built)
+                {
+                    LogDeploy(FormattableString.Invariant(
+                        $"{Host}: sending {built.Sent} changed files, {built.Bytes / 1e6:F1} of {tarBytes / 1e6:F1} MB; {built.Kept} are on the host"));
+                    return (target, built.UnpackedBytes);
+                }
             }
         }
+        catch (Exception ex)
+        {
+            DeleteLocalPayload(target);
+            if (ct.IsCancellationRequested) throw;
+            LogDeploy($"{Host}: could not work out the changed files, sending all of them: {ex.Message}");
+            return null;
+        }
+        DeleteLocalPayload(target);
+        return null;
     }
 
     /// <summary>The local temp tars a dev-tree connect builds; swept when a crash left one behind.</summary>
@@ -1610,13 +1688,13 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
     /// </summary>
     /// <param name="tarWord">The uploaded archive as a shell word (<see cref="PosixShell.Quote"/>d: it is built from the host's reported <c>$HOME</c>).</param>
     internal static string BuildPrepareScript(RemoteHostLayout layout, string token, string tarWord, bool useFd,
-        string? localHash, long requiredKb, string? dotnetPath) =>
+        string? localHash, long requiredKb, string? dotnetPath, bool changedOnly = false) =>
         string.Join("; ",
             RecordDeployerScript,
             StagedDeploy.PrepareScript(new StagedDeploy.PrepareSpec(layout, token,
                 TarSetup: $"_TAR={tarWord} && [ -f \"$_TAR\" ]", RemoveTar: true, UseFd: useFd,
                 LocalHash: localHash, RequiredKb: requiredKb,
-                DotnetWord: PosixShell.Quote(dotnetPath ?? "dotnet"))),
+                DotnetWord: PosixShell.Quote(dotnetPath ?? "dotnet"), ChangedOnly: changedOnly)),
             ClearDeployerScript);
 
     /// <summary>

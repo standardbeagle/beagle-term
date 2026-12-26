@@ -35,6 +35,7 @@ sealed class DaemonOverFiles : IDisposable
             DescribeProcess = pid => Processes.TryGetLiveProcess(pid, out var p) ? (p.Model.Name, p.DetectedAgent, p.LaunchCwd) : null,
         };
         Posts.UseDelivery(Surfaces.UsePosts(posts));
+        Posts.Pages = Surfaces.Pages;
         Messages.WireAnswers(Posts.Delivery, IsLive);
         Posts.Given = Messages.Deliveries;
         Messages.GiveAnswer = Posts.AnswerAsync;
@@ -116,6 +117,8 @@ sealed class DaemonOverFiles : IDisposable
     public void Dispose()
     {
         Processes.ProcessGone = null;
+        // Its timers run on the machine's clock: left on, they keep every scenario's daemon in memory until the driver ends.
+        Processes.DisposeChatQueue();
         foreach (var (process, _) in _terminals.Values)
             try { process.Dispose(); } catch (Exception) { }
     }

@@ -62,3 +62,7 @@ machine "Finish" {
 }
 
 invariant "a-refused-finish-leaves-the-agent-working" "not (f is Refused and a is Stopped)"
+
+variant "unprotected" expect="a-refused-finish-leaves-the-agent-working" description="the agent is stopped on the card's last read" {
+    remove "Agent.stop" "requires" from="t is Clean"
+}

@@ -12,7 +12,7 @@ import { tryRequest } from '$lib/stores/rpc';
 import { noteDesktopEdit } from './desktop-edits';
 import { ownEditId, sendLayoutCommand } from './layout-commands';
 import { given } from './given.svelte';
-import { mintGivenId } from './given-list.svelte';
+import { isUnconfirmed, mintGivenId } from './given-list.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
 import { paneTabs } from '$lib/stores/pane-tabs.svelte';
@@ -151,7 +151,7 @@ export function createDesktopCore(ctx: DesktopContext) {
   }
 
   /** The reopening desktop the user asked for last, and what was in front then. Going anywhere else ends the wish. */
-  let wanted: { id: string; from: string | null; front: string | null; onShown?: () => void } | null = null;
+  let wanted: { id: string; from: string | null; front: string | null; onShown?: () => void; keepKeyboard?: boolean } | null = null;
   /** The process in front of a desktop, the tab its pane shows, and how often the user picked a tab (away and back counts). */
   const frontOf = (id: string | null) => {
     const front = ctx.getDesktops().find((d) => d.id === id)?.foregroundProcessId;
@@ -172,12 +172,13 @@ export function createDesktopCore(ctx: DesktopContext) {
    *
    * `onShown` runs once its contents are on the page (to bring one of its terminals to the front); never on a failure, nor
    * when the user went elsewhere meanwhile. Asked again while it reopens, the last call's counts.
+   * `keepKeyboard`: it comes to the front, and the keyboard stays where it is.
    */
-  function reattachDesktop(id: string, onShown?: () => void) {
+  function reattachDesktop(id: string, onShown?: () => void, { keepKeyboard = false }: { keepKeyboard?: boolean } = {}) {
     const entry = ctx.getDetachedDesktops().find((d) => d.id === id);
     if (!entry) return;
     const from = ctx.getActiveDesktopId();
-    wanted = { id, from, front: frontOf(from), onShown };
+    wanted = { id, from, front: frontOf(from), onShown, keepKeyboard };
     if (entry.reattaching) return;
     flushSync(() => {
       reattachFailures.clear(id);
@@ -197,10 +198,11 @@ export function createDesktopCore(ctx: DesktopContext) {
         // Nor over a process or a tab that took the front since (a split, a new terminal, a file): the user may be typing in it.
         const activate = wanted?.id === id && wanted.from === ctx.getActiveDesktopId() && wanted.front === frontOf(wanted.from);
         const shown = wanted?.onShown;
+        const keepKeyboard = wanted?.keepKeyboard;
         ctx.renderReattachedDesktop(id, outcome.value.desktops ?? [], { activate });
         // Back as a tab: its foreground takes the keyboard once it is on screen. The reply can still say it is closed.
         if (activate && ctx.getActiveDesktopId() === id) {
-          centerFocus.request(id);
+          if (!keepKeyboard) centerFocus.request(id);
           shown?.();
         }
         return;
@@ -343,7 +345,7 @@ export function createDesktopCore(ctx: DesktopContext) {
       () => show(was));
     if (!refused) return;
     show(was);
-    notificationStore.showToast('Desktop not renamed', refused, 'warning', { groupKey: 'layout:not-saved' });
+    notificationStore.showToast(isUnconfirmed(refused) ? 'Rename not confirmed' : 'Desktop not renamed', refused, 'warning', { groupKey: 'layout:not-saved' });
   }
 
   function renameDesktop(id: string, name: string) {

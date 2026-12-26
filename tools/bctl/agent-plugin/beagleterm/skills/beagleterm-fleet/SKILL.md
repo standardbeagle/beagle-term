@@ -192,7 +192,7 @@ BeagleTerm also keeps the history: every machine's finished tman runs, rolled up
 
 Per day: runs by kind, failures, cpu-hours, booked core-hours, median and p90 queue wait, and
 utilisation (the cpu tman's runs used, of the host's cores). The trend line compares the recent complete
-days with the ones before: more work done at the same or a lower wait is more efficient. MCP:
+days with the ones before: more work done without clearly longer waits is more efficient. MCP:
 `fleet_stats` (days).
 
 ## Use only what you book

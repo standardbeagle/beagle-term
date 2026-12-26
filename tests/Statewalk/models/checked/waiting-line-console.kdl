@@ -39,3 +39,19 @@ machine "Line" {
 }
 
 invariant "a-line-runs-where-it-was-typed" "not (l is RanElsewhere)"
+
+variant "unprotected" expect="a-line-runs-where-it-was-typed" description="the line takes the console of the desktop in front when its host answers" {
+    remove "Line.send"
+    add "Line" {
+        action "sendInFront" description="its own desktop is in front" {
+            move from="Waiting" to="RanOnOwn"
+            roles "user"
+            requires "d is Own" bound=#true
+        }
+        action "sendElsewhere" description="another desktop is in front: its console takes the line" {
+            move from="Waiting" to="RanElsewhere"
+            roles "user"
+            requires "d is Other" bound=#true
+        }
+    }
+}

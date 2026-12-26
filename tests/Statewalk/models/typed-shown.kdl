@@ -6,11 +6,16 @@
 // Two letters, a and then b. The program may read one or both, and may redraw at any point without having taken them in: its
 // spinner turns while the letters wait.
 //
-// Safety: a letter is never gone from the window before the box has it (`never-gone`) and never there twice (`never-twice`).
-// The unprotected variants, for which statewalk check finds the fault: typed-shown-receipt (the terminal's receipt counts as
-// shown) and typed-shown-late-word (the window is told after the output).
+// The picture may arrive in two parts, the first of which has cleared the screen: with no box there, nothing is proven either way
+// (TypedEcho.BoxMayComeBack).
 //
-// Not here: what happens as time passes (a key the program ignores is given up after a while) is TypedEchoTests.
+// Safety: a letter is never gone from the window before the box has it (`never-gone`) and never there twice (`never-twice`).
+// The unprotected variants, for which statewalk check finds the fault: `receipt` (the terminal's receipt counts as
+// shown), `late-word` (the window is told after the output) and `cut-redraw` (no box on the screen counts
+// as shown).
+//
+// Not here: what happens as time passes (a key the program ignores is given up after a while, and so is a box that stays away)
+// is TypedEchoTests. Nor a letter typed between the two parts, while nothing else waits: it is counted, not followed.
 // Driven: the watch of a terminal over the session server's own screen, on which the driver draws the box. Its clock stands.
 model "typed-shown"
 fixture "claude-reads-late"
@@ -30,6 +35,7 @@ machine "First" {
     action "typeA" environment=#true description="the user types a" {
         move from="NotTyped" to="Taken"
         roles "user"
+        requires "spinner is Turning" bound=#true
     }
     action "readA" environment=#true description="the program reads what there is" {
         move from="Taken" to="Read"
@@ -45,6 +51,7 @@ machine "First" {
         move from="Read" to="Shown"
         roles "host"
         effect instance="b" from="Read" to="Shown"
+        effect instance="spinner" from="Cut" to="Turning"
     }
 }
 
@@ -60,7 +67,7 @@ machine "Second" {
     action "typeB" environment=#true description="the user types b" {
         move from="NotTyped" to="Taken"
         roles "user"
-        requires "a is Taken or a is Read or a is Shown" bound=#true
+        requires "a is Taken or a is Read or (a is Shown and spinner is Turning)" bound=#true
     }
     action "readB" environment=#true description="the program reads b" {
         move from="Taken" to="Read"
@@ -71,18 +78,46 @@ machine "Second" {
         move from="Read" to="Shown"
         roles "host"
         requires "a is Shown" bound=#true
+        effect instance="spinner" from="Cut" to="Turning"
     }
 }
 
 machine "Spinner" {
     state "Turning" initial=#true terminal=#true observe="the program redraws all it had"
+    state "Cut" observe="the first part of a redraw is here: the screen is cleared, and no box is on it"
     instance "spinner"
 
     action "turn" environment=#true description="the whole picture again, with the box as it was" {
         move from="Turning" to="Turning"
         roles "host"
     }
+    action "cut" environment=#true description="the first part of the picture arrives" {
+        move from="Turning" to="Cut"
+        roles "host"
+    }
+    action "rest" environment=#true description="the rest of it, with the box as it was" {
+        move from="Cut" to="Turning"
+        roles "host"
+    }
 }
 
 invariant "never-gone" "count(First, Gone) == 0 and count(Second, Gone) == 0"
 invariant "never-twice" "count(First, Twice) == 0 and count(Second, Twice) == 0"
+
+variant "late-word" expect="never-twice" description="the window is told after the output that shows the letter, so it has it twice for a moment" {
+    change "First.drawA" "move" from="Read" to="Twice"
+    change "First.drawA" "effect" instance="b" from="Read" to="Twice"
+    change "Second.drawB" "move" from="Read" to="Twice"
+}
+
+variant "receipt" expect="never-gone" description="the terminal's receipt of a key counts as shown, so the letter is gone until the program draws it" {
+    change "First.typeA" "move" from="NotTyped" to="Gone"
+    change "Second.typeB" "move" from="NotTyped" to="Gone"
+}
+
+variant "cut-redraw" expect="never-gone" description="a screen with no box on it counts as the answer, so a letter the program has read is gone until the rest of its picture arrives" {
+    add "Spinner.cut" {
+        effect instance="a" from="Read" to="Gone"
+        effect instance="b" from="Read" to="Gone"
+    }
+}

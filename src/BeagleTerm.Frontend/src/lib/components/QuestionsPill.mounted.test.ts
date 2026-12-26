@@ -12,12 +12,13 @@ vi.mock('svelte', async () => {
 });
 
 const { fake } = vi.hoisted(() => ({
-  fake: { items: [] as Record<string, unknown>[], show: vi.fn() }
+  fake: { items: [] as Record<string, unknown>[], notListed: 0, show: vi.fn() }
 }));
 vi.mock('$lib/stores/questions.svelte', () => ({
   questionsStore: () => ({
     get items() { return fake.items; },
     get count() { return fake.items.length; },
+    get total() { return fake.items.length + fake.notListed; },
     show: fake.show
   })
 }));
@@ -26,6 +27,8 @@ const { opened, panes } = vi.hoisted(() => ({ opened: [] as unknown[], panes: ne
 vi.mock('$lib/stores/desktop.svelte', () => ({
   desktopStore: { locateDaemonProcessPane: (id: string) => panes.get(id) }
 }));
+const { items, refusal } = vi.hoisted(() => ({ items: [] as unknown[], refusal: { why: null as string | null } }));
+vi.mock('$lib/stores/plan-item-open', () => ({ openPlanItem: (i: unknown) => { items.push(i); return refusal.why; } }));
 vi.mock('$lib/utils/rail-open', () => ({ openNode: (ref: unknown) => opened.push(ref) }));
 vi.mock('$lib/stores/overlay-manager.svelte', () => ({ getOverlayManager: () => undefined }));
 
@@ -48,6 +51,9 @@ afterEach(() => {
   host?.remove();
   host = null;
   fake.items = [];
+  fake.notListed = 0;
+  items.length = 0;
+  refusal.why = null;
   fake.show.mockReset();
   opened.length = 0;
   panes.clear();
@@ -117,5 +123,25 @@ describe('QuestionsPill', () => {
     host!.querySelector<HTMLButtonElement>('[data-testid="questions-pill"]')!.click();
     expect(fake.show).toHaveBeenCalledWith('q');
     expect(opened).toEqual([]);
+  });
+
+  it('opens the item whose plan asks, and the queue when that cannot be opened', () => {
+    const item = { itemId: 'b1', owner: null };
+    fake.items = [{ kind: 'listed', key: 'l', title: 'Keep the old format?', since: Date.now(), item }] as never;
+    render();
+    const pill = host!.querySelector<HTMLButtonElement>('[data-testid="questions-pill"]')!;
+    pill.click();
+    expect(items).toEqual([item]);
+    expect(fake.show).not.toHaveBeenCalled();
+    refusal.why = 'It is not in the backlog any more.';
+    pill.click();
+    expect(fake.show).toHaveBeenCalledWith('l');
+  });
+
+  it('counts those too that a host does not list', () => {
+    fake.items = [{ kind: 'request', key: 'a', title: 'Which?', where: null, asker: null, since: Date.now() }];
+    fake.notListed = 4;
+    render();
+    expect(host!.querySelector('[data-testid="questions-pill"]')!.textContent).toContain('5 need you');
   });
 });

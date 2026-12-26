@@ -269,8 +269,9 @@ jobs:
     needs: changes
     name: ${{ needs.changes.outputs.windows == 'true' && 'test build' || 'test build (on the merge batch)' }}
     if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows == 'true'
-    # A fork PR runs on GitHub-hosted Windows; everything else on the self-hosted Windows runner. See "Runners" in CONTRIBUTING.md.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
+    # A fork PR and a merge batch run on GitHub-hosted Windows; everything else on the self-hosted Windows runner. The batch goes back to
+    # ours with `gh variable set MERGE_BATCH_WINDOWS --body own`. See "CI runners" in CONTRIBUTING.md.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/merge-batch/') && vars.MERGE_BATCH_WINDOWS != 'own' && 'windows-2025' || fromJSON('["self-hosted", "Windows", "X64"]') }}
     # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
     defaults:
       run:
@@ -296,8 +297,9 @@ jobs:
       # Not on a self-hosted Windows runner: actions/cache cannot save there (no gzip for its tar), so every
       # restore missed. Those runners keep NUGET_PACKAGES and the pnpm store in persistent folders instead
       # (the fleet's runner setup), and the hosted and Linux legs keep this cache.
+      # Nor on a merge batch's Windows: each batch is a new branch, so nobody could restore what it saves (0.8 GB each time).
       - name: Cache NuGet packages
-        if: runner.environment == 'github-hosted' || runner.os != 'Windows'
+        if: (runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/merge-batch/')) || runner.os != 'Windows'
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
@@ -370,7 +372,7 @@ jobs:
       fail-fast: false     # what fails is read from every shard
       matrix:
         shard: [1, 2, 3, 4]     # as many as test-shards.txt names, and as -Shards in the `test` job
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/merge-batch/') && vars.MERGE_BATCH_WINDOWS != 'own' && 'windows-2025' || fromJSON('["self-hosted", "Windows", "X64"]') }}
     # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
     defaults:
       run:
@@ -416,21 +418,30 @@ jobs:
 
       # vstest on the built assembly: `dotnet test` on the project would look for obj/, which is not shared. Two processes, the
       # gate's tests and the rest, as the one job had: see test-shards.ps1. The second runs whatever the first did.
+      # A few failed tests run again at once, each in a process of its own: what then passes is a flake, and the step after this one says so
+      # (rerun-failed-tests.ps1 has the rule).
       - name: Run the shard
         id: tests
         timeout-minutes: 40
         run: |
-          $failed = 0
+          $results = "$env:GITHUB_WORKSPACE/test-results"; $trx = @(); $codes = @()
           foreach ($part in 'gate', 'rest') {
             ./scripts/ci/test-shards.ps1 -Shard ${{ matrix.shard }} -Part $part -Settings "$env:RUNNER_TEMP/$part.runsettings"
             dotnet test tests/BeagleTerm.Tests/bin/Debug/net10.0/BeagleTerm.Tests.dll `
               --settings "$env:RUNNER_TEMP/$part.runsettings" `
               --blame-hang-timeout 4m --blame-hang-dump-type none `
               --logger "trx;LogFileName=shard-${{ matrix.shard }}-$part.trx" `
-              --results-directory "$env:GITHUB_WORKSPACE/test-results"
-            if ($LASTEXITCODE -ne 0) { $failed = $LASTEXITCODE }
+              --results-directory $results
+            $codes += $LASTEXITCODE; $trx += "$results/shard-${{ matrix.shard }}-$part.trx"
           }
-          exit $failed
+          ./scripts/ci/rerun-failed-tests.ps1 -Trx $trx -ExitCode $codes -Dll tests/BeagleTerm.Tests/bin/Debug/net10.0/BeagleTerm.Tests.dll -Results $results
+          exit $LASTEXITCODE
+
+      # The merge queue looks for this step by its name (merge-batch.py, RETRIED_STEP) and records what it says as flakes. Red when it
+      # cannot say every one, so none passes unheard.
+      - name: Tests that passed when run again
+        if: ${{ always() && steps.tests.outputs.flakes }}
+        run: ./scripts/ci/rerun-failed-tests.ps1 -Record -Expect ${{ steps.tests.outputs.flakes }} -Results "$env:GITHUB_WORKSPACE/test-results" -Job 'test shard ${{ matrix.shard }}'
 
       # Only what this job's own tests wrote: a job that ends in "Set up runner" (no room on the machine) skips the checkout that
       # empties the workspace, and always() alone then takes the results an earlier job left there (batch 150, 2026-12-25).
@@ -488,13 +499,16 @@ jobs:
   # unseen. It runs when the Windows job does, with that job's "rest of the suite" filter: never the gate's
   # tests, which prove the same on either system. What needs Windows, WSL or the SSH fixture skips here.
   # Measured 2026-12-20: 3m45s of tests (939 ran, 79 skipped), after 77 s of build.
-  # buildhost3, for its speed. A pull request must not wait on runners that may be offline (see fast-checks.yml,
-  # `frontend`), so windows-gate (dotnet) does not read this job.
+  # A merge batch runs it on GitHub-hosted Linux, so it waits for none of ours (2026-12-25, the same tests on both:
+  # 1311 passed and 87 skipped, 7m18s there and 6m50s on ours). `gh variable set MERGE_BATCH_LINUX --body own`
+  # sends it back. Everything else but a fork's pull request runs on buildhost3, for its speed. A pull request must
+  # not wait on runners that may be offline (see fast-checks.yml, `frontend`), so windows-gate (dotnet) does not
+  # read this job.
   test-linux-integration:
     needs: changes
     name: ${{ needs.changes.outputs.windows == 'true' && 'test (linux integration)' || 'test (linux integration, on the merge batch)' }}
     if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows == 'true'
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/merge-batch/') && vars.MERGE_BATCH_LINUX != 'own' && 'ubuntu-24.04' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
     defaults:
       run:
         shell: bash
@@ -516,8 +530,9 @@ jobs:
       # Not on a self-hosted Windows runner: actions/cache cannot save there (no gzip for its tar), so every
       # restore missed. Those runners keep NUGET_PACKAGES and the pnpm store in persistent folders instead
       # (the fleet's runner setup), and the hosted and Linux legs keep this cache.
+      # Nor on a merge batch's hosted machine: the 3.3 GB that our runners saved do not unpack there (another home path).
       - name: Cache NuGet packages
-        if: runner.environment == 'github-hosted' || runner.os != 'Windows'
+        if: runner.environment != 'github-hosted' || !startsWith(github.ref, 'refs/heads/merge-batch/')
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
@@ -534,14 +549,22 @@ jobs:
       - name: Run the rest of the suite
         id: tests
         timeout-minutes: 20
+        run: |
+          rc=0
+          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj -c Debug -p:SkipFrontend=true \
+            --filter "((Category!=Live&Category!=Perf)&(Category=SshIntegration|Category=Integration|FullyQualifiedName~.Integration.|FullyQualifiedName~.SessionServer.|FullyQualifiedName~.Acp.|FullyQualifiedName~.PowerShell.Git.|FullyQualifiedName~ExecuteAsync_AddsToHistory))|FullyQualifiedName~ServerDeploymentSqlitePackagingTests.EmbeddedLinuxLayout_ContainsManagedProviderAndNativeSqliteAsset" \
+            --blame-hang-timeout 4m --blame-hang-dump-type none \
+            --logger "trx;LogFileName=linux-integration-results.trx" \
+            --results-directory "$GITHUB_WORKSPACE/test-results" || rc=$?
+          # as in test-shard
+          pwsh -NoProfile -NonInteractive -File scripts/ci/rerun-failed-tests.ps1 -Trx "$GITHUB_WORKSPACE/test-results/linux-integration-results.trx" \
+            -ExitCode "$rc" -Dll tests/BeagleTerm.Tests/bin/Debug/net10.0/BeagleTerm.Tests.dll -Results "$GITHUB_WORKSPACE/test-results"
+
+      - name: Tests that passed when run again     # as in test-shard
+        if: ${{ always() && steps.tests.outputs.flakes }}
         run: >
-          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
-          -c Debug
-          -p:SkipFrontend=true
-          --filter "((Category!=Live&Category!=Perf)&(Category=SshIntegration|Category=Integration|FullyQualifiedName~.Integration.|FullyQualifiedName~.SessionServer.|FullyQualifiedName~.Acp.|FullyQualifiedName~.PowerShell.Git.|FullyQualifiedName~ExecuteAsync_AddsToHistory))|FullyQualifiedName~ServerDeploymentSqlitePackagingTests.EmbeddedLinuxLayout_ContainsManagedProviderAndNativeSqliteAsset"
-          --blame-hang-timeout 4m --blame-hang-dump-type none
-          --logger "trx;LogFileName=linux-integration-results.trx"
-          --results-directory ${{ github.workspace }}/test-results
+          pwsh -NoProfile -NonInteractive -File scripts/ci/rerun-failed-tests.ps1 -Record -Expect ${{ steps.tests.outputs.flakes }}
+          -Results "$GITHUB_WORKSPACE/test-results" -Job 'test (linux integration)'
 
       - name: Upload test results
         if: ${{ always() && steps.tests.outcome != 'skipped' }}     # as in test-shard

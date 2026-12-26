@@ -1,0 +1,125 @@
+// What a program asks its terminal while windows come and go (TerminalQuestions.cs): where is the cursor, what are you.
+//
+// A window that shows the terminal replies by itself. With none there nobody did: a window that attaches later is given the screen,
+// and a screen holds no question. PowerShell 7.7 waited ten seconds for the reply and then showed characters nobody had typed.
+//
+// The protection: the session server's own screen has the reply at the point of the question. It is written when no window is given the
+// question, and when the window that was given it leaves, is lost or attaches anew before it replied. The question is settled then, and the
+// window's own reply, when it still comes, is dropped: it names the output frame it answers.
+//
+// Safety: a question that no window will reply to has its reply (`nobody-there-means-answered`), and no question has two
+// (`no-reply-is-typed`).
+// Unprotected variants: variant `unprotected` leaves every question to a window (askNobody);
+// variant `twice` writes the late reply of the window too (attaches, painted, askWindow, leaves, replyDropped).
+//
+// Not modelled: a window that shows the terminal and never replies (the question waits for it, as before); a question more than two
+// seconds old when its window leaves, which gets no reply, as its program has stopped waiting (TerminalQuestionsTests); several windows
+// at once (one-reply); a live upgrade between a question and its reply.
+//
+// Driven without a pause point: the scenario is the window and the program, and says when the paint goes out. Nothing here is a
+// request the session server could refuse, so there are no refusals to try.
+model "unheard-question"
+fixture "a-program-that-asks"
+
+actor "daemon" role="daemon"
+actor "program" role="program"
+actor "window" role="window"
+
+machine "Window" {
+    state "Away" initial=#true terminal=#true observe="no window shows the terminal"
+    state "Painting" observe="a window has attached and was not given the screen yet"
+    state "Showing" terminal=#true observe="a window shows the terminal and is given what the program prints"
+    instance "w"
+    action "attaches" environment=#true description="a window attaches to the terminal" {
+        move from="Away" to="Painting"
+        roles "window"
+    }
+    action "painted" environment=#true description="the window is given the screen, and from here on the output" {
+        move from="Painting" to="Showing"
+        roles "daemon"
+    }
+    action "attachesAnew" environment=#true description="the window starts its terminal over: a reload, a reconnect" {
+        move from="Showing" to="Painting"
+        roles "window"
+        effect instance="q" from="Open" to="Answered"
+    }
+    action "leaves" environment=#true description="the window goes away" {
+        move from="Painting" to="Away"
+        move from="Showing" to="Away"
+        roles "window"
+        effect instance="q" from="Open" to="Answered"
+    }
+    action "lost" environment=#true description="the window's connection is dead, and the next output cannot be sent" {
+        move from="Showing" to="Away"
+        roles "daemon"
+        effect instance="q" from="Open" to="Answered"
+    }
+}
+
+machine "Question" {
+    state "Unasked" initial=#true terminal=#true observe="the program has not asked"
+    state "Open" terminal=#true observe="asked, and the program has read no reply"
+    state "Answered" terminal=#true observe="the program has read one reply"
+    state "TypedInto" terminal=#true observe="a second reply stands in front of the next command as text"
+    instance "q"
+    action "askNobody" environment=#true description="the program asks while no window is there: the session server replies" {
+        move from="Unasked" to="Answered"
+        roles "program"
+        requires "w is Away" bound=#true
+    }
+    action "askPainting" environment=#true description="the program asks before the window has the screen: the session server replies" {
+        move from="Unasked" to="Answered"
+        roles "program"
+        requires "w is Painting" bound=#true
+    }
+    action "askWindow" environment=#true description="the question goes to the window" {
+        move from="Unasked" to="Open"
+        roles "program"
+        requires "w is Showing" bound=#true
+        effect instance="r" from="None" to="Owes"
+    }
+}
+
+machine "Reply" {
+    state "None" initial=#true terminal=#true observe="no window was given the question"
+    state "Owes" terminal=#true observe="a window was given the question, and its reply has not come"
+    state "Handled" terminal=#true observe="its reply was written, or dropped"
+    instance "r"
+    action "replyWritten" environment=#true description="the window's reply comes while the question is open: written" {
+        move from="Owes" to="Handled"
+        roles "window"
+        requires "q is Open" bound=#true
+        effect instance="q" from="Open" to="Answered"
+    }
+    action "replyDropped" environment=#true description="the window's reply comes after the session server's: dropped" {
+        move from="Owes" to="Handled"
+        roles "window"
+        requires "q is Answered" bound=#true
+    }
+}
+
+invariant "nobody-there-means-answered" "w in (Away, Painting) => not (q is Open)"
+invariant "no-reply-is-typed" "not (q is TypedInto)"
+
+variant "unprotected" expect="nobody-there-means-answered" description="the session server never replies, as before" {
+    remove "Window.attachesAnew" "effect" instance="q" from="Open"
+    remove "Window.leaves" "effect" instance="q" from="Open"
+    remove "Window.lost" "effect" instance="q" from="Open"
+    change "Question.askNobody" {
+        description "the program asks while no window is there"
+    }
+    change "Question.askNobody" "move" from="Unasked" to="Open"
+    change "Question.askPainting" {
+        description "the program asks before the window has the screen"
+    }
+    change "Question.askPainting" "move" from="Unasked" to="Open"
+}
+
+variant "twice" expect="no-reply-is-typed" description="the late reply of a window is written although the session server has replied" {
+    change "Reply.replyDropped" {
+        description "the window's reply comes after the session server's: written all the same"
+    }
+    add "Reply.replyDropped" {
+        effect instance="q" from="Answered" to="TypedInto"
+    }
+}

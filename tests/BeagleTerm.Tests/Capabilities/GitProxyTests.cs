@@ -103,7 +103,7 @@ public sealed class GitProxyTests
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((name, route) => routes[name] = route);
 
-        Assert.Equal(57, routes.Count);
+        Assert.Equal(61, routes.Count);
         Assert.Contains("git:checkoutConflict", routes.Keys);
         Assert.Contains("git:dag", routes.Keys);
 

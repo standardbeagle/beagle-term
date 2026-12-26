@@ -44,6 +44,8 @@ independently:
   host can drop state a full reset ends (the daemon's OSC 7501 program-status records).
 - **Reflow on resize** — width changes clipped long lines and left wrapped ones broken at the old
   margin.
+- **A narrower width keeps the whole row** — a line that is clipped rather than reflowed (the alternate screen) keeps the
+  cells beyond the margin for `BufferLine.WholeText()`, until the row is drawn anew up to there. The line itself is cut as before.
 
 `EMULATOR-GAPS.md` in the fork lists what is still *not* implemented and the symptom each
 omission produces. Read it before debugging a rendering problem — most gaps fail silently.
@@ -84,6 +86,16 @@ a fix that disappears on the next sync and never reaches upstream.
   macOS sends to syslog when no debugger is attached: about 680 journal lines per test run of the host app. They now
   go to `XTermTrace.Sink` (new, `XTermTrace.cs`), null by default, in which case nothing is formatted. The daemon wires
   it to its log when `BEAGLE_XTERM_TRACE=1`. Covered by `tests/BeagleTerm.Tests/SessionServer/XTermTraceTests.cs`.
+
+- **A height change keeps the cursor's line** (2026-12-25). `TerminalBuffer.Resize` moves the screen within the lines as
+  xterm.js does (`ChangeHeight`). Made lower with a full scrollback, it cut the newest lines, the prompt among them; with
+  room left, and when made taller, the cursor came to stand on another line. The place saved with DECSC moves along, and
+  `Trimmed` is raised for lines the scrollback gave up. Covered by
+  `tests/BeagleTerm.Tests/SessionServer/TerminalHeightChangeTests.cs`.
+
+- **A wrap mark ends** (2026-12-25). A line feed to a row, and an erase of it, clear `IsWrapped`, as xterm.js does
+  (`Terminal.LineFeed`, `InputHandler.EraseInDisplay`, `EraseInLine`). The mark stayed, so a reflow joined two lines and moved
+  the cursor. Covered by `tests/BeagleTerm.Tests/SessionServer/PtyScreenStaleWrapTests.cs`.
 
 - **Bulk ASCII print path** (2026-10-16, performance). The emulator runs in the session daemon's
   PTY read loop, under the lock that orders delivery, so its speed capped live terminal throughput
@@ -248,6 +260,14 @@ a fix that disappears on the next sync and never reaches upstream.
   attach in the alternate screen leaves the receiver a main screen to return to. See
   EMULATOR-GAPS.md, "Nested alternate screens". Covered by
   `tests/BeagleTerm.Tests/SessionServer/TerminalAltScreenStackTests.cs`.
+
+- **`TerminalSerializer.SerializePastRows`** (2026-12-24, addition). The last rows of the normal screen, also under an
+  alternate one, as text and SGR alone: no links, marks, images, modes or cursor. `WriteLineCells` gained a `links` switch
+  for it; `Serialize` is unchanged. Covered by `tests/BeagleTerm.Tests/Shutdown/PastTextTests.cs`.
+
+- **ED 3 erases the scrollback** (2026-12-25, fix). `CSI 3 J`, which `clear` sends, blanked the screen and left the lines above
+  it. It now drops those lines (`TerminalBuffer.ClearScrollback`) and leaves the screen, as xterm does. `CircularList.TrimStart`
+  lets go of what it drops. Covered by `tests/BeagleTerm.Tests/Shutdown/PastTextTests.cs`.
 
 For the fork's `EMULATOR-GAPS.md`: none of these opens a gap; the insert fix closes a silent
 rendering defect that was not listed there (add it as fixed when porting).

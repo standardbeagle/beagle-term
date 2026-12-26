@@ -31,7 +31,8 @@ func noticeMCPTools() []mcpTool {
 				"kind: update (default; progress, results), answer (a direct reply to the user), action (the user " +
 				"must do something — add actions for it). A post with the same key replaces your earlier notice in " +
 				"place instead of stacking: give a status that changes a stable key. body is markdown (64 KB); for a " +
-				"full report page pass html (or html_file) instead, which opens in the viewer. To ask the user something " +
+				"report or design page pass html_file instead: it is shown in the notice itself, on the phone too, with the question's options " +
+				"beside it. To ask the user something " +
 				"and get the answer back, pass question: options they choose from (with your recommendation), or " +
 				"none, for their own words; they answer it in the window, in place, and wait_seconds waits for it " +
 				"(else call notice_wait; an answer you do not wait for comes to your mailbox); a plain question (no project, severity, category, summary, html or actions) " +
@@ -44,8 +45,8 @@ func noticeMCPTools() []mcpTool {
 				"title":     str("One line the queue shows (up to 200 characters)."),
 				"summary":   str("A one-line TL;DR (up to 200 characters) the rail and inbox show instead of the body. Default: the title."),
 				"body":      str("Markdown, up to 64 KB. Not with html."),
-				"html":      str("A whole HTML page (up to 1 MB), opened in the viewer. Not with body."),
-				"html_file": str("A path to an HTML file on this host, read and sent as html."),
+				"html":      str("A whole HTML page as text. Not with body. Prefer html_file."),
+				"html_file": str("A path to an HTML file on this host: a report or design page with its pictures, up to 16 MB (relative <img> files are put in; scripts and styles inline). Add question to ask over it."),
 				"kind":      {"type": "string", "enum": noticeKinds, "description": "update (default) | answer | action (the user must act)."},
 				"severity":  {"type": "string", "enum": noticeSeverities, "description": "info (default) | warning | error."},
 				"category":  str("<tool>.<kind>, lowercase, e.g. kw.verify or ci.build."),
@@ -53,6 +54,7 @@ func noticeMCPTools() []mcpTool {
 				"project":   str("A project key, name or path. Default: the project of your working directory."),
 				"scope":     {"type": "string", "enum": []string{"project", "host"}, "description": "project (default) | host: about this machine as a whole (its server, its disk), filed in the host's own queue. A host notice names no project."},
 				"demand":    {"type": "string", "enum": []string{"ambient", "outcome", "decide", "blocked"}, "description": "What it asks of the user, which decides where the window shows it: ambient (only in its queue and history), outcome (To review), decide or blocked (Needs you). Default: from kind."},
+				"terminal":  str(aboutTerminal),
 				"question": map[string]any{
 					"type": "object",
 					"description": "Makes it a question (kind action). {options: [{id, label, detail?, preview?, previewMarkdown?}] (up to 8; id like an " +
@@ -66,24 +68,26 @@ func noticeMCPTools() []mcpTool {
 					"type": "array",
 					"description": "Up to 8 buttons: [{id, label, effect}]. id: A-Z a-z 0-9 _ . - (64); label up to 80. " +
 						"effect: event (default; the press is reported to you only), open-panel:<id>, " +
-						"open-file:<path>[:<line>], command:<command line> (reported to you; the window never runs it). open-file is also opened in the viewer.",
+						"open-file:<path>[:<line>] (also opened in the viewer), open-terminal:<%N|process id|name> (the window also goes there), " +
+						"command:<command line> (reported to you; the window never runs it).",
 					"items": map[string]any{"type": "object"},
 				},
 			}),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				p := noticePost{Project: strArg(a, "project"), Kind: strArg(a, "kind"), Severity: strArg(a, "severity"),
 					Category: strArg(a, "category"), Key: strArg(a, "key"), Title: strArg(a, "title"),
-					Summary: strArg(a, "summary"), Scope: strArg(a, "scope"), Demand: strArg(a, "demand"),
+					Summary: strArg(a, "summary"), Scope: strArg(a, "scope"), Demand: strArg(a, "demand"), Terminal: strArg(a, "terminal"),
 					Body: strArg(a, "body"), HTML: strArg(a, "html")}
+				note := ""
 				if f := strArg(a, "html_file"); f != "" {
 					if p.HTML != "" {
 						return "", errors.New("pass html or html_file, not both")
 					}
-					b, err := readBounded(os.ReadFile, f, noticeMaxHTML)
+					html, missing, err := readPage(os.ReadFile, f)
 					if err != nil {
 						return "", err
 					}
-					p.HTML = string(b)
+					p.HTML, note = html, missingNote(missing)
 				}
 				raw, ok, err := objArg(a, "actions")
 				if err != nil {
@@ -124,10 +128,11 @@ func noticeMCPTools() []mcpTool {
 					}
 				}
 				if wait <= 0 {
-					return noticeCall(s, a, "notice.post", params)
+					reply, err := noticeCall(s, a, "notice.post", params)
+					return withNote(reply, note, err)
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
-					posted, err := c.Call("notice.post", params)
+					posted, err := callWithPage(c, "notice.post", params)
 					if err != nil {
 						return "", errors.New(noticeRefusalText(err))
 					}
@@ -141,7 +146,7 @@ func noticeMCPTools() []mcpTool {
 					if err != nil {
 						return "", err
 					}
-					return fmt.Sprintf(`{"posted":%s,"answer":%s}`, posted, answer), nil
+					return withNote(fmt.Sprintf(`{"posted":%s,"answer":%s}`, withTerminalNote(params, posted), answer), note, nil)
 				})
 			},
 		},
@@ -214,6 +219,24 @@ func noticeMCPTools() []mcpTool {
 				return listed, err
 			},
 		},
+		{
+			Name: "notice_takeover",
+			Description: "You go on with the work of an agent that ENDED, in another conversation: ask the user whether you get " +
+				"its open questions, the answers it has not read and its messages, instead of asking them again. The user sees one " +
+				"card that names you both, and decides; nothing is yours before. A message in your mailbox says how it ended. " +
+				"An agent that was resumed gets them by itself: do not call this for your own conversation. " +
+				"Returns {asked, noticeId, title, hint}.",
+			InputSchema: schema(map[string]map[string]any{
+				"id": str("The id of any one question that agent asked (notice_list)."),
+			}, "id"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				id := strArg(a, "id")
+				if id == "" {
+					return "", errors.New("id is required")
+				}
+				return noticeCall(s, a, "notice.takeOver", map[string]any{"id": id})
+			},
+		},
 	}
 }
 
@@ -235,12 +258,47 @@ func allEnded(listed string) bool {
 
 func noticeCall(s *mcpServer, a map[string]any, method string, params map[string]any) (string, error) {
 	return s.withClient(a, func(c *Client) (string, error) {
-		r, err := c.Call(method, params)
+		r, err := callWithPage(c, method, params)
 		if err != nil {
 			return "", errors.New(noticeRefusalText(err))
 		}
-		return string(r), nil
+		return withTerminalNote(params, r), nil
 	})
+}
+
+// aboutTerminal describes the terminal argument of every tool that posts something for the user.
+const aboutTerminal = "The terminal this is about, when it is not yours: %N, a process id or a name. \"Go to terminal\" then goes there " +
+	"and says its name. Name it whenever you ask the user to do something in another terminal. One that does not run is an error."
+
+// terminalTooOld is said when a daemon took a post and not the terminal it is about: an older one ignores the field.
+const terminalTooOld = "the session server is older than \"terminal\": this was posted, but \"Go to terminal\" leads to YOUR terminal. " +
+	"Say in the text which terminal you mean."
+
+// terminalNotTaken reports whether params named a terminal and the record the daemon answered with has none.
+func terminalNotTaken(params map[string]any, reply []byte) bool {
+	if name, _ := params["terminal"].(string); name == "" {
+		return false
+	}
+	type record struct {
+		Terminal json.RawMessage `json:"terminal"`
+	}
+	var r struct{ Notice, Surface record }
+	if json.Unmarshal(reply, &r) != nil {
+		return false
+	}
+	taken := func(x record) bool { return len(x.Terminal) > 0 && string(x.Terminal) != "null" }
+	return !taken(r.Notice) && !taken(r.Surface)
+}
+
+// withTerminalNote adds the note to a tool's reply, for an author who sees nothing else.
+func withTerminalNote(params map[string]any, reply []byte) string {
+	var m map[string]json.RawMessage
+	if !terminalNotTaken(params, reply) || json.Unmarshal(reply, &m) != nil {
+		return string(reply)
+	}
+	m["warning"], _ = json.Marshal(terminalTooOld)
+	out, _ := json.Marshal(m)
+	return string(out)
 }
 
 // answerComesHint is where an answer goes when the asker does not wait (AnswerMail.ComesHint in the daemon).

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.Layout;
 using BeagleTerm.Store;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.App.Handlers;
 
@@ -190,7 +191,7 @@ internal sealed class LayoutHandler : IMessageHandler
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[LayoutHandler] {method} failed: {ex}");
-            _sender.ReplyError(method, ids, LayoutWriteFailed);
+            _sender.ReplyError(method, ids, WhyNotSaved(ex));
         }
     }
 
@@ -237,6 +238,29 @@ internal sealed class LayoutHandler : IMessageHandler
     internal const string LayoutWriteFailed = "The desktop layout could not be saved";
 
     /// <summary>
+    /// Why a write did not land, in this app's own words. The owner's refusal names its reason with a fixed word; its text
+    /// is written for the log, may be another computer's, and is never shown. Any other fault is <see cref="LayoutWriteFailed"/>.
+    /// </summary>
+    internal static string WhyNotSaved(Exception ex)
+    {
+        if (ex is not DesktopHostException { Refusal: { Code: JsonRpcProtocol.InvalidParams } refusal } refused) return LayoutWriteFailed;
+        return refused.Reason switch
+        {
+            "too-long" => (refusal.Data is { } data ? Str(data, "field") : null) switch
+            {
+                "args" or "command" => "The command line is too long to keep",
+                "name" => "The name is too long to keep",
+                "cwd" => "The folder's path is too long to keep",
+                _ => "Part of it is too long to keep",
+            },
+            "too-large" => "It holds more than can be kept with a desktop",
+            "desktop-full" => "The desktop is full",
+            "too-many-desktops" => "There are too many desktops",
+            _ => "The session server that keeps this desktop refused it",
+        };
+    }
+
+    /// <summary>
     /// Layout work runs OFF the transport read thread, one item at a time and in arrival order for each host.
     ///
     /// <para>
@@ -281,7 +305,7 @@ internal sealed class LayoutHandler : IMessageHandler
                 if (ids.CorrelationId is not null)
                     if (ex is DesktopHostException { Away: { } host })
                         ReplyScope.ForMethod(_sender, method, ids).Error(LayoutWriteFailed, BridgeRequestPipeline.Unreachable, new Dictionary<string, object?> { ["host"] = host });
-                    else _sender.ReplyError(method, ids, LayoutWriteFailed);
+                    else _sender.ReplyError(method, ids, WhyNotSaved(ex));
                 return;
             }
             if (ids.CorrelationId is not null) _sender.Reply(method, ids, new Dictionary<string, object?>());
@@ -801,7 +825,7 @@ internal sealed class LayoutHandler : IMessageHandler
     private Task HandleForgetAttachment(JsonElement p)
     {
         var id = Str(p, "id");
-        return id is not null ? _layout.ForgetAttachmentAsync(id) : Task.CompletedTask;
+        return id is not null ? _layout.ForgetAttachmentAsync(id, continued: Str(p, "reason") == "continued") : Task.CompletedTask;
     }
 
     // -- Other hosts ------------------------------------------------------------

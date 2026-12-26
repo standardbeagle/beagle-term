@@ -6,7 +6,7 @@
 //
 // Not modelled: what host-connection.kdl does not model, and Reconnect now during a connect.
 //
-// Unprotected (unprotected/host-connection-ssh.kdl), the end of the 30 attempts is the end, as for host-connection.kdl: statewalk
+// Unprotected, the end of the 30 attempts is the end, as for host-connection.kdl: statewalk
 // check finds linkLost, rampEnds.
 model "host-connection-ssh"
 fixture "ssh-host-connected"
@@ -241,3 +241,13 @@ machine "Pane" {
 invariant "needed-is-never-dropped" "pane is Needed => not (host is LeftAlone)"
 invariant "unattended-only-attaches" "host in (Away, AwayNoServer, NeedsSetup) => host.may == 'attach-only'"
 invariant "waiting-contacts-nothing" "host in (NeedsUser, Failed, Stopped, Disconnected, LeftAlone) => host.may == 'nothing'"
+
+variant "unprotected" expect="needed-is-never-dropped" description="the end of the ramp is the end, needed or not" {
+    remove "Host.rampEnds" "move" from="Reconnecting"
+    add "Host.rampEnds" {
+        move from="Reconnecting" to="LeftAlone" {
+            set "may" "'nothing'"
+        }
+    }
+    remove "Host.rampEnds" "requires" from="pane is Needed"
+}

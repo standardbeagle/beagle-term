@@ -4,7 +4,7 @@
 // The protection: just before the terminal goes on record the start asks once more whether its project is paused, under the lock that
 // takes a pause. If it is, the item goes back to the queue.
 //
-// Safety: `nothing-starts-after-a-confirmed-pause`. Without the protection (unprotected/backlog-pause.kdl) statewalk check finds:
+// Safety: `nothing-starts-after-a-confirmed-pause`. Without the protection (variant `unprotected`) statewalk check finds:
 // take, pause, startAnyway. An agent that was running when the pause came runs on, on purpose.
 // Checked only: BacklogServiceTests forces the order by pausing while the capacity provider or the tracker holds its answer.
 model "backlog-pause"
@@ -53,3 +53,14 @@ machine "Item" {
 }
 
 invariant "nothing-starts-after-a-confirmed-pause" "count(Item, StartedPaused) == 0"
+
+variant "unprotected" expect="nothing-starts-after-a-confirmed-pause" description="a start asks about the pause only when it takes the item" {
+    remove "Item.putBack"
+    add "Item" {
+        action "startAnyway" description="the pause was looked at only when the item was taken" {
+            move from="Starting" to="StartedPaused"
+            roles "daemon"
+            requires "s is On" bound=#true
+        }
+    }
+}

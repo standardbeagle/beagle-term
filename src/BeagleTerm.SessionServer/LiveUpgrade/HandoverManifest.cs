@@ -56,6 +56,9 @@ internal sealed record HandoverManifest
     /// <summary>The surfaces (and the user's acts queued on them) of every terminal and pipes process handed over.</summary>
     public List<HandedSurfaceOwner>? Surfaces { get; init; }
 
+    /// <summary>A window showed the donor's surfaces, and will subscribe here. False from an older donor.</summary>
+    public bool SurfaceWindow { get; init; }
+
     /// <summary>What each tile was started as (<see cref="TileStarts"/>), so that a window which asks the successor does not start it again.</summary>
     public List<HandedStart>? Starts { get; init; }
 
@@ -389,6 +392,25 @@ internal sealed record HandedPipeState
     public string? ClaudeCwd { get; init; }
     /// <summary>The ring is mirrored into a transcript file (kind <c>pipes</c>, keyed by the process id).</summary>
     public bool TranscriptBound { get; init; }
+    /// <summary>The partial line a /claude chat's prompt queue holds (base64); null when it was not said (an older donor).</summary>
+    public string? WatcherTail { get; init; }
+    public bool WatcherDiscarding { get; init; }
+    /// <summary>The names of the secrets whose values were replaced in its output: it is not read on before they can be again.</summary>
+    public List<string>? Secrets { get; init; }
+    /// <summary>
+    /// The state above stands for the stream up to here. What is read before it goes to the ring and the transcript only.
+    /// Zero, or behind what was read, when a server has caught up. A crash note leaves it out: its own offset says it.
+    /// </summary>
+    public long ReadThrough { get; init; }
+
+    // ---- What a crash recovery found out from the transcript (SessionServer.CrashRecovery): never on a wire ----
+
+    /// <summary>The first chunk of <see cref="Ring"/> the state above does not know: its readers are given it, and what follows, first.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public int? Unread { get; init; }
+    /// <summary>The state does not fit the stream any more: its readers begin at the next line.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public bool AtUnknownPlace { get; init; }
+    /// <summary>Output in front of what is read next that neither the transcript has nor will be read.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public long LeftOut { get; init; }
 }
 
 /// <summary>One owner's surfaces and the user's acts queued on them, as a live upgrade carries them.</summary>
@@ -396,6 +418,9 @@ internal sealed record HandedSurfaceOwner(string OwnerProcessId, List<Surfaces.S
 {
     /// <summary>Masked values whose act was heard as mail and no wait has returned yet. Null from an older donor.</summary>
     public List<Surfaces.HeldValue>? Values { get; init; }
+
+    /// <summary>Waits for ticked rows that have ended, for a program that has not heard yet. Null from an older donor.</summary>
+    public List<Surfaces.SurfaceStore.EndedPick>? EndedPicks { get; init; }
 }
 
 /// <summary>

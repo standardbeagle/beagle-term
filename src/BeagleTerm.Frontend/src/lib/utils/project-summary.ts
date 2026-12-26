@@ -195,6 +195,7 @@ export function mergeProjects(hosts: ProjectSummaryHost[]): ProjectView[] {
       const tag = { hostKey: host.hostKey, hostLabel: host.label };
       const prior = byKey.get(key);
       const part = { ...tag, summary: p };
+      const heldBy = host.summary?.promptsShown ? [] : [tag];
       const recent = p.checks.recent.map((r) => ({ ...r, ...tag }));
       const trends = p.checks.trends.map((t) => ({ ...t, ...tag }));
       const flaky = p.checks.flaky.map((f) => ({ ...f, ...tag }));
@@ -203,7 +204,7 @@ export function mergeProjects(hosts: ProjectSummaryHost[]): ProjectView[] {
           key, name: p.name, kind: p.kind, state: p.state, parts: [part], timing: p.timing, counts: p.counts, resources: p.resources,
           terminals: p.terminals.map((t) => ({ ...t, ...tag })), checks: { recent, trends, flaky },
           features: p.features.map((f) => ({ ...f, ...tag })), turns: p.turns.map((t) => ({ ...t, ...tag })),
-          promptsShown: host.summary?.promptsShown ?? false
+          promptsHeldBy: heldBy
         });
         continue;
       }
@@ -238,7 +239,7 @@ export function mergeProjects(hosts: ProjectSummaryHost[]): ProjectView[] {
           trends: [...prior.checks.trends, ...trends],
           flaky: [...prior.checks.flaky, ...flaky].sort((a, b) => b.failures - a.failures)
         },
-        promptsShown: prior.promptsShown && (host.summary?.promptsShown ?? false)
+        promptsHeldBy: [...prior.promptsHeldBy, ...heldBy]
       });
     }
   }
@@ -308,6 +309,16 @@ export interface SharedNoticeRead {
 export function countsWithSharedRead(view: Pick<ProjectView, 'key' | 'counts' | 'parts'>, shared: SharedNoticeRead): ProjectCounts {
   if (view.parts.length === 0 || !view.parts.every((p) => shared.listed(p.hostKey))) return view.counts;
   return { ...view.counts, unreadNotices: shared.unreadCount(view.key) };
+}
+
+/** The view with the parts of `hostKeys` only, its sums and lists made again from those; null when none of them has a part. */
+export function onlyHosts(view: ProjectView, hostKeys: string[]): ProjectView | null {
+  const kept = view.parts.filter((p) => hostKeys.includes(p.hostKey));
+  if (kept.length === view.parts.length) return view;
+  const held = new Set(view.promptsHeldBy.map((h) => h.hostKey));
+  return mergeProjects(kept.map((p) => ({
+    hostKey: p.hostKey, label: p.hostLabel, kind: '', error: null, summary: { at: 0, daemonInstanceId: '', detail: true, promptsShown: !held.has(p.hostKey), projects: [p.summary] }
+  })))[0] ?? null;
 }
 
 /** The compact badges of a mini row, in priority order: what needs you, then what runs, then what there is. */

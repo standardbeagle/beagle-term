@@ -1,0 +1,128 @@
+// An update of an SSH host's session server that sends only the files the host does not have (ChangedFilesUpload, called by
+// WorkspaceConnection). The host hashes what its install holds, the app sends the rest, and the host puts the new version
+// together in a folder beside the install: from what was sent, and from copies of installed files. Whatever is off, the
+// whole archive is sent instead.
+//
+// Safety: a folder waits for the swap only when it holds the whole version (`only-a-whole-version-waits-for-the-swap`), so
+// the install is always the old version or the new one, never a mixture. What makes a mixture is an installed file that
+// changes after the host hashed it. Unprotected the folder is taken as it was put together, and statewalk check finds: the
+// files are compared, one changes, the rest is sent and put together, and a mixture waits for the swap.
+//
+// A line that is cut can end every step before the swap. The next connect empties the folder and begins again.
+//
+// Not here: the swap itself, two renames with a way back, and a server that is running meanwhile (StagedDeploy.SwapScript);
+// two apps at once (the deploy lock); a line cut in the swap, whose script goes on alone on the host.
+//
+// Checked only: ChangedFilesUploadTests runs the scripts in a real shell, with a file changed after it was hashed and an
+// archive cut short.
+model "changed-files-upload"
+
+actor "app" role="app"
+actor "host" role="host"
+
+machine "Update" {
+    state "Comparing" initial=#true observe="the host is asked which contents its install holds"
+    state "SendingChanged" observe="the files it lacks are on their way"
+    state "Assembled" observe="the folder beside the install is filled, from what was sent and from the install"
+    state "SendingAll" observe="the whole archive is on its way"
+    state "Waiting" observe="the new version waits beside the install for the swap"
+    state "Cut" observe="the line is gone; the install is the old one"
+    state "Swapped" terminal=#true observe="the install is the new version"
+    instance "update"
+
+    action "sendChanged" description="the host has most of the files" {
+        move from="Comparing" to="SendingChanged"
+        roles "app"
+        requires "files is AsHashed"
+    }
+    action "sendAll" description="the host has too little, or could not say" {
+        move from="Comparing" to="SendingAll"
+        roles "app"
+    }
+    action "assemble" description="every installed file is still what was hashed" {
+        move from="SendingChanged" to="Assembled"
+        roles "host"
+        requires "files is AsHashed"
+        effect instance="folder" from="Empty" to="Whole"
+    }
+    action "assembleMixture" environment=#true description="an installed file is no longer what was hashed" {
+        move from="SendingChanged" to="Assembled"
+        roles "host"
+        requires "files is Changed"
+        effect instance="folder" from="Empty" to="Mixture"
+    }
+    action "prove" description="the hash of every file in the folder adds up to the version" {
+        move from="Assembled" to="Waiting"
+        roles "host"
+        requires "folder is Whole"
+    }
+    action "refuse" description="the hashes do not add up to the version, or a file could not be copied: empty the folder" {
+        move from="Assembled" to="SendingAll"
+        roles "host"
+        requires "folder is Mixture"
+        effect instance="folder" from="Mixture" to="Empty"
+    }
+    action "unpackAll" description="the whole archive is unpacked into the folder" {
+        move from="SendingAll" to="Waiting"
+        roles "host"
+        effect instance="folder" from="Empty" to="Whole"
+    }
+    action "swap" description="rename the install aside and the folder into its place" {
+        move from="Waiting" to="Swapped"
+        roles "host"
+        requires "folder is Whole"
+    }
+    action "cut" environment=#true description="the line is cut" {
+        move from="Comparing" to="Cut"
+        move from="SendingChanged" to="Cut"
+        move from="Assembled" to="Cut"
+        move from="SendingAll" to="Cut"
+        move from="Waiting" to="Cut"
+        roles "host"
+    }
+    action "connectAgain" description="the next connect; the folder is new and empty" {
+        move from="Cut" to="Comparing"
+        roles "app"
+        requires "folder is Empty"
+    }
+}
+
+machine "Folder" {
+    state "Empty" initial=#true observe="nothing was put together yet"
+    state "Whole" terminal=#true observe="exactly the files of the new version"
+    state "Mixture" observe="some file is not the new version's"
+    instance "folder"
+
+    action "sweep" description="the next connect removes what a cut one left" {
+        move from="Whole" to="Empty"
+        move from="Mixture" to="Empty"
+        roles "host"
+        requires "update is Cut"
+    }
+}
+
+machine "InstalledFiles" {
+    state "AsHashed" initial=#true terminal=#true observe="what the host said it has"
+    state "Changed" terminal=#true observe="a file that was to be copied is gone or different"
+    instance "files"
+
+    action "change" environment=#true description="somebody writes to an installed file" {
+        move from="AsHashed" to="Changed"
+        roles "host"
+        requires "update is SendingChanged"
+    }
+    action "hashAgain" description="the next connect hashes what is there now" {
+        move from="Changed" to="AsHashed"
+        roles "host"
+        requires "update is Comparing"
+    }
+}
+
+invariant "only-a-whole-version-waits-for-the-swap" "folder is Whole or not (update in (Waiting, Swapped))"
+
+variant "unprotected" expect="only-a-whole-version-waits-for-the-swap" description="the folder waits for the swap as it was put together" {
+    change "Update.prove" {
+        description "the folder is taken as it was put together"
+    }
+    remove "Update.prove" "requires" from="folder is Whole"
+}

@@ -8,8 +8,9 @@
    * action shows the exact line first and, when the user agrees, types it into the owner's
    * terminal WITHOUT pressing Enter — the user still decides whether it runs.
    */
-  import { getContext, untrack } from 'svelte';
+  import { getContext, untrack, type Snippet } from 'svelte';
   import { surfaces, type Surface, type SurfaceAction } from '$lib/stores/surfaces.svelte';
+  import { saysWhetherSent } from '$lib/stores/given-list.svelte';
   import { formAnswer, OWN_WORDS, OWN_WORDS_ALONE, takesOwnWords } from '$lib/utils/post-answer';
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
   import { copyClickedCode } from '$lib/utils/markdown-actions';
@@ -22,11 +23,15 @@
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { terminalLabel } from '$lib/utils/terminal-label';
   import ActRow from '$lib/components/posts/ActRow.svelte';
+  import SurfaceButtons from './SurfaceButtons.svelte';
   import SurfaceChart from './SurfaceChart.svelte';
   import { commandForm } from '$lib/stores/command-form.svelte';
-  import SurfaceFrame from './SurfaceFrame.svelte';
+  import PageReader from './PageReader.svelte';
+  import { pages, parsePageRef, type PageProgress } from '$lib/stores/pages';
+  import { tryRequest } from '$lib/stores/rpc';
   import { nativeAppFor, type SurfaceAppComponent } from './surface-apps';
-  import { readRows, ROW_STATUSES, type RowStatus } from './surface-table';
+  import { ROW_STATUSES, type RowStatus } from './surface-table';
+  import SurfaceTable from './SurfaceTable.svelte';
 
   interface Props {
     surface: Surface;
@@ -35,47 +40,29 @@
     /** An archived review: shown as it was asked, answering nothing (no close, no actions, no app). */
     readOnly?: boolean;
     /**
-     * Drawn inside a container that supplies its own header and scrolling (the interview popup):
+     * Drawn inside a container that supplies its own header and scrolling (the window's panel):
      * no header row, no border, and the body is not height-capped.
      */
     bare?: boolean;
-    /**
-     * Drawn in a box whose height is fixed from outside (the agent carousel): the card shrinks to it and a frame
-     * takes what is left, scrolling inside itself — no scroller of the card's own.
-     */
-    fit?: boolean;
     /**
      * The whole of a pane's tab, or of a panel of its own (PaneTabs, PanelHost): no header — the tab carries its
      * title, its state and its × — and the body, a page included, fills the box to its every edge.
      */
     fill?: boolean;
+    /** The holder draws the card's buttons in a row of its own (`offered`, `press`), so none are drawn here. */
+    ownRow?: boolean;
+    /** Told the first heading of the page it shows. */
+    onheading?: (heading: string | null) => void;
   }
 
-  let { surface, compact = false, readOnly = false, bare = false, fit = false, fill = false }: Props = $props();
+  let { surface, compact = false, readOnly = false, bare = false, fill = false, ownRow = true, onheading }: Props = $props();
   // The viewer a path target opens in. Absent where no overlay manager is mounted (a unit test).
   const overlays = getContext<OverlayManager | undefined>(OVERLAY_MANAGER_KEY);
-  let root = $state<HTMLElement | null>(null);
-  let flash = $state(false);
-
-  // "Review" in the Inbox: open this card, bring it into view and mark it for a moment.
-  // The request lives in the store, so a card mounted after it (its desktop was behind) answers it.
-  $effect(() => {
-    const request = surfaces.focusRequest;
-    if (readOnly || !request || !root || request.key !== `${surface.ownerProcessId}\u001f${surface.id}`) return;
-    untrack(() => {
-      expanded = true;
-      surfaces.clearFocus(request.at);
-      root?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      flash = true;
-    });
-    const timer = setTimeout(() => (flash = false), 1600);
-    return () => clearTimeout(timer);
-  });
-
   // A pinned note starts collapsed to its first line; a page (a frame) can be folded to its header too, giving
   // the terminal under it the room.
   let expanded = $state(untrack(() => !compact));
   const collapsible = $derived(compact || (surface.kind === 'frame' && !readOnly));
+  let root = $state<HTMLElement | null>(null);
   let busy = $state(false);
   let error = $state<string | null>(null);
   let proposed = $state<SurfaceAction | null>(null);
@@ -108,6 +95,18 @@
   });
 
   const closed = $derived(surface.state === 'closed');
+  /** A page to read: the frame's own, or the report an interview is about. The page a native app sends for older windows is not one. */
+  const drawnNative = $derived(!!nativeApp && !nativeFailed);
+  const showsPage = $derived(surface.kind === 'frame' && !askedQuestions.length && (!drawnNative || surface.data.report === true));
+  const pageHtml = $derived(typeof surface.data.html === 'string' ? surface.data.html : null);
+  const pageRef = $derived(parsePageRef(surface.data.page));
+  const loadPage = (onProgress: PageProgress) => pages.load(pageRef!, surface.sessionManagerId, tryRequest, onProgress);
+
+  async function savePage(html: string, name: string) {
+    const [{ saveToComputer }, { notificationStore }] = await Promise.all([import('$lib/utils/save-local'), import('$lib/stores/notifications.svelte')]);
+    const where = await saveToComputer({ text: html, name });
+    if (where) notificationStore.showToast('Saved to this computer', where, 'success');
+  }
   /** The user answered it, and its emitter has not posted it again: it takes no second answer. */
   const answered = $derived(surface.review?.state === 'submitted');
   /** Pressed and sent from here: shown at once, and for good on a host whose server does not keep it. Until the surface is posted again. */
@@ -132,6 +131,8 @@
   const settled = $derived(chosen !== null && !changing);
   const actions = $derived(closed || readOnly ? []
     : surface.actions.filter((a) => !answered || chosen !== null || a.effect.type !== 'event'));
+  /** The buttons to draw now: the one that sends only the user's words, once there are some. */
+  const buttons = $derived(actions.filter((a) => a.id !== OWN_WORDS_ALONE || !takesOwnWords(surface) || String(formValues[OWN_WORDS] ?? '').trim()));
   const mark = $derived(sending ?? (settled ? chosen : null));
   // The daemon keeps it: what this card remembers would outlast it when the terminal asks again.
   $effect(() => {
@@ -151,16 +152,6 @@
   const md = $derived(typeof surface.data.markdown === 'string' ? surface.data.markdown : '');
   const html = $derived(markdownRenderer.renderSurface && md ? markdownRenderer.renderSurface(md) : null);
   const firstLine = $derived(md.split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '') ?? '');
-
-  // A table row is either a plain record of cells, or — what a published widget always sends — the
-  // typed form {id?, status?, cells}. `tableRows` reads both into one shape.
-  type Column = { key: string; label: string; align?: 'left' | 'right' | 'center' };
-  const tableRows = $derived(readRows(surface.data.rows));
-  const columns = $derived<Column[]>(
-    Array.isArray(surface.data.columns)
-      ? (surface.data.columns as Array<Column | string>).map((c) => (typeof c === 'string' ? { key: c, label: c } : c))
-      : tableRows.length ? Object.keys(tableRows[0].cells).map((k) => ({ key: k, label: k })) : []
-  );
 
   type Item = { id?: string; label?: string; detail?: string; badge?: string; status?: string };
   const items = $derived<Item[]>(Array.isArray(surface.data.items) ? (surface.data.items as Item[]).slice(0, 500) : []);
@@ -194,14 +185,50 @@
     return typeof v === 'string' && (ROW_STATUSES as readonly string[]).includes(v) ? (v as RowStatus) : null;
   }
 
-  function cell(v: unknown): string {
-    if (v === null || v === undefined) return '';
-    return typeof v === 'object' ? JSON.stringify(v) : String(v);
-  }
-
   const sessionOnHost = () => hostLinks.managerOn(hostKeyOfRoute(surface.sessionManagerId) ?? '');
 
-  async function press(action: SurfaceAction) {
+  const goThereLabel = $derived(surface.terminal ? `Go to ${processActivity.nameOf(surface.terminal.processId)?.name ?? surface.terminal.name}` : '');
+
+  /** To the terminal it is about. Imported where it is used, as below: the card does not pull the desktop store in. */
+  async function goThere() {
+    if (!surface.terminal) return;
+    try {
+      const { goToTerminal } = await import('$lib/utils/post-owner');
+      error = await goToTerminal(surface.terminal);
+    } catch {
+      error = 'The button could not be carried out.';
+    }
+  }
+
+  export function offered(): SurfaceAction[] {
+    return buttons;
+  }
+
+  /** The buttons of what the window draws itself, for the holder's row. */
+  let nativeActs = $state.raw<Snippet | null>(null);
+  export function appActs(): Snippet | null {
+    return nativeActs;
+  }
+
+  export function pressing(): boolean {
+    return busy;
+  }
+
+  /** The button that was pressed, on its way or answered with. */
+  export function marked(): string | null {
+    return mark;
+  }
+
+  export function isSettled(): boolean {
+    return settled;
+  }
+
+  /** Changing the answer that was given: null where there is none to change. */
+  export function change(): { on: boolean; toggle: () => void } | null {
+    return chosen === null || answered || busy || !buttons.length ? null : { on: changing, toggle: () => (changing = !changing) };
+  }
+
+  export async function press(action: SurfaceAction): Promise<void> {
     if (closed || busy) return;
     error = null;
     if (action.effect.type === 'open') {
@@ -235,7 +262,7 @@
       return;
     }
     if (settled) return;
-    const values = surface.kind === 'form' ? formAnswer(surface, action.id, formValues) : undefined;
+    const values = surface.kind === 'form' || (surface.kind === 'frame' && fields.length) ? formAnswer(surface, action.id, formValues) : undefined;
     const of = version;
     const question = asked;
     busy = true;
@@ -245,7 +272,9 @@
     sending = null;
     if (!root?.isConnected) return;
     if (refused) {
-      error = `${question === asked ? 'Not sent' : 'Your answer to the page before this one was not sent'} to ${sentTo}. ${refused}`;
+      error = saysWhetherSent(refused)
+        ? `${question === asked ? '' : 'About your answer to the page before this one: '}${refused}`
+        : `${question === asked ? 'Not sent' : 'Your answer to the page before this one was not sent'} to ${sentTo}. ${refused}`;
       return;
     }
     if (question !== asked) return;
@@ -281,7 +310,30 @@
   }
 </script>
 
-<section class="surface" class:flash class:bare class:fit class:pane-fill={fill} data-kind={surface.kind} data-state={surface.state}
+{#snippet formFields()}
+  <form class="fields" onsubmit={(e) => e.preventDefault()}>
+    {#each fields as f (f.name)}
+      <label>
+        <span>{f.label ?? f.name}</span>
+        {#if f.type === 'textarea'}
+          <textarea rows="3" bind:value={formValues[f.name]} disabled={closed || answered || settled}></textarea>
+        {:else if f.type === 'select'}
+          <select bind:value={formValues[f.name]} disabled={closed || answered || settled}>
+            {#each f.options ?? [] as o (o)}<option value={o}>{o}</option>{/each}
+          </select>
+        {:else if f.type === 'checkbox'}
+          <input type="checkbox" bind:checked={formValues[f.name] as boolean} disabled={closed || answered || settled} />
+        {:else if f.type === 'number'}
+          <input type="number" bind:value={formValues[f.name]} disabled={closed || answered || settled} />
+        {:else}
+          <input type="text" bind:value={formValues[f.name]} disabled={closed || answered || settled} />
+        {/if}
+      </label>
+    {/each}
+  </form>
+{/snippet}
+
+<section class="surface" class:bare class:pane-fill={fill} data-kind={surface.kind} data-state={surface.state}
   data-testid={readOnly ? `archived-surface-${surface.id}` : `surface-${surface.id}`}
   data-session-manager-id={surface.sessionManagerId} aria-label={surface.title ?? surface.id} bind:this={root}>
   {#if !bare && !fill}
@@ -301,7 +353,7 @@
   {/if}
 
   {#if expanded}
-    <div class="body" class:app={!!nativeApp && !nativeFailed} class:page={surface.kind === 'frame' && !readOnly && !(nativeApp && !nativeFailed)}>
+    <div class="body" class:app={drawnNative} class:sheet={surface.kind === 'table'} class:page={showsPage && !drawnNative} class:with-report={showsPage && drawnNative}>
       {#if surface.kind === 'markdown' || (surface.kind === 'form' && md)}
         {#if html}
           <!-- Sanitized by renderSurfaceMarkdown: raw HTML escaped, forms, frames and images removed. -->
@@ -313,24 +365,7 @@
       {/if}
 
       {#if surface.kind === 'table'}
-        <div class="table-wrap">
-          <table>
-            <thead><tr>{#each columns as c (c.key)}<th style:text-align={c.align}>{c.label}</th>{/each}</tr></thead>
-            <tbody>
-              <!-- Keyed by the row's own id when it has one: a republish moves and updates rows in place. -->
-              {#each tableRows as row (row.key)}
-                <tr data-status={row.status} data-row-id={row.id}>
-                  {#each columns as c, ci (c.key)}
-                    <td style:text-align={c.align}>
-                      {#if ci === 0 && row.status}<span class="status-dot" role="img" title={row.status} aria-label={row.status}></span>{/if}
-                      {cell(row.cells[c.key])}
-                    </td>
-                  {/each}
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
+        <SurfaceTable {surface} {readOnly} />
         {#if caption}<div class="detail caption">{caption}</div>{/if}
       {:else if surface.kind === 'list'}
         <ul class="items">
@@ -351,26 +386,7 @@
         </div>
         {#if typeof surface.data.label === 'string'}<div class="detail">{surface.data.label}</div>{/if}
       {:else if surface.kind === 'form' && !readOnly}
-        <form class="fields" onsubmit={(e) => e.preventDefault()}>
-          {#each fields as f (f.name)}
-            <label>
-              <span>{f.label ?? f.name}</span>
-              {#if f.type === 'textarea'}
-                <textarea rows="3" bind:value={formValues[f.name]} disabled={closed || answered || settled}></textarea>
-              {:else if f.type === 'select'}
-                <select bind:value={formValues[f.name]} disabled={closed || answered || settled}>
-                  {#each f.options ?? [] as o (o)}<option value={o}>{o}</option>{/each}
-                </select>
-              {:else if f.type === 'checkbox'}
-                <input type="checkbox" bind:checked={formValues[f.name] as boolean} disabled={closed || answered || settled} />
-              {:else if f.type === 'number'}
-                <input type="number" bind:value={formValues[f.name]} disabled={closed || answered || settled} />
-              {:else}
-                <input type="text" bind:value={formValues[f.name]} disabled={closed || answered || settled} />
-              {/if}
-            </label>
-          {/each}
-        </form>
+        {@render formFields()}
       {:else if surface.kind === 'command'}
         {@const formCommand = typeof surface.data.command === 'string' ? surface.data.command : undefined}
         {@const formLine = typeof surface.data.line === 'string' ? surface.data.line : undefined}
@@ -391,54 +407,51 @@
               <li><span class="label">{q.title}</span>{#if q.body}<span class="detail">{q.body}</span>{/if}</li>
             {/each}
           </ol>
-        {:else if readOnly}
-          <!-- A page is a program: an archived one is not run again, where it could still press actions. -->
-          <div class="detail">A page (not shown again here).</div>
-        {:else if nativeApp && !nativeFailed}
+        {/if}
+        {#if showsPage}
+          <!-- An archived page, a closed one and a report answer nothing: they are there to read. -->
+          <PageReader title={surface.title ?? surface.id} html={pageHtml} pageKey={pageRef?.hash ?? null} load={loadPage} data={surface.data}
+            place={`${surface.ownerProcessId}/${surface.id}`} save={savePage}
+            fill={!drawnNative && fill} {onheading}
+            onaction={readOnly || closed || drawnNative ? undefined : raised} />
+          {#if !drawnNative && !readOnly && fields.length}{@render formFields()}{/if}
+        {/if}
+        {#if drawnNative}
           {#if Native}
-            <Native {surface} {bare} act={(_, id, values, opts) => surfaces.act(surface, id, values, opts)} />
+            <div class="native"><Native {surface} {bare} onacts={ownRow ? undefined : (given) => (nativeActs = given)} act={(_, id, values, opts) => surfaces.act(surface, id, values, opts)} /></div>
           {:else}
             <div class="loading">Loading…</div>
           {/if}
-        {:else}
-          <SurfaceFrame html={typeof surface.data.html === 'string' ? surface.data.html : ''} title={surface.title ?? surface.id} data={surface.data}
-            onaction={raised} />
         {/if}
       {/if}
     </div>
 
-    {#if proposed}
-      <div class="proposed" role="alertdialog" aria-label="Type this command?">
-        <span>Type into the terminal (you press Enter):</span>
-        <code>{proposed.effect.command}</code>
-        <button class="primary" onclick={typeProposed}>Type it</button>
-        <button onclick={() => (proposed = null)}>Cancel</button>
-      </div>
-    {/if}
+    <div class="said">
+      {#if proposed}
+        <div class="proposed" role="alertdialog" aria-label="Type this command?">
+          <span>Type into the terminal (you press Enter):</span>
+          <code>{proposed.effect.command}</code>
+          <button class="primary" onclick={typeProposed}>Type it</button>
+          <button onclick={() => (proposed = null)}>Cancel</button>
+        </div>
+      {/if}
 
-    {#if actions.length}
-      <ActRow>
-        {#each actions.filter((a) => a.id !== OWN_WORDS_ALONE || !takesOwnWords(surface) || String(formValues[OWN_WORDS] ?? '').trim()) as a (a.id)}
-          {@const answers = a.effect.type === 'event'}
-          {@const passedOver = answers && mark !== null && mark !== a.id}
-          <button type="button" class:primary={a.style === 'primary' && !passedOver} class:danger={a.style === 'danger' && !passedOver} class:chosen={mark === a.id}
-            disabled={busy || (answers && settled)} aria-pressed={answers ? mark === a.id : undefined}
-            onclick={() => press(a)} title={a.key ? `${a.label} (${a.key})` : a.label}>
-            {#if mark === a.id}<span aria-hidden="true">&#x2713;</span>{' '}{/if}{a.label}{#if a.effect.type === 'command'}&hellip;{/if}
-          </button>
-        {/each}
-        {#if chosen !== null && !answered && !busy}
-          <button type="button" class="link" data-testid="surface-change-answer" onclick={() => (changing = !changing)}
-            >{changing ? 'Keep my answer' : 'Change answer'}</button>
-        {/if}
-      </ActRow>
-      <div class="told" role="status" data-testid="surface-told">
-        {#if sending}Sending to {sentTo}&hellip;
-        {:else if chosen !== null && changing}Pick the answer you want sent. {sentTo} was sent &ldquo;{chosenLabel}&rdquo;.
-        {:else if chosen !== null}Sent to {sentTo}: &ldquo;{chosenLabel}&rdquo;.{/if}
-      </div>
-    {/if}
-    {#if error}<div class="error" role="alert">{error}</div>{/if}
+      {#if surface.terminal && !bare && !readOnly}
+        <ActRow><button type="button" data-testid="surface-go-terminal" onclick={() => void goThere()}>{goThereLabel}</button></ActRow>
+      {/if}
+      {#if ownRow && buttons.length}
+        <ActRow><SurfaceButtons card={{ offered, press, pressing, marked, isSettled, change }} /></ActRow>
+      {/if}
+      {#if buttons.length}
+        <div class="told" role="status" data-testid="surface-told">
+          {#if sending}Sending to {sentTo}&hellip;
+          {:else if chosen !== null && changing}Pick the answer you want sent. {sentTo} was sent &ldquo;{chosenLabel}&rdquo;.
+          {:else if chosen !== null}Sent to {sentTo}: &ldquo;{chosenLabel}&rdquo;.{/if}
+        </div>
+      {/if}
+      {#if surface.keep && !readOnly && (answered || chosen !== null)}<div class="told" data-testid="surface-keep">Kept open: {surface.keep}</div>{/if}
+      {#if error}<div class="error" role="alert">{error}</div>{/if}
+    </div>
   {/if}
 </section>
 
@@ -463,10 +476,12 @@
     overflow: visible;
     padding: 0;
   }
-  .surface.flash {
-    outline: 2px solid var(--accent-blue);
-    outline-offset: 1px;
-    transition: outline-color 0.4s;
+  /* What a pressed button says or asks: in view, wherever its page is scrolled to. */
+  .surface.bare > .said {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    background: var(--surface-base);
   }
   .asked {
     margin: 0;
@@ -517,6 +532,7 @@
     border: 1px solid var(--border-color);
     border-radius: 3px;
     padding: 1px 8px;
+    font-family: inherit;
     font-size: calc(11 * var(--px));
     cursor: pointer;
   }
@@ -549,29 +565,43 @@
     overflow: auto;
     overscroll-behavior: contain;
   }
-  /* A page (a frame surface) scrolls inside its own document, so the body around it does not: two scrollbars
-     nested in one panel, and a wheel that ran out in one moving the other, were what this replaced. The frame is
-     as tall as its content up to this cap (SurfaceFrame). */
+  /* A page is as high as its content (SurfaceFrame): what holds the card scrolls it, never this body. */
   .body.page {
     max-height: none;
     overflow: visible;
-    overscroll-behavior: contain;
-    --surface-frame-max: 40vh;
   }
-  /* In a fixed box (fit): the card, its body and the frame shrink to it, the frame's page scrolls past that. */
-  .surface.fit {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
+  /* An interview about a report: the report, and the questions beside it where there is room. */
+  .body.with-report {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
   }
-  .surface.fit > header { flex: none; }
-  .surface.fit > .body.page {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    flex: 0 1 auto;
-    overflow: hidden;
-    --surface-frame-max: none;
+  .surface:has(> .with-report) {
+    container-type: inline-size;
+  }
+  @container (min-width: 900px) {
+    .body.with-report {
+      grid-template-columns: minmax(0, 3fr) minmax(320px, 2fr);
+      align-items: start;
+    }
+    /* The questions stay while the report beside them scrolls. */
+    .surface.bare > .body.with-report > .native {
+      position: sticky;
+      top: 0;
+    }
+    :global([data-wide-page]) .body.with-report {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    :global([data-wide-page]) .surface.bare > .body.with-report > .native {
+      position: static;
+    }
+  }
+  .native {
+    display: contents;
+  }
+  .with-report > .native {
+    display: block;
+    min-width: 0;
   }
   /* A pane's whole tab (fill): the card is the box, its body fills it, a page to every edge, scrolling inside. */
   .surface.pane-fill {
@@ -593,12 +623,16 @@
     max-height: none;
     padding: 0;
     overflow: hidden;
-    --surface-frame-max: none;
   }
-  .surface.pane-fill > .body.page > :global(iframe) {
-    flex: 1 1 0;
-    height: auto !important;
-    min-height: 0;
+  /* A table's rows scroll under its headings; what is below them (its button, its caption) stays in view. */
+  .surface.pane-fill > .body.sheet {
+    display: flex;
+    flex-direction: column;
+    padding: 0 0 4px;
+    overflow: hidden;
+  }
+  .surface.pane-fill > .body.sheet > .caption {
+    padding: 4px 8px 0;
   }
   /* A native app is a whole page's worth (an interview round): it gets the room its frame would. */
   .body.app {
@@ -612,8 +646,8 @@
   /* A markdown surface is a document an agent wrote for the user to READ (a report, a plan), so it
      is set as one: a proportional face at a readable measure, whatever the UI font is; mono only
      for code. The app's reset zeroes every margin and padding, so lists, headings and cells get
-     theirs back here. Tables arrive wrapped in .md-table (renderSurfaceMarkdown), which scrolls
-     sideways on its own when a table is wider than the pane. */
+     theirs back here. Tables and code wrap to the width there is: the panel scrolls
+     down, and nothing in it scrolls sideways. */
   .md {
     font-family: var(--font-doc);
     font-size: max(13px, calc(var(--font-size, 14px) * 0.95));
@@ -713,7 +747,8 @@
     padding: 8px 10px;
     border-radius: 4px;
     background: var(--bg-secondary);
-    overflow-x: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     line-height: 1.45;
   }
   .md :global(pre code) {
@@ -752,7 +787,6 @@
   .md :global(.md-table) {
     max-width: 100%;
     margin: 0 0 1em;
-    overflow-x: auto;
   }
   .md :global(table) {
     border-collapse: collapse;
@@ -762,8 +796,8 @@
   .md :global(th),
   .md :global(td) {
     padding: 5px 10px;
-    min-width: 6ch;
     max-width: 48ch;
+    overflow-wrap: anywhere;
     border: 1px solid var(--border-color);
     text-align: left;
     vertical-align: top;
@@ -781,26 +815,7 @@
     white-space: pre-wrap;
     font-family: var(--font-mono);
   }
-  .table-wrap {
-    overflow: auto;
-  }
-  table {
-    border-collapse: collapse;
-    font-family: var(--font-mono);
-    font-size: calc(11 * var(--px));
-  }
-  th,
-  td {
-    padding: 2px 8px;
-    border-bottom: 1px solid var(--border-color);
-    text-align: left;
-    white-space: nowrap;
-  }
-  th {
-    color: var(--fg-muted);
-    font-weight: 600;
-  }
-  /* A row or item's status (a published widget's rows): a dot in its first cell, and a tint for errors. */
+  /* A list item's status: a dot before it. A table's rows have theirs in SurfaceTable. */
   .status-dot {
     display: inline-block;
     width: 7px;
@@ -822,10 +837,6 @@
   [data-status='error'] .status-dot {
     background: var(--accent-red);
   }
-  tr[data-status='error'] td {
-    color: var(--accent-red);
-  }
-  tr[data-status='muted'] td,
   li[data-status='muted'] {
     color: var(--fg-muted);
   }
@@ -902,5 +913,5 @@
     font-size: calc(11 * var(--px));
   }
   .command-offer { display: flex; gap: 8px; align-items: center; }
-  .command-offer code { font-family: var(--font-mono, monospace); overflow-x: auto; }
+  .command-offer code { font-family: var(--font-mono, monospace); min-width: 0; overflow-wrap: anywhere; }
 </style>

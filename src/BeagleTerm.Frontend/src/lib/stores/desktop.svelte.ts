@@ -65,6 +65,7 @@ import { exitResumeHint } from './exit-resume-hints.svelte';
 import { tileArgv } from '$lib/utils/desktop-pty-tile';
 import { claudeSessionIdIn, recordArgv, type RestartChoice, type RestartRecord, type RestartResult, type ResumeCommand } from '$lib/utils/process-resume';
 import { restartInlinePty, resumeInlinePty, RESTART_OWNER_GONE } from './inline-pty-restart';
+import { clipName } from '$lib/utils/clip-name';
 import { placeJson, samePlace, type ProcessPlace } from '$lib/utils/process-place';
 import { restartNeedsChoice, suggestRestartCwd } from './restart-cwd';
 import { createRecoveredTerminals } from './recovered-terminals';
@@ -83,6 +84,7 @@ import { renderableExecutions } from './desktop-executions';
 import { createDesktopPanes } from './desktop-panes';
 import { hasPane, leaves, type SplitOptions } from '$lib/utils/pane-layout';
 import { railSources } from './rail-sources';
+import { forgetPayload } from './continued-terminals';
 import { parseRunOutcome, type RunOutcome } from '../utils/run-outcome';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
@@ -489,7 +491,7 @@ function createDesktopStore() {
   function backendProcessPayload(p: DesktopProcess) {
     return {
       id: p.id,
-      name: p.name,
+      name: clipName(p.name),
       type: p.type,
       // An agent process's row carries its provider and chat in the two columns it has no other
       // use for, so the layout needs no column that is null for every other process.
@@ -580,6 +582,8 @@ function createDesktopStore() {
     // A new process whose creator said nothing about its name was named for it (its program, its
     // host, its kind): automatic. One already on a desktop keeps what it has.
     if (!process.nameSource && !membership.ownerOf(process.id)) process = { ...process, nameSource: 'auto' };
+    // A command run in its own pane is named by its whole line, which can be longer than a name is kept.
+    process = { ...process, name: clipName(process.name) };
     updateDesktop(desktopId, (d) => ({
       ...d,
       processes: [...d.processes, process],
@@ -1291,7 +1295,7 @@ function createDesktopStore() {
       });
     }
 
-    send('desktop:recordAttachment', {
+    sendLayoutCommand('desktop:recordAttachment', {
       desktopId,
       id: sessionId,
       kind: 'pty',
@@ -2128,7 +2132,7 @@ function createDesktopStore() {
   function forgetInlinePtySession(sessionId: string) {
     runtime.dropLiveSession(sessionId);
     restore.dropInlinePty(sessionId);
-    send('desktop:forgetAttachment', { id: sessionId });
+    send('desktop:forgetAttachment', forgetPayload(sessionId));
   }
 
   function initializeDesktops(_options: { restore?: boolean } = {}): (() => void)[] {
@@ -2923,6 +2927,8 @@ function createDesktopStore() {
     forgetInlinePtySession,
     /** Acknowledges a lost session: removes its tombstone and retires the layout record. */
     dismissLostSession: exec.dismissLostSession,
+    noteReopened: exec.noteReopened,
+    runAgain: exec.runAgain,
     /** See inline-attach-failure.ts: an inline attach that failed without proving the process gone. */
     reportInlineAttachFailure: inlineAttachFailure.report,
     /** Terminals whose daemon was replaced under them (a `daemon-restarted` refusal): tombstones with Restart. */

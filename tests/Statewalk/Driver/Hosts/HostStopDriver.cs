@@ -8,7 +8,8 @@ namespace BeagleTerm.Statewalk;
 /// now, in the real <see cref="RemoteConnectionManagerBase{TConn,TConfig}"/>. It needs no pause point in the product:
 /// each thread parks where the manager calls out. The probe: in the fake host's answer (<c>probe.answering</c>), in the
 /// manager's question whether the connection it has just registered is usable (<c>probe.published</c>), and in the
-/// tab's handler of Connected (<c>probe.announcing</c>), where a press waits. Disconnect: in the cancel of the loop it ends
+/// tab's handler of Connected (<c>probe.announcing</c>), where a press waits, and in the manager's word that the bridge is back
+/// (<c>probe.told</c>). Disconnect: in the cancel of the loop it ends
 /// (<c>user.cancelled</c>) and before its last step, telling the tab (<c>user.telling</c>). The loop Reconnect now starts
 /// runs under the user's name and parks at the probe's points until <c>finish</c>.
 /// </summary>
@@ -76,18 +77,8 @@ sealed class HostStopDriver : IScenarioDriver
     private async Task<Reply> StepProbeAsync()
     {
         if (!_seams.Go(Probe)) return Reply.Fault("the probe was not parked");
-        await ParkedOrEndedAsync(Probe, _loop);
+        await _seams.ParkedOrEndedAsync(Probe, _loop);
         return Reply.Done();
-    }
-
-    private async Task ParkedOrEndedAsync(string actor, Task work)
-    {
-        var until = DateTime.UtcNow + Bound;
-        while (_seams.ParkedAt(actor) is null && !work.IsCompleted)
-        {
-            if (DateTime.UtcNow > until) throw new TimeoutException($"{actor} neither parked nor ended");
-            await Task.Delay(1);
-        }
     }
 
     /// <summary>
@@ -99,7 +90,7 @@ sealed class HostStopDriver : IScenarioDriver
         if (_press is not { IsCompleted: false }) return await StepProbeAsync();
         _seams.Arm(Probe, "probe.told");
         var step = await StepProbeAsync();
-        await ParkedOrEndedAsync(User, _press);
+        await _seams.ParkedOrEndedAsync(User, _press);
         return _seams.ParkedAt(Probe) is null ? step : await StepProbeAsync();
     }
 
@@ -118,7 +109,7 @@ sealed class HostStopDriver : IScenarioDriver
         if (_press is not null) return Reply.Unsupported("the user presses once");
         _pressed = name;
         _press = SeamControl.Start(User, () => { act(); return Task.CompletedTask; });
-        await ParkedOrEndedAsync(User, _press);
+        await _seams.ParkedOrEndedAsync(User, _press);
         return Reply.Done();
     }
 
@@ -142,7 +133,7 @@ sealed class HostStopDriver : IScenarioDriver
                 return await PressAsync("Left", () => _manager.Disconnect(Key));
             case "evict" or "tell":
                 if (!_seams.Go(User)) return Reply.Fault("Disconnect was not parked");
-                await ParkedOrEndedAsync(User, _press!);
+                await _seams.ParkedOrEndedAsync(User, _press!);
                 return Reply.Done();
             case "stop":
                 return await PressAsync("Stopped", () => _manager.CancelReconnect(Key));
@@ -156,7 +147,7 @@ sealed class HostStopDriver : IScenarioDriver
                 if (_successor is null) return Reply.Fault("there is no second loop");
                 while (!_successor.IsCompleted)
                 {
-                    await ParkedOrEndedAsync(User, _successor);
+                    await _seams.ParkedOrEndedAsync(User, _successor);
                     _seams.Go(User);
                 }
                 return Reply.Done();

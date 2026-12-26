@@ -19,9 +19,9 @@ export const loadTreeViewer = lazyModule(() => import('./viewers/TreeViewer.svel
 export const loadMarkdownViewer = lazyModule(() => import('./viewers/MarkdownViewer.svelte'));
 
 /**
- * Panels opened from a menu, never at startup: Settings (every settings page) and the Project panel.
+ * Opened from a menu, never at startup: Settings (every settings page).
  */
 export const loadSettingsOverlay = lazyModule(() => import('./SettingsOverlay.svelte'));
-export const loadProjectPanel = lazyModule(() => import('./project/ProjectPanel.svelte'));
 /** The planning pages (components/plan/pages.ts), with their data and time axis. */
+export const loadAddWork = lazyModule(() => import('./plan/AddWork.svelte'));
 export const loadPlanHost = lazyModule(() => import('./plan/PlanHost.svelte'));

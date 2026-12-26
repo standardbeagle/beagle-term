@@ -28,8 +28,11 @@ internal sealed class HostNotices
     /// <summary>What an add-on's notice is about, before its name in the key: a name can never be read as another kind.</summary>
     internal const string AddonState = "state.", AddonAdded = "added.";
 
+    internal const string TerminalHostKey = "beagleterm.server.terminal-host";
     internal const string DesktopsReplacedKeyPrefix = "beagleterm.server.desktops.replaced.";
     internal const string DesktopsDamagedKey = "beagleterm.server.desktops.damaged";
+
+    internal const string DataOnShareKey = "beagleterm.server.data.on-share";
 
     internal const string ActNewId = "new-id";
     internal const string ActKeepId = "keep-id";
@@ -172,6 +175,10 @@ internal sealed class HostNotices
             $"A command in a PowerShell console on {_hostName} is asking {what}. Answer it here, or in the command's block on the desktop.",
             []);
     }
+
+    /// <summary>Whether a post says that an add-on does not work: it is taken back when the add-on works again.</summary>
+    internal static bool IsAddonFault(Post post) =>
+        IsOurs(post) && post.Key?.StartsWith(AddonKeyPrefix + AddonState, StringComparison.Ordinal) == true;
 
     /// <summary>The prompt id a prompt notice's key names, or null for any other post.</summary>
     internal static string? PromptIdOf(Post post) =>
@@ -351,7 +358,7 @@ internal sealed class HostNotices
                 _ = Task.Run(async () =>
                 {
                     try { await decide(leftoverPress.ActionId).ConfigureAwait(false); }
-                    catch (Exception ex) { ServerLog.Log($"host notice: leftover choice {leftoverPress.ActionId} failed: {ex.GetType().Name}"); }
+                    catch (Exception ex) { PressFailed(post, leftoverPress.ActionId, ex); }
                 });
             return true;
         }
@@ -362,9 +369,20 @@ internal sealed class HostNotices
         _ = Task.Run(async () =>
         {
             try { await choose(pressed.ActionId, plan).ConfigureAwait(false); }
-            catch (Exception ex) { ServerLog.Log($"host notice: shutdown choice {pressed.ActionId} failed: {ex.GetType().Name}"); }
+            catch (Exception ex) { PressFailed(post, pressed.ActionId, ex); }
         });
         return true;
+    }
+
+    internal const string PressFailedKey = "beagleterm.server.press-failed";
+
+    /// <summary>What a button started failed after the press was accepted: the user is told, not only the log.</summary>
+    private void PressFailed(Post post, string actionId, Exception ex)
+    {
+        ServerLog.Log($"host notice: {post.Key} {actionId} failed: {ex.GetType().Name}");
+        var label = post.Actions.FirstOrDefault(a => a.Id == actionId)?.Label ?? actionId;
+        Write(PressFailedKey, "error", "outcome", $"\"{label}\" failed",
+            $"You pressed \"{label}\" on \"{post.Title}\", and it did not finish ({ex.GetType().Name}). The session server's log on {_hostName} has the time.", []);
     }
 
     /// <summary>The daemon's own notice: no terminal posted it (a terminal cannot use the reserved prefix).</summary>
@@ -392,6 +410,39 @@ internal sealed class HostNotices
         if (title is null) { Withdraw(key); return; }
         Write(key, "error", "outcome", title, body, []);
     }
+
+    /// <summary>What the notice says now; null when it could not be written, so that the next report writes it.</summary>
+    private string? _terminalHostSaid;
+    /// <summary>The last write failed: the store may hold a post that nobody was shown.</summary>
+    private bool _terminalHostUnsaid;
+
+    /// <summary>
+    /// New terminals would not survive this server (<see cref="PtyHost.PtyHostTrouble"/>): said once for each cause until they do
+    /// again, however many terminals are opened and servers started meanwhile. Null: they do again. It is taken back, a dismissed one
+    /// forgotten with it, so the next time is said. One caller at a time (<see cref="PtyHost.PtyHostRouting.ReportTo"/>).
+    /// </summary>
+    public void TerminalHost(string? trouble)
+    {
+        if (trouble is null)
+        {
+            (_terminalHostSaid, _terminalHostUnsaid) = (null, false);
+            Withdraw(TerminalHostKey);
+        }
+        else if (trouble != _terminalHostSaid)
+        {
+            var already = _terminalHostUnsaid ? false : AlreadySaid(TerminalHostKey, trouble);
+            if (already is null) return;
+            _terminalHostUnsaid = already is false
+                && !Write(TerminalHostKey, "warning", "outcome", "New terminals won't outlive an update or a crash", trouble, [], standing: true);
+            _terminalHostSaid = _terminalHostUnsaid ? null : trouble;
+        }
+    }
+
+    /// <summary>
+    /// This server has not looked yet. A previous one's notice may no longer hold, so it is taken back; one the user dismissed
+    /// is kept, or the same cause would be said again after every start.
+    /// </summary>
+    public void TerminalHostNotLooked() => Withdraw(TerminalHostKey, dismissedToo: false);
 
     /// <summary>
     /// The file with the desktops was damaged and has been put aside (<see cref="BeagleTerm.Store.SessionStoreOpener"/>). One notice for
@@ -428,23 +479,48 @@ internal sealed class HostNotices
             "Your terminals keep working, but changes to your desktops may not be saved. When it suits you, restart this computer or stop "
             + $"BeagleTerm's session server: at the next start BeagleTerm goes back to the last good copy and keeps the damaged file.\n\n{file}", []);
 
-    private bool Write(string key, string severity, string demand, string title, string body, IReadOnlyList<PostAction> actions)
+    /// <summary>
+    /// The data folder is on a network share, where the databases can be damaged. Said once for a folder: a user who keeps it there
+    /// on purpose and dismissed this isn't told at every start. One taken back by the server counts as not said. Null <paramref name="share"/>: it is on this computer, so taken back.
+    /// </summary>
+    /// <param name="howToSet">The step that makes <paramref name="suggested"/> the folder (<see cref="DataFolderPlace.HowToSet"/>).</param>
+    public void DataOnShare(string? share, string folder, string suggested, string howToSet)
+    {
+        if (share is null) { Withdraw(DataOnShareKey); return; }
+        var body = $"BeagleTerm keeps your desktops and history in {folder}, on the network share {share}. If the connection drops while it saves, or "
+            + "BeagleTerm runs on two computers with this folder, the files can be damaged. BeagleTerm goes back to its daily copy then, and what came after is lost.\n\n"
+            + "To keep them on this computer: sign out of Windows and in again, so that nothing uses the folder. Before you open BeagleTerm, copy the folder to "
+            + $"{suggested}. Then {howToSet}\n\n"
+            + "If your company clears this computer's own folders when you sign out, leave it on the share and dismiss this.";
+        if (AlreadySaid(DataOnShareKey, body) is false)
+            Write(DataOnShareKey, "warning", "outcome", "Your desktops are kept on a network share", body, [], standing: true);
+    }
+
+    /// <summary>Whether a <see cref="Post.Standing"/> notice with these words is there, dismissed or not. Null when that could not be read.</summary>
+    private bool? AlreadySaid(string key, string body)
+    {
+        try { return _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == key && p.Body == body && p.State != Post.Withdrawn).Count > 0; }
+        catch (Exception ex) { ServerLog.Log($"host notice {key} was not looked up: {ex.GetType().Name}"); return null; }
+    }
+
+    private bool Write(string key, string severity, string demand, string title, string body, IReadOnlyList<PostAction> actions, bool standing = false)
     {
         try
         {
             _store.Add(new Post("", Post.HostProjectKey, _hostName, actions.Count > 0 ? "action" : "update", severity, Category, key,
                 title, body, null, actions, new PostFrom(null, "BeagleTerm", null), default, default, null, null,
-                Scope: Post.HostScope, Demand: demand));
+                Scope: Post.HostScope, Demand: demand, Standing: standing));
             return true;
         }
         catch (Exception ex) { ServerLog.Log($"host notice {key} was not written: {ex.GetType().Name}"); return false; }
     }
 
-    private void Withdraw(string key)
+    /// <param name="dismissedToo">A <see cref="Post.Standing"/> one the user dismissed goes as well: it is no longer so, and the next time is news.</param>
+    private void Withdraw(string key, bool dismissedToo = true)
     {
         try
         {
-            var ids = _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == key && p.InQueue).Select(p => p.Id).ToList();
+            var ids = _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == key && (p.InQueue || (dismissedToo && p.Standing))).Select(p => p.Id).ToList();
             if (ids.Count > 0) _store.Dismiss(ids, null, reason: "withdrawn");
         }
         catch (Exception ex) { ServerLog.Log($"host notice {key} was not withdrawn: {ex.GetType().Name}"); }

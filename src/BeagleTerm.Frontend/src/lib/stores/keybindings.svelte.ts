@@ -130,6 +130,7 @@ export type GitAction =
   | 'git:tab-stash'
   | 'git:tab-tags'
   | 'git:tab-reflog'
+  | 'git:tab-restore'
   | 'git:refresh'
   | 'git:fetch'
   | 'git:pull'
@@ -212,7 +213,7 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
   { keys: 'Ctrl+Alt+P', action: 'desktop:overview', description: 'Desktop overview', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+G', action: 'goto:open', description: 'Go to any terminal (filter by state, search)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+J', action: 'goto:blocked', description: 'Go to the next thing that needs you', context: 'global', tier: 3 },
-  { keys: 'Ctrl+Alt+Q', action: 'questions:open', description: 'Questions: open the ones waiting on you, or put the keyboard in the notice column', context: 'global', tier: 3 },
+  { keys: 'Ctrl+Alt+Q', action: 'questions:open', description: 'Questions: open the ones waiting on you, or put the keyboard in their panel', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+M', action: 'console:move', description: 'Move the focused terminal out of the console (or back)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+Z', action: 'console:undo-move', description: 'Undo the last move out of the console (for 10 s)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+H', action: 'console:target', description: 'Change the machine or shell the next command runs on', context: 'global', tier: 3 },
@@ -318,6 +319,7 @@ const GIT_BINDINGS: KeyBinding<GitAction>[] = [
   { keys: '4', action: 'git:tab-stash', description: 'Stash tab', context: 'git' },
   { keys: '5', action: 'git:tab-tags', description: 'Tags tab', context: 'git' },
   { keys: '6', action: 'git:tab-reflog', description: 'Reflog tab', context: 'git' },
+  { keys: '7', action: 'git:tab-restore', description: 'Restore points tab', context: 'git' },
   { keys: 'R', action: 'git:refresh', description: 'Refresh status and the open tab', context: 'git' },
   { keys: 'F', action: 'git:fetch', description: 'Fetch (prune)', context: 'git' },
   { keys: 'L', action: 'git:pull', description: 'Pull', context: 'git' },

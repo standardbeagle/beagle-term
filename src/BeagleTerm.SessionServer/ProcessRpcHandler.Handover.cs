@@ -1,4 +1,3 @@
-using BeagleTerm.PtyHost;
 using BeagleTerm.SessionServer.LiveUpgrade;
 
 namespace BeagleTerm.SessionServer;
@@ -82,7 +81,7 @@ internal sealed partial class ProcessRpcHandler
             RelaunchAttempt = managed.RelaunchAttempt,
             PriorOperationIds = managed.PriorOperationIds.Count > 0 ? managed.PriorOperationIds.ToList() : null,
             UnderJobParent = managed.UnderJobParent,
-            ExitCode = ExitToHand(managed, pidfdIndex, host),
+            ExitCode = managed.ExitCodeToHand(nobodyToAsk: host is null && pidfdIndex < 0),
             Host = host,
             AgentSlot = Allocations?.AgentSlotFor(id),
             Program = managed.DescribeProgramState(),
@@ -92,18 +91,6 @@ internal sealed partial class ProcessRpcHandler
             HeldResume = managed.HeldResume?.Hand(),
             TypedKeys = managed.TypedKeys.ForHandover(),
         };
-    }
-
-    /// <summary>
-    /// The code of a program that has ended by the time its terminal is packed. With no pidfd to hand on the adopter has
-    /// nobody to ask, so a program collected this moment, whose end this daemon has not heard yet, is waited for.
-    /// A placeholder is not handed on as a code.
-    /// </summary>
-    private static int? ExitToHand(ManagedProcess managed, int pidfdIndex, HostTerminal? host)
-    {
-        if (host is null && pidfdIndex < 0 && managed.CollectedExitCode is null && managed.Connection.WaitForExit(1000))
-            return managed.ExitCodeKnown ? UnheardExit.Of(managed.Connection) : null;
-        return managed.ExitCodeKnown ? managed.CollectedExitCode : null;
     }
 
     /// <summary>
@@ -129,6 +116,12 @@ internal sealed partial class ProcessRpcHandler
         _lastScreenSinks.TryRemove(id, out _);
         if (_sessionManagers.TryGetValue(managed.Model.SessionManagerId, out var sm)) sm.ForgetHandedOver(id);
     }
+
+    /// <summary>
+    /// Told when a chat taken over is not read because this daemon lacks secrets it was given (their names), and with
+    /// null when it goes on. Set before anything is taken over.
+    /// </summary>
+    internal Action<ManagedProcess, IReadOnlyList<string>?>? ChatWaitsForSecrets { get; set; }
 
     /// <summary>
     /// The adopter's half: indexes a terminal it was handed, restoring its record, and starts reading.
@@ -160,6 +153,9 @@ internal sealed partial class ProcessRpcHandler
         if (IsClaudeChat(managed))
         {
             WireChatQueue(managed, midStream: true);
+            // The donor's place in the line it was reading; without it (an older one) the first line is skipped.
+            if (handed.PipeState is { WatcherTail: { } tail } pipe)
+                managed.StreamWatcher!.RestoreFromHandover(Convert.FromBase64String(tail), pipe.WatcherDiscarding);
             _chatQueue.Post(q => q.ContinueAfterHandoverAsync(id));
         }
         _operations?.Begin("process", id, managed.Model.SessionManagerId, managed.Model.Command);
@@ -168,6 +164,8 @@ internal sealed partial class ProcessRpcHandler
         // mail for it finds it either way.
         Ledger?.DropTakenOver(id);
         managed.HeldResume = HeldShellResume.From(handed.HeldResume); // typed only once this daemon serves (StartHeldResumes)
+        managed.WaitsForSecrets = ChatWaitsForSecrets;
+        managed.ReadStoredToReaders();
         managed.AttachAndStartReading(null);
         if (managed.UnseenArrow is { } arrow) StartArrowWatch(managed, arrow);
         ServerLog.Log($"process.adopt: id={id} pid={handed.Pid} sm={managed.Model.SessionManagerId} (live upgrade)");

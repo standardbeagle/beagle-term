@@ -65,8 +65,12 @@ type interviewRequest struct {
 	Summary   map[string]any
 	Done      *string
 	Placement string
-	Wait      float64
-	Now       func() time.Time
+	// Terminal: the terminal the questions are about, when that is not the asker's. Named again with each round of questions.
+	Terminal string
+	Wait     float64
+	// Page is a report to read beside the questions (--html-file). It stays through later rounds until another replaces it.
+	Page string
+	Now  func() time.Time
 }
 
 // ---- validation -----------------------------------------------------------------------------------
@@ -493,7 +497,7 @@ func currentInterview(c caller, self, id string) (map[string]any, bool, error) {
 	if owner == "" {
 		return nil, false, nil
 	}
-	raw, err := c.Call("surface.list", map[string]any{})
+	raw, err := c.Call("surface.list", map[string]any{"pages": true})
 	if err != nil {
 		return nil, false, errors.New(msgRefusalText(err))
 	}
@@ -519,6 +523,7 @@ func currentInterview(c caller, self, id string) (map[string]any, bool, error) {
 		if app, _ := s.Data["app"].(string); app != interviewApp {
 			return nil, false, nil
 		}
+		delete(s.Data, "page") // the daemon's name for the page, not ours to send back
 		return s.Data, true, nil
 	}
 	return nil, false, nil
@@ -526,8 +531,23 @@ func currentInterview(c caller, self, id string) (map[string]any, bool, error) {
 
 // publish posts the page the first time and updates its data after; the same html never reloads it.
 func publish(c caller, req interviewRequest, data map[string]any, exists bool) error {
+	_, err := publishSaying(c, req, data, exists, false)
+	return err
+}
+
+// publishSaying is publish, with what the asker should hear about the page (an older daemon took no terminal).
+// Only a new round names its terminal: the daemon keeps it for a repaint, which must also work once that terminal has ended.
+func publishSaying(c caller, req interviewRequest, data map[string]any, exists, newRound bool) (string, error) {
 	data["app"] = interviewApp
-	data["html"] = interviewHTML
+	// The window draws the questions itself (data.app). The page is what a window that cannot is given; with a report it is the
+	// report, shown beside them, and an update that sends none keeps the one that is up.
+	reading, _ := data["report"].(bool)
+	switch {
+	case req.Page != "":
+		data["report"], data["html"] = true, req.Page
+	case !reading:
+		data["html"] = interviewHTML
+	}
 	params := map[string]any{"as": req.Self, "id": req.ID, "data": data}
 	if req.Title != "" {
 		params["title"] = req.Title
@@ -543,11 +563,20 @@ func publish(c caller, req interviewRequest, data map[string]any, exists bool) e
 	if req.Placement != "" {
 		params["placement"] = req.Placement
 	}
-	_, err := c.Call(method, params)
-	if err != nil {
-		return errors.New(msgRefusalText(err))
+	if newRound && req.Terminal != "" {
+		params["terminal"] = req.Terminal
+	} else if newRound && exists && len(req.Questions) > 0 {
+		// New questions are about what they name: an earlier round's terminal would send the user to the wrong one.
+		params["terminal"] = nil
 	}
-	return nil
+	raw, err := callWithPage(c, method, params)
+	if err != nil {
+		return "", errors.New(msgRefusalText(err))
+	}
+	if terminalNotTaken(params, raw) {
+		return terminalTooOld, nil
+	}
+	return "", nil
 }
 
 // ---- one call ---------------------------------------------------------------------------------
@@ -636,7 +665,8 @@ func runInterview(c caller, req interviewRequest) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := publish(c, req, data, exists); err != nil {
+	note, err := publishSaying(c, req, data, exists, true)
+	if err != nil {
 		return nil, err
 	}
 	// Acknowledged with the next wait, once the new round is up. Answers among them were never read: the agent gets
@@ -649,6 +679,9 @@ func runInterview(c caller, req interviewRequest) (map[string]any, error) {
 	}
 	if len(earlier) > 0 {
 		out["earlier"] = earlier
+	}
+	if note != "" && out["warning"] == nil {
+		out["warning"] = note
 	}
 	return out, nil
 }
@@ -1170,6 +1203,8 @@ func contains(l []string, s string) bool {
 const interviewUsage = `bctl interview — ask the user questions in a page beside this terminal, round by round
 
   bctl interview ask [<id>] --questions <json|-> [--title t] [--intro md] [--wait 600] [--placement p]
+                        [--terminal <%N|id|name>]   (the terminal they are about, when not this one)
+                        [--html-file <page.html>]   A report or design to read, shown beside the questions
         Show a round of questions and wait. Prints the answers as JSON (labels resolved, the decision
         line for each in "text"). Exit 0 answered, 2 dismissed, 124 timed out (the round stays up).
   bctl interview wait [<id>] [--wait 600]       Keep waiting for the round already up
@@ -1227,9 +1262,11 @@ func runInterviewCLI(c caller, sub string, args []string, stdin func() (string, 
 	title, args := takeStringFlag(args, "--title")
 	intro, args := takeStringFlag(args, "--intro")
 	placement, args := takeStringFlag(args, "--placement")
+	terminal, args := takeStringFlag(args, "--terminal")
 	waitS, args := takeStringFlag(args, "--wait")
 	questions, args := takeStringFlag(args, "--questions")
 	summary, args := takeStringFlag(args, "--summary")
+	pageFile, args := takeStringFlag(args, "--html-file")
 	wait := 600.0
 	if waitS != "" {
 		w, err := strconv.ParseFloat(waitS, 64)
@@ -1253,7 +1290,7 @@ func runInterviewCLI(c caller, sub string, args []string, stdin func() (string, 
 		return x, nil
 	}
 	id, args := takeStringFlag(args, "--id")
-	req := interviewRequest{Self: self, ID: id, Title: title, Intro: intro, Placement: placement, Wait: wait}
+	req := interviewRequest{Self: self, ID: id, Title: title, Intro: intro, Placement: placement, Terminal: terminal, Wait: wait}
 	if sub != "done" {
 		if len(args) > 0 && req.ID == "" && !strings.HasPrefix(args[0], "-") {
 			req.ID, args = args[0], args[1:]
@@ -1279,6 +1316,16 @@ func runInterviewCLI(c caller, sub string, args []string, stdin func() (string, 
 			return fail("--questions must be a list of questions, or {questions: [...]}")
 		}
 		req.Questions = l
+		if pageFile != "" {
+			html, missing, err := readPage(os.ReadFile, pageFile)
+			if err != nil {
+				return fail("%v", err)
+			}
+			if note := missingNote(missing); note != "" {
+				fmt.Fprintln(errOut, "bctl: "+note)
+			}
+			req.Page = html
+		}
 	case "wait":
 	case "summary":
 		if summary == "" {
@@ -1396,13 +1443,16 @@ func interviewMCPTools() []mcpTool {
 				"title":        str("The interview's title (kept for later rounds)."),
 				"intro":        str("Markdown shown above this round's questions."),
 				"questions":    {"type": "array", "items": question, "description": "This round's questions."},
+				"html_file":    str("A report or design page to read beside the questions: a path to an HTML file on this host, pictures included, up to 16 MB. It stays through later rounds; pass it again only to replace it."),
 				"placement":    {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
+				"terminal":     str(aboutTerminal),
 				"wait_seconds": waitProp,
 				"as":           asProp,
 			}),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				req := interviewRequest{Self: strArg(a, "as"), ID: strArg(a, "id"), Title: strArg(a, "title"),
-					Intro: strArg(a, "intro"), Placement: strArg(a, "placement"), Wait: numArg(a, "wait_seconds", 600)}
+					Intro: strArg(a, "intro"), Placement: strArg(a, "placement"),
+					Terminal: strArg(a, "terminal"), Wait: numArg(a, "wait_seconds", 600)}
 				q, ok, err := objArg(a, "questions")
 				if err != nil {
 					return "", err
@@ -1414,7 +1464,19 @@ func interviewMCPTools() []mcpTool {
 					}
 					req.Questions = l
 				}
-				return interviewCall(s, a, req)
+				note := ""
+				if f := strArg(a, "html_file"); f != "" {
+					if len(req.Questions) == 0 {
+						return "", errors.New("html_file goes with questions")
+					}
+					html, missing, err := readPage(os.ReadFile, f)
+					if err != nil {
+						return "", err
+					}
+					req.Page, note = html, missingNote(missing)
+				}
+				reply, err := interviewCall(s, a, req)
+				return withNote(reply, note, err)
 			},
 		},
 		{

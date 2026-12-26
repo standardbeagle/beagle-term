@@ -535,6 +535,32 @@ public class BackgroundReportTests
         Assert.Equal(2, agent.Handler.BacklogFactsOf(agent.Id)!.Children);
     }
 
+    /// <summary>An operation reads no notes: what it runs is told to the agent that started it, and to itself where there is none.</summary>
+    [Fact]
+    public async Task TheAgentToTellOfAnOperationsRun_IsTheOneThatStartedIt()
+    {
+        var agent = Make();
+        await ShowAsync(agent, IdleClaude, "bypass permissions");
+        ManagedProcess Shell(string id) => new(new ProcessModel
+        {
+            Id = id, SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "bash", Name = "bash",
+            StartedAt = DateTime.UtcNow, Cols = 80, Rows = 24,
+        }, new FeedablePty(), onExited: null) { ProcessTable = () => [] };
+        var (op, nested, alone) = ("op-" + agent.Id, "nested-" + agent.Id, "alone-" + agent.Id);
+        foreach (var id in new[] { op, nested, alone }) agent.Handler.SeedProcessForTest(Shell(id));
+        agent.Handler.RecordStarter(op, agent.Id);
+        agent.Handler.RecordStarter(nested, op);
+
+        Assert.Equal([op, agent.Id], agent.Handler.StartersOf(nested));
+        Assert.Equal(agent.Id, agent.Handler.AgentOver(nested));
+        Assert.Equal(agent.Id, agent.Handler.AgentOver(agent.Id));
+        Assert.Equal(alone, agent.Handler.AgentOver(alone));
+        Assert.Empty(agent.Handler.StartersOf(alone));
+        // Two that name each other: every step is taken once.
+        agent.Handler.RecordStarter(agent.Id, nested);
+        Assert.Equal([op, agent.Id], agent.Handler.StartersOf(nested));
+    }
+
     [Fact]
     public void ATerminalTheAgentStarted_IsItsChild_WhileItRuns()
     {
@@ -604,6 +630,30 @@ public class BackgroundReportTests
         var returned = DateTime.UtcNow;
         rig.Proc.EndUserWait(lingering, answered: false, returned);
         Assert.Equal(ActivityClassifier.Working, rig.Proc.CurrentActivity(returned)!.State);
+    }
+
+    [Fact]
+    public void AnAnsweredQuestion_IsToldAtOnce_NotAtTheNextTick()
+    {
+        var rig = Make();
+        var nudges = 0;
+        rig.Proc.ActivityNudge = () => nudges++;
+        rig.Proc.BeginUserWait("plan", "Waiting for your answer: Plan");
+        var before = nudges;
+
+        rig.Proc.SettleUserWait("another");
+        Assert.Equal(before, nudges);
+        rig.Proc.SettleUserWait("plan");
+        Assert.Equal(before + 1, nudges);
+        rig.Proc.SettleUserWait("plan");
+        Assert.Equal(before + 1, nudges);
+
+        // Its long-poll lapsed first and the question is held for the caller's next one: answered then, it is told too.
+        var lapsed = rig.Proc.BeginUserWait("plan", "Waiting for your answer: Plan");
+        rig.Proc.EndUserWait(lapsed, answered: false, DateTime.UtcNow);
+        before = nudges;
+        rig.Proc.SettleUserWait("plan");
+        Assert.Equal(before + 1, nudges);
     }
 
     [Fact]

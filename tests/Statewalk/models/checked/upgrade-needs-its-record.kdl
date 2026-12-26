@@ -1,0 +1,90 @@
+// Checked only: ShutdownLedgerTests drives the ledger (AHandOverWhoseRecordCannotBeSaved_SaysSo, AnEarlierRecordThatWasNotSaved_*,
+// ALineGivenUp_OutlivesAHandOverThatCouldNotBeSaved), and LiveUpgradeRequestTests a real hand-over between two servers that is refused
+// because the file cannot be written, and goes on once it can (AnUpgradeThatCannotRecordWhatItEnds_IsRefused_AndWorksOnceItCan).
+//
+// A live upgrade moves the terminals and ends the rest: agent chats, and programs that cannot move. What it ends is written down first
+// (ShutdownLedger.HandOver), and the next server brings it back from that file. On a full disk, or while another program holds the file,
+// that write fails. The upgrade then does not go on: the old server keeps everything, says why in its log and in what it answers to
+// whoever wants the upgrade (`notSaved` in server.shutdownPreview), and is asked again later (upgrade-waits-for-save.kdl).
+//
+// Left out: a stop, which the user asked for and which goes on without the record; an upgrade that ends nothing, which needs none; a
+// hand-over that fails for another reason (live-upgrade-rollback.kdl).
+//
+// Safety: nothing ends without being on record (`what-is-ended-is-on-record`), and a refusal is said (`a-refusal-is-said`). Without the
+// protection (variant `unprotected`) statewalk check finds: fill, hand-on-unrecorded.
+model "upgrade-needs-its-record"
+fixture "a-server-with-a-chat-that-cannot-move"
+
+actor "server" role="server"
+
+machine "Disk" {
+    state "Works" initial=#true terminal=#true observe="the record can be written"
+    state "Full" terminal=#true observe="it cannot: the disk is full, or another program holds the file"
+    instance "disk"
+
+    action "fill" environment=#true description="there is no room left" {
+        move from="Works" to="Full"
+        requires "not (server is HandedOn)" bound=#true
+    }
+    action "room-again" environment=#true description="there is room again" {
+        move from="Full" to="Works"
+    }
+}
+
+machine "Server" {
+    state "Serving" initial=#true terminal=#true observe="the old server serves, and an upgrade is wanted"
+    state "Waits" observe="the old server serves on: it refused the upgrade because it could not write the record"
+    state "HandedOn" terminal=#true observe="the next server serves"
+    instance "server"
+
+    action "hand-on" description="what ends is written down, and the next server takes over" {
+        move from="Serving" to="HandedOn"
+        roles "server"
+        requires "disk is Works" bound=#true
+        effect instance="chat" from="Runs" to="EndedOnRecord"
+    }
+    action "refuse" description="the record cannot be written: the old server carries on" {
+        move from="Serving" to="Waits"
+        roles "server"
+        requires "disk is Full" bound=#true
+        effect instance="reason" from="Quiet" to="Said"
+    }
+    action "try-again" description="the upgrade is asked for again" {
+        move from="Waits" to="Serving"
+        roles "server"
+        requires "disk is Works" bound=#true
+        effect instance="reason" from="Said" to="Quiet"
+    }
+}
+
+machine "Chat" {
+    state "Runs" initial=#true terminal=#true observe="the chat runs in the old server"
+    state "EndedOnRecord" terminal=#true observe="it ended with the old server, and the next one brings it back"
+    state "EndedUnrecorded" terminal=#true observe="it ended with the old server, and nothing says that it was there"
+    instance "chat"
+}
+
+machine "Reason" {
+    state "Quiet" initial=#true terminal=#true observe="nothing is said about an upgrade that waits"
+    state "Said" observe="the log and the preview say what could not be saved"
+    instance "reason"
+}
+
+invariant "what-is-ended-is-on-record" "not (chat is EndedUnrecorded)"
+invariant "a-refusal-is-said" "server is Waits => reason is Said"
+
+variant "unprotected" expect="what-is-ended-is-on-record" description="the failed write is only logged" {
+    remove "Server.Waits"
+    remove "Server.refuse"
+    remove "Server.try-again"
+    add "Server" {
+        action "hand-on-unrecorded" description="the record cannot be written, and the next server takes over all the same" {
+            move from="Serving" to="HandedOn"
+            roles "server"
+            requires "disk is Full" bound=#true
+            effect instance="chat" from="Runs" to="EndedUnrecorded"
+        }
+    }
+    remove "Reason"
+    remove "a-refusal-is-said"
+}

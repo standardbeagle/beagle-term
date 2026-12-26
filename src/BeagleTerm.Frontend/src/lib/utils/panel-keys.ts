@@ -1,6 +1,6 @@
 /**
- * The keyboard on a question or notice panel — the window's question queue, its notice column, the
- * interview popup, and the phone's Needs you list. One model, matched here and nowhere else, so every
+ * The keyboard on a question or notice panel — the window's one panel and the phone's
+ * Needs you list. One model, matched here and nowhere else, so every
  * panel answers the same keys and the help shows one list (`PANEL_BINDINGS`).
  *
  * A panel's keys act only while focus is inside the panel, never in a terminal: each panel listens on
@@ -22,8 +22,7 @@
  *                dismisses it (`escDismisses`)
  *   ?            this list
  *
- * The agent detail view's carousel (`AgentCarousel`) is a panel that pages too: its cards are the panels,
- * and Esc there collapses it to its strip (closing the view; nothing is answered or dismissed).
+ * An agent's pinned notes (`AgentCarousel`) page with the same keys, and Esc there collapses them to a strip.
  */
 
 export type PanelKind = 'question' | 'update';

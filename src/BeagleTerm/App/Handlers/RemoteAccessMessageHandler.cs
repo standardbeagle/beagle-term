@@ -38,10 +38,11 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
     private readonly TailscaleCli _tailscale;
     private readonly WebHostControl _host;
     private readonly HostBridges? _hosts;
+    private readonly PhonePagesSwitch _pages;
     private readonly Func<WebHostNote?> _note;
 
     public RemoteAccessMessageHandler(MessageSender sender, SessionStore store, TailscaleCli? tailscale = null, WebHostControl? host = null,
-        HostBridges? hosts = null, Func<WebHostNote?>? note = null)
+        HostBridges? hosts = null, Func<WebHostNote?>? note = null, PhonePagesSwitch? pages = null)
     {
         _note = note ?? (() => WebHostKeeper.ForWindow?.Note);
         _sender = sender;
@@ -49,6 +50,7 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         _tailscale = tailscale ?? new TailscaleCli();
         _host = host ?? WebHostControl.ForThisInstance();
         _hosts = hosts;
+        _pages = pages ?? new PhonePagesSwitch(_tailscale, _host.Running, _host.RestartAsync, PhonePagesChoice.PathFor(BeagleTerm.Utilities.PathSettings.Current));
     }
 
     /// <summary>Takes back what a removed device gave for hosts that are away (<see cref="GivenMessageHandler.CancelDeviceAsync"/>).</summary>
@@ -59,6 +61,8 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         register("remote:status", p => Guard("remote:status", p, StatusAsync));
         register("remote:start", p => Guard("remote:start", p, StartAsync));
         register("remote:serve", p => Guard("remote:serve", p, ServeAsync));
+        register("remote:pagesOn", p => Guard("remote:pagesOn", p, PagesOnAsync));
+        register("remote:pagesOff", p => Guard("remote:pagesOff", p, PagesOffAsync));
         register("remote:pairCode", p => Guard("remote:pairCode", p, PairCodeAsync));
         register("remote:devices", p => Guard("remote:devices", p, DevicesAsync));
         register("remote:revoke", p => Guard("remote:revoke", p, RevokeAsync));
@@ -96,8 +100,11 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         var host = _host.Running();
         var note = _note();
         var serving = ts.State == "running" && host is not null && await _tailscale.IsServingAsync(host.Port, ct);
+        // Without the app itself on the tailnet no phone gets here to open a page, so there is nothing to offer yet.
+        var pages = serving ? await _pages.StateAsync(ts.DnsName!, ct) : null;
         return new Dictionary<string, object?>
         {
+            ["pages"] = pages is null ? null : new { state = pages.Name, serving = pages.Serving, port = pages.Port },
             ["tailscale"] = new { state = ts.State, dnsName = ts.DnsName, serving, url = ts.DnsName is null ? null : $"https://{ts.DnsName}:{TailscaleCli.ServePort}/" },
             ["host"] = new { running = host is not null, port = host?.Port, url = host?.Url,
                 // Why the host ended by itself and what was done about it (WebHostKeeper); null when it did not.
@@ -140,6 +147,26 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
             return;
         }
         _sender.Reply(method, ids, await DescribeAsync(CancellationToken.None));
+    }
+
+    /// <summary><c>remote:pagesOn</c>: paired phones may open this computer's localhost pages (<see cref="PhonePagesSwitch"/>).</summary>
+    private async Task PagesOnAsync(string method, RequestIds ids, JsonElement _)
+    {
+        var ts = await _tailscale.StatusAsync(CancellationToken.None);
+        var error = ts is { State: "running", DnsName: { } name } ? await _pages.TurnOnAsync(name, CancellationToken.None)
+            : ts.State == "missing" ? "Tailscale is not installed." : "Tailscale is not connected.";
+        DiagnosticLog.Log($"[RemoteAccess] pages on: {(error is null ? "done" : "not done")}");
+        if (error is not null) _sender.ReplyError(method, ids, error);
+        else _sender.Reply(method, ids, await DescribeAsync(CancellationToken.None));
+    }
+
+    /// <summary><c>remote:pagesOff</c>: no phone opens a page from this computer any more; the one that is open closes.</summary>
+    private async Task PagesOffAsync(string method, RequestIds ids, JsonElement _)
+    {
+        var error = await _pages.TurnOffAsync(CancellationToken.None);
+        DiagnosticLog.Log($"[RemoteAccess] pages off: {(error is null ? "done" : "not done")}");
+        if (error is not null) _sender.ReplyError(method, ids, error);
+        else _sender.Reply(method, ids, await DescribeAsync(CancellationToken.None));
     }
 
     private async Task PairCodeAsync(string method, RequestIds ids, JsonElement _)
@@ -252,7 +279,7 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
 
     /// <summary>
     /// <c>remote:setStartAgents {deviceId, enabled}</c>: turns a device's Start agents scope (queueing a claude or agy
-    /// session in a project through its host's backlog) on or off, the same way as Full terminal.
+    /// session in a project through its host's backlog, and moving what waits there) on or off, the same way as Full terminal.
     /// </summary>
     private Task SetStartAgentsAsync(string method, RequestIds ids, JsonElement payload) =>
         SetScopeAsync(method, ids, payload, StartAgentsScope, "start agents");

@@ -42,7 +42,7 @@ Allocation - what every machine's tman runs, and the holds BeagleTerm takes for 
   bctl fleet top [--json] [--watch]          Machines, their queues, and every allocation
   bctl fleet stats [--days N] [--json]       Builds, tests and CI per host per day (default 14 days):
       runs, cpu-hours, booked core-hours, median and p90 queue wait, utilisation of the cores, and
-      whether the fleet is doing more work at the same or a lower wait (the trend)
+      whether the fleet is doing more work without clearly longer waits (the trend)
   bctl fleet reserve --kind <kind> [--machine m] [--queue q] [--cores N] [--mem 2G] [--slots N]
                           [--reason r] [--wait [--timeout 10m]] [--json]
       Book capacity in a machine's tman for THIS terminal (default: this host). It ends on
@@ -60,7 +60,8 @@ Allocation - what every machine's tman runs, and the holds BeagleTerm takes for 
       waiting run past the line, is the user's (the window's Fleet panel).
   bctl fleet overuse reply <incident> --action killed|finishing|fixed-future|restarting|needs-user [--note text]
       Answer BeagleTerm's message that a run you started uses more than it booked (the incident id is in
-      the message). needs-user puts it to the user now; any other answer stands the question down unless
+      the message). Only the terminal that started the run may answer, or one whose operation did
+      (op start). needs-user puts it to the user now; any other answer stands the question down unless
       the machine is running out of memory. With no answer in 5 minutes while it harms other work, the user is asked.
   bctl fleet hook pre-agent|subagent-stop    Claude Code hooks (the beagleterm plugin's); they act
       only when BEAGLE_FLEET_SUBAGENTS=1 and never block the agent`

@@ -58,3 +58,7 @@ machine "Draft" {
 }
 
 invariant "no-conflict-with-its-own-save" "not (save is Answered and draft is BasedBefore)"
+
+variant "unprotected" expect="deadlock no-conflict-with-its-own-save" description="the answer of a save whose editor is closed is ignored" {
+    remove "Save.answerClosed" "effect" instance="draft" from="BasedBefore"
+}

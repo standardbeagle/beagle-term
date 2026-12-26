@@ -12,7 +12,7 @@
   import { updateStore } from '$lib/stores/update.svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import {
-    ago, buildsDiffer, chipModel, deployErrorText, pendingReason, runningBuild, shortDate, updateLine,
+    ago, buildsDiffer, channelLine, chipModel, deployErrorText, pendingReason, runningBuild, shortDate, updateLine,
     type BuildInfo, type DeployChange
   } from '$lib/utils/build-status';
 
@@ -28,7 +28,7 @@
   const chip = $derived(chipModel(status, update));
   const build = $derived(runningBuild(status));
   const deploy = $derived(status?.deploy ?? null);
-  const updText = $derived(updateLine(update));
+  const updText = $derived(updateLine(update, build));
   const open = $derived(buildStatusStore.panelOpen);
 
   onMount(() => buildStatusStore.start());
@@ -66,13 +66,15 @@
     }
     if (update.phase === 'available') updateStore.download();
     else if (update.phase === 'ready') {
-      if (!confirming) { confirming = true; return; }
+      // Asked again only when something is lost.
+      if (update.endsSessions && !confirming) { confirming = true; return; }
       updateStore.apply();
     } else if (update.phase === 'idle' || update.phase === 'error') updateStore.check();
   }
 
   const updateActLabel = $derived(
-    update.manualUpgradeCommand && update.availableVersion ? (copied ? 'Copied — paste it in a terminal' : 'Copy the upgrade command')
+    build?.channel === 'development' ? null
+      : update.manualUpgradeCommand && update.availableVersion ? (copied ? 'Copied — paste it in a terminal' : 'Copy the upgrade command')
       : update.phase === 'available' ? 'Download'
       : update.phase === 'ready' ? (confirming ? 'Restart now? Local sessions end' : 'Restart to update')
       : update.phase === 'idle' || update.phase === 'error' ? 'Check now'
@@ -136,6 +138,9 @@
     </header>
 
     <section>
+      {#if channelLine(build)}
+        <div class="row" data-testid="build-channel">{channelLine(build)}</div>
+      {/if}
       <div class="row" data-testid="build-running">
         <span class="k">Running</span><span class="v mono">{buildLine(build)}</span>
       </div>

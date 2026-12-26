@@ -6,7 +6,7 @@
 // (`giveUp` needs that no Stop is there to be handled), so a Stop held behind the routing is a state nothing leaves: a deadlock.
 // `stop-does-not-wait-for-the-next-line` says the same of what is seen. A Stop that names its command is on no request chain,
 // so nothing comes before it.
-// The unprotected variant (unprotected/stop-behind-routing.kdl) has it on the session's chain, behind the routing: statewalk
+// The unprotected variant has it on the session's chain, behind the routing: statewalk
 // check finds the deadlock after type, press. Stop did nothing for up to 30 seconds, and the typed line was refused as well.
 //
 // Not covered: a Stop that names no command. It means what runs now, and keeps its place behind a command sent before it.
@@ -67,3 +67,9 @@ machine "Stop" {
 }
 
 invariant "stop-does-not-wait-for-the-next-line" "not (s is Sent and n is Refused)"
+
+variant "unprotected" expect="deadlock" description="the Stop waits on the chain of the line being routed" {
+    add "Stop.stopIt" {
+        requires "not (n is Routing)" bound=#true
+    }
+}

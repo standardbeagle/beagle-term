@@ -70,6 +70,10 @@ internal sealed class PsRemoteChannel : IDisposable
     /// <summary>How long the host keeps this session after a lost connection; null when it keeps none (SSH).</summary>
     public PsRemoteIdleLimit? IdleLimit => PsRemoteIdleLimit.Of(Host.GetRunspace(), Config);
 
+    /// <summary>What on the host rules a terminal out there; null when nothing is known to.</summary>
+    public PsRemoteTerminalBlock? TerminalBlock =>
+        PsRemoteTerminalBlock.For(Config, Endpoint.LanguageMode, Endpoint.CommandsOnly, Endpoint.WindowsBuild);
+
     /// <summary>Raised (off any lock) when the link dropped without this process asking: the owner starts recovery.</summary>
     public event Action<PsRemoteChannel, RunspaceState>? Dropped;
 
@@ -327,6 +331,7 @@ internal sealed class PsRemoteChannel : IDisposable
                 "[pscustomobject]@{ User = $env:USERNAME; UserAlt = $env:USER; Computer = $env:COMPUTERNAME; " +
                 "ComputerAlt = $env:HOSTNAME; HomeDir = $HOME; Platform = $PSVersionTable.Platform; " +
                 "Version = \"$($PSVersionTable.PSVersion)\"; Edition = $PSVersionTable.PSEdition; " +
+                "BuildVersion = \"$($PSVersionTable.BuildVersion)\"; OS = $PSVersionTable.OS; " +
                 "Language = \"$($ExecutionContext.SessionState.LanguageMode)\" }");
             var row = ps.Invoke().FirstOrDefault();
             string? Read(string name) => row?.Properties[name]?.Value?.ToString() is { Length: > 0 } v ? v : null;
@@ -336,7 +341,8 @@ internal sealed class PsRemoteChannel : IDisposable
                 Read("HomeDir") ?? "~",
                 Read("Platform") ?? (config.EffectiveTransport == PsRemoteTransport.WSMan ? "Win32NT" : "Unix"),
                 Read("Version"),
-                Read("Language"));
+                Read("Language"),
+                PsRemoteTerminalBlock.WindowsBuild(Read("BuildVersion"), Read("OS")));
         }
         catch
         {
@@ -358,7 +364,8 @@ internal sealed record PsRemoteDialer(
 
 /// <summary>Who and what is on the far side of a <see cref="PsRemoteChannel"/>.</summary>
 internal sealed record PsRemoteEndpoint(
-    string User, string Computer, string Home, string Platform, string? PsVersion, string? LanguageMode)
+    string User, string Computer, string Home, string Platform, string? PsVersion, string? LanguageMode,
+    int? WindowsBuild = null)
 {
     /// <summary>A JEA or other constrained endpoint: scripts and most language features are refused there.</summary>
     public bool IsRestricted => LanguageMode is { } mode

@@ -110,7 +110,7 @@ internal static class TerminalNaming
         // A Windows shell on a WSL host says so and names the computer: "PowerShell" alone reads as the distro's own pwsh.
         if ((f.ShellTitle ?? WindowsShells.WindowsShellCommand.TitleOf(f.Command)) is { } windowsShell)
             return new(Cap(windowsShell), SourceShell, commandLine);
-        if (program.Length > 0 && Shells.TryGetValue(program, out var shell) && (f.Args is null || f.Args.Count == 0 || IsLoginShellArgs(f.Args)))
+        if (program.Length > 0 && Shells.TryGetValue(program, out var shell) && (f.Args is null || f.Args.Count == 0 || IsLoginShellArgs(f.Args) || StaysOpen(program, f.Args)))
             return new(shell, SourceShell, commandLine);
         if (program.Length == 0) return new("shell", SourceShell, commandLine);
         return new(ShortCommand(program, f.Args), SourceCommand, commandLine);
@@ -172,6 +172,16 @@ internal static class TerminalNaming
     /// <summary>A shell started as a login or interactive shell (<c>bash -l</c>, <c>pwsh -NoLogo</c>) is still just the shell.</summary>
     private static bool IsLoginShellArgs(IReadOnlyList<string> args) =>
         args.All(a => a.StartsWith('-') && a.Length <= 16);
+
+    /// <summary>A PowerShell that ran something first and stays open (<c>-NoExit</c>), or whose command is encoded: its line says nothing to a person.</summary>
+    private static bool StaysOpen(string program, IReadOnlyList<string> args) =>
+        program is "pwsh" or "powershell"
+        // What stands after the script or the command is its own, not PowerShell's.
+        && args.TakeWhile(a => !PowerShellOption(a, "-file", 2) && !PowerShellOption(a, "-command", 2)).Any(a => PowerShellOption(a, "-noexit", 4) || PowerShellOption(a, "-encodedcommand", 2) || a.Equals("-ec", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>PowerShell takes an option by any beginning of its name that is long enough.</summary>
+    private static bool PowerShellOption(string arg, string name, int least) =>
+        arg.Length >= least && name.StartsWith(arg, StringComparison.OrdinalIgnoreCase);
 
     private static string? CleanGiven(string? given, string program, string? agent)
     {

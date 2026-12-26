@@ -5,13 +5,30 @@ using BeagleTerm.SessionServer;
 namespace BeagleTerm.Statewalk;
 
 /// <summary>
-/// models/typed-shown.kdl against <see cref="TypedEchoWatch"/> over a <see cref="PtyScreen"/> the driver draws Claude Code's
-/// box on, and models/typed-proof.kdl and typed-asks.kdl, whose box has shown an x when an Enter is typed. The window is what it was told and what output it got, in that order of arrival. Observed: where the user sees each letter.
+/// models/typed-shown.kdl against <see cref="TypedEchoWatch"/>, the watch that says when typed letters are shown, over a
+/// <see cref="PtyScreen"/> the driver draws on. It reads and draws as Claude Code does, each when the model says; its clock stands
+/// still. The window is what it was told and what output it got, in that order of arrival. Observed: where the user sees each letter.
 /// </summary>
-sealed class TypedShownDriver : IScenarioDriver, ITypedTerminal
+sealed class TypedShownDriver() : TypedBoxDriver(enter: false)
 {
-    public const string Fixture = "claude-reads-late", EnterFixture = "claude-behind-an-enter", AsksFixture = "claude-asks-for-a-secret";
+    public const string Fixture = "claude-reads-late";
+}
 
+/// <summary>models/typed-proof.kdl: the same box, which has shown an x when an Enter is typed. Observed: whether letters typed behind it may show.</summary>
+sealed class TypedEnterDriver() : TypedBoxDriver(enter: true)
+{
+    public const string Fixture = "claude-behind-an-enter";
+}
+
+/// <summary>models/typed-asks.kdl: starts as <see cref="TypedEnterDriver"/> does; then the program puts a box that asks for a key in the place of its message box, and hangs.</summary>
+sealed class TypedAsksDriver() : TypedBoxDriver(enter: true)
+{
+    public const string Fixture = "claude-asks-for-a-secret";
+}
+
+/// <summary>What the three above share: Claude Code's box on a screen, and the watch over it.</summary>
+abstract class TypedBoxDriver : IScenarioDriver, ITypedTerminal
+{
     private const int Cols = 40;
     private readonly PtyScreen _screen = new("sw-typed-shown", Cols, 12);
     private readonly TypedEchoWatch _watch;
@@ -19,9 +36,9 @@ sealed class TypedShownDriver : IScenarioDriver, ITypedTerminal
     private long _through;
     private int _frame;
     private readonly bool _enter;
-    private bool _asks;
+    private bool _asks, _cut;
 
-    public TypedShownDriver(bool enter = false)
+    protected TypedBoxDriver(bool enter)
     {
         _watch = new TypedEchoWatch("sw-typed-shown", this, new StandingClock());
         _enter = enter;
@@ -54,7 +71,8 @@ sealed class TypedShownDriver : IScenarioDriver, ITypedTerminal
             case "asks":
                 (_asks, _drawn) = (true, "");
                 return await DrawAsync();
-            case "turn": return await DrawAsync();
+            case "turn" or "rest": return await DrawAsync();
+            case "cut": return await DrawFirstPartAsync();
             default: return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
         }
     }
@@ -80,12 +98,26 @@ sealed class TypedShownDriver : IScenarioDriver, ITypedTerminal
     }
 
     /// <summary>As the read loop does it: on the session server's screen, then the watch, then the output to the window.</summary>
-    private async Task<Reply> DrawAsync()
+    private Task<Reply> DrawAsync()
     {
         Paint();
+        _cut = false;
+        return ArrivedAsync(_drawn);
+    }
+
+    /// <summary>The read loop got only the beginning of a picture: the window's box is as it was until the rest comes.</summary>
+    private Task<Reply> DrawFirstPartAsync()
+    {
+        _screen.Feed("\x1b[?25l\x1b[H\x1b[2J* Working"u8);
+        _cut = true;
+        return ArrivedAsync(_onWindow);
+    }
+
+    private async Task<Reply> ArrivedAsync(string box)
+    {
         if (_through < _typed.Length) await _watch.OutputAsync();
         var told = _through;
-        _onWindow = _drawn;
+        _onWindow = box;
         // Told after the output is told too late.
         var late = await LookAsync(drew: false);
         return _through == told ? late : Reply.Fault("the window was told after it got the output");
@@ -136,7 +168,7 @@ sealed class TypedShownDriver : IScenarioDriver, ITypedTerminal
     {
         "First" => Seen(1),
         "Second" => Seen(2),
-        "Spinner" => Reply.Ok("Turning"),
+        "Spinner" => Reply.Ok(_cut ? "Cut" : "Turning"),
         "Enter" => Reply.Ok(!_typed.EndsWith('\r') ? "NotTyped" : _unread != "" ? "Unread" : _drawn != "" ? "Read" : "Answered"),
         "Box" => Reply.Ok(_asks ? "Asks" : "Message"),
         "Key" => Reply.Ok(_typed.Length > 1 ? "Unread" : "NotTyped"),

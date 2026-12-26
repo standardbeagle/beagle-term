@@ -12,6 +12,7 @@
  */
 import { findPaths } from './agent-path-links';
 import { urlsIn } from './link-scan';
+import { loopbackPort } from '$lib/stores/browser-open';
 
 export type MenuLink =
   | { kind: 'url'; url: string }
@@ -21,6 +22,8 @@ export type LinkActionId =
   | 'open'
   | 'open-panel'
   | 'open-system'
+  | 'open-on-phone'
+  | 'open-on-computer'
   | 'copy-link'
   | 'open-viewer'
   | 'open-viewer-panel'
@@ -51,6 +54,10 @@ export interface LinkSurface {
   hasOverlays?: boolean;
   /** A file or its folder can be shown as a panel beside the terminal (a desktop terminal on a desktop). */
   hasPanels?: boolean;
+  /** The computer the link is from can be told to open it (a phone: the link's terminal is known). */
+  hasComputer?: boolean;
+  /** The computer's web host opens its localhost pages on this phone. */
+  hasPages?: boolean;
   /** A file can be saved to this device. */
   canSave?: boolean;
   /** The file tree can show it (desktop). */
@@ -64,9 +71,25 @@ export function linkText(link: MenuLink): string {
   return link.column === undefined ? `${link.path}:${link.line}` : `${link.path}:${link.line}:${link.column}`;
 }
 
+/** A page on the computer the link is from (`localhost`), which another device cannot open: there it would be that device's own. */
+export function onComputerOnly(link: MenuLink): boolean {
+  return link.kind === 'url' && loopbackPort(link.url) !== null;
+}
+
+/** A localhost page the web host can bring to a phone: it speaks plain HTTP to the page's server. */
+export function canOpenOnPhone(link: MenuLink): boolean {
+  return link.kind === 'url' && onComputerOnly(link) && new URL(link.url).protocol === 'http:';
+}
+
 /** The actions a link offers on a surface, the one a plain click does first. */
 export function linkActions(link: MenuLink, s: LinkSurface): LinkAction[] {
   if (link.kind === 'url') {
+    if (s.surface === 'phone' && onComputerOnly(link)) {
+      const here = !!s.hasPages && canOpenOnPhone(link);
+      const out: LinkAction[] = here ? [{ id: 'open-on-phone', label: 'Open on this phone', primary: true }] : [];
+      if (s.hasComputer) out.push({ id: 'open-on-computer', label: 'Open on the computer', ...(here ? {} : { primary: true }) });
+      return [...out, { id: 'copy-link', label: 'Copy link' }];
+    }
     if (s.surface === 'phone' || !s.hasPanel) {
       return [
         { id: 'open', label: s.surface === 'phone' ? 'Open in browser' : 'Open', primary: true },

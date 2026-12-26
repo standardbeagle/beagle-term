@@ -8,7 +8,7 @@
  */
 import { count, dayTime, compareNames, upTo } from '$lib/utils/formats.svelte';
 import type {
-  FleetAgent, FleetAllocation, FleetAction, FleetCapacity, FleetHost, FleetMachine, FleetQueue,
+  FleetAgent, FleetAllocation, FleetAction, FleetAwayRun, FleetCapacity, FleetHost, FleetMachine, FleetQueue,
   FleetRunDay, FleetSnapshot, FleetTime
 } from '$lib/types/fleet';
 
@@ -50,6 +50,14 @@ export function clockText(at: number, now: number): string {
 
 type Contact = Pick<FleetMachine, 'state' | 'downSince' | 'answeredAt' | 'polledAt'>;
 
+/**
+ * Whether a machine is merely silent: it was asked and does not answer. That is normal (switched off, out of reach) and never drawn as a
+ * fault. One the daemon has no way to ask reads `unreachable` too, but without a `downSince`: that one is a fault of the setup.
+ */
+export function isSilent(m: Pick<FleetMachine, 'state' | 'downSince'>): boolean {
+  return (m.state === 'unreachable' || m.state === 'stale') && toMs(m.downSince) !== undefined;
+}
+
 /** "offline 1h 2m": how long a machine has not answered, where there is room for little. Null while it answers, or when the daemon does not say. */
 export function offlineShort(m: Pick<FleetMachine, 'state' | 'downSince'>, now: number): string | null {
   return m.state === 'unreachable' && toMs(m.downSince) !== undefined ? `offline ${ageText(m.downSince, now)}` : null;
@@ -65,6 +73,12 @@ export function offlineText(m: Contact, now: number): string | null {
   if (m.state === 'stale') return `not answering, shown as of ${ageText(m.answeredAt ?? m.polledAt, now)} ago`;
   if (m.state !== 'unreachable') return null;
   return toMs(m.answeredAt) === undefined ? `offline, no answer yet in ${ageText(since, now)}` : `offline since ${clockText(since, now)} (${ageText(since, now)})`;
+}
+
+/** What a run of a machine that does not answer was doing: "waiting for buildhost3, last seen 7:12 AM". */
+export function awayText(machine: string, run: Pick<FleetAwayRun, 'state'>, lastSeenAt: FleetTime, now: number): string {
+  const seen = toMs(lastSeenAt);
+  return `${run.state === 'waiting' ? 'waiting for' : 'was running on'} ${machine}${seen === undefined ? '' : `, last seen ${clockText(seen, now)}`}`;
 }
 
 /** "512 MB", "6.0 GB". */
@@ -311,6 +325,12 @@ export function resourceName(r: BarResource): string {
 /** The name to show for a run: its name, its program, else its kind. */
 export function allocationTitle(a: FleetAllocation): string {
   return a.name || a.program || a.labels?.kind || a.kind || a.id;
+}
+
+/** What a run is a part of: "inside unit tests", or '' when it runs on its own or the run around it is not listed. */
+export function allocationInside(a: FleetAllocation, all: readonly FleetAllocation[]): string {
+  const outer = a.tmanParentId ? all.find((x) => x.machine === a.machine && (x.tmanId || x.id) === a.tmanParentId && x !== a) : undefined;
+  return outer ? `inside ${outer.agentLabel || allocationTitle(outer)}` : '';
 }
 
 /** The agent a run belongs to, by the labels the daemon attached. */
@@ -616,10 +636,11 @@ export function machineRunCounts(snapshot: FleetSnapshot, machine: string): { ru
 
 /** The daemon's trend verdict in words (FleetRunStats.Trend decides it). */
 export const TREND_TEXT: Record<string, string> = {
-  'more-efficient': 'More efficient: more work done at the same or a lower wait',
-  'less-efficient': 'Less efficient: less work done, or longer waits for the same work',
+  'more-efficient': 'More efficient: more work done without clearly longer waits, or the same work with clearly shorter ones',
+  'less-efficient': 'Less efficient: clearly longer waits without more work done',
   mixed: 'Mixed: more work but longer waits, or less work with shorter waits',
-  steady: 'Steady: about the same work at about the same wait',
+  steady: 'Steady: no more work than before, and about the same waits',
+  'not-comparable': "Can't tell yet: older days may count containers' holds as runs, and the answer depends on how many",
   'not-enough-data': 'Not enough history yet to call a trend'
 };
 

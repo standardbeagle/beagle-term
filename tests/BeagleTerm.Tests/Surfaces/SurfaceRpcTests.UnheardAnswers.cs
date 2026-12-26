@@ -512,6 +512,28 @@ public partial class SurfaceRpcTests
     }
 
     [Fact]
+    public async Task OnceHeard_ThePressStaysOverTheSamePageSentAgain_AndGoesWithAnotherPage()
+    {
+        using var file = new PostsFile();
+        var rig = file.Rig();
+        Result(await CallAsync(rig, rig.Cli, "surface.post", new
+        {
+            @as = "p-agent", carrier = "mcp", id = "plan", kind = "frame", data = new { html = "<p>The plan</p>", step = 1 },
+            actions = new[] { new { id = "approve", label = "Approve" } },
+        }));
+        Result(await PressAsync(rig, "approve"));
+        await WaitAsync(rig, ack: [IdOf(Assert.Single(await WaitAsync(rig)))]);
+        Task<JsonElement> Page(string html) =>
+            CallAsync(rig, rig.Cli, "surface.update", new { id = "plan", keepData = true, data = new { html } });
+
+        // Kept values are written anew, in another order: what the page says is the same.
+        Result(await Page("<p>The plan</p>"));
+        Assert.Equal("approve", ChosenOn(rig));
+        Result(await Page("<p>Another plan</p>"));
+        Assert.Null(ChosenOn(rig));
+    }
+
+    [Fact]
     public async Task APressThatIsJustBeingSaved_StaysOverARedraw_AndOverAWaitThatBegins()
     {
         using var file = new PostsFile();

@@ -146,7 +146,7 @@ jobs:
           if command -v pwsh >/dev/null; then pwsh -NoProfile -File scripts/perf-budgets.ps1 -Annotate
           else echo "pwsh not on this runner; overruns are in test-results/perf-budgets.jsonl"; fi
 
-  # The app's own session server ships precompiled, the payloads for WSL/SSH hosts never do and keep their version hash
+  # The app's own session server and the payloads for WSL/SSH hosts ship precompiled, and an unchanged payload keeps its version hash
   # (Precompile.targets). Publishes the server, so only for a change to how things are built or packaged.
   precompiled:
     needs: changes
@@ -160,7 +160,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
-      - name: Only the app's own server is precompiled
+      - name: The server and the payloads are precompiled, and a payload keeps its hash
         run: bash scripts/tests/precompiled.test.sh
 
   # The one-line installers (scripts/install.sh, install-bctl.sh) against a fake curl, the install
@@ -188,6 +188,8 @@ jobs:
         run: bash scripts/tests/deploy-cache.test.sh
       - name: verify-package.ps1 reads a package to the end
         run: bash scripts/tests/verify-package.test.sh
+      - name: A failed .NET test that passes when run again is said, and nothing else turns green
+        run: pwsh -NoProfile -NonInteractive -File scripts/tests/rerun-failed-tests.test.ps1
       - name: Install links in the docs
         run: bash scripts/check-install-links.sh
       # Every Playwright spec's first line says where it runs (linux, or windows: <why>), and no linux one drives

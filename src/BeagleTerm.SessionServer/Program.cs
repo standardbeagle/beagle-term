@@ -31,6 +31,7 @@ return mode switch
     Mode.PsHost => await RunPsHostAsync(args),
     Mode.Version => RunVersion(),
     Mode.HashDir => RunHashDir(args),
+    Mode.WritePsBash => RunWritePsBash(args),
     Mode.Paths => RunPaths(),
     Mode.Help => RunHelp(),
     _ => RunHelp()
@@ -53,10 +54,24 @@ static Mode ParseMode(string[] args)
         BeagleTerm.SessionServer.RunspaceHost.RunspaceHostProtocol.Mode => Mode.PsHost,
         "--version" or "-v" => Mode.Version,
         "--hash-dir" => Mode.HashDir,
+        "--write-psbash" => Mode.WritePsBash,
         "--paths" => Mode.Paths,
         "--help" or "-h" => Mode.Help,
         _ => Mode.Help
     };
+}
+
+// For the release scripts: ps-bash's module as files of the install, where they are signed with it.
+static int RunWritePsBash(string[] args)
+{
+    if (args.Length < 2 || !Directory.Exists(args[1]))
+    {
+        Console.Error.WriteLine("usage: --write-psbash <app folder>");
+        return 2;
+    }
+    var written = BeagleTerm.PowerShell.ShippedPsBashModule.WriteTo(args[1]);
+    Console.WriteLine($"{written} files of the ps-bash module");
+    return 0;
 }
 
 static int RunVersion()
@@ -301,6 +316,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     BeagleTerm.SessionServer.HubGuard.HubStepGuard.ShimRoot = BeagleTermPaths.DataDirectory;
     // This host's smart cd, as RunLocalAsync has it: without it cd and z on a WSL or SSH host are the plain cd.
     BeagleTerm.SessionServer.SmartCd.SmartCdEngine.StartForDaemon();
+    BeagleTerm.SessionServer.PromptTable.StartForDaemon();
     SessionServer server;
     BeagleTerm.Store.StoreRecovery? recovered;
     try
@@ -374,6 +390,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     // The add-ons this host's addons.kdl declares (docs/features/addons.md): after a live upgrade's terminals are taken,
     // so one still running is taken back rather than started a second time.
     server.StartAddons();
+    server.SayWhenTerminalsWontSurvive();
     server.ReportReplacedDesktops(recovered);
     server.KeepDesktopCopies(DesktopStoreStart.DefaultPath);
 
@@ -566,6 +583,7 @@ static async Task<int> RunLocalAsync(string[] args)
     if (port == 0) BeagleTerm.SessionServer.HubGuard.HubStepGuard.ShimRoot = BeagleTermPaths.DataDirectory;
     // The smart cd's record and zoxide link: a real daemon's only, so no test writes the user's history.
     if (port == 0) BeagleTerm.SessionServer.SmartCd.SmartCdEngine.StartForDaemon();
+    if (port == 0) BeagleTerm.SessionServer.PromptTable.StartForDaemon();
     SessionServer server;
     BeagleTerm.Store.StoreRecovery? recovered = null;
     try
@@ -678,10 +696,12 @@ static async Task<int> RunLocalAsync(string[] args)
     // The add-ons this host's addons.kdl declares (docs/features/addons.md): after a live upgrade's terminals are taken,
     // so one still running is taken back rather than started a second time.
     server.StartAddons();
+    server.SayWhenTerminalsWontSurvive();
     if (port == 0)
     {
         server.ReportReplacedDesktops(recovered);
         server.KeepDesktopCopies(DesktopStoreStart.DefaultPath);
+        server.ReportDataFolderPlace(DesktopStoreStart.DefaultPath);
     }
 
     Console.Error.WriteLine(
@@ -987,6 +1007,7 @@ static void WarmPowerShellInBackground(bool runspaceHosts = false)
             // probe keeps running past this and applies its answer whenever it lands.
             shellEnvironment.Wait(TimeSpan.FromSeconds(15));
 
+            BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher.PruneFormerCopies();
             if (runspaceHosts && BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher.Current is { } launcher)
             {
                 // Sessions run in host processes: what is worth paying ahead here is the copy they
@@ -1042,6 +1063,7 @@ static void WarmPowerShellInBackground(bool runspaceHosts = false)
 enum Mode
 {
     PsHost,
+    WritePsBash,
     Upgrade,
     Paths,
     TcpRelay,

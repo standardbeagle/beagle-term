@@ -90,6 +90,19 @@ public class LeftoverWatchTests
         Assert.Equal([(70, 15)], host.Signals);
     }
 
+    /// <summary>Between fork and exec a child still shows its shell's command and environment, without the markers.</summary>
+    [Fact]
+    public void ALeftoverSeenBeforeItsExec_IsFoundAtTheNextLook()
+    {
+        var (watch, host, _) = Make(live: ["t1"]);
+        var tail = Tail(70, "t1", agentPid: 50);
+        host.Add(tail with { Name = "/bin/bash", Args = ["-c", "tail -F x.log &"], Env = new Dictionary<string, string>() });
+        Assert.Empty(watch.List());
+
+        host.Add(tail);
+        Assert.Equal((70, "clear"), Assert.Single(watch.List().Select(e => (e.Pid, e.Kind))));
+    }
+
     [Fact]
     public async Task ALeftoverThatHasExitedButIsStillInTheTable_IsNeitherListedNorEndedAgain()
     {

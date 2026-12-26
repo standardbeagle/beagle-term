@@ -14,19 +14,21 @@ import { processStore } from '$lib/stores/process.svelte';
 import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svelte';
 import { secretConsentStore } from '$lib/stores/secret-consent.svelte';
 import { turnOutcomes } from '$lib/stores/turn-outcomes.svelte';
-import { surfaces } from '$lib/stores/surfaces.svelte';
-import { interviewPopup, isInterview } from '$lib/stores/interview-popup.svelte';
 import { openReviewHome } from './review-homes';
 import type { InboxAct } from './inbox-items';
+import { desktopStore } from '$lib/stores/desktop.svelte';
+import { flashTerminal } from './flash-terminal';
 import { openNode, type ChatSelector } from './rail-open';
 import { workFocusOf } from './rail-nodes';
 import { hostReconnect } from './connection-summary';
 import { hostLabelOf } from './host-name';
 import { notices } from '$lib/stores/posts.svelte';
-import { openSurfacePost } from './post-open';
+import { openSurfaceInPanel, openSurfacePost } from './post-open';
 import { clearAsk, ignoreTerminal } from '$lib/stores/ask-clear';
 import { clearedAsks } from '$lib/stores/cleared-asks.svelte';
 import { pressShowTerminal, showTerminal } from '$lib/stores/show-terminal';
+import { openWait } from '$lib/stores/plan-open';
+import { planView } from '$lib/stores/plan-view.svelte';
 
 export interface InboxActContext {
   chats?: ChatSelector;
@@ -43,7 +45,7 @@ export interface InboxActContext {
 /** Whether the act moves the user to the work (and so should move focus there). */
 export function actGoes(act: InboxAct): boolean {
   return act.act === 'open' || act.act === 'go-terminal' || act.act === 'answer-in-chat' || act.act === 'open-review'
-    || act.act === 'show-terminal';
+    || act.act === 'show-terminal' || act.act === 'open-listed';
 }
 
 export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void {
@@ -54,39 +56,42 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       // An ended turn's row is read by being opened.
       if (act.act === 'open' && act.settles) turnOutcomes.settle(act.settles);
       openNode(act.ref, ctx.chats);
+      // The user may be there already, or it may have left meanwhile: the press is answered either way.
+      if (act.act === 'go-terminal' && act.ref.to === 'process') {
+        const { desktopId, processId } = act.ref;
+        if (!desktopStore.desktops.find((d) => d.id === desktopId)?.processes.some((p) => p.id === processId)) {
+          (ctx.notice ?? ctx.say)?.('That terminal is no longer on its desktop.');
+          return;
+        }
+        flashTerminal(act.ref);
+      }
       if (!ctx.stay) ctx.focusWork?.(workFocusOf(act.ref));
       return;
     case 'show-terminal': {
       const id = act.daemonProcessId;
-      void pressShowTerminal(id, () => showTerminal(id)).then((refused) => {
-        if (refused) (ctx.notice ?? ctx.say)?.(refused);
-        else if (!ctx.stay) ctx.focusWork?.();
+      void pressShowTerminal(id, () => showTerminal(id, { stay: ctx.stay })).then((refused) => {
+        if (refused) {
+          (ctx.notice ?? ctx.say)?.(refused);
+          return;
+        }
+        // Also where the sidebar keeps the keyboard: a planning page would hide the terminal.
+        planView.close();
+        flashTerminal(id);
+        if (!ctx.stay) ctx.focusWork?.();
       });
       return;
     }
     case 'open-review': {
-      // A question is a post: it opens in the post column, never among the terminals (post-placement.ts).
+      // A question is a post: it opens in the window's panel, never among the terminals (post-placement.ts).
       if (openSurfacePost(act.ownerProcessId, act.surfaceId)) return;
-      // A host from before posts: its terminal first (its desktop comes forward), then its card: expanded, scrolled to, flashed.
-      // An interview has no card in its pane, only a button: its questions open in the popup.
-      const interview = surfaces.all.some((s) => s.ownerProcessId === act.ownerProcessId && s.id === act.surfaceId && isInterview(s));
       // A question no terminal carries opens where the component that asks it registered (review-homes).
       if (openReviewHome(act.ownerProcessId)) return;
-      if (act.ref) openNode(act.ref, ctx.chats, { ask: false });
-      else if (!interview) ctx.say?.('Its terminal is not on an open desktop.');
-      if (interview) {
-        interviewPopup.open({ ownerProcessId: act.ownerProcessId, id: act.surfaceId });
-        return;
-      }
-      surfaces.requestFocus({ ownerProcessId: act.ownerProcessId, id: act.surfaceId });
-      if (!ctx.stay) ctx.focusWork?.(workFocusOf(act.ref));
+      openSurfaceInPanel({ ownerProcessId: act.ownerProcessId, id: act.surfaceId });
       return;
     }
     case 'answer-interview':
-      // An interview is a thread of posts: its rounds open in the post column.
-      if (openSurfacePost(act.ownerProcessId, act.surfaceId)) return;
-      // A host from before posts: the popup takes focus itself and gives it back to this button when it closes.
-      interviewPopup.open({ ownerProcessId: act.ownerProcessId, id: act.surfaceId });
+      // An interview is a thread of posts: its rounds open in the window's panel.
+      openSurfaceInPanel({ ownerProcessId: act.ownerProcessId, id: act.surfaceId });
       return;
     case 'show-dialog':
       serverReplacePromptStore.showDialog();
@@ -153,6 +158,9 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       });
       return;
     }
+    case 'open-listed':
+      void openWait(act.wait).then((refused) => { if (refused) (ctx.notice ?? ctx.say)?.(refused); });
+      return;
     case 'clear-ask':
       void clearAsk(act.daemonProcessId, act.ask).then((refused) => { if (refused) (ctx.notice ?? ctx.say)?.(refused); });
       return;

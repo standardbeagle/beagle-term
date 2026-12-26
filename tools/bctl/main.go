@@ -188,7 +188,7 @@ Usage:
                                (what the bundled New agent here and Remove this worktree actions run)
   bctl widget <id>             Get widget data by ID
   bctl widget publish <name> --json <doc|-> | --file <path>   Publish a live table, list or chart into the
-                                window (replaced in place on each publish); widget remove <name>, widget list
+                                window (replaced in place on each publish); widget pick <name>, remove <name>, list
   bctl report                  Open the problem-report form in the running window
   bctl feedback [text...]      Open the Send feedback form in the running window, filled in with the text;
                                     you review it and pick where it goes. With no window, prints a GitHub issue link
@@ -334,6 +334,8 @@ Usage:
                                 an agent should pick up (stuck pull requests, notices, quiet agents)
   bctl project overview [--refresh] [--json]   Every project of this host: what waits, what is under way and how
                                 far it is, and what is likely to merge next
+  bctl project goals [PROJECT] [--json]   The user's goals and the work under each
+  bctl project suggest-goal TITLE | --goal ID   Suggest which goal this terminal's work serves; the user decides
   bctl machines [--json]        The machines work can run on: what is free, what runs and waits there and
                                 when it is likely to end or start, and maintenance
   bctl accounts [--json]        What each AI account has left of its limits, when that fills up again and

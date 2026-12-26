@@ -8,7 +8,7 @@
 // Safety: a call from a program whose terminal starts is never refused for want of an identity
 // (`a-valid-token-is-not-refused`); one whose start fails acts as nobody. Progress: every call is answered, because both ways a
 // start can end release it (`statewalk check` reports a deadlock otherwise).
-// The unprotected variant (unprotected/terminal-start-call.kdl) answers at once, as before.
+// The unprotected variant answers at once, as before.
 // Checked only: CallBeforeListedTests makes the call from inside the start of the program, on both ways it can end.
 model "terminal-start-call"
 fixture "one-terminal-starting"
@@ -62,3 +62,10 @@ machine "Call" {
 }
 
 invariant "a-valid-token-is-not-refused" "call is Refused => terminal is Failed"
+
+variant "unprotected" expect="a-valid-token-is-not-refused" description="a call is judged by what is listed when it arrives" {
+    change "Call.refuse" {
+        description "the token names no listed terminal"
+    }
+    change "Call.refuse" "requires" from="terminal is Failed" to="terminal is Running or terminal is Failed"
+}

@@ -11,8 +11,8 @@
 // are on only after a yes (`only-after-a-yes`). Settings still takes either answer.
 // The first task is on disk only once the question was due (`kept-only-after-the-task`): a session server that nobody asks, on another host or beside
 // a window that offers no statistics or has its answer, keeps nothing and forgets it when it stops.
-// Two unprotected variants: unprotected/first-task-question.kdl counts output, and whoever it is, so the question shows over work that is still
-// going on; unprotected/first-task-question-closed-is-a-yes.kdl takes the X for a yes.
+// Two unprotected variants: `output-counts` takes output for a task done, and an agent's work for the person's, so the question shows over work
+// that is still going on; `closed-is-a-yes` takes the X for a yes.
 //
 // Driven: FirstTaskRpcHandler over its file, asked by SmRpcHandler for commands on a real runspace and by terminals that end when the scenario says so;
 // and the window's TelemetryMessageHandler and TelemetryService over theirs.
@@ -181,3 +181,27 @@ invariant "never-after-an-answer-or-an-x" "question is Shown => answer is None"
 invariant "only-after-a-yes" "statistics is On => answer is Allowed"
 invariant "kept-only-after-the-task" "file is Kept => task is Done"
 invariant "asked-when-due" "(task is Done and answer is None) => question is Shown"
+
+variant "output-counts" expect="only-after-the-first-task" description="output counts as the first task, and so does an agent's work" {
+    add "PersonsTask.commandPrints" {
+        requires "answer is None" bound=#true
+        effect instance="question" from="Hidden" to="Shown"
+        effect instance="file" from="None" to="Kept"
+    }
+    add "PersonsTask.terminalPrints" {
+        requires "answer is None" bound=#true
+        effect instance="question" from="Hidden" to="Shown"
+        effect instance="file" from="None" to="Kept"
+    }
+    add "AgentsTask.agentsEnds" {
+        requires "answer is None" bound=#true
+        effect instance="question" from="Hidden" to="Shown"
+        effect instance="file" from="None" to="Kept"
+    }
+}
+
+variant "closed-is-a-yes" expect="only-after-a-yes" description="closing the question turns statistics on" {
+    add "Answer.closes" {
+        effect instance="statistics" from="Off" to="On"
+    }
+}

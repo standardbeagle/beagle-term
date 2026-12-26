@@ -18,10 +18,9 @@
   import { tick, untrack } from 'svelte';
   import { notices, type Notice } from '$lib/stores/posts.svelte';
   import { noticeColumn } from '$lib/stores/notice-column.svelte';
-  import { desktopStore } from '$lib/stores/desktop.svelte';
   import { railClock } from '$lib/stores/rail.svelte';
   import { ago } from '$lib/utils/review-list';
-  import { KIND_WORD, noticeHeadline, noticeTldr } from '$lib/utils/notice-acts';
+  import { callsToAct, kindWord, noticeHeadline, noticeTldr } from '$lib/utils/notice-acts';
 
   interface Props {
     windowKey: string;
@@ -38,8 +37,8 @@
   /** The read ones, behind one quiet line; closed each time the queue opens. */
   let showEarlier = $state(false);
   const unread = $derived(list.filter((n) => !n.readAt));
-  /** The notice the active desktop's column shows, marked on its row. */
-  const shownRef = $derived(desktopStore.activeDesktopId ? noticeColumn.refOf(desktopStore.activeDesktopId) : undefined);
+  /** The notice the panel shows, marked on its row. */
+  const shownRef = $derived(noticeColumn.ref);
   let error = $state<string | null>(null);
   let root: HTMLElement | undefined = $state();
 
@@ -57,11 +56,10 @@
     if (!n) return;
     focused = true;
     untrack(() => {
-      if (!n.readAt) void notices.markRead([n]).then(report);
+      void notices.markRead([n]).then(report);
     });
     void tick().then(() => {
-      const desktopId = desktopStore.activeDesktopId;
-      if (desktopId) noticeColumn.open(desktopId, n);
+      noticeColumn.open(n);
       root?.querySelector(`[data-notice="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
     });
   });
@@ -70,15 +68,10 @@
     error = refused;
   }
 
-  /** Reads the notice in the active desktop's column, at a readable width; opening another switches it. */
+  /** Reads the notice in the panel, at a readable width; opening another switches it. */
   function openBeside(n: Notice) {
-    const desktopId = desktopStore.activeDesktopId;
-    if (!desktopId) {
-      error = 'No desktop is open to show it beside.';
-      return;
-    }
-    noticeColumn.open(desktopId, n);
-    if (!n.readAt) void notices.markRead([n]).then(report);
+    noticeColumn.open(n);
+    void notices.markRead([n]).then(report);
   }
 
   function fromOf(n: Notice): string {
@@ -119,11 +112,11 @@
     {#each items as n (n.id)}
       {@const headline = noticeHeadline(n)}
       {@const tldr = noticeTldr(n)}
-      {@const verb = n.answerable ? 'Answer' : n.kind === 'action' ? 'Act' : 'Read'}
+      {@const verb = n.answerable ? 'Answer' : callsToAct(n) ? 'Act' : 'Read'}
       <li
         class="notice"
         class:unread={!n.readAt}
-        class:action={n.kind === 'action'}
+        class:action={callsToAct(n)}
         class:shown={shownRef?.hostKey === n.hostKey && shownRef?.noticeId === n.id}
         data-notice={n.id}
         data-testid="project-notice"
@@ -132,12 +125,12 @@
           type="button"
           class="head"
           data-testid="notice-row"
-          title={n.kind === 'action' ? 'Open it beside the terminals to act on it' : 'Read it beside the terminals'}
+          title={callsToAct(n) ? 'Open it beside the terminals to act on it' : 'Read it beside the terminals'}
           onclick={() => openBeside(n)}
         >
           <span class="top">
             <span class="dot" aria-hidden="true"></span>
-            <span class="kind" class:warn={n.severity !== 'info'}>{KIND_WORD[n.kind]}</span>
+            <span class="kind" class:warn={n.severity !== 'info' && !n.resolved}>{kindWord(n)}</span>
             <span class="grow"></span>
             <span class="when"><When at={n.updatedAt}>{ago(n.updatedAt, railClock.now)}</When></span>
           </span>
@@ -181,6 +174,8 @@
     align-items: baseline;
     gap: 6px;
     min-width: 0;
+    /* The list's filter button lies over its top right corner (DesktopSidebar, .filter-pin): with the card's own edge, 38px clear. */
+    padding-right: 26px;
   }
   .name {
     font-weight: 600;

@@ -14,6 +14,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="BeagleTerm.Tests" />
+    <InternalsVisibleTo Include="BeagleTerm.Statewalk.Driver" />
+    <InternalsVisibleTo Include="BeagleTerm.SessionServer" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  addItem, annotate, annotationAt, closingField, collectAnswers, confirmChart, correct, correctionText, takeBranch, walkTree, IDLE_CAP_MS, isAnswered, KIND_LOGIC, logMarkdown, newTiming, placeItem, progress,
+  addItem, annotate, annotationAt, closingField, collectAnswers, confirmChart, correct, correctionText, takeBranch, walkTree, IDLE_CAP_MS, isAnswered, KIND_LOGIC, logMarkdown, newTiming, placeItem, progress, progressText,
   readInterview, recordActivity, removeAdded, renderableNatively, summaryEdits, togglePick, unplaced, useRecommendation,
   type Draft, type InterviewQuestion
 } from './interview-model';
@@ -154,14 +154,14 @@ describe('Send what I\'ve answered', () => {
 
   it('progress counts what a partial send would send', () => {
     const p = progress([choice, scale, text], { q1: { choice: 'a', touched: true }, q2: init(scale), q3: {} });
-    expect(p).toEqual({ answered: 2, total: 3, complete: false, partial: true });
+    expect(p).toEqual({ answered: 2, preselected: 0, total: 3, complete: false, partial: true });
   });
 
   it('an optional question is never left to do, and left empty it is settled, not skipped', () => {
     const more = { ...text, required: false };
     const slider = { ...scale, required: false };
     const drafts = { q1: { choice: 'a', touched: true }, q2: init(slider), q3: { text: '  ', touched: true } };
-    expect(progress([choice, slider, more], drafts)).toEqual({ answered: 1, total: 1, complete: true, partial: false });
+    expect(progress([choice, slider, more], drafts)).toEqual({ answered: 1, preselected: 0, total: 1, complete: true, partial: false });
     for (const partial of [false, true])
       expect(collectAnswers([choice, slider, more], drafts, undefined, partial)).toEqual({
         q1: { choice: 'a', seconds: 0 }, q2: { leftEmpty: true, seconds: 0 }, q3: { leftEmpty: true, seconds: 0 }
@@ -186,9 +186,18 @@ describe('Send what I\'ve answered', () => {
       }
   });
 
+  it('a recommendation nobody touched is chosen, not answered', () => {
+    expect(progressText({ answered: 1, preselected: 1, total: 1 })).toBe('1 recommended answer chosen');
+    expect(progressText({ answered: 3, preselected: 2, total: 3 })).toBe('1 of 3 answered, 2 recommended answers chosen');
+    expect(progressText({ answered: 1, preselected: 0, total: 2 })).toBe('1 of 2 answered');
+    const q = { ...choice, recommended: 'a' } as typeof choice;
+    expect(progress([q], { q1: { choice: 'a' } })).toMatchObject({ answered: 1, complete: true });
+    expect(progress([q], { q1: { choice: 'a', touched: true } })).toMatchObject({ answered: 1, preselected: 0 });
+  });
+
   it('an answered optional question can be sent before the required ones', () => {
     expect(progress([choice, { ...text, required: false }], { q1: {}, q3: { text: 'x', touched: true } }))
-      .toEqual({ answered: 0, total: 1, complete: false, partial: true });
+      .toEqual({ answered: 0, preselected: 0, total: 1, complete: false, partial: true });
   });
 
   it('the quiet last field is an optional last text question with nothing but its title', () => {

@@ -28,7 +28,6 @@
   import ConnectionStrip from './rail/ConnectionStrip.svelte';
   import InboxLens from './rail/InboxLens.svelte';
   import ProjectsLens from './rail/ProjectsLens.svelte';
-  import BacklogLens from './rail/BacklogLens.svelte';
   import FleetLens from './fleet/FleetLens.svelte';
   import { inboxStore } from '$lib/stores/inbox.svelte';
   import { performInboxAct, actGoes } from '$lib/utils/inbox-open';
@@ -82,7 +81,6 @@
   let tree: DesktopTree | undefined = $state();
   let inboxLens: InboxLens | undefined = $state();
   let projectsLens: ProjectsLens | undefined = $state();
-  let backlogLens: BacklogLens | undefined = $state();
   let fleetLens: FleetLens | undefined = $state();
 
   // --- Lenses (§2.2) -----------------------------------------------------------------------------
@@ -95,12 +93,11 @@
    */
   const LENSES = $derived<RailLens[]>([
     {
-      id: 'inbox', label: 'Inbox', icon: 'inbox', count: inbox.eligible.length,
+      id: 'inbox', label: 'Inbox', icon: 'inbox', count: inbox.count,
       tip: 'Inbox — what needs you, and what ended while you were not looking'
     },
     { id: 'sessions', label: 'Desktops', icon: 'sessions', tip: 'Desktops — what is open, and what runs on each' },
-    { id: 'projects', label: 'Projects', icon: 'projects', tip: 'Projects — the same work, by repository' },
-    { id: 'backlog', label: 'Backlog', icon: 'backlog', tip: 'Backlog — agent sessions queued per project, started as capacity frees' },
+    { id: 'projects', label: 'Projects', icon: 'projects', tip: 'Projects — every project, its backlog and the next days' },
     { id: 'fleet', label: 'Fleet', icon: 'fleet', tip: 'Fleet — shared machines: load per host, what agents hold or wait for' }
   ]);
 
@@ -648,14 +645,13 @@
     }
     if (lens === 'inbox' && !collapsed) return inboxLens?.focusFirst() ?? false;
     if (lens === 'projects' && !collapsed) return projectsLens?.focusFirst() ?? false;
-    if (lens === 'backlog' && !collapsed) return backlogLens?.focusFirst() ?? false;
     if (lens === 'fleet' && !collapsed) return fleetLens?.focusFirst() ?? false;
     return tree?.focusRail() ?? false;
   }
 
   /** Focus is on one of the rail's rows, the filter field, or a result. */
   export function hasRailFocus(): boolean {
-    return !!(tree?.hasFocus() || inboxLens?.hasFocus() || projectsLens?.hasFocus() || backlogLens?.hasFocus() || filterField?.hasFocus() || filterList?.hasFocus());
+    return !!(tree?.hasFocus() || inboxLens?.hasFocus() || projectsLens?.hasFocus() || filterField?.hasFocus() || filterList?.hasFocus());
   }
 </script>
 
@@ -792,13 +788,9 @@
             bind:this={projectsLens}
             {onFocusWork}
             onLeave={onLeaveRail}
+            onPlanOpen={() => { openOver = false; }}
             onMenu={(x, y, items) => openContextMenu({ x, y, items })}
           />
-        </div>
-      {/if}
-      {#if lens === 'backlog' && !collapsed}
-        <div class="lens-body" hidden={!!results}>
-          <BacklogLens bind:this={backlogLens} {onFocusWork} onLeave={onLeaveRail} />
         </div>
       {/if}
       {#if lens === 'fleet' && !collapsed}
@@ -855,8 +847,9 @@
       {@const closed = desktopStore.detachedDesktops.length}
       <div class="scope-line" data-testid="inbox-scope">
         {#if closed > 0}
-          <span class="scope-long">Open here only · {closed} closed {closed === 1 ? 'desktop' : 'desktops'} not watched</span>
-          <span class="scope-short">Open here · {closed} not watched</span>
+          <!-- What needs the user comes from every desktop; what ended and what works, only from those open here. -->
+          <span class="scope-long">What ended and what works: open desktops only, {closed} closed</span>
+          <span class="scope-short">Open desktops only, {closed} closed</span>
           <button type="button" class="scope-view" onclick={() => selectLens('sessions')}>View</button>
         {:else}
           <span class="scope-long">Watching the desktops open here</span>

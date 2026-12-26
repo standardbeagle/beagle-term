@@ -148,6 +148,9 @@ public sealed class FleetLiveRunsTests
         Assert.Equal("dev-setup", TmanJson.RepoOf(new Dictionary<string, string>(), "/home/u/work/core/dev-setup/"));
         Assert.Equal("proj", TmanJson.RepoOf(new Dictionary<string, string>(), @"C:\src\proj"));
         Assert.Null(TmanJson.RepoOf(new Dictionary<string, string>(), null));
+        Assert.Null(TmanJson.RepoOf(new Dictionary<string, string> { ["agentkind"] = "claude" }, "/home/u"));
+        Assert.Null(TmanJson.RepoOf(new Dictionary<string, string> { ["kind"] = "agent", ["owner"] = "beagleterm" }, "/home/u"));   // our own hold for one
+        Assert.False(TmanJson.NamesRepo(new Dictionary<string, string> { ["repo"] = "" }));
     }
 
     // ---- the efficiency view ---------------------------------------------------------------------------
@@ -247,6 +250,63 @@ public sealed class FleetLiveRunsTests
             r.WaitMax = 3000;
         }
         Assert.Equal("less-efficient", FleetRunStats.Build(worse, 7, Now, TimeZoneInfo.Utc).Trend.Verdict);
+    }
+
+    // Before: 20 runs a day that waited, and 300 holds counted as runs without a wait. Recent: 40 runs a day that waited as long.
+    private static List<FleetRunHour> HoldsCountedBefore(bool holdsLeftOut)
+    {
+        var rows = new List<FleetRunHour>();
+        for (var d = 1; d <= 6; d++)
+        {
+            var h = Hour("buildhost3", "buildhost3", Now.AddDays(-d), runs: d <= 3 ? 40 : 20, cpuHours: 10, cap: 32, waitSeconds: 600);
+            h.HoldsLeftOut = d <= 3 || holdsLeftOut;
+            if (d > 3)
+            {
+                h.Runs += 300;
+                h.Waited += 300;
+                h.Kinds["other"] = 300;
+                h.WaitHist[0] += 300;
+            }
+            rows.Add(h);
+        }
+        return rows;
+    }
+
+    [Fact]
+    public void TheTrend_GivesNoVerdict_WhenItHangsOnHoldsThatOlderHoursCountedAsRuns()
+    {
+        Assert.Equal("not-comparable", FleetRunStats.Build(HoldsCountedBefore(holdsLeftOut: false), 7, Now, TimeZoneInfo.Utc).Trend.Verdict);
+        // The same figures from hours that left holds out are real runs: less work and longer waits.
+        Assert.Equal("less-efficient", FleetRunStats.Build(HoldsCountedBefore(holdsLeftOut: true), 7, Now, TimeZoneInfo.Utc).Trend.Verdict);
+    }
+
+    [Fact]
+    public void TheTrend_KeepsItsVerdict_WhenPossibleHoldsDoNotChangeIt()
+    {
+        var rows = new List<FleetRunHour>();
+        for (var d = 1; d <= 6; d++)
+        {
+            var h = Hour("buildhost3", "buildhost3", Now.AddDays(-d), runs: d <= 3 ? 40 : 20, cpuHours: 10, cap: 32);
+            h.Runs += 2;
+            h.Kinds["other"] = 2;
+            rows.Add(h);
+        }
+        Assert.Equal("more-efficient", FleetRunStats.Build(rows, 7, Now, TimeZoneInfo.Utc).Trend.Verdict);
+    }
+
+    [Fact]
+    public void TheTrend_CountsAnOlderRunThatWaited_AsNoHold()
+    {
+        var rows = new List<FleetRunHour>();
+        for (var d = 1; d <= 6; d++)
+        {
+            var h = Hour("buildhost3", "buildhost3", Now.AddDays(-d), runs: 40, cpuHours: 10, cap: 32, waitSeconds: 600);
+            h.HoldsLeftOut = d <= 3;
+            h.Kinds.Clear();
+            h.Kinds["other"] = 40;
+            rows.Add(h);
+        }
+        Assert.Equal("steady", FleetRunStats.Build(rows, 7, Now, TimeZoneInfo.Utc).Trend.Verdict);
     }
 
     [Fact]

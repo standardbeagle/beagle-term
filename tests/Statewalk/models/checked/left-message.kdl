@@ -15,9 +15,9 @@
 // What it leaves unread is held until its sender is told (ProcessMailboxes.EndedUnread), as for every process that ends here.
 //
 // Safety: once the send is over and the terminal is decided, the message is with it or its sender was told
-// (`no-message-is-forgotten`). The unprotected variants: unprotected/left-message.kdl does not look again (find, adopt, save,
-// done); unprotected/left-message-settled.kdl looks again but asks whether everything is settled (find, end, save, done while
-// the other terminal is still left); unprotected/left-message-exits.kdl drops what an ended terminal had not read, and says
+// (`no-message-is-forgotten`). The unprotected variants: variant `unprotected` does not look again (find, adopt, save,
+// done); variant `settled` looks again but asks whether everything is settled (find, end, save, done while
+// the other terminal is still left); variant `exits` drops what an ended terminal had not read, and says
 // nothing (find, save, adopt, exit).
 // Checked only: MessageRpcTests.Delivery and CrashRecoveryTests drive it.
 model "left-message"
@@ -127,3 +127,36 @@ machine "Message" {
 
 invariant "no-message-is-forgotten" "s is Over and t in (Held, Ended, Exited) => m in (Given, Read, Told)"
 invariant "what-an-ended-terminal-left-unread-is-told" "not (t is Exited and m is Given)"
+
+variant "unprotected" expect="no-message-is-forgotten" description="the send does not look again after it has saved the message" {
+    remove "Send.doneStillLeft"
+    remove "Send.doneHeld"
+    remove "Send.doneEnded"
+    add "Send" {
+        action "done" description="answered, without another look" {
+            move from="Written" to="Over"
+            roles "sender"
+        }
+    }
+}
+
+variant "exits" expect="what-an-ended-terminal-left-unread-is-told" description="the mail of a terminal that ends after it was taken over is dropped, and its sender is told nothing" {
+    change "Terminal.exit" {
+        description "its program ends, and what it had not read is dropped"
+    }
+    remove "Terminal.exit" "effect" instance="m" from="Given"
+}
+
+variant "settled" expect="no-message-is-forgotten" description="the send's second look asks whether every terminal is settled, not whether this one was found ended (the code before review of #566)" {
+    change "Send.doneEnded" {
+        description "it looks again: all are settled, so its end is known; the message is dropped and its sender is told"
+    }
+    change "Send.doneEnded" "requires" from="t is Ended" to="t is Ended and o is Decided"
+    add "Send" {
+        action "doneUnsettled" description="it looks again: not everything is settled, so it does nothing" {
+            move from="Written" to="Over"
+            roles "sender"
+            requires "t is Ended and o is Left" bound=#true
+        }
+    }
+}

@@ -24,6 +24,7 @@ type overviewReply struct {
 		ForAgentsTotal     int  `json:"forAgentsTotal"`
 		ForAgentsAtLeast   bool `json:"forAgentsAtLeast"`
 		TerminalsNotPlaced int  `json:"terminalsNotPlaced"`
+		ProjectsNotRead    int  `json:"projectsNotRead"`
 	} `json:"attention"`
 }
 
@@ -73,6 +74,7 @@ type overviewPiece struct {
 		Unattended bool   `json:"unattended"`
 	} `json:"stage"`
 	Late *workLate `json:"late"`
+	Goal *workGoal `json:"goal"`
 }
 
 var stageWords = map[string]string{
@@ -134,6 +136,9 @@ func printProjectOverview(out io.Writer, r overviewReply) {
 	if text := notPlacedText(r.Attention.TerminalsNotPlaced); text != "" {
 		fmt.Fprintln(out, text)
 	}
+	if n := r.Attention.ProjectsNotRead; n > 0 {
+		fmt.Fprintln(out, notReadText(n)+", so there may be more than is counted here.")
+	}
 	for _, p := range r.Projects {
 		if counts := p.countsText(); counts != "" {
 			fmt.Fprintf(out, "\n%s: %s\n", stripControl(p.Name), counts)
@@ -180,6 +185,9 @@ func printProjectOverview(out io.Writer, r overviewReply) {
 			}
 			if late != "" {
 				what = strings.TrimPrefix(what+", "+late, ", ")
+			}
+			if goal := x.Goal.text(); goal != "" {
+				what = strings.TrimPrefix(what+", "+goal, ", ")
 			}
 			fmt.Fprintf(w, "  %s\t%s\n", title, what)
 		}
@@ -321,6 +329,7 @@ func projectOverviewMCPTool() mcpTool {
 			"reading counts the projects still being read, so ask again while it is above 0 and you need them. " +
 			"Each piece has a stage: at (task, branch, pull-request, checks, merge), done (the steps proven to be behind it) and state (waits-for-user, working, idle, queued, " +
 			"checks-running, checks-failed, changes-requested, conflicts, in-merge-queue, stalled, passed, draft, open, resting); stalled means its checks or the merge queue have not moved since since; unattended means nobody is on it and nothing changed for a day. " +
+			"A piece's goal is the user's goal it is under. " +
 			"A piece's late says whether it is late and by what, as in project_work; counts.late is null where none could be judged. " +
 			"A null count means its source was never read, not zero; github and tasks say why (state, text) and how old (readAt, epoch ms); one that is rate-limited is read again at resumesAt. " +
 			"counts.atLeast names the counts, piecesTotal among them, that are only the least there is. " +

@@ -262,10 +262,20 @@ The sequence is written once (`AutoLiveUpgrade.RunAsync`) and filled per transpo
   new bridge. No impact → a replace with `LiveUpgradeOnly`: the swap script's live-only mode
   (`StagedDeploy.SwapScript(liveOnly)`) puts the previous install back under a daemon that refuses the
   handover and leaves it serving (`BEAGLE_DEPLOY_FAILED=upgrade`, rollback `kept`) instead of falling
-  back to stop-and-restart. A refusal then asks, naming what a restart would stop.
+  back to stop-and-restart. A refusal then asks, naming what a restart would stop. An upgrade that takes the
+  connection with it and leaves the old build on the host is not started again by the reconnect that follows:
+  the tab says so and offers the replace. It runs by itself again once either build is another, or the app
+  has started again. "Keep older server" on the host's own row (`connection:cancelReplace`) holds the same way, until the user asks for the upgrade
+  ([kept-older-server](../states/kept-older-server.md)). Chosen while the host is reconnecting, it is told to
+  the server on the next connection, which ends the plan that waits there; chosen just after the go-ahead, it
+  stops the upgrade as long as nothing was replaced. The button on the shutdown alert only cancels the server's
+  plan (`shutdown:cancel`): the next connection starts the upgrade again.
 - **Local.** `LocalSessionBridgeManager` compares the daemon's `server.capabilities` version with the
   server binary the app would start; a different build runs the same sequence, upgrading with
-  `server.upgrade {program}` (no stop fallback exists there).
+  `server.upgrade {program}` (no stop fallback exists there). A handover that fails and takes the connection
+  with it is not tried again on that server, or on one that took over from it and still runs another build:
+  each new connection would repeat it. The window ends the plan that is left, and the server stays until the
+  app starts again or has a newer build.
 - **The question** is `ServerReplacementQuestion.UpgradeImpact` on the existing replace dialog: one line
   per kind cut off ("2 /claude chats would restart with --resume (1 working)"), Upgrade now / Later,
   Later recommended when something cut off is busy. Upgrade now is the warned replace of §5.1a, live-only
@@ -295,6 +305,18 @@ The sequence is written once (`AutoLiveUpgrade.RunAsync`) and filled per transpo
   each chat as it is then (`ShutdownLedger.Restate`) — chats are never told to park, so a turn that ended
   during the wait is not "continued" — and an idle resumable chat's decision says `ready`: the window
   resumes it by itself with no continuation prompt (`shouldAutoResume`).
+- **What cannot be saved delays an upgrade, and never ends it** ([upgrade-waits-for-save](../states/upgrade-waits-for-save.md)). The next
+  daemon reads the chats' queues, the backlog and the leases from their files, so a daemon that cannot write one refuses (`stage: "save"`).
+  So does one that cannot write down what the upgrade ends (`ShutdownLedger.HandOver`, [upgrade-needs-its-record](../states/upgrade-needs-its-record.md)):
+  the next daemon brings that work back from this record. An upgrade that ends nothing needs none, and a stop goes on without it.
+  A live preview says so as `notSaved`, in words for the user: what the daemon knows to be unsaved now, or, for a file it can only judge by
+  trying, the last refusal, for a minute and then twice as long each time, up to half an hour. The window then asks nothing, because a
+  restart would lose what is not saved. The tag reads "upgrade waiting" with the reason (`phase: waitingForSave`, said again every minute),
+  the preview is read every minute, and once `notSaved` is gone the sequence starts over by itself, after hours or days. The plan this
+  window announced is ended first, by its id and also when it already proceeds (`server.cancelShutdown {id, notComing: true}`), so the
+  chats' queues go on. After a restart of the window, or a lost connection, the automatic upgrade's plan is found by its reason in
+  `server.shutdownStatus`. A plan somebody else announced is left alone. A remote host is not offered as a restart meanwhile. An upgrade the user agreed to and the daemon refused for this goes on the same way.
+  An older daemon says no `notSaved`, and its refusal is a question as before.
 - **Escape hatch.** `BEAGLE_UPGRADE_ASK=always` restores the question for every upgrade (remote: the
   connect-time question as before; local: the impact question even when nothing is cut). A headless
   auto-approve (`BEAGLE_AUTO_REPLACE_SERVER`) keeps its historical replace-in-the-connect.
@@ -471,6 +493,7 @@ how long the terminals were paused and how many requests were held.
 | Preflight (non-Linux, no pidfd, a terminal without cancellable reads, a `psremote` manager owning a terminal) | nothing has been touched; `{upgraded: false}`. The caller takes the ledger path |
 | The adopter does not start, does not say `hello`, speaks no common format | the donor deletes the socket and carries on; nothing was frozen |
 | A request under way does not finish within 5 s | nothing was frozen; the gate opens and the waiting requests are served here. Tried again when it has ended, three times in all (§5.6); then `stage: "requests"` |
+| The system gives no pidfd for a program that runs (too many open files) | thaw: without one the adopter would report the program as ended. Only "no such process" means that it has (or EINVAL, an older kernel's word for it). Tried again after 2 s, three times in all, counted together with the tries of §5.6; then `stage: "handles"`, a refusal like any other (§5.1b) |
 | A freeze times out | every frozen terminal is thawed (its read loop restarted); rollback |
 | Sending the manifest or fds fails; the adopter dies or rejects before `ready` | thaw; the adopter's copies of the fds close with it — the donor still holds every master, so no terminal sees a hangup |
 | The adopter dies after `released`, before `serving` | the donor re-binds its endpoint (`SessionServer.ReclaimEndpointAsync`), thaws every terminal and keeps serving. Bytes the adopter had read are lost (a program that redraws heals; this window is milliseconds) |
@@ -609,7 +632,7 @@ place that decides for a terminal, and `PipeProcessConnection.SpawnAsync` for a 
   unless `BEAGLE_PTY_HOST=on`; `BEAGLE_PTY_HOST=off` turns it off. An isolated test daemon never
   routes on its own.
 - **Never runs from the install directory.** The daemon copies `ptyhost/` to
-  `<data dir>/ptyhost/<content hash>/` and starts it from there, so an installer renaming the app
+  `<program copies>/ptyhost/<content hash>/` (`BeagleTermPaths.ProgramCopiesDirectoryFor`; its lock and log stay in `<data dir>/ptyhost`) and starts it from there, so an installer renaming the app
   directory never touches a running host, and a host binary that did not change between builds is
   reused (same hash, same running host).
 - **Single instance** per pipe, by a lock file beside the copies. It exits after an idle timeout
@@ -705,7 +728,7 @@ rename a directory while a process has a file in it mapped, and a daemon maps ev
 loaded: run as `dotnet <appDir>\BeagleTerm.SessionServer.dll`, it pinned the install, the swap was
 refused, and the installer fell back to stopping it — every time. The first real install test on a
 Windows box found this; every unit and CI test runs the daemon from a build output nobody renames.
-So on Windows the window starts an installed daemon from `<data>\server-images\<fingerprint>\`: a
+So on Windows the window starts an installed daemon from `%LOCALAPPDATA%\beagle-term\programs\server-images\<fingerprint>\`: a
 copy of the daemon's part of the install (all of it except `session-server\`, the remote-host
 payloads, and `wwwroot\`, about a fifth of the install), made once per build — staged, counted,
 then renamed into place — and named by its files' paths, sizes and write times. A live upgrade's
@@ -807,7 +830,26 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   and after a minute offers the user another.
 - **No PowerShell session is built on the way.** The managers are rebuilt in the background, as after an
   upgrade: a daemon that built one first answered so late on a busy machine that the window killed it.
-- **What a crash still loses:** runspaces in the daemon, ACP agents and pipes chats (`/claude`).
+- **A `/claude` chat is taken over too.** Its conversation is in its transcript, where every chunk is stored with the
+  place in the host's stream it ends at (`PipeStreamMark`, in the same write). Its note holds only what the turn reader
+  and the prompt queue knew at one place, and is written every second the chat has output, without waiting for the file.
+  The next server reads on from where the file ends: what the file has beyond the note is given to the readers, what the
+  note has beyond the file is read again for the file and kept from the readers (`chat-crash` model).
+  - **Secrets.** The host's bytes are raw, and a new server holds no secret. The note names those that were being
+    replaced; the chat is not read until each is held again. A secret the user denies or removed is not, and the chat
+    waits on. The program waits once the host's buffer is full, for a minute; then the host gives up the oldest output,
+    and the chat says that some is missing. After 20 s with a window attached an Inbox notice says why it stands still.
+  - **A live upgrade before the file has caught up** hands on how far the readers are (`HandedPipeState.ReadThrough`).
+  - **Output the file could not take** (full queue, full disk) is said in the file where it is missing, so a mark never
+    vouches for what is not there.
+  - **After three servers in a row went down** the readers' state is left out, and so is what the file lacks, which is
+    said in the chat. The conversation stays.
+  - A chat the host does not answer for at first is reported as still running, never offered read-only with Resume: that
+    would start a second agent on the conversation. An open chat attaches again when it is taken over later.
+  - A file without marks (an older build's) is kept whole and continued from the note; its last moments may stand in it
+    twice. With transcripts off (`BEAGLE_TRANSCRIPT_DIR=off`) there is nothing to continue, and the chat is ended as
+    before.
+- **What a crash still loses:** runspaces in the daemon and ACP agents.
   Their transcripts come back as before (§4), read-only, with Resume.
 - `BEAGLE_CRASH_RECOVERY=off` ends a crashed daemon's terminals at the next start, as before.
 
@@ -855,7 +897,7 @@ it has to live in a process the upgrade does not replace.
   `ExecuteAsync` calls with its exec gate, so `IsExecuting`, `HasLiveWork` and the abandonment
   sweep read the same facts as before.
 - **It never runs from the install directory.** As with the PTY host (§10.1), the session server's
-  files are copied to `<data dir>/pshost/<content hash>/` and the host starts from there. An
+  files are copied to `<program copies>/pshost/<content hash>/` and the host starts from there. An
   installer renaming the app directory, or a WSL/SSH redeploy swapping it, never touches a running
   host. That matters more here than for the PTY host: a runspace loads assemblies lazily (a
   module's DLL on first use, days later), and loading them from a directory that now holds the

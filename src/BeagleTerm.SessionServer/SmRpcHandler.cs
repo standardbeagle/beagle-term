@@ -82,6 +82,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     // Where console timelines and pipes streams outlive this daemon. Null: memory-only.
     private readonly TranscriptStore? _transcripts;
 
+    /// <summary>What ran when a daemon went without a word, or with the computer (<see cref="Shutdown.RestartRecord"/>).</summary>
+    internal Shutdown.RestartRecord? RestartRecord { get; set; }
+
     /// <summary>What the daemon before this one cut off (<see cref="Shutdown.ShutdownLedger"/>); null answers no <c>continuable</c>.</summary>
     internal Shutdown.ShutdownLedger? Ledger { get; set; }
 
@@ -90,8 +93,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     internal Func<CancellationToken, Task>? RetryLeft { get; set; }
 
     /// <summary><c>stillRunning</c> on a list or a reconcile: absent when there is none, so a missing process means what it did.</summary>
-    private object? StillRunningWire() => LeftRunning?.Invoke() is { } left && (left.Unnamed || left.StillRunning.Count > 0)
-        ? new { ids = left.StillRunning, unnamed = left.Unnamed } : null;
+    private object? StillRunningWire() => LeftRunning?.Invoke() is { } left ? StillRunningWire(left) : null;
+
+    private static object? StillRunningWire((IReadOnlyList<string> StillRunning, bool Unnamed) left) =>
+        left.Unnamed || left.StillRunning.Count > 0 ? new { ids = left.StillRunning, unnamed = left.Unnamed } : null;
 
     /// <summary>
     /// How long a detached user-owned shell is kept, and which ones a limit disposed. The sweep
@@ -611,7 +616,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // resume command on this host. Absent when not asked (resumeFor).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
                 // Of those, the ones a stop or replace cut off, and what comes back by itself (Shutdown.ShutdownLedger).
-                continuable = Ledger?.Wire(request.GetParam("resumeFor")),
+                continuable = Shutdown.LostWorkAnswer.For(request.GetParam("resumeFor"), Ledger, RestartRecord),
             }, cancellationToken);
             return;
         }
@@ -1720,10 +1725,15 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             rows.Add(new Shutdown.LedgerTerminal(Shutdown.LedgerKinds.ExecId(executionId), ActivityClassifier.Working, null, command)
             {
                 Kind = Shutdown.LedgerKinds.Exec,
+                Folder = FolderOf(record),
             });
         }
         return rows;
     }
+
+    /// <summary>The folder a command started in, or for a queued one where its session is. Null on another computer: the path is not one of this host.</summary>
+    private string? FolderOf(SmExecutionRecord record) =>
+        _registry.TryGet(record.SessionId, out var sm) && sm.ConnectionKind != ConnectionKind.PsRemote ? record.CwdBefore ?? sm.Cwd : null;
 
     /// <summary>
     /// <c>sm.clearOutput { sessionId, processIds, executionIds?, clearing? }</c> — the user cleared finished output, all of
@@ -1938,7 +1948,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
         if (RetryLeft is { } retry) await retry(cancellationToken);
         if (Ledger is { } ledger) await ledger.WhenGoneAsync(request.GetParam("resumeFor"), cancellationToken);
-        var stillRunning = StillRunningWire(); // before the processes (SessionServer.LeftRunning)
+        var left = LeftRunning?.Invoke() ?? ([], false); // before the processes (SessionServer.LeftRunning)
         var processes = new List<object>();
 
         // Console process is always present
@@ -1970,6 +1980,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // while that process's stdin write is blocked. Absent for a PTY.
                 turnState = managed.Turns?.Snapshot().ToWire(),
                 secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
+                secretsWithheld = managed.SecretsWithheld.Count > 0 ? managed.SecretsWithheld : null,
                 // OSC 1337 SetUserVar as the daemon keeps it (UserVarMap); absent when none.
                 userVars = managed.UserVars(),
             });
@@ -1981,13 +1992,14 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         await client.WriteResponseAsync(request.Id,
             new
             {
-                processes, stillRunning, daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds, keptTranscripts = KeptPipesTranscripts(request),
+                processes, stillRunning = StillRunningWire(left), daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds,
+                keptTranscripts = KeptPipesTranscripts(request, left),
                 // Of what is not running here, the ones that went with the PTY host: losses, never exits.
                 lostWithHost = PtyHost.LostWithHost.Wire(),
                 // OSC 7577: recorded terminals whose program said how to resume it (ProgramResumeStore).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
                 // Recorded terminals a stop or replace cut off, and what comes back by itself (Shutdown.ShutdownLedger).
-                continuable = Ledger?.Wire(request.GetParam("resumeFor")),
+                continuable = Shutdown.LostWorkAnswer.For(request.GetParam("resumeFor"), Ledger, RestartRecord),
             },
             cancellationToken);
     }
@@ -2000,20 +2012,23 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// Close (<c>process.transcript {forget}</c>) or kill deletes it — so restore reopens it read-only
     /// instead of forgetting it, the same verdict the ACP journal gives
     /// (<c>transcriptKept</c>). Null when not asked; bounded at <see cref="MaxTranscriptsFor"/> ids.
+    /// <para>One a crash left running (<paramref name="left"/>) has a transcript too and is not among them: opened
+    /// read-only it would offer to resume, beside the process that still writes the conversation.</para>
     /// </summary>
-    private List<string>? KeptPipesTranscripts(JsonRpcRequest request)
+    private List<string>? KeptPipesTranscripts(JsonRpcRequest request, (IReadOnlyList<string> StillRunning, bool Unnamed) left)
     {
         if (_transcripts is not { } store) return null;
         if (request.Params is not { ValueKind: JsonValueKind.Object } p
             || !p.TryGetProperty("transcriptsFor", out var asked)
             || asked.ValueKind != JsonValueKind.Array) return null;
         var kept = new List<string>();
+        if (left.Unnamed) return kept; // some process still runs and it is not known which
         var seen = 0;
         foreach (var el in asked.EnumerateArray())
         {
             if (++seen > MaxTranscriptsFor) break;
             if (el.ValueKind != JsonValueKind.String || el.GetString() is not { Length: > 0 and <= 256 } id) continue;
-            if (store.Exists(ManagedProcess.TranscriptKind, id)) kept.Add(id);
+            if (!left.StillRunning.Contains(id) && store.Exists(ManagedProcess.TranscriptKind, id)) kept.Add(id);
         }
         return kept;
     }

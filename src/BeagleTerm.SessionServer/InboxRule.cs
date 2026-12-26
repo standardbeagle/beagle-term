@@ -42,6 +42,7 @@ namespace BeagleTerm.SessionServer;
 /// and is resolved once read, its button still working on the record. A turn outcome goes with its process
 /// (<see cref="ActivityPublisher"/>).</description></item>
 /// </list>
+/// <para>A to-read notice with a page is read by neither act nor look: the page is in the panel, not on the terminal.</para>
 /// <para>
 /// Not here, because the owner already does it: a re-post with the same key replaces the notice in place,
 /// unread and unresolved again (<see cref="PostStore.Add"/>); a withdrawn notice is removed
@@ -62,6 +63,9 @@ internal static class InboxRule
 
     /// <summary>Whether a notice asks for something (an action) rather than only to be read.</summary>
     internal static bool AsksToAct(Post n) => n.Kind == "action";
+
+    /// <summary>Whether there is a page to read, which the terminal does not show.</summary>
+    private static bool HasPage(Post n) => n.Html is not null || n.Surface?.HasPageToRead == true;
 
     /// <summary>
     /// Whether a notice is a question the user must answer in place: it has a question (or is a surface or round
@@ -84,6 +88,8 @@ internal static class InboxRule
         // The daemon's own questions (a project config's trust) are answered only by their buttons.
         if (n.Key?.StartsWith(PostRpcHandler.ReservedPrefix, StringComparison.Ordinal) == true) return Verdict.None;
         if (!IsOpen(n)) return Verdict.None;
+        // Its page is not on that terminal: only opening it in the panel has read it.
+        if ((fact is Fact.Acted or Fact.Looked) && HasPage(n) && !AsksToAct(n)) return Verdict.None;
         return fact switch
         {
             // A notice that takes an answer is resolved by its answer (PostAsks): typing into the terminal is
@@ -114,6 +120,7 @@ internal static class InboxRule
         };
     }
 
-    /// <summary>An action whose press only the poster hears (<c>event</c>, <c>command:</c>, <c>open-panel:</c>); the window performs <c>open-file:</c> itself.</summary>
-    private static bool ReportsToPoster(PostAction a) => !a.Effect.StartsWith("open-file:", StringComparison.Ordinal);
+    /// <summary>An action whose press only the poster hears (<c>event</c>, <c>command:</c>, <c>open-panel:</c>); the window performs <c>open-file:</c> and <c>open-terminal:</c> itself.</summary>
+    private static bool ReportsToPoster(PostAction a) => !a.Effect.StartsWith("open-file:", StringComparison.Ordinal)
+        && !a.Effect.StartsWith(TerminalReference.Effect, StringComparison.Ordinal);
 }

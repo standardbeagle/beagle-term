@@ -182,6 +182,8 @@ export function createPaneTabs(deps: PaneTabsDeps = { change: sendChange }) {
     gone(desktopId: string, host: string) {
       present.delete(at(desktopId, host));
     },
+    /** Whether the pane has held this panel before: it is no new one. */
+    knows: (desktopId: string, host: string, key: string): boolean => recordOf(desktopId, host).known.includes(key),
     /** The tab a pane shows, given what it holds. */
     active(desktopId: string | null | undefined, host: string | null | undefined, keys: readonly string[]): string {
       if (!desktopId || !host) return CLI_TAB;

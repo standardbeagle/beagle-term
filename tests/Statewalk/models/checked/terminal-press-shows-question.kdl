@@ -1,6 +1,6 @@
 // Pressing the way to a terminal (its rail row, its Inbox card, its dock card) shows what it asks.
 //
-// A question is a card in the post column, not a tab of its terminal. The press brought the terminal forward and nothing
+// A question is an item in the window's panel, not a tab of its terminal. The press brought the terminal forward and nothing
 // else, so for a question posted while its terminal was on screen already the press changed nothing: the user pressed the
 // terminal's entry again and again, and two pages of questions were withdrawn unseen.
 //
@@ -75,3 +75,8 @@ machine "Entry" {
 }
 
 invariant "a-press-shows-the-question" "(e is Pressed and q is Waiting) => c is OnTheQuestion"
+
+variant "unprotected" expect="a-press-shows-the-question" description="the press brings the terminal forward alone, as it did" {
+    remove "Entry.pressedWhileItAsks" "effect" instance="c" from="Closed"
+    remove "Entry.pressedWhileItAsks" "effect" instance="c" from="OnAnotherCard"
+}

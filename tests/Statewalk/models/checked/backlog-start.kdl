@@ -13,7 +13,7 @@
 //
 // Safety: an item that will be started has never run (`what-will-be-started-has-not-run`), and an agent at work has its item
 // (`an-agent-at-work-has-its-item`).
-// The unprotected variant (unprotected/backlog-start.kdl) opens the terminal with the item on record only as starting: its
+// The unprotected variant opens the terminal with the item on record only as starting: its
 // `running` is not saved, the daemon is killed, and the next one starts the work again.
 //
 // Check and TLC only: BacklogServiceTests drives the cases on a real file.
@@ -183,3 +183,26 @@ machine "Run" {
 
 invariant "what-will-be-started-has-not-run" "(r is Queued or r is Starting) => w is Fresh"
 invariant "an-agent-at-work-has-its-item" "t is Live => (r is Running or r is Looking)"
+
+variant "unprotected" expect="an-agent-at-work-has-its-item what-will-be-started-has-not-run" description="the terminal is opened without a record that it is" {
+    add "Record" {
+        action "start-saved" description="the file learns that it runs" {
+            move from="Before" to="Opening"
+            roles "daemon"
+            requires "r is Running and f is Saves" bound=#true
+        }
+    }
+    change "Run.open" {
+        description "its terminal is opened; the file still says starting"
+    }
+    remove "Run.open" "requires" from="f is Saves"
+    remove "Run.open" "effect" instance="n" from="Before"
+    add "Run" {
+        action "killed-with-its-start-unsaved" environment=#true description="the daemon is killed: the next one reads starting and queues the item" {
+            move from="Opening" to="Queued"
+            move from="Running" to="Queued"
+            roles "host"
+            requires "n is Before" bound=#true
+        }
+    }
+}

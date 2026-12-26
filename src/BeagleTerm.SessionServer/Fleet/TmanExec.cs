@@ -369,6 +369,7 @@ internal static class TmanExec
             CreateNoWindow = true,
             // Home, where tman ran when the daemon did: the daemon's own directory is / (LaunchDirectory.ForDaemon).
             WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
+            StandardInputEncoding = BeagleTerm.Utilities.ProcessRunner.StdinEncoding,
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
@@ -436,6 +437,18 @@ internal sealed class SshTmanTransport : ITmanTransport
         args.Add(_target);
         args.Add(line);
         return (TmanExec.SshClient, args);
+    }
+
+    /// <summary>
+    /// The output of one fixed read-only line, over a connection of its own; null when it could not be run. Not over the held one:
+    /// a line that does not answer in time would cost the polls theirs. The line goes to the remote shell as it is: a constant of
+    /// ours, never anything a caller or a machine said.
+    /// </summary>
+    internal async Task<string?> RunLineAsync(string line, TimeSpan timeout, CancellationToken ct)
+    {
+        var args = TmanExec.SshOptions();
+        args.AddRange(["--", _target, line]);
+        return await Provenance.ProcChain.RunShAsync(TmanExec.SshClient, args, "", timeout, ct).ConfigureAwait(false);
     }
 
     /// <summary>One bare line, <c>sh &lt;words&gt;</c>: a POSIX host's login shell runs it as is.</summary>

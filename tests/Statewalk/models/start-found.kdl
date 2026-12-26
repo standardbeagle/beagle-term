@@ -5,7 +5,7 @@
 // Safety: a source that failed or did not answer in time says so, never that it has nothing (the observations of Source tell them apart).
 // Once the list has settled its rows keep their places: a later answer joins at the end (`what-is-read-stays-put`). A look in which nothing is
 // being read has settled (`an-answered-look-has-settled`). An answer that comes after the limit changes nothing until the person asks again.
-// The unprotected variant (unprotected/start-found.kdl) puts a late answer in its source's place: statewalk check finds a row that moved.
+// The unprotected variant puts a late answer in its source's place: statewalk check finds a row that moved.
 //
 // Driven: StartRpcHandler over two sources whose reads end when the scenario says so, on a test clock.
 model "start-found"
@@ -103,3 +103,12 @@ machine "Rows" {
 
 invariant "what-is-read-stays-put" "rows is Kept"
 invariant "an-answered-look-has-settled" "count(Source, Pending) == 0 => list is Settled"
+
+variant "unprotected" expect="what-is-read-stays-put" description="a late answer goes where its source stands in the order, as if the list had not settled" {
+    change "Source.answersLate" {
+        description "it is read after the list has settled: its rows go where its source stands, above another's"
+    }
+    add "Source.answersLate" {
+        effect instance="rows" from="Kept" to="Moved"
+    }
+}

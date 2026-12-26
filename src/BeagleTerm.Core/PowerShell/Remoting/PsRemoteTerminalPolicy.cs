@@ -43,11 +43,13 @@ public static class PsRemoteTerminalPolicy
     /// The caller asked for a terminal outright (<c>/x</c>, <c>/tile</c>, a spawn): refused whatever
     /// the program is.
     /// </param>
-    public static string? RefusalFor(string? command, string hostLabel, bool explicitTerminal = false)
+    /// <param name="block">What on the host itself rules a terminal out, so the refusal can say so.</param>
+    public static string? RefusalFor(string? command, string hostLabel, bool explicitTerminal = false,
+        PsRemoteTerminalBlock? block = null)
     {
         var trimmed = command?.Trim() ?? "";
         if (explicitTerminal)
-            return Refusal(FirstWord(trimmed) is { Length: > 0 } p ? $"'{p}'" : "A terminal", hostLabel);
+            return Refusal(FirstWord(trimmed) is { Length: > 0 } p ? $"'{p}'" : "A terminal", hostLabel, block);
         if (trimmed.Length == 0) return null;
 
         var program = FirstWord(trimmed);
@@ -62,7 +64,7 @@ public static class PsRemoteTerminalPolicy
         // `bash -c "…"`, `cmd /c …`, `node script.js`, `sqlite3 db "select …"`.
         var args = trimmed[program.Length..].Trim();
         if (args.Length > 0 && IsOneShot(name, args)) return null;
-        return Refusal($"'{name}'", hostLabel);
+        return Refusal($"'{name}'", hostLabel, block);
     }
 
     private static bool IsOneShot(string name, string args)
@@ -96,8 +98,8 @@ public static class PsRemoteTerminalPolicy
         return end < 0 ? text : text[..end];
     }
 
-    private static string Refusal(string what, string hostLabel) =>
+    private static string Refusal(string what, string hostLabel, PsRemoteTerminalBlock? block) =>
         $"{what} needs a terminal, and a PowerShell remoting session to {hostLabel} has none (PSRP carries " +
-        "objects and text, not keystrokes). Open an SSH session to the same host (workspace://" + hostLabel +
-        ") to run it there.";
+        "objects and text, not keystrokes). " + (block is null ? "" : block.Sentence + " ") +
+        $"Open an SSH session to the same host (workspace://{hostLabel}) to run it there.";
 }

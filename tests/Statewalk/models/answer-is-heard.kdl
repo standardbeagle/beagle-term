@@ -11,12 +11,12 @@
 //
 // Safety:
 // - `an-answer-is-not-stranded`: an act nobody heard always has a way to reach the agent: its message is unread or shown.
-//   Without the message (unprotected/answer-is-heard.kdl, today's code before this) statewalk check finds: answeredNoWait.
+//   Without the message (variant `unprotected`, today's code before this) statewalk check finds: answeredNoWait.
 // - `heard-means-acted-on`: an act is heard (its row gone) only once the agent was given it in a wait or in a turn that
-//   ended, or said itself that it has it. Counting a hook's read as heard (unprotected/answer-is-heard-read-is-heard.kdl) finds: answeredNoWait, toolUse.
-//   An ack of everything that also settles an answer nobody showed the agent (unprotected/answer-is-heard-ack-all.kdl) finds: answeredNoWait, ackAllUnseen.
+//   ended, or said itself that it has it. Counting a hook's read as heard (variant `read-is-heard`) finds: answeredNoWait, toolUse.
+//   An ack of everything that also settles an answer nobody showed the agent (variant `ack-all`) finds: answeredNoWait, ackAllUnseen.
 // - `shown-once`: a conversation that still holds the answer is not given it again. Showing it at every prompt
-//   (unprotected/answer-is-heard-every-prompt.kdl, as the daemon did) finds: answeredNoWait, toolUse, promptQueued.
+//   (variant `every-prompt`, as the daemon did) finds: answeredNoWait, toolUse, promptQueued.
 //
 // Driven (tests/Statewalk/Driver/Durable/AnswerHeardDriver.cs): a daemon over files with one claude terminal that posted the
 // question. Hooks are msg.recv {render: "agent", peek, hook} then msg.ack {via: "hook"}, as `bctl msg hook` does; a crash
@@ -178,3 +178,40 @@ machine "Repeats" {
 invariant "an-answer-is-not-stranded" "not (a is Queued and m in (None, Gone))"
 invariant "heard-means-acted-on" "not (a is Heard and k is No)"
 invariant "shown-once" "r is None"
+
+variant "unprotected" expect="an-answer-is-not-stranded" description="an answer nobody waits on is queued for a wait and never mailed" {
+    remove "Act.answeredNoWait" "effect" instance="m" from="None"
+}
+
+variant "ack-all" expect="heard-means-acted-on" description="an ack of everything also settles an answer the agent was never shown, so it is lost" {
+    change "Mail.ackAllUnseen" {
+        description "the agent acks all it has (bctl msg ack --all) before it was shown this one, and that counts as heard"
+    }
+    change "Mail.ackAllUnseen" "move" from="Unread" to="Gone"
+    add "Mail.ackAllUnseen" {
+        effect instance="a" from="Queued" to="Heard"
+    }
+}
+
+variant "every-prompt" expect="shown-once" description="the prompt hook shows again what the turn was shown" {
+    change "Agent.promptQueued" {
+        description "UserPromptSubmit for a prompt queued in the running turn, which was shown the answer: again"
+    }
+    add "Agent.promptQueued" {
+        effect instance="r" from="None" to="Some"
+    }
+}
+
+variant "read-is-heard" expect="heard-means-acted-on" description="an answer a hook showed counts as heard at once, so a turn that crashes loses it" {
+    change "Mail.toolUse" {
+        description "the PostToolUse hook shows it, and its ack counts as heard at once"
+    }
+    change "Mail.toolUse" "move" from="Unread" to="Gone"
+    add "Mail.toolUse" {
+        effect instance="a" from="Queued" to="Heard"
+    }
+    change "Mail.stopShows" "move" from="Unread" to="Gone"
+    add "Mail.stopShows" {
+        effect instance="a" from="Queued" to="Heard"
+    }
+}

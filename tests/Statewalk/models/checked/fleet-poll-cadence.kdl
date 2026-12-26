@@ -5,20 +5,20 @@
 // Safety: there are two kinds of reader, and neither is left with a wait that does not suit it.
 //  - Someone who opens the fleet is not left with the long wait that began before they looked. A look that asks for more than the
 //    loop last went by wakes it. If only the first look woke it, opening the panel in a window that already showed the fleet's lines
-//    would leave the panel a minute behind (unprotected/fleet-poll-cadence.kdl).
+//    would leave the panel a minute behind (variant `unprotected`).
 //  - The daemon's own checks (over-use, holds, waits) read the same polls with no window open. A machine known to have work is not
 //    left on the long wait. If the pace followed only who looks, they would go blind as the window is hidden
-//    (unprotected/fleet-poll-cadence-looks-only.kdl).
+//    (variant `looks-only`).
 // Work this daemon books wakes the loop. Work started elsewhere is unknown until the next poll finds it, so it can be one long wait old: no
 // rule here can do better, and that wait is kept under what the checks allow a silent machine.
 // The loop reads what is so and then goes to sleep, and a change can fall between the two: the wake is kept until the loop sleeps.
 //  - A machine whose last poll got no report (unreachable, timed out, no tman) backs off, whoever looks: 30 s doubling to five minutes
 //    (FleetMachinePoller.FailingWait). Each failing read is an ssh start that often waits out its connect timeout; asked at the open
-//    fleet's pace, a machine that is down would cost the most of all (unprotected/fleet-poll-cadence-no-backoff.kdl). A wake still asks
+//    fleet's pace, a machine that is down would cost the most of all (variant `no-backoff`). A wake still asks
 //    at once. The first failure is always followed after 30 s, never the longer wait of a machine nobody looks at: it takes a second
 //    one to tell a machine that is gone from an answer that was lost. Known work on a machine that does not answer is not readable anyway: the checks see it as silent.
 //    While the fleet is open the back-off stops at a minute (FailingWatchedWait): someone waiting for a machine to come back would
-//    otherwise read "unreachable" for up to five minutes after it had (unprotected/fleet-poll-cadence-long-back-off.kdl).
+//    otherwise read "unreachable" for up to five minutes after it had (variant `long-back-off`).
 // Work is a run, running or waiting, or a hold this daemon took. A standing hold tman lists (a container's) is not: it would keep
 // the machine on the short wait for as long as it stands.
 //
@@ -203,3 +203,83 @@ invariant "a-visible-window-is-not-left-two-minutes" "l is Passing and p is Wait
 invariant "known-work-is-not-left-two-minutes" "j is Known and p is Waits2m => w is Set"
 invariant "a-machine-that-does-not-answer-backs-off" "q is Failed => not (p is Waits15s or p is Waits1m or p is Waits2m)"
 invariant "an-open-fleet-is-not-left-the-long-back-off" "l is Watching and p is WaitsBackOff => w is Set"
+
+variant "unprotected" expect="an-open-fleet-is-not-left-a-minute" description="only the first look wakes the loop, not one that asks for more" {
+    remove "Look.opens" "move" from="Passing"
+    add "Look" {
+        action "opensInPassing" environment=#true description="the user opens the fleet in a window that showed the lines: nothing is woken" {
+            move from="Passing" to="Watching"
+            roles "window"
+        }
+    }
+    change "Work.found" "requires" from="p is Polls and r is Answers" to="p is Polls"
+    remove "Reach"
+    remove "LastPoll"
+    remove "Loop.TookShortBackOff"
+    remove "Loop.TookBackOff"
+    remove "Loop.WaitsShortBackOff"
+    remove "Loop.WaitsBackOff"
+    change "Loop.seesNothing" "requires" from="l is Nobody and j is None and r is Answers" to="l is Nobody and j is None"
+    remove "Loop.seesNothing" "effect" instance="q" from="Failed"
+    change "Loop.seesWork" "requires" from="l is Nobody and j is Known and r is Answers" to="l is Nobody and j is Known"
+    remove "Loop.seesWork" "effect" instance="q" from="Failed"
+    change "Loop.seesPassing" "requires" from="l is Passing and r is Answers" to="l is Passing"
+    remove "Loop.seesPassing" "effect" instance="q" from="Failed"
+    change "Loop.seesWatching" "requires" from="l is Watching and r is Answers" to="l is Watching"
+    remove "Loop.seesWatching" "effect" instance="q" from="Failed"
+    remove "Loop.seesFailure"
+    remove "Loop.seesFailureWatched"
+    remove "Loop.sleeps" "move" from="TookShortBackOff"
+    remove "Loop.sleeps" "move" from="TookBackOff"
+    remove "Loop.woken" "move" from="TookShortBackOff"
+    remove "Loop.woken" "move" from="TookBackOff"
+    remove "Loop.woken" "move" from="WaitsShortBackOff"
+    remove "Loop.woken" "move" from="WaitsBackOff"
+    remove "Loop.time" "move" from="WaitsShortBackOff"
+    remove "Loop.time" "move" from="WaitsBackOff"
+    remove "a-machine-that-does-not-answer-backs-off"
+    remove "an-open-fleet-is-not-left-the-long-back-off"
+}
+
+variant "long-back-off" expect="an-open-fleet-is-not-left-the-long-back-off" description="a machine that stays down is left five minutes even while the fleet is open" {
+    change "Loop.seesFailureWatched" "move" from="Polls" to="TookBackOff"
+}
+
+variant "looks-only" expect="known-work-is-not-left-two-minutes" description="the pace follows who looks and nothing else" {
+    change "Work.found" "requires" from="p is Polls and r is Answers" to="p is Polls"
+    remove "Reach"
+    remove "LastPoll"
+    remove "Loop.TookShortBackOff"
+    remove "Loop.TookBackOff"
+    remove "Loop.WaitsShortBackOff"
+    remove "Loop.WaitsBackOff"
+    change "Loop.seesNothing" "requires" from="l is Nobody and j is None and r is Answers" to="l is Nobody and j is None"
+    remove "Loop.seesNothing" "effect" instance="q" from="Failed"
+    change "Loop.seesWork" {
+        description "the poll is done and nobody looks: the work there is no reason to hurry"
+    }
+    change "Loop.seesWork" "move" from="Polls" to="Took2m"
+    change "Loop.seesWork" "requires" from="l is Nobody and j is Known and r is Answers" to="l is Nobody and j is Known"
+    remove "Loop.seesWork" "effect" instance="q" from="Failed"
+    change "Loop.seesPassing" "requires" from="l is Passing and r is Answers" to="l is Passing"
+    remove "Loop.seesPassing" "effect" instance="q" from="Failed"
+    change "Loop.seesWatching" "requires" from="l is Watching and r is Answers" to="l is Watching"
+    remove "Loop.seesWatching" "effect" instance="q" from="Failed"
+    remove "Loop.seesFailure"
+    remove "Loop.seesFailureWatched"
+    remove "Loop.sleeps" "move" from="TookShortBackOff"
+    remove "Loop.sleeps" "move" from="TookBackOff"
+    remove "Loop.woken" "move" from="TookShortBackOff"
+    remove "Loop.woken" "move" from="TookBackOff"
+    remove "Loop.woken" "move" from="WaitsShortBackOff"
+    remove "Loop.woken" "move" from="WaitsBackOff"
+    remove "Loop.time" "move" from="WaitsShortBackOff"
+    remove "Loop.time" "move" from="WaitsBackOff"
+    remove "a-machine-that-does-not-answer-backs-off"
+    remove "an-open-fleet-is-not-left-the-long-back-off"
+}
+
+variant "no-backoff" expect="a-machine-that-does-not-answer-backs-off" description="a poll that got no report is followed at the pace of whoever looks" {
+    change "Loop.seesFailure" "move" from="Polls" to="Took15s"
+    change "Loop.seesFailureWatched" "move" from="Polls" to="Took15s"
+}

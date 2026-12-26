@@ -398,6 +398,7 @@ public sealed class LiveUpgradeRequestTests
     [InlineData("adopter-after-released")]
     [InlineData("donor-backlog-not-saved")]
     [InlineData("donor-file-not-saved")]
+    [InlineData("donor-record-not-saved")]
     public async Task ABacklogItemQueuedDuringTheHandOver_IsStartedOnce_ByTheDaemonThatServesNext(string? fault)
     {
         Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
@@ -451,6 +452,15 @@ public sealed class LiveUpgradeRequestTests
             Assert.Equal(fault is null, outcome.Upgraded);
             if (fault is null) await adoption!.WaitAsync(TestTimeouts.Hang);
             else await Assert.ThrowsAnyAsync<Exception>(() => adoption!.WaitAsync(TestTimeouts.Hang));
+            // Refused over a save: said to whoever wants to upgrade, who waits, and tries again after a minute.
+            if (fault is not null)
+            {
+                var now = Environment.TickCount64;
+                donor.TicksForTests = () => now;
+                Assert.Equal(fault.StartsWith("donor-", StringComparison.Ordinal), donor.NotSavedForUpgrade() is not null);
+                now += (long)TimeSpan.FromMinutes(1).TotalMilliseconds;
+                Assert.Null(donor.NotSavedForUpgrade());
+            }
 
             await StartedAsync(during!);
             // A tick of either daemon more: nothing is started again. Not during another tick, which would skip this one.
@@ -466,6 +476,67 @@ public sealed class LiveUpgradeRequestTests
         finally
         {
             await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// A program that cannot move, and a disk that takes no record of it: the upgrade is refused, everything runs on in the old daemon,
+    /// and the next try, with the disk in order, ends the program on record
+    /// (tests/Statewalk/models/checked/upgrade-needs-its-record.kdl).
+    /// </summary>
+    [SkippableFact]
+    public async Task AnUpgradeThatCannotRecordWhatItEnds_IsRefused_AndWorksOnceItCan()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? refused = null, successor = null;
+        try
+        {
+            var (moves, _, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(donor);
+            string stays;
+            await using (var window = await WindowAsync(donor))
+                stays = Result(await window.RequestAsync("process.spawn", new { sessionManagerId = smId, command = "sleep", args = new[] { "600" }, usePty = false }),
+                    "process.spawn").GetProperty("processId").GetString()!;
+            var ledger = Path.Combine(donor.IsolatedStateRootForTests!, BeagleTerm.SessionServer.Shutdown.ShutdownLedger.FileName);
+            File.Delete(ledger);
+            Directory.CreateDirectory(ledger);
+            File.WriteAllText(Path.Combine(ledger, "full"), "");
+
+            refused = Daemon.CreateSuccessorForTests(donor);
+            refused.KeepStateRootOnDisposeForTests = true;
+            Task? adoption = null;
+            var outcome = await donor.UpgradeAsync(path => { adoption = LiveUpgradeTests.AdoptAsync(refused, path); return 0; }, CancellationToken.None);
+            Assert.False(outcome.Upgraded);
+            Assert.Equal("save", outcome.Stage);
+            Assert.StartsWith(BeagleTerm.SessionServer.Shutdown.ShutdownLedger.NotSavedWords, outcome.Reason);
+            Assert.StartsWith(BeagleTerm.SessionServer.Shutdown.ShutdownLedger.NotSavedWords, donor.NotSavedForUpgrade());
+            await Assert.ThrowsAnyAsync<Exception>(() => adoption!.WaitAsync(TestTimeouts.Hang));
+            Assert.False(donor.HandedOver);
+            Assert.True(donor.ProcessHandlerForTests.TryGetLiveProcess(moves, out _));
+            Assert.True(donor.ProcessHandlerForTests.TryGetLiveProcess(stays, out _));
+
+            Directory.Delete(ledger, recursive: true);
+            var later = Environment.TickCount64 + (long)TimeSpan.FromMinutes(1).TotalMilliseconds;
+            donor.TicksForTests = () => later;
+            Assert.Null(donor.NotSavedForUpgrade());
+            successor = Daemon.CreateSuccessorForTests(donor);
+            outcome = await donor.UpgradeAsync(path => { adoption = LiveUpgradeTests.AdoptAsync(successor, path); return 0; }, CancellationToken.None);
+            Assert.True(outcome.Upgraded, $"{outcome.Stage}: {outcome.Reason}");
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            // Read as a later daemon would: both of these have the test process's instance id.
+            var next = new BeagleTerm.SessionServer.Shutdown.ShutdownLedger(ledger, "next");
+            Assert.NotNull(next.Peek(stays));
+            Assert.Null(next.Peek(moves));
+            await donor.DisposeAsync();
+            await using var after = await WindowAsync(successor);
+            await after.RequestAsync("process.kill", new { processId = moves });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (refused is not null) await refused.DisposeAsync();
             if (successor is not null) await successor.DisposeAsync();
         }
     }
@@ -677,6 +748,68 @@ public sealed class LiveUpgradeRequestTests
         {
             await donor.DisposeAsync();
             if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// Only "no such process" says that a program has ended. When its handle cannot be opened for another reason, the old daemon keeps it
+    /// and the upgrade is tried again, three times in all (tests/Statewalk/models/checked/exit-after-upgrade.kdl).
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(UnixHandles.EMfile, 1, 2, true)]
+    [InlineData(UnixHandles.EMfile, int.MaxValue, Daemon.MaxRequestTries, false)]
+    [InlineData(UnixHandles.EMfile, 1, 1, true, true)] // none left at all: called off before a new daemon is started
+    [InlineData(UnixHandles.ESrch, 1, 1, true)]
+    [InlineData(UnixHandles.EInval, 1, 1, true)]
+    public async Task AProgramWhoseHandleCannotBeOpened_IsNotTakenForEnded(int error, int failures, int tries, bool upgraded, bool noneLeft = false)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        if (!OperatingSystem.IsLinux()) return;
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        var pid = 0;
+        try
+        {
+            donor.HandlesRetryWait = TimeSpan.FromMilliseconds(50);
+            (var processId, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor);
+            var opened = 0;
+            donor.OpenPidfdForTests = p => p == Environment.ProcessId == noneLeft && ++opened <= failures ? (-1, error) : (UnixHandles.PidfdOpen(p), UnixHandles.LastError);
+
+            var started = 0;
+            Task? adoption = null;
+            var calledOff = new List<Task>();
+            var outcome = await donor.UpgradeAsync(path =>
+            {
+                if (++started == tries && upgraded)
+                {
+                    successor = Daemon.CreateSuccessorForTests(donor);
+                    adoption = LiveUpgradeTests.AdoptAsync(successor, path);
+                }
+                else calledOff.Add(Assert.ThrowsAnyAsync<Exception>(() => LiveUpgradeLaunch.ReceiveIfAskedAsync(["--adopt", path])));
+                return 0;
+            }, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+
+            Assert.Equal((upgraded, tries), (outcome.Upgraded, started));
+            await Task.WhenAll(calledOff).WaitAsync(TestTimeouts.Hang);
+            if (upgraded) await adoption!.WaitAsync(TestTimeouts.Hang);
+            else Assert.Equal(("handles", "too many files are open to hand the running programs over"), (outcome.Stage, outcome.Reason));
+            Assert.True(opened >= failures || !upgraded);
+            if (error is UnixHandles.ESrch or UnixHandles.EInval) return; // this one was said to have ended
+
+            // Whoever has it now has it running, and serves it.
+            if (upgraded) await donor.DisposeAsync();
+            await using var client = await WindowAsync(successor ?? donor);
+            Result(await client.RequestAsync("process.attach", new { processId }), "process.attach");
+            var seen = await LiveUpgradeTests.WaitForOutputAsync(client, processId, now => now.Contains("tick-", StringComparison.Ordinal), "its screen");
+            await LiveUpgradeTests.WaitForOutputAsync(client, processId, now => now.Length > seen.Length, "more output");
+            await client.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+            if (pid > 0) UnixHandles.kill(pid, 9);
         }
     }
 

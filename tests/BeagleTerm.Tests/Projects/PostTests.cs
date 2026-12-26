@@ -108,6 +108,76 @@ public sealed class PostTests : IDisposable
         },
     };
 
+    private const string Other = "p-other";
+
+    private static TerminalReference.Answer Locate(string who) => who switch
+    {
+        "%7" or Other or "psbash-neon" => new(new PostTerminal(Other, "psbash-neon", "%7")),
+        "far" => new(new PostTerminal("p-far", "far", Host: "WINBOX")),
+        _ => TerminalReference.Answer.Unknown(who),
+    };
+
+    [Theory]
+    [InlineData("%7", Other, "psbash-neon")]
+    [InlineData("psbash-neon", Other, "psbash-neon")]
+    [InlineData("far", "p-far", "far")]
+    public async Task A_post_names_the_terminal_it_is_about(string named, string process, string name)
+    {
+        var rig = NewRig();
+        rig.Handler.LocateTerminal = Locate;
+        var post = Result(await CallAsync(rig, rig.Agent, "post.post", new
+        {
+            project = Repo("app"), kind = "action", title = "Press y there", terminal = named,
+            actions = new[] { new { id = "go", label = "Go", effect = "open-terminal:" + named } },
+        })).GetProperty("post");
+        Assert.Equal(process, post.GetProperty("terminal").GetProperty("processId").GetString());
+        Assert.Equal(name, post.GetProperty("terminal").GetProperty("name").GetString());
+        Assert.Equal(Agent, post.GetProperty("from").GetProperty("processId").GetString());
+        // The window is given the process, not the words the poster used for it.
+        Assert.Equal("open-terminal:" + process, post.GetProperty("actions")[0].GetProperty("effect").GetString());
+    }
+
+    [Fact]
+    public async Task A_post_that_names_no_terminal_is_about_its_posters()
+    {
+        var rig = NewRig();
+        var post = Result(await CallAsync(rig, rig.Agent, "post.post", new { project = Repo("app"), title = "Done" })).GetProperty("post");
+        Assert.False(post.TryGetProperty("terminal", out var none) && none.ValueKind != JsonValueKind.Null);
+    }
+
+    [Fact]
+    public async Task A_terminal_nobody_knows_is_an_error_to_the_poster_and_nothing_is_posted()
+    {
+        var rig = NewRig();
+        rig.Handler.LocateTerminal = Locate;
+        var (cwd, buttons) = (Repo("app"), new[] { new { id = "go", label = "Go", effect = "open-terminal:%99" } });
+        Assert.Equal("no-terminal", Reason(await CallAsync(rig, rig.Agent, "post.post", new { project = cwd, title = "t", terminal = "%99" })));
+        Assert.Equal("no-terminal", Reason(await CallAsync(rig, rig.Agent, "post.post", new { project = cwd, title = "t", actions = buttons })));
+        Assert.Equal("bad-request", Reason(await CallAsync(rig, rig.Agent, "post.post", new { project = cwd, title = "t", terminal = 7 })));
+        Assert.Empty(rig.Handler.Store.List());
+    }
+
+    [Fact]
+    public async Task What_is_about_a_terminal_follows_its_agent_to_the_one_it_is_resumed_in()
+    {
+        var rig = NewRig();
+        rig.Handler.LocateTerminal = Locate;
+        var id = Result(await CallAsync(rig, rig.Agent, "post.post", new
+        {
+            project = Repo("app"), kind = "action", title = "Press y there", terminal = "%7",
+            actions = new[] { new { id = "go", label = "Go", effect = "open-terminal:%7" } },
+        })).GetProperty("post").GetProperty("id").GetString()!;
+        var before = rig.Handler.Store.Get(id)!;
+
+        Assert.NotNull(rig.Handler.Store.Follow(Other, "p-new", "%9"));
+
+        var post = rig.Handler.Store.Get(id)!;
+        Assert.Equal(new PostTerminal("p-new", "psbash-neon", "%9"), post.Terminal);
+        Assert.Equal("open-terminal:p-new", post.Actions[0].Effect);
+        Assert.Equal(Agent, post.From.ProcessId);
+        Assert.True(post.StillAsks(before));
+    }
+
     /// <summary>A window that was connected gave the answer and did not hear so; the same answer then comes by the courier too.</summary>
     /// <summary>Every question takes the user's own words, with an option or alone, unless its asker said options only.</summary>
     [Theory]
@@ -658,6 +728,28 @@ public sealed class PostTests : IDisposable
 
         Result(await CallAsync(rig, rig.Window, "post.answer", new { id, choices = new[] { "pg" } }));
         Assert.True(await ClearedAsync(rig, id));
+    }
+
+    /// <summary>The one word the Inbox, the status bar, the panel and the phone list and count by.</summary>
+    [Fact]
+    public void Needs_you_is_what_asks_for_an_answer_or_an_act_until_it_is_dealt_with()
+    {
+        var store = new PostStore(null, _time) { IsLive = _ => true };
+        Post Add(string kind, PostAsk? ask, string? demand = null, string from = Agent) => store.Add(new Post("", "folder:/w/app", "app", kind, "info", null, null,
+            "One", null, null, [], new PostFrom(from, "claude", "claude"), default, default, null, null, Ask: ask) { Demand = demand }).Item1;
+        bool Needs(Post p) => store.NeedsYou(store.Get(p.Id)!);
+        var choice = new PostAsk([new PostOption("a", "A", null)], [], false, false);
+
+        // By what it asks, not by the kind it was posted as. Wanting something done is not asking.
+        var question = Add("update", choice);
+        var act = Add("action", null, "decide");
+        Assert.True(Needs(question) && Needs(act));
+        Assert.False(Needs(Add("update", null)) || Needs(Add("action", null)) || Needs(Add("action", null, "outcome")));
+
+        store.MarkRead([question.Id, act.Id], null);
+        Assert.True(Needs(question) && Needs(act));
+        store.MarkRead([question.Id, act.Id], null, clear: true);
+        Assert.False(Needs(question) || Needs(act));
     }
 
     /// <summary>What a call to act asks, and what only informs: the first stays until it is pressed, the second goes when it is read.</summary>

@@ -76,6 +76,9 @@ internal sealed class FleetMachineOutlook(FleetAllocations allocations, TimeProv
     /// <summary>Its history still says when it ends (<see cref="FleetEstimates"/>).</summary>
     private static bool HasEnd(FleetAllocationWire a, DateTimeOffset now) => FleetEstimates.UsualEndOf(a) > now.ToUnixTimeMilliseconds();
 
+    /// <summary>The name fleet-run was given for it, without its run number. fleet-run starts every run through <c>env</c>, so the program says nothing.</summary>
+    private static string? GivenName(FleetAllocationWire a) => a.Labels.GetValueOrDefault("size.family") is { Length: > 0 } name ? name : null;
+
     /// <param name="aheadHasEnds">Every run its queue has under way has an end; without that, an older tman's start is a guess too.</param>
     private static OutlookRun Run(FleetAllocationWire a, bool current, bool aheadHasEnds, DateTimeOffset now)
     {
@@ -88,8 +91,8 @@ internal sealed class FleetMachineOutlook(FleetAllocations allocations, TimeProv
             : a.SaysStart || aheadHasEnds ? a.EstimatedStartAt : null;
         var end = waiting ? start + usual * 1000 : current && !held && HasEnd(a, now) ? a.EstimatedEndAt : null;
         return new OutlookRun(a.Id, waiting ? OutlookRunStates.Waiting : held ? OutlookRunStates.Held : OutlookRunStates.Running,
-            a.Name ?? a.Program ?? a.Reason ?? (a.Source == "lease" ? "reserved" : a.Kind), a.Kind,
-            a.Origin?.Project ?? a.Repo,
+            a.Name ?? GivenName(a) ?? a.Program ?? a.Reason ?? (a.Source == "lease" ? "reserved" : a.Kind), a.Kind,
+            a.Origin?.Project ?? (a.RepoIsFolder == true ? null : a.Repo),   // a folder is not a project
             a.Origin is { ProcessId: not null } o ? new OutlookTerminal(o.Host, o.ProcessId, o.Name ?? o.Agent) : null,
             a.Cores, a.MemMb, a.QueuedAt, waiting ? null : a.AdmittedAt,
             start, end, usual, a.PredictedRuns, waiting ? a.Position : null, a.Priority, waiting ? a.WaitingOn ?? a.WaitReason : null,

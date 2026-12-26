@@ -1,27 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { frameDocument, readFrameMessage, swapsInPlace, nextFrameHeight, FRAME_CSP, MAX_VALUES_BYTES, MIN_FRAME_HEIGHT, MAX_FRAME_HEIGHT } from './SurfaceFrame.svelte';
-
-describe('frameDocument', () => {
-  it('puts the policy first, before anything the program wrote', () => {
-    const doc = frameDocument('<head><meta http-equiv="Content-Security-Policy" content="default-src *"></head><p>hi</p>', 'k1');
-    const policy = doc.indexOf(FRAME_CSP);
-    expect(policy).toBeGreaterThan(0);
-    expect(policy).toBeLessThan(doc.indexOf('default-src *'));
-    expect(doc.indexOf('<meta http-equiv')).toBeLessThan(doc.indexOf('<script>'));
-  });
-
-  it("gives its channel before anything the program wrote runs, with the load's key", () => {
-    const doc = frameDocument('<script>later()</script>', 'k1');
-    expect(doc.indexOf("type: 'hello', key: \"k1\"")).toBeGreaterThan(0);
-    expect(doc.indexOf("type: 'hello'")).toBeLessThan(doc.indexOf('later()'));
-  });
-
-  it('allows no network', () => {
-    expect(FRAME_CSP).toContain("connect-src 'none'");
-    expect(FRAME_CSP).toContain("default-src 'none'");
-    expect(FRAME_CSP).toContain("form-action 'none'");
-  });
-});
+import { frameDocument, isDocument, readFrameMessage, swapsInPlace, nextFrameHeight, MAX_VALUES_BYTES, MIN_FRAME_HEIGHT, MAX_FRAME_HEIGHT, MAX_PAGE_WIDTH } from './SurfaceFrame.svelte';
+import { ownViewportUnits } from './page-room';
 
 describe('readFrameMessage', () => {
   it('takes an action with a clean id and object values', () => {
@@ -43,12 +22,6 @@ describe('readFrameMessage', () => {
   });
 });
 
-describe("the frame's own script", () => {
-  it('runs in strict mode', () => {
-    expect(frameDocument('', 'k1')).toMatch(/<script>\(\(\) => \{\s*'use strict';/);
-  });
-});
-
 describe('readFrameMessage here', () => {
   it('takes an answer only with the number of its question', () => {
     expect(readFrameMessage({ beagle: 1, type: 'here', n: 2 })).toEqual({ type: 'here', n: 2 });
@@ -56,24 +29,74 @@ describe('readFrameMessage here', () => {
   });
 });
 
-describe('readFrameMessage scroll', () => {
-  it('takes a finite, non-negative scroll position only', () => {
-    expect(readFrameMessage({ beagle: 1, type: 'scroll', top: 120 })).toEqual({ type: 'scroll', top: 120 });
-    expect(readFrameMessage({ beagle: 1, type: 'scroll', top: -1 })).toBeNull();
-    expect(readFrameMessage({ beagle: 1, type: 'scroll', top: NaN })).toBeNull();
-    expect(readFrameMessage({ beagle: 1, type: 'scroll', top: '5' })).toBeNull();
+describe('readFrameMessage pressed', () => {
+  it('takes a press only with the time since it was made', () => {
+    expect(readFrameMessage({ beagle: 1, type: 'pressed', age: 12.5 })).toEqual({ type: 'pressed', age: 12.5 });
+    for (const age of [undefined, -1, NaN, '5']) expect(readFrameMessage({ beagle: 1, type: 'pressed', age })).toBeNull();
   });
 });
 
-describe('frameDocument scrolling', () => {
-  it('stops a wheel at the end of the page from chaining out of the frame', () => {
-    expect(frameDocument('<p>x</p>', 'k1')).toContain('overscroll-behavior:contain');
+describe('readFrameMessage width and show', () => {
+  const say = (m: Record<string, unknown>) => readFrameMessage({ beagle: 1, ...m });
+  it('takes the width a page would like, bounded', () => {
+    expect(say({ type: 'width', width: 900 })).toEqual({ type: 'width', width: 900 });
+    expect(say({ type: 'width', width: 1e9 })).toEqual({ type: 'width', width: MAX_PAGE_WIDTH });
+    for (const width of [0, -5, NaN, '900']) expect(say({ type: 'width', width })).toBeNull();
+  });
+  it('takes a part to bring into view with finite measures only', () => {
+    expect(say({ type: 'show', top: 120, height: 20 })).toEqual({ type: 'show', top: 120, height: 20, start: false });
+    expect(say({ type: 'show', top: -3, height: 0, start: true })).toEqual({ type: 'show', top: 0, height: 0, start: true });
+    for (const m of [{ top: NaN, height: 1 }, { top: 1, height: -1 }, { top: '1', height: 1 }]) expect(say({ type: 'show', ...m })).toBeNull();
+  });
+});
+
+describe('a page and the box that scrolls it', () => {
+  it('is as high as its content, whatever it says of the window', () => {
+    const doc = frameDocument('<style>.a{height:100vh}</style><div class="a" style="min-height: 50vh">100vh</div>');
+    expect(doc).toContain('html,body{height:auto!important');
+    expect(doc).toContain('.a{height:calc(var(--page-vh, 1vh) * 100)}');
+    expect(doc).toContain('>100vh<');
+  });
+});
+
+describe('vh in a page', () => {
+  it('is rewritten in styles only, and left alone in a condition and in a style that never ends', () => {
+    expect(ownViewportUnits('<style>@media (min-height:50vh){.a{top:1.5vh}}</style><p>9vh</p><style>.b{top:2vh}</style>'))
+      .toBe('<style>@media (min-height:50vh){.a{top:calc(var(--page-vh, 1vh) * 1.5)}}</style><p>9vh</p><style>.b{top:calc(var(--page-vh, 1vh) * 2)}</style>');
+    expect(ownViewportUnits('<style>.a{top:1vh}')).toBe('<style>.a{top:1vh}');
+  });
+  it('takes one way through a page made to be slow', () => {
+    const many = 200_000;
+    const at = performance.now();
+    for (const html of ['<style>'.repeat(many), '<style'.repeat(many), `<style>${'@media '.repeat(many)}</style>`, `<style>${'1'.repeat(many)}</style>`]) ownViewportUnits(html);
+    expect(performance.now() - at).toBeLessThan(4_000);
+  });
+});
+
+describe('a whole document', () => {
+  // As the reported page is written: unquoted attributes, no head or body tag, one inline style.
+  const report = '<!doctype html><meta charset=utf-8><title>Report</title><style>:root{color-scheme:light dark}</style><h1 class=t>Slim</h1>';
+
+  it('is told from a piece of a page drawn as part of the panel', () => {
+    expect(isDocument(report)).toBe(true);
+    expect(isDocument('<html lang=en><body>x</body></html>')).toBe(true);
+    expect(isDocument('<style>p{color:red}</style><p>x</p>')).toBe(false);
+    expect(isDocument('<header>x</header><p>title</p>')).toBe(false);
+    expect(isDocument('<svg><title>Load</title></svg><p>x</p>')).toBe(false);
+    expect(isDocument('\uFEFF<!-- made by a tool -->\n<TITLE>x</TITLE>')).toBe(true);
   });
 
-  it('measures the page by its box, never by scrollHeight (which never reports a shrink)', () => {
-    const doc = frameDocument('<p>x</p>', 'k1');
-    expect(doc).toMatch(/box = [^;]*Element\.prototype\.getBoundingClientRect\).*?type: 'height', height: ceil\(box\(root\)\.height\)/s);
-    expect(doc).not.toContain('scrollHeight');
+  it("keeps a browser's own defaults: the panel's font size and colours are for pieces", () => {
+    expect(frameDocument(report, 'dark')).not.toContain('font:12px');
+    expect(frameDocument(report, 'dark')).not.toContain('html{color-scheme');
+    expect(frameDocument('<p>x</p>', 'dark')).toContain('html{color-scheme:dark;font:12px');
+  });
+
+  it('may ask for the two keys and for no other', () => {
+    const say = (m: Record<string, unknown>) => readFrameMessage({ beagle: 1, ...m });
+    expect(say({ type: 'key', key: 'escape' })).toEqual({ type: 'key', key: 'escape' });
+    expect(say({ type: 'key', key: 'Enter' })).toBeNull();
+    expect(say({ type: 'found', found: 'yes' })).toBeNull();
   });
 });
 
@@ -96,24 +119,11 @@ describe('swapsInPlace', () => {
 });
 
 describe('nextFrameHeight', () => {
-  it('takes the first measurement as it is, within bounds', () => {
-    expect(nextFrameHeight(null, 300)).toBe(300);
-    expect(nextFrameHeight(null, 3)).toBe(MIN_FRAME_HEIGHT);
-    expect(nextFrameHeight(null, 1e9)).toBe(MAX_FRAME_HEIGHT);
-    expect(nextFrameHeight(null, 120.2)).toBe(121);
-  });
-
-  it('grows with its content at once', () => {
-    expect(nextFrameHeight(300, 340)).toBe(340);
-  });
-
-  it('keeps its height while the content shrinks a little, so a refresh does not resize the terminal under it', () => {
-    expect(nextFrameHeight(300, 280)).toBe(300);
-    expect(nextFrameHeight(300, 151)).toBe(300);
-  });
-
-  it('gives the room back when the content halves', () => {
-    expect(nextFrameHeight(300, 140)).toBe(140);
+  it('is the height of the content, within bounds', () => {
+    expect(nextFrameHeight(300)).toBe(300);
+    expect(nextFrameHeight(120.2)).toBe(121);
+    expect(nextFrameHeight(3)).toBe(MIN_FRAME_HEIGHT);
+    expect(nextFrameHeight(1e9)).toBe(MAX_FRAME_HEIGHT);
   });
 });
 

@@ -75,7 +75,9 @@ The session server owns each add-on (`Addons/AddonSupervisor.cs`); Settings and 
   it with its last output lines. It stays stopped until Restart, Enable, or a change to its entry.
 - **Marked on the status bar.** One that crashed, was stopped for crashing or is not installed is marked on every
   window's status bar until it runs again, is turned off or is removed; a click opens the page at it. The Inbox names a
-  stopped or missing one once.
+  stopped or missing one once. That notice stays when it is read, until you put it away, and is taken back when the add-on
+  is started again, changed, turned off or removed, also when that happened in the file while no server ran
+  ([its states](../states/addon-fault-notice.md)).
 - **Missing command.** A command that is not on the host is reported in Settings and once in the Inbox, and not tried
   again until its entry changes (or Restart). A restarted server does not report it a second time.
 - **May be running.** When the process that runs terminals does not say whether it started an add-on, it is not started
@@ -122,6 +124,7 @@ the store that owns it (`Addons/HookedItems.cs` for the host's, `stores/hooked.s
 | Agent given BeagleTerm's tools | Claude Code: each session's environment. Codex, opencode, Gemini CLI, Copilot CLI: their own settings, through `bctl agents setup` / `agents remove` | yes | no | no |
 | MCP server for agent chats | the window's settings | yes | no | yours: yes |
 | Window plugin | the plugins folder | yes | no | no |
+| The [`tbl`](tbl.md) command in PowerShell terminals | BeagleTerm's own | yes | no | no |
 
 Each row says how it is doing, what it does and where it shows up. Details adds the command, who added it, its secrets by
 name and its last output. What needs you comes first, with the reason and the last output in sight. A host that is not

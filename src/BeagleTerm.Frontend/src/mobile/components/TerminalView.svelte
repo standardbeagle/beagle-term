@@ -21,6 +21,9 @@
   import TypingPanel from '$lib/components/TypingPanel.svelte';
   import { typingWords } from '$lib/terminal/typing-queue-words';
   import PathSheet from './PathSheet.svelte';
+  import { computerOffer } from '../computer-link';
+  import PhonePageLine from './PhonePageLine.svelte';
+  import { phoneOffer, phonePage } from '../phone-page.svelte';
   import type { ScreenLink } from '../screen-layout';
   import { fitVisualViewport } from '../visual-viewport';
   import { quickReplies } from '../quick-replies.svelte';
@@ -338,7 +341,8 @@
   }
 </script>
 
-<section class="term" use:fitVisualViewport data-testid="terminal-view" data-process-id={target.processId} aria-label="Terminal {name}"
+<section class="term" use:fitVisualViewport data-testid="terminal-view" data-process-id={target.processId} data-link-process={target.processId} data-link-route={target.sessionManagerId}
+  aria-label="Terminal {name}"
   ondragover={(e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }}
   ondrop={(e) => attachFrom(droppedFiles(e.dataTransfer).files, e)}>
   <header class="head">
@@ -356,6 +360,7 @@
       <button type="button" class="files" onclick={() => openFiles()} data-testid="terminal-files" aria-label="Files">Files</button>
     {/if}
   </header>
+  <PhonePageLine />
 
   <span class="heard" role="status" aria-live="polite">{lateHeard}</span>
   {#if late && lateWords}
@@ -527,7 +532,7 @@
   {#if path || links}
     <PathSheet link={path} links={links ?? []} oninsert={view.canType && !view.screen?.exited ? insert : undefined}
       ondownload={(p) => { closeLinks(); openFiles(p); }} onview={files.allowed ? (p) => { closeLinks(); openBrowser(p); } : undefined}
-      onclose={closeLinks} />
+      {...computerOffer(transport, view.target, scopes)} {...phoneOffer(phonePage, view.target)} onclose={closeLinks} />
   {/if}
 
   {#if files.status && !filesOpen}

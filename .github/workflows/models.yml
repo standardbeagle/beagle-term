@@ -51,7 +51,7 @@ jobs:
       - name: Install testwalk and statewalk
         run: |
           dotnet tool install -g Testwalk --version 0.2.6
-          dotnet tool install -g Statewalk --version 1.3.1
+          dotnet tool install -g Statewalk --version 1.4.0
       # statewalk downloads TLC from a GitHub release on first use; a 502 there failed the tier
       # as "unreadable". Keep the jar in the Actions cache and prefetch it with retries on a miss.
       - name: Cache TLC
@@ -71,7 +71,10 @@ jobs:
             mv "$jar.tmp" "$jar"
           fi
       # The drivers make a store per scenario and the daemon syncs each write to disk; the runner's disk took most of the tier's time.
+      # 4 to 9 minutes on a normal machine. A hosted machine ten times slower took 46 and was not done (2026-12-25); past the limit
+      # the step fails, and a rerun gets another machine.
       - name: testwalk --tier ${{ matrix.tier }}
+        timeout-minutes: 20
         env:
           TMPDIR: /dev/shm
         run: testwalk --tier ${{ matrix.tier }} --events none

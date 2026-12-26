@@ -209,7 +209,7 @@ public sealed class PathSettingsTests
         var none = PathSettings.Resolve(_ => null, FileName, null, "/home/u");
 
         Assert.Equal("/l/instances/dev/server.log", Slashes(BeagleTermPaths.ServerLogPathFor(null, "dev", "/home/u", moved)));
-        Assert.Equal("/home/u/.beagle-term-dev/server.log", Slashes(BeagleTermPaths.ServerLogPathFor(null, "dev", "/home/u", none)));
+        Assert.Equal("/home/u/.beagle-term-dev/server.log", Slashes(BeagleTermPaths.ServerLogPathFor(null, "dev", "/home/u", none, windowsLogRoot: null)));
         Assert.EndsWith("exact.log", BeagleTermPaths.ServerLogPathFor("/x/exact.log", "dev", "/home/u", moved));
     }
 }

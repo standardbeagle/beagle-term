@@ -2,7 +2,7 @@
 /**
  * `bctl interview` through the real window (docs/features/surfaces.md, Apps): a program in a
  * desktop tile asks a round of questions, the tile gets a marker, "Asks you something" (never the questions
- * themselves, inline), the marker or the Inbox's Answer opens them in the notice column beside the tiles, the
+ * themselves, inline), the marker or the Inbox's Answer opens them in the panel beside the tiles, the
  * user answers there, and the answers come back to the waiting command. Closing the column is "not
  * now": the round keeps waiting with what was typed.
  *
@@ -26,6 +26,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, tabs, addDesktop, isWindows, claudeChat, chatHeader, desktopSidebar } from '../fixtures';
 import { E2E_INSTANCE } from '../fixtures/remote-layout';
+import { goneFromPanel, openFromMarker, pressesCount } from '../fixtures/questions';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -35,17 +36,13 @@ const cliDir = resolve(__dirname, '../../../tools/bctl');
 
 /** What a tile shows of the questions its program asks. */
 const markerOf = (scope: Page | Locator) => scope.getByTestId('post-marker');
-/** An agent chat's own button for an interview its process asks. */
-const chipOf = (scope: Page | Locator, id: string) => scope.locator(`[data-testid="interview-chip"][data-surface-id="${id}"]`);
-/** The active desktop's notice column, where a question is read and answered. */
-const columnOf = (page: Page) => page.locator(`${active} [data-testid="notice-column"]`);
+/** The window's panel, where a question is read and answered. */
+const columnOf = (page: Page) => page.locator(`[data-testid="notice-column"]`);
 
-/** Opens a question from `button`, on what asked it, and returns the column and the interview in it. */
-async function openFrom(page: Page, button: Locator): Promise<{ column: Locator; iv: Locator }> {
-  await expect(button, 'the interview has no button where it was asked').toBeVisible({ timeout: 45_000 });
-  await button.click();
-  const column = columnOf(page);
-  await expect(column).toBeVisible({ timeout: 10_000 });
+/** Opens the question with `text` from `button`, on what asked it, and returns the column and the interview in it. */
+async function openFrom(page: Page, button: Locator, text: string): Promise<{ column: Locator; iv: Locator }> {
+  await expect(button, 'the interview has no button where it was asked').toBeAttached({ timeout: 45_000 });
+  const column = await openFromMarker(page, button, text);
   return { column, iv: column.getByTestId('interview') };
 }
 
@@ -108,9 +105,10 @@ async function askInTile(page: Page, token: string, questions: unknown[]): Promi
   await expect.poll(() => screens(page), { timeout: 30_000 }).toContain(`asker-${token}`);
   await typeIn(page, asker, `Get-Content ${psQuote(file)} -Raw | & $bc interview ask iv-${token} `
     + `--title 'Kinds ${token}' --questions - --wait 180 | Set-Content ${psQuote(out)}`);
-  const { column, iv } = await openFrom(page, markerOf(page.locator(active)));
-  await expect(iv.locator('section[data-question]').first()).toBeVisible({ timeout: 45_000 });
+  const { column, iv } = await openFrom(page, markerOf(page.locator(active)), token);
+  await expect(iv.getByText(token).first()).toBeVisible({ timeout: 45_000 });
   await expect(column.locator('iframe')).toHaveCount(0);
+  await pressesCount(page);
   return { iv, out, card: column };
 }
 
@@ -193,14 +191,18 @@ test.describe('interview', () => {
 
       // ---- a marker on THIS tile, never the questions inline, and only on this desktop ---------
       const marker = markerOf(page.locator(active));
-      await expect(marker, 'the tile that asked has no marker').toBeVisible({ timeout: 45_000 });
+      await expect(marker, 'the tile that asked has no marker').toBeAttached({ timeout: 45_000 });
       await expect(marker).toHaveAttribute('data-count', '1');
       await expect(marker).toHaveAttribute('data-waits', 'new');
-      await expect(marker).toContainText('Asks you something');
+      await expect(marker).toHaveAccessibleName(/^Asks you something: /);
       await expect(page.locator(`${active} [data-testid="surface-iv-${token}"]`)).toHaveCount(0);
       await expect(page.locator(`${active} [data-testid="interview"]`)).toHaveCount(0);
       const column = columnOf(page);
-      await expect(column, 'the column opened by itself').toHaveCount(0);
+      // It opened by itself, and left the keyboard where it was.
+      await expect(column, 'the question did not open the panel').toBeVisible({ timeout: 10_000 });
+      expect(await column.evaluate((el) => el.contains(document.activeElement)), 'the panel took the keyboard').toBe(false);
+      await column.getByTestId('notice-column-close').click();
+      await expect(column).toHaveCount(0);
 
       // ---- the Inbox lists it; the tile's marker opens the column; Esc closes it, and nothing is sent --
       await lens(page, 'inbox');
@@ -230,36 +232,35 @@ test.describe('interview', () => {
       await expect(frame.locator('.q').nth(1).locator('textarea').first()).toHaveValue(`never-${token}`);
 
       // ---- answer: take the recommendation, send -----------------------------------------------
-      await frame.getByRole('button', { name: 'Accept all recommendations' }).click();
-      await frame.getByRole('button', { name: 'Send answers' }).click();
+      await columnOf(page).getByRole('button', { name: 'Accept all recommendations' }).click();
+      await columnOf(page).getByRole('button', { name: 'Send answers' }).click();
 
       await expect.poll(() => readJson(out1)?.status, { timeout: 60_000, message: 'the answers never reached bctl' })
         .toBe('answered');
       const answered = readJson(out1)! as { answers: Record<string, unknown>[] };
       expect(answered.answers[0]).toMatchObject({ id: 'store', choice: 'sqlite', label: 'SQLite', acceptedRecommendation: true });
       expect(answered.answers[1]).toMatchObject({ id: 'never', text: `never-${token}` });
-      // ---- the answered round puts the column away by itself: no second click (question-panel-close) -----
-      await expect(column, 'the column stayed open on the answered round').toHaveCount(0, { timeout: 15_000 });
+      // ---- the answered round leaves the column by itself: no second click -----
+      await goneFromPanel(page, token, 'the column stayed on the answered round');
       // Nothing is asked any more: the Inbox offers no Answer for it, and the tile has no marker.
       await expect(inboxRow.getByRole('button', { name: 'Answer', exact: true }), 'the Inbox still asks an answered round')
         .toHaveCount(0, { timeout: 15_000 });
       await lens(page, 'sessions');
       await expect(marker).toHaveCount(0, { timeout: 15_000 });
 
-      // ---- the next round brings the marker back, never opens the column; the summary, confirmed ----
+      // ---- the next round brings the marker back and opens the column by itself; the summary, confirmed ----
       await typeIn(page, asker, `Get-Content ${psQuote(summary)} -Raw | & $bc interview summary iv-${token} `
         + `--summary - --wait 120 | Set-Content ${psQuote(out2)}`);
-      await expect(marker).toBeVisible({ timeout: 30_000 });
-      await expect(column, 'a new round opened the column by itself').toHaveCount(0);
-      await marker.click();
-      const looksRight = frame.getByRole('button', { name: 'Looks right' });
+      await expect(marker).toBeAttached({ timeout: 30_000 });
+      await expect(column, 'the next round did not open the panel').toBeVisible({ timeout: 10_000 });
+      const looksRight = columnOf(page).getByRole('button', { name: 'Looks right' });
       await expect(looksRight).toBeVisible({ timeout: 30_000 });
       await looksRight.click();
       await expect.poll(() => readJson(out2)?.status, { timeout: 60_000, message: 'the confirmation never came back' })
         .toBe('confirmed');
 
-      // ---- confirmed: the column goes by itself again; the agent finishes ---------------------------
-      await expect(column, 'the column stayed open on the confirmed summary').toHaveCount(0, { timeout: 15_000 });
+      // ---- confirmed: it leaves the column by itself again; the agent finishes ---------------------------
+      await goneFromPanel(page, token, 'the column stayed on the confirmed summary');
       await typeIn(page, asker, `& $bc interview done --id iv-${token} 'done-${token}'`);
       await expect.poll(() => screens(page), { timeout: 30_000, message: 'interview done never came back' })
         .toContain('"status": "done"');
@@ -341,10 +342,11 @@ test.describe('interview', () => {
       await input.press('Enter');
 
       // The button is attached to the chat that asked; the questions open beside it.
-      const { iv: frame } = await openFrom(page, chipOf(chat, `iv-${token}`));
+      const { iv: frame } = await openFrom(page, markerOf(chat), token);
       await expect(chat.locator('[data-testid="interview"]')).toHaveCount(0);
       await expect(frame.getByText(`Pick one ${token}`)).toBeVisible({ timeout: 15_000 });
-      await frame.getByRole('button', { name: 'Accept all recommendations' }).click();
+      await pressesCount(page);
+      await columnOf(page).getByRole('button', { name: 'Accept all recommendations' }).click();
 
       // A rank is the shared SortableList: dragged by its handle (pointer events: a finger works too), and it
       // takes an item the agent did not list.
@@ -362,7 +364,7 @@ test.describe('interview', () => {
       await frame.getByRole('textbox', { name: 'Add an item to rank' }).fill('Cost');
       await frame.getByRole('textbox', { name: 'Add an item to rank' }).press('Enter');
       await expect(rows).toHaveText(['Safety', 'Speed', 'Cost (added)']);
-      await frame.getByRole('button', { name: 'Send answers' }).click();
+      await columnOf(page).getByRole('button', { name: 'Send answers' }).click();
 
       // The answer reaches the agent: the program it ran printed it, and the chat shows that.
       await expect(chat.locator('.messages')).toContainText('"status": "answered"', { timeout: 60_000 });
@@ -404,9 +406,10 @@ test.describe('interview', () => {
       await typeIn(page, asker, `Get-Content ${psQuote(questions)} -Raw | & $bc interview ask iv-${token} `
         + `--title 'Sizing ${token}' --questions - --wait 120 | Set-Content ${psQuote(out)}`);
 
-      const { column: card, iv } = await openFrom(page, markerOf(page.locator(active)));
+      const { column: card, iv } = await openFrom(page, markerOf(page.locator(active)), token);
       await expect(iv.getByText(`Scope ${token}`)).toBeVisible({ timeout: 45_000 });
       await expect(card.locator('iframe')).toHaveCount(0);
+      await pressesCount(page);
 
       // ---- buckets: drag Login into Must; tap Export, then "Move here" on Won't ---------------
       const scope = iv.locator('section[data-question="scope"]');
@@ -432,8 +435,8 @@ test.describe('interview', () => {
       await expect(top.locator('button[data-option="cheap"]')).toBeDisabled();
 
       // ---- the text question is left: send what is answered ------------------------------------
-      await expect(iv.getByRole('button', { name: 'Send answers' })).toBeDisabled();
-      await iv.getByRole('button', { name: "Send what I've answered" }).click();
+      await expect(columnOf(page).getByRole('button', { name: 'Send answers' })).toBeDisabled();
+      await columnOf(page).getByRole('button', { name: "Send what I've answered" }).click();
       await expect.poll(() => readJson(out)?.status, { timeout: 60_000, message: 'the answers never reached bctl' })
         .toBe('answered');
       const result = readJson(out)! as { answers: Record<string, unknown>[]; skipped?: string[]; nextRoundHint?: number };
@@ -462,7 +465,7 @@ test.describe('interview', () => {
       await q.getByLabel('Arrow from').selectOption('d');
       await q.getByLabel('Arrow to').selectOption('q');
       await q.getByRole('button', { name: 'Add arrow' }).click();
-      await iv.getByRole('button', { name: 'Send answers' }).click();
+      await columnOf(page).getByRole('button', { name: 'Send answers' }).click();
       const result = await answered(out);
       expect(result.answers[0]).toMatchObject({ id: 'life', confirmed: false,
         corrections: [{ op: 'rename', target: 'state', id: 'r', to: 'Working' }, { op: 'add', from: 'd', to: 'q' }] });
@@ -484,7 +487,7 @@ test.describe('interview', () => {
       await q.locator('button[data-option="yes"]').click();
       await q.locator('button[data-option="text"]').click();
       await expect(q.getByTestId('tree-outcome')).toContainText('FTS');
-      await iv.getByRole('button', { name: 'Send answers' }).click();
+      await columnOf(page).getByRole('button', { name: 'Send answers' }).click();
       const result = await answered(out);
       expect(result.answers[0]).toMatchObject({ id: 'store', path: ['yes', 'text'], complete: true, outcome: 'FTS' });
     } finally {
@@ -503,7 +506,7 @@ test.describe('interview', () => {
       await q.getByLabel('Annotation note').fill('the backup ran');
       await q.getByRole('button', { name: 'Add', exact: true }).click();
       await q.locator('button[data-option="off"]').click();
-      await iv.getByRole('button', { name: 'Send answers' }).click();
+      await columnOf(page).getByRole('button', { name: 'Send answers' }).click();
       const result = await answered(out);
       expect(result.answers[0]).toMatchObject({ id: 'load', verdict: 'off',
         annotations: [{ series: 'cpu', seriesLabel: 'CPU', from: 1, at: 'Tue', tag: 'wrong', note: 'the backup ran' }] });
@@ -519,14 +522,20 @@ test.describe('interview', () => {
       // Go test (a fake transcriber) and the mounted test (the upload order).
       const { iv, out } = await askInTile(page, token, [{ id: 'draw', title: `Sketch ${token}`, kind: 'sketch', voice: false }]);
       const q = iv.locator('section[data-question="draw"]');
-      await q.getByTestId('sketch-canvas').scrollIntoViewIfNeeded();
-      const box = (await q.getByTestId('sketch-canvas').boundingBox())!;
-      await page.mouse.move(box.x + 20, box.y + 20);
-      await page.mouse.down();
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 12 });
-      await page.mouse.up();
+      const canvas = q.getByTestId('sketch-canvas');
+      // The canvas is higher than the panel's room in a small window: its upper part is brought into view and drawn on.
+      await expect(async () => {
+        await canvas.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+        const box = (await canvas.boundingBox())!;
+        expect(await canvas.evaluate((el, [x, y]) => document.elementFromPoint(x, y) === el, [box.x + 20, box.y + 20]), 'something covers the canvas').toBe(true);
+        await page.mouse.move(box.x + 20, box.y + 20);
+        await page.mouse.down();
+        await page.mouse.move(box.x + box.width / 2, box.y + 120, { steps: 12 });
+        await page.mouse.up();
+        await expect(q.getByRole('button', { name: 'Undo' })).toBeEnabled({ timeout: 1_000 });
+      }).toPass({ timeout: 15_000 });
       await q.getByLabel('What you would say about the sketch').fill('the header should stick');
-      await iv.getByRole('button', { name: 'Send answers' }).click();
+      await columnOf(page).getByRole('button', { name: 'Send answers' }).click();
       const result = await answered(out);
       const a = result.answers[0] as { sketch?: string; sketchBytes?: number; text?: string };
       expect(a).toMatchObject({ id: 'draw', text: 'the header should stick' });

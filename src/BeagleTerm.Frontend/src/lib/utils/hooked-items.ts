@@ -5,7 +5,7 @@
  */
 
 /** `mcp` and `plugin` are the window's own (its settings, its plugin folder); every other kind comes from a host's daemon. */
-export type HookedKind = 'program' | 'status' | 'live' | 'action' | 'agent' | 'mcp' | 'plugin';
+export type HookedKind = 'program' | 'status' | 'live' | 'action' | 'agent' | 'mcp' | 'plugin' | 'prompt';
 
 export interface HookedCommand {
   command: string;
@@ -96,9 +96,10 @@ const GROUPS: Record<HookedKind, string> = {
   agent: 'Agents',
   mcp: 'Agents',
   plugin: 'Window plugins',
+  prompt: 'PowerShell terminals',
 };
 export const TROUBLE_GROUP = 'Needs attention';
-const GROUP_ORDER = [TROUBLE_GROUP, 'Programs kept running', 'Status bar', 'Menus and palette', 'Agents', 'Window plugins'];
+const GROUP_ORDER = [TROUBLE_GROUP, 'Programs kept running', 'Status bar', 'Menus and palette', 'Agents', 'PowerShell terminals', 'Window plugins'];
 
 /** A section's heading with how many it holds. */
 export const groupCount = (group: string, items: readonly Pick<HookedItem, 'kind' | 'trouble'>[]): string =>
@@ -114,6 +115,7 @@ const KIND_WORDS: Record<HookedKind, string> = {
   agent: "agent's tools",
   mcp: 'MCP server',
   plugin: 'plugin',
+  prompt: 'PowerShell command',
 };
 export const kindWords = (kind: HookedKind): string => KIND_WORDS[kind];
 

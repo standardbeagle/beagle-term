@@ -6,6 +6,7 @@
 import { windowKeyOf } from '$lib/utils/rail-projects';
 import { parseRound, type PostRound } from '$lib/utils/post-round';
 import { withLocalTimes } from '$lib/utils/time-link';
+import { parsePageRef, type PageRef } from './pages';
 
 /** The kind of client the user settled a post on, as the daemon recorded it (`ClientKinds`). */
 export type ClientKind = 'desktop' | 'web';
@@ -20,7 +21,7 @@ export type NoticeSeverity = 'info' | 'warning' | 'error';
 export interface NoticeAction {
   id: string;
   label: string;
-  /** `event`, `open-panel:<id>`, `open-file:<path>[:<line>]` or `command:<line>`. */
+  /** `event`, `open-panel:<id>`, `open-file:<path>[:<line>]`, `open-terminal:<process id>` or `command:<line>`. */
   effect: string;
 }
 
@@ -57,6 +58,14 @@ export interface PostAnswer {
   neverHeard?: true;
 }
 
+/** A terminal a post or a surface says it is about, by its daemon process id and its name when it was posted. */
+export interface AboutTerminal { processId: string; name: string }
+
+export function parseAboutTerminal(v: unknown): AboutTerminal | null {
+  const t = v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
+  return typeof t.processId === 'string' && t.processId ? { processId: t.processId, name: typeof t.name === 'string' && t.name ? t.name : 'the terminal' } : null;
+}
+
 /** The surface a post was opened for (it asked by being waited on): what it showed, and its actions. */
 export interface PostSurface {
   id: string;
@@ -65,6 +74,8 @@ export interface PostSurface {
   /** Absent in a list for a closed post (`post:get` fetches it). */
   data: Record<string, unknown> | null;
   hasPage: boolean;
+  /** Its page, to fetch (`pages.ts`). */
+  page: PageRef | null;
   actions: Array<{ id: string; label: string; style: string | null; effect: { type: string; target: string | null; command: string | null } }>;
 }
 
@@ -86,10 +97,14 @@ function waitOfOldDaemon(r: Record<string, unknown>): PostWait {
 
 /**
  * This client's own act, shown before the daemon confirms it: opened, or with `clear` taken off the user's lists. Read, it still
- * waits; it only stops being new, and one that asks something stays listed (the daemon's `PostStore.Cleared`).
+ * waits; it only stops being new, and one that asks something stays listed (the daemon's `PostStore.Cleared`), as does an add-on
+ * that does not work.
  */
 export const asRead = <P extends Post>(p: P, at: string, clear = false): P =>
-  ({ ...p, readAt: p.readAt ?? at, cleared: p.cleared || clear || !needsUser(p), waits: p.waits === 'new' ? 'seen' : p.waits });
+  ({
+    ...p, readAt: p.readAt ?? at, cleared: p.cleared || clear || !(needsUser(p) || stillBroken(p)), waits: p.waits === 'new' ? 'seen' : p.waits,
+    ...(clear ? { needsYou: false } : {})
+  });
 
 export interface Post {
   id: string;
@@ -111,10 +126,14 @@ export interface Post {
   summary: string | null;
   body: string | null;
   hasHtml: boolean;
+  /** Its page, to fetch (`pages.ts`); null from a host that sends it whole. */
+  page: PageRef | null;
   /** Where the host wrote the HTML page, for the viewer. */
   htmlPath: string | null;
   actions: NoticeAction[];
   from: { processId: string | null; name: string | null; agent: string | null };
+  /** The terminal it is about, when its poster named one: "Go to terminal" goes there. */
+  terminal?: AboutTerminal | null;
   createdAt: string;
   updatedAt: string;
   /** When what it says now was posted: one posted again under its key keeps `createdAt`. Drafts belong to it. */
@@ -122,10 +141,14 @@ export interface Post {
   readAt: string | null;
   /**
    * Off the user's lists, the daemon's word (`PostStore.Cleared`): what only informs once it was read; what asks for an answer or
-   * an act not by being opened, only by the user's "Mark read" or "Clear". A daemon from before it said so: read.
+   * an act not by being opened, only by the user's "Mark read" or "Clear". A daemon from before it said so: read, and no
+   * question that still takes an answer.
    */
   cleared: boolean;
-  pressed: { actionId: string; at: string } | null;
+  /** Counted and listed as "Needs you", the daemon's word (`PostStore.NeedsYou`); absent from a daemon from before it said so. Read {@link needsYou}. */
+  needsYou?: boolean;
+  /** `said`: what came of the press, in the daemon's words, where it asked the question itself. */
+  pressed: { actionId: string; at: string; said?: string } | null;
   /**
    * What it asked for no longer applies, and why — the daemon's verdict (`InboxRule`): `pressed` (an action
    * was pressed), `answered` (the user typed into, or answered, its terminal after it was posted),
@@ -214,6 +237,7 @@ function parseSurface(v: unknown): PostSurface | null {
     placement: str(s.placement) ?? 'panel',
     data: objOf(s.data),
     hasPage: s.hasPage === true,
+    page: parsePageRef(s.page),
     actions: Array.isArray(s.actions)
       ? (s.actions as unknown[]).flatMap((a) => {
           const x = objOf(a);
@@ -249,6 +273,7 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     summary: str(r.summary),
     body: str(r.body),
     hasHtml: r.hasHtml === true,
+    page: parsePageRef(r.page),
     htmlPath: str(r.htmlPath),
     actions: Array.isArray(r.actions)
       ? (r.actions as unknown[]).flatMap((a): NoticeAction[] => {
@@ -260,12 +285,15 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
         })
       : [],
     from: { processId: str(from.processId), name: str(from.name), agent: str(from.agent) },
+    terminal: parseAboutTerminal(r.terminal),
     createdAt: str(r.createdAt) ?? '',
     updatedAt: str(r.updatedAt) ?? str(r.createdAt) ?? '',
     postedAt: str(r.postedAt) ?? str(r.createdAt) ?? '',
     readAt: str(r.readAt),
-    cleared: typeof r.cleared === 'boolean' ? r.cleared : typeof r.readAt === 'string',
-    pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '' } : null,
+    // A daemon from before it said so: a question that was only opened still waits, as in `waitOfOldDaemon`.
+    cleared: typeof r.cleared === 'boolean' ? r.cleared : typeof r.readAt === 'string' && r.answerable !== true,
+    ...(typeof r.needsYou === 'boolean' ? { needsYou: r.needsYou } : {}),
+    pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '', ...(str(pressed.said) ? { said: str(pressed.said)! } : {}) } : null,
     resolved: resolved && typeof resolved.reason === 'string'
       ? { reason: resolved.reason, at: str(resolved.at) ?? '', ...(clientKindOf(resolved.on) ? { on: clientKindOf(resolved.on)! } : {}) }
       : null,
@@ -285,6 +313,17 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     repo: objOf(r.repo),
     round: parseRound(r.round)
   };
+}
+
+/**
+ * A post as its host sent it, over the copy held. A daemon that does not say `cleared` would bring back what the user has just put
+ * away, with the echo of that very act; one posted anew is another question.
+ */
+export function parseOver(raw: unknown, hostKey: string, sessionManagerId: string, held: (id: string) => Post | undefined): Post | null {
+  const p = parsePost(raw, hostKey, sessionManagerId);
+  if (!p || p.cleared || p.readAt === null || typeof (raw as Record<string, unknown>).cleared === 'boolean') return p;
+  const before = held(p.id);
+  return before?.cleared && before.postedAt === p.postedAt ? { ...p, cleared: true } : p;
 }
 
 /** A post the user answers: by choosing, writing, or pressing one of its surface's actions. */
@@ -320,6 +359,49 @@ export const inQueue = (p: Post): boolean => p.dismissedAt === null;
 export const needsUser = (p: Post): boolean =>
   inQueue(p) && p.state === 'open' && p.resolved === null && !p.answerWaits && (p.answerable || (postSection(p) === 'needs' && p.pressed === null));
 
+const RESERVED = 'beagleterm.';
+/** A console that waits for input, an add-on that does not work, and something the daemon dropped once (`HostNotices.cs`). */
+const CONSOLE_PROMPT = 'beagleterm.server.prompt.';
+const ADDON_STATE = 'beagleterm.server.addon.state.';
+const SERVER_BUSY = 'beagleterm.server.busy.';
+/** An add-on that does not work: reading that mends nothing (the daemon's `PostStore.StillBroken`). */
+const stillBroken = (p: Post): boolean => inQueue(p) && p.state === 'open' && p.resolved === null && p.key?.startsWith(ADDON_STATE) === true;
+const endsAsking = (s: string | null | undefined): boolean => /[?？]$/.test(s?.trimEnd() ?? '');
+
+/**
+ * Whether a post puts something to the user, as its daemon will say when it is asked (`NeedsYou.Of`): a question, one asked in
+ * plain words, a poster that says the choice is theirs, or BeagleTerm's own call to act. Wanting something done is not asking. It
+ * holds only until that daemon has answered, and on a host that keeps no such list. One put away still asks (`cleared` says so).
+ */
+export function asksUser(p: Post): boolean {
+  if (!inQueue(p) || p.state !== 'open' || p.resolved !== null || p.answerWaits) return false;
+  if (p.question !== null || p.surface !== null || p.round !== null) return p.answerable;
+  if (p.pressed !== null || p.answer !== null) return false;
+  const readAway = p.kind !== 'action' && p.readAt !== null;
+  if (p.key?.startsWith(RESERVED) || p.category?.startsWith(RESERVED)) {
+    // Taken back when the prompt or the fault is over, so these hold whether read or not.
+    if (p.key?.startsWith(CONSOLE_PROMPT) || p.key?.startsWith(ADDON_STATE)) return true;
+    return !p.key?.startsWith(SERVER_BUSY) && !readAway && postSection(p) === 'needs';
+  }
+  if (p.demand === 'ambient' || p.demand === 'outcome' || readAway) return false;
+  return p.demand === 'decide' || endsAsking(p.title) || endsAsking(p.summary) || endsAsking(p.body);
+}
+
+/**
+ * Whether a post asks the user and can still be answered, opened or not. A message that only wants something done takes a reply
+ * too (`answerable`), and is one to read: it opens nothing by itself and is no question to skip.
+ */
+export const putsQuestion = (p: Post): boolean => p.answerable && asksUser({ ...p, readAt: null });
+
+/**
+ * Whether a post is one of the user's "Needs you" where no host's list is read (the phone). Its daemon says it, by the rule that
+ * list is made with; for one from before it did, `asksUser`.
+ */
+export const needsYou = (p: Post): boolean => !p.answerWaits && (p.needsYou ?? (asksUser(p) && !p.cleared));
+
+/** What a post's terminal says it waits for while its agent waits for the answer (`waitsForAnswerTo`): the post, by its daemon's name for it. */
+export const waitedForAs = (p: Post): string => p.title ?? p.surface?.id ?? p.summary ?? 'a notice';
+
 /**
  * Whether a post is on the default lists of notices — the rail's, the column's walk, the phone's: unread, or read and
  * still needing the user. Reading one takes it off them and deletes nothing: the rest are "Earlier".
@@ -330,9 +412,8 @@ export const isCurrent = (p: Post): boolean => inQueue(p) && (p.readAt === null 
 export const asks = (p: Post): boolean => p.question !== null || p.surface !== null || p.round !== null || p.replyable;
 
 /**
- * Where the Inbox lists an unread post, from what it asks of the user: `ambient` nowhere (its queue and the
- * history only), `outcome` To review, `decide` / `blocked` Needs you. With no demand, its kind decides, as before:
- * `action` is Needs you, anything else To review.
+ * What an unread post is by its demand, else by its kind: `needs` wants something done (`decide`, `blocked`, kind `action`),
+ * `review` informs, null is ambient. Whether it is counted under "Needs you" is {@link needsYou}: only what asks the user is.
  */
 export function postSection(p: { kind: NoticeKind; demand: PostDemand | null }): 'needs' | 'review' | null {
   switch (p.demand) {

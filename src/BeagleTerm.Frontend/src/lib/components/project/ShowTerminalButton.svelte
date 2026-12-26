@@ -1,22 +1,20 @@
 <script lang="ts">
   /**
    * The button that brings a terminal in front of the user, on whatever desktop it is or on this one when it is on none
-   * (show-terminal.ts). When the window cannot, it says why beside itself instead of doing nothing.
+   * (show-terminal.ts in the window, plan-shell.ts for both). When the window cannot, it says why beside itself instead of doing nothing.
    */
-  import { pressShowTerminal } from '$lib/stores/show-terminal';
+  import { planShell } from '$lib/stores/plan-shell';
 
   interface Props {
     processId: string;
-    /** The panel's own way to show it, which also closes the panel; false when it could not. */
+    /** The view's own way to show it; false when it could not. */
     onShow: () => boolean;
     label: string;
     /** What it is called for a screen reader; begins with `label`. */
     ariaLabel?: string;
-    /** The one filled button of the view. */
-    primary?: boolean;
   }
 
-  let { processId, onShow, label, ariaLabel, primary = false }: Props = $props();
+  let { processId, onShow, label, ariaLabel }: Props = $props();
 
   let problem = $state<string | null>(null);
   let busy = $state(false);
@@ -26,14 +24,14 @@
     busy = true;
     problem = null;
     try {
-      problem = await pressShowTerminal(processId, onShow);
+      problem = await planShell.pressShowTerminal(processId, onShow);
     } finally {
       busy = false;
     }
   }
 </script>
 
-<button type="button" class="act" class:primary data-testid="show-terminal" aria-label={ariaLabel ?? label}
+<button type="button" class="act" data-testid="show-terminal" aria-label={ariaLabel ?? label}
   disabled={busy} onclick={() => void press()}>{label}</button>
 {#if problem}<span class="problem" role="status">{problem}</span>{/if}
 
@@ -56,18 +54,6 @@
   .act:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 1px;
-  }
-
-  .act.primary {
-    padding: 5px 14px;
-    background: var(--accent-orange);
-    border-color: var(--accent-orange);
-    color: var(--surface-base);
-    font-weight: 600;
-  }
-
-  .act.primary:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--accent-orange) 85%, var(--text-primary));
   }
 
   .problem {

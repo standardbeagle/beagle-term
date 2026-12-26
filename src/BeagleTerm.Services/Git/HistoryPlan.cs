@@ -77,7 +77,7 @@ public sealed record HistoryDraft(long Version, int At, IReadOnlyList<HistoryVer
 
 /// <summary>
 /// What a view needs to know of a draft. <see cref="Version"/> goes back with every edit, so an edit made on an older
-/// state is refused instead of replacing someone's work. 0 means there is no draft.
+/// state is refused instead of replacing someone's work. 0 means there never was a draft.
 /// </summary>
 public sealed record HistoryDraftState(long Version, int At, IReadOnlyList<string> Versions)
 {

@@ -759,7 +759,8 @@ internal sealed class SessionManagerInstance : IDisposable
                 "Execution must be routed through the remote session bridge.");
         }
         if (_remote is not null
-            && BeagleTerm.PowerShell.Remoting.PsRemoteTerminalPolicy.RefusalFor(command, _remote.Config.HostLabel) is { } refusal)
+            && BeagleTerm.PowerShell.Remoting.PsRemoteTerminalPolicy.RefusalFor(command, _remote.Config.HostLabel,
+                block: _remote.TerminalBlock) is { } refusal)
         {
             throw new BeagleTerm.PowerShell.Remoting.PsRemoteException(
                 BeagleTerm.PowerShell.Remoting.PsRemoteFailure.Unsupported, refusal);
@@ -1765,7 +1766,8 @@ internal sealed class SessionManagerInstance : IDisposable
             throw new BeagleTerm.PowerShell.Remoting.PsRemoteException(
                 BeagleTerm.PowerShell.Remoting.PsRemoteFailure.Unsupported,
                 BeagleTerm.PowerShell.Remoting.PsRemoteTerminalPolicy.RefusalFor(
-                    string.Join(' ', [command, .. args ?? []]), _remote.Config.HostLabel, explicitTerminal: true)!);
+                    string.Join(' ', [command, .. args ?? []]), _remote.Config.HostLabel, explicitTerminal: true,
+                    _remote.TerminalBlock)!);
 
         // Counted from admission to the end, under the admission lock, so the stop rule sees it
         // (TryCloseAdmissionUnlessSpawning) for the whole time the child may come to exist.
@@ -1810,7 +1812,8 @@ internal sealed class SessionManagerInstance : IDisposable
             // The session's cwd unless the spawner named one (a task in its own worktree). Validated by
             // the caller; this is a location, not a containment boundary, like every file.* path.
             var cwd = cwdOverride ?? Cwd;
-            var env = BuildProcessEnvironment(cols, rows, autoSecrets: usePty);
+            var agent = Secrets.AgentStart.Agent(command, args) is not null;
+            var env = BuildProcessEnvironment(cols, rows, autoSecrets: usePty, agent: agent);
             // Lets an agent's own hook say "I am waiting for you" without guessing which process it is
             // (bctl activity report). Set after the session's overlay so a user variable cannot shadow it.
             if (extraEnv is not null)
@@ -1878,6 +1881,9 @@ internal sealed class SessionManagerInstance : IDisposable
             // `env` carries this session's own PATH (SessionEnvironment overlay), which is
             // searched first, so a directory the user added with $env:PATH is honoured.
             var executable = SpawnCommandResolver.Resolve(resolvedCommand, env, Log);
+            // The person's own PowerShell prompt gets the tbl command (PromptTable); an operation and a Windows shell started
+            // from WSL do not. The recorded command and args stay as asked, so a restart decides again.
+            if (usePty && jobControl && windows is null) resolvedArgs = PromptTable.Apply(executable, resolvedArgs);
             // E2E only: a shell starts without the box's profile or rc files (MinimalShells). After
             // resolution, so a full path is recognised; the recorded command and args stay as asked.
             (executable, resolvedArgs) = MinimalShellPolicy.Apply(executable, resolvedArgs);
@@ -1943,6 +1949,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 UnderJobParent = jobParent is not null,
                 ShellTitle = windows?.Title,
                 OpeningQuery = windows is not null && usePty ? new OpeningCursorQuery() : null,
+                SecretsWithheld = usePty && agent ? Secrets.SecretUsage.WithheldNamesNow(environment: env) : [],
             };
             if (resume is not null) managed.BindResume(resume);
             if (claudeResume is not null) managed.BindClaudeResume(claudeResume, spawnArgv, cwd);
@@ -2334,11 +2341,11 @@ internal sealed class SessionManagerInstance : IDisposable
     /// process env, overlays the session manager's env variables, and sets
     /// terminal-specific vars.
     /// </summary>
-    private Dictionary<string, string> BuildProcessEnvironment(int cols, int rows, bool autoSecrets = true) =>
+    private Dictionary<string, string> BuildProcessEnvironment(int cols, int rows, bool autoSecrets = true, bool agent = false) =>
         // From the session's store, never the runspace: a spawn must not fail because a command
         // is running, and the store is exactly what that command's $env: sees. A pipes process (an
         // agent) gets no `auto` secrets; one named in process.spawn {secrets} still reaches it.
-        PtyEnvironment.Build(cols, rows, SnapshotEnvironmentOverlay(), autoSecrets: autoSecrets,
+        PtyEnvironment.Build(cols, rows, SnapshotEnvironmentOverlay(), autoSecrets: autoSecrets, agent: agent,
             claudeTui: ClaudeTuiSetting);
 
     /// <summary>

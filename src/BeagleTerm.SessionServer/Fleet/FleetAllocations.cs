@@ -112,6 +112,12 @@ internal sealed partial class FleetAllocations : IDisposable
     /// </summary>
     internal static string DefaultRunHistoryPath => Path.Combine(BeagleTerm.Utilities.BeagleTermPaths.DataDirectory, "fleet-run-history.json");
 
+    /// <summary>
+    /// The user's <see cref="FleetFixer"/>, in this instance's data directory, so that no dev or E2E instance starts it; null in a test that
+    /// drives its own polls.
+    /// </summary>
+    internal string? FixerPath { get; }
+
     /// <summary>The name of this daemon's own machine in the snapshot (its inventory name once the inventory is read).</summary>
     public string LocalMachine => _localMachine;
     private volatile string _localMachine;
@@ -144,8 +150,13 @@ internal sealed partial class FleetAllocations : IDisposable
     internal void StartOveruseCheck(ProcessRpcHandler processes, MessageRpcHandler messages,
         Surfaces.SurfaceRpcHandler surfaces, Events.EventBus? bus)
     {
-        if (!Aggregates || !FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
+        if (!Aggregates || AwayRuns is not null) return;
         var host = new FleetOveruseHost(this, processes, messages, surfaces.Store, bus);
+        AwayRuns = new FleetAwayRuns(Poller, host.Ask, host.Withdraw, _time, look: LookAtRuns);
+        _lostQuestions = surfaces.RegisterDaemonQuestions(FleetAwayRuns.QuestionIdPrefix, AwayRuns.TryAnswer);
+        _diskNotices = new FleetDiskNotices(new FleetDiskNoticesHost(this, host), DiskThresholds, _time);
+        _diskQuestions = surfaces.RegisterDaemonQuestions(FleetDiskNotices.QuestionIdPrefix, _diskNotices.TryAnswer);
+        if (!FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
         var overuse = new FleetOveruse(host);
         _overuseQuestions = surfaces.RegisterDaemonQuestions(FleetOveruse.QuestionIdPrefix, overuse.TryAnswer);
         UseOveruse(overuse);
@@ -172,6 +183,12 @@ internal sealed partial class FleetAllocations : IDisposable
         var before = Annotate;
         Annotate = before is null ? annotate : s => annotate(before(s));
     }
+
+    /// <summary>The runs of machines that do not answer, on the aggregating daemon once started.</summary>
+    internal FleetAwayRuns? AwayRuns { get; set; }
+    private IDisposable? _lostQuestions;
+    private FleetDiskNotices? _diskNotices;
+    private IDisposable? _diskQuestions;
 
     private FleetStuckLeases? _stuckLeases;
     private IDisposable? _stuckLeaseQuestions;
@@ -242,6 +259,7 @@ internal sealed partial class FleetAllocations : IDisposable
         _time = time ?? TimeProvider.System;
         Aggregates = aggregates;
         // The run history is kept on disk only by a real daemon: a test that drives its own polls passes a path or keeps it in memory.
+        FixerPath = startPolling ? Path.Combine(BeagleTerm.Utilities.BeagleTermPaths.DataDirectory, FleetFixer.FileName) : null;
         var historyPath = runHistoryPath ?? (startPolling ? DefaultRunHistoryPath : null);
         if (aggregates) Runs = new FleetRunCollector(historyPath is null ? null : new FleetRunHistoryFile(historyPath), _time) 
         {
@@ -315,14 +333,17 @@ internal sealed partial class FleetAllocations : IDisposable
         var held = HeldUriOf(spec) is { } uri
             ? new FleetHostReader(uri, (u, what, pids, ct) => AskWindow is { } ask ? ask(u, what, pids, ct) : Task.FromResult<WindowRequests.Answer?>(null), _time)
             : null;
-        var readDisk = _startPolling ? FleetDisk.ReaderFor(transport, spec) : null;
+        var windowsOverSsh = spec.Reach != "local" && FleetDisk.IsWindows(spec);
+        var readDisk = _startPolling && spec.ReadsDisk ? FleetDisk.ReaderFor(transport, spec) : null;
         poller = new FleetMachinePoller(transport, interval, _time)
         {
             // Free disk is read by a real daemon only: a test that drives its own polls sets its own reader.
-            ReadDisk = readDisk is null || held is null ? readDisk : async ct => await held.DiskAsync(ct).ConfigureAwait(false) ?? await readDisk(ct).ConfigureAwait(false),
+            ReadDisk = readDisk is null || held is null ? readDisk : ct => FleetDisk.HeldOrDirectAsync(held.DiskAsync, readDisk, FleetDisk.IsWindows(spec), ct),
+            DiskGoodFor = windowsOverSsh ? FleetMachinePoller.WindowsDiskEvery : FleetMachinePoller.DiskEvery,
+            DiskAfterPoll = windowsOverSsh,
             Held = held,
             // A Windows surface has no POSIX shell and no /proc: its runs' processes are not read.
-            ReadsChains = !string.Equals(spec.Os, "windows", StringComparison.OrdinalIgnoreCase),
+            ReadsChains = !FleetDisk.IsWindows(spec),
             HostMode = spec.WakesIn is null ? null : ct => HostModeAsync(spec, ct),
             WakesIn = spec.WakesIn,
             HostName = spec.Host,
@@ -331,6 +352,7 @@ internal sealed partial class FleetAllocations : IDisposable
             Polled = p =>
             {
                 if (!Aggregates) return;
+                AwayRuns?.Take(spec.Name, () => poller!.Last);
                 if (Usage.Record(spec.Name, p)) MarkDirty();
                 if (_startPolling) Runs?.OnPolled(SpecOf(spec.Name) ?? spec, transport, p);
             },
@@ -394,8 +416,6 @@ internal sealed partial class FleetAllocations : IDisposable
         MarkDirty();
     }
 
-    public string? SessionOf(string processId) => _sessions.GetValueOrDefault(processId);
-
     public void OnProcessGone(string processId)
     {
         _sessions.TryRemove(processId, out _);
@@ -414,6 +434,12 @@ internal sealed partial class FleetAllocations : IDisposable
     {
         NoteInterest();
         lock (_gate) return Current();
+    }
+
+    /// <summary>Builds a snapshot for its annotations alone: nobody is looking, so it neither counts as interest nor makes a revision.</summary>
+    internal void LookAtRuns()
+    {
+        lock (_gate) Build(_log.Rev);
     }
 
     // Under _gate.
@@ -456,6 +482,8 @@ internal sealed partial class FleetAllocations : IDisposable
             new Dictionary<string, string>(_wrapped), _inventoryProblem, Aggregates ? Usage : null, DiskThresholds: DiskThresholds);
         var snap = FleetAggregator.Build(facts, rev);
         if (Annotate is { } annotate) snap = annotate(snap);
+        // After the origins: only what was started from here is kept.
+        if (AwayRuns is { } away) snap = away.Annotate(snap);
         // What changed, without the clock: the poll times, the usage readings' times and the snapshot's own move every
         // poll, and counting them pushed the whole snapshot to every window on each poll of a fleet doing nothing.
         // The revision itself is left out too: with it in, every new revision was a change, and so made the next one.
@@ -754,12 +782,20 @@ internal sealed partial class FleetAllocations : IDisposable
     /// before the client sees its output), a quote that does not close, or any other program makes it a local run.
     /// 2026-12-21: <c>bash -c "fleet-run …"</c> from <c>bctl op start</c> held a core of the hub's 2-core default queue
     /// while its fleet-run waited for a runner, and the next such op waited behind it.
+    /// <c>env NAME=value …</c> is what it starts (its options are not read: booked). 2026-12-25: a fleet-run started through
+    /// it was wrapped, and the folder's max-time ended it after 28 minutes in a runner's queue.
     /// </summary>
     internal static bool BookedElsewhere(string command, IReadOnlyList<string>? args)
     {
         var program = ActivityClassifier.ProgramName(command)?.ToLowerInvariant();
         if (program is null) return false;
         if (BookingClients.Contains(program)) return true;
+        if (program == "env" && args is not null)
+        {
+            var e = 0;
+            while (e < args.Count && IsAssignment(args[e])) e++;
+            return e < args.Count && BookedElsewhere(args[e], args.Skip(e + 1).ToArray());
+        }
         if (!Shells.Contains(program) || args is null) return false;
         var i = 0;
         while (i < args.Count && args[i].StartsWith('-') && !IsCommandFlag(args[i])) i++;
@@ -780,8 +816,7 @@ internal sealed partial class FleetAllocations : IDisposable
         foreach (var words in commands)
         {
             var w = 0;
-            while (w < words.Count && IsAssignment(words[w])) w++;
-            while (w < words.Count && words[w] is "exec" or "time" or "command") w++;
+            while (w < words.Count && (IsAssignment(words[w]) || words[w] is "exec" or "time" or "command" or "env")) w++;
             if (w >= words.Count) continue;                              // only assignments: rc=$?
             var name = words[w];
             var slash = name.LastIndexOf('/');
@@ -790,12 +825,12 @@ internal sealed partial class FleetAllocations : IDisposable
             else if (!NoWork.Contains(name)) return false;
         }
         return client;
+    }
 
-        static bool IsAssignment(string word)
-        {
-            var eq = word.IndexOf('=');
-            return eq > 0 && word[..eq].All(c => char.IsAsciiLetterOrDigit(c) || c == '_') && !char.IsAsciiDigit(word[0]);
-        }
+    private static bool IsAssignment(string word)
+    {
+        var eq = word.IndexOf('=');
+        return eq > 0 && word[..eq].All(c => char.IsAsciiLetterOrDigit(c) || c == '_') && !char.IsAsciiDigit(word[0]);
     }
 
     /// <summary>
@@ -885,6 +920,10 @@ internal sealed partial class FleetAllocations : IDisposable
 
     public void Dispose()
     {
+        _lostQuestions?.Dispose();
+        AwayRuns?.Dispose();
+        _diskQuestions?.Dispose();
+        _diskNotices?.Dispose();
         _overuseQuestions?.Dispose();
         _provenance?.Dispose();
         _overuse?.Dispose();

@@ -100,3 +100,18 @@ machine "Note" {
 
 invariant "told-once" "count(Note, Twice) == 0"
 invariant "only-when-it-is-long" "not (n1 is Told and r1 is InTime)"
+
+variant "unprotected" expect="told-once" description="a run that is not listed is forgotten, whether or not its machine answered" {
+    add "Machine.comesBack" {
+        requires "not (r1 is Long and w1 is KeptOut and n1 is Told)" bound=#true
+    }
+    add "Machine" {
+        action "comesBackAsNew" environment=#true description="the run is listed again, and nothing remembers that its agent was told" {
+            move from="Silent" to="Answers"
+            roles "daemon"
+            requires "r1 is Long" bound=#true
+            requires "w1 is KeptOut" bound=#true
+            effect instance="n1" from="Told" to="Twice"
+        }
+    }
+}
