@@ -115,11 +115,14 @@ public sealed class PhonePagesSwitchTests : IDisposable
     }
 
     [Fact]
-    public async Task APortThatSomethingElseUsesIsLeftAlone()
+    public async Task PortsThatSomethingElseUsesAreLeftAlone()
     {
         _serve = Share("http://127.0.0.1:3000");
+        foreach (var port in TailscaleCli.MorePagesPorts)
+            foreach (var part in Share("http://127.0.0.1:3000", https: port))
+                foreach (var entry in part.Value!.AsObject()) _serve[part.Key]!.AsObject()[entry.Key] = entry.Value!.DeepClone();
         var before = _serve.ToJsonString();
-        Assert.Contains("already used", await _switch.TurnOnAsync(Dns, default));
+        Assert.Contains("all used for something else", await _switch.TurnOnAsync(Dns, default));
         Assert.Null(await _switch.TurnOffAsync(default));
         Assert.Equal(before, _serve!.ToJsonString());
         Assert.Empty(_changes);

@@ -20,6 +20,7 @@ public sealed class PhonePagesAddressesTests : IDisposable
     private readonly List<string> _changes = [];
     private readonly SortedDictionary<int, string> _shared = [];
     private readonly HashSet<int> _serveFails = [], _offFails = [];
+    private readonly List<System.Net.IPEndPoint> _listeners = [];
     private readonly PhonePagesSwitch _switch;
     private WebHostInfo? _host = new(1, 5290, "http://127.0.0.1:5290/");
     private string _name = Dns;
@@ -31,7 +32,7 @@ public sealed class PhonePagesAddressesTests : IDisposable
         PhonePagesChoice.Read(httpsPort == TailscaleCli.PagesPort ? Choice : PhonePagesChoice.PathFor(Choice, httpsPort)) is { Shared: true };
 
     public PhonePagesAddressesTests() =>
-        _switch = new PhonePagesSwitch(new TailscaleCli(RunAsync, "tailscale"), () => _host, RestartAsync, Choice);
+        _switch = new PhonePagesSwitch(new TailscaleCli(RunAsync, "tailscale", () => _listeners), () => _host, RestartAsync, Choice);
 
     public void Dispose() => _dir.Dispose();
 
@@ -139,6 +140,94 @@ public sealed class PhonePagesAddressesTests : IDisposable
         await StateIsAsync("on", [8444, 8445, 8447], []);
         Assert.Null(await _switch.TurnOffAsync(default));
         Assert.Equal((8446, Another), Assert.Single(Shares));
+    }
+
+    [Fact]
+    public async Task TheFirstAddressIsUsedBySomethingElse_ThePagesAreAtTheOthers_AndItIsLeftAlone()
+    {
+        _shared[8444] = Another;
+        await StateIsAsync("off", [], [8445, 8446, 8447]);
+        Assert.Null(await _switch.TurnOnAsync(Dns, default));
+        Assert.Equal(["start with pages", "share 8445", "share 8446", "share 8447"], _changes);
+        await StateIsAsync("on", [8445, 8446, 8447], []);
+        var options = WebHost.WithChosenPages(new WebHostOptions(5290, [$"{Dns}:8443"], "wwwroot"), PhonePagesChoice.Read(Choice), Choice);
+        Assert.False(options.PagesHostIsShared!($"{Dns}:8444"));
+        Assert.True(options.PagesHostIsShared($"{Dns}:8445"));
+
+        // Free later: one press adds it, without another start.
+        _shared.Remove(8444);
+        _changes.Clear();
+        await StateIsAsync("on", [8445, 8446, 8447], [8444]);
+        Assert.Null(await _switch.TurnOnAsync(Dns, default));
+        Assert.Equal(["share 8444"], _changes);
+        Assert.True(options.PagesHostIsShared($"{Dns}:8444"));
+        Assert.Null(await _switch.TurnOffAsync(default));
+        Assert.Empty(_shared);
+        Assert.Empty(Directory.GetFiles(_dir.Path));
+    }
+
+    [Fact]
+    public async Task WithoutTheFirstAddress_TurnOffEndsOursAndNoOther()
+    {
+        _shared[8444] = Another;
+        Assert.Null(await _switch.TurnOnAsync(Dns, default));
+        Assert.Null(await _switch.TurnOffAsync(default));
+        Assert.Equal((8444, Another), Assert.Single(Shares));
+        Assert.Null(_host!.PagesPort);
+        Assert.Empty(Directory.GetFiles(_dir.Path));
+    }
+
+    [Fact]
+    public async Task WhenEveryAddressIsUsed_ItIsRefusedAndNothingChanges()
+    {
+        for (var port = 8444; port <= 8447; port++) _shared[port] = Another;
+        var before = Shares;
+        await StateIsAsync("taken", [], []);
+        Assert.Contains("all used for something else", await _switch.TurnOnAsync(Dns, default));
+        Assert.Empty(_changes);
+        Assert.Equal(before, Shares);
+        Assert.Empty(Directory.GetFiles(_dir.Path));
+    }
+
+    [Theory]
+    [InlineData(8444)]
+    [InlineData(8446)]
+    public async Task AnAddressAProgramListensOnWithoutTailscale_IsLeftOut(int port)
+    {
+        _listeners.Add(new(System.Net.IPAddress.Parse("100.64.0.2"), port));
+        int[] rest = [.. new[] { 8444, 8445, 8446, 8447 }.Where(p => p != port)];
+        await StateIsAsync("off", [], rest);
+        Assert.Null(await _switch.TurnOnAsync(Dns, default));
+        await StateIsAsync("on", rest, []);
+        Assert.False(_shared.ContainsKey(port));
+    }
+
+    [Fact]
+    public async Task WithoutTheFirstAddress_WhenTheOthersFail_ThePagesEndAgain()
+    {
+        _shared[8444] = Another;
+        _serveFails.Add(8445);
+        Assert.Contains("did not succeed", await _switch.TurnOnAsync(Dns, default));
+        Assert.Equal(["start with pages", "share 8445", "start"], _changes);
+        Assert.Equal((8444, Another), Assert.Single(Shares));
+        Assert.Empty(Directory.GetFiles(_dir.Path));
+    }
+
+    [Fact]
+    public async Task WithoutTheFirstAddress_AnotherProgramHasThePort_TheOthersGoAndSettingsSaysWhy()
+    {
+        _shared[8444] = Another;
+        Assert.Null(await _switch.TurnOnAsync(Dns, default));
+        (_ruleAtRest, _portIsTaken) = (false, true);
+        await RestartAsync(default);
+        Assert.True(PhonePagesSwitch.MustTakeBack(Choice, _host!.PagesPort));
+        await TakeBackAsync();
+        Assert.Equal((8444, Another), Assert.Single(Shares));
+        await StateIsAsync("closed", [], [8445, 8446, 8447]);
+        // The port is free again: nothing is served before the user's click.
+        _portIsTaken = false;
+        await RestartAsync(default);
+        Assert.Null(_host!.PagesPort);
     }
 
     [Fact]
@@ -276,7 +365,8 @@ public sealed class PhonePagesAddressesTests : IDisposable
         Assert.Equal(oneStays ? 1 : 0, _shared.Count);
         Assert.Equal(oneStays, _shared.ContainsKey(8445));
         Assert.Equal(oneStays ? (int?)Port : null, _host!.PagesPort);
-        Assert.Equal(oneStays ? "broken" : "off", (await _switch.StateAsync(Dns, default)).Name);
+        // The one that stays works, and is what Settings shows.
+        Assert.Equal(oneStays ? "on" : "off", (await _switch.StateAsync(Dns, default)).Name);
     }
 
     [Fact]
@@ -321,6 +411,7 @@ public sealed class PhonePagesAddressesTests : IDisposable
     [Theory]
     [InlineData(8445, false)]
     [InlineData(8445, true)]
+    [InlineData(8444, false)]
     [InlineData(8444, true)]
     public async Task AShareSomethingElseJoined_StaysOnRecordUntilOursIsGone(int joined, bool turnedOff)
     {
@@ -352,6 +443,7 @@ public sealed class PhonePagesAddressesTests : IDisposable
     public void TheWebHostUsesAnAddress_WhileItsShareIsOnRecord()
     {
         var choice = new PhonePagesChoice($"{Dns}:8444", Port, Shared: true);
+        choice.Write(Choice);
         var options = WebHost.WithChosenPages(new WebHostOptions(5290, [$"{Dns}:8443"], "wwwroot"), choice, Choice);
         Assert.Equal([$"{Dns}:8445", $"{Dns}:8446", $"{Dns}:8447"], options.MorePagesHosts);
         Assert.True(options.PagesHostIsShared!($"{Dns}:8444"));

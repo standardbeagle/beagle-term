@@ -506,7 +506,8 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   computer". The web host starts again with its pages and only then `tailscale serve` shares their port as :8444, and after it as
   :8445 to :8447; turning it off goes the other way round. So neither button leaves the port shared without the pages
   (`docs/states/phone-pages-switch.md`). A share of these ports that is not ours, Funnel included, is never changed: such an address
-  is left out, the button says how many it opens, and without :8444 there are no pages. Whoever has one address from an earlier
+  is left out, :8444 too, as is one a program listens on at the tailnet address without `tailscale serve`; the button says which
+  it opens. When all four are used, it is refused with that reason and nothing changes. Whoever has one address from an earlier
   version keeps that one until they press "Open three more addresses".
 - **When another program has the port** as the web host starts, the web host takes the share back by itself, because that only closes
   something. It does so for the shares on record alone, each when name, port and target are still exactly that. While tailscale
@@ -514,8 +515,9 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   again takes the user's click. Not covered: the time in which no web host runs, a share made by hand that the user never turned on in
   Settings, and one made under an earlier tailnet name once the pages are turned on under a new one: one share is on record.
 - **Where the choice is kept**: `web.pages.json` beside `web.json`, read by every start of the web host, so it holds after a log-in or
-  an update. It stands for :8444; each other address has a record of its own (`web.pages.8445.json`), there from just before it is
-  shared until tailscale says that it is not. A page gets only an address that is on record, looked up as it opens, so more addresses
+  an update. It names :8444, and says whether that one is shared; each other address has a record of its own (`web.pages.8445.json`), there from just before it is
+  shared until tailscale says that it is not. When something else joins our share at :8444, what may be left of it goes to
+  `web.pages.8444.json`, and is ended once it is alone there and the pages are off. A page gets only an address that is on record, looked up as it opens, so more addresses
   need no new start. For a web host on another computer there is no button yet: it needs `--pages-host`, once for each address, and
   the commands run by hand.
 - **Going back to a version that knows one address**: it reads and rewrites `web.pages.json` alone, so the other records stay, and it

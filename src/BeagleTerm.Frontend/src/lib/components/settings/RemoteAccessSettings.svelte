@@ -26,7 +26,7 @@
       note?: string | null;
       noteAt?: string | null;
     };
-    /** Localhost pages on paired phones: `closed` is off because the web host could not use the port, `broken` is shared but not served, `taken` is a port something else uses. Null while the web host is not published. */
+    /** Localhost pages on paired phones: `closed` is off because the web host could not use the port, `broken` is shared but not served, `taken` when something else uses every port. Null while the web host is not published. */
     pages?: {
       state: 'on' | 'off' | 'closed' | 'broken' | 'taken' | 'unknown';
       serving: boolean;
@@ -355,7 +355,7 @@
       {:else if pages.state === 'broken'}
         Not working: Tailscale and the web host do not agree on the addresses for pages. Turn it on again, or turn it off.
       {:else if pages.state === 'taken'}
-        Not available: port 8444 of your tailnet address is already used for something else.
+        Not available: ports 8444 to 8447 of your tailnet address are all used for something else.
       {:else if pages.state === 'unknown'}
         Tailscale did not say what it shares. Press Check again.
       {:else}

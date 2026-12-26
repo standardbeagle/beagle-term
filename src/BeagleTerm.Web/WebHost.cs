@@ -355,7 +355,7 @@ internal sealed class WebHost : IAsyncDisposable
         {
             MorePagesHosts = [.. choice.MoreHosts().Where(h => !options.AllowedHosts.Any(a => a.Trim().Equals(h, StringComparison.OrdinalIgnoreCase)))],
             // Looked at for each page: Settings adds an address and takes one away while this host runs.
-            PagesHostIsShared = host => host.Equals(choice.Host, StringComparison.OrdinalIgnoreCase) || choice.IsShared(choicePath, host),
+            PagesHostIsShared = host => choice.IsShared(choicePath, host),
         };
     }
 
