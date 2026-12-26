@@ -72,6 +72,20 @@ internal sealed partial class ChatQueueService
                 if (st.Forgotten || !owns) continue; // closed or restarted while this waited
                 if (_writesHeld || !_store!.IsUnread(fileId)) return;
                 lock (_deletes) if (_deletes.Contains((fileId, false))) return; // closed: the file only waits to be deleted
+                if (st.UnprovenIds.Contains(fileId))
+                {
+                    st.UnprovenIds = st.UnprovenIds.Remove(fileId);
+                    if (!items.Any(i => _readInto.TryGetValue(i.Id, out var into) && into == st))
+                    {
+                        st.OldQueueIds = st.OldQueueIds.Remove(fileId);
+                        await PersistAsync(st); // it waits for that file no longer
+                        Publish(st);
+                        continue; // another chat's, which got that id since
+                    }
+                    // The copy a crash left. What only it lists was removed from the new file, or typed under an id the chat got back: the user knows.
+                    items.RemoveAll(i => _readInto.TryGetValue(i.Id, out var into) && into == st);
+                    foreach (var item in items) item.State = ChatQueueStates.Uncertain;
+                }
 
                 // Listed in another chat too: a crash left it in a chat and in its thread's queue. It waits there.
                 var elsewhere = _chats.Values.Where(s => s != st).SelectMany(s => { lock (s.Items) return s.Items.Select(i => i.Id).ToList(); }).ToHashSet(StringComparer.Ordinal);
@@ -81,8 +95,10 @@ internal sealed partial class ChatQueueService
                 {
                     if (item.State == ChatQueueStates.Moving) _movingAtStart.TryAdd(item.Id, 0); // the thread's file may still be unread
                     // Of a thread that was starting nobody can tell any more: its own queue has been running since.
-                    if (item.State is ChatQueueStates.Dispatching or ChatQueueStates.Moving) item.State = ChatQueueStates.Uncertain;
+                    // Nor of one that was read in another chat's file and is not there any more: sent, or ended with that chat.
+                    if (item.State is ChatQueueStates.Dispatching or ChatQueueStates.Moving || _readInto.ContainsKey(item.Id)) item.State = ChatQueueStates.Uncertain;
                     item.Judged = true;
+                    _readInto[item.Id] = st;
                 }
                 bool inUse;
                 lock (st.Items)
@@ -98,6 +114,7 @@ internal sealed partial class ChatQueueService
                     }
                 }
                 if (st.ChatId == fileId) st.Persisted = true;
+                TakeFormerIds(st, fileId, copies: []);
                 _store.MarkRead(fileId);
                 await PersistAsync(st);
                 Publish(st);
