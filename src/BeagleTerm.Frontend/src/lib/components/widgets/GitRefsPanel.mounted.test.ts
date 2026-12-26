@@ -93,9 +93,9 @@ describe('GitRefsPanel restore points', () => {
 
   it('says that files change, and names a commit that was made at that moment', async () => {
     const p = await open({ ...list, points: [{ ...point, sameFiles: false }] },
-      { 'git:historyGoBack': { branch: 'feature', before: list.head, after: point.hash, restorePoint: 'refs/r/2', leftOut: 'c'.repeat(40) } });
+      { 'git:historyGoBack': { branch: 'feature', before: list.head, after: point.hash, restorePoint: 'refs/r/2', leftOut: 'c'.repeat(40), notWritten: ['kept.txt'], message: 'error: kept' } });
     expect(await p.press('Go back')).toContain('git changes the files on disk to that version.');
-    await vi.waitFor(() => expect(p.onFeedback).toHaveBeenCalledWith(expect.stringContaining('git cherry-pick bbbbbbbbbb..cccccccccc'), 'success'));
+    await vi.waitFor(() => expect(p.onFeedback).toHaveBeenCalledWith(expect.stringMatching(/kept\.txt.*error: kept.*git cherry-pick bbbbbbbbbb\.\.cccccccccc/), 'success'));
   });
 
   it('goes back from the commit on screen after saying what leaves, and reads everything again', async () => {
@@ -114,6 +114,8 @@ describe('GitRefsPanel restore points', () => {
   it.each([
     [{ refusal: 'branch-moved' }, 'Nothing was changed: the branch has moved'],
     [{ refusal: 'git-refused', message: 'error: a.txt' }, 'error: a.txt'],
+    [{ refusal: 'submodule-goes' }, 'a submodule would go'],
+    [{ refusal: 'brings-back', message: 'gone.txt' }, 'gone.txt'],
     [{ refusal: 'stopped-halfway' }, 'The branch was not moved'],
     [{ refusal: 'outcome-unknown' }, 'did not say whether it moved the branch'],
     [new Error('Timed out.'), 'Timed out. See in the Log tab where the branch is'],

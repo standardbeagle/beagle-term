@@ -208,11 +208,15 @@ puts back a file of yours itself.
 
 - If an uncommitted change, or an untracked or ignored file, is in the way, git refuses and nothing changes. You see
   git's own message. Your changes in other files stay as they are.
+- git would bring back a file you deleted without committing that, so Apply stops there too. It also stops when a submodule
+  would go, because git can delete that folder with your work in it. Submodules are never changed.
+- If git moves the branch but cannot write a file, for example without permission, the file is named, with git's message.
 - If git is killed halfway, for example by a power cut, your branch and your commits are safe, but the folder can hold
   files of both versions. The preview then names those files and the restore point, and shows the git commands that help.
   BeagleTerm does not repair the folder, because your own changes can be among those files.
 - As with git itself, a file you save in the very moment git replaces it can be lost. A commit made in that moment is no
-  longer on the branch; BeagleTerm names it and shows how to get it back.
+  longer on the branch; BeagleTerm names it and shows how to get it back, if the repository keeps a reflog (it does unless
+  you switched that off).
 
 - Apply does exactly the result you see, or nothing. When the branch, the new base or the draft has changed in the
   meantime, it says so and shows the new result.

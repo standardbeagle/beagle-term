@@ -9,6 +9,9 @@ export interface Applied {
   restorePoint: string;
   /** The last commit somebody made in the instant before git moved the branch. It is on no branch now. */
   leftOut: string | null;
+  /** Files that git did not write, although it moved the branch, and what it said. */
+  notWritten: string[];
+  message: string | null;
   commitsBefore: number;
   commitsAfter: number;
 }
@@ -23,6 +26,8 @@ export function extractApplied(value: Record<string, unknown>): Applied | Refuse
   return {
     branch: text('branch'), before: text('before'), after: text('after'), restorePoint: text('restorePoint'),
     leftOut: text('leftOut') || null,
+    notWritten: Array.isArray(value.notWritten) ? value.notWritten.filter((f) => typeof f === 'string') : [],
+    message: text('message') || null,
     commitsBefore: number('commitsBefore'), commitsAfter: number('commitsAfter'),
   };
 }
@@ -55,6 +60,8 @@ export function applyRefusalText(refusal: string): string {
     case 'no-branch': return 'You are not on a branch, so there is no branch to change.';
     case 'open-question': return 'A commit has a conflict, so this cannot be applied.';
     case 'git-refused': return 'git did not do it, and nothing was changed. It said:';
+    case 'submodule-goes': return 'Nothing was changed: a submodule would go, and git can delete its folder with your work in it. Do this with git in a terminal.';
+    case 'brings-back': return 'Nothing was changed: git would bring back what you deleted and did not commit. Commit that or restore it first:';
     case 'stopped-halfway': return 'git stopped while it changed files on disk. Your branch was not moved.';
     // From a session server older than this window.
     case 'changes-files': return 'This would change files on disk, which the session server of this host cannot do yet.';
@@ -76,9 +83,9 @@ export function applyRefusalText(refusal: string): string {
 
 /** What became of the user's own work. */
 export function yoursText(done: Applied): string {
-  return done.leftOut === null
-    ? 'Your uncommitted changes are as you left them.'
-    : `Something was committed at that very moment, and it is not on ${done.branch} now. To get it back: git cherry-pick ${done.before.slice(0, 10)}..${done.leftOut.slice(0, 10)}`;
+  const lost = done.leftOut === null ? '' : `Something was committed at that very moment, and it is not on ${done.branch} now. To get it back: git cherry-pick ${done.before.slice(0, 10)}..${done.leftOut.slice(0, 10)}`;
+  const wrong = done.notWritten.length === 0 ? '' : `But these files are not as the new version has them: ${done.notWritten.join(', ')}. Look at them before you commit.${done.message ? ` git said: ${done.message}` : ''}`;
+  return [wrong, lost].filter(Boolean).join(' ') || 'Your uncommitted changes are as you left them.';
 }
 
 export function appliedText(done: Applied, wentBack: boolean): string {

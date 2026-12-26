@@ -160,7 +160,7 @@
     } else {
       const reply = extractApplied(outcome.value);
       if ('refusal' in reply) restoreProblem = [goBackRefusalText(reply.refusal), reply.message].filter(Boolean).join('\n');
-      else onFeedback(`${reply.branch} is back on ${reply.after.slice(0, 7)}. Where it was is a restore point too.${reply.leftOut ? ` ${yoursText(reply)}` : ''}`, 'success');
+      else onFeedback(`${reply.branch} is back on ${reply.after.slice(0, 7)}. Where it was is a restore point too.${reply.leftOut || reply.notWritten.length ? ` ${yoursText(reply)}` : ''}`, 'success');
     }
     // Also after a refusal or a lost answer: the branch may have moved.
     await Promise.all([reload(), onChanged()]);

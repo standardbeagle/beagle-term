@@ -529,11 +529,11 @@ describe('Apply in GitHistoryWidget', () => {
 
   it('explains an Apply that was cut off, for as long as the host says so', async () => {
     const h = fakeHost();
-    h.unfinished = { branch: 'feature', restorePoint: 'refs/r/1', fileCount: 3, files: ['a.txt', 'b.txt'] };
+    h.unfinished = { branch: 'feature', restorePoint: 'refs/beagle/restore/20261226T1-ab/heads/feature', fileCount: 3, files: ['a.txt', 'b.txt'] };
     await fold(h);
     expect(text()).toContain('git was stopped while it changed files on disk.');
     expect(text()).toContain('3 files are not as feature has them: a.txt, b.txt and 1 more file.');
-    expect(text()).toContain("git restore --source='stash@{0}' -- FILE");
+    expect(text()).toContain("git restore --source='stash^{/beagle-20261226T1-ab}' -- FILE");
     h.unfinished = null;
     applyButton().click();
     await waitFor(() => !text().includes('git was stopped'), 'the note to go');

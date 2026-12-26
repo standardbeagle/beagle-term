@@ -246,6 +246,76 @@ public sealed class GitHistoryApplyServiceTests
     }
 
     [SkippableFact]
+    public async Task AFileThatGitWroteAndNowIgnores_IsNotCalledUnchanged()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "sh there cannot kill the git that started it");
+        using var repo = Feature();
+        WhileFilesChange(repo, "kill -9 $PPID");
+        File.WriteAllText(Path.Combine(repo.Path, ".git", "info", "exclude"), "n.txt\n");
+
+        Assert.Equal(HistoryApplyRefusal.StoppedHalfway, (await Apply(repo, "a b c")).Refusal);
+        Assert.Contains("n.txt", (await Service().UnfinishedAsync(repo.Path))!.Files);
+    }
+
+    [SkippableFact]
+    public async Task ADeletionThatIsNotCommitted_IsNotUndone()
+    {
+        using var repo = Feature();
+        repo.Git("checkout", "-q", "main");
+        repo.Commit("New on main", ("shared.txt", "theirs\n"));
+        repo.Git("checkout", "-q", "feature");
+        File.Delete(Path.Combine(repo.Path, "shared.txt"));
+        var old = repo.Git("rev-parse", "feature");
+
+        var applied = await Apply(repo, "a b c");
+
+        Assert.Equal((HistoryApplyRefusal.BringsBack, "shared.txt"), (applied.Refusal, applied.Message));
+        Assert.False(File.Exists(Path.Combine(repo.Path, "shared.txt")));
+        Assert.Equal(old, repo.Git("rev-parse", "feature"));
+        Assert.Empty(Refs(repo, "refs/beagle/"));
+    }
+
+    [SkippableFact]
+    public async Task ASubmoduleThatWouldGo_StopsApply()
+    {
+        using var repo = Feature();
+        repo.Git("update-index", "--add", "--cacheinfo", "160000," + repo.Git("rev-parse", "main") + ",sub");
+        Directory.CreateDirectory(Path.Combine(repo.Path, "sub"));
+        repo.Git("commit", "-q", "-m", "d");
+        repo.Write(Path.Combine("sub", "mine.txt"), "mine\n");
+
+        var applied = await Apply(repo, Plan(repo, "a b c", "d"));
+
+        Assert.Equal(HistoryApplyRefusal.SubmoduleGoes, applied.Refusal);
+        Assert.True(File.Exists(Path.Combine(repo.Path, "sub", "mine.txt")));
+        Assert.Empty(Refs(repo, "refs/beagle/"));
+    }
+
+    [SkippableFact]
+    public async Task AFileThatGitCouldNotWrite_IsNamed()
+    {
+        Skip.If(OperatingSystem.IsWindows() || Environment.UserName == "root", "needs a folder this user may not write in");
+        using var repo = Feature();
+        var folder = Path.Combine(repo.Path, "d");
+        Directory.CreateDirectory(folder);
+        repo.Commit("d", ("d/f.txt", "one\n"));
+        repo.Commit("e", ("d/f.txt", "two\n"));
+        File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            var applied = await Apply(repo, Plan(repo, "a b c d", "e"));
+
+            Assert.Null(applied.Refusal);
+            Assert.Equal(["d/f.txt"], applied.NotWritten);
+            Assert.Contains("d/f.txt", applied.Message);
+        }
+        finally
+        {
+            File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [SkippableFact]
     public async Task ACommitMadeWhileGitChangesFiles_IsNamed()
     {
         using var repo = Feature();
@@ -264,8 +334,9 @@ public sealed class GitHistoryApplyServiceTests
         Skip.If(OperatingSystem.IsWindows(), "sh there cannot kill the git that started it");
         using var repo = Feature();
         var old = repo.Git("rev-parse", "feature");
-        WhileFilesChange(repo, "kill -9 $PPID");
+        WhileFilesChange(repo, "kill -9 $PPID", ("shared.txt", "theirs\n"));
         repo.Write("a.txt", "mine\n");
+        repo.Write("new.txt", "mine too\n");
 
         var applied = await Apply(repo, "a b c");
 
@@ -284,12 +355,20 @@ public sealed class GitHistoryApplyServiceTests
         // What the view tells the user to do.
         repo.Git("config", "--remove-section", "filter.meanwhile");
         File.Delete(Path.Combine(repo.Path, ".git", "index.lock"));
-        repo.Git("stash", "push", "-q", "--include-untracked");
+        repo.Git("stash", "push", "-q", "--include-untracked", "-m", "beagle-1-ab");
         Assert.Equal("", repo.Git("status", "--porcelain"));
         Assert.Null(await Service().UnfinishedAsync(repo.Path));
+        repo.Write("shared.txt", "edited later\n");
+        Assert.Null(await Service().UnfinishedAsync(repo.Path));
+        repo.Git("restore", "shared.txt");
         Assert.Null((await Apply(repo, "a b c")).Refusal);
-        repo.Git("restore", "--source=stash@{0}", "--", "a.txt");
-        Assert.Equal("mine\n", File.ReadAllText(Path.Combine(repo.Path, "a.txt")));
+        repo.Git("restore", "--source=stash^{/beagle-1-ab}", "--", "a.txt");
+        repo.Git("restore", "--source=stash^{/beagle-1-ab}^3", "--", "new.txt");
+        Assert.Equal(("mine\n", "mine too\n"),
+            (File.ReadAllText(Path.Combine(repo.Path, "a.txt")), File.ReadAllText(Path.Combine(repo.Path, "new.txt"))));
+        // With a newer stash on top the name finds nothing, rather than another one's files.
+        repo.Git("stash", "push", "-q", "-m", "other");
+        Assert.NotEqual(0, repo.Run("restore", "--source=stash^{/beagle-1-ab}", "--", "a.txt").Code);
     }
 
     [SkippableFact]
@@ -602,6 +681,20 @@ public sealed class GitHistoryApplyServiceTests
     }
 
     [SkippableFact]
+    public async Task TidyingUp_LeavesABranchThatIsOpenInAnotherWorktree()
+    {
+        using var repo = Feature();
+        repo.Git("worktree", "add", "-q", repo.Beside("other"), "main");
+        const string id = "20200101T000000000Z-0a0a0a0a";
+        string[] both = [$"refs/beagle/applying/{id}", $"refs/beagle/restore/{id}/heads/main"];
+        foreach (var name in both) repo.Git("update-ref", name, "main");
+
+        await Service().RemoveLeftBehind(repo.Path, CancellationToken.None);
+
+        Assert.Equal(both, Refs(repo, "refs/beagle/"));
+    }
+
+    [SkippableFact]
     public async Task TidyingUp_KeepsTheRestorePointOfAMoveThatDidHappen()
     {
         using var repo = Feature();
@@ -652,10 +745,10 @@ public sealed class GitHistoryApplyServiceTests
     }
 
     /// <summary>Two new files on main, the first of which git writes before it runs <paramref name="command"/> for the second.</summary>
-    private static void WhileFilesChange(ScratchRepo repo, string command)
+    private static void WhileFilesChange(ScratchRepo repo, string command, params (string, string)[] also)
     {
         repo.Git("checkout", "-q", "main");
-        repo.Commit("New on main", ("n.txt", "theirs\n"), ("z.slow", "theirs\n"));
+        repo.Commit("New on main", [("n.txt", "theirs\n"), ("z.slow", "theirs\n"), .. also]);
         repo.Git("checkout", "-q", "feature");
         File.WriteAllText(Path.Combine(repo.Path, ".git", "info", "attributes"), "*.slow filter=meanwhile\n");
         repo.Git("config", "filter.meanwhile.smudge", command + "; cat");
