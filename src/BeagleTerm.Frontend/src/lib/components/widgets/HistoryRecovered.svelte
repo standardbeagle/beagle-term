@@ -1,16 +1,22 @@
 <script lang="ts">
   /** What became of an Apply that stopped halfway. It is told once by the host, so it stays until the user closes it. */
   import { untrack } from 'svelte';
-  import type { HistoryPreview, Recovered } from './git-history';
+  import type { Recovered } from './git-history';
   import { isPending, recoveredText } from './history-apply';
 
-  let { preview }: { preview: HistoryPreview | null } = $props();
+  interface Props {
+    /** The host's latest answer, whatever it is: each new one is a new look. Null before the first. */
+    reply: object | null;
+    recovered: Recovered | null;
+  }
+
+  let { reply, recovered }: Props = $props();
 
   let note = $state.raw<Recovered | null>(null);
 
   $effect(() => {
-    const told = preview?.recovered ?? null;
-    const looked = preview !== null;
+    const told = recovered;
+    const looked = reply !== null;
     untrack(() => {
       if (told) note = told;
       // Another window can have finished it.

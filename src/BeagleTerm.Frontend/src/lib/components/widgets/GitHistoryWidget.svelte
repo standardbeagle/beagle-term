@@ -575,7 +575,7 @@
     </div>
   {/if}
 
-  <HistoryRecovered {preview} />
+  <HistoryRecovered reply={preview} recovered={preview?.recovered ?? null} />
   {#if !preview}
     <div class="empty">Working out the result…</div>
   {:else if preview.refusal}

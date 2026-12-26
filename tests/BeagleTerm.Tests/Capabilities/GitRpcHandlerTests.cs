@@ -1377,6 +1377,36 @@ public sealed class GitRpcHandlerTests
     }
 
     [SkippableFact]
+    public async Task AStatus_EndsWhatADeadApplyLeft_AndSaysSoOnce()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "Apply is on for Linux only");
+        using var rootTmp = TestTempDir.Create("git-recovered");
+        var root = rootTmp.Path;
+        try
+        {
+            InitGit(root);
+            RunGit(root, "config user.name T");
+            RunGit(root, "config user.email t@example.com");
+            RunGit(root, "config commit.gpgsign false");
+            RunGit(root, "commit -q --allow-empty -m base");
+            var work = Path.Combine(root, ".git", GitHistoryFileMove.WorkFolder);
+            Directory.CreateDirectory(work);
+            File.WriteAllText(Path.Combine(work, "plan.json"), "not a plan");
+            var child = Directory.CreateDirectory(Path.Combine(root, "child")).FullName;
+            var handler = new GitRpcHandler();
+            async Task<JsonElement> Look() => await InvokeAsync(handler, GitCapabilityMethods.Status, new GitCwdRequest(child));
+
+            var note = (await Look()).GetProperty("recovered");
+
+            Assert.Equal("asks", note.GetProperty("outcome").GetString());
+            Assert.Equal("not a plan", File.ReadAllText(Path.Combine(note.GetProperty("kept").GetString()!, "plan.json")));
+            Assert.False(Directory.Exists(work));
+            Assert.False((await Look()).TryGetProperty("recovered", out var again) && again.ValueKind != JsonValueKind.Null);
+        }
+        finally { DeleteTree(root); }
+    }
+
+    [SkippableFact]
     public async Task HistoryApply_DoesTheDraftOnScreen_ForgetsIt_AndGoesBack()
     {
         InstalledGit.SkipUnlessItPreviews();

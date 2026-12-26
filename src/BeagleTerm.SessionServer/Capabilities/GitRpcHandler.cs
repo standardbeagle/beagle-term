@@ -34,7 +34,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private readonly GitRestorePointService _restorePoints;
     private readonly TaskWorktreeRegistry _taskWorktrees;
     private readonly HistoryDraftStore _drafts;
-    /// <summary>What recovery did, by folder, until a preview has told it.</summary>
+    /// <summary>What recovery did, by the repository's shared git folder, until a reply has told it.</summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, HistoryRecoveryNote> _recovered = new(StringComparer.Ordinal);
     private readonly Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> _writeFile;
     private readonly Func<string, CancellationToken, Task<GitCwdAuthority?>> _authorizeCwd;
@@ -190,7 +190,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.Unstage => Basic(await _git.UnstageFiles(P<GitPathsRequest>(parameters).Cwd, P<GitPathsRequest>(parameters).Paths, ct)),
             var m when m == GitCapabilityMethods.StageHunk => Basic(await _git.StageHunk(P<GitPatchRequest>(parameters).Cwd, P<GitPatchRequest>(parameters).Patch, ct)),
             var m when m == GitCapabilityMethods.Commit => await Commit(parameters, ct),
-            var m when m == GitCapabilityMethods.Status => await _git.GetStatus(P<GitCwdRequest>(parameters).Cwd, ct),
+            var m when m == GitCapabilityMethods.Status => await Status(P<GitCwdRequest>(parameters).Cwd, ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.Diff => await Diff(parameters, ct),
             var m when m == GitCapabilityMethods.Blame => await Blame(parameters, ct),
             var m when m == GitCapabilityMethods.Dag => await Dag(parameters, ct),
@@ -952,15 +952,43 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private async Task<object> HistoryPreview(JsonElement? x, CancellationToken ct)
     {
         var p = P<GitHistoryPreviewRequest>(x);
-        if (await _apply.RecoverAsync(p.Cwd, ct).ConfigureAwait(false) is { } note)
+        var repository = await Recover(p.Cwd, ct).ConfigureAwait(false);
+        var preview = await _history.PreviewAsync(p.Cwd, p.Onto, ct, branch => _drafts.Get(p.Cwd, branch)).ConfigureAwait(false);
+        return preview with { CanApply = _apply.WorksHere, Recovered = Told(repository) };
+    }
+
+    /// <summary>A dead Apply also leaves git's index.lock, so the first look at the repository ends it, before anybody commits.</summary>
+    private async Task<object> Status(string cwd, CancellationToken ct)
+    {
+        var repository = await Recover(cwd, ct).ConfigureAwait(false);
+        return await _git.GetStatus(cwd, ct).ConfigureAwait(false) with { Recovered = Told(repository) };
+    }
+
+    /// <summary>Asks the disk first: a status is read often, and nearly always there is nothing to recover.</summary>
+    /// <returns>The shared git folder, or null when it cannot be told.</returns>
+    private async Task<string?> Recover(string cwd, CancellationToken ct)
+    {
+        string? common;
+        try
+        {
+            common = RepoIdentityResolver.Locate(cwd)?.GitDir is { } gitDir ? RepoIdentityResolver.CommonDirOf(gitDir) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+        if (common is null || !GitHistoryFileMove.HasLeft(common)) return common;
+        if (await _apply.RecoverAsync(cwd, ct).ConfigureAwait(false) is { } note)
         {
             ServerLog.Log($"history: an unfinished Apply was looked at: {note.Outcome}{(note.Kept is null ? "" : ", copies kept")}");
-            _recovered[p.Cwd] = note;
+            _recovered[common] = note;
         }
-        var preview = await _history.PreviewAsync(p.Cwd, p.Onto, ct, branch => _drafts.Get(p.Cwd, branch)).ConfigureAwait(false);
-        // Recovery ends only once. A preview that the next one overtook must not take its words along.
-        return preview with { CanApply = _apply.WorksHere, Recovered = _recovered.TryRemove(p.Cwd, out var told) ? told : null };
+        return common;
     }
+
+    /// <summary>Recovery ends only once. A request that the next one overtook must not take its words along.</summary>
+    private HistoryRecoveryNote? Told(string? repository) =>
+        repository is not null && _recovered.TryRemove(repository, out var note) ? note : null;
 
     private object HistoryEdit(GitHistoryEditRequest p) =>
         DraftReply(_drafts.Edit(p.Cwd, p.Branch, p.Version, new HistoryVersion(p.Name,

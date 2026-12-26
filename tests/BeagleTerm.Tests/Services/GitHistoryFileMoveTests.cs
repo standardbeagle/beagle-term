@@ -161,7 +161,7 @@ public sealed class GitHistoryFileMoveTests
 
         Assert.Null(first.Refusal);
         Assert.Equal(HistoryApplyRefusal.ApplyRunning, second);
-        Assert.Equal(HistoryRecovery.Busy, recovered);
+        Assert.Equal(HistoryRecovery.Running, recovered);
         AssertNew(repo);
         Assert.Null((await Apply(repo, folder: other)).Refusal);
         Assert.Equal("new\n", File.ReadAllText(Path.Combine(other, "edit.txt")));

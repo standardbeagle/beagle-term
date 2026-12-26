@@ -138,7 +138,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
 
     /// <summary>
     /// Finishes or takes back an Apply that died halfway, and says what became of it. Null when there was none. Asked before
-    /// each preview, so the result on screen is worked out from what is really there.
+    /// each preview and status, so what is on screen is worked out from what is really there.
     /// </summary>
     public async Task<HistoryRecoveryNote?> RecoverAsync(string cwd, CancellationToken ct = default)
     {
@@ -146,7 +146,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
         var r = await _files.RecoverAsync(cwd, ct).ConfigureAwait(false);
         var outcome = r.Outcome switch
         {
-            HistoryRecovery.Nothing => null,
+            HistoryRecovery.Nothing or HistoryRecovery.Running => null,
             HistoryRecovery.Busy => "busy",
             HistoryRecovery.WentBack => "went-back",
             HistoryRecovery.Finished => "finished",

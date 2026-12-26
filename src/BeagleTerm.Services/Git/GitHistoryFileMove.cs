@@ -11,6 +11,8 @@ public enum HistoryRecovery
 {
     /// <summary>There was none.</summary>
     Nothing,
+    /// <summary>An Apply or another recovery is at work, so nothing has died.</summary>
+    Running,
     /// <summary>It still runs, git is busy here, or something needed for the answer cannot be reached now. Ask again later.</summary>
     Busy,
     /// <summary>The branch had not moved: the files are as they were.</summary>
@@ -274,11 +276,11 @@ public sealed class GitHistoryFileMove : GitServiceBase
         try
         {
             if (await PlaceOf(cwd, ct).ConfigureAwait(false) is not { } here) return new(HistoryRecovery.Nothing);
-            if (!Directory.Exists(here.Work) && !OurIndexLocks(here).Any()) return new(HistoryRecovery.Nothing);
+            if (!HasLeft(here.Common)) return new(HistoryRecovery.Nothing);
             // Left by a Linux host that shares this folder, and only that one can finish it.
             if (!CanMoveHere) return new(HistoryRecovery.Busy);
             using var alone = TakeLock(here);
-            if (alone is null) return new(HistoryRecovery.Busy);
+            if (alone is null) return new(HistoryRecovery.Running);
             // Not stopped halfway from here on.
             return await Recover(here).ConfigureAwait(false);
         }
@@ -768,10 +770,23 @@ public sealed class GitHistoryFileMove : GitServiceBase
     }
 
     /// <summary>In every worktree of the repository.</summary>
-    private static IEnumerable<string> OurIndexLocks(Place at)
+    /// <summary>Whether an Apply, running or dead, has left anything here. Reads folder entries only, and runs no git.</summary>
+    public static bool HasLeft(string commonGitDir)
     {
-        var worktrees = Path.Combine(at.Common, "worktrees");
-        return (Directory.Exists(worktrees) ? Directory.EnumerateDirectories(worktrees) : []).Prepend(at.Common)
+        try
+        {
+            return Directory.Exists(Path.Combine(commonGitDir, WorkFolder)) || OurIndexLocks(commonGitDir).Any();
+        }
+        catch (Exception ex) when (IsExpected(ex))
+        {
+            return true;
+        }
+    }
+
+    private static IEnumerable<string> OurIndexLocks(string common)
+    {
+        var worktrees = Path.Combine(common, "worktrees");
+        return (Directory.Exists(worktrees) ? Directory.EnumerateDirectories(worktrees) : []).Prepend(common)
             .Select(d => Path.Combine(d, "index.lock")).Where(IsMarked);
     }
 
@@ -801,7 +816,7 @@ public sealed class GitHistoryFileMove : GitServiceBase
             if (HasCopies(at)) KeepWork(at, "left-" + Guid.NewGuid().ToString("N"));
             else Directory.Delete(at.Work, recursive: true);
         }
-        foreach (var ours in OurIndexLocks(at).ToList()) File.Delete(ours);
+        foreach (var ours in OurIndexLocks(at.Common).ToList()) File.Delete(ours);
     }
 
     private static void TryClearUnplanned(Place at)
