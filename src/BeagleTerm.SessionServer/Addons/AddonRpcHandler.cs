@@ -26,6 +26,8 @@ internal sealed class HookedSources
     public Func<string, Task> EndTerminal { get; init; } = _ => Task.CompletedTask;
     /// <summary>Whether the first terminal was started by the second (a proven link, however many steps up).</summary>
     public Func<string, string, bool> IsStartedBy { get; init; } = (_, _) => false;
+    /// <summary>The terminal a pane, process id or name means.</summary>
+    public Func<string, TerminalReference.Answer> LocateTerminal { get; init; } = TerminalReference.Answer.Unknown;
     /// <summary>Puts an outside service's tag (<see cref="SupervisedKind.OutsideTag"/>) on a terminal; false when it cannot.</summary>
     public Func<string, string, bool> MarkOutside { get; init; } = (_, _) => false;
     public AgentIntegrations? Agents { get; init; }

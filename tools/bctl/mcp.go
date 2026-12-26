@@ -345,7 +345,7 @@ var readOnly = map[string]any{"readOnlyHint": true}
 var destructive = map[string]any{"destructiveHint": true}
 
 func mcpTools() []mcpTool {
-	return append(append(append(append(append(append(baseMCPTools(), noticeMCPTools()...), backlogMCPTools()...), shutdownMCPTools()...), procsMCPTools()...), append(provenanceMCPTools(), formatsMCPTool())...), append(append(append(statusMCPTools(), serveMCPTools()...), append(actionMCPTools(), append(append(projectMCPTools(), machinesMCPTools()...), accountsMCPTools()...)...)...), capabilitiesMCPTool())...)
+	return append(append(append(append(append(append(baseMCPTools(), noticeMCPTools()...), backlogMCPTools()...), shutdownMCPTools()...), procsMCPTools()...), append(append(provenanceMCPTools(), serviceMCPTools()...), formatsMCPTool())...), append(append(append(statusMCPTools(), serveMCPTools()...), append(actionMCPTools(), append(append(projectMCPTools(), machinesMCPTools()...), accountsMCPTools()...)...)...), capabilitiesMCPTool())...)
 }
 
 func baseMCPTools() []mcpTool {
@@ -614,7 +614,7 @@ func terminalMCPTools() []mcpTool {
 				"end_with_parent": flag("End the command when its parent terminal (report_to, else yours) exits, is killed or is swept. " +
 					"Default: it outlives you. Refused when the daemon cannot prove the parent or it is already gone."),
 				"long_lived": flag("It never ends (a watcher, a feed, a local server): booked as a tman service at a floor of nearly " +
-					"nothing instead of holding a core of the queue. Leave it off for builds and tests."),
+					"nothing instead of holding a core of the queue. Leave it off for builds and tests. To have it started again after a crash or a reboot: service_add."),
 				"rerun": flag("Run it again by itself, from the start, if the session server stops while it runs. Set it only for something meant to " +
 					"keep running (a watcher, a local server) or safe to run twice. Never for a push, publish, deploy or merge: the session server refuses to repeat those."),
 			}},

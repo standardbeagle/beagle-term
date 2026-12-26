@@ -53,7 +53,7 @@ internal sealed class ServiceRpcHandler : SupervisedRpcHandler
     }
 
     /// <summary>
-    /// <c>service.attach {name, processId?}</c>: the terminal an outside supervisor runs the service in now — the caller's own,
+    /// <c>service.attach {name, terminal?}</c>: the terminal an outside supervisor runs the service in now — the caller's own,
     /// one it started (<see cref="HookedSources.IsStartedBy"/>), or any that the user's window names.
     /// </summary>
     private async Task HandleAttachAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -66,9 +66,10 @@ internal sealed class ServiceRpcHandler : SupervisedRpcHandler
             await RefuseAsync(client, request, CallerIdentity.NoIdentity.Reason, CallerIdentity.NoIdentity.Message, ct);
             return;
         }
-        if ((request.GetStringParam("processId") ?? caller.ProcessId) is not { } target)
+        var named = TerminalReference.Read(request.GetParam("terminal"), _sources.LocateTerminal);
+        if (named.Error is not null || (named.Terminal?.ProcessId ?? caller.ProcessId) is not { } target)
         {
-            await RefuseAsync(client, request, "bad-request", "Name the terminal it runs in", ct);
+            await RefuseAsync(client, request, named.Reason ?? "bad-request", named.Error ?? "Name the terminal it runs in", ct);
             return;
         }
         if (caller.ProcessId is { } self && self != target && !_sources.IsStartedBy(target, self))
