@@ -23,8 +23,8 @@ internal sealed record SupervisedKind(string Node, string TagPrefix, string Name
         "in Settings > Add-ons", AddonEntry.MaxAddons);
 
     public static readonly SupervisedKind Service = new("service", ProcessRpcHandler.ServiceTagPrefix, "service", "Service",
-        BeagleTerm.Utilities.BeagleTermPaths.ServicesFileName, n => $"`service.restart` with the name `{n}`",
-        "with `service.stop` or `service.remove`", 64);
+        BeagleTerm.Utilities.BeagleTermPaths.ServicesFileName, n => $"`bctl service restart {n}`",
+        "with `bctl service stop` or `bctl service remove`", 64);
 
     private static readonly Regex ServiceName = new(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$", RegexOptions.CultureInvariant);
 

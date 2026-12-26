@@ -7,8 +7,15 @@ upgrade and a reboot, and never runs twice.
 [Add-ons](addons.md) are kept running the same way, by the same supervisor (`Addons/AddonSupervisor`). An add-on is part of
 your BeagleTerm setup; a service is your own work. The lists are apart: `addons.kdl` and `services.kdl`.
 
-Services are declared in the file below or with the `service.*` requests. The `bctl` commands, the MCP tools and the window's
-list come next and are not there yet.
+```sh
+bctl service add lane-docs --restart on-failure --cwd ~/work/docs -- lane run docs
+bctl service list
+bctl service stop lane-docs      # stays stopped until: bctl service start lane-docs
+```
+
+`bctl service --help` has every flag. `bctl op start --service --restart on-failure --name lane-docs -- lane run docs`
+declares the same service; without `--restart`, `op start --service` still starts a plain operation that nothing brings back.
+Agents have the MCP tools `service_list`, `service_add` and `service_control`. The window's list is not there yet.
 
 ## The file
 
@@ -55,7 +62,7 @@ The states are drawn in [states/addon-lifecycle](../states/addon-lifecycle.md).
 ## One that something else restarts
 
 With `supervised-by "outside"` the server never starts, stops or takes over the program. It shows the terminal that the
-outside supervisor names with `service.attach`, and the newest one when there are several. A terminal may name itself or one
+outside supervisor names with `bctl service attach`, and the newest one when there are several. A terminal may name itself or one
 it started. Stop and restart are refused here, because the outside supervisor would undo them.
 
 ## Requests
@@ -67,7 +74,7 @@ it started. Stop and restart are refused here, because the outside supervisor wo
 | `service.stop {name}`, `service.start {name}` | your stop, and the end of it |
 | `service.restart {name}` | ends the running copy and starts it again, also after a crash loop |
 | `service.remove {name}` | ends it and forgets it |
-| `service.attach {name, processId?}` | names the terminal an outside supervisor runs it in |
+| `service.attach {name, terminal?}` | names the terminal an outside supervisor runs it in |
 
 The window on your computer changes services directly. When a terminal adds, replaces, removes, stops or starts one, you are
 asked first and shown every word that would run. Restarting one that is already on asks nothing, and neither does declaring

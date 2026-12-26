@@ -259,6 +259,7 @@ public sealed class ServiceSupervisorTests : IDisposable
         {
             AskUser = (_, _, title, md, _) => { asked.Add(title + "\n" + md); return Task.FromResult(false); },
             IsStartedBy = (pid, by) => started.Contains((pid, by)),
+            LocateTerminal = who => who == "%7" ? new(new BeagleTerm.SessionServer.Posts.PostTerminal(other, "lane")) : TerminalReference.Answer.Unknown(who),
             MarkOutside = (pid, tag) => { _host.Live(tag); return true; },
         });
         var token = ProcessTokens.Issue(terminal);
@@ -269,9 +270,10 @@ public sealed class ServiceSupervisorTests : IDisposable
             Assert.Null(Reason(await CallAsync(handler, c, "service.add", new { name = "lane", command = "agent", supervisedBy = "outside", callerToken = token })));
             Assert.Empty(asked);
 
-            Assert.Equal("not-yours", Reason(await CallAsync(handler, c, "service.attach", new { name = "lane", processId = other, callerToken = token })));
+            Assert.Equal("not-yours", Reason(await CallAsync(handler, c, "service.attach", new { name = "lane", terminal = "%7", callerToken = token })));
+            Assert.Equal("no-terminal", Reason(await CallAsync(handler, c, "service.attach", new { name = "lane", terminal = "%9", callerToken = token })));
             started.Add((other, terminal));
-            var attached = await CallAsync(handler, c, "service.attach", new { name = "lane", processId = other, callerToken = token });
+            var attached = await CallAsync(handler, c, "service.attach", new { name = "lane", terminal = "%7", callerToken = token });
             var shown = attached.GetProperty("result").GetProperty("service");
             Assert.Equal(("running", "outside"), (shown.GetProperty("state").GetString(), shown.GetProperty("supervisedBy").GetString()));
 

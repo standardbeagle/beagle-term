@@ -1310,6 +1310,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             HostName = ShownHostName(),
             IsStartedBy = _processHandler.IsStartedBy,
             MarkOutside = _processHandler.TagOutsideService,
+            LocateTerminal = who => _surfaceHandler.LocateTerminal(who),
             AskUser = async (clientId, pid, title, md, ct) =>
                 await _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your services", title, md, ct).ConfigureAwait(false)
                 == UserConsent.Outcome.Allowed,

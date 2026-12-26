@@ -24,6 +24,7 @@ type startOptions struct {
 	rerun         bool     // run it again by itself when the session server stops while it runs; without it, it stays ended
 	once          bool     // never run it again by itself: the default, said out loud; wins over rerun
 	longLived     bool     // --service: never ends (a watcher, a feed, a local server); booked as a tman service
+	restart       string   // with --service: declare it a service with this restart rule (service.go) instead of starting an operation
 	secrets       []string // names the daemon resolves from this host's leases into the command's environment
 	tags          []string // labels for the tag: event selector
 	command       []string
@@ -40,6 +41,9 @@ func parseStartArgs(args []string) (startOptions, error) {
 	opts := startOptions{timeoutSec: -1}
 	var words []string
 	finish := func() (startOptions, error) {
+		if opts.restart != "" {
+			return opts, fmt.Errorf("op start: --restart goes with --service, --name and a command after --")
+		}
 		if opts.template == "" {
 			if len(words) > 0 {
 				return opts, fmt.Errorf("op start: unexpected %q (put the command after --)", words[0])
@@ -61,7 +65,7 @@ func parseStartArgs(args []string) (startOptions, error) {
 			if len(opts.command) == 0 {
 				return opts, fmt.Errorf("op start: nothing to run after --")
 			}
-			return opts, nil
+			return opts, opts.checkRestart()
 		case a == "--template" && i+1 < len(args):
 			i++
 			opts.template = args[i]
@@ -92,6 +96,11 @@ func parseStartArgs(args []string) (startOptions, error) {
 			opts.once = true
 		case a == "--service" || a == "--long-lived":
 			opts.longLived = true
+		case a == "--restart" && i+1 < len(args):
+			i++
+			opts.restart = args[i]
+		case strings.HasPrefix(a, "--restart="):
+			opts.restart = strings.TrimPrefix(a, "--restart=")
 		case a == "--secret" && i+1 < len(args):
 			i++
 			opts.secrets = append(opts.secrets, args[i])
@@ -117,6 +126,33 @@ func parseStartArgs(args []string) (startOptions, error) {
 		}
 	}
 	return finish()
+}
+
+// checkRestart refuses a restart rule beside what a declared service has no place for, rather than drop it.
+func (o startOptions) checkRestart() error {
+	switch {
+	case o.restart == "":
+		return nil
+	case !isRestartRule(o.restart):
+		return fmt.Errorf("op start: --restart is %s", strings.Join(restartRules, ", "))
+	case !o.longLived || o.title == "":
+		return fmt.Errorf("op start: --restart goes with --service and --name <name>")
+	case o.wait || o.endWithParent || o.rerun || o.once || o.reportTo != "" || len(o.tags) > 0:
+		return fmt.Errorf("op start: a service with a restart rule takes --name, --cwd and --secret only")
+	}
+	return nil
+}
+
+// serviceParams is the declaration `op start --service --restart` makes.
+func (o startOptions) serviceParams() map[string]any {
+	p := map[string]any{"name": o.title, "command": o.command[0], "args": append([]string{}, o.command[1:]...), "restart": o.restart}
+	if o.cwd != "" {
+		p["cwd"] = o.cwd
+	}
+	if len(o.secrets) > 0 {
+		p["secrets"] = o.secrets
+	}
+	return p
 }
 
 // spawnSpec is one process.spawn: a command, or a template and its task, which the daemon expands.
@@ -247,6 +283,16 @@ func cmdOpStart(args []string, host string) {
 		fatal(err.Error())
 	}
 	defer client.Close()
+
+	if opts.restart != "" {
+		params := opts.serviceParams()
+		if err := placeService(params, host); err != nil {
+			fatal(err.Error())
+		}
+		code := callService(client, "add", params, true, os.Stdout, os.Stderr)
+		client.Close()
+		os.Exit(code)
+	}
 
 	opID, processID, err := startSpawn(client, spawnSpec{cwd: cwd, command: opts.command, template: opts.template,
 		task: opts.task, title: opts.title, env: byAgent(reportEnv(opts.reportTo), inAgent()), endWithParent: opts.endWithParent, rerun: opts.rerun, once: opts.once, longLived: opts.longLived,
