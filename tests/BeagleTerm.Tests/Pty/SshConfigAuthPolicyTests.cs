@@ -13,7 +13,7 @@ namespace BeagleTerm.Tests.Pty;
 /// host watch connected the imported profile under one policy and the desktop's own connect to
 /// that host was refused by <see cref="WorkspaceConnectionManager.AuthPolicyConflict"/>
 /// ("already open using a key file") — the window said the host was connected and the desktop sat
-/// at "No active processes".
+/// at the empty desktop's page.
 ///
 /// <para>The conflict check itself is NOT loosened: two different credentials on one connection
 /// are still refused (the last two tests).</para>

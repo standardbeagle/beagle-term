@@ -104,7 +104,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
+        _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _startHandler,
         _telemetryHandler, _buildStatusHandler, _leftoverHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
     ];
 
@@ -238,6 +238,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Capabilities.AgentCommands.AgentCommandsRpcHandler _agentCommandsHandler = null!;
     private Capabilities.Serve.ServeRpcHandler _serveHandler = null!;
     private Capabilities.UiActions.UiActionRpcHandler _uiActionHandler = null!;
+    /// <summary><c>start.found</c>: what is on this computer to start with (docs/features/start-page.md).</summary>
+    private readonly Capabilities.Start.StartRpcHandler _startHandler = new();
     private Capabilities.ClaudeAccounts.ClaudeAccountsRpcHandler _claudeAccountsHandler = null!;
     /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
     private Fleet.FleetRpcHandler _fleetHandler = null!;
@@ -1140,6 +1142,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
         WireAgentCommands();
         WireServe();
+        _capabilities.Catalog.Register(_startHandler);
         WireClaudeAccounts();
         WireBacklog();
         WireUiActions();

@@ -517,7 +517,9 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.AgentCommandCapabilityMethods.List,
             // A few named config reads in one folder, and a bounded wait on a terminal's ports: no stream.
             BeagleTerm.Capabilities.ServeCapabilityMethods.Detect,
-            BeagleTerm.Capabilities.ServeCapabilityMethods.WaitListening);
+            BeagleTerm.Capabilities.ServeCapabilityMethods.WaitListening,
+            // A look at this computer's files and registry, and a bounded wait for its next change: no stream.
+            BeagleTerm.Capabilities.StartCapabilityMethods.Found);
 
         // Claude accounts: one login per folder is ClaudeLogins' own rule, under its lock; a wait lasts as long as the user
         // takes, so nothing may queue behind it.
