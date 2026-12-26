@@ -91,6 +91,13 @@ describe('GitRefsPanel restore points', () => {
     expect(await p.press('Go back')).toContain('No commit leaves feature. A new restore point keeps where it is now.');
   });
 
+  it('says that files change, and names a commit that was made at that moment', async () => {
+    const p = await open({ ...list, points: [{ ...point, sameFiles: false }] },
+      { 'git:historyGoBack': { branch: 'feature', before: list.head, after: point.hash, restorePoint: 'refs/r/2', leftOut: 'c'.repeat(40) } });
+    expect(await p.press('Go back')).toContain('git changes the files on disk to that version.');
+    await vi.waitFor(() => expect(p.onFeedback).toHaveBeenCalledWith(expect.stringContaining('git cherry-pick bbbbbbbbbb..cccccccccc'), 'success'));
+  });
+
   it('goes back from the commit on screen after saying what leaves, and reads everything again', async () => {
     const p = await open(list, { 'git:historyGoBack': { branch: 'feature', before: list.head, after: point.hash, restorePoint: 'refs/r/2' } });
     expect(host!.textContent).toContain('2 commits on no branch or tag here');
@@ -106,6 +113,8 @@ describe('GitRefsPanel restore points', () => {
 
   it.each([
     [{ refusal: 'branch-moved' }, 'Nothing was changed: the branch has moved'],
+    [{ refusal: 'git-refused', message: 'error: a.txt' }, 'error: a.txt'],
+    [{ refusal: 'stopped-halfway' }, 'The branch was not moved'],
     [{ refusal: 'outcome-unknown' }, 'did not say whether it moved the branch'],
     [new Error('Timed out.'), 'Timed out. See in the Log tab where the branch is'],
   ])('keeps on screen why a go back did not happen, in words of its own', async (answer, words) => {
@@ -120,7 +129,6 @@ describe('GitRefsPanel restore points', () => {
     ['another branch', { branch: 'main' }, 'You are not on feature now.'],
     ['a rebase under way', { branch: null, inProgress: true }, 'in progress'],
     ['the same commits', { head: point.hash }, 'is on these commits now'],
-    ['other files', { points: [{ ...point, sameFiles: false }] }, 'would change files on disk'],
     ['a host that cannot', { canGoBack: false }, 'on this host yet'],
   ])('is grey with the reason beside it for %s', async (_, change, reason) => {
     const p = await open({ ...list, ...change });

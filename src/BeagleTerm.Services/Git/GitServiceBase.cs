@@ -59,6 +59,8 @@ public abstract class GitServiceBase
         if (args.Count == 0) return LocalTimeout;
         // Killed, it leaves every ref it had locked locked, and with a slow hook of the user's it is not git that hangs.
         if (args[0] == "update-ref") return null;
+        // Killed, it leaves a folder with files of two versions.
+        if (args[0] == "checkout") return null;
         if (ReplayCommands.Contains(args[0]) || (args[0] == "pull" && args.Contains("--rebase"))) return null;
         return NetworkCommands.Contains(args[0]) ? NetworkTimeout : LocalTimeout;
     }
