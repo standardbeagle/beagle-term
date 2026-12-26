@@ -8,7 +8,7 @@
 // step, before a command typed meanwhile gets its turn.
 // A session runs one thing at a time, and a question is one too (which folder, which PowerShell, what the endpoint allows).
 // Asked while the command runs, it waits for the command's end, and the output with it. So it is put off until then, and
-// asked before a typed command gets its turn.
+// asked before a typed command gets its turn. A question the link cut off has no answer, and is asked again.
 //
 // One link, one session on the host, one recovery, a host that can be silent or refuse the sign-in, one command that runs and
 // one that waits for its turn, one set of questions.
