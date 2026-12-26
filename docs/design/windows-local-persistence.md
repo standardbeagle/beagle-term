@@ -184,6 +184,16 @@ announced stop or a live upgrade cut off stays the shutdown ledger's: where both
 was ever printed. It is encrypted with the user's Windows key (DPAPI, current user), bounded, kept
 out of anything that syncs, and deleted when the terminal is closed. Decision 3.
 
+Built (part N) as `Shutdown/RestartScreens.cs`: one file a terminal in `%LOCALAPPDATA%\beagle-term\screens`, under a key of
+its own. On Linux that key is in memory only (`Shutdown/MemoryKeyProtector.cs`), so there the lines survive an update and not a
+restart of the computer. Where the key has no protection nothing is saved, and there is no plain form. A stop or an update saves
+the screens of the plain shells it ends once more, and the reopened shell names its last command without running it. The old file goes only once the
+reopened terminal has one of its own (`docs/states/restart-screen.md`). Settings > Privacy turns it off, and so does the policy
+value `SaveTerminalScreens`; both delete what was saved, and nothing else in the folder. Closing the terminal or dismissing a
+lost one deletes its file at once; after a plain `exit` it can stay a few minutes. An older server neither deletes these files
+nor honours the switch. The switch is one for all hosts: the window tells each connected host the choice and its age, and the
+host keeps the newest (`docs/states/saved-screens-on-hosts.md`). A line with a credential is left out (`Shutdown/SavedLines.cs`). An uninstall leaves the files, encrypted, like all user data.
+
 ### 6.2 What reopens
 
 | Work | After a reboot |
@@ -314,7 +324,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | K | Program copies and logs in `%LOCALAPPDATA%` (done; databases and transcripts stay, decision 6); the ps-bash module shipped signed in the install | 4 days | 6 |
 | L | Proxy credentials for updates | 1 day | no |
 | **M** | The restart record on disk: shells, folders, programs | done, **open** | no |
-| N | Screens in the record, encrypted | 2 days | 3 |
+| N | Screens in the record, encrypted. Built; how ConPTY paints over them on Windows is not proved yet | 2 days | 3 |
 | **O** | Reopen after a restart, with the lines in §6.2 (a PowerShell tab's folder is still to do) | done, **open** | 7, answered |
 | P | Windows reopens BeagleTerm after an update restart; Start at sign-in in Settings | 1 day | 1 |
 | Q | Constrained Language Mode and execution policy: detect, say, degrade | 3 days | 5 |

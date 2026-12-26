@@ -416,6 +416,24 @@ public static class BeagleTermPaths
         => settings.Get(PathSetting.Crash)?.Value
            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), LocalFolderName);
 
+    /// <summary>This instance's <see cref="ScreensDirectoryFor"/>.</summary>
+    public static string ScreensDirectory => ScreensDirectoryFor(InstanceName, PathSettings.Current);
+
+    /// <summary>
+    /// The encrypted last lines of each terminal, and the key they are under: a folder of its own under the <c>screens</c>
+    /// setting, else under <c>%LOCALAPPDATA%\beagle-term</c>, which neither roams nor syncs and which an uninstall leaves.
+    /// The server deletes what its restart record does not name, so data kept elsewhere (the <c>data</c> setting) has its own folder.
+    /// </summary>
+    public static string ScreensDirectoryFor(string? instance, PathSettings settings)
+    {
+        var root = settings.Get(PathSetting.Screens)?.Value
+            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "beagle-term");
+        var name = settings.Get(PathSetting.Data) is { } data
+            ? "screens-" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Path.TrimEndingDirectorySeparator(data.Value))))[..8]
+            : "screens";
+        return Path.Combine(InstanceDirectory(root, instance), name);
+    }
+
     /// <summary>
     /// This instance's transcript directory, or null when transcripts are off. <c>BEAGLE_TRANSCRIPT_DIR</c>
     /// names the exact directory (an in-process test daemon is pointed at its own); the file's
@@ -523,6 +541,7 @@ public static class BeagleTermPaths
             ("server log", ServerLogPathFor(Environment.GetEnvironmentVariable("BEAGLE_SERVER_LOG"), instance, home, settings),
                 Environment.GetEnvironmentVariable("BEAGLE_SERVER_LOG") is { Length: > 0 } ? "BEAGLE_SERVER_LOG" : Src(PathSetting.Logs)),
             ("crash", CrashDirectory(settings), Src(PathSetting.Crash)),
+            ("screens", ScreensDirectoryFor(instance, settings), Src(PathSetting.Screens)),
             ("transcripts", TranscriptDirectoryFor(instance, settings) ?? "(off)", Src(PathSetting.Transcripts)),
             ("history", HistoryFile(settings) ?? "(PSReadLine default)", Src(PathSetting.History)),
             ("plugins", PluginsDirectory(settings), Src(PathSetting.Plugins)),
