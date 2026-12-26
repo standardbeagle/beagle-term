@@ -19,7 +19,7 @@ internal sealed class FleetServiceRuns(FleetAllocations fleet, TimeProvider? tim
     private volatile bool _restarts;
     private DateTimeOffset? _listed;
 
-    private TmanCaps? Caps => fleet.WrapEnabled ? fleet.Poller(fleet.LocalMachine)?.Last?.Caps : null;
+    private TmanCaps? Caps => fleet.Poller(fleet.LocalMachine)?.Last?.Caps;
 
     public bool Restarts
     {
@@ -33,6 +33,10 @@ internal sealed class FleetServiceRuns(FleetAllocations fleet, TimeProvider? tim
 
     /// <summary>Whether a service's command line may carry a restart rule: the one place that says so.</summary>
     internal static bool CanRestart(TmanCaps caps) => caps.RunService && caps.Restart;
+
+    public bool Takes(string command, IReadOnlyList<string> args) => !FleetAllocations.BookedElsewhere(command, args);
+
+    public bool Here => fleet.WrapEnabled && Caps is { HasTman: true };
 
     public bool Missing => Caps?.State == "no-tman";
 

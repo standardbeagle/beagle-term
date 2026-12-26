@@ -28,12 +28,22 @@ internal sealed class AddonRecord
     /// says nothing about the service.
     /// </summary>
     public DateTimeOffset? RunsSince { get; set; }
+    /// <summary><see cref="RunsSince"/> is there only because the records were lost: on a host without tman it means nothing.</summary>
+    public bool RunsGuessed { get; set; }
+    /// <summary>The terminal it was started in without tman: a live tman run beside it is a second copy.</summary>
+    public string? Direct { get; set; }
     /// <summary>The tman run that was last shown as the service.</summary>
     public string? RunId { get; set; }
     /// <summary>The last runs whose end has no word on the service any more: decided on, or asked for by a server.</summary>
     public List<string>? DoneRuns { get; set; }
     /// <summary>The configuration (<see cref="AddonEntry.Fingerprint"/>) the last tman run was started with.</summary>
     public string? RunFor { get; set; }
+    /// <summary>tman has no live run of it, or the user said so.</summary>
+    public void NoRun() => (RunsSince, RunId, RunsGuessed) = (null, null, false);
+
+    /// <summary>For an entry of the same name that is added again: new, except that a run of the old one may still live.</summary>
+    public AddonRecord ForNewEntry() => new() { RunsSince = RunsSince, RunsGuessed = RunsGuessed, DoneRuns = DoneRuns };
+
     /// <summary>The file does not name it any more; kept until tman names no live run of it.</summary>
     public bool Removed { get; set; }
     /// <summary>The process the daemon last ran it as: the next one takes the record its shutdown left for it.</summary>

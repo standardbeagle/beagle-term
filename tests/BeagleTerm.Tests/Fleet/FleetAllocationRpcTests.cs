@@ -341,6 +341,40 @@ public sealed class FleetAllocationRpcTests : IDisposable
         Assert.Equal(told, new FleetServiceRuns(alloc).Restarts);
     }
 
+    /// <summary>Before the first look at tman's queue says so, a listing already tells that a tman that restarts is here.</summary>
+    [Fact]
+    public async Task WhatTmanCanDo_IsKeptWhileItIsSilent_AndNotWhenItIsGone()
+    {
+        var queue = Queue.TrimEnd()[..^1] + ",\"features\":[\"stop-grace\",\"restart\"]}";
+        using var alloc = await NewAllocations(new FakeLauncher(), queueJson: "", queueExit: 1, help: "tman run ... --service  a run that never ends");
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var runs = new FleetServiceRuns(alloc, time);
+        var poller = alloc.Poller(alloc.LocalMachine)!;
+        var (exit, answer) = (0, queue);
+        poller.Run = (_, args, _, _) => Task.FromResult(args[0] switch
+        {
+            "queue" => new TmanResult(exit, answer, exit == 127 ? "sh: tman: not found" : "", false, false),
+            "list" => new TmanResult(exit, "{\"features\":[\"restart\"],\"runs\":[]}", "", false, false),
+            "help" => new TmanResult(0, "tman run ... --service  a run that never ends", "", false, false),
+            _ => new TmanResult(0, "{\"runs\":[],\"holds\":[]}", "", false, false),
+        });
+        Assert.Equal((false, false, false), (runs.Restarts, runs.RestartsSoon, runs.Missing));
+        Assert.NotNull(await runs.ListAsync(CancellationToken.None));
+        Assert.True(runs.RestartsSoon);
+        time.Advance(FleetServiceRuns.PollWithin);
+        Assert.False(runs.RestartsSoon); // it does not wait for ever
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal((true, false, true), (runs.Restarts, runs.RestartsSoon, runs.Here));
+        (exit, answer) = (1, "");
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal((true, false), (runs.Restarts, runs.Missing));
+        (exit, answer) = (127, "");
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal((false, true, false), (runs.Restarts, runs.Missing, runs.Here));
+        Assert.False(runs.Takes("fleet-run", ["--", "x"]));
+        Assert.True(runs.Takes("/bin/lane", ["run"]));
+    }
+
     [Fact]
     public async Task TheRunsOfTheServices_AreReadFromTmansOwnRecord()
     {

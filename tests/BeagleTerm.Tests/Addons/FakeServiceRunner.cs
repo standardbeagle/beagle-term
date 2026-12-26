@@ -15,6 +15,8 @@ internal sealed class FakeServiceRunner(FakeAddonHost host, FakeTimeProvider tim
     public bool Restarts { get; set; } = true;
     public bool RestartsSoon { get; set; }
     public bool Missing { get; set; }
+    public bool Here { get; set; } = true;
+    public bool Takes(string command, IReadOnlyList<string> args) => command != "fleet-run";
     /// <summary>How often it was asked what runs.</summary>
     public int Listed;
     /// <summary>It is asked to stop a run and does not.</summary>
