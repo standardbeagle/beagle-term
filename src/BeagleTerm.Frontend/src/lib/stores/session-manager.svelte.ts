@@ -14,10 +14,13 @@ import type { EndingProcess } from '$lib/stores/desktop-shared';
 import { recordDiagnostic } from '$lib/utils/client-diagnostics';
 import { hostIdentity } from '$lib/stores/host-identity.svelte';
 
+/** A state that says how a session's connection is; a retired one has none. */
+type LinkState = Exclude<SessionManagerState, 'retired'>;
+
 /**
  * Severity ranking for session manager states (higher = worse).
  */
-const stateSeverity: Record<SessionManagerState, number> = {
+const stateSeverity: Record<LinkState, number> = {
   connected: 0,
   reconnecting: 1,
   disconnected: 2,
@@ -463,7 +466,8 @@ function createSessionManagerStore() {
 
     const applyState = (sessionManagerId: string, state: SessionManagerState) => {
       const existing = managers.get(sessionManagerId);
-      if (!existing) return;
+      // A late word about a retired manager's old connection does not bring it back.
+      if (!existing || existing.state === 'retired') return;
 
       // The backend settled it: a pending Cancel has nothing left to end.
       if (state !== 'reconnecting') clearCancelTimer(sessionManagerId);
@@ -499,6 +503,14 @@ function createSessionManagerStore() {
         if (change.status !== 'disconnected') return;
         for (const id of [...cancelTimers.keys()]) clearCancelTimer(id);
         settleReconnecting(null);
+      })
+    );
+
+    // Its daemon was replaced: the id reaches nothing, whatever the new daemon runs. Kept by id, for the tabs that
+    // still name their host from it, but no longer connected nor a session on its host (`managersOn`).
+    unsubscribes.push(
+      on<{ sessionManagerId?: string }>('sm:retired', (payload) => {
+        if (payload?.sessionManagerId) applyState(payload.sessionManagerId, 'retired');
       })
     );
 
@@ -682,10 +694,10 @@ function createSessionManagerStore() {
   /**
    * Get the worst session manager state across all processes.
    * Returns undefined if no process has a tracked session manager.
-   * Processes without a sessionManagerId are treated as connected.
+   * Processes without a sessionManagerId are treated as connected; a retired manager says nothing about the host.
    */
-  function getWorstStateForProcesses(processes: DesktopProcess[]): SessionManagerState | undefined {
-    let worst: SessionManagerState | undefined;
+  function getWorstStateForProcesses(processes: DesktopProcess[]): LinkState | undefined {
+    let worst: LinkState | undefined;
     const seen = new Set<string>();
 
     for (const proc of processes) {
@@ -694,7 +706,7 @@ function createSessionManagerStore() {
       seen.add(smId);
 
       const sm = managers.get(smId);
-      if (!sm) continue;
+      if (!sm || sm.state === 'retired') continue;
 
       if (!worst || stateSeverity[sm.state] > stateSeverity[worst]) {
         worst = sm.state;
@@ -723,12 +735,12 @@ function createSessionManagerStore() {
   /**
    * The session managers on one connection, keyed by the backend-sent `connectionKey` (the URI only
    * for a manager adopted from an older backend), in the order this page learned of them. A local
-   * manager is on `local`. Ordering by desktop is the caller's: this store does not know desktops.
+   * manager is on `local`. A retired one is on none: its id reaches nothing. Ordering by desktop is the caller's: this store does not know desktops.
    */
   function managersOn(connectionKey: string): SessionManagerModel[] {
     const out: SessionManagerModel[] = [];
     for (const sm of managers.values()) {
-      if (managerConnectionKey(sm) === connectionKey) out.push(sm);
+      if (sm.state !== 'retired' && managerConnectionKey(sm) === connectionKey) out.push(sm);
     }
     return out;
   }
