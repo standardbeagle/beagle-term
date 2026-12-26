@@ -96,6 +96,43 @@ public sealed class LostWorkAnswerTests : IDisposable
     [Fact]
     public void AFolderOfAnotherSystem_IsNotCalledGone() => Assert.Equal("unknown", LostWorkAnswer.Look("home/x"));
 
+    /// <summary>On the pool, a look waited behind whatever a busy server had queued, and a folder that is there was called unreachable.</summary>
+    [Fact]
+    public void ALookAtAFolder_DoesNotWaitForThePool()
+    {
+        bool? onPool = null;
+        var folders = LostWorkAnswer.LookAt([_temp.Path], folder =>
+        {
+            onPool = Thread.CurrentThread.IsThreadPoolThread;
+            return LostWorkAnswer.Look(folder);
+        });
+        Assert.False(onPool);
+        Assert.Equal("there", folders[_temp.Path]);
+    }
+
+    [Fact]
+    public void FoldersThatDoNotAnswer_HoldOneThreadEach_AndNeverMoreThanTheMost()
+    {
+        using var shareAnswers = new ManualResetEventSlim();
+        var begun = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var looks = new FolderLooks(most: 2, wait: TimeSpan.FromMilliseconds(100));
+        string Hangs(string folder)
+        {
+            begun.Enqueue(folder);
+            shareAnswers.Wait(TestTimeouts.Hang);
+            return "there";
+        }
+        try
+        {
+            for (var asked = 0; asked < 3; asked++)
+                Assert.All(looks.At(["a", "b", "c", "d"], Hangs).Values, said => Assert.Equal("unreachable", said));
+            Assert.True(SpinWait.SpinUntil(() => begun.Count >= 2, TestTimeouts.Hang));
+        }
+        finally { shareAnswers.Set(); }
+        Assert.True(SpinWait.SpinUntil(() => looks.At(["c"], _ => "gone")["c"] == "gone", TestTimeouts.Hang));
+        Assert.Equal(["a", "b"], begun.Order());
+    }
+
     [Fact]
     public void AnAnnouncedReplace_IsTheLedgersAsBefore()
     {

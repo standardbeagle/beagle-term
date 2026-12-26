@@ -146,7 +146,8 @@ sealed class HandoverRequestsDriver : IScenarioDriver
                     catch (Exception ex) { reply.TrySetException(ex); }
                 });
                 if (r.Action == "sendAfter") return await AnsweredAsync(reply.Task);
-                await _seams.SettleAsync(actor, reply.Task);
+                if (r.Action == "sendDuring") await _seams.SettleAsync(actor, reply.Task);
+                else await _seams.ParkedOrEndedAsync(actor, reply.Task);
                 return Reply.Done();
             }
             case "finish":
