@@ -6,7 +6,7 @@
  * used: a stop or a crash loop may change nothing else. A host that cannot answer keeps its last answer; one that is no
  * longer connected is dropped, since nothing here could be done with its services.
  */
-import { flushSync } from 'svelte';
+import { flushSync, untrack } from 'svelte';
 import { tryRequest } from './rpc';
 import { on } from './messages';
 import { hostLinks } from './host-links.svelte';
@@ -89,7 +89,8 @@ function createServices() {
   /** Starts reading; the returned function ends this caller's share of it. */
   function start(): () => void {
     if (users++ === 0) {
-      const changed = () => void refresh();
+      // Started from an effect, which must not follow what a read looks at: each answer would start the next read.
+      const changed = () => void untrack(refresh);
       changed();
       stops = [
         whileInUse(changed, SERVICES_POLL_MS),
