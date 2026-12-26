@@ -198,6 +198,7 @@ jobs:
               BEAGLE_CRASH_DIR      = Join-Path $root 'crash'
               BEAGLE_TRANSCRIPT_DIR = Join-Path $root 'transcripts'
               BEAGLE_PLUGINS_DIR    = Join-Path $root 'plugins'
+              BEAGLE_SCREENS_DIR    = Join-Path $root 'screens'
           }
           Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
           foreach ($k in $dirs.Keys) {
@@ -413,6 +414,7 @@ jobs:
               BEAGLE_CRASH_DIR      = Join-Path $root 'crash'
               BEAGLE_TRANSCRIPT_DIR = Join-Path $root 'transcripts'
               BEAGLE_PLUGINS_DIR    = Join-Path $root 'plugins'
+              BEAGLE_SCREENS_DIR    = Join-Path $root 'screens'
           }
           Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
           foreach ($k in $dirs.Keys) {

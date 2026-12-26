@@ -105,7 +105,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
     ];
 
     /// <summary>

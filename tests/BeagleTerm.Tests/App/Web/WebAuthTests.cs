@@ -413,6 +413,8 @@ public sealed class DeviceGateTests
     [InlineData("process:input")]
     [InlineData("process:take-unread")]
     [InlineData("process:run-command")]
+    [InlineData("savedScreens:get")]
+    [InlineData("savedScreens:set")]
     [InlineData("process:typing")]
     [InlineData("sm:exec")]
     [InlineData("desktop:shutdown")]

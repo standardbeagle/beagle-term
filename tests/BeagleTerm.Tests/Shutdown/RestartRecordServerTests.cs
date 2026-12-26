@@ -142,6 +142,78 @@ public sealed class RestartRecordServerTests
         Assert.NotNull(Read(path).Peek(kept));
     }
 
+    /// <summary>
+    /// A shell opened in place of a lost one starts under its old lines, none of which reach it, and closing it leaves nothing
+    /// (SIMULATED: a record and a file of another start of the computer; the key's protection is a stand-in).
+    /// </summary>
+    [SkippableFact]
+    public async Task AReopenedShell_StandsUnderItsOldLines_UntilTheUserClosesIt()
+    {
+        Skip.IfNot(!OperatingSystem.IsWindows() && File.Exists("/bin/bash"), "process.spawn needs a real bash");
+        await using var server = Daemon.CreateIsolatedForTests();
+        var dir = Path.Combine(server.IsolatedStateRootForTests!, "test-screens");
+        RestartScreens Screens() => new(dir, Path.Combine(server.IsolatedStateRootForTests!, "test-screens.json"), new UnprotectedTestKey(),
+            () => BeagleTerm.Utilities.PolicyAnswer.None);
+        var before = Screens();
+        before.Begin();
+        before.Save("p-lost", "touch typed-by-old-lines\nold line", 1);
+        File.SetLastWriteTimeUtc(before.PathOf("p-lost"), DateTime.UtcNow.AddHours(-1));
+        var screens = Screens();
+        server.SetRestartScreens(screens);
+        LoseAShell(server, "p-lost");
+        await using var client = await DaemonWireClient.ConnectAsync(server);
+
+        var (id, _) = await SpawnAsync(client, null, "p-lost");
+        await UntilAsync(() =>
+        {
+            server.WriteRestartRecord();
+            return Screens().Load(id) is not null && !File.Exists(before.PathOf("p-lost"));
+        });
+        var saved = Screens().Load(id)!;
+        Assert.InRange(saved.IndexOf("Reopened after a restart at", StringComparison.Ordinal), saved.IndexOf("old line", StringComparison.Ordinal), saved.Length);
+
+        await TypeAsync(client, id, "touch typed-by-the-test\n");
+        await UntilAsync(() => File.Exists(Path.Combine(server.IsolatedStateRootForTests!, "typed-by-the-test")));
+        Assert.False(File.Exists(Path.Combine(server.IsolatedStateRootForTests!, "typed-by-old-lines")));
+
+        await client.RequestAsync("process.kill", new { processId = id });
+        await UntilAsync(() => Directory.GetFiles(dir, "*" + RestartScreens.Extension).Length == 0);
+    }
+
+    /// <summary>Saving the screens can take long: the record does not wait for them.</summary>
+    [SkippableFact]
+    public async Task APass_WritesTheRecordBeforeTheScreens()
+    {
+        Skip.IfNot(!OperatingSystem.IsWindows() && File.Exists("/bin/bash"), "process.spawn needs a real bash");
+        await using var server = Daemon.CreateIsolatedForTests();
+        var path = Path.Combine(server.IsolatedStateRootForTests!, RestartRecord.FileName);
+        bool? recorded = null;
+        var screens = new RestartScreens(Path.Combine(server.IsolatedStateRootForTests!, "test-screens"), Path.Combine(server.IsolatedStateRootForTests!, "test-screens.json"),
+            new UnprotectedTestKey { BeforeCreating = () => recorded ??= File.Exists(path) }, () => BeagleTerm.Utilities.PolicyAnswer.None);
+        server.SetRestartScreens(screens);
+        await using var client = await DaemonWireClient.ConnectAsync(server);
+        var id = await SpawnBashAsync(client, null);
+        await TypeAsync(client, id, "echo something\n");
+        await UntilAsync(() =>
+        {
+            server.WriteRestartRecord();
+            return screens.Has(id) && File.Exists(screens.PathOf(id));
+        });
+        Assert.True(recorded);
+    }
+
+    [Fact]
+    public async Task TheSwitch_IsTheUsers_AndSaysWhereItIsNotOffered()
+    {
+        await using var server = Daemon.CreateIsolatedForTests();
+        server.SetRestartScreens(new(Path.Combine(server.IsolatedStateRootForTests!, "test-screens"),
+            Path.Combine(server.IsolatedStateRootForTests!, "test-screens.json"), new UnprotectedTestKey(), () => BeagleTerm.Utilities.PolicyAnswer.None));
+        await using var client = await DaemonWireClient.ConnectAsync(server);
+        Assert.True((await client.RequestAsync("savedScreens.get", new { })).GetProperty("result").GetProperty("on").GetBoolean());
+        Assert.False((await client.RequestAsync("savedScreens.set", new { on = false })).GetProperty("result").GetProperty("on").GetBoolean());
+        Assert.True((await client.RequestAsync("savedScreens.set", new { on = "yes" })).TryGetProperty("error", out _));
+    }
+
     /// <summary>Every reply a window asks about lost work with says that the computer took it (SIMULATED: a file of another start).</summary>
     [Fact]
     public async Task TheWindowsReplies_CarryWhatTheComputerTook()
@@ -209,6 +281,11 @@ public sealed class RestartRecordServerTests
         string[] ids = ["p-inline", "p-tile", "p-moved", "p-reopened"];
         new RestartRecord(path, _ => false, _ => false, instanceId: "gone", boot: AnotherStart)
             .Write(ids.ToDictionary(id => id, _ => new RestartEntry { Started = RestartCommandLine.Of(["bash"]), Shell = true }));
+        var screens = new RestartScreens(Path.Combine(server.IsolatedStateRootForTests!, "test-screens"),
+            Path.Combine(server.IsolatedStateRootForTests!, "test-screens.json"), new UnprotectedTestKey(), () => BeagleTerm.Utilities.PolicyAnswer.None);
+        screens.Begin();
+        foreach (var id in ids) screens.Save(id, "a line", 1);
+        server.SetRestartScreens(screens);
         await using var client = await DaemonWireClient.ConnectAsync(server);
         const string desktop = "d-1";
         await Ok("desktop.create", new { id = desktop, name = "d" });
@@ -223,6 +300,7 @@ public sealed class RestartRecordServerTests
 
         Assert.Null(Read(path).Peek("p-inline"));
         Assert.Null(Read(path).Peek("p-tile"));
+        Assert.Equal([false, false, true, true], ids.Select(id => File.Exists(screens.PathOf(id))));
         Assert.NotNull(new RestartRecord(path, _ => false, _ => false, instanceId: "x").Peek("p-moved"));
         Assert.NotNull(new RestartRecord(path, _ => false, _ => false, instanceId: "x").Peek("p-reopened"));
 
