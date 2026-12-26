@@ -206,24 +206,26 @@ function createShutdownAlertStore() {
    * start the upgrade again, and tells the host's daemon, also one that is away, once it is back. False where the window has no such
    * connection (this computer's own daemon): the daemon is asked to cancel the plan, as for a stop.
    */
-  async function keepOlderServer(connectionKey: string): Promise<boolean> {
-    const outcome = await tryRequest<{ cancelled?: boolean }>('connection:cancelReplace', { connectionKey });
+  async function keepOlderServer(connectionKey: string, planId: string): Promise<boolean> {
+    const outcome = await tryRequest<{ cancelled?: boolean }>('connection:cancelReplace', { connectionKey, planId });
     return outcome.ok && outcome.value?.cancelled === true;
   }
 
   async function choose(hostKey: string, choice: ShutdownChoice): Promise<void> {
-    const alert = byHost[hostKey];
+    let alert = byHost[hostKey];
     if (!alert || alert.busy) return;
     if (choice === 'cancel' && alert.action === 'replace') {
       set(hostKey, { ...alert, busy: choice, error: null });
       flushSync();
-      const kept = await keepOlderServer(hostKey);
-      if (byHost[hostKey]?.id !== alert.id) return;
-      if (kept) {
-        end(hostKey);
-        flushSync();
+      const kept = await keepOlderServer(hostKey, alert.id);
+      const now = byHost[hostKey];
+      if (!now || now.id !== alert.id) return;
+      if (kept || now.state === 'proceeding') {
+        // The alert stays until the plan has ended: the daemon says so, or its answer after a reconnect does.
+        if (now.busy) { set(hostKey, { ...now, busy: null }); flushSync(); }
         return;
       }
+      alert = now;
     }
     const sessionId = addressFor(alert);
     if (!sessionId) {

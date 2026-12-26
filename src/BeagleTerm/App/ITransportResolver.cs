@@ -77,7 +77,7 @@ internal interface ITransportResolver
     bool ReplaceOlderServer(string connectionKey, ServerReplaceMode mode = ServerReplaceMode.Warned) => false;
 
     /// <summary>Takes back a waiting replace (<see cref="ISessionBridgeManager.CancelPendingReplace"/>).</summary>
-    bool CancelPendingReplace(string connectionKey) => false;
+    bool CancelPendingReplace(string connectionKey, string? planId = null) => false;
 
     /// <summary>What replacing the key's server would end (<see cref="ISessionBridgeManager.PreviewReplaceAsync"/>).</summary>
     Task<System.Text.Json.JsonElement?> PreviewReplaceAsync(string connectionKey, CancellationToken ct)

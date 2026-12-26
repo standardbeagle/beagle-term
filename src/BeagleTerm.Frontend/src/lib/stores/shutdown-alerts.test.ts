@@ -121,12 +121,31 @@ describe('the three choices', () => {
     expect(request).toHaveBeenCalledWith('shutdown:cancel', { sessionId: 'sm-wsl', id: 'sd-1' });
   });
 
-  it('Keep older server is remembered by the window, as on the host\'s own row, and the alert goes', async () => {
+  it('Keep older server is remembered by the window, as on the host\'s own row, and the alert goes with the plan', async () => {
     request.mockResolvedValue({ ok: true, value: { cancelled: true } });
     emit('sm:shutdown-pending', pending());
     await shutdownAlerts.choose('Ubuntu', 'cancel');
-    expect(request.mock.calls).toEqual([['connection:cancelReplace', { connectionKey: 'Ubuntu' }]]);
+    expect(request.mock.calls).toEqual([['connection:cancelReplace', { connectionKey: 'Ubuntu', planId: 'sd-1' }]]);
+    expect(shutdownAlerts.get('Ubuntu')!.busy).toBeNull();
+    emit('sm:shutdown-cancelled', { sessionId: 'sm-wsl', id: 'sd-1' });
     expect(shutdownAlerts.alerts).toHaveLength(0);
+  });
+
+  it('Keep older server for a host the window does not know asks its daemon, unless the plan goes ahead by then', async () => {
+    let meanwhile = () => {};
+    request.mockImplementation(async (type: string) => {
+      if (type === 'connection:cancelReplace') meanwhile();
+      return { ok: true, value: { cancelled: false } };
+    });
+    emit('sm:shutdown-pending', pending());
+    await shutdownAlerts.choose('Ubuntu', 'cancel');
+    expect(request).toHaveBeenLastCalledWith('shutdown:cancel', { sessionId: 'sm-wsl', id: 'sd-1' });
+
+    request.mockClear();
+    meanwhile = () => emit('sm:shutdown-proceeding', { sessionId: 'sm-wsl', id: 'sd-1' });
+    await shutdownAlerts.choose('Ubuntu', 'cancel');
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(shutdownAlerts.get('Ubuntu')!.state).toBe('proceeding');
   });
 
   it('Keep older server leaves a newer plan of the host alone', async () => {
