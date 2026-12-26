@@ -19,7 +19,8 @@ public sealed record GitHistoryPreviewRequest(string Cwd, string? Onto = null) :
 /// The commits the branch should become, oldest first, each as the hashes it is made of, and the ones taken out.
 /// <c>Branch</c> (null for a detached HEAD) and <c>Version</c> are the ones the preview gave; an edit on an older
 /// version is not accepted. <c>Name</c> is what the version is called. <c>Messages</c> are the new commit messages,
-/// for commits in <c>Steps</c> or <c>Dropped</c>. <c>Answers</c> are the user's answers to conflicts.
+/// for commits in <c>Steps</c> or <c>Dropped</c>. <c>Answers</c> are the user's
+/// answers to conflicts; null, from a window that does not know them, keeps the ones the draft has.
 /// </summary>
 public sealed record GitHistoryEditRequest(string Cwd, long Version, string Name, IReadOnlyList<IReadOnlyList<string>> Steps,
     IReadOnlyList<string> Dropped, string? Branch = null, IReadOnlyList<GitHistoryMessage>? Messages = null,

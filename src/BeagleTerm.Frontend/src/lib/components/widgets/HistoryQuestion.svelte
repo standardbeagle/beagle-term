@@ -13,23 +13,42 @@
     disabled: boolean;
     /** What was typed before and not saved yet. */
     typed: string | undefined;
-    onType: (text: string) => void;
+    /** Null when it is back at the start. */
+    onType: (text: string | null) => void;
     onAnswer: (take: Take, text?: string) => void;
   }
   let { question, subject, disabled, typed, onType, onAnswer }: Props = $props();
 
-  let text = $state(untrack(() => typed ?? editable(question)));
+  const start = untrack(() => editable(question));
+  let text = $state(untrack(() => typed ?? start));
+  let box = $state<HTMLTextAreaElement>();
   const open = $derived(text === null ? [] : hunks(text));
   const marked = $derived(text !== null && hasMarks(text));
   const id = $props.id();
 
   function change(next: string): void {
     text = next;
-    onType(next);
+    onType(next === start ? null : next);
+  }
+
+  function use(next: string): void {
+    change(next);
+    // The button goes with its place.
+    box?.focus();
+  }
+
+  /** Undo here is about this answer, and only then about the draft. */
+  function onKeydown(event: KeyboardEvent): void {
+    if (event.key.toLowerCase() !== 'z' || !(event.ctrlKey || event.metaKey) || event.shiftKey || text === start) return;
+    if (event.target === box) return;
+    event.preventDefault();
+    event.stopPropagation();
+    change(start!);
   }
 </script>
 
-<section class="question" aria-labelledby="{id}-file">
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<section class="question" aria-labelledby="{id}-file" onkeydown={onKeydown}>
   <h4 id="{id}-file">Conflict in <code>{question.path}</code></h4>
   {#if !question.canAnswer}
     <p>This conflict is about more than the text of one file, for example a file renamed in two ways. It cannot be answered here yet.</p>
@@ -39,28 +58,29 @@
         <div>
           <span class="side">Already in the result</span>
           <pre>{hunk.below.join('\n') || '(no lines)'}</pre>
-          <button type="button" {disabled} onclick={() => change(settle(text!, hunk, hunk.below))}>Use this</button>
+          <button type="button" {disabled} onclick={() => use(settle(text!, hunk, hunk.below))}>Use this</button>
         </div>
         <div>
           <span class="side">From your commit “{subject}”</span>
           <pre>{hunk.commit.join('\n') || '(no lines)'}</pre>
-          <button type="button" {disabled} onclick={() => change(settle(text!, hunk, hunk.commit))}>Use this</button>
+          <button type="button" {disabled} onclick={() => use(settle(text!, hunk, hunk.commit))}>Use this</button>
         </div>
       </div>
     {/each}
     {#if text !== null}
       <label for="{id}-text">The file after this commit. You can edit it here; the file on disk stays as it is.</label>
       <textarea
-        id="{id}-text" rows="8" spellcheck="false" value={text}
+        id="{id}-text" rows="8" spellcheck="false" value={text} bind:this={box}
         oninput={(e) => change(e.currentTarget.value)}
         onkeydown={(e) => e.stopPropagation()}
       ></textarea>
     {:else}
-      <p>This file cannot be edited here: it is not plain text, is very long, mixes two kinds of line ends, or has conflict marks of another length. You can take one side whole.</p>
+      <p>This file cannot be edited here: it is not plain text, is very long, mixes two kinds of line ends, or has lines that look like conflict marks. You can take one side whole.</p>
     {/if}
     <div class="actions">
       {#if text !== null}
         <button type="button" disabled={disabled || marked} onclick={() => onAnswer('text', written(question, text!))}>Save answer</button>
+        {#if text !== start}<button type="button" {disabled} onclick={() => use(start!)}>Start again</button>{/if}
         {#if marked}<span>{open.length ? `${open.length} ${open.length === 1 ? 'place' : 'places'} left to settle` : 'Part of a conflict mark is still in the text'}</span>{/if}
       {/if}
       <button type="button" {disabled} onclick={() => onAnswer('below')}>

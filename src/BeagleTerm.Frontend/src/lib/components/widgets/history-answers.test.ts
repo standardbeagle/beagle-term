@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answer, editable, extractAnswer, hasMarks, hunks, lineEnd, settle, written, type Question } from './history-answers';
+import { MAX_TEXT, answer, editable, fileName, extractAnswer, hasMarks, hunks, lineEnd, settle, written, type Question } from './history-answers';
 import type { Plan } from './history-edit';
 
 const [X, Y] = ['1'.repeat(40), '2'.repeat(40)];
@@ -45,6 +45,15 @@ describe('settling a conflict', () => {
     expect(editable(question(null))).toBeNull();
   });
 
+  it('does not offer to edit where a line of the file could be taken for a mark', () => {
+    const heading = merged.replace('main\n', 'main\n=======\n');
+    const nested = merged.replace('main\n', `<<<<<<<< ${X}:a\nx\n========\ny\n>>>>>>>> ${Y}:b\n`);
+    for (const odd of [heading, nested, merged + '>>>>>>> quoted\n']) expect(editable(question(odd))).toBeNull();
+    // Away from a conflict such a line is only a line.
+    expect(hunks(editable(question(`Title\n=======\n${merged}`))!)).toHaveLength(1);
+    expect(hasMarks('<<<<<<<< x')).toBe(true);
+  });
+
   it('sees half a mark that was left', () => {
     const text = editable(question())!;
     expect(hasMarks(text.replace(/^<.*\n/m, ''))).toBe(true);
@@ -62,6 +71,20 @@ describe('answers in a plan', () => {
     expect(changed.answers!.map((a) => [a.belowHash, a.take, a.text])).toEqual([[X, 'commit', null], [Y, 'text', 'new']]);
     expect(changed.answers![1]).toEqual({ path: 'src/a.txt', base: X, belowHash: Y, commitHash: null, take: 'text', text: 'new' });
     expect(answer(changed, question()).answers!.map((a) => a.belowHash)).toEqual([X]);
+  });
+
+  it('makes room by giving up the oldest text that is not in use', () => {
+    const big = 'x'.repeat(MAX_TEXT / 2);
+    const of = (path: string) => ({ ...question(), path });
+    let p = answer(answer(plan, of('used'), 'text', big), of('old'), 'text', big);
+    p = answer(p, of('side'), 'below');
+    p = answer(p, of('new'), 'text', big, [of('used')]);
+    expect(p.answers!.map((a) => a.path)).toEqual(['used', 'side', 'new']);
+  });
+
+  it('names a file on one short line', () => {
+    expect(fileName('a/b\nc.ts')).toBe('b?c.ts');
+    expect([...fileName('x'.repeat(300))]).toHaveLength(60);
   });
 
   it('ignores a kind of answer it does not know', () => {

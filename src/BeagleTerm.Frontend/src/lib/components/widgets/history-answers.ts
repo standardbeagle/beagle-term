@@ -25,7 +25,7 @@ const key = (v: Record<string, unknown>): QuestionKey =>
   ({ path: text(v.path) ?? '', base: text(v.base), belowHash: text(v.belowHash), commitHash: text(v.commitHash) });
 
 export const extractQuestion = (v: Record<string, unknown>): Question =>
-  ({ ...key(v), canAnswer: v.canAnswer === true, merged: v.canWrite === true ? text(v.merged) : null });
+  ({ ...key(v), canAnswer: v.canAnswer === true, merged: text(v.merged) });
 
 /** Null for a kind of answer this window does not know. */
 export function extractAnswer(v: Record<string, unknown>): Answer | null {
@@ -34,14 +34,34 @@ export function extractAnswer(v: Record<string, unknown>): Answer | null {
 
 export const keyOf = (q: QuestionKey): string => JSON.stringify([q.path, q.base, q.belowHash, q.commitHash]);
 
-/** The plan with this answer in place of an earlier one to the same question; without `take` the question is open again. */
-export function answer(plan: Plan, question: QuestionKey, take?: Take, written: string | null = null): Plan {
+/** What the host takes in one plan (`HistoryEditIsValid`). */
+export const MAX_ANSWERS = 500;
+export const MAX_TEXT = 512 * 1024;
+
+/**
+ * The plan with this answer in place of an earlier one to the same question; without `take` the question is open again.
+ * When there are too many, the oldest go that nothing `used` lately: they would be asked again only if their texts came back.
+ */
+export function answer(plan: Plan, question: QuestionKey, take?: Take, written: string | null = null, used: QuestionKey[] = []): Plan {
   const { path, base, belowHash, commitHash } = question;
   const others = (plan.answers ?? []).filter((a) => keyOf(a) !== keyOf(question));
+  const needed = new Set(used.map(keyOf));
+  const length = () => others.reduce((n, a) => n + (a.text?.length ?? 0), take === 'text' ? written?.length ?? 0 : 0);
+  while (take && (others.length >= MAX_ANSWERS || length() > MAX_TEXT)) {
+    const tooLong = length() > MAX_TEXT;
+    const at = others.findIndex((a) => !needed.has(keyOf(a)) && (!tooLong || a.text !== null));
+    // Nothing to spare: the host says that it is too much.
+    if (at < 0) break;
+    others.splice(at, 1);
+  }
   return { ...plan, answers: take ? [...others, { path, base, belowHash, commitHash, take, text: take === 'text' ? written : null }] : others };
 }
 
-export const fileName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
+/** Short and on one line, for the name of a version. */
+export function fileName(path: string): string {
+  const name = [...path.slice(path.lastIndexOf('/') + 1).replace(/\p{Cc}/gu, '?')];
+  return name.length > 60 ? `${name.slice(0, 59).join('')}…` : name.join('');
+}
 
 /** A text box keeps one kind of line end only, so a file that mixes them cannot be written there unchanged. */
 export function lineEnd(whole: string): '\n' | '\r\n' | null {
@@ -59,7 +79,8 @@ const BETWEEN = '=======';
 
 /**
  * The text to edit: plain line ends, and marks that say in words what git names by hash. Null when it cannot be edited
- * here, also when no mark is recognised (a repository can set their length): they would be saved as text of the file.
+ * here, also when a mark is not one this view can tell for certain, by its length (a repository can set it), nested in
+ * another, or a line of the file that looks like one: it would be saved as text of the file, or cut a side in two.
  */
 export function editable(question: Question): string | null {
   if (question.merged === null || lineEnd(question.merged) === null) return null;
@@ -67,7 +88,12 @@ export function editable(question: Question): string | null {
     .replace(/^<{7} [0-9a-f]{40,64}(:.*)?$/gm, BELOW)
     .replace(/^>{7} [0-9a-f]{40,64}(:.*)?$/gm, COMMIT)
     .replace(/^\|{7} [0-9a-f]{40,64}(:.*)?$/gm, BEFORE);
-  return hunks(edited).length ? edited : null;
+  const found = hunks(edited);
+  const lines = edited.split('\n');
+  const clear = found.every((h) => lines.slice(h.from, h.to).filter((l) => l === BETWEEN).length === 1);
+  const rest = lines.filter((_, i) => !found.some((h) => i >= h.from && i <= h.to));
+  const inside = found.some((h) => hasMarks([...h.below, ...h.commit].join('\n')));
+  return found.length && clear && !inside && !hasMarks(rest.join('\n')) ? edited : null;
 }
 
 /** One place both sides changed: the lines `from` to `to` of the text, marks included. */
@@ -97,7 +123,7 @@ export function settle(edited: string, hunk: Hunk, lines: string[]): string {
 
 /** Whether a mark is left, a lone half of one included: that is never an answer. */
 export const hasMarks = (edited: string): boolean =>
-  /^(<{7}|>{7}|\|{7})( |$)/m.test(edited);
+  /^(<{7,}|>{7,}|\|{7,})( |$)/m.test(edited);
 
 /** What goes to the host: the text with the line ends the file has. */
 export const written = (question: Question, edited: string): string =>

@@ -157,9 +157,13 @@
   const canEdit = $derived(connected && draft.editable && !peeking);
 
   function answerQuestion(question: QuestionKey, take?: Take, text?: string): void {
-    draft.edit({ name: `${take ? 'Answered' : 'Asked again'}: ${fileName(question.path)}`, plan: answer(plan, question, take, text ?? null) });
+    const used = preview?.rows.flatMap((r) => r.answered);
+    draft.edit({ name: `${take ? 'Answered' : 'Asked again'}: ${fileName(question.path)}`, plan: answer(plan, question, take, text ?? null, used) });
     if (take) typing.delete(keyOf(question));
+    // The button that was used goes, and the keys act on the focused commit.
+    if (selectedResult) void focusRow('after', selectedResult.hash);
   }
+
   /** The whole selection when the commit is part of it. */
   const targets = (hash: string): string[] => (chosen.includes(hash) ? chosen : [hash]);
   const editFor = (action: Action, hash: string) =>
@@ -697,7 +701,7 @@
               {#each source.questions as question (keyOf(question))}
                 <HistoryQuestion
                   {question} subject={source.subject} disabled={!canEdit} typed={typing.get(keyOf(question))}
-                  onType={(text) => typing.set(keyOf(question), text)}
+                  onType={(text) => (text === null ? typing.delete(keyOf(question)) : typing.set(keyOf(question), text))}
                   onAnswer={(take, text) => answerQuestion(question, take, text)}
                 />
               {/each}

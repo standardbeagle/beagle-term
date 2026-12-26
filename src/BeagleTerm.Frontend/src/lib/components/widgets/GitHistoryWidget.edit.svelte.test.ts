@@ -560,7 +560,7 @@ describe('Apply in GitHistoryWidget', () => {
 
 describe('answering a conflict', () => {
   const question = {
-    path: 'src/list.ts', base: A, belowHash: B, commitHash: C, canAnswer: true, canWrite: true,
+    path: 'src/list.ts', base: A, belowHash: B, commitHash: C, canAnswer: true,
     merged: `top\n<<<<<<< ${A}\nmain\n=======\nmine\n>>>>>>> ${B}\nend\n`,
   };
   const area = () => host!.querySelector<HTMLTextAreaElement>('.question textarea')!;
@@ -582,6 +582,12 @@ describe('answering a conflict', () => {
     uses()[1].click();
     await tick();
     expect(area().value).toBe('top\nmine\nend\n');
+    expect(document.activeElement).toBe(area());
+    button('Start again').click();
+    await tick();
+    expect(uses()).toHaveLength(2);
+    uses()[1].click();
+    await tick();
     expect(h.calls).toEqual([]);
     button('Save answer').click();
     await settled();
@@ -589,6 +595,7 @@ describe('answering a conflict', () => {
       name: 'Answered: list.ts', answers: [{ path: 'src/list.ts', base: A, belowHash: B, commitHash: C, take: 'text', text: 'top\nmine\nend\n' }],
     });
     expect(after()[1].textContent).toContain('with your answer');
+    expect((document.activeElement as HTMLElement).dataset.hash).toBe(B);
     expect(host!.querySelector('.question')).toBeNull();
     button('Ask again').click();
     await settled();
@@ -617,7 +624,7 @@ describe('answering a conflict', () => {
   });
 
   it('offers whole sides only for a deleted file, and nothing where one file is not the whole question', async () => {
-    await open({ ...question, commitHash: null, canWrite: false, merged: null });
+    await open({ ...question, commitHash: null, merged: null });
     expect(area()).toBeNull();
     expect(button('Delete the file, as your commit does')).toBeTruthy();
     await unmount(mounted!);

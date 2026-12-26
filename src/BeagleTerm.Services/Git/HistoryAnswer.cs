@@ -14,10 +14,30 @@ internal sealed record HistorySide(string Mode, string Hash)
 internal sealed record HistoryConflict(string Path, HistorySide? Base, HistorySide? Below, HistorySide? Commit)
 {
     /// <summary>
-    /// False when git ties the question to other paths, as for a file renamed two ways: there each path has one side only,
-    /// and choosing it would answer half a question.
+    /// False when git ties the question to other paths, and choosing a side would answer half of it or keep something nobody
+    /// wrote. A file renamed two ways has one side at each path. A file where the other side has a folder is at a path git
+    /// made up. Two files renamed to one name have a side that is itself a merge, with git's marks in it.
     /// </summary>
-    public bool CanAnswer => new[] { Base, Below, Commit }.Count(s => s is not null) >= 2;
+    public bool CanAnswer { get; init; }
+
+    /// <summary>With <see cref="CanAnswer"/>, from the objects the files so far and the commit really have at this path.</summary>
+    public HistoryConflict Checked(string? below, string? commit)
+    {
+        var (same, sameCommit) = (Below is not null && Below.Hash == below, Commit is not null && Commit.Hash == commit);
+        return this with
+        {
+            // A path that is not UTF-8 arrives changed: the answer would go to another file.
+            CanAnswer = !Path.Contains('\uFFFD') && (Base, Below, Commit) switch
+            {
+                (null, not null, not null) => same && sameCommit,
+                // Renamed on one side, the file is at this path on that side only.
+                (not null, not null, not null) => same || sameCommit,
+                (not null, not null, null) => same,
+                (not null, null, not null) => sameCommit,
+                _ => false,
+            },
+        };
+    }
 
     /// <summary>The files in conflict from the "mode object stage, tab, path" entries of <c>merge-tree</c>; null when one is not that.</summary>
     public static IReadOnlyList<HistoryConflict>? Read(IEnumerable<string> entries)
@@ -68,10 +88,8 @@ public sealed record HistoryAnswer(string Path, string? Base, string? BelowHash,
 }
 
 /// <summary>
-/// An open conflict with what the view needs to ask about it. The texts are here because one of them may exist only in the
-/// folder this preview worked in. A text is null when that side has no file, or when <see cref="CanWrite"/> is false:
-/// not text, or too long, so only a side can be chosen.
+/// An open conflict with what the view needs to ask about it. <see cref="Merged"/> is the file with git's marks around each
+/// place, or null when only a side can be chosen: one of them is deleted, not text, or too long.
 /// </summary>
 public sealed record HistoryQuestion(
-    string Path, string? Base, string? BelowHash, string? CommitHash, bool CanAnswer, bool CanWrite,
-    string? BaseText = null, string? BelowText = null, string? CommitText = null, string? Merged = null);
+    string Path, string? Base, string? BelowHash, string? CommitHash, bool CanAnswer, string? Merged = null);

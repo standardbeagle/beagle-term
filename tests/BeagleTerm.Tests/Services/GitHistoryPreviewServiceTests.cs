@@ -383,6 +383,12 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Commit("b", ("shared.txt", Lines(20, (3, "a"), (15, "b"))));
         OnMain("Upstream", ("shared.txt", Lines(20, (3, "main"))));
         const string written = "\uFEFFé\r\nno end";
+        // Both would leave traces in the repository: half of an index, and what the hook writes.
+        Git("config", "core.splitIndex", "true");
+        var hook = Path.Combine(Repo, ".git", "hooks", "post-index-change");
+        Directory.CreateDirectory(Path.GetDirectoryName(hook)!);
+        File.WriteAllText(hook, "#!/bin/sh\necho ran >> \"$(git rev-parse --git-common-dir)/hook-ran\"\n");
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var before = Snapshot();
 
         var asked = await Preview("main", replayAs);
@@ -390,8 +396,9 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         var (preview, result) = await Answered("main", replayAs, Plan("a b", "") with { Answers = [Answer(question, take, written)] });
 
         Assert.Equal(before, Snapshot());
-        Assert.True(question is { CanAnswer: true, CanWrite: true });
-        Assert.Equal((Lines(20), Lines(20, (3, "main")), Lines(20, (3, "a"))), (question.BaseText, question.BelowText, question.CommitText));
+        Assert.True(question.CanAnswer);
+        Assert.Equal((Git("rev-parse", "main~1:shared.txt"), Git("rev-parse", "main:shared.txt"), Git("rev-parse", "feature~1:shared.txt")),
+            (question.Base, question.BelowHash, question.CommitHash));
         // The view tells its marks by this form (history-answers.ts).
         Assert.Matches("(?m)^<<<<<<< [0-9a-f]{40}(:.*)?$", question.Merged);
         Assert.Matches("(?m)^>>>>>>> [0-9a-f]{40}(:.*)?$", question.Merged);
@@ -403,7 +410,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
 
         Assert.NotEqual(0, Run("rebase", "-q", "main").Code);
         File.WriteAllText(Path.Combine(Repo, "shared.txt"),
-            take switch { HistoryAnswer.Below => question.BelowText, HistoryAnswer.Commit => question.CommitText, _ => written },
+            take switch { HistoryAnswer.Below => Lines(20, (3, "main")), HistoryAnswer.Commit => Lines(20, (3, "a")), _ => written },
             new System.Text.UTF8Encoding(false));
         Git("add", "shared.txt");
         Assert.Equal(whole ? 0 : 1, Run("-c", "core.editor=true", "rebase", "--continue").Code);
@@ -429,7 +436,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         var question = Assert.Single((await Preview()).Rows[0].Questions);
         var (_, result) = await Answered("main", null, Plan("a", "") with { Answers = [Answer(question, take)] });
 
-        Assert.True(question is { CanAnswer: true, CanWrite: false, BelowHash: null });
+        Assert.True(question is { CanAnswer: true, Merged: null, BelowHash: null });
         Run("rebase", "-q", "main");
         Git(take == HistoryAnswer.Below ? "rm" : "add", "shared.txt");
         Git("-c", "core.editor=true", "rebase", "--continue");
@@ -447,7 +454,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
 
         var question = Assert.Single((await Preview("feature~3", plan: plan)).Rows[2].Questions);
 
-        Assert.True(question is { CanAnswer: true, CanWrite: false, BelowText: null, Merged: null });
+        Assert.True(question is { CanAnswer: true, Merged: null });
         var (_, result) = await Answered("feature~3", null, plan with { Answers = [Answer(question, HistoryAnswer.Commit)] });
         Assert.Equal(Git("rev-parse", "feature^{tree}"), result!.Commits[^1].Tree);
     }
@@ -472,6 +479,115 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.All(asked.Rows[0].Questions, q => Assert.False(q.CanAnswer));
         Assert.Equal(HistoryRowOutcome.Conflict, preview.Rows[0].Outcome);
         Assert.Null(result);
+    }
+
+    /// <summary>Git keeps the file beside the folder under a name it makes up. Nobody chose that name.</summary>
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFileWhereTheOtherSideHasAFolder_CannotBeAnsweredHere(bool folderOnMain)
+    {
+        StartFeature();
+        void Folder()
+        {
+            Git("rm", "-q", "shared.txt");
+            Directory.CreateDirectory(Path.Combine(Repo, "shared.txt"));
+            File.WriteAllText(Path.Combine(Repo, "shared.txt", "x"), "x\n");
+            Git("add", "-A");
+            Git("commit", "-q", "-m", "Folder");
+        }
+        if (folderOnMain) Commit("a", ("shared.txt", Lines(20, (3, "a")))); else Folder();
+        Git("checkout", "-q", "main");
+        if (folderOnMain) Folder(); else Commit("Upstream", ("shared.txt", Lines(20, (3, "main"))));
+        Git("checkout", "-q", "feature");
+
+        await NothingToAnswer();
+    }
+
+    /// <summary>What git offers as a side is then a merge of its own, with marks in it.</summary>
+    [SkippableFact]
+    public async Task TwoFilesRenamedToOneName_CannotBeAnsweredHere()
+    {
+        StartFeature();
+        Git("checkout", "-q", "main");
+        Commit("Two", ("one.txt", Lines(20)), ("two.txt", Lines(20).Replace("line", "row")));
+        Git("checkout", "-q", "feature");
+        Git("reset", "-q", "--hard", "main");
+        Git("mv", "one.txt", "both.txt");
+        Commit("a", ("both.txt", Lines(20, (3, "a"))), ("two.txt", Lines(20, (5, "a")).Replace("line", "row")));
+        Git("checkout", "-q", "main");
+        Git("mv", "two.txt", "both.txt");
+        Commit("Upstream", ("both.txt", Lines(20, (5, "main")).Replace("line", "row")), ("one.txt", Lines(20, (3, "main"))));
+        Git("checkout", "-q", "feature");
+
+        await NothingToAnswer();
+    }
+
+    [SkippableFact]
+    public async Task ANameThatIsNotUtf8_CannotBeAnsweredHere()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "only there a name can be any bytes");
+        StartFeature();
+        // The name cannot be written from .NET, so git's own quoting puts it in.
+        void Odd(string text)
+        {
+            var blob = Path.Combine(Repo, "text.tmp");
+            File.WriteAllText(blob, text);
+            var hash = Git("hash-object", "-w", "text.tmp");
+            File.Delete(blob);
+            var list = Path.Combine(Repo, "list.tmp");
+            File.WriteAllBytes(list, [.. System.Text.Encoding.ASCII.GetBytes($"100644 {hash}\tcaf"), 0xE9, (byte)'\n']);
+            RunShell("git update-index --index-info < list.tmp && rm list.tmp");
+            Git("commit", "-q", "-m", text);
+        }
+        Odd("base\n");
+        Git("branch", "-f", "side");
+        Odd("a\n");
+        Git("checkout", "-q", "-f", "side");
+        Odd("main\n");
+        Git("branch", "-f", "main");
+        Git("checkout", "-q", "-f", "feature");
+
+        await NothingToAnswer();
+    }
+
+    private async Task NothingToAnswer()
+    {
+        var asked = (await Preview()).Rows[^1];
+        Assert.NotEmpty(asked.Questions);
+        Assert.Contains(asked.Questions, q => !q.CanAnswer);
+        foreach (var take in new[] { HistoryAnswer.Below, HistoryAnswer.Commit })
+        {
+            var plan = new HistoryPlan([.. (await Preview()).Steps], [], null, [.. asked.Questions.Select(q => Answer(q, take))]);
+            var (preview, result) = await Answered("main", null, plan);
+            Assert.Equal(HistoryRowOutcome.Conflict, preview.Rows[^1].Outcome);
+            Assert.Null(result);
+        }
+    }
+
+    /// <summary>Read as text, a UTF-16 file would come back as another file, and a byte order mark would be lost.</summary>
+    [SkippableFact]
+    public async Task AByteOrderMark_IsKept_AndUtf16IsNotTakenForText()
+    {
+        StartFeature();
+        var utf8 = new System.Text.UTF8Encoding(true);
+        void Both(string word, string subject)
+        {
+            File.WriteAllText(Path.Combine(Repo, "mark.txt"), Lines(9, (3, word)), utf8);
+            // Three bytes more than in UTF-8, as with a byte order mark there, so counting would not tell.
+            File.WriteAllText(Path.Combine(Repo, "wide.txt"), "a" + word, System.Text.Encoding.Unicode);
+            Git("add", "-A");
+            Git("commit", "-q", "-m", subject);
+        }
+        Both("é", "a");
+        Git("checkout", "-q", "main");
+        Both("ü", "Upstream");
+        Git("checkout", "-q", "feature");
+
+        var questions = (await Preview()).Rows[0].Questions;
+
+        Assert.StartsWith("\uFEFF", questions.Single(q => q.Path == "mark.txt").Merged, StringComparison.Ordinal);
+        Assert.Null(questions.Single(q => q.Path == "wide.txt").Merged);
     }
 
     /// <summary>An answer belongs to three exact texts. With another base the question is a new one.</summary>
@@ -725,6 +841,13 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         var (code, output) = Run(args);
         Assert.True(code == 0, $"git {string.Join(' ', args)}: {output}");
         return output.Trim();
+    }
+
+    private void RunShell(string command)
+    {
+        using var shell = System.Diagnostics.Process.Start(new ProcessStartInfo("/bin/sh", ["-c", command]) { WorkingDirectory = Repo })!;
+        Assert.True(shell.WaitForExit(TestTimeouts.Hang));
+        Assert.Equal(0, shell.ExitCode);
     }
 
     private (int Code, string Output) Run(params string[] args)

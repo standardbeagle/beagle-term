@@ -1459,11 +1459,16 @@ public sealed class GitRpcHandlerTests
             var again = await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit);
             var after = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, look);
             var version = saved.GetProperty("draft").GetProperty("version").GetInt64();
+            // An older window does not send the answers, because it does not know them.
+            var older = await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit with { Version = version, Name = "Older", Answers = null });
+            var kept = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, look);
+            version = older.GetProperty("draft").GetProperty("version").GetInt64();
             var back = await InvokeAsync(handler, GitCapabilityMethods.HistoryGoTo, new GitHistoryGoToRequest(root, version, 0, branch));
+            Assert.Equal(1, kept.GetProperty("answers").GetArrayLength());
 
             Assert.True(saved.GetProperty("accepted").GetBoolean());
             Assert.False(again.GetProperty("accepted").GetBoolean());
-            Assert.Equal(version, again.GetProperty("draft").GetProperty("version").GetInt64());
+            Assert.Equal(saved.GetProperty("draft").GetProperty("version").GetInt64(), again.GetProperty("draft").GetProperty("version").GetInt64());
             Assert.Equal([hashes[1], hashes[0]], after.GetProperty("steps").EnumerateArray().Select(s => s[0].GetString()!));
             Assert.Equal("Two\n\nWhy.", Assert.Single(after.GetProperty("messages").EnumerateArray()).GetProperty("text").GetString());
             var answer = Assert.Single(after.GetProperty("answers").EnumerateArray());

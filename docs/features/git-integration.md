@@ -184,9 +184,10 @@ Nothing is chosen for you, and the file on disk stays as it is until you choose 
 - An answer is a change like the others: **Undo** takes it back, and **Ask again** on that commit does so later.
 - It counts only for the exact texts you saw. When one of them changes, because of a new order or a newer base, you are
   asked again. Back in the old order, your earlier answer is used again.
-- A file that is not plain text, is longer than 256 KB, mixes two kinds of line ends or has conflict marks of another
-  length can only be taken whole. The same goes for a file that one side deleted.
-- A file that both sides renamed differently, or where one side has a folder, cannot be answered here yet.
+- A file that is not plain text, is longer than 256 KB, mixes two kinds of line ends or has lines that look like
+  conflict marks (a heading underlined with seven `=` at the conflict, for example) can only be taken whole. The same goes for a file that one side deleted.
+- A file that both sides renamed differently, two files renamed to one name, a file where one side has a folder, and a
+  file name that is not UTF-8 cannot be answered here yet.
 
 Two keys help you look around. `/` (or **Find**, on longer branches) finds a commit by its message or the start of
 its hash; `Enter` goes to the next one and `Escape` closes it. While you hold `B`, the right side shows your
