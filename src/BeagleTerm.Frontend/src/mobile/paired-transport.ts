@@ -33,7 +33,7 @@ export function gateOf(session: DeviceSession): 'connect' | 'wait' | 'stop' {
 }
 
 export function pairedTransport(ensure: () => Promise<DeviceSession> = () => ensureDeviceSession()): MobileTransport {
-  planAccess.ofDevice(false);
+  planAccess.unasked();
   const lost = new Set<(state: SessionState) => void>();
   const report = (session: DeviceSession) => {
     if (session === 'unpaired') for (const l of lost) l(sessionStateOf(session));
@@ -58,7 +58,7 @@ export function pairedTransport(ensure: () => Promise<DeviceSession> = () => ens
     ...base,
     async scopes() {
       const session = await currentSession();
-      planAccess.ofDevice(session?.mayMovePlan === true);
+      if (session) planAccess.ofDevice(session.mayMovePlan === true, session.mayAnswerPrompt ?? null);
       return session?.scopes ?? ['observe'];
     },
     saveFile: downloadToDevice,

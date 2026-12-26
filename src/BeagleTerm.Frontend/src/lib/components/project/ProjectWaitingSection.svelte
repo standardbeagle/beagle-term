@@ -12,7 +12,7 @@
   import { ASKS_UNKNOWN, askText } from '$lib/utils/ask-text';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { durationText } from '$lib/utils/project-summary';
-  import { shownOn, wouldPlaceOn } from '$lib/stores/show-terminal';
+  import { whereOpens } from '$lib/stores/where-opens';
   import StateRing from '../StateRing.svelte';
   import PromptChoices from './PromptChoices.svelte';
   import ShowTerminalButton from './ShowTerminalButton.svelte';
@@ -27,19 +27,11 @@
   }
 
   let { terminals, now, onFocusTerminal, onAnswer }: Props = $props();
-
-  /** Where the press goes, when it is somewhere other than in front already. */
-  function whereOf(processId: string): string | null {
-    const on = shownOn(processId);
-    if (on) return `It is on ${on}.`;
-    const place = wouldPlaceOn(processId);
-    return place ? `Opens on ${place}.` : null;
-  }
 </script>
 
 <ul class="waiting" data-testid="project-waiting">
   {#each terminals as t, i (t.hostKey + '/' + t.processId)}
-    {@const where = whereOf(t.processId)}
+    {@const where = whereOpens(t.processId)}
     {@const prompt = onAnswer ? (t.prompt ?? null) : null}
     <li class:first={i === 0} class:answerable={prompt !== null} data-testid="project-waiting-row" data-process-id={t.processId}>
       <span class="ring-dot" aria-hidden="true"><StateRing state="needs-input" announce={false} /></span>

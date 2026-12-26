@@ -9,13 +9,14 @@
  * becoming visible. The detail panel asks the hosts its project lives on for that project in detail
  * (turns, commits) — `detail(view)` — on its own, faster, cadence.
  *
- * `projectPanel` is the one flag for the detail panel, like `fleetPanel`, so the mini view, the Projects
- * lens and the go-to overlay open the same panel.
+ * `projectPanel` is the one flag for the detail panel, like `fleetPanel`. Nothing in the window opens it any more: a
+ * project opens on its page (plan-view.svelte.ts).
  */
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
 import { whileInUse } from './page-use';
 import { pageVisibility } from './page-visibility.svelte';
+import { planAccess } from './plan-access.svelte';
 import { stepIndex } from './view-nav';
 import { mergeProjects, parseSummaryHosts } from '$lib/utils/project-summary';
 import { answerPrompt, type PromptAnswerResult } from '$lib/utils/prompt-answer';
@@ -31,6 +32,8 @@ function createProjectSummaryStore() {
   let projects = $state<ProjectView[]>([]);
   let error = $state<string | null>(null);
   let loaded = $state(false);
+  /** When each host was last read, kept while a later read of it fails. */
+  let readAt = $state.raw<Record<string, number>>({});
   let viewers = 0;
   let stopPoll: (() => void) | undefined;
   let lastRaw = '';
@@ -53,6 +56,7 @@ function createProjectSummaryStore() {
 
   function apply(next: ProjectSummaryHost[]) {
     hosts = next;
+    readAt = { ...readAt, ...Object.fromEntries(next.flatMap((h) => (h.summary ? [[h.hostKey, h.summary.at]] : []))) };
     projects = mergeProjects(next);
     error = null;
     loaded = true;
@@ -105,8 +109,11 @@ function createProjectSummaryStore() {
   }
 
   /** The user's press on a choice of the question a terminal shows, sent to that terminal's host. */
-  function answer(at: { hostKey: string; processId: string }, promptId: string, choice: PromptChoice): Promise<PromptAnswerResult> {
-    return answerPrompt(tryRequest, at, promptId, choice);
+  async function answer(at: { hostKey: string; processId: string }, promptId: string, choice: PromptChoice): Promise<PromptAnswerResult> {
+    const result = await answerPrompt(tryRequest, at, promptId, choice);
+    // Taken away while the question stood there: the sentence takes the place of its buttons.
+    if (result.barred) planAccess.answerRefused();
+    return result;
   }
 
   return {
@@ -114,6 +121,7 @@ function createProjectSummaryStore() {
     get projects(): ProjectView[] { return projects; },
     get error(): string | null { return error; },
     get loaded(): boolean { return loaded; },
+    lastRead(hostKey: string): number | null { return readAt[hostKey] ?? null; },
     byKey(key: string): ProjectView | undefined { return projects.find((p) => p.key === key); },
     start,
     refresh,
@@ -123,6 +131,7 @@ function createProjectSummaryStore() {
     /** Test reset. */
     reset() {
       hosts = [];
+      readAt = {};
       projects = [];
       error = null;
       loaded = false;

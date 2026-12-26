@@ -3,9 +3,10 @@
    * What a move of the backlog would do, before it is made: the item's place, then its own time, what gets later, and what gets
    * earlier, each with its project. Nothing has changed while this shows.
    */
-  import { MAY_NOT_MOVE } from '$lib/stores/plan-access.svelte';
+  import { MAY_NOT_MOVE, NOT_ASKED, planAccess } from '$lib/stores/plan-access.svelte';
   import { count } from '$lib/utils/formats.svelte';
   import { placeChange, type MoveEffect } from '$lib/utils/plan-days';
+  import type { GoalMoveLine } from '$lib/utils/plan-goals';
   import { shownOf } from '$lib/utils/plan-overview';
 
   interface Props {
@@ -13,6 +14,8 @@
     title: string;
     /** Null while the daemon works it out. */
     effect: MoveEffect | null;
+    /** What it does to the days of the user's goals. */
+    goals?: GoalMoveLine[];
     /** The effect is that of the place asked for last, and the move is not on its way yet. */
     ready: boolean;
     applying: boolean;
@@ -21,7 +24,7 @@
     onApply: () => void;
     onCancel: () => void;
   }
-  let { title, effect, ready, applying, mayMove, onApply, onCancel }: Props = $props();
+  let { title, effect, goals = [], ready, applying, mayMove, onApply, onCancel }: Props = $props();
 
   const MOST = 5;
   let all = $state(false);
@@ -35,11 +38,12 @@
     </p>
     <div class="acts">
       {#if mayMove}<button type="button" class="plan-btn primary" aria-disabled={!ready} data-testid="move-apply" onclick={() => { if (ready) onApply(); }}>{applying ? 'Moving' : 'Use this order'}</button>
-      {:else}<p class="elsewhere" data-testid="move-elsewhere">{MAY_NOT_MOVE}</p>{/if}
+      {:else}<p class="elsewhere" data-testid="move-elsewhere">{planAccess.isRefused ? MAY_NOT_MOVE : NOT_ASKED}</p>{/if}
       <button type="button" class="plan-btn" data-testid="move-cancel" onclick={onCancel}>Cancel</button>
     </div>
   </div>
   {#if effect}
+    {#if goals.length > 0}<ul class="goals" aria-label="What it does to your goals" data-testid="move-goals">{#each goals as g (g.id)}<li data-tone={g.tone === 'trouble' ? 'trouble' : undefined}>{g.text}</li>{/each}</ul>{/if}
     <table>
       <thead><tr><th scope="col">What changes</th><th scope="col">Done before</th><th scope="col">Done after</th><th scope="col">Change</th></tr></thead>
       <tbody>
@@ -68,6 +72,7 @@
   .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .elsewhere { margin: 0; line-height: 1.35; }
   .acts [aria-disabled='true'] { background: var(--surface-hover); border-color: var(--border-strong); color: var(--text-muted); cursor: default; }
+  .goals { display: grid; gap: 3px; margin: 8px 0 0; padding: 0; list-style: none; line-height: 1.4; overflow-wrap: anywhere; }
   table { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: 0.9em; }
   th, td { padding: 4px 10px 4px 0; border-top: 1px solid var(--border); text-align: left; vertical-align: top; font-weight: 400; overflow-wrap: anywhere; }
   thead th { border-top: 0; color: var(--text-muted); font-size: 0.92em; }

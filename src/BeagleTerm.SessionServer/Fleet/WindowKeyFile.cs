@@ -108,10 +108,20 @@ internal static class WindowKeyFile
             if (!OperatingSystem.IsWindows() && (File.GetUnixFileMode(path) & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
                 return WindowKeyState.NotPrivate;
             if (new FileInfo(path).Length > MaxFileBytes) return WindowKeyState.Unusable;
-            var keys = File.ReadLines(path).Take(LinesTmanReads).Select(line => Canonical(line.Split('#')[0].Trim())).OfType<string>().ToList();
+            var keys = Lines(path).Take(LinesTmanReads).Select(line => Canonical(line.Split('#')[0].Trim())).OfType<string>().ToList();
             return keys.Count == 0 ? WindowKeyState.Unusable : keys.Contains(canonical) ? WindowKeyState.Present : WindowKeyState.Other;
         }
         // Not to be read, or a link to nowhere: tman has no key from it either.
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return WindowKeyState.Unusable; }
+    }
+
+    /// <summary>
+    /// The file's lines, read beside whoever has it open. On Windows the window that was first still holds the file for a moment after its
+    /// rename, and <see cref="File.ReadLines(string)"/> is refused then: a good key file would be called unusable.
+    /// </summary>
+    private static IEnumerable<string> Lines(string path)
+    {
+        using var reader = new StreamReader(SharedFile.OpenRead(path));
+        while (reader.ReadLine() is { } line) yield return line;
     }
 }

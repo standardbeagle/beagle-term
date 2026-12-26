@@ -1,3 +1,4 @@
+using System.Text;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.Review;
@@ -34,7 +35,7 @@ internal sealed class ProjectProbe : IProjectProbe
         {
             return await ProcessRunner.RunCappedAsync("git", [.. Safe, "-C", root, .. args], ct, new ProcessRunner.Options
             {
-                WorkingDirectory = root, Timeout = GitTimeout, MaxOutputBytes = 1024 * 1024,
+                WorkingDirectory = root, Timeout = GitTimeout, MaxOutputBytes = 1024 * 1024, OutputEncoding = Encoding.UTF8,
                 NullStandardInput = true, StandardInput = stdin,
             }).ConfigureAwait(false);
         }

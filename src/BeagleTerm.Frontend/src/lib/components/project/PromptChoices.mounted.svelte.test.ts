@@ -33,7 +33,7 @@ afterEach(() => { if (mounted) unmount(mounted); mounted = null; document.body.i
 
 async function render(prompt: ProjectPrompt | null, onAnswer: (id: string, c: PromptChoice) => Promise<PromptAnswerResult>) {
   const host = document.body.appendChild(document.createElement('div'));
-  const props = $state({ prompt, agent: 'claude', onAnswer });
+  const props = $state({ prompt, agent: 'claude', onAnswer, mayNot: null as string | null });
   mounted = mount(PromptChoices as never, { target: host, props });
   await tick();
   return {
@@ -100,6 +100,19 @@ describe('PromptChoices', () => {
     await settle();
     expect(v.result()).toBe('Nothing was sent. The question changed.');
     expect(v.buttons()).toHaveLength(2);
+  });
+
+  it('keeps the question and its choices to read where this device may not answer, and has no buttons', async () => {
+    const v = await render(trust(), async () => ({ sent: false, message: 'Nothing was sent.' }));
+    await settle();
+    v.buttons()[0].click();
+    await settle();
+    // The gate refused that press, so the sentence takes the place of the buttons.
+    v.props.mayNot = 'This device may not answer.';
+    await tick();
+    expect(v.buttons()).toHaveLength(0);
+    for (const said of ['/w/app', 'Trust folder', 'Claude can change files.', '“No, exit”', 'This device may not answer.']) expect(v.text()).toContain(said);
+    expect(v.result()).toBe('Nothing was sent.');
   });
 
   it('does not say "Sent." of the next question, and has no buttons where there is nothing to answer', async () => {

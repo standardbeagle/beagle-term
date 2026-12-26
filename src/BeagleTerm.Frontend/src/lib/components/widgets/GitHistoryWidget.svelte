@@ -2,7 +2,7 @@
   /**
    * Before and after a rebase, side by side, worked out by the host before anything is changed.
    * The right side can be edited: move, fold, reword, drop, and back through every step. That edits a draft on
-   * the host, never the repository: there is no Apply yet, and the view says so.
+   * the host, never the repository; Apply (HistoryApply) is what makes it real.
    */
   import { onDestroy, tick, untrack } from 'svelte';
   import type { GitClient } from '$lib/stores/git';
@@ -12,6 +12,7 @@
   import { refillOnChange } from './git-watch';
   import { DraftEditor } from './history-draft.svelte';
   import { actionForKey, editAll, foldAllInto, leads, moveAllAfter, reword, short, type Action, type Edit } from './history-edit';
+  import HistoryApply from './HistoryApply.svelte';
   import HistoryFind from './HistoryFind.svelte';
   import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import {
@@ -591,7 +592,19 @@
           </div>
         {/each}
       </div>
-      <p class="note">Preview only: nothing has been changed, and this view cannot apply the result yet.</p>
+      {#if preview.draft && result}
+        <HistoryApply
+          {preview}
+          {client}
+          {connected}
+          after={result.after.length}
+          busy={loading || draft.updating}
+          writing={writing !== null && order.includes(writing)}
+          onSettled={() => void load(wanted)}
+        />
+      {:else}
+        <p class="note">Preview only: nothing has been changed.</p>
+      {/if}
       {#if preview.draft?.gone}
         <p class="note">{count(preview.draft.gone, 'commit')} of this draft {preview.draft.gone === 1 ? 'is' : 'are'} no longer on your branch.</p>
       {/if}

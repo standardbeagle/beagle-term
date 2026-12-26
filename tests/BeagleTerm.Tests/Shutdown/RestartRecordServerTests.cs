@@ -49,8 +49,8 @@ public sealed class RestartRecordServerTests
             next.ProcessHandlerForTests.Ledger = null;
             next.ProcessHandlerForTests.RestartRecord = Read(after);
             await using var window = await DaemonWireClient.ConnectAsync(next);
-            // The window knows only where the shell was first started.
-            var (id, cwd) = await SpawnAsync(window, root, processId);
+            // It names no folder: the record knows it. One it names after a restart of the computer is the user's choice.
+            var (id, cwd) = await SpawnAsync(window, null, processId);
             Assert.Equal(moved, cwd);
             Assert.Null(Read(after).Peek(processId));
             // The program is a fact, not an act: a shell opened, and nothing was typed into it.
@@ -142,6 +142,61 @@ public sealed class RestartRecordServerTests
         Assert.NotNull(Read(path).Peek(kept));
     }
 
+    /// <summary>Every reply a window asks about lost work with says that the computer took it (SIMULATED: a file of another start).</summary>
+    [Fact]
+    public async Task TheWindowsReplies_CarryWhatTheComputerTook()
+    {
+        await using var server = Daemon.CreateIsolatedForTests();
+        LoseAShell(server, "p-lost");
+        await using var client = await DaemonWireClient.ConnectAsync(server);
+        var sm = (await client.RequestAsync("sm.connect", new { connectionKind = "local" })).GetProperty("result").GetProperty("sessionManagerId").GetString();
+        var resumeFor = new[] { "p-lost" };
+
+        foreach (var (method, ask) in new (string, object)[]
+        {
+            ("sm.listProcesses", new { sessionId = sm, resumeFor }),
+            ("sm.reconcile", new { sessionManagerId = "of-the-old-server", resumeFor }),
+        })
+        {
+            var result = (await client.RequestAsync(method, ask)).GetProperty("result");
+            var gone = result.GetProperty("continuable").GetProperty("p-lost").GetProperty("gone");
+            Assert.Equal(LossCauses.Machine, gone.GetProperty("cause").GetString());
+        }
+    }
+
+    [SkippableFact]
+    public async Task TwoWindowsOpeningOneLostShell_GetOneShell()
+    {
+        Skip.IfNot(!OperatingSystem.IsWindows() && File.Exists("/bin/bash"), "process.spawn needs a real bash");
+        await using var server = Daemon.CreateIsolatedForTests();
+        LoseAShell(server, "p-lost");
+        await using var first = await DaemonWireClient.ConnectAsync(server);
+        await using var second = await DaemonWireClient.ConnectAsync(server);
+
+        var (id, _) = await SpawnAsync(first, null, "p-lost");
+        // Both windows were told that it opens by itself (TileStarts; statewalk model tile-start-race).
+        var again = (await SpawnReplyAsync(second, null, "p-lost", "the-second-window")).GetProperty("result");
+        Assert.Equal(id, again.GetProperty("processId").GetString());
+        Assert.True(again.GetProperty("existing").GetBoolean());
+    }
+
+    private static void LoseAShell(Daemon server, string id) =>
+        new RestartRecord(Path.Combine(server.IsolatedStateRootForTests!, RestartRecord.FileName), _ => false, _ => false, instanceId: "before", boot: AnotherStart)
+            .Write(new Dictionary<string, RestartEntry>
+            {
+                [id] = new() { Started = RestartCommandLine.Of(["bash"]), Shell = true, Folder = server.IsolatedStateRootForTests },
+            });
+
+    private static async Task UntilAsync(Func<Task<bool>> done)
+    {
+        var sw = Stopwatch.StartNew();
+        while (!await done())
+        {
+            if (sw.Elapsed > TestTimeouts.Hang) throw new TimeoutException("it never came to that");
+            await Task.Delay(100);
+        }
+    }
+
     /// <summary>
     /// Dismiss sends nothing but the desktop's own message. The record goes with it, unless the row left for another reason.
     /// SIMULATED: the lost terminals were written as another server's part of the file.
@@ -201,13 +256,18 @@ public sealed class RestartRecordServerTests
 
     private static async Task<(string Id, string? Cwd)> SpawnAsync(DaemonWireClient client, string? cwd, string? continueOf)
     {
-        var sm = await client.RequestAsync("sm.connect", new { connectionKind = "local" });
-        Assert.False(sm.TryGetProperty("error", out var e1), $"sm.connect: {e1}");
-        var smId = sm.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
-        var spawn = await client.RequestAsync("process.spawn",
-            new { sessionManagerId = smId, command = "bash", args = new[] { "--norc", "--noprofile" }, cols = 80, rows = 24, cwd, continueOf });
+        var spawn = await SpawnReplyAsync(client, cwd, continueOf);
         Assert.False(spawn.TryGetProperty("error", out var e2), $"process.spawn: {e2}");
         var result = spawn.GetProperty("result");
         return (result.GetProperty("processId").GetString()!, result.GetProperty("cwd").GetString());
+    }
+
+    private static async Task<System.Text.Json.JsonElement> SpawnReplyAsync(DaemonWireClient client, string? cwd, string? continueOf, string? sessionKey = null)
+    {
+        var sm = await client.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey });
+        Assert.False(sm.TryGetProperty("error", out var e1), $"sm.connect: {e1}");
+        var smId = sm.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        return await client.RequestAsync("process.spawn",
+            new { sessionManagerId = smId, command = "bash", args = new[] { "--norc", "--noprofile" }, cols = 80, rows = 24, cwd, continueOf });
     }
 }

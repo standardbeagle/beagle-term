@@ -585,6 +585,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             ? false
             : true;
         var command = templated?.Expanded.Command ?? ResolveSpawnCommand(request.GetStringParam("command"), usePty);
+        // The bound its desktop keeps it by (DesktopRpcHandler): said now, not found missing after a reload.
+        if (!LaunchLimits.Fits(command, args))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "The command line is too long to start", new { reason = "command-too-long" }, cancellationToken);
+            return;
+        }
 
         // Optional working directory, so an operation can start somewhere other than where the session
         // happens to be. Absent keeps the session's cwd (every existing caller).
@@ -593,7 +600,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         // Either one stands in for the caller's cwd, which only says where the terminal was first started.
         string? cwd = WorkCwd.ForSpawn(
             ContinueOf(autoContinueAsk) is { } restartOf
-                ? Ledger?.Peek(restartOf) is { } cut ? cut.Cwd : RestartRecord?.Peek(restartOf)?.FolderInsteadOf(request.GetStringParam("cwd")) : null,
+                ? RestartRecord?.Peek(restartOf) is { } lost ? lost.FolderInsteadOf(request.GetStringParam("cwd")) : Ledger?.Peek(restartOf)?.Cwd : null,
             BesideCwd(request.GetStringParam("cwdOf")));
         if (cwd is null && request.GetStringParam("cwd") is { Length: > 0 } requestedCwd)
         {
@@ -1806,7 +1813,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             resume,
             // A pipes chat (/claude) a replace cut off: whether it comes back by itself (ShutdownLedger) — its Resume then
             // names it (continueOf) and the reply to that spawn says what to send to continue.
-            continuable = Ledger?.Wire([processId])?.GetValueOrDefault(processId),
+            continuable = Shutdown.LostWorkAnswer.For(processId, Ledger, RestartRecord),
             // A recovered /claude chat's prompt queue, kept for its restart to adopt (absent when none).
             queue = QueueWireOf(processId, live: false),
             // A /claude chat continuing in a terminal (D8), and whether it may come back now.
@@ -1879,6 +1886,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         _ => "Refused",
     };
 
+    /// <summary>The text of a command sent as base64; empty when it is not that, which types nothing but Enter at the prompt.</summary>
+    private static string DecodedText(string data)
+    {
+        try { return System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(data)); }
+        catch (FormatException) { return ""; }
+    }
+
     private async Task HandleProcessInput(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -1928,11 +1942,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         // atPrompt: a line nobody is watching go in (the phone's "Run a command"), so only at the shell's own prompt.
         var policy = InputPolicy.KeysFrom(client, device, fullTerminal);
         if (request.GetParam("atPrompt") is { ValueKind: JsonValueKind.True }) policy = policy with { Shell = ShellPromptRule.Proven };
+        // command: a whole line the user pressed a button for ("Run again"): typed only at a shell's empty prompt, else refused.
+        var command = request.GetParam("command") is { ValueKind: JsonValueKind.True };
         InputOutcome outcome;
         try
         {
-            outcome = await Input.WriteAsync(managed, InputPayload.Raw(data, turnStart) with { Typist = typist, Answers = AnswersOf(client, request) },
-                policy, caller, cancellationToken);
+            outcome = await Input.WriteAsync(managed, command ? InputPayload.Line(DecodedText(data), submit: true)
+                    : InputPayload.Raw(data, turnStart) with { Typist = typist, Answers = AnswersOf(client, request) },
+                command ? InputPolicy.CommandAtPrompt(policy) : policy, caller, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -1973,6 +1990,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 if (!request.IsNotification)
                     await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, DeviceRefusalMessage(outcome.Reason),
                         new { processId, code = outcome.Reason, reason = outcome.Reason, state = outcome.State }, cancellationToken);
+                return;
+            case InputOutcome.NoTerminal:
+                if (!request.IsNotification)
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "Not sent: the shell is not at an empty prompt.",
+                        new { processId, code = outcome.Reason, reason = outcome.Reason }, cancellationToken);
                 return;
             case InputOutcome.ProgramStopped:
                 if (request.IsNotification) return;

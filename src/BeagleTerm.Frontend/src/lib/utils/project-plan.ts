@@ -12,6 +12,7 @@ import type {
   Account, AccountsResult, AttentionItem, BacklogPlan, LikelyRange, Machine, MachinesResult, OverviewCounts, OverviewResult, PlanHost, PlannedItem,
   PieceTerminal, ProjectOverview, SourceRead, StepId, WorkFinish, WorkLate, WorkPiece, WorkStage
 } from '$lib/types/project-plan';
+import type { GoalSuggestion } from '$lib/types/project-goals';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -26,10 +27,14 @@ export interface FromHost {
 }
 
 /** A piece, and every host that knows it. `hostKey` is the one whose word about it is shown, and the one to act on. */
-export interface PlanPiece extends Omit<WorkPiece, 'terminals'>, FromHost {
+export interface PlanPiece extends Omit<WorkPiece, 'terminals' | 'suggestions'>, FromHost {
   onHosts: FromHost[];
   /** Each with the host it runs on: a piece may have terminals on several. */
   terminals: Array<PieceTerminal & FromHost>;
+  /** Each with the host it was made on, the only one that can take it. */
+  suggestions: Array<GoalSuggestion & Pick<FromHost, 'hostKey' | 'hostLabel'>>;
+  /** The host whose `goal` and `goalChoice` are shown: the user's next choice is made there. */
+  goalHost: string;
 }
 
 export interface PlanProject {
@@ -116,7 +121,7 @@ function mergePiece(same: PlanPiece[]): PlanPiece {
     issues: byId(rest.map((p) => p.issues), (x) => x.number),
     issuesMore: rest.some((p) => p.issuesMore),
     tasks: byId(rest.map((p) => p.tasks), (x) => x.id),
-    goal: chosen.goal, goalChoice: chosen.goalChoice,
+    goal: chosen.goal, goalChoice: chosen.goalChoice, goalHost: chosen.goalHost,
     suggestions: byId(rest.map((p) => p.suggestions), (x) => x.id),
     onHosts: rest.flatMap((p) => p.onHosts)
   };
@@ -132,7 +137,8 @@ export function mergePieces(lists: PlanPiece[][]): PlanPiece[] {
 
 export const piecesFrom = (pieces: WorkPiece[], h: FromHost): PlanPiece[] => {
   const tag: FromHost = { hostKey: h.hostKey, hostLabel: h.hostLabel, ...(h.old ? { old: true } : {}) };
-  return pieces.map((p) => ({ ...p, ...tag, onHosts: [tag], terminals: p.terminals.map((t) => ({ ...t, ...tag })) }));
+  const at = { hostKey: h.hostKey, hostLabel: h.hostLabel };
+  return pieces.map((p) => ({ ...p, ...tag, onHosts: [tag], goalHost: h.hostKey, terminals: p.terminals.map((t) => ({ ...t, ...tag })), suggestions: p.suggestions.map((s) => ({ ...s, ...at })) }));
 };
 
 /**
@@ -370,11 +376,12 @@ export function backlogLines(hosts: PlanHost<BacklogPlan>[]): PlanLine[] {
   return answered(hosts).map((h) => ({ ...from(h), plan: h.result }));
 }
 
-/** The hosts a question got no answer from now, and why, in words. One may still have an earlier `result`. */
-export function silentHosts(hosts: PlanHost<unknown>[]): Array<FromHost & { text: string; older: boolean; away: boolean }> {
-  return hosts.filter((h) => h.result === null || h.error !== null).map((h) => ({
-    ...from(h), older: h.unsupported, away: h.away === true, text: h.unsupported ? 'needs a newer BeagleTerm to show this' : (h.error ?? 'gave no answer')
-  }));
+/** The hosts a question got no answer from now, and why: `text` to follow the host's name, `why` a sentence of its own. One may still have an earlier `result`. */
+export function silentHosts(hosts: PlanHost<unknown>[]): Array<FromHost & { text: string; why: string; older: boolean; away: boolean }> {
+  return hosts.filter((h) => h.result === null || h.error !== null).map((h) => {
+    const text = h.unsupported ? 'needs a newer BeagleTerm to show this' : (h.error ?? 'gave no answer');
+    return { ...from(h), older: h.unsupported, away: h.away === true, text, why: !h.unsupported && h.error ? `${h.error.replace(/\.$/, '')}.` : `It ${text}.` };
+  });
 }
 
 // ---- spans and moments ---------------------------------------------------------------------------------------------
@@ -532,6 +539,7 @@ export function finishWords(piece: { finish: WorkFinish | null; stage: WorkStage
   // What it is late by starts at the same commit, so what is missing there is missing here.
   if (piece.late?.missing === 'start-not-read') return { main: 'Not read yet', basis: 'its first commit is still being read', tone: 'quiet' };
   if (piece.late?.missing === 'start-unknown') return { main: 'No basis yet', basis: 'its first commit is not known', tone: 'quiet' };
+  if (piece.late?.missing === 'merged-not-read') return { main: 'No basis yet', basis: 'no merged pull requests were read to compare with', tone: 'quiet' };
   return { main: 'No basis yet', basis: finish ? 'too few merged pull requests to compare' : null, tone: 'quiet' };
 }
 
@@ -546,7 +554,7 @@ export function lateWords(piece: Pick<WorkPiece, 'late' | 'issues'>, now: number
 }
 
 function lateBy(l: WorkLate): string | null {
-  if (l.by === 'date') return l.milestone ? `by the date of ${l.milestone}` : 'by its date';
+  if (l.by === 'date') return l.goal ? `by the day of its goal “${l.goal}”` : l.milestone ? `by the date of ${l.milestone}` : 'by its date';
   return l.by === 'usual' ? 'open longer than usual here' : null;
 }
 
@@ -572,7 +580,8 @@ export function lateDetail(piece: Pick<WorkPiece, 'late' | 'issues' | 'mergedBef
   }
   if (l.state !== 'no-basis') return null;
   if (l.missing === 'start-not-read') return { text: 'Whether it is late is not known yet: its first commit is still being read', tone: 'quiet', more: unread };
-  const why = l.missing === 'too-few-merged' ? 'fewer than 3 merged pull requests to compare with' : l.missing === 'start-unknown' ? 'its first commit is not known' : null;
+  const why = l.missing === 'too-few-merged' ? 'fewer than 3 merged pull requests to compare with' : l.missing === 'merged-not-read' ? 'no merged pull requests were read to compare with'
+    : l.missing === 'start-unknown' ? 'its first commit is not known' : null;
   return { text: `Whether it is late cannot be said yet${why ? `: ${why}` : ''}`, tone: 'quiet', more: unread };
 }
 
@@ -621,8 +630,8 @@ const readAgo = (at: number | null, now: number): Pick<PlanSource, 'state' | 'te
 export const resumesWords = (s: Pick<SourceRead, 'resumesAt'>, now: number): string | null =>
   s.resumesAt !== null && s.resumesAt > now ? `it is read again from ${whenText(s.resumesAt, now)}` : null;
 
-/** What one source came to over some projects. */
-export function sourceOf(id: string, label: string, reads: SourceRead[], now: number): PlanSource | null {
+/** What one source came to over some projects, or `of` what else it was read. */
+export function sourceOf(id: string, label: string, reads: SourceRead[], now: number, of = 'projects'): PlanSource | null {
   if (reads.length === 0) return null;
   const ok = reads.filter((r) => r.state === 'ok');
   const failed = reads.filter((r) => r.state !== null && r.state !== 'ok' && r.state !== 'reading' && !NOT_THERE.has(r.state));
@@ -632,7 +641,7 @@ export function sourceOf(id: string, label: string, reads: SourceRead[], now: nu
     const why = told.text ?? 'could not be read';
     const resumes = resumesWords(told, now);
     const last = oldest(failed);
-    const some = failed.length < reads.length ? ` (${count(failed.length)} of ${count(reads.length)} projects)` : '';
+    const some = failed.length < reads.length ? ` (${count(failed.length)} of ${count(reads.length)} ${of})` : '';
     return { id, label, state: last === null ? 'error' : 'old', text: `${why}${some}${resumes ? `, ${resumes}` : ''}${last === null ? '' : `, last read ${ageText(last, now)}`}` };
   }
   if (ok.length > 0) return { id, label, ...readAgo(oldest(ok), now) };
@@ -641,6 +650,18 @@ export function sourceOf(id: string, label: string, reads: SourceRead[], now: nu
   const why = new Set(reads.map((r) => r.text));
   const [only] = why;
   return { id, label, state: 'off', text: why.size === 1 && only ? only : 'not used' };
+}
+
+/** One host's `project.summary` as it stands now; `at`: when it was last read. */
+export interface SummaryRead { at: number | null; error: string | null; unsupported?: boolean }
+
+/** The terminals, notices and checks of a project, among its page's sources. */
+export function summarySourceOf(hosts: SummaryRead[], failed: string | null, now: number): PlanSource | null {
+  const reads = (hosts.length > 0 || !failed ? hosts : [{ at: null, error: failed }]).map((h: SummaryRead): SourceRead => {
+    const why = failed ?? h.error;
+    return { state: why === null ? 'ok' : h.unsupported ? 'not-installed' : 'error', text: why?.replace(/\.$/, '') ?? null, readAt: h.at, resumesAt: null };
+  });
+  return sourceOf('summary', 'Terminals and checks', reads, now, 'computers');
 }
 
 export interface PlanAnswers {

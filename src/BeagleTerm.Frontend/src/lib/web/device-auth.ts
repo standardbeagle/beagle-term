@@ -24,6 +24,8 @@ export interface SessionInfo {
   expiresAt: string;
   /** Whether the host takes a move of the backlog from this device. Absent on an older host: it does not. */
   mayMovePlan?: boolean;
+  /** Whether the host takes an answer to what an agent asks (`project:answerPrompt`) from this device. */
+  mayAnswerPrompt?: boolean;
 }
 
 export type SessionState = 'ok' | 'unpaired' | 'offline';

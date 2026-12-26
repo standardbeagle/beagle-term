@@ -1,7 +1,7 @@
 // e2e: linux
 import { test, expect } from '../fixtures/shared';
 import { closeDockedProcesses, leaveOneShell, resetAppState, textarea } from '../fixtures/index';
-import { addSecondProcess, contextMenuAction, dockCards, dockSidebar, emptyDock } from '../fixtures/dock';
+import { addSecondProcess, contextMenuAction, dockCards, dockSidebar, emptyDock, dockOpen } from '../fixtures/dock';
 
 /** Sorting the dock by hand: by the card, by its handle, by the keyboard, and after a reload. */
 test.describe('the order of the docked cards', () => {
@@ -43,10 +43,14 @@ test.describe('the order of the docked cards', () => {
 
     // Drag the second card by its body (not the handle) above the first: the whole card is grabbed.
     const box = async (n: number) => (await dockCards(page).nth(n).locator('.dock-name').boundingBox())!;
+    await page.keyboard.press('Home'); // the keyboard was used last before the press
     let from = await box(1);
     let to = await box(0);
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
     await page.mouse.down();
+    // A press gives the card the keyboard; with no ring, as it was the mouse.
+    await expect(dockOpen(dockCards(page).nth(1))).toBeFocused();
+    expect(await dockOpen(dockCards(page).nth(1)).evaluate((el) => el.matches(':focus-visible'))).toBe(false);
     await page.mouse.move(to.x + to.width / 2, to.y - 4, { steps: 10 });
     await expect(dockSidebar(page).locator('.sortable-item.dragging')).toHaveCount(1);
     await page.mouse.up();
@@ -68,17 +72,34 @@ test.describe('the order of the docked cards', () => {
     await expect.poll(ids).toEqual([first, second]);
 
     // Back to second-first by the keyboard below, from first-second.
-    await dockCards(page).last().focus();
+    await dockOpen(dockCards(page).last()).focus();
     await page.keyboard.press('Alt+ArrowUp');
     await expect.poll(ids).toEqual([second, first]);
 
     // Alt+Down on the focused card moves it back down; Alt+Up brings it up again.
-    await dockCards(page).first().focus();
+    await dockOpen(dockCards(page).first()).focus();
     await page.keyboard.press('Alt+ArrowDown');
     await expect.poll(ids).toEqual([first, second]);
-    await dockCards(page).last().focus();
+    await dockOpen(dockCards(page).last()).focus();
     await page.keyboard.press('Alt+ArrowUp');
     await expect.poll(ids).toEqual([second, first]);
+    await expect(dockOpen(dockCards(page).first())).toBeFocused();
+    // In a contrast theme the ring is the button's own outline: drawn inside, since the card clips what is outside it.
+    // Reached with the plain arrows: after the mouse, the browser shows no ring for a key pressed together with Alt.
+    await page.keyboard.press('ArrowDown');
+    await expect(dockOpen(dockCards(page).last())).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(dockOpen(dockCards(page).first())).toBeFocused();
+    await page.emulateMedia({ forcedColors: 'active' });
+    try {
+      expect(await dockOpen(dockCards(page).first()).evaluate((el) => {
+        const { outlineStyle, outlineWidth, outlineOffset } = getComputedStyle(el);
+        const card = el.closest<HTMLElement>('.dock-card')!;
+        return { outlineStyle, outlineWidth, outlineOffset, fills: (el as HTMLElement).offsetWidth === card.clientWidth && (el as HTMLElement).offsetHeight === card.clientHeight };
+      })).toEqual({ outlineStyle: 'solid', outlineWidth: '3px', outlineOffset: '-3px', fills: true });
+    } finally {
+      await page.emulateMedia({ forcedColors: null });
+    }
 
     await page.reload();
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 45_000 });

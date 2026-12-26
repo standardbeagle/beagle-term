@@ -70,7 +70,19 @@ public sealed record HistoryPreview
     public int FileCount { get; init; }
     public int ChangedFiles { get; init; }
     public int UntrackedFiles { get; init; }
+    /// <summary>This host can apply a result that changes no file (<see cref="GitHistoryApplyService"/>).</summary>
+    public bool CanApply { get; init; }
 }
+
+/// <summary>A commit that does not exist yet. <c>Date</c> is git's raw form; <c>From</c> are the commits it replaces.</summary>
+internal sealed record HistoryNewCommit(
+    string Tree, string Message, bool Reworded, string Author, string Email, string Date, IReadOnlyList<string> From);
+
+/// <summary>
+/// What the branch would become: <see cref="Commits"/>, oldest first, on top of <see cref="Parent"/>. Their trees are
+/// in <see cref="Objects"/>, a private folder that goes with the request.
+/// </summary>
+internal sealed record HistoryResult(string Objects, string Parent, IReadOnlyList<HistoryNewCommit> Commits);
 
 /// <summary>
 /// Works out a rebase without doing it. Every commit is merged in git's object store
@@ -102,15 +114,20 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
     };
 
     /// <param name="draftOf">The user's edits to a branch, by its name; null for a detached HEAD.</param>
-    public async Task<HistoryPreview> PreviewAsync(
-        string cwd, string? onto, CancellationToken ct = default, Func<string?, HistoryDraft>? draftOf = null)
+    public Task<HistoryPreview> PreviewAsync(
+        string cwd, string? onto, CancellationToken ct = default, Func<string?, HistoryDraft>? draftOf = null) =>
+        PreviewAsync(cwd, onto, draftOf, then: null, ct);
+
+    /// <param name="then">Gets a result without conflicts while the objects it is made of still exist.</param>
+    internal async Task<HistoryPreview> PreviewAsync(
+        string cwd, string? onto, Func<string?, HistoryDraft>? draftOf, Func<HistoryPreview, HistoryResult, Task>? then, CancellationToken ct)
     {
         var version = AnswerAs ?? ParseVersion((await Git(cwd, ct, "--version").ConfigureAwait(false)).Stdout);
         if (version is null || version < MinimumGit) return Refused(HistoryPreviewRefusal.GitTooOld);
 
         if (await Resolve(cwd, "HEAD", ct).ConfigureAwait(false) is not { } head)
             return Refused(HistoryPreviewRefusal.NoCommits);
-        var branch = await Line(cwd, ct, "symbolic-ref", "--quiet", "--short", "HEAD").ConfigureAwait(false);
+        var branch = await BranchHere(cwd, ct).ConfigureAwait(false);
 
         onto = string.IsNullOrWhiteSpace(onto) ? await DefaultBase(cwd, branch, ct).ConfigureAwait(false) : onto;
         if (onto is null || await Resolve(cwd, onto, ct).ConfigureAwait(false) is not { } ontoHash)
@@ -166,7 +183,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         if (mergeBase == ontoHash && !edited)
             return preview with { Rows = [.. commits.Select(c => Row(c, HistoryRowOutcome.Same))], Files = [] };
 
-        return await Replay(cwd, preview, commits, plan, edited, toReplay, Row, version, ct)
+        return await Replay(cwd, preview, commits, plan, edited, toReplay, Row, version, then, ct)
             .ConfigureAwait(false);
     }
 
@@ -187,7 +204,8 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
 
     private async Task<HistoryPreview> Replay(
         string cwd, HistoryPreview preview, List<Commit> commits, HistoryPlan plan, bool edited, HashSet<string> toReplay,
-        Func<Commit, string, IReadOnlyList<string>?, HistoryPreviewRow> row, Version git, CancellationToken ct)
+        Func<Commit, string, IReadOnlyList<string>?, HistoryPreviewRow> row, Version git,
+        Func<HistoryPreview, HistoryResult, Task>? then, CancellationToken ct)
     {
         var objects = await Line(cwd, ct, "rev-parse", "--path-format=absolute", "--git-path", "objects").ConfigureAwait(false);
         if (objects is null) return preview with { Refusal = HistoryPreviewRefusal.Failed };
@@ -231,6 +249,8 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             using var stream = git >= GitMergeStream.MinimumGit
                 ? new GitMergeStream(cwd, WithGitEnvironment(env), LocalTimeout) : null;
             var stopped = false;
+            var written = plan.Messages.ToDictionary(m => m.Hash, m => m.Text, StringComparer.Ordinal);
+            var made = new List<HistoryNewCommit>();
             foreach (var step in plan.Steps.Skip(kept))
             {
                 var before = tip;
@@ -260,8 +280,17 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                 }
                 // A commit that was empty to begin with is kept by git; one that became empty is left out.
                 if (!stopped && tip == before && replayed.Exists(c => !c.WasEmpty))
+                {
                     foreach (var commit in replayed)
                         outcomes[commit.Hash] = (edited ? HistoryRowOutcome.Empty : HistoryRowOutcome.AlreadyThere, null);
+                }
+                else if (replayed.Count > 0)
+                {
+                    var first = byHash[step[0]];
+                    var message = written.GetValueOrDefault(first.Hash);
+                    made.Add(new HistoryNewCommit(tip, message ?? first.Message, message is not null,
+                        first.Author, first.Email, first.Date, [.. replayed.Select(c => c.Hash)]));
+                }
             }
             if (stopped) return Done();
 
@@ -270,7 +299,11 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             if (diff.ExitCode != 0 || diff.StdoutTruncated) return preview with { Refusal = HistoryPreviewRefusal.Failed };
             var parts = diff.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
             var files = parts.Chunk(2).Where(p => p.Length == 2).Select(p => new HistoryPreviewFile(p[0], p[1])).ToList();
-            return Done() with { FileCount = files.Count, Files = [.. files.Take(MaxFiles)] };
+            var done = Done() with { FileCount = files.Count, Files = [.. files.Take(MaxFiles)] };
+            if (then is not null)
+                await then(done, new HistoryResult(
+                    folder.FullName, kept == 0 ? preview.OntoHash! : commits[kept - 1].Hash, made)).ConfigureAwait(false);
+            return done;
         }
         finally
         {
@@ -316,22 +349,33 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         return result.ExitCode == 0 ? NullIfEmpty(result.Stdout) : null;
     }
 
-    private sealed record Commit(string Hash, string Parent, string Tree, string Author, string Message, bool WasEmpty);
+    private sealed record Commit(
+        string Hash, string Parent, string Tree, string Author, string Email, string Date, string Message, bool WasEmpty);
+
+    /// <summary>
+    /// The branch HEAD is on, or null. Not git's own short name, which is <c>heads/x</c> as soon as a tag is called x too.
+    /// </summary>
+    internal async Task<string?> BranchHere(string cwd, CancellationToken ct)
+    {
+        const string heads = "refs/heads/";
+        var name = await Line(cwd, ct, "symbolic-ref", "--quiet", "HEAD").ConfigureAwait(false);
+        return name?.StartsWith(heads, StringComparison.Ordinal) == true ? name[heads.Length..] : null;
+    }
 
     private async Task<List<Commit>> Commits(string cwd, string range, CancellationToken ct)
     {
-        var log = await Git(cwd, ct, "log", "--reverse", "--topo-order", "-z", "--no-show-signature",
-            $"--format=%H{FieldSep}%P{FieldSep}%T{FieldSep}%an{FieldSep}%B", range).ConfigureAwait(false);
+        var log = await Git(cwd, ct, "log", "--reverse", "--topo-order", "-z", "--no-show-signature", "--encoding=UTF-8",
+            $"--format=%H{FieldSep}%P{FieldSep}%T{FieldSep}%an{FieldSep}%ae{FieldSep}%ad{FieldSep}%B", "--date=raw", range).ConfigureAwait(false);
         // Cut short, the last message would be half a message that the user could then edit and keep.
         if (log.StdoutTruncated) return [];
         var commits = new List<Commit>();
         string? previousTree = null;
         foreach (var record in log.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries))
         {
-            var f = record.Trim('\n').Split(FieldSep[0], 5);
-            if (f.Length != 5) continue;
+            var f = record.Trim('\n').Split(FieldSep[0], 7);
+            if (f.Length != 7) continue;
             previousTree ??= await Line(cwd, ct, "rev-parse", f[1] + "^{tree}").ConfigureAwait(false);
-            commits.Add(new Commit(f[0], f[1], f[2], f[3], f[4].TrimEnd(), WasEmpty: f[2] == previousTree));
+            commits.Add(new Commit(f[0], f[1], f[2], f[3], f[4], f[5], f[6].TrimEnd(), WasEmpty: f[2] == previousTree));
             previousTree = f[2];
         }
         return commits;
@@ -373,7 +417,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         return null;
     }
 
-    private async Task<bool> OperationInProgress(string cwd, CancellationToken ct)
+    internal async Task<bool> OperationInProgress(string cwd, CancellationToken ct)
     {
         if (await Line(cwd, ct, "rev-parse", "--absolute-git-dir").ConfigureAwait(false) is not { } gitDir) return false;
         return Directory.Exists(Path.Combine(gitDir, "rebase-merge")) || Directory.Exists(Path.Combine(gitDir, "rebase-apply"))

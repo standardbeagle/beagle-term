@@ -6,6 +6,26 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <summary>A git worktree a backlog item runs in: made from <see cref="Checkout"/> at <see cref="BaseSha"/>, on <see cref="Branch"/>.</summary>
 internal sealed record BacklogWorktree(string Path, string Branch, string BaseSha, string Checkout);
 
+/// <summary>
+/// One move of an item to another host (<c>plan:rehost</c>), and how the item was held before the first of them began.
+/// <paramref name="PlanRevision"/>: the plan its "Start now" was for. <paramref name="Edited"/>: the task was changed since this
+/// move read it, so the copy it made is of the old one. <paramref name="At"/>: when this move held it, for <see cref="Lasts"/>.
+/// </summary>
+internal sealed record BacklogMove(string By, DateTime? HeldAt, bool HeldByUser, DateTime? StartAskedAt, int PlanRevision = 0, bool Edited = false, DateTime? At = null)
+{
+    /// <summary>
+    /// So long after it held the item a move may take it out here. Each host goes by its own clock: the copy is made after the hold, so
+    /// once <see cref="BacklogArrival.Stays"/> is over on its host, no removal can still come through on this one.
+    /// </summary>
+    public static readonly TimeSpan Lasts = TimeSpan.FromSeconds(60);
+}
+
+/// <summary>The move that brought the item from another host, and when. Until <see cref="Stays"/> is over only that move takes it out again.</summary>
+internal sealed record BacklogArrival(string By, DateTime At)
+{
+    public static readonly TimeSpan Stays = BacklogMove.Lasts + TimeSpan.FromSeconds(15);
+}
+
 /// <summary>A worktree of an earlier start, with the state it was left in (<see cref="BacklogItem.WorktreeState"/>).</summary>
 internal sealed record BacklogKeptWorktree(BacklogWorktree Worktree, string State);
 
@@ -23,8 +43,9 @@ internal interface IBacklogWorktrees
     /// A new worktree of the repository <paramref name="checkout"/> is in, for the item. Null: not a git repository.
     /// <paramref name="record"/> is told which one before anything is made, so that a daemon killed meanwhile leaves none that
     /// nobody knows; when it answers false, nothing is made (<see cref="BacklogWorktreeNotRecordedException"/>).
+    /// <paramref name="at"/> is the commit it is a copy of; null: the checkout's <c>HEAD</c>.
     /// </summary>
-    Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null);
+    Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null, string? at = null);
 
     /// <summary>
     /// After the item ends: removes the worktree and its branch when nothing in it would be lost, else keeps it.
@@ -60,7 +81,7 @@ internal sealed class GitBacklogWorktrees(string prefix = "bl") : IBacklogWorktr
 
     internal static bool IsThreadBranch(string? branch) => branch?.StartsWith(ThreadPrefix + "/", StringComparison.Ordinal) == true;
 
-    public async Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null)
+    public async Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null, string? at = null)
     {
         var top = await GitAsync(checkout, ["rev-parse", "--show-toplevel"], ct).ConfigureAwait(false);
         if (top.ExitCode != 0)
@@ -71,8 +92,8 @@ internal sealed class GitBacklogWorktrees(string prefix = "bl") : IBacklogWorktr
             throw new InvalidOperationException("git cannot read the repository: " + FirstLine(top.Stderr));
         }
         var root = top.Stdout.Trim();
-        var head = await GitAsync(root, ["rev-parse", "--verify", "HEAD"], ct).ConfigureAwait(false);
-        if (head.ExitCode != 0) throw new InvalidOperationException("the repository has no commit to branch from");
+        var head = await GitAsync(root, ["rev-parse", "--verify", (at ?? "HEAD") + "^{commit}"], ct).ConfigureAwait(false);
+        if (head.ExitCode != 0) throw new InvalidOperationException(at is null ? "the repository has no commit to branch from" : "the commit its plan was checked against is not in the repository");
         var baseSha = head.Stdout.Trim();
         var shortId = itemId.StartsWith("bl_", StringComparison.Ordinal) ? itemId[3..] : itemId;
         var parent = System.IO.Path.GetDirectoryName(root.TrimEnd('/', '\\')) ?? root;

@@ -103,7 +103,7 @@ export interface WorkLate {
   milestone: string | null;
   /** By `date`: the goal whose day it is, where it is a goal's and not a milestone's. */
   goal: string | null;
-  missing: Word<'too-few-merged' | 'start-unknown' | 'start-not-read'> | null;
+  missing: Word<'too-few-merged' | 'merged-not-read' | 'start-unknown' | 'start-not-read'> | null;
   /** How long at least an agent on it waited for the user. Part of the time it has been open, and not taken off. */
   waitedMs: number | null;
   /** It closes more issues than were read: one of the others may have an earlier date. */
@@ -127,6 +127,8 @@ export interface AttentionItem {
   guess: boolean;
   noticeId: string | null;
   surfaceId: string | null;
+  /** The backlog item whose plan asks; it is answered there. */
+  itemId: string | null;
   number: number | null;
   url: string | null;
   readAt: number | null;

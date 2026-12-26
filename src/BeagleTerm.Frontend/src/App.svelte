@@ -5,7 +5,7 @@
 
 <script lang="ts">
   import { startSendRefusals } from '$lib/stores/send-refusals';
-  import { loadSettingsOverlay, loadPlanHost, loadProjectPanel } from '$lib/components/lazy-components';
+  import { loadAddWork, loadSettingsOverlay, loadPlanHost, loadProjectPanel } from '$lib/components/lazy-components';
   import { onMount, tick, flushSync, untrack } from 'svelte';
   import { closeDesktopQuestion } from '$lib/utils/desktop-menu';
   import { startProcessLook } from '$lib/stores/process-look.svelte';
@@ -106,6 +106,7 @@
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import { projectPanel } from '$lib/stores/project-summary.svelte';
+  import { addWork } from '$lib/stores/add-work.svelte';
   import { planView } from '$lib/stores/plan-view.svelte';
   import { showTerminal } from '$lib/stores/show-terminal';
   import { unplacedStore } from '$lib/stores/unplaced.svelte';
@@ -364,7 +365,7 @@
     if (centerFocus.takeDeferredDialog()) return;
     const went = await sidebarRef?.goNextNeeding();
     if (went === false && inboxStore().eligible.length === 0) {
-      notificationStore.showToast('Nothing needs you', 'Nothing is waiting on you on the desktops open here.', 'info');
+      notificationStore.showToast('Nothing needs you', 'Nothing is waiting on you.', 'info');
     }
   }
   let showDesktopOverview = $state(false);
@@ -1536,6 +1537,15 @@
       onClose={() => { showProcessPicker = false; }}
     />
   {/if}
+  {#if addWork.isOpen}
+    {#await loadAddWork() then { default: AddWork }}<AddWork />
+    {:catch}
+      <div class="add-failed" role="alert">
+        <p>The form for adding work could not be shown.</p>
+        <button type="button" data-panel-close onclick={() => addWork.close()}>Close</button>
+      </div>
+    {/await}
+  {/if}
   {#if newDesktop.asking}
     <NewDesktopPrompt defaultName={newDesktop.asking.defaultName} startsOn="Starts on this computer · ps-bash. Change it from its console."
       onDone={finishNamePrompt} />
@@ -1703,6 +1713,7 @@
 
   .desktops-row.covered { visibility: hidden; }
 
+  .add-failed { position: fixed; inset: 0; z-index: 60; display: grid; place-content: center; justify-items: center; gap: 8px; background: var(--surface-base); }
   .plan-failed { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 8px; background: var(--surface-base); }
 
   .desktops-row {
@@ -1941,6 +1952,7 @@
     border: 1px solid var(--border-color);
     border-radius: 3px;
     color: var(--fg-muted);
+    font-family: inherit;
     font-size: 0.8em;
     font-weight: 500;
     cursor: pointer;

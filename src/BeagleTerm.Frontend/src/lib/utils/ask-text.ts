@@ -14,12 +14,15 @@ export function askText(evidence: string | null | undefined): string | null {
   return evidence;
 }
 
+/** How the daemon words a terminal's wait for the answer to its own card. */
+export const ANSWER_TO = 'Waiting for your answer: ';
+
 /**
  * Whether a terminal waits for the answer to its own question `asked` (a post, a panel), and for nothing else: one row stands
  * for both. `evidence` is why the daemon says it waits, in its words (`PostRpcHandler`, `SurfaceRpcHandler`); "· 2 shells
  * running" may follow. A terminal that waits on something else keeps its own row: the question does not say it.
  */
 export function waitsForAnswerTo(evidence: string | null | undefined, asked: string): boolean {
-  const words = `Waiting for your answer: ${asked}`;
+  const words = `${ANSWER_TO}${asked}`;
   return !!evidence && (evidence === words || evidence.startsWith(`${words} \u00b7 `));
 }

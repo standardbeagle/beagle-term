@@ -30,6 +30,8 @@
     store: MobileInboxStore;
     group: ProjectGroup;
     onclose: () => void;
+    /** The tab that shows first. */
+    tab?: 'terminals' | 'messages' | 'summary';
     /** The wire, for the project's backlog ("Start agent"); absent, the tab offers no agents. */
     transport?: Pick<MobileTransport, 'request' | 'on' | 'onLink'>;
     /** The device's scopes (`agents` = Start agents). */
@@ -43,7 +45,7 @@
     onscopes?: () => void;
   }
 
-  let { store, group, onclose, transport, scopes = [], canRun = scopes.includes('terminal'), chats, approvals = null, onscopes }: Props = $props();
+  let { store, group, onclose, tab, transport, scopes = [], canRun = scopes.includes('terminal'), chats, approvals = null, onscopes }: Props = $props();
 
   // Listed while the sheet is open.
   const releaseChats = untrack(() => (chats && group.key ? chats.hold() : null));
@@ -95,7 +97,7 @@
 </script>
 
 <BottomSheet title={group.name} {onclose} testid="mobile-project-screen">
-  <SwipeTabs tabs={TABS} testid="mobile-project-tabs">
+  <SwipeTabs tabs={TABS} initial={tab} testid="mobile-project-tabs">
     {#snippet panel(id, shown)}
       {#if id === 'terminals'}
         {#each live.cards as card (card.processId)}

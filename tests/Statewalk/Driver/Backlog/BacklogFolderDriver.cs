@@ -148,7 +148,7 @@ sealed class BacklogFolderDriver : IScenarioDriver, IBacklogWorktrees
         };
     }
 
-    public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null)
+    public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null, string? at = null)
     {
         if (_plain) return Task.FromResult<BacklogWorktree?>(null);
         var planned = new BacklogWorktree(Path.Combine(_root, itemId), "bl/" + itemId, "base", checkout);
