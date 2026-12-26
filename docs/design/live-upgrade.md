@@ -493,6 +493,7 @@ how long the terminals were paused and how many requests were held.
 | Preflight (non-Linux, no pidfd, a terminal without cancellable reads, a `psremote` manager owning a terminal) | nothing has been touched; `{upgraded: false}`. The caller takes the ledger path |
 | The adopter does not start, does not say `hello`, speaks no common format | the donor deletes the socket and carries on; nothing was frozen |
 | A request under way does not finish within 5 s | nothing was frozen; the gate opens and the waiting requests are served here. Tried again when it has ended, three times in all (§5.6); then `stage: "requests"` |
+| The system gives no pidfd for a program that runs (too many open files) | thaw: without one the adopter would report the program as ended. Only "no such process" means that it has (or EINVAL, an older kernel's word for it). Tried again after 2 s, three times in all, counted together with the tries of §5.6; then `stage: "handles"`, a refusal like any other (§5.1b) |
 | A freeze times out | every frozen terminal is thawed (its read loop restarted); rollback |
 | Sending the manifest or fds fails; the adopter dies or rejects before `ready` | thaw; the adopter's copies of the fds close with it — the donor still holds every master, so no terminal sees a hangup |
 | The adopter dies after `released`, before `serving` | the donor re-binds its endpoint (`SessionServer.ReclaimEndpointAsync`), thaws every terminal and keeps serving. Bytes the adopter had read are lost (a program that redraws heals; this window is milliseconds) |
