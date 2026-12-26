@@ -1,4 +1,5 @@
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Remoting;
 using BeagleTerm.SessionServer.PtyHost;
 using BeagleTerm.SessionServer.RemoteTerminals;
@@ -96,6 +97,14 @@ internal sealed partial class SessionManagerInstance
             throw;
         }
     }
+
+    /// <summary>
+    /// A line for the other computer gets a terminal there when it is one program that needs one, and one is possible. Every other
+    /// runs in the session, which refuses what it can't run in words that say why (<see cref="ExecuteAsync"/>).
+    /// </summary>
+    private static CommandAliasResolver.PtyRoutingDecision RouteThere(PsRemote.PsRemoteChannel remote, string command) =>
+        !remote.IsWaiting && remote.TerminalBlock is null && PsRemoteTerminalPolicy.TerminalArgvFor(command) is { } argv
+            ? new(true, null, argv) : new(false, null);
 
     /// <summary>The caller holds <see cref="_processAdmission"/>.</summary>
     private void ThrowIfStopping()

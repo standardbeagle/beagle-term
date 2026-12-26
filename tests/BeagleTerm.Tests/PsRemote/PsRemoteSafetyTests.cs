@@ -57,6 +57,29 @@ public class PsRemoteSafetyTests
         Assert.Null(PsRemoteTerminalPolicy.RefusalFor(command, "srv01"));
     }
 
+    [Theory]
+    [InlineData("vim notes.txt", "vim", "notes.txt")]
+    [InlineData("vim 'my notes.txt' +12", "vim", "my notes.txt", "+12")]
+    [InlineData(@"nano C:\work\a.txt", "nano", @"C:\work\a.txt")]
+    [InlineData("pwsh -NoExit", "pwsh", "-NoExit")]
+    [InlineData("cmd /k", "cmd", "/k")]
+    public void AProgramThatNeedsATerminal_IsNamedWithItsWords(string line, params string[] argv) =>
+        Assert.Equal(argv, PsRemoteTerminalPolicy.TerminalArgvFor(line));
+
+    /// <summary>Without a shell between the line and the program, each of these would reach it as text.</summary>
+    [Theory]
+    [InlineData("vim $HOME/x")]
+    [InlineData("vim \"$HOME/x\"")]
+    [InlineData("vim (Get-Item x)")]
+    [InlineData("vim x | Out-Null")]
+    [InlineData("vim x; Get-Date")]
+    [InlineData("vim x > out.txt")]
+    [InlineData("vim x &")]
+    [InlineData("vim 'x")]
+    [InlineData("git status")]
+    [InlineData("")]
+    public void EveryOtherLine_RunsInTheSession(string line) => Assert.Null(PsRemoteTerminalPolicy.TerminalArgvFor(line));
+
     [Fact]
     public void AnExplicitTerminal_IsAlwaysRefused()
     {

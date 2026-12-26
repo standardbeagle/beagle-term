@@ -93,6 +93,26 @@ public sealed class RemoteTerminalStartTests : IAsyncLifetime
         await _holder.Running.WaitAsync(TestTimeouts.Hang);
     }
 
+    /// <summary>What the command bar asks: only a program that needs a terminal is given one, and nothing ran before.</summary>
+    [Fact]
+    public async Task ATypedLine_IsRoutedToATerminal_OnlyWhenItsProgramNeedsOne()
+    {
+        var vim = LiveUpgradeTests.Result(await _client.RequestAsync("sm.execRouted", new { sessionId = _managerId, command = @"vim C:\work\a.txt" }), "sm.execRouted");
+        Assert.Equal("pty", vim.GetProperty("route").GetString());
+        Assert.Equal(["vim", @"C:\work\a.txt"], vim.GetProperty("argv").EnumerateArray().Select(a => a.GetString()));
+        var date = LiveUpgradeTests.Result(await _client.RequestAsync("sm.execRouted", new { sessionId = _managerId, command = "hostname" }), "sm.execRouted");
+        Assert.Equal("ps", date.GetProperty("route").GetString());
+        Assert.Empty(_holder.Dialled);
+    }
+
+    /// <summary>This computer's home and variables are not put into a line for the other one.</summary>
+    [Fact]
+    public async Task AnExplicitTerminalsLine_IsNotExpandedHere()
+    {
+        var launch = LiveUpgradeTests.Result(await _client.RequestAsync("ps.resolveLaunch", new { sessionId = _managerId, command = "more ~/a.txt" }), "ps.resolveLaunch");
+        Assert.True(!launch.TryGetProperty("argv", out var argv) || argv.ValueKind == JsonValueKind.Null, launch.GetRawText());
+    }
+
     [Fact]
     public async Task WithoutACommand_TheShellOfTheEndpointIsStarted()
     {

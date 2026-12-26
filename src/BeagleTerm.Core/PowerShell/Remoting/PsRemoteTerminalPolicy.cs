@@ -1,3 +1,5 @@
+using System.Management.Automation.Language;
+
 namespace BeagleTerm.PowerShell.Remoting;
 
 /// <summary>
@@ -65,6 +67,31 @@ public static class PsRemoteTerminalPolicy
         var args = trimmed[program.Length..].Trim();
         if (args.Length > 0 && IsOneShot(name, args)) return null;
         return Refusal($"'{name}'", hostLabel, block);
+    }
+
+    /// <summary>
+    /// The program and arguments a terminal on the host is to start for <paramref name="command"/>, or null when the line runs in
+    /// the session: it needs no terminal, or it is more than one program with words to be taken as they stand. A terminal starts a
+    /// program without a shell, so a variable, a pipeline or a redirection would reach it as text.
+    /// </summary>
+    public static string[]? TerminalArgvFor(string command)
+    {
+        if (RefusalFor(command, "") is null) return null;
+        var line = Parser.ParseInput(command.Trim(), out _, out var errors);
+        if (errors.Length > 0 || line.ParamBlock is not null || line.BeginBlock is not null || line.ProcessBlock is not null
+            || line.EndBlock?.Statements is not [PipelineAst { Background: false, PipelineElements: [CommandAst { Redirections.Count: 0, InvocationOperator: TokenKind.Unknown } only] }])
+            return null;
+        var words = new List<string>();
+        foreach (var element in only.CommandElements)
+        {
+            switch (element)
+            {
+                case StringConstantExpressionAst word: words.Add(word.Value); break;
+                case ConstantExpressionAst or CommandParameterAst { Argument: null or StringConstantExpressionAst or ConstantExpressionAst }: words.Add(element.Extent.Text); break;
+                default: return null;
+            }
+        }
+        return [.. words];
     }
 
     private static bool IsOneShot(string name, string args)
