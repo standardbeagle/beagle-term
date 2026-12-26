@@ -33,12 +33,12 @@ internal sealed class LocalSocketStream : NetworkStream
         return _reader.ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
     }
 
-    /// <summary>Readable with nothing to read is the end.</summary>
+    /// <summary>Readable with nothing to read is the end. A socket that fails has ended too: the next read reports how.</summary>
     private bool EndIsThere()
     {
         try { return Socket.Poll(0, SelectMode.SelectRead) && Socket.Available == 0; }
-        catch (SocketException) { return false; } // the pending read reports it
-        catch (ObjectDisposedException) { return false; } // and this
+        catch (SocketException) { return true; }
+        catch (ObjectDisposedException) { return false; } // the pending read reports it
     }
 
     protected override void Dispose(bool disposing)

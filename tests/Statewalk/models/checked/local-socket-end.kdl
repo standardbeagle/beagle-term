@@ -10,7 +10,8 @@
 // The unprotected variant (unprotected/local-socket-end.kdl) has no look: statewalk check finds that the reader waits for
 // ever and the place stays taken.
 //
-// Not here: bytes that arrive together with the look. The read that took them returns them (LocalSocketEndTests).
+// Not here: bytes that arrive together with the look. The read that took them returns them (LocalSocketEndTests). The look can
+// then take the socket for ended although the other side is there: one read is started again, and no byte is lost.
 //
 // Checked only: LocalSocketEndTests plays the missed end with a fake clock, and leaves real sockets at the moment of the read.
 model "local-socket-end"
