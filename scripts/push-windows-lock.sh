@@ -33,6 +33,8 @@
 # overrides both (the tests use it).
 
 PUSH_LOCK_NAME="beagle-term-push-windows"
+# How the target is reached: `"${PUSH_SSH[@]}" <host> <command>`. push-windows.sh --here puts push-windows-here.sh in.
+PUSH_SSH=(ssh -o BatchMode=yes)
 PL_DIR=""; PL_KEEPER=""; PL_HOLDER=""; PL_WHO=""
 # On the target: f = the lock file. One line, for push_lock_guard.
 PL_FILE='d="${BEAGLE_PUSH_LOCK_DIR:-}"; if [ -z "$d" ]; then if [ -d /mnt/wsl ] && [ -w /mnt/wsl ]; then d=/mnt/wsl; else d="$HOME/.local/state"; fi; fi; f="$d/'"$PUSH_LOCK_NAME"'.lock"'
@@ -63,7 +65,7 @@ read -r _ || true
 REMOTE
 )
     # The holder: ssh reading the FIFO. It blocks opening the FIFO until the keeper opens its end.
-    ( exec ssh -o BatchMode=yes "$host" "bash -c $(printf '%q' "$remote")" <"$PL_DIR/in" ) >"$PL_DIR/out" 2>&1 &
+    ( exec "${PUSH_SSH[@]}" "$host" "bash -c $(printf '%q' "$remote")" <"$PL_DIR/in" ) >"$PL_DIR/out" 2>&1 &
     PL_HOLDER=$!
     # Its sleep must not hold the FIFO too, or a release would wait out the sleep.
     ( while kill -0 "$owner" 2>/dev/null; do sleep 1 >/dev/null; done ) >"$PL_DIR/in" 2>/dev/null </dev/null &

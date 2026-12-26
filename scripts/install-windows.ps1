@@ -3,11 +3,11 @@
 #   tman publish-win      # produces publish/win-x64
 #   tman install-win      # this script
 #
-# Layout matches scripts/deploy.sh (the WSL-side installer) so both paths land in the
-# same place:
+# scripts/push-windows.sh (from another machine, or inside this one's WSL: scripts/deploy.sh windows) installs
+# through this script too. It writes:
 #   %USERPROFILE%\.local\opt\beagle-term\   application directory
 #   %USERPROFILE%\.local\bin\beagle-term.cmd  launcher on PATH
-# plus a Start Menu shortcut, which the shell installer cannot create from WSL.
+# plus a Start Menu shortcut.
 #
 # The app is NOT single-file on purpose: the PowerShell SDK's PSSnapInReader needs
 # Assembly.Location, which a bundled app does not provide (AGENTS.md § PowerShell).
