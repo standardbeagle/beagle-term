@@ -1526,6 +1526,53 @@ public sealed class GitRpcHandlerTests
         finally { DeleteTree(root); }
     }
 
+    [Fact]
+    public async Task EveryHistoryRequest_IsTheUsers_ExceptTheTwoThatLook()
+    {
+        string[] looks = [GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryRestorePoints];
+        var history = GitRpcHandler.ValidatedMethods.Where(m => m.StartsWith("git.history.", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(looks.Order(), history.Where(m => !GitCapabilityMethods.IsTheUsers(m)).Order());
+
+        var handler = new GitRpcHandler(new GitService((_, _, _, _) => throw new InvalidOperationException("git must not run")));
+        foreach (var look in looks) // past the question of who asks, to what is wrong with an empty request
+        {
+            var error = (await DispatchRawAsync(handler, look, "{}", CancellationToken.None, asWindow: false)).GetProperty("error");
+            Assert.NotEqual(GitRpcHandler.NotTheUser, error.GetProperty("message").GetString());
+        }
+    }
+
+    [Theory]
+    [InlineData(GitCapabilityMethods.HistoryEdit)]
+    [InlineData(GitCapabilityMethods.HistoryGoTo)]
+    [InlineData(GitCapabilityMethods.HistoryApply)]
+    [InlineData(GitCapabilityMethods.HistoryGoBack)]
+    [InlineData(GitCapabilityMethods.HistoryForget)]
+    public async Task WhatIsTheUsers_IsRefusedToEveryoneButAWindow(string method)
+    {
+        var handler = new GitRpcHandler(new GitService((_, _, _, _) => throw new InvalidOperationException("git must not run")));
+        var terminal = "git-history-" + Guid.NewGuid().ToString("N");
+        var token = ProcessTokens.Issue(terminal);
+        try
+        {
+            // Nobody; a terminal; a terminal that says it is the window; a terminal on a connection that was one.
+            foreach (var (parameters, asWindow) in new (object, bool)[]
+                { (new { }, false), (new { callerToken = token }, false), (new { window = true, callerToken = token }, false), (new { callerToken = token }, true) })
+            {
+                var error = (await DispatchRawAsync(handler, method, JsonSerializer.Serialize(parameters), CancellationToken.None, asWindow)).GetProperty("error");
+                Assert.Equal(GitRpcHandler.NotTheUser, error.GetProperty("message").GetString());
+                Assert.Equal("not-window", error.GetProperty("data").GetProperty("reason").GetString());
+            }
+
+            // A window gets past the question of who asks, to what is wrong with an empty request.
+            foreach (var window in new object[] { new { window = true }, new { window = true, remote = true } })
+            {
+                var error = (await DispatchRawAsync(handler, method, JsonSerializer.Serialize(window), CancellationToken.None, asWindow: false)).GetProperty("error");
+                Assert.NotEqual(GitRpcHandler.NotTheUser, error.GetProperty("message").GetString());
+            }
+        }
+        finally { ProcessTokens.Revoke(terminal); }
+    }
+
     [SkippableFact]
     public async Task HistoryEdit_IsShownByThePreview_AndRefusedOnceTheDraftMoved()
     {
@@ -2172,11 +2219,12 @@ public sealed class GitRpcHandlerTests
     }
 
     private static async Task<JsonElement> DispatchRawAsync(GitRpcHandler handler, string method,
-        string? rawParameters, CancellationToken cancellationToken)
+        string? rawParameters, CancellationToken cancellationToken, bool asWindow = true)
     {
         var output = new MemoryStream();
         var writer = new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
         await using var client = new ServerClient(new StreamReader(new MemoryStream()), writer);
+        if (asWindow) client.TryDeclareWindow();
         var requestJson = rawParameters is null
             ? $"{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":{JsonSerializer.Serialize(method)}}}"
             : $"{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":{JsonSerializer.Serialize(method)},\"params\":{rawParameters}}}";

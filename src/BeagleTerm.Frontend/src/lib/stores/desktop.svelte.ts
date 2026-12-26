@@ -2931,6 +2931,8 @@ function createDesktopStore() {
     addSystemInfo: exec.addSystemInfo,
     addConnectFailed: exec.addConnectFailed,
     addSystemError: exec.addSystemError,
+    addCommandInfo: exec.addCommandInfo,
+    addCommandError: exec.addCommandError,
     updateExecutionRenderState: exec.updateExecutionRenderState,
     getExecutionRenderState: exec.getExecutionRenderState,
     createXtermSnapshot: exec.createXtermSnapshot,

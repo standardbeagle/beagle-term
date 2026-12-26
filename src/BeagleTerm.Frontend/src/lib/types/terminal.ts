@@ -282,6 +282,11 @@ export interface Execution {
   startTime: Date;
   /** When a command that waited in the queue was submitted: starting restarts `startTime` and renames the block. */
   submittedAt?: Date;
+  /**
+   * A message from the app, not a command: it collapses nothing above it and does not count towards the Earlier fold.
+   * Absent on the answer to a typed line (`/help`, an unknown command), which counts as that command.
+   */
+  notice?: true;
   /** Opened from a button or menu (Split right, Resume, Start again), not by a typed line: what is typed ahead is not for it. */
   untyped?: true;
   endTime?: Date;

@@ -498,7 +498,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
                 _dispatcher.Sender, _services.PtySessionManager, _services.SessionContextManager,
                 _ptyCoordinator.BackgroundedPtySessions),
 
-            new GitMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
+            new GitMessageHandler(_dispatcher.Sender, _services.SessionContextManager) { Window = _window },
 
             new DbMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
