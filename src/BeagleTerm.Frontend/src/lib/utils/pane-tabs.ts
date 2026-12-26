@@ -33,7 +33,9 @@ export type PaneTabRef =
   | { kind: 'cli' }
   | { kind: 'surface'; owner: string; id: string }
   | { kind: 'widget'; id: string }
-  | { kind: 'process'; id: string };
+  | { kind: 'process'; id: string }
+  | { kind: 'post'; hostKey: string; id: string }
+  | { kind: 'side'; owner: string; id: string };
 
 /** A surface's tab key: the daemon process that posted it, and its id. */
 export function surfaceTabKey(ownerProcessId: string, id: string): string {
@@ -43,6 +45,16 @@ export function surfaceTabKey(ownerProcessId: string, id: string): string {
 /** A widget panel's tab key: its id (its attachment id, stable across a reload). */
 export function widgetTabKey(id: string): string {
   return `widget:${encodeURIComponent(id)}`;
+}
+
+/** The key of a post shown as a panel of its own. It is no pane's tab: it was in the window's side panel, and goes back there. */
+export function postTabKey(hostKey: string, id: string): string {
+  return `post:${encodeURIComponent(hostKey)}:${encodeURIComponent(id)}`;
+}
+
+/** The key of a surface that is no post, taken out of the window's side panel. As `postTabKey`: no pane's tab, and it goes back there. */
+export function sideTabKey(ownerProcessId: string, id: string): string {
+  return `side:${encodeURIComponent(ownerProcessId)}:${encodeURIComponent(id)}`;
 }
 
 /** A folded process's tab key: its process id. */
@@ -75,6 +87,10 @@ export function parseTabKey(key: string): PaneTabRef | null {
     if (parts[0] === 'surface' && parts.length === 3 && parts[1] && parts[2])
       return { kind: 'surface', owner: decodeURIComponent(parts[1]), id: decodeURIComponent(parts[2]) };
     if (parts[0] === 'widget' && parts.length === 2 && parts[1]) return { kind: 'widget', id: decodeURIComponent(parts[1]) };
+    if (parts[0] === 'post' && parts.length === 3 && parts[1] && parts[2])
+      return { kind: 'post', hostKey: decodeURIComponent(parts[1]), id: decodeURIComponent(parts[2]) };
+    if (parts[0] === 'side' && parts.length === 3 && parts[1] && parts[2])
+      return { kind: 'side', owner: decodeURIComponent(parts[1]), id: decodeURIComponent(parts[2]) };
     if (parts[0] === 'process' && parts.length === 2 && parts[1]) return { kind: 'process', id: decodeURIComponent(parts[1]) };
   } catch {
     return null;

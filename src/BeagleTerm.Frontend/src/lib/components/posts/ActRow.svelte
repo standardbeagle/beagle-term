@@ -71,6 +71,11 @@
     color: var(--text-primary);
     font-weight: 600;
   }
+  @container (max-width: 420px) {
+    .acts {
+      padding-block: 4px;
+    }
+  }
   @media (pointer: coarse) {
     .acts :global(button) {
       min-height: 44px;

@@ -11,12 +11,15 @@
  * back to the page, which every build of bctl still sends.
  */
 import { loadWithRetry } from '$lib/utils/load-retry';
-import type { Component } from 'svelte';
+import type { Component, Snippet } from 'svelte';
 import type { Surface } from '$lib/stores/surfaces.svelte';
 import { INTERVIEW_APP, renderableNatively } from './interview/interview-model';
 
-/** `bare`: drawn inside a container that already says the surface's title (a popup, a post card). */
-export type SurfaceAppComponent = Component<{ surface: AppSurface; act: AppAct; bare?: boolean }>;
+/**
+ * `bare`: drawn inside a container that already says the surface's title (a popup, a post card). `onacts`: the container draws the
+ * renderer's buttons in its own row; it is given them, and null when they are gone.
+ */
+export type SurfaceAppComponent = Component<{ surface: AppSurface; act: AppAct; bare?: boolean; onacts?: (acts: Snippet | null) => void }>;
 
 /** What a renderer reads of a surface: the window's own record has it, and so does the phone's post. */
 export type AppSurface = Pick<Surface, 'id' | 'data' | 'sessionManagerId' | 'ownerProcessId'> & { state: string };

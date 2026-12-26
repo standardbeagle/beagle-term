@@ -384,7 +384,13 @@ describe('review panels in the Inbox', () => {
       .needs.map((e) => e.item.kind)).toEqual(['surface']);
   });
 
-  it("an interview's button is Answer (the popup); its row still opens its terminal", () => {
+  it('one that is a post is put away as the post', () => {
+    const notice = { windowKey: 'w', noticeId: 'n1' };
+    expect(buildInbox(sources({ reviews: [review({ notice })] })).needs[0].clear).toEqual({ act: 'read-notice', ...notice });
+    expect(buildInbox(sources({ reviews: [review()] })).needs[0].clear).toBeUndefined();
+  });
+
+  it("an interview's button is Answer (the panel); its row still opens its terminal", () => {
     const [row] = buildInbox(sources({ reviews: [review({ interview: true, title: 'Questions' })] })).needs;
     expect(row.act).toEqual({ act: 'answer-interview', ownerProcessId: 'dp-1', surfaceId: 'plan' });
     expect(row.open).toEqual({ act: 'open-review', ref, ownerProcessId: 'dp-1', surfaceId: 'plan' });

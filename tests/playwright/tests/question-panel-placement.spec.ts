@@ -1,17 +1,17 @@
 // e2e: linux
 /**
- * The question panel sits beside the desktop's tiles when there is room, and above them at full width when the window
- * is narrow or portrait (`utils/notice-placement.ts`, NoticeFrame). One real terminal posts two questions with bctl and
+ * The question panel sits beside the desktop's tiles when there is room, and is a sheet over them when the window is
+ * narrow, never a strip above a terminal (`utils/notice-placement.ts`, NoticeFrame). One real terminal posts two questions with bctl and
  * waits for the answers; the window is resized across the boundary while the first is being answered.
  *
- *   1. Beside: choose, half-type an answer, make the window narrow. Above: the choice, the text, the caret and focus are
+ *   1. Beside: choose, half-type an answer, make the window narrow. As a sheet: the choice, the text, the caret and focus are
  *      still there, the terminal is the same one and was resized once.
  *   2. One sweep of the window's width down and up moves the panel once each way.
- *   3. The handle, above and beside, by keyboard and pointer; a window made wide during a drag moves the panel at its end.
- *   4. Answer the first above and the second beside: both reach the terminal, which still takes typing.
+ *   3. The handle, by keyboard and pointer; a window made narrow during a drag moves the panel at its end.
+ *   4. Answer the first in the sheet and the second beside: both reach the terminal, which still takes typing.
  *   5. A very small window: the question can be read and answered.
- *   6. A tall panel the terminal's program opens is a tab of its pane: under the question both it and the terminal keep
- *      their room, the terminal loses no rows, and going between the tabs does not resize it.
+ *   6. A tall panel the terminal's program opens is a tab of its pane: beside the question both it and the terminal
+ *      keep their room, the terminal loses no rows, and going between the tabs does not resize it.
  *
  * Screenshots of each size are saved in the test's output directory. bctl is built from source (question-advance.spec.ts).
  */
@@ -22,13 +22,13 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
-import { clearQuestions } from '../fixtures/questions';
+import { clearQuestions, openFromMarker } from '../fixtures/questions';
 
 const active = '.desktop-content:not(.hidden)';
 const cliDir = resolve(__dirname, '../../../tools/bctl');
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 const processRows = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
-const panelOf = (page: Page) => page.locator(`${active} [data-testid="notice-column"]`);
+const panelOf = (page: Page) => page.locator(`[data-testid="notice-column"]`);
 
 type XtermHost = HTMLElement & {
   __beagleXterm?: {
@@ -59,7 +59,7 @@ async function box(of: Locator) {
   return (await of.boundingBox())!;
 }
 
-test.describe('the question panel beside the terminals, or above them', () => {
+test.describe('the question panel beside the terminals, or over them', () => {
   test.setTimeout(240_000);
   test.afterEach(async () => {
     await closeAllSessions().catch(() => {});
@@ -96,7 +96,7 @@ test.describe('the question panel beside the terminals, or above them', () => {
     await expect.poll(async () => (await terminalNow(term)).text, { timeout: 60_000, message: 'the questions never went out' }).toContain(`asked-${token}`);
 
     // ---- beside ------------------------------------------------------------------------------------------------
-    await page.locator(active).getByTestId('post-marker').first().click();
+    await openFromMarker(page, page.locator(active).getByTestId('post-marker').first());
     const panel = panelOf(page);
     const tiles = page.locator(`${active} .desktop-main`);
     const card = panel.getByTestId('post-card');
@@ -112,13 +112,9 @@ test.describe('the question panel beside the terminals, or above them', () => {
       expect(Math.abs(p.height - t.height)).toBeLessThanOrEqual(1);
       expect(t.width, 'the tiles have no usable width').toBeGreaterThanOrEqual(540);
     };
-    const above = async () => {
-      const [p, t] = [await box(panel), await box(tiles)];
-      expect(p.y + p.height, 'the panel is not above the tiles').toBeLessThanOrEqual(t.y + 1);
-      expect(Math.abs(p.width - t.width), 'the panel is not as wide as the tiles').toBeLessThanOrEqual(1);
-      // A question's share (notice-placement.ts); in a low window up to 420 px, as long as the tiles keep 180.
-      const area = p.height + t.height;
-      expect(p.height).toBeLessThanOrEqual(Math.max(260, area * 0.6, Math.min(420, area - 180)) + 1);
+    const over = async () => {
+      const [p, t] = [await box(panel), await box(page.getByTestId('notice-frame'))];
+      expect([p.x, p.y, p.width, p.height].map(Math.round), 'the sheet does not cover the area').toEqual([t.x, t.y, t.width, t.height].map(Math.round));
     };
     await beside();
     await expect(send).toBeInViewport({ ratio: 1 });
@@ -140,12 +136,12 @@ test.describe('the question panel beside the terminals, or above them', () => {
     });
     await reply.evaluate((el) => ((el as HTMLElement & { __marked?: boolean }).__marked = true));
 
-    // ---- above -------------------------------------------------------------------------------------------------
+    // ---- a sheet -------------------------------------------------------------------------------------------------
     const wideCols = (await terminalNow(term)).cols;
     await page.setViewportSize({ width: 700, height: 900 });
-    await expect(panel).toHaveAttribute('data-placement', 'top');
-    await expect(handle).toHaveAttribute('aria-orientation', 'horizontal');
-    await above();
+    await expect(panel).toHaveAttribute('data-placement', 'sheet');
+    await expect(handle).toBeHidden();
+    await over();
     await expect(send).toBeInViewport({ ratio: 1 });
     expect(await focused(page)).toBe('post-reply');
     await expect(reply).toBeInViewport({ ratio: 1 });
@@ -159,12 +155,11 @@ test.describe('the question panel beside the terminals, or above them', () => {
     const moved = await terminalNow(term);
     expect(moved.resizes, 'one switch is one resize of the terminal').toBe(1);
     expect(moved.text).toContain(`asked-${token}`);
-    await shoot('700x900-top');
-    await page.setViewportSize({ width: 1000, height: 1400 });
-    await expect(panel).toHaveAttribute('data-placement', 'top');
+    await shoot('700x900-sheet');
+    await page.setViewportSize({ width: 1200, height: 1500 });
+    await expect(panel, 'a high window is no reason to leave the side').toHaveAttribute('data-placement', 'side');
     await page.waitForTimeout(400);
-    await above();
-    await shoot('1000x1400-top');
+    await shoot('1200x1500-side');
 
     // ---- the boundary, once each way -----------------------------------------------------------------------------
     const sweep = async (from: number, to: number, step: number) => {
@@ -178,30 +173,11 @@ test.describe('the question panel beside the terminals, or above them', () => {
       }
       return seen;
     };
-    expect(await sweep(900, 1600, 10)).toEqual(['top', 'side']);
+    expect(await sweep(700, 1600, 10)).toEqual(['sheet', 'side']);
     await beside();
-    expect(await sweep(1600, 900, -10)).toEqual(['side', 'top']);
+    expect(await sweep(1600, 700, -10)).toEqual(['side', 'sheet']);
 
-    // ---- the handle, above -----------------------------------------------------------------------------------------
-    const height = async () => Math.round((await box(panel)).height);
-    let was = await height();
-    await handle.focus();
-    await page.keyboard.press('ArrowUp');
-    expect(await height()).toBe(was - 16);
-    await page.keyboard.press('ArrowDown');
-    expect(await height()).toBe(was);
-    was = await height();
-    let grip = await box(handle);
-    await page.mouse.move(grip.x + grip.width / 2, grip.y + 2);
-    await page.mouse.down();
-    await page.mouse.move(grip.x + grip.width / 2 + 60, grip.y + 2 + 70, { steps: 6 });
-    await page.mouse.up();
-    expect(Math.abs((await height()) - (was + 70))).toBeLessThanOrEqual(2);
-    await expect(send).toBeInViewport({ ratio: 1 });
-    await handle.dblclick();
-    expect(await height(), 'a double click did not fit it to its content again').toBe(was);
-
-    // ---- and beside; a window that shrinks during a drag moves the panel at its end --------------------------------
+    // ---- the handle; a window that shrinks during a drag moves the panel at its end --------------------------------
     await page.setViewportSize({ width: 1600, height: 900 });
     await expect(panel).toHaveAttribute('data-placement', 'side');
     const width = async () => Math.round((await box(panel)).width);
@@ -211,7 +187,7 @@ test.describe('the question panel beside the terminals, or above them', () => {
     expect(await width()).toBe(wide + 16);
     await page.keyboard.press('ArrowRight');
     expect(await width()).toBe(wide);
-    grip = await box(handle);
+    const grip = await box(handle);
     await page.mouse.move(grip.x + 3, grip.y + 300);
     await page.mouse.down();
     await page.mouse.move(grip.x + 3 - 40, grip.y + 300, { steps: 4 });
@@ -220,28 +196,31 @@ test.describe('the question panel beside the terminals, or above them', () => {
     await page.waitForTimeout(300);
     await expect(panel, 'the panel moved under the pointer').toHaveAttribute('data-placement', 'side');
     await page.mouse.up();
-    await expect(panel).toHaveAttribute('data-placement', 'top');
+    await expect(panel).toHaveAttribute('data-placement', 'sheet');
 
-    // ---- answered above, then beside -------------------------------------------------------------------------------
+    // ---- answered in the sheet, then beside -------------------------------------------------------------------------------
     await expect(reply).toHaveValue('because of speed');
     await send.click();
-    await expect.poll(async () => (await terminalNow(term)).text.replace(/\n/g, ''), { timeout: 20_000, message: 'the answer given above never reached the terminal' })
+    await expect.poll(async () => (await terminalNow(term)).text.replace(/\n/g, ''), { timeout: 20_000, message: 'the answer given in the sheet never reached the terminal' })
       .toContain(`answer-${token}=b|because of speed`);
     await expect(card).toContainText(`Which store for two ${token}?`);
     await page.setViewportSize({ width: 1600, height: 900 });
     await expect(panel).toHaveAttribute('data-placement', 'side');
+    // Given back to its content: the chosen width would stay for every window after this one.
+    await handle.dblclick();
+    await expect.poll(width).toBe(wide);
     // The recommended option is the one chosen to begin with; the other one is the user's.
     await expect(card.locator('button[data-option="a"]')).toHaveAttribute('aria-pressed', 'true');
     await card.locator('button[data-option="b"]').click();
 
     // ---- a very small window, and back --------------------------------------------------------------------------------
     await page.setViewportSize({ width: 560, height: 440 });
-    await expect(panel).toHaveAttribute('data-placement', 'top');
+    await expect(panel).toHaveAttribute('data-placement', 'sheet');
     await expect(send).toBeInViewport({ ratio: 1 });
     const title = card.locator('.title');
     await title.scrollIntoViewIfNeeded();
     await expect(title).toBeInViewport({ ratio: 1 });
-    await shoot('560x440-top');
+    await shoot('560x440-sheet');
     await page.setViewportSize({ width: 1600, height: 900 });
     await expect(panel).toHaveAttribute('data-placement', 'side');
     await expect(card.locator('button[data-option="b"]'), 'the choice was lost on the way').toHaveAttribute('aria-pressed', 'true');
@@ -264,7 +243,7 @@ test.describe('the question panel beside the terminals, or above them', () => {
     await page.keyboard.type(`${ask('three')} | Out-Null; Write-Host 'asked3-${token}'`);
     await page.keyboard.press('Enter');
     await expect.poll(async () => (await terminalNow(term)).text, { timeout: 30_000 }).toContain(`asked3-${token}`);
-    await page.locator(active).getByTestId('post-marker').first().click();
+    await openFromMarker(page, page.locator(active).getByTestId('post-marker').first());
     await expect(card).toContainText(`Which store for three ${token}?`, { timeout: 15_000 });
     await term.click();
     const untabbed = await terminalNow(term);
@@ -295,10 +274,10 @@ test.describe('the question panel beside the terminals, or above them', () => {
       expect({ rows: now.rows, resizes: now.resizes }, `the terminal was resized by its tab (${when})`)
         .toEqual({ rows: behind.rows, resizes: behind.resizes });
     }
-    await page.setViewportSize({ width: 700, height: 900 });
-    await expect(panel).toHaveAttribute('data-placement', 'top');
+    await page.setViewportSize({ width: 1100, height: 900 });
+    await expect(panel).toHaveAttribute('data-placement', 'side');
     await page.waitForTimeout(400);
-    await shoot('700x900-top-with-panel-tab');
+    await shoot('1100x900-with-panel-tab');
     /** How much of `of` is inside the tiles' area, and how far it hangs out below it. */
     const roomOf = async (of: Locator) => {
       const [room, shown] = [await box(tiles), await box(of)];
@@ -311,7 +290,7 @@ test.describe('the question panel beside the terminals, or above them', () => {
     await tab('cli').locator('.glyph.own').click();
     await expect(tab('cli')).toHaveAttribute('aria-selected', 'true');
     await expect(steps).toHaveCount(0);
-    await shoot('700x900-top-terminal-tab');
+    await shoot('1100x900-terminal-tab');
     expect((await roomOf(term)).height, 'the panel left the terminal no room').toBeGreaterThan(160);
     await term.click();
     await page.keyboard.type(`& ${psQuote(bc)} notice withdraw --key ${token}-three`);

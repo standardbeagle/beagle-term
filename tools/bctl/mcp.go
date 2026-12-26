@@ -117,7 +117,9 @@ const mcpInstructions = "You run inside BeagleTerm; the user often is not watchi
 	"never a question left in your reply, whether \"shall I?\", \"which one?\" or a list of open questions (a card has buttons, is counted and reaches the phone; " +
 	"prefer it to AskUserQuestion, which only this terminal shows); finished, blocked or needs-you -> notice_post (shows in the Inbox, on the phone, as attention); " +
 	"a report, plan, table, test results, chart or progress -> surface_post / surface_update, note_pin, surface_ask to get it approved; " +
-	"a dev server, page or OAuth flow -> ui {domain:\"browser\"} (ports forwarded); a file or diff to look at -> ui {domain:\"editor\"} " +
+	"a report or design page you wrote as HTML -> html_file on notice_post, surface_post or interview_ask (shown in the panel with its " +
+	"pictures and questions, on the phone too), never the viewer, a browser or a server of your own; " +
+	"a running web app or OAuth flow -> ui {domain:\"browser\"} (ports forwarded); a source file or diff to look at -> ui {domain:\"editor\"} " +
 	"(ui {domain:\"help\"} lists editors, viewers, panels, chats, dock); long work -> run_command, then events_watch (pass back lastId as " +
 	"since_id) or operation_wait, checks_get for failures; another agent -> process_list, message_send (mailbox; never type into its " +
 	"prompt), message_read with wait_seconds; a credential -> secret_list, run_command secrets; helpers -> terminal_split or tmux panes. " +

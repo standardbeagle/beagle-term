@@ -27,12 +27,12 @@ export function processRef(pane: { desktopId: string; processId: string; executi
 export type NeedsYouItem =
   | { kind: 'post'; key: string; since: number; post: { from: { processId?: string | null } } }
   | { kind: 'surface'; key: string; since: number; surface: { ownerProcessId: string } }
-  | { kind: 'request' | 'thread'; key: string; since: number; entry: { act?: unknown; open?: unknown } }
-  | { kind: 'listed'; key: string; since: number; item: { owner: { processId: string } | null } };
+  | { kind: 'request' | 'thread'; key: string; since: number; entry: { act?: unknown; open?: unknown; item?: unknown } }
+  | { kind: 'listed'; key: string; since: number; item: { owner: { processId: string } | null; noticeId?: string | null; surfaceId?: string | null } };
 
 /**
  * The tile a question is asked on (Decision 6: the count's click goes there), or null when it is asked by no tile on an
- * open desktop (a credential question, a post from a terminal not shown here) — that one opens in the queue instead.
+ * open desktop (a credential question, a post from a terminal not shown here) — that one opens in the panel, with no terminal beside it.
  * `locate` is the window's map from a daemon process id to the pane that shows it.
  */
 export function needsYouTarget(
@@ -50,6 +50,22 @@ export function needsYouTarget(
   const act = (q.entry.act ?? q.entry.open) as { act?: string; ref?: NeedsYouRef | null } | undefined;
   if (!act || !act.ref) return null;
   return act.act === 'open' || act.act === 'go-terminal' || act.act === 'answer-in-chat' || act.act === 'open-review' ? act.ref : null;
+}
+
+/** Whether `q` is a terminal's own row (it waits, or ended its turn on a question) and the terminal is `daemonProcessId`. */
+export function isRowOf(
+  q: NeedsYouItem,
+  daemonProcessId: string,
+  locate: (daemonProcessId: string) => { desktopId: string; processId: string; executionId?: string } | undefined
+): boolean {
+  if (q.kind === 'listed') return !q.item.noticeId && !q.item.surfaceId && q.item.owner?.processId === daemonProcessId;
+  if (q.kind !== 'thread') return false;
+  const named = (q.entry.item as { daemonProcessId?: string } | undefined)?.daemonProcessId;
+  if (named) return named === daemonProcessId;
+  const at = needsYouTarget(q, locate);
+  const pane = locate(daemonProcessId);
+  return at?.to === 'process' && !!pane && at.desktopId === pane.desktopId && at.processId === pane.processId
+    && (!at.executionId || !pane.executionId || at.executionId === pane.executionId);
 }
 
 /**

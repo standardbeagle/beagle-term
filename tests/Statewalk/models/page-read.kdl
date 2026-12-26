@@ -1,0 +1,149 @@
+// A page the user reads in the panel, with the question it asks (PageUploads, PostStore.PageOf, page.read; docs/features/surfaces.md,
+// Pages). It is larger than one request, so its agent sends it in parts and then posts it, and a window reads it in parts, on
+// the connection everything else uses. Anything can happen between two parts: the agent replaces the page, the user answers
+// or dismisses the question on another device, the agent's connection ends, the daemon starts again.
+//
+// The window asks for the parts of one page by that page's SHA-256. A part of a page that has been replaced is refused, and the
+// window reads the page that stands there now.
+//
+// Safety: a window never draws a page put together from two (`one-page-in-one-read`), and a question's page can be read for as
+// long as the question is kept, answered and dismissed ones too (`a-question-keeps-its-page`).
+// Without the first protection (variant `unprotected`: the parts are asked for by post) statewalk check finds a mixed page:
+// the first part of one, the rest of the other. Without the second (variant `dropped`: the page goes when its question
+// closes) it finds the closed question whose page is gone.
+//
+// Driven: post.post with a page sent in parts, and page.read as the window sends it, over one posts.db.
+// Not modelled: the panel's own state (open, closed, where the reader is), which the page's tests drive.
+model "page-read"
+fixture "a-report-in-parts"
+
+actor "user" role="user"
+actor "claude" role="asker"
+actor "host" role="host"
+
+machine "Daemon" {
+    state "Serving" initial=#true terminal=#true observe="the daemon answers"
+    instance "daemon"
+
+    action "restart" environment=#true description="the daemon dies and starts again over its files: what was being sent is gone, what was posted is read back" {
+        move from="Serving" to="Serving"
+        roles "host"
+        effect machine="Upload" from="Half" to="None"
+        effect machine="Upload" from="Whole" to="None"
+    }
+}
+
+machine "Upload" {
+    state "None" initial=#true terminal=#true observe="the daemon knows no such upload"
+    state "Half" observe="page.part takes the next part"
+    state "Whole" observe="page.part has said done, and no post has used it"
+    instance "upload"
+
+    action "begin" environment=#true description="page.begin {bytes, sha256}, and the first part" {
+        move from="None" to="Half"
+        roles "asker"
+        requires "question in (Unasked, Open)" bound=#true
+    }
+    action "finish" environment=#true description="the last part: the page is what its SHA-256 says" {
+        move from="Half" to="Whole"
+        roles "asker"
+    }
+    action "connectionEnds" environment=#true description="the connection that sends the page ends" {
+        move from="Half" to="None"
+        move from="Whole" to="None"
+        roles "host"
+    }
+}
+
+machine "Page" {
+    state "None" initial=#true terminal=#true observe="post.list has no such post"
+    state "First" terminal=#true observe="post.get names the first page, and page.read gives it whole"
+    state "Second" terminal=#true observe="post.get names the second page, and page.read gives it whole"
+    instance "page"
+
+    action "post" environment=#true description="post.post {key, page: the upload, question}" {
+        move from="None" to="First"
+        roles "asker"
+        requires "upload is Whole and question is Unasked" bound=#true
+        effect instance="upload" from="Whole" to="None"
+        effect instance="question" from="Unasked" to="Open"
+    }
+    action "replace" environment=#true description="the same key again with another page, while the question is open" {
+        move from="First" to="Second"
+        roles "asker"
+        requires "upload is Whole and question is Open" bound=#true
+        effect instance="upload" from="Whole" to="None"
+        effect instance="read" from="PartOfFirst" to="Stale"
+    }
+}
+
+machine "Question" {
+    state "Unasked" initial=#true terminal=#true observe="no post"
+    state "Open" terminal=#true observe="post.get: open"
+    state "Answered" terminal=#true observe="post.get: answered"
+    state "Dismissed" terminal=#true observe="post.get: dismissed"
+    instance "question"
+
+    action "answer" environment=#true description="post.answer, from any of the user's devices" {
+        move from="Open" to="Answered"
+        roles "user"
+    }
+    action "dismiss" environment=#true description="post.dismiss" {
+        move from="Open" to="Dismissed"
+        roles "user"
+    }
+}
+
+machine "Read" {
+    state "Idle" initial=#true terminal=#true observe="the window has not opened the page"
+    state "PartOfFirst" observe="it has the first part of the first page"
+    state "PartOfSecond" observe="it has the first part of the second page"
+    state "Stale" observe="it has the first part of a page that has been replaced"
+    state "Refused" observe="it was told that page is gone; it has nothing of it to draw"
+    state "First" terminal=#true observe="it has the first page, whole"
+    state "Second" terminal=#true observe="it has the second page, whole"
+    state "Mixed" terminal=#true observe="it has parts of two pages, put together as one"
+    instance "read"
+
+    action "open" environment=#true description="the window reads post.get, and the first part" {
+        move from="Idle" to="PartOfFirst"
+        roles "user"
+        requires "page is First" bound=#true
+    }
+    action "openSecond" environment=#true description="the same once the page has been replaced, also after a refusal" {
+        move from="Idle" to="PartOfSecond"
+        move from="Refused" to="PartOfSecond"
+        roles "user"
+        requires "page is Second" bound=#true
+    }
+    action "rest" environment=#true description="page.read {hash, offset} until it has every part" {
+        move from="PartOfFirst" to="First"
+        move from="PartOfSecond" to="Second"
+        roles "user"
+    }
+    action "restOfReplaced" environment=#true description="the same for a page that has been replaced: refused" {
+        move from="Stale" to="Refused"
+        roles "user"
+    }
+}
+
+invariant "one-page-in-one-read" "count(Read, Mixed) == 0"
+invariant "a-question-keeps-its-page" "not (question is Unasked) => not (page is None)"
+
+variant "unprotected" expect="one-page-in-one-read" description="the parts are asked for by post, so the rest comes from what stands there" {
+    change "Read.restOfReplaced" {
+        description "the same for a page that has been replaced: the rest of the other one"
+    }
+    change "Read.restOfReplaced" "move" from="Stale" to="Mixed"
+}
+
+variant "dropped" expect="a-question-keeps-its-page" description="a page goes when its question closes" {
+    add "Question.answer" {
+        effect instance="page" from="First" to="None"
+        effect instance="page" from="Second" to="None"
+    }
+    add "Question.dismiss" {
+        effect instance="page" from="First" to="None"
+        effect instance="page" from="Second" to="None"
+    }
+}

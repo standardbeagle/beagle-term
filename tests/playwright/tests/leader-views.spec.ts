@@ -161,7 +161,7 @@ test.describe('the views, from the leader', () => {
     await runLeader(page, 'inbox', 'inbox:open');
     await expect.poll(selected).not.toBeNull();
     await runLeader(page, 'inbox', 'inbox:answer');
-    const panel = page.locator('.desktop-content:not(.hidden) [data-testid="notice-column"]');
+    const panel = page.locator('[data-testid="notice-column"]');
     await expect(panel).toContainText(token, { timeout: 15_000 });
     await shot(page, 'inbox-answer');
     await clearQuestions(page);

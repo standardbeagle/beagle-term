@@ -826,19 +826,21 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>
     /// The question in <paramref name="thread"/> is no longer the user's to answer — answered or submitted, pressed,
     /// dismissed, withdrawn or closed (<see cref="Posts.AnswerDelivery"/>, at the moment it records that): every wait
-    /// on it stops counting now, whether or not its long-poll has returned yet.
+    /// on it stops counting now, whether or not its long-poll has returned yet. The windows and the phone hear it with the
+    /// answer, not at the next tick: until then they would list the terminal as still waiting, beside the answered question.
     /// </summary>
     internal void SettleUserWait(string thread)
     {
+        bool settled;
         lock (_activityLock)
         {
             var now = StatusClock.GetUtcNow().UtcDateTime;
             var open = UserWaitLocked(now).Open;
-            _userWaits.RemoveAll(w => w.Thread == thread);
-            _handedWaits.RemoveAll(h => h.Wait.Thread == thread);
-            if (_userWaitLapsed?.Wait.Thread == thread) _userWaitLapsed = null;
+            settled = _userWaits.RemoveAll(w => w.Thread == thread) + _handedWaits.RemoveAll(h => h.Wait.Thread == thread) > 0;
+            if (_userWaitLapsed?.Wait.Thread == thread) (_userWaitLapsed, settled) = (null, true);
             CountStatementLocked(now, questionOver: open);
         }
+        if (settled) NudgeActivity();
     }
 
     /// <summary>The activity evidence of a read-only terminal whose feeder has ended.</summary>

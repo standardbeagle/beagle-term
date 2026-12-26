@@ -116,6 +116,7 @@
   import ReviewsSection from './ReviewsSection.svelte';
   import ProjectNotices from './ProjectNotices.svelte';
   import { notices } from '$lib/stores/posts.svelte';
+  import { isUnconfirmed } from '$lib/stores/given-list.svelte';
   import { runLineSources } from '$lib/stores/run-line-sources.svelte';
   import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
   import { planView } from '$lib/stores/plan-view.svelte';
@@ -374,7 +375,7 @@
       items.push({ label: 'New session here', action: () => void newSessionHere({ key: r.key, pin }) });
       if (r.registry[0]) {
         const entry = r.registry[0];
-        items.push({ label: 'Pin project', action: () => void projectRegistry.setPinned(entry, true).then((refused) => { if (refused) railStore.say(`Couldn't pin: ${refused}.`); }) });
+        items.push({ label: 'Pin project', action: () => void projectRegistry.setPinned(entry, true).then((refused) => { if (refused) railStore.say(`${isUnconfirmed(refused) ? 'Pin not confirmed' : "Couldn't pin"}: ${refused}.`); }) });
       }
       if (r.originUrl) items.push({ label: 'Copy remote URL', action: () => copy(r.originUrl!) });
       if (pin?.path) items.push({ label: 'Copy path', action: () => copy(pin.path) });

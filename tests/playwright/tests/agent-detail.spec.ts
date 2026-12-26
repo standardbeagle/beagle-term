@@ -1,7 +1,7 @@
 // e2e: windows: local shell or ConPTY terminal
 /**
- * The agent detail view: an agent's terminal fills what is left of its pane, under a top carousel of what the
- * agent posted for the user, one card at a time.
+ * The agent detail view: an agent's terminal fills what is left of its pane, under the notes its program pinned, one card at a
+ * time. What it asks the user is in the window's one panel, and above the terminal is only a marker that opens it there.
  *
  * The agent is a fake: a real program named `claude` (claude.cmd on Windows, a shell script elsewhere), so the
  * daemon names it an agent from what it spawned (`process.activity {agent}`), exactly as for the real CLI. Started
@@ -10,9 +10,9 @@
  * (BEAGLE_PROCESS_TOKEN): two pinned notes, a panel, and a question.
  *
  *   1. The panel is a tab of the pane, in front, and no card (model pane-tabs). The carousel over it holds the
- *      other three: "1 / 3", the question first; next / prev move it.
+ *      two notes: "1 / 2"; next / prev move it. The question is on screen once: in the window's panel.
  *   2. The terminal reaches the bottom of its pane (no empty area under it), and gets more rows when the window grows.
- *   3. Answering the question in the carousel takes it out ("1 / 2").
+ *   3. Answering the question in the panel takes the marker away; the notes stay.
  *   4. Collapsing leaves a strip; the collapse survives a reload (the desktop's daemon keeps it).
  *
  * Screenshots go to `test-results/agent-detail-shots/` at the repository root.
@@ -24,6 +24,7 @@ import { mkdirSync, mkdtempSync, writeFileSync, chmodSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, runCommand, isWindows } from '../fixtures';
+import { pickOption } from '../fixtures/questions';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -65,7 +66,7 @@ function writeFakeAgent(dir: string, bc: string, token: string): string {
 test.describe('agent detail view', () => {
   test.setTimeout(300_000);
 
-  test('the agent fills its pane under a carousel of its notices, answerable in place, collapse kept across a reload',
+  test('the agent fills its pane under its pinned notes, its question is in the panel only, collapse kept across a reload',
     async ({ page }, testInfo) => {
       mkdirSync(SHOTS, { recursive: true });
       const token = randomUUID().slice(0, 8);
@@ -86,34 +87,38 @@ test.describe('agent detail view', () => {
       await page.goto('/?auto-session');
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 
+      const panel = page.getByTestId('notice-column');
       try {
         await runCommand(page, `Set-Location -LiteralPath '${dir.replace(/'/g, "''")}'`);
         // Forward slashes: a command line is read bash-style, and a backslash there is an escape.
         await runCommand(page, `/x ${agent.replace(/\\/g, '/')}`);
 
-        // ---- 1. the panel takes the pane; the carousel over it: three cards, the question first -----
+        // ---- 1. the panel takes the pane; the carousel over it: the two notes, and the question once -----
         await expect(carousel(page), 'no carousel above the agent').toBeVisible({ timeout: 45_000 });
-        await expect(count(page)).toHaveText('1 / 3', { timeout: 30_000 });
+        await expect(count(page)).toHaveText('1 / 2', { timeout: 30_000 });
         await expect(carousel(page)).toHaveAttribute('aria-roledescription', 'carousel');
-        await expect(slide(page)).toHaveAttribute('aria-label', new RegExp(`^1 of 3: Pick a database ${token}`));
-        // The question is answerable in the card: a notice's options, or — bctl asks a plain question through
+        await expect(slide(page)).toHaveAttribute('aria-label', new RegExp(`^1 of 2: Second note ${token}`));
+        const marker = page.locator(`${active} [data-testid="post-marker"]:visible`);
+        await expect(marker, 'not one button, in the title bar').toHaveAccessibleName(/^Asks you something: /, { timeout: 30_000 });
+        await expect(carousel(page).getByTestId('post-marker')).toHaveCount(0);
+        // The question is answerable in the panel: a notice's options, or — bctl asks a plain question through
         // the terminal's Program Question Protocol where the host has it — a round's.
-        const answerable = slide(page).locator('[data-testid="post-question"], [data-testid="post-round"]');
-        await expect(answerable).toBeVisible();
+        const question = page.locator('[data-testid="post-question"], [data-testid="post-round"]');
+        await expect(panel.locator('[data-testid="post-question"], [data-testid="post-round"]')).toBeVisible({ timeout: 15_000 });
+        await expect(question, 'the question is on screen twice').toHaveCount(1);
         const tab = (kind: 'cli' | 'surface') => page.locator(`${active} [data-testid="pane-tab"][data-tab-kind="${kind}"]`);
         await expect(tab('surface'), 'the panel is not a tab of the agent\'s pane').toHaveCount(1);
         await expect(tab('surface')).toContainText(`Scorecard ${token}`);
         await expect(tab('surface')).toHaveAttribute('aria-selected', 'true');
         await expect(page.locator(`${active} [data-testid="pane-panel-view"]`)).toContainText(`score-${token}`);
-        await shoot('after-carousel-question');
+        await shoot('after-question-in-panel');
 
         await carousel(page).getByTestId('agent-carousel-next').click();
-        await expect(count(page)).toHaveText('2 / 3');
-        await expect(slide(page)).toHaveAttribute('data-kind', 'surface');
-        await expect(slide(page)).toContainText(`Second note ${token}`);
+        await expect(count(page)).toHaveText('2 / 2');
+        await expect(slide(page)).toContainText(`Note ${token}`);
         await shoot('after-carousel-note');
         await carousel(page).getByTestId('agent-carousel-prev').click();
-        await expect(count(page)).toHaveText('1 / 3');
+        await expect(count(page)).toHaveText('1 / 2');
 
         // ---- 2. the terminal fills the rest of the pane, and grows with the window -------------------
         // Behind the panel until its tab is chosen; the reload below finds it still chosen.
@@ -136,11 +141,10 @@ test.describe('agent detail view', () => {
         // Moving between cards does not resize the terminal (a resize redraws the agent's whole screen): the
         // carousel keeps its tallest card's height.
         await carousel(page).getByTestId('agent-carousel-next').click();
-        await carousel(page).getByTestId('agent-carousel-next').click();
         await page.waitForTimeout(800);
         expect(await xtermRows(page), 'switching cards resized the terminal').toBe(rowsBefore);
         await carousel(page).getByTestId('agent-carousel-next').click();
-        await expect(count(page)).toHaveText('1 / 3');
+        await expect(count(page)).toHaveText('1 / 2');
         await page.setViewportSize({ width: 1400, height: 1020 });
         await expect.poll(() => xtermRows(page), { timeout: 15_000, message: 'the terminal did not refit to the taller window' })
           .toBeGreaterThan(rowsBefore + 3);
@@ -148,20 +152,20 @@ test.describe('agent detail view', () => {
         const rowsTall = await xtermRows(page);
         await shoot('after-stretched-tall');
 
-        // ---- 3. answering the question takes it out --------------------------------------------------
+        // ---- 3. answering the question takes the marker away -----------------------------------------
         // A notice starts from its recommendation (Postgres); a round is answered by choosing it.
-        const roundOption = slide(page).locator('[data-testid="post-round-option"][data-option="pg"]');
-        if (await roundOption.count()) await roundOption.click();
-        const send = slide(page).locator('[data-testid="post-round-send"], [data-testid="post-send"]');
+        const roundOption = panel.locator('[data-testid="post-round-option"][data-option="pg"]');
+        if (await roundOption.count()) await pickOption(roundOption);
+        const send = panel.locator('[data-testid="post-round-send"], [data-testid="post-send"]');
         await expect(send).toBeEnabled({ timeout: 10_000 });
         await send.click();
-        await expect(count(page), 'the answered question is still in the carousel').toHaveText('1 / 2', { timeout: 15_000 });
-        await expect(carousel(page)).not.toContainText(`Pick a database ${token}`);
+        await expect(marker, 'the answered question still marks its terminal').toHaveCount(0, { timeout: 15_000 });
+        await expect(count(page)).toHaveText('1 / 2');
 
         // ---- 4. collapse, kept across a reload -------------------------------------------------------
         await carousel(page).getByTestId('agent-carousel-collapse').click();
         await expect(carousel(page)).toHaveAttribute('data-collapsed', '');
-        await expect(carousel(page).getByTestId('agent-carousel-strip-text')).toHaveText('2 notices');
+        await expect(carousel(page).getByTestId('agent-carousel-strip-text')).toHaveText('2 pinned notes');
         await expect.poll(gap, { timeout: 10_000 }).toBeLessThanOrEqual(2);
         // The terminal takes the height the carousel gave back.
         await expect.poll(() => xtermRows(page), { timeout: 15_000, message: 'the terminal did not grow into the collapsed carousel' })
