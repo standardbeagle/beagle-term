@@ -39,6 +39,10 @@ describe('followPageLink', () => {
     ]);
   });
 
+  it('says nothing when the user is asked elsewhere what to do with it', async () => {
+    await expect(followPageLink(link('http://localhost:5173/'), async () => false, true)).resolves.toBeNull();
+  });
+
   it('opens nothing without an act of the user', async () => {
     await expect(followPageLink(link('https://example.com/'), origin, false)).resolves.toMatchObject({ opened: false, why: expect.any(String) });
     expect(openPage).not.toHaveBeenCalled();

@@ -79,6 +79,13 @@ public sealed class NeedsYouTests
         Assert.Equal(("question", ""), Decide([Note(kind: "action", title: "Which plan?")]));
         Assert.Equal(("question", ""), Decide([Note(title: "Shall I merge #12?")]));
         Assert.Equal(("question", ""), Decide([Note(title: "The plan", demand: "decide")]));
+        // Seen is not answered; put away is.
+        foreach (var asked in new[] { Note(title: "Shall I merge #12?"), Note(title: "The plan", demand: "decide") })
+        {
+            Assert.Equal(("question", ""), Decide([asked with { ReadAt = Now }]));
+            Assert.Equal(("", ""), Decide([asked with { ReadAt = Now, ClearedAt = Now }]));
+            Assert.Equal(("", ""), Decide([asked with { ReadAt = Now, Resolved = new PostResolved(InboxRule.Answered, Now) }]));
+        }
         Assert.Equal(("", "notice"), Decide([Note(title: "No disk left", demand: "blocked")]));
         Assert.Equal(("decision", ""), Decide([Note(kind: "action", title: "Built", actions: [Button]) with { Body = "All green.\nShip it now?\n" }]));
         Assert.Equal(("", ""), Decide([Note(kind: "action", title: "Which plan?") with { Answer = new PostAnswer(null, [], "the first", null, "window", Now) }]));

@@ -190,7 +190,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
 
     /// <summary>
     /// The user answered a surface (pressed one of its event actions): its owner terminal's id. What
-    /// <see cref="InboxFollow.Acted"/> hears — answering an agent's question here is answering the agent.
+    /// <see cref="InboxFollow.Answered"/> hears — answering an agent's question here is answering the agent.
     /// A consent question is not the asker's: it is not reported.
     /// </summary>
     internal Action<string>? Answered

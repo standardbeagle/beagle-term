@@ -301,7 +301,7 @@ internal sealed partial class PostRpcHandler
             return Because("withdrawn", "The agent took this question back");
         if (post.State == Post.Dismissed || (post.Asks && post.DismissedAt is not null))
             return Because("dismissed", $"Already dismissed {ClientKinds.Where(on)}", on);
-        if (post.Resolved is { } r && (post.Asks || r.Reason == InboxRule.PosterGoneReason))
+        if (post.Resolved is { } r && (post.Asks || InboxRule.IsToAnswer(post) || r.Reason == InboxRule.PosterGoneReason))
             return r.Reason switch
             {
                 InboxRule.Answered => Because("answered", $"Already answered {(on is null ? "in its terminal" : ClientKinds.Where(on))}", on),

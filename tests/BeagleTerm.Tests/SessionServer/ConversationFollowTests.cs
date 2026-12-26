@@ -303,10 +303,10 @@ public sealed partial class ConversationFollowTests : IDisposable
     {
         var rig = Daemon();
         await StartAsync(rig, "old", "--session-id", Uuid);
-        // Read, it is closed, and nothing of it waits for the agent: only the reply box is left.
+        // Put away, nothing of it waits for the agent: only the reply box is left.
         var post = Result(await rig.CallAsync(rig.Posts, P("old"), "notice.post", new { kind = "update", title = "Shall I go on?", scope = "host" }))
             .GetProperty("post").GetProperty("id").GetString()!;
-        Result(await rig.CallAsync(rig.Posts, null, "post.read", new { ids = new[] { post } }));
+        Result(await rig.CallAsync(rig.Posts, null, "post.read", new { ids = new[] { post }, clear = true }));
         bool? shown = null;
         rig.Posts.Store.Changed = p => { if (p.Id == post) shown = rig.Posts.Store.IsReplyable(p); };
         rig.Follow.LetGo = rig.Posts.Store.PosterGone;
@@ -315,6 +315,22 @@ public sealed partial class ConversationFollowTests : IDisposable
         Assert.False(rig.Follow.AwaitsResume(P("old")));
         Assert.False(rig.Posts.Store.IsReplyable(rig.Posts.Store.Get(post)!));
         Assert.False(shown);
+    }
+
+    /// <summary>Reading a question an update asked in words does not answer it: it waits for the agent to resume, as any question does.</summary>
+    [Fact]
+    public async Task AQuestionInWordsOfAnEndedAgent_ReadButNotAnswered_StillTakesAReply()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var post = Result(await rig.CallAsync(rig.Posts, P("old"), "notice.post", new { kind = "update", title = "Shall I go on?", scope = "host" }))
+            .GetProperty("post").GetProperty("id").GetString()!;
+        Result(await rig.CallAsync(rig.Posts, null, "post.read", new { ids = new[] { post } }));
+        rig.Follow.LetGo = rig.Posts.Store.PosterGone;
+        await rig.EndAsync(P("old"));
+
+        Assert.True(rig.Follow.AwaitsResume(P("old")));
+        Assert.True(rig.Posts.Store.IsReplyable(rig.Posts.Store.Get(post)!));
     }
 
     public enum Replied { Resumed, Gone, Running, Heard }

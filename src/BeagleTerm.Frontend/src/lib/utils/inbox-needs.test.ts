@@ -281,6 +281,16 @@ describe('a message', () => {
     expect(ours('upgraded', { demand: 'ambient' })).toBe(false);
   });
 
+  it('that asks in plain words stays when it is opened, with a reply box or without, until it is put away', () => {
+    for (const over of [{ answerable: true }, { answerable: false }]) {
+      const asked = post('n1', { question: null, kind: 'update', title: 'Shall I merge it?', ...over });
+      const opened = asRead(asked, iso(AT));
+      expect([opened.cleared, asksUser(opened), isCurrent(opened)]).toEqual([false, true, true]);
+      expect(asRead(opened, iso(AT), true).cleared).toBe(true);
+    }
+    expect(asRead(post('n2', { question: null, kind: 'update', title: 'Merged it', answerable: false }), iso(AT)).cleared).toBe(true);
+  });
+
   it('about a broken add-on stays when it is opened, until it is put away or taken back', () => {
     const own = (key: string, over: Partial<Post> = {}) => post('n', { question: null, answerable: false, kind: 'update', key: `beagleterm.server.${key}`, category: 'beagleterm.server', demand: 'outcome', ...over });
     expect(asRead(own('addon.state.x'), iso(AT)).cleared).toBe(false);
