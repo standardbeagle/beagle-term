@@ -83,11 +83,18 @@ public sealed class PolicyRunspaceTests : IDisposable
             string.Join("; ", _errors));
         // PowerShell's own cd and job commands, not ours.
         Assert.True(await RunAsync(host, "cd $HOME; Get-Job"), string.Join("; ", _errors));
-        Assert.NotEmpty(SessionCommandAliasesOf(host));
     }
 
-    private static IReadOnlyCollection<string> SessionCommandAliasesOf(PowerShellHost host) =>
-        [.. SessionCommandAliases.Read(host.GetRunspace()).PowerShell.Keys];
+    [Theory]
+    [InlineData(SystemEnforcementMode.None)]
+    [InlineData(SystemEnforcementMode.Enforce)]
+    public async Task TheSessionsAliases_AreRead_WithAndWithoutAPolicy(SystemEnforcementMode mode)
+    {
+        Policy(mode);
+        using var host = new PowerShellHost("aliases", noPsBashProfile: true);
+        Assert.True(await RunAsync(host, "Set-Alias -Name gx -Value git"), string.Join("; ", _errors));
+        Assert.Equal("git", SessionCommandAliases.Read(host.GetRunspace()).PowerShell["gx"]);
+    }
 
     [Theory]
     [InlineData("Add-Type -TypeDefinition 'public class BeaglePolicyProbe { }'")]
