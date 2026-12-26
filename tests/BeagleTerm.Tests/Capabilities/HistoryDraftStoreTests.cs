@@ -53,6 +53,49 @@ public sealed class HistoryDraftStoreTests : IDisposable
     }
 
     [Fact]
+    public void AnAnswersText_IsKeptOnce_AndGoesWithTheLastVersionThatHasIt()
+    {
+        static HistoryVersion With(params string[] texts) => new("x", new HistoryPlan([["one"]], [], null,
+            [.. texts.Select((t, i) => new HistoryAnswer($"f{i}", null, "1", "2", HistoryAnswer.Written, t))]));
+        const string odd = "\uFEFFé\r\nno end";
+        long version;
+        using (var store = new HistoryDraftStore(File, _time))
+        {
+            version = store.Edit("/r", "f", 0, With(odd)).Draft.Version;
+            version = store.Edit("/r", "f", version, With(odd, "two")).Draft.Version;
+        }
+        using (var again = new HistoryDraftStore(File, _time))
+        {
+            Assert.Equal([odd, "two"], again.Get("/r", "f").Plan!.Answers.Select(a => a.Text));
+            Assert.Equal(2, Texts());
+            again.Forget("/r", "f", version);
+            Assert.Equal(0, Texts());
+        }
+
+        long Texts()
+        {
+            using var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={File};Pooling=False");
+            db.Open();
+            using var command = db.CreateCommand();
+            command.CommandText = "SELECT count(*) FROM draft_texts";
+            return (long)command.ExecuteScalar()!;
+        }
+    }
+
+    [Fact]
+    public void WithTooMuchText_TheOldestVersionsGo_AndTheLatestStays()
+    {
+        using var store = new HistoryDraftStore(null, _time);
+        long version = 0;
+        foreach (var c in "abc")
+            version = store.Edit("/r", "f", version, new HistoryVersion($"{c}", new HistoryPlan([["one"]], [], null,
+                [new HistoryAnswer("f", null, "1", "2", HistoryAnswer.Written, new string(c, HistoryDraftStore.MaxTexts / 2))]))).Draft.Version;
+
+        Assert.Equal(["b", "c"], store.Get("/r", "f").State.Versions);
+        Assert.Equal('c', store.Get("/r", "f").Plan!.Answers[0].Text![0]);
+    }
+
+    [Fact]
     public void AnEditOnAnOlderState_IsRefused_AndTheDraftStays()
     {
         using var store = new HistoryDraftStore(File, _time);

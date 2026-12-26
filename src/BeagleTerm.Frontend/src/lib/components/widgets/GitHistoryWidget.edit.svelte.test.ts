@@ -45,7 +45,7 @@ async function waitFor(cond: () => boolean, what: string, ms = HANG_MS) {
 }
 
 const [A, B, C] = ['a', 'b', 'c'].map((x) => x.repeat(40));
-interface Version { name: string; steps: string[][]; dropped: string[]; messages?: { hash: string; text: string }[] }
+interface Version { name: string; steps: string[][]; dropped: string[]; messages?: { hash: string; text: string }[]; answers?: Record<string, unknown>[] }
 
 /** A host that keeps drafts as the real one does: an edit on an older state is refused. */
 function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort list'], [C, 'Explain it']]) {
@@ -63,6 +63,8 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     message: undefined as string | undefined,
     unfinished: null as Record<string, unknown> | null,
     earlier: commits,
+    /** A conflict in the second commit, until the draft has an answer to it. */
+    question: null as Record<string, unknown> | null,
     failNext: false,
     /** Hold every answer until `go`. */
     hold() { const gate = new Promise<void>((r) => { release = r; }); h.gate = gate; },
@@ -72,11 +74,15 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     draft: () => ({ version: state.version, at: state.at, versions: state.versions.map((v) => v.name), gone: 0 }),
     preview() {
       const now: Omit<Version, 'name'> = state.at ? state.versions[state.at - 1] : { steps: commits.map(([hash]) => [hash]), dropped: [] };
+      const given = now.answers?.find((a) => a.path === h.question?.path);
       return {
+        answers: now.answers,
         branch: 'feature', onto: 'main', mergeBase: '0'.repeat(40), newOnBase: 1, commitCount: commits.length, files: [], fileCount: h.files,
         head: h.head, ontoHash: 'base', canApply: h.canApply, unfinished: h.unfinished,
-        rows: commits.map(([hash, subject]) => ({
+        rows: commits.map(([hash, subject], i) => ({
           hash, subject, message: `${subject}\n\nWhy.`, author: 'A', outcome: now.dropped.includes(hash) ? 'dropped' : 'replayed', conflictFiles: [], branches: [], onRemote: false,
+          ...(i !== 1 || !h.question ? {} : given ? { answered: [given], ...(given.take === 'below' ? { outcome: 'already-there' } : {}) }
+            : { outcome: 'conflict', conflictFiles: [h.question.path], questions: [h.question] }),
         })),
         steps: now.steps, messages: now.messages, draft: h.draft(),
       };
@@ -100,7 +106,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
         return { ok: true, value: { branch: 'feature', before, after: h.head, restorePoint: `refs/${before}`, commitsBefore, commitsAfter: commits.length } };
       }
       const accepted = p.version === state.version;
-      if (accepted && method === 'git:historyEdit') h.save({ name: p.name, steps: p.steps, dropped: p.dropped, messages: p.messages });
+      if (accepted && method === 'git:historyEdit') h.save({ name: p.name, steps: p.steps, dropped: p.dropped, messages: p.messages, answers: p.answers });
       else if (accepted) { state.at = p.at; state.version++; }
       return { ok: true, value: { accepted, draft: h.draft() } };
     },
@@ -579,5 +585,119 @@ describe('Apply in GitHistoryWidget', () => {
     button('Cancel').click();
     await tick();
     expect(applyButton().disabled).toBe(false);
+  });
+});
+
+describe('answering a conflict', () => {
+  const question = {
+    path: 'src/list.ts', base: A, belowHash: B, commitHash: C, canAnswer: true,
+    merged: `top\n<<<<<<< ${A}\nmain\n=======\nmine\n>>>>>>> ${B}\nend\n`,
+  };
+  const area = () => host!.querySelector<HTMLTextAreaElement>('.question textarea')!;
+  const open = async (q: Record<string, unknown> = question) => {
+    const h = fakeHost();
+    h.question = q;
+    render(h);
+    after()[1].click();
+    await waitFor(() => !!host!.querySelector('.question'), 'the question');
+    return h;
+  };
+  const uses = () => [...host!.querySelectorAll<HTMLButtonElement>('.place button')];
+
+  it('chooses nothing by itself, and saves once every place is settled', async () => {
+    const h = await open();
+    expect(host!.textContent).toContain('From your commit “Sort list”');
+    expect(host!.textContent).toContain('Choose the commit to answer it');
+    expect(button('Save answer').disabled).toBe(true);
+    expect(h.calls).toEqual([]);
+    uses()[1].click();
+    await tick();
+    expect(area().value).toBe('top\nmine\nend\n');
+    expect(document.activeElement).toBe(area());
+    button('Start again').click();
+    await tick();
+    expect(uses()).toHaveLength(2);
+    uses()[1].click();
+    await tick();
+    expect(h.calls).toEqual([]);
+    button('Save answer').click();
+    await settled();
+    expect(h.state.versions.at(-1)).toMatchObject({
+      name: 'Answered: list.ts', answers: [{ path: 'src/list.ts', base: A, belowHash: B, commitHash: C, take: 'text', text: 'top\nmine\nend\n' }],
+    });
+    expect(after()[1].textContent).toContain('with your answer');
+    expect((document.activeElement as HTMLElement).dataset.hash).toBe(B);
+    expect(host!.querySelector('.question')).toBeNull();
+    button('Ask again').click();
+    await settled();
+    expect(host!.querySelector('.question')).not.toBeNull();
+  });
+
+  it('can ask again about a commit that the answer left nothing of', async () => {
+    await open();
+    button('Whole file as already in the result').click();
+    await settled();
+    expect(after()).toHaveLength(2);
+    expect(host!.textContent).toContain('nothing left of it after your answer, left out');
+    expect(host!.textContent).not.toContain('already in main');
+    button('Ask again').click();
+    await settled();
+    expect(host!.querySelector('.question')).not.toBeNull();
+  });
+
+  it('keeps the answers through another edit', async () => {
+    const h = await open();
+    button('Whole file from your commit').click();
+    await settled();
+    after()[0].focus();
+    press('j', { altKey: true, code: 'KeyJ' });
+    await settled();
+    expect(h.state.versions.at(-1)!.answers).toMatchObject([{ take: 'commit', text: null }]);
+  });
+
+  it('keeps what was typed while another commit is looked at', async () => {
+    await open();
+    area().value = 'half done';
+    area().dispatchEvent(new Event('input', { bubbles: true }));
+    after()[0].click();
+    await waitFor(() => !host!.querySelector('.question'), 'the other commit');
+    after()[1].click();
+    await waitFor(() => !!host!.querySelector('.question'), 'the question');
+    expect(area().value).toBe('half done');
+  });
+
+  it('undoes one choice at a time, and never what was typed', async () => {
+    const h = await open();
+    const undo = () => press('z', { ctrlKey: true });
+    uses()[0].click();
+    await tick();
+    undo();
+    await tick();
+    expect(uses()).toHaveLength(2);
+    area().value = 'a long answer';
+    area().dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    button('Save answer').focus();
+    undo();
+    await tick();
+    expect(area().value).toBe('a long answer');
+    button('Start again').click();
+    await tick();
+    undo();
+    await tick();
+    expect(area().value).toBe('a long answer');
+    expect(h.calls).toEqual([]);
+  });
+
+  it('offers whole sides only for a deleted file, and nothing where one file is not the whole question', async () => {
+    await open({ ...question, commitHash: null, merged: null });
+    expect(area()).toBeNull();
+    expect(button('Delete the file, as your commit does')).toBeTruthy();
+    await unmount(mounted!);
+    mounted = null;
+    host!.remove();
+    await open({ ...question, canAnswer: false });
+    expect(host!.querySelectorAll('.question button')).toHaveLength(0);
+    expect(host!.textContent).toContain('cannot be answered here yet');
   });
 });
