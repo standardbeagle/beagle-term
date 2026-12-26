@@ -346,6 +346,21 @@ and disable ask them on a card (60 s) and fail with "The user did not allow this
 your terminal first, add `--about "what it does"`, and do not ask again after a no. Never put a key on the command line;
 name a stored one with `--secret NAME`. `bctl addon list --all` lists everything hooked up on the host.
 
+## Services: a program of your work that should stay on
+
+An agent that loops, a dev server or a worker that must come back after a crash, a server restart or a reboot is a service:
+
+    bctl service add <name> [--restart always|on-failure|never] [--cwd <dir>] -- <command> [args]
+    bctl service list                                   # state, rule, terminal, last error
+    bctl service stop|start|restart|remove <name>
+
+MCP: `service_add`, `service_list`, `service_control`. The server never runs two copies, waits longer before each restart,
+and stops one that crashes three times in ten minutes, with one notice. `never` is one run each time it is started: use it
+for what must not run twice. A stop stays a stop until someone starts it again, so never start one the user stopped
+without asking. add, remove, stop and start ask the user, as for add-ons; restart does not. When something else already
+restarts the program, declare it with `--outside` and run `bctl service attach <name>` in its terminal: BeagleTerm then
+only shows it.
+
 ## Shutdown alerts: the session server is about to stop or be replaced
 
 Replacing or stopping a session server (the window's Replace now, `tman stop-daemon`, `--stop-local`, a redeploy) ends
