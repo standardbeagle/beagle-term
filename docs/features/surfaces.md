@@ -464,6 +464,16 @@ The window shows "not saved" for it rather than losing it silently.
   dismissing, withdrawing and "Mark read" end it. A wait on it goes on, and says `snoozedUntil` each time it is asked
   again. Model [`snoozed-comes-back`](../states/snoozed-comes-back.md).
 
+  **What only the user can do at a place outside BeagleTerm**, while others wait for it (a release to approve on GitHub, a
+  sign-in, a permission), stands above everything until it is done: one line of the window's Action bar, and under the
+  phone's header (`posts/ErrandBar.svelte`). It says what waits and since when, with one button to the place; several are
+  one line with their count, which opens the list. It is an ordinary post with an address (`bctl notice post --errand URL
+  [--until TIME]`, `Post.Errand`), counted once under Needs you. Reading, "Mark all read", dismissing and the end of its
+  terminal leave it (`PostStore.ErrandWaits`); only Snooze takes it off for a while. The daemon reads once a minute how a
+  GitHub run stands, with the user's own `gh`, and takes the line down when its approval was given (a run with several takes one post for each); it never approves
+  anything. Where it cannot tell, the line has "It's done". One that failed or whose time is up says so until it is
+  dismissed. Model [`errand-stands`](../states/errand-stands.md).
+
   An interview is never drawn in a pane. The strip (terminal pane and /claude chat), the process's dock card and the
   Inbox carry a button (`InterviewChip`: "Questions · round 2 · 3 to answer" in the needs-you accent, "Sent — waiting
   for the agent", "the agent is working", "summary to confirm"), and each opens it in the panel with the keyboard;
