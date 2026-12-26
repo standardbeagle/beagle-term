@@ -762,7 +762,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     }
 
     /// <inheritdoc cref="ISessionBridgeManager.CancelPendingReplace"/>
-    public bool CancelPendingReplace(string connectionKey)
+    public bool CancelPendingReplace(string connectionKey, string? planId = null)
     {
         if (IsDisposed || string.IsNullOrEmpty(connectionKey)) return false;
         // Every manager is asked: a host that is away is this one's when it reconnects it, or had an upgrade waiting there.
@@ -780,7 +780,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         // refused once more, and looks again soon: ReplaceFlows.RetryAfterEnd).
         Flows.Cancel(connectionKey);
         // The daemon's plan goes too, whoever started it (a wait this GUI lost on a restart is still the daemon's).
-        if (attached is not null) TellServerIsKept(connectionKey, attached, late: false);
+        if (attached is not null) TellServerIsKept(connectionKey, attached, late: false, planId);
         else if (away) TellNextConnection(connectionKey);
         return waited || away || attached is not null;
     }
@@ -794,13 +794,14 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
 
     /// <summary>Ends the plan to replace this server and offers the server again. One that cannot be reached is told on the next connection.</summary>
     /// <param name="late">Chosen before this connection: only a replace is ended, not a stop that somebody asked for since.</param>
-    private void TellServerIsKept(string key, TConn attached, bool late) => _ = Task.Run(async () =>
+    /// <param name="shownPlan">The plan the user was shown when they chose, if they were.</param>
+    private void TellServerIsKept(string key, TConn attached, bool late, string? shownPlan = null) => _ = Task.Run(async () =>
     {
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             await ShutdownNegotiation.KeepServerAsync((m, a, t) => attached.SendRequestAsync(m, a, t),
-                _ownPlans.TryGetValue(key, out var plan) ? plan : null, late, timeout.Token).ConfigureAwait(false);
+                _ownPlans.TryGetValue(key, out var plan) ? plan : null, late, timeout.Token, shownPlan).ConfigureAwait(false);
             if (plan is not null) _ownPlans.TryRemove(new KeyValuePair<string, string>(key, plan));
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
