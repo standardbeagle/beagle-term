@@ -136,6 +136,28 @@ public sealed class GitHistoryApplyService : GitServiceBase
                 : HistoryApplyRefusal.NothingToApply)) with { Branch = preview.Branch };
     }
 
+    /// <summary>
+    /// Finishes or takes back an Apply that died halfway, and says what became of it. Null when there was none. Asked before
+    /// each preview, so the result on screen is worked out from what is really there.
+    /// </summary>
+    public async Task<HistoryRecoveryNote?> RecoverAsync(string cwd, CancellationToken ct = default)
+    {
+        if (!WorksHere) return null;
+        var r = await _files.RecoverAsync(cwd, ct).ConfigureAwait(false);
+        var outcome = r.Outcome switch
+        {
+            HistoryRecovery.Nothing => null,
+            HistoryRecovery.Busy => "busy",
+            HistoryRecovery.WentBack => "went-back",
+            HistoryRecovery.Finished => "finished",
+            HistoryRecovery.FinishedIndexLeft => "finished-index-left",
+            HistoryRecovery.RefsRefused => "refs-refused",
+            HistoryRecovery.WorktreeBroken => "worktree-broken",
+            _ => "asks",
+        };
+        return outcome is null ? null : new(outcome, r.Detail, r.Kept, r.Branch);
+    }
+
     private static string? Changed(HistoryPreview now, HistorySeen seen) =>
         now.Head is not null && now.Head != seen.Head ? HistoryApplyRefusal.BranchMoved
         : now.OntoHash is not null && now.OntoHash != seen.OntoHash ? HistoryApplyRefusal.BaseMoved

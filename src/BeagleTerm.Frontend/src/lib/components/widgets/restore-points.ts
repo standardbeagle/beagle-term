@@ -15,6 +15,8 @@ export interface RestorePoint {
   leaving: number | null;
   /** git cannot read the commit. */
   broken: boolean;
+  /** The folder on the host with copies of files that were put away, or null. */
+  kept: string | null;
 }
 
 export interface RestorePoints {
@@ -37,7 +39,7 @@ export function parseRestorePoints(reply: unknown): RestorePoints | null {
       name: p.name as string, branch: p.branch as string, hash: p.hash as string,
       subject: text(p.subject) ?? '', made: text(p.made),
       onlyHere: typeof p.onlyHere === 'number' ? p.onlyHere : null, sameFiles: p.sameFiles === true,
-      leaving: typeof p.leaving === 'number' ? p.leaving : null, broken: p.broken === true,
+      leaving: typeof p.leaving === 'number' ? p.leaving : null, broken: p.broken === true, kept: text(p.kept),
     }));
   return {
     branch: text(r.branch), head: text(r.head), canGoBack: r.canGoBack === true, inProgress: r.inProgress === true,
@@ -76,6 +78,11 @@ export function goBackRefusalText(refusal: string): string {
 }
 
 export function keptText(point: RestorePoint): string {
+  const files = point.kept ? 'copies of files kept' : '';
+  return [commitsText(point), files].filter(Boolean).join(', ');
+}
+
+function commitsText(point: RestorePoint): string {
   if (point.onlyHere === null) return '';
   return point.onlyHere > 0 ? `${count(point.onlyHere, 'commit')} on no branch or tag here` : 'also on a branch or tag here';
 }

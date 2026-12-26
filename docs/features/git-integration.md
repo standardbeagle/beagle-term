@@ -215,6 +215,10 @@ change is touched. **Where it started** leaves out the changes of the new base, 
 - A commit with text or a date that git would change on the way is not rewritten: Apply says so and does nothing.
 - Other branches on the commits that are replaced stay where they are.
 
+An Apply that is cut off, for example by a crash, is finished or undone the next time you open or refresh the rebase
+preview on that repository, and the preview says which. Copies of files that could not go back are kept in
+`.git/beagle-kept`; the **Restore points** tab shows which restore point they belong to.
+
 Apply is grey, with the reason beside it, when files would change, when there is a conflict, or when you are not on a
 branch. It works on Linux hosts, WSL and SSH included. On Windows and macOS use `git rebase` for now.
 

@@ -13,6 +13,7 @@
   import { DraftEditor } from './history-draft.svelte';
   import { actionForKey, editAll, foldAllInto, leads, moveAllAfter, reword, short, type Action, type Edit } from './history-edit';
   import HistoryApply from './HistoryApply.svelte';
+  import HistoryRecovered from './HistoryRecovered.svelte';
   import HistoryFind from './HistoryFind.svelte';
   import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import {
@@ -574,6 +575,7 @@
     </div>
   {/if}
 
+  <HistoryRecovered {preview} />
   {#if !preview}
     <div class="empty">Working out the result…</div>
   {:else if preview.refusal}

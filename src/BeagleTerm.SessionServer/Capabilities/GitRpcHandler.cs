@@ -34,6 +34,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private readonly GitRestorePointService _restorePoints;
     private readonly TaskWorktreeRegistry _taskWorktrees;
     private readonly HistoryDraftStore _drafts;
+    /// <summary>What recovery did, by folder, until a preview has told it.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, HistoryRecoveryNote> _recovered = new(StringComparer.Ordinal);
     private readonly Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> _writeFile;
     private readonly Func<string, CancellationToken, Task<GitCwdAuthority?>> _authorizeCwd;
 
@@ -950,8 +952,14 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private async Task<object> HistoryPreview(JsonElement? x, CancellationToken ct)
     {
         var p = P<GitHistoryPreviewRequest>(x);
-        return await _history.PreviewAsync(p.Cwd, p.Onto, ct, branch => _drafts.Get(p.Cwd, branch)).ConfigureAwait(false)
-            with { CanApply = _apply.WorksHere };
+        if (await _apply.RecoverAsync(p.Cwd, ct).ConfigureAwait(false) is { } note)
+        {
+            ServerLog.Log($"history: an unfinished Apply was looked at: {note.Outcome}{(note.Kept is null ? "" : ", copies kept")}");
+            _recovered[p.Cwd] = note;
+        }
+        var preview = await _history.PreviewAsync(p.Cwd, p.Onto, ct, branch => _drafts.Get(p.Cwd, branch)).ConfigureAwait(false);
+        // Recovery ends only once. A preview that the next one overtook must not take its words along.
+        return preview with { CanApply = _apply.WorksHere, Recovered = _recovered.TryRemove(p.Cwd, out var told) ? told : null };
     }
 
     private object HistoryEdit(GitHistoryEditRequest p) =>

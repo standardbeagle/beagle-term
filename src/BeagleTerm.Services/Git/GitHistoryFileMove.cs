@@ -36,8 +36,9 @@ public enum HistoryRecovery
 /// own words, for <see cref="HistoryRecovery.WorktreeBroken"/> its folder, and for <see cref="HistoryRecovery.Asks"/> the folder of
 /// a worktree that is gone.
 /// </param>
-/// <param name="CopiesKept">Something that is not on disk now is among the copies, so the restore point stays.</param>
-public sealed record HistoryRecovered(HistoryRecovery Outcome, string? Detail = null, bool CopiesKept = false);
+/// <param name="Kept">The folder with the copies, when something that is not on disk now is among them. The restore point stays then too.</param>
+/// <param name="Branch">The branch that was being moved, when the plan could be read.</param>
+public sealed record HistoryRecovered(HistoryRecovery Outcome, string? Detail = null, string? Kept = null, string? Branch = null);
 
 /// <summary>How a move of files and branch ended. <see cref="Refusal"/> is null when it was done.</summary>
 /// <param name="File">The file in the way, when it is one.</param>
@@ -155,7 +156,9 @@ public sealed class GitHistoryFileMove : GitServiceBase
     }
 
     /// <summary>Copies that belong to this Apply's restore point were put away.</summary>
-    internal static bool HasKept(string commonGitDir, string id) => Directory.Exists(Path.Combine(commonGitDir, KeptFolder, id));
+    internal static bool HasKept(string commonGitDir, string id) => Directory.Exists(KeptIn(commonGitDir, id));
+
+    internal static string KeptIn(string commonGitDir, string id) => Path.Combine(commonGitDir, KeptFolder, id);
 
     /// <summary>
     /// The branch <paramref name="branch"/>, checked out here, from <paramref name="from"/> to <paramref name="to"/>. The caller
@@ -331,16 +334,17 @@ public sealed class GitHistoryFileMove : GitServiceBase
         {
             // Not readable, or its worktree was removed: nobody can go on with it, and it must not stop every other Apply.
             if (plan is not null) await ShutOut(here, plan).ConfigureAwait(false);
-            PutAway(here, plan?.Id ?? "unread-" + Guid.NewGuid().ToString("N"));
+            var name = plan?.Id ?? "unread-" + Guid.NewGuid().ToString("N");
+            PutAway(here, name);
             if (plan is not null) await Forget(here, plan).ConfigureAwait(false);
-            return new(HistoryRecovery.Asks, plan?.Root, CopiesKept: true);
+            return new(HistoryRecovery.Asks, plan?.Root, KeptIn(here.Common, name), NameOf(plan));
         }
         if (await WorktreeOf(here, plan, gitDir).ConfigureAwait(false) is not { } at)
         {
             await ShutOut(here, plan).ConfigureAwait(false);
             PutAway(here, plan.Id);
             await Forget(here, plan).ConfigureAwait(false);
-            return new(HistoryRecovery.Asks, RootOf(here, plan, gitDir), CopiesKept: true);
+            return new(HistoryRecovery.Asks, RootOf(here, plan, gitDir), KeptIn(here.Common, plan.Id), NameOf(plan));
         }
         // Somebody may have deleted our lock since. A lock that is not ours belongs to a git that is working.
         if (!IndexLockIsOurs(at) && !TakeIndexLock(at, plan.Id)) return new(HistoryRecovery.Busy);
@@ -353,7 +357,7 @@ public sealed class GitHistoryFileMove : GitServiceBase
             var swapped = head is null || !await Contains(at, head, plan.To).ConfigureAwait(false) || SwapIndex(at, plan);
             PutAway(at, plan.Id);
             await Forget(at, plan).ConfigureAwait(false);
-            return new(swapped ? HistoryRecovery.Finished : HistoryRecovery.FinishedIndexLeft);
+            return new(swapped ? HistoryRecovery.Finished : HistoryRecovery.FinishedIndexLeft, Branch: NameOf(plan));
         }
         if (where == Position.Old && await OldFilesFit(at, plan).ConfigureAwait(false))
         {
@@ -361,14 +365,16 @@ public sealed class GitHistoryFileMove : GitServiceBase
             var kept = await PutBack(at, plan, ReturnFiles(at, plan)).ConfigureAwait(false);
             await Forget(at, plan).ConfigureAwait(false);
             if (!kept) await Refs(at, $"delete {GitHistoryApplyService.RestoreRef(plan.Id, plan.Branch)} {plan.From}").ConfigureAwait(false);
-            return new(HistoryRecovery.WentBack, CopiesKept: kept);
+            return new(HistoryRecovery.WentBack, Kept: kept ? KeptIn(at.Common, plan.Id) : null, Branch: NameOf(plan));
         }
         await ShutOut(at, plan).ConfigureAwait(false);
         await FillHoles(at, plan).ConfigureAwait(false);
         PutAway(at, plan.Id);
         await Forget(at, plan).ConfigureAwait(false);
-        return new(HistoryRecovery.Asks, CopiesKept: true);
+        return new(HistoryRecovery.Asks, Kept: KeptIn(at.Common, plan.Id), Branch: NameOf(plan));
     }
+
+    private static string? NameOf(Plan? plan) => plan?.Branch["refs/heads/".Length..];
 
     /// <summary>
     /// Whether what is checked out now, whatever its branch is called, still has the old history's version of every file in

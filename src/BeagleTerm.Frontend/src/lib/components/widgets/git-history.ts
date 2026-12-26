@@ -23,6 +23,14 @@ export interface HistoryFile { status: string; path: string }
 /** The steps of the edited plan so far; `at` of them are in use, the rest can be redone. */
 export interface HistoryDraft { version: number; at: number; names: string[]; gone: number }
 
+export interface Recovered {
+  outcome: string;
+  detail: string | null;
+  /** The folder with the copies, when something in it is not on disk now. */
+  kept: string | null;
+  branch: string | null;
+}
+
 export interface HistoryPreview {
   refusal: string | null;
   branch: string | null;
@@ -31,6 +39,8 @@ export interface HistoryPreview {
   ontoHash: string | null;
   /** The host can apply a result that changes no file. */
   canApply: boolean;
+  /** What became of an Apply that had died halfway. */
+  recovered: Recovered | null;
   onto: string | null;
   newOnBase: number;
   commitCount: number;
@@ -61,6 +71,12 @@ export function requestedOnto(data: Record<string, unknown>): string | null {
   return str(data.requestedOnto) || null;
 }
 
+function extractRecovered(value: unknown): Recovered | null {
+  const [r] = records([value]);
+  if (!r || !str(r.outcome)) return null;
+  return { outcome: str(r.outcome), detail: str(r.detail) || null, kept: str(r.kept) || null, branch: str(r.branch) || null };
+}
+
 /** The reply as the view reads it, or null before the first one arrived. */
 export function extractHistory(data: Record<string, unknown>): HistoryPreview | null {
   if (!Array.isArray(data.rows) && !data.refusal) return null;
@@ -80,6 +96,7 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
     head: str(data.head) || null,
     ontoHash: str(data.ontoHash) || null,
     canApply: data.canApply === true,
+    recovered: extractRecovered(data.recovered),
     onto: str(data.onto) || null,
     newOnBase: num(data.newOnBase),
     commitCount: num(data.commitCount),

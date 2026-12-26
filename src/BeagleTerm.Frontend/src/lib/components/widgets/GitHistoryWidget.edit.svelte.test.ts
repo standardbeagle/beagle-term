@@ -58,6 +58,8 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     head: 'h1',
     files: 0,
     canApply: true,
+    /** Told once, as the real host does. */
+    recovered: null as Record<string, unknown> | null,
     /** What Apply and going back answer instead of doing it. */
     refuse: null as string | null,
     earlier: commits,
@@ -84,7 +86,11 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
       h.sent.push([method, p]);
       await h.gate;
       if (h.failNext) { h.failNext = false; return { ok: false, error: { code: 'x', message: 'Git command failed' } }; }
-      if (method === 'git:historyPreview') return { ok: true, value: h.preview() };
+      if (method === 'git:historyPreview') {
+        const recovered = h.recovered;
+        h.recovered = null;
+        return { ok: true, value: { ...h.preview(), recovered } };
+      }
       if (method === 'git:historyApply' || method === 'git:historyGoBack') {
         if (h.refuse) return { ok: true, value: { refusal: h.refuse, branch: 'feature' } };
         const before = h.head;
@@ -538,6 +544,33 @@ describe('Apply in GitHistoryWidget', () => {
     await fold(h);
     expect(applyButton().disabled).toBe(true);
     expect(text()).toContain(why);
+  });
+
+  it('says what became of an Apply that stopped halfway, until it is closed', async () => {
+    const h = fakeHost();
+    await fold(h);
+    h.recovered = { outcome: 'went-back', branch: 'feature', kept: '/repo/.git/beagle-kept/1' };
+    applyButton().click();
+    await waitFor(() => text().includes('An Apply stopped halfway'), 'what recovery did');
+    expect(text()).toContain('feature and your files are as they were before. Copies of files that could not go back are in /repo/.git/beagle-kept/1.');
+    after()[0].focus();
+    press('j', { altKey: true, code: 'KeyJ' });
+    await settled();
+    expect(text()).toContain('An Apply stopped halfway');
+    button('Close').click();
+    await tick();
+    expect(text()).not.toContain('An Apply stopped halfway');
+  });
+
+  it('stops saying that an Apply is unfinished once the host no longer does', async () => {
+    const h = fakeHost();
+    await fold(h);
+    h.recovered = { outcome: 'busy' };
+    h.refuse = 'unfinished-apply';
+    applyButton().click();
+    await waitFor(() => text().includes('git is busy here'), 'that it is not finished');
+    applyButton().click();
+    await waitFor(() => !text().includes('git is busy here'), 'that to go');
   });
 
   it('waits for a message that is being written', async () => {

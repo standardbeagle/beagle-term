@@ -243,7 +243,7 @@
           <span class="ref-name">{p.branch}</span>
           <span class="ref-hash">{p.hash.slice(0, 7)}</span>
           <span class="ref-subject" title={p.subject}>{p.subject}</span>
-          <span class="ref-action">{keptText(p)}</span>
+          <span class="ref-action" title={p.kept ? `Copies of files are in ${p.kept}` : undefined}>{keptText(p)}</span>
           {#if p.made}<span class="ref-date"><When at={p.made}>{formatRelativeTime(p.made)}</When></span>{/if}
           <button type="button" class="row-btn" disabled={!connected || busy || blocked !== null} onclick={() => goBack(p)}
             title={blocked ?? `Put ${p.branch} back on these commits`}>{armed === `back:${p.name}` ? 'Confirm go back' : 'Go back'}</button>

@@ -602,6 +602,28 @@ public sealed class GitHistoryFileMoveTests
         AssertNothingLeft(repo);
     }
 
+    /// <summary>The view hears the outcome and the folder, and the restore point names that folder later on.</summary>
+    [SkippableFact]
+    public async Task WhatRecoveryDid_IsTold()
+    {
+        using var repo = Repo();
+        using var hang = TestTimeouts.HangToken();
+        var preview = new GitHistoryPreviewService();
+        var service = new GitHistoryApplyService(preview) { WorksHere = true };
+        Assert.Null(await service.RecoverAsync(repo.Path, hang.Token));
+        await Assert.ThrowsAsync<Killed>(() => Apply(repo, at: s => { if (s == "stepped") throw new Killed(); }));
+        File.Delete(Path.Combine(repo.Path, ".git", "index.lock"));
+        repo.Git("reset", "-q", "--hard");
+        repo.Git("checkout", "-q", "-f", "main");
+
+        var note = await service.RecoverAsync(repo.Path, hang.Token);
+        Assert.Equal(("asks", "feature"), (note!.Outcome, note.Branch));
+        Assert.Equal("old\n", File.ReadAllText(Path.Combine(note.Kept!, "old", "edit.txt")));
+        var point = Assert.Single((await new GitRestorePointService(preview).ListAsync(repo.Path, hang.Token)).Points);
+        Assert.Equal(note.Kept, point.Kept);
+        Assert.Null(await service.RecoverAsync(repo.Path, hang.Token));
+    }
+
     /// <summary>The old commits and their restore point were deleted on purpose. That must not stop every other Apply.</summary>
     [SkippableFact]
     public async Task TheOldHistoryIsGone_ItStillEnds()

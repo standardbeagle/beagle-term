@@ -22,6 +22,8 @@ public sealed record HistoryRestorePoint
     public int? Leaving { get; init; }
     /// <summary>git cannot read the commit: the repository is damaged.</summary>
     public bool Broken { get; init; }
+    /// <summary>The folder with copies of files that its Apply or a recovery put away, or null.</summary>
+    public string? Kept { get; init; }
 }
 
 /// <summary>Newest first. <see cref="Total"/> counts those beyond the ones listed too.</summary>
@@ -55,6 +57,10 @@ public sealed class GitRestorePointService(GitHistoryPreviewService preview) : G
         if (await ReadAll(cwd, ct).ConfigureAwait(false) is not { } all)
             return new HistoryRestorePoints { Refusal = HistoryPreviewRefusal.Failed };
 
+        var common = await RunGitAsync(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd, ct).ConfigureAwait(false);
+        string? KeptFor(string id) =>
+            common.ExitCode == 0 && GitHistoryFileMove.HasKept(common.Stdout.TrimEnd('\n'), id) ? GitHistoryFileMove.KeptIn(common.Stdout.TrimEnd('\n'), id) : null;
+
         var points = new List<HistoryRestorePoint>();
         foreach (var (name, hash, commit) in all.Take(MaxListed))
         {
@@ -65,6 +71,7 @@ public sealed class GitRestorePointService(GitHistoryPreviewService preview) : G
                 Made = GitHistoryApplyService.MadeAt(name[GitHistoryApplyService.RestoreRefs.Length..]),
                 SameFiles = here.Length == 2 && here[1] == read?.Tree,
                 OnlyHere = await OnlyHere(cwd, hash, ct).ConfigureAwait(false),
+                Kept = KeptFor(name[GitHistoryApplyService.RestoreRefs.Length..].Split('/')[0]),
             };
             points.Add(point.SameFiles && point.Branch == branch
                 ? point with { Leaving = await Count(cwd, ct, here[0], "^" + hash).ConfigureAwait(false) }
