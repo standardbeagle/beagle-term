@@ -573,6 +573,10 @@ internal sealed partial class SessionManagerInstance : IDisposable
     {
         if (channel.TakeResumedCommand() is not { } running) return false;
         _ = DrainResumedCommandAsync(running, gateHeld: true);
+        // A stop that came before the reading had begun found nothing to cancel, and now waits for the gate.
+        // Nothing may be thrown from here: the gate is the reading's, and the caller would give it back too.
+        try { if (IsStopping) Cancel(); }
+        catch (ObjectDisposedException) { } // the session is gone, and the reading with it
         return true;
     }
 
