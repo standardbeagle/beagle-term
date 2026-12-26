@@ -835,7 +835,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         foreach (var (path, text) in files)
         {
             Write(path, text);
-            Git("add", "--", path);
+            Git("--literal-pathspecs", "add", "--", path);
         }
         Git("commit", "-q", "-m", subject);
     }
