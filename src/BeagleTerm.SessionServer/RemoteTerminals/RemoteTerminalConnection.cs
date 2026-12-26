@@ -395,7 +395,7 @@ internal sealed class RemoteTerminalConnection : IAsyncDisposable
                 (waiting, _pickedUp) = (_pickedUp, null);
             }
             _pickUpAgain = true;
-            waiting?.TrySetException(ex as PsRemoteException ?? new RemoteTerminalRefusedException("Unreachable", $"{HostLabel} does not answer."));
+            waiting?.TrySetException(ex as PsRemoteException ?? (Exception)new RemoteTerminalRefusedException("Unreachable", $"{HostLabel} does not answer."));
             if (SignInRefused is null) await PauseAsync(ct).ConfigureAwait(false);
             return;
         }
