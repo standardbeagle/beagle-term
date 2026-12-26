@@ -722,21 +722,27 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         if (id is not null && actionId is not null && Store.Get(id) is { Surface: not null } fromSurface)
         {
             // A surface post's button is an answer to it, as surface.action would deliver it.
-            await AnswerAsync(client, request, new(fromSurface.Id, actionId, request.GetParam("values"), [], null, SeenOf(request), Round: p => AnswerRound?.Invoke(p, request)), ct);
+            await AnswerAsync(client, request, new(fromSurface.Id, actionId, request.GetParam("values"), [], null, SeenOf(request), Round: p => AnswerRound?.Invoke(p, request)), fromSurface, ct);
             return;
         }
-        // An end that was missed: what its agent asked is kept from now on, and the press with it.
-        if (id is not null && Store.Get(id) is { } pressed) KeepIfEnded(pressed);
-        // A button that only tells the poster is refused as a reply is, when nobody would hear it.
-        if (id is not null && Store.Get(id) is { } post && Unheard(post))
+        // Pressed on a version that was posted again since: the user has not read what it asks now (as SettledAs, for an answer).
+        var seen = SeenOf(request);
+        var read = id is null ? null : Store.Get(id);
+        // A button that only tells the poster is held and refused as a reply is, when nobody would hear it.
+        var refusal = await Hold.TryAsync(client, ($"{id}", $"{actionId} {request.GetParam("values")}"), held =>
         {
-            var refusal = NobodyHears(post);
+            if (held) seen ??= read?.UpdatedAt;
+            var starting = !Store.Settled(); // before the poster is looked for
+            // An end that was missed: what its agent asked is kept from now on, and the press with it.
+            if (id is not null && Store.Get(id) is { } pressed) KeepIfEnded(pressed);
+            return Task.FromResult(id is not null && Store.Get(id) is { } post && Unheard(post) ? NobodyHears(post, starting) : null);
+        }, r => r?.Reason is StillStarting, ct);
+        if (refusal is not null)
+        {
             await RefuseAsync(client, request, refusal.Message!, refusal.Data!, ct);
             return;
         }
         var asked = id is null ? null : Store.Get(id);
-        // Pressed on a version that was posted again since: the user has not read what it asks now (as SettledAs, for an answer).
-        var seen = SeenOf(request);
         if (asked is not null && (seen is { } at ? asked.UpdatedAt.ToUniversalTime() > at.AddMilliseconds(1)
             : asked.From.ProcessId is null && Store.JustReplaced(asked)))
         {

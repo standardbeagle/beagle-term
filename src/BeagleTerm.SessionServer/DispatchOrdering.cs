@@ -369,7 +369,10 @@ internal static class DispatchOrdering
         // terminal directly — never through the target's own process chain, which belongs to the client
         // holding it. Everything else is a read, a store operation that is already thread-safe, or a wait that
         // must never block another request.
-        Add((r, _) => Scoped("msg-from", r.GetStringParam("from")), "msg.send");
+        // What a phone's user types has no chain: it can be held for a terminal that is still to be taken over, and TakeOverHold has to
+        // see what is sent after it. The terminal's own injection lock keeps two that are typed apart.
+        Add((r, _) => r.GetParam("device") is { ValueKind: System.Text.Json.JsonValueKind.True }
+            ? null : Scoped("msg-from", r.GetStringParam("from")), "msg.send");
         // An emitter's posts apply in order; a wait never holds anything up.
         Add((r, _) => Scoped("surface-owner", r.GetStringParam("as") ?? r.GetStringParam("ownerProcessId")),
             "surface.post", "surface.publish", "surface.update", "surface.close");

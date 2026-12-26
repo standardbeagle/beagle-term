@@ -466,6 +466,14 @@ public class ClientDispatchSchedulerTests
 
     // --- ordering keys -------------------------------------------------------------------
 
+    /// <summary>What a phone types can be held for a terminal that is still to be taken over: nothing may wait behind it.</summary>
+    [Fact]
+    public void WhatAPhoneTypes_HasNoChain()
+    {
+        Assert.Null(DispatchOrdering.KeyFor(Request("msg.send", """{"to":"p1","text":"x","device":true}"""), true));
+        Assert.NotNull(DispatchOrdering.KeyFor(Request("msg.send", """{"to":"p1","text":"x"}"""), true));
+    }
+
     [Fact]
     public void SessionScopedMethodsOrderPerSession()
     {
