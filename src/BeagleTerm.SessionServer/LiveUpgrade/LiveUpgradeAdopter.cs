@@ -187,6 +187,7 @@ internal sealed class LiveUpgradeAdopter : IDisposable
         var claimed = new HashSet<int>();
         var owned = new HashSet<int>();
         var built = new List<Porta.Pty.IPtyConnection>();
+        var clients = new Dictionary<string, PtyHost.PtyHostClient>(StringComparer.Ordinal);
         try
         {
             async Task<Porta.Pty.IPtyConnection> Make(int master, int pidfd, int pid, int? exitCode, HostTerminal? host)
@@ -194,7 +195,9 @@ internal sealed class LiveUpgradeAdopter : IDisposable
                 Porta.Pty.IPtyConnection made;
                 if (host is not null)
                 {
-                    var client = await PtyHost.PtyHostRouting.ClientForAsync(host.Pipe, ct).ConfigureAwait(false);
+                    // One connection for all terminals of a program that holds some (the PTY host, a remote connection's holder).
+                    if (!clients.TryGetValue(host.Pipe, out var client) || client.IsClosed)
+                        clients[host.Pipe] = client = await PtyHost.PtyHostRouting.ClientForAsync(host.Pipe, ct).ConfigureAwait(false);
                     made = await client.AttachAsync(host.Session, host.Offset, pid, ct).ConfigureAwait(false);
                 }
                 else
