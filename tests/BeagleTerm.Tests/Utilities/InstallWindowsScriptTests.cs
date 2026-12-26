@@ -324,7 +324,7 @@ public sealed class InstallGuiCloseTests : InstallWindowsScriptTestBase
         var (code, output) = RunInstaller(home, source, "-CloseGui");
 
         Assert.True(code == 0, output);
-        Assert.False(AnyGuiAlive());
+        Assert.False(AnyGuiAlive(), $"the install left the GUI running\n{output}");
         // The stand-in has neither an exit event nor a window, so the log must say it was killed.
         Assert.Contains("KILLED", output);
         Assert.Equal("new-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
