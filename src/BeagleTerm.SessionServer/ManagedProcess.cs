@@ -490,12 +490,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (_handedState == state) return;
         lock (_answeredBy)
         {
-            if (state == ActivityClassifier.NeedsInput)
-            {
-                _asks++;
-                _answered = 0;
-                _answeredBy.Clear();
-            }
+            if (state == ActivityClassifier.NeedsInput) AnotherQuestionLocked();
             Volatile.Write(ref _handedState, state);
         }
         _activityChanges = new(_activityChanges.All + 1, _activityChanges.Stated + (stated ? 1 : 0));
@@ -515,7 +510,25 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     /// <param name="questionOver">A question the daemon held open has just ended. That state is over whatever the unread screen shows:
     /// it is unknown until the next reading, so that another question before it is a change.</param>
-    private void CountStatementLocked(DateTime utcNow, bool questionOver = false)
+    /// <param name="asks">The program has just stated a question. Stated while another one was in force, it changes no state and is
+    /// another question all the same: a key that waited for the first is not for this one (<see cref="TypingPlace"/>).</param>
+    private void CountStatementLocked(DateTime utcNow, bool questionOver = false, bool asks = false)
+    {
+        var before = _asks;
+        RecordStatementLocked(utcNow, questionOver);
+        if (!asks || _asks != before || _handedState != ActivityClassifier.NeedsInput) return;
+        lock (_answeredBy) AnotherQuestionLocked();
+    }
+
+    /// <summary>Under <c>_activityLock</c> and <c>_answeredBy</c>.</summary>
+    private void AnotherQuestionLocked()
+    {
+        _asks++;
+        _answered = 0;
+        _answeredBy.Clear();
+    }
+
+    private void RecordStatementLocked(DateTime utcNow, bool questionOver)
     {
         if (Model.State == ProcessModelState.Exited || Feed is { IsEnded: true }) return;
         if (UserWaitLocked(utcNow).Open)
@@ -880,7 +893,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         lock (_activityLock)
         {
             _reported = (state, evidence, now);
-            CountStatementLocked(now);
+            CountStatementLocked(now, asks: state == ActivityClassifier.NeedsInput);
         }
         SignalActivityChange();
     }
@@ -903,7 +916,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         int? wakeUps = null, bool? asked = null)
     {
         lock (_activityLock)
-            if (ReportLifecycleLocked(state, source, evidence, now, fired, wakeUps, asked)) CountStatementLocked(now);
+        {
+            // Claude's reminder repeats the question its dialog asked a moment ago, unless a key has answered that one since.
+            var reminds = source == NotificationHookSource && _lifecycle is { State: ActivityClassifier.NeedsInput } had
+                && had.Source != NotificationHookSource && had.AnswerMark == Draft.AnswerSeq;
+            if (ReportLifecycleLocked(state, source, evidence, now, fired, wakeUps, asked))
+                CountStatementLocked(now, asks: state == ActivityClassifier.NeedsInput && !reminds);
+        }
         SignalActivityChange();
     }
 
@@ -1921,7 +1940,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             return;
         }
         if (OscSignals.Parse(payload) is not { } signal) return;
-        var statusChanged = false;
+        var (statusChanged, asks) = (false, false);
         lock (_activityLock)
         {
             switch (signal)
@@ -1962,6 +1981,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     {
                         ReportLifecycleLocked(lifecycleState, "hook:beagle-state", s.Evidence, DateTime.UtcNow);
                         statusChanged = true;
+                        asks = lifecycleState == ActivityClassifier.NeedsInput;
                     }
                     break;
                 case OscSignals.Status st:
@@ -1973,13 +1993,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     return;
                 case OscSignals.ProgramStatus { Parsed: ProgramStatusProtocol.Report report }:
                     statusChanged = _programStatus.Apply(report, StatusClock.GetUtcNow().UtcDateTime);
+                    asks = report.State == ProgramStatusProtocol.Blocked;
                     break;
                 case OscSignals.PromptStart:
                     statusChanged = _programStatus.DropTransient();
                     Volatile.Write(ref _promptMark, Draft.LineSeq);
                     break;
             }
-            if (statusChanged) CountStatementLocked(StatusClock.GetUtcNow().UtcDateTime);
+            if (statusChanged) CountStatementLocked(StatusClock.GetUtcNow().UtcDateTime, asks: asks);
         }
         // A changed record is pushed on an early tick (bounded by ActivityPublisher.MinNudgeSpacing, which is
         // also what rate-limits anything a record causes outside the terminal).
