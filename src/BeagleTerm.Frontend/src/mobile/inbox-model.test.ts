@@ -10,6 +10,8 @@ import {
   postIsDone,
   postNeedsYou,
   postIsNotice,
+  postIsToReview,
+  rowKeyForRef,
   questionWaits,
   waitOf,
   projectMessageRows,
@@ -377,6 +379,47 @@ describe('clearing rows', () => {
     const pushed = parseActivity({ processId: 'p-1', state: 'working', project: { key: 'k', name: 'web' } }, NOW, listed!);
     expect(pushed?.project).toEqual({ key: 'k', name: 'web', branch: 'main' });
     expect(hasPlaceFacts(pushed!)).toBe(true);
+  });
+});
+
+describe('To review: messages that ask nothing', () => {
+  const todo = (over: Record<string, unknown> = {}) => post({ id: 'n-todo', kind: 'action', title: 'Look at the new pictures', needsYou: false, ...over });
+  const lists = (posts: Post[]) => {
+    const inbox = buildMobileInbox({ posts, activity: [], hosts: [], now: NOW });
+    return { needs: inbox.needs.map((r) => r.key), review: inbox.review.map((r) => r.key), done: inbox.done.map((r) => r.key) };
+  };
+
+  it('lists one that wants something done, with a project or without, and does not count it under Needs you', () => {
+    for (const projectKey of ['repo:demo', 'host:']) {
+      expect(lists([todo({ projectKey })]), projectKey).toEqual({ needs: [], review: ['post:n-todo'], done: [] });
+    }
+  });
+
+  it('keeps it once read, until it is put away, pressed or taken back', () => {
+    expect(lists([todo({ readAt: iso(1), cleared: false })]).review).toEqual(['post:n-todo']);
+    expect(lists([todo({ readAt: iso(1), cleared: true })]).review).toEqual([]);
+    expect(lists([todo({ dismissedAt: iso(1), state: 'dismissed' })]).review).toEqual([]);
+    expect(lists([todo({ resolved: { reason: 'withdrawn', at: iso(1) } })])).toEqual({ needs: [], review: [], done: ['post:n-todo'] });
+  });
+
+  it('lists news only when no project’s sheet shows it, and never what is ambient', () => {
+    expect(lists([post({ projectKey: 'host:' })]).review).toEqual(['post:n-1']);
+    expect(lists([post()]).review).toEqual([]);
+    expect(lists([post({ projectKey: 'host:', readAt: iso(1) })]).review).toEqual([]);
+    expect(lists([post({ projectKey: 'host:', demand: 'ambient' })]).review).toEqual([]);
+  });
+
+  it('leaves a question where it was: under Needs you, and off the inbox once put away', () => {
+    expect(lists([asked()])).toEqual({ needs: ['post:n-1'], review: [], done: [] });
+    expect(lists([asked({ readAt: iso(1), cleared: true })])).toEqual({ needs: [], review: [], done: [] });
+  });
+
+  it('newest first, each can be cleared, and a notification finds its row', () => {
+    const inbox = buildMobileInbox({ posts: [todo({ id: 'old', createdAt: iso(9_000) }), todo({ id: 'new', createdAt: iso(1_000) })], activity: [], hosts: [], now: NOW });
+    expect(inbox.review.map((r) => r.key)).toEqual(['post:new', 'post:old']);
+    expect(inbox.review.every(dismissible)).toBe(true);
+    expect(rowKeyForRef('post:old', inbox)).toBe('post:old');
+    expect(postIsToReview(inbox.review[0].kind === 'post' ? inbox.review[0].post : post())).toBe(true);
   });
 });
 
