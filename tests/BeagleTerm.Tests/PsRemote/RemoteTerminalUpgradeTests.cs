@@ -186,14 +186,14 @@ public sealed class RemoteTerminalUpgradeTests : IAsyncLifetime
     }
 
     /// <summary>The donor goes as a killed process does; the successor starts beside the holders that still run.</summary>
-    private async Task CrashAsync(bool noted = true, params TestRemoteHolder[] others)
+    private async Task CrashAsync(bool noted = true, Func<string[]>? alsoRuns = null, params TestRemoteHolder[] others)
     {
         if (noted) await _donor.WriteCrashNotesAsync();
         await _donor.CrashForTestsAsync();
         _donor.KeepStateRootOnDisposeForTests = true;
         await _donor.DisposeAsync();
         _successor.CrashRecovery = _successor.TakesCrashLeftovers = true;
-        _successor.RemoteHolders = () => [.. others.Prepend(_holder).Where(h => !h.Running.IsCompleted).Select(h => h.Pipe)];
+        _successor.RemoteHolders = () => [.. others.Prepend(_holder).Where(h => !h.Running.IsCompleted).Select(h => h.Pipe), .. alsoRuns?.Invoke() ?? []];
         await _successor.StartAsync().WaitAsync(TestTimeouts.Hang);
     }
 
@@ -234,7 +234,27 @@ public sealed class RemoteTerminalUpgradeTests : IAsyncLifetime
         await CrashAsync(noted: false);
         await _holder.Running.WaitAsync(TestTimeouts.Hang);
         Assert.Empty(_successor.LeftRunning.StillRunning);
-        Assert.False(_successor.LeftRunning.Unnamed);
+        Assert.False(_successor.LeftRunning.Any);
+    }
+
+    /// <summary>
+    /// A holder that runs and can't be reached at all: what it has may be any terminal of another computer, and none of this one.
+    /// </summary>
+    [Fact]
+    public async Task AHolderThatCannotBeReached_MakesOnlyRemoteTerminalsUnsure()
+    {
+        var gone = false;
+        await CrashAsync(alsoRuns: () => Volatile.Read(ref gone) ? [] : [_holder.Pipe + "-x"]);
+        Assert.Equal((false, true), (_successor.LeftRunning.Unnamed, _successor.LeftRunning.UnnamedRemote));
+        await using var client = await DaemonWireClient.ConnectAsync(_successor);
+        var said = LiveUpgradeTests.Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = "sm-of-before" }), "sm.reconcile").GetProperty("stillRunning");
+        Assert.Equal((false, true), (said.GetProperty("unnamed").GetBoolean(), said.GetProperty("unnamedRemote").GetBoolean()));
+        // Asked by its id alone, it may be one of them.
+        Assert.Contains("may still be running", (await client.RequestAsync("process.attach", new { processId = "p-of-before" })).GetRawText());
+
+        Volatile.Write(ref gone, true);
+        await Until(() => !_successor.LeftRunning.Any);
+        Assert.Contains("not found", (await client.RequestAsync("process.attach", new { processId = "p-of-before" })).GetRawText());
     }
 
     /// <summary>Each holder counts its terminals from its own start: one that answers says nothing about the same number elsewhere.</summary>
@@ -248,15 +268,16 @@ public sealed class RemoteTerminalUpgradeTests : IAsyncLifetime
         var silent = true;
         _successor.UnansweredForTests = id => id == second && Volatile.Read(ref silent);
 
-        await CrashAsync(noted: true, other);
+        await CrashAsync(others: [other]);
         Assert.Equal(second, Assert.Single(_successor.LeftRunning.StillRunning));
+        Assert.Equal(second, Assert.Single(_successor.LeftRunning.Remote));
         await using var client = await DaemonWireClient.ConnectAsync(_successor);
         await AttachAsync(client);
         Assert.Contains("Still running", (await client.RequestAsync("process.attach", new { processId = second })).GetRawText());
         Assert.False(other.Running.IsCompleted);
 
         Volatile.Write(ref silent, false);
-        await Until(() => _successor.LeftRunning is { StillRunning.Count: 0, Unnamed: false });
+        await Until(() => !_successor.LeftRunning.Any);
         LiveUpgradeTests.Result(await client.RequestAsync("process.attach", new { processId = second }), "process.attach");
         Assert.Equal((1, 1), (_holder.Target.Starts, other.Target.Starts));
         LiveUpgradeTests.Result(await client.RequestAsync("process.kill", new { processId = second }), "process.kill");

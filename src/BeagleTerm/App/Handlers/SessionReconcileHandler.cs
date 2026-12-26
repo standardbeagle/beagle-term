@@ -25,11 +25,13 @@ internal sealed class SessionReconcileHandler : IMessageHandler
 {
     private readonly MessageSender _sender;
     private readonly ISessionBridgeManager _localBridgeManager;
+    private readonly SessionTransportRegistry _registry;
 
-    public SessionReconcileHandler(MessageSender sender, ISessionBridgeManager localBridgeManager)
+    public SessionReconcileHandler(MessageSender sender, ISessionBridgeManager localBridgeManager, SessionTransportRegistry registry)
     {
         _sender = sender;
         _localBridgeManager = localBridgeManager;
+        _registry = registry;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
@@ -85,7 +87,9 @@ internal sealed class SessionReconcileHandler : IMessageHandler
 
             var recorded = entry.TryGetProperty("daemonInstanceId", out var daemonEl) && daemonEl.ValueKind == JsonValueKind.String
                 ? daemonEl.GetString() : null;
-            var verdicts = SessionReconciler.FromSmReconcile(response, processIds, failure, recorded);
+            // Not registered: a page from before this backend started asks, and which computer its terminals are on is not known.
+            var config = _registry.TryGet(sessionManagerId, out var known) ? known : null;
+            var verdicts = SessionReconciler.FromSmReconcile(response, processIds, failure, recorded, config);
             var restarted = new List<string>();
             string? restartedDaemon = null;
             foreach (var (processId, verdict) in verdicts)

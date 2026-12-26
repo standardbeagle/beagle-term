@@ -423,9 +423,8 @@ public sealed partial class SessionServer
     private readonly object _leftLock = new();
     /// <summary>The places that run and whose terminals could not be read: anything may still be running there.</summary>
     private readonly ConcurrentDictionary<string, byte> _unread = new(StringComparer.Ordinal);
-    private bool AnyUnread => !_unread.IsEmpty;
     private volatile bool _recoveredAtStart;
-    private bool NothingLeft => _left.IsEmpty && !AnyUnread;
+    private bool NothingLeft => _left.IsEmpty && _unread.IsEmpty;
     private Task? _leftPass;
     private Timer? _leftTimer;
 
@@ -435,14 +434,17 @@ public sealed partial class SessionServer
     /// FIRST and what the server holds after it: the other way round, one taken over between the two reads is in neither,
     /// which a window reads as proof that it is gone.
     /// </summary>
-    internal (IReadOnlyList<string> StillRunning, bool Unnamed) LeftRunning
+    internal LeftTerminals LeftRunning
     {
         get
         {
             ReadingLeftForTests?.Invoke();
-            var unread = AnyUnread; // first: a pass names what is left before it clears this
-            var ids = _left.Values.ToList();
-            return ([.. ids.OfType<string>()], unread || ids.Any(i => i is null));
+            var unread = _unread.Keys.ToList(); // first: a pass names what is left before it clears this
+            var left = _left.ToArray();
+            bool Unnamed(bool remote) => unread.Any(p => p != PtyHostPlace == remote)
+                || left.Any(l => l.Value is null && l.Key.Place != PtyHostPlace == remote);
+            return new([.. left.Select(l => l.Value).OfType<string>()], Unnamed(remote: false),
+                [.. left.Where(l => l.Key.Place != PtyHostPlace).Select(l => l.Value).OfType<string>()], Unnamed(remote: true));
         }
     }
 
