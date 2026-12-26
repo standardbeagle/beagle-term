@@ -13,6 +13,7 @@
   import { DraftEditor } from './history-draft.svelte';
   import { actionForKey, editAll, foldAllInto, leads, moveAllAfter, reword, short, type Action, type Edit } from './history-edit';
   import HistoryApply from './HistoryApply.svelte';
+  import { foldAll, suggest, type Suggestion } from './history-suggest';
   import HistoryUnfinished from './HistoryUnfinished.svelte';
   import HistoryFind from './HistoryFind.svelte';
   import HistoryQuestion from './HistoryQuestion.svelte';
@@ -176,7 +177,7 @@
     answerQuestion(given);
   }
 
-  /** The commit whose answer is still being worked out. When nothing is left of it, its line on the right goes with the focus. */
+  /** The commit whose edit is still being worked out. When nothing is left of it, its line on the right goes with the focus. */
   let answeredIn: string | null = null;
   $effect(() => {
     if (draft.updating || !answeredIn) return;
@@ -188,11 +189,29 @@
   /** The whole selection when the commit is part of it. */
   const targets = (hash: string): string[] => (chosen.includes(hash) ? chosen : [hash]);
   const editFor = (action: Action, hash: string) =>
-    (canEdit ? editAll(action, plan, targets(hash), order, (p) => textsOf(preview, p)) : null);
+    (canEdit && !(action === 'squash' && writingNow) ? editAll(action, plan, targets(hash), order, (p) => textsOf(preview, p)) : null);
   const quoted = (hash: string): string => `“${short(texts.subject(hash))}”`;
   /** The commit on the right that this one is, or is folded into. */
   function resultWith(hash: string | null): ResultRow | undefined {
     return all?.after.find((r) => r.sources.some((s) => s.hash === hash));
+  }
+
+  const suggestions = $derived(preview?.draft && !peeking ? suggest(plan, preview.rows, texts) : []);
+  let allSuggestions = $state(false);
+  const folds = $derived(suggestions.length && preview ? foldAll(plan, preview.rows, (p) => textsOf(preview, p)) : null);
+
+  /** One suggestion, or every fold. The button that was used goes, and the keys act on a commit. */
+  function take(one: Suggestion | null): void {
+    if (!canEdit || writingNow) return;
+    const made = one?.edit ?? folds;
+    if (!made) return;
+    folding = null;
+    draft.edit({ name: made.name, plan: made.plan });
+    selected = one ? one.target ?? one.hash : made.plan.steps.at(-1)?.[0] ?? null;
+    anchor = null;
+    // What was dropped is only on the left.
+    if (selected) void focusRow(one && !one.target ? 'before' : 'after', selected);
+    answeredIn = selected;
   }
 
   function act(action: Action, hash: string, refocus: boolean): void {
@@ -227,6 +246,8 @@
 
   /** The message being written. It stays open, whatever else is selected, until it is saved or left. */
   let writing = $state<string | null>(null);
+  /** A message being written was started from the old one: saving it would undo a joined one. */
+  const writingNow = $derived(writing !== null && order.includes(writing));
   /** Not cleared with `writing`: the text field reads it once more after its last input. */
   let written = $state('');
   let messageField = $state<HTMLTextAreaElement | null>(null);
@@ -364,6 +385,11 @@
     const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
     if (all && plain && event.key === '/') { finding = true; return true; }
     if (all && plain && !event.shiftKey && key === 'b') { peek(row); return true; }
+    if (plain && key === 'a' && !picking && suggestions.length) {
+      if (event.shiftKey) take(null);
+      else root?.querySelector<HTMLElement>('.suggestions button')?.focus();
+      return true;
+    }
     if (!row) return false;
     const { hash, side } = row.dataset;
     if (!hash || !side) return false;
@@ -635,7 +661,7 @@
           {connected}
           after={result.after.length}
           busy={loading || draft.updating}
-          writing={writing !== null && order.includes(writing)}
+          writing={writingNow}
           onSettled={(applied) => { if (applied) ticked.clear(); void load(wanted); }}
         />
       {:else}
@@ -674,7 +700,31 @@
         </div>
       {/if}
 
-      {#if writing && order.includes(writing)}
+      {#if suggestions.length}
+        <section class="suggestions" aria-labelledby="{listId}-suggestions">
+          <h4 id="{listId}-suggestions">Suggested clean-up</h4>
+          <ul>
+            {#each allSuggestions ? suggestions : suggestions.slice(0, 3) as one (one.hash + one.text)}
+              <li>
+                <button type="button" title="A goes to the first suggestion" disabled={!canEdit || writingNow} aria-label="Put in the draft: {one.text}" onclick={() => take(one)}>Put in the draft</button>
+                <span>{one.text}. <span class="why">{one.reason}</span></span>
+              </li>
+            {/each}
+          </ul>
+          {#if suggestions.length > 3 || (folds && folds.count > 1)}
+            <div class="actions">
+              {#if folds && folds.count > 1}
+                <button type="button" title="Put all folds in the draft (Shift+A)" disabled={!canEdit || writingNow} onclick={() => take(null)}>Put all {folds.count} folds in the draft</button>
+              {/if}
+              {#if suggestions.length > 3}
+                <button type="button" aria-expanded={allSuggestions} onclick={() => (allSuggestions = !allSuggestions)}>{allSuggestions ? 'Show fewer' : `Show all ${suggestions.length}`}</button>
+              {/if}
+            </div>
+          {/if}
+        </section>
+      {/if}
+
+      {#if writing && writingNow}
         <form class="detail" onsubmit={(e) => { e.preventDefault(); saveMessage(); }}>
           <label for="{listId}-message">Message of {quoted(writing)}</label>
           <textarea
@@ -835,7 +885,7 @@
     padding: 4px 6px;
     resize: vertical;
   }
-  .base button, .cell button, .actions button, .versions button, .refused button {
+  .base button, .cell button, .actions button, .versions button, .refused button, .suggestions button {
     background: var(--surface-raised);
     color: var(--text-primary);
     border: 1px solid var(--border);
@@ -855,6 +905,14 @@
   .bar.updating { opacity: 0.5; }
   .refused, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .actions { margin-top: 4px; }
+  .suggestions { margin-bottom: 10px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; }
+  .suggestions h4 { margin: 0 0 4px; font: inherit; font-weight: 600; }
+  .suggestions ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+  .suggestions li { display: flex; align-items: baseline; gap: 8px; }
+  .suggestions li button { flex: none; }
+  .suggestions li > span { min-width: 0; overflow-wrap: anywhere; }
+  .suggestions .why { color: var(--text-muted); }
+  .suggestions .actions { margin-top: 6px; }
   .versions { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
   .versions ol { display: flex; gap: 4px; min-width: 0; margin: 0; padding: 2px; overflow-x: auto; list-style: none; }
   .versions .version { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -22,10 +22,12 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
     private readonly FakeHost _host = new();
     private TranscriptStore _store = null!;
     private ChatQueueService _svc = null!;
+    /// <summary>A file no server can read for now.</summary>
+    private volatile string? _held, _alsoHeld;
 
     public Task InitializeAsync()
     {
-        _store = new TranscriptStore(_dir.Path);
+        _store = new TranscriptStore(_dir.Path, openRead: path => path == _held || path == _alsoHeld ? throw new IOException("held by a scanner") : SharedFile.OpenRead(path));
         _svc = NewService();
         return Task.CompletedTask;
     }
@@ -575,6 +577,90 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
         await _store.FlushAsync();
         using var next = NewService();
         next.LoadRecovered();
+        Assert.Equal(["a:queued", "b:queued"], Lines(next.Snapshot(Chat)));
+        Assert.Empty(next.Snapshot(Thread).Items);
+    }
+
+    /// <summary>The same, with the thread's file held at start: by the time it is read, the chat has sent the message.</summary>
+    [Fact]
+    public async Task ACopyInAThreadsFile_ReadLate_IsNotSentAgain()
+    {
+        var id = await MoveFirstAsync();
+        await new ChatQueueStore(_store).SaveAsync(Thread, [new ChatQueueItem { Id = id, Text = "a", CreatedAt = _time.GetUtcNow() }]);
+        await _store.FlushAsync();
+        _svc.Dispose();
+        _agent.Running.Clear();
+        _held = _store.PathFor(ChatQueueStore.Kind, Thread);
+        using var next = NewService();
+        next.LoadRecovered();
+        await next.ApplyAsync(Chat, "resume", null, null);
+        Assert.Equal(["a"], SentTo(Chat));
+
+        _held = null;
+        await Until(() =>
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            return !_store.Exists(ChatQueueStore.Kind, Thread);
+        });
+        await next.AdoptAsync("thread-2", Thread, contextRestored: true);
+        Assert.Empty(next.Snapshot("thread-2").Items);
+        Assert.Empty(SentTo("thread-2"));
+    }
+
+    /// <summary>Both files are held at start, and the chat's is read first: what the user decided there stays decided.</summary>
+    [Fact]
+    public async Task ACopyInAThreadsFile_ReadAfterTheChatsOwnLateFile_DoesNotComeBack()
+    {
+        var id = await MoveFirstAsync();
+        await new ChatQueueStore(_store).SaveAsync(Thread, [new ChatQueueItem { Id = id, Text = "a", CreatedAt = _time.GetUtcNow() }]);
+        await _store.FlushAsync();
+        _svc.Dispose();
+        _held = _store.PathFor(ChatQueueStore.Kind, Thread);
+        _alsoHeld = _store.PathFor(ChatQueueStore.Kind, Chat);
+        using var next = NewService();
+        Assert.Equal(0, next.LoadRecovered());
+
+        _alsoHeld = null;
+        await Until(() =>
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            return next.Has(Chat) && !next.IsBehindForTests(Chat);
+        });
+        Assert.Equal(["a:uncertain", "b:queued"], Lines(next.Snapshot(Chat)));
+        await next.ApplyAsync(Chat, "discard", null, id);
+
+        _held = null;
+        await Until(() =>
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            return !_store.Exists(ChatQueueStore.Kind, Thread);
+        });
+        Assert.Empty(next.Snapshot(Thread).Items);
+    }
+
+    [Fact]
+    public async Task StopAndSendHere_WaitsUntilTheThreadsFileWasRead()
+    {
+        var id = await MoveFirstAsync();
+        await _svc.ClaimThreadAsync(Chat, id);
+        _agent.Running.Add(Thread); // so the message waits in the thread's own queue
+        await _svc.TakeThreadAsync(Chat, id, FakeHost.Folder, Thread);
+        await _store.FlushAsync();
+        _svc.Dispose();
+        _held = _store.PathFor(ChatQueueStore.Kind, Thread);
+        using var next = NewService();
+        next.LoadRecovered();
+        await Assert.ThrowsAsync<ChatQueueRefusedException>(() => next.ApplyAsync(Chat, "threadBack", null, id));
+        Assert.Equal(["b:queued"], Lines(next.Snapshot(Chat)));
+
+        _held = null;
+        await Until(() =>
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            return next.Has(Thread) && !next.IsBehindForTests(Thread);
+        });
+        await next.ReleaseHoldAsync(Thread, "none"); // once through its gate, so the late read has ended
+        await next.ApplyAsync(Chat, "threadBack", null, id);
         Assert.Equal(["a:queued", "b:queued"], Lines(next.Snapshot(Chat)));
         Assert.Empty(next.Snapshot(Thread).Items);
     }
