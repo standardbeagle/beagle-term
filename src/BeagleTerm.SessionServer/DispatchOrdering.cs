@@ -225,8 +225,10 @@ internal static class DispatchOrdering
         // (the supervisor's own gate orders them across clients).
         Add(Unordered, "addon.list", "addon.hooked", "addon.offers");
         Add((_, _) => "addon", "addon.add", "addon.switch", "addon.remove", "addon.enable", "addon.disable", "addon.restart");
-        // A pending shutdown is one state: starting, joining and ending it keep the order they were sent in.
-        Add((_, _) => "server:shutdown", Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel, SessionServer.UpgradeMethod);
+        // A pending shutdown is one state: starting, joining, answering and ending it keep the order they were sent in. The answer
+        // (GoOn) tries to save once more before it goes on, so what the same client sends after it waits for that.
+        Add((_, _) => "server:shutdown", Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.GoOn, Shutdown.ShutdownRpcHandler.Cancel,
+            SessionServer.UpgradeMethod);
         Add(Unordered, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod);
 
         // Session managers (SmRpcHandler, SmRuntimeRpcHandler, PsRpcHandler).
