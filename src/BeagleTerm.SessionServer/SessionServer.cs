@@ -1543,9 +1543,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A chat started in a project (acp.create {project}) starts where the project's terminals do.
         _acpHandler.ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key));
         var dir = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
-        // This host's own choice, off without one (docs/design/backlog/READY.md).
-        var plansFirst = Backlog.BacklogSettings.PlansFirst(dir, Environment.GetEnvironmentVariable(Backlog.BacklogSettings.PlansVariable), m => ServerLog.Log(m, "backlog"));
-        var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), plansFirst: plansFirst)
+        // This host's own choice (backlog.kdl); without one no plans, two agents at once.
+        var (plansFirst, maxRunning) = Backlog.BacklogSettings.Read(dir, Environment.GetEnvironmentVariable, m => ServerLog.Log(m, "backlog"));
+        var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), maxRunning: maxRunning, plansFirst: plansFirst)
         {
             Main = plansFirst ? new Backlog.BacklogMain() : null,
             BranchesOf = item => item.ProcessId is { } pid

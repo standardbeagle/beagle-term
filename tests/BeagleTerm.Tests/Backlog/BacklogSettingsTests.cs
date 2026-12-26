@@ -4,7 +4,7 @@ using Xunit;
 
 namespace BeagleTerm.Tests.Backlog;
 
-/// <summary>Whether this host's items need a plan first: the variable, then <c>backlog.kdl</c> beside the backlog.</summary>
+/// <summary>This host's backlog settings: <c>backlog.kdl</c> beside the backlog, then the variables, then the defaults.</summary>
 public sealed class BacklogSettingsTests : IDisposable
 {
     private readonly TestTempDir _temp = TestTempDir.Create("backlog-settings");
@@ -12,42 +12,58 @@ public sealed class BacklogSettingsTests : IDisposable
 
     public void Dispose() => _temp.Dispose();
 
-    private bool Read(string? file, string? variable = null)
+    private BacklogSettings Read(string? file, string? plans = null, string? max = null)
     {
         if (file is not null) File.WriteAllText(Path.Combine(_temp.Path, BacklogSettings.FileName), file);
-        return BacklogSettings.PlansFirst(_temp.Path, variable, _log.Add);
+        return BacklogSettings.Read(_temp.Path,
+            name => name switch { BacklogSettings.PlansVariable => plans, BacklogSettings.MaxRunningVariable => max, _ => null }, _log.Add);
     }
 
     [Theory]
-    [InlineData(null, false)]
-    [InlineData("", false)]
-    [InlineData("plans \"on\"\n", true)]
-    [InlineData("plans \"off\"\n", false)]
-    [InlineData("// planning\nlater \"a\" \"b\" { more \"c\" }\nplans \"on\"", true)]
-    public void TheFileDecidesWithoutTheVariable(string? file, bool on)
+    [InlineData(null, false, 2)]
+    [InlineData("", false, 2)]
+    [InlineData("plans \"on\"\n", true, 2)]
+    [InlineData("plans \"off\"\n", false, 2)]
+    [InlineData("max-running \"3\"\n", false, 3)]
+    [InlineData("// planning\nlater \"a\" \"b\" { more \"c\" }\nplans \"on\"\nmax-running \"64\"", true, 64)]
+    public void TheFileDecides(string? file, bool plans, int max)
     {
-        Assert.Equal(on, Read(file));
+        Assert.Equal(new BacklogSettings(plans, max), Read(file));
         Assert.Empty(_log);
     }
 
     [Theory]
-    [InlineData("on", "plans \"off\"", true)]
-    [InlineData("off", "plans \"on\"", false)]
-    [InlineData(" ", "plans \"on\"", true)]
-    public void AVariableThatIsSetWins(string variable, string file, bool on) => Assert.Equal(on, Read(file, variable));
+    [InlineData("plans \"off\"\nmax-running \"1\"", "on", "5", false, 1)]
+    [InlineData("plans \"on\"\nmax-running \"4\"", "off", "1", true, 4)]
+    public void TheFileWinsOverTheVariables(string file, string plansVariable, string maxVariable, bool plans, int max) =>
+        Assert.Equal(new BacklogSettings(plans, max), Read(file, plansVariable, maxVariable));
+
+    [Theory]
+    [InlineData(null, "on", "5", true, 5)]
+    [InlineData("plans \"on\"", null, "5", true, 5)]
+    [InlineData("max-running \"3\"", "on", null, true, 3)]
+    [InlineData(null, "off", "0", false, 2)]
+    [InlineData(null, null, "many", false, 2)]
+    [InlineData(null, null, "100", false, 64)]
+    public void AVariableCountsForWhatTheFileLeavesOut(string? file, string? plansVariable, string? maxVariable, bool plans, int max) =>
+        Assert.Equal(new BacklogSettings(plans, max), Read(file, plansVariable, maxVariable));
 
     [Theory]
     [InlineData("plans on")]
     [InlineData("plans \"yes\"")]
     [InlineData("plans \"on")]
     [InlineData("= on")]
+    [InlineData("plans \"off\"\nmax-running \"0\"")]
+    [InlineData("max-running \"65\"")]
+    [InlineData("max-running 3")]
+    [InlineData("max-running \"-1\"\nplans \"off\"")]
     public void AFileNobodyUnderstandsStartsNothingWithoutAPlan(string file)
     {
-        Assert.True(Read(file));
+        Assert.Equal(new BacklogSettings(true, 2), Read(file));
         Assert.Contains(BacklogSettings.FileName, Assert.Single(_log));
     }
 
     [Fact]
     public void AFolderThatIsNotThereIsNoSetting() =>
-        Assert.False(BacklogSettings.PlansFirst(Path.Combine(_temp.Path, "none"), null, _log.Add));
+        Assert.Equal(new BacklogSettings(false, 2), BacklogSettings.Read(Path.Combine(_temp.Path, "none"), _ => null, _log.Add));
 }
