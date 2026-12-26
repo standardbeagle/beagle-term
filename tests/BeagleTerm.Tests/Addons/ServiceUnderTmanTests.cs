@@ -1,3 +1,4 @@
+using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Addons;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
@@ -603,5 +604,20 @@ public sealed class ServiceUnderTmanTests : IDisposable
         await next.ReconcileAsync();
         Assert.Equal(AddonStates.Running, (await next.SetEnabledAsync("lane", true)).State);
         Assert.Single(_host.Spawns);
+    }
+
+    [Fact]
+    public async Task What_the_last_copy_said_goes_when_tman_starts_the_next_in_the_same_terminal()
+    {
+        using var s = NewServer();
+        var id = (await s.AddAsync(Lane(), replace: false)).ProcessId!;
+        ProgramStatusRecord Says(string msg) => new(null, "error", null, null, null, null, msg, _time.GetUtcNow().UtcDateTime, ProgramStatusProtocol.SourceOsc7501);
+        _host.Words[id] = Says("the token was refused");
+        await PassAsync(s);
+        Assert.Equal(1, Raised);
+        _tman.Set("r1", r => r with { Supervised = new SupervisedRun("running", null, 1, _time.GetUtcNow(), 1, null) });
+        Assert.Null((await PassAsync(s)).Says);
+        _host.Words[id] = Says("no disk"); // the new copy's own
+        Assert.Equal("no disk", (await PassAsync(s)).Says!.Msg);
     }
 }

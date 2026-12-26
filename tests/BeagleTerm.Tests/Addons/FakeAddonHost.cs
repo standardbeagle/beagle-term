@@ -1,3 +1,4 @@
+using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Addons;
 using Microsoft.Extensions.Time.Testing;
 
@@ -29,6 +30,16 @@ internal sealed class FakeAddonHost(FakeTimeProvider time) : IAddonHost
     /// <summary>The tman of this host; null: none that restarts services.</summary>
     public FakeServiceRunner? Tman;
     public IServiceRunner? Runner => Tman;
+
+    /// <summary>What the programs say of themselves, by process.</summary>
+    public readonly Dictionary<string, ProgramStatusRecord> Words = [];
+    public ProgramStatusRecord? WordOf(string processId) => Words.GetValueOrDefault(processId);
+    public void ForgetWords(string processId, DateTimeOffset until)
+    {
+        if (Words.TryGetValue(processId, out var word) && word.UpdatedAt <= until.UtcDateTime) Words.Remove(processId);
+    }
+    public IReadOnlySet<string>? OutsideKept;
+    public void KeepOutside(IReadOnlySet<string> tags) => OutsideKept = tags;
 
     public string Live(string tag)
     {
@@ -119,6 +130,11 @@ internal sealed class FakeAddonHost(FakeTimeProvider time) : IAddonHost
         return Task.FromResult(!Linger);
     }
 
-    public void Notice(string name, string? title, string body) => Notices.Add((name, title, body));
+    public readonly List<string> Amended = [];
+    public void Notice(string name, string? title, string body, bool amend = false)
+    {
+        if (amend && title is not null) Amended.Add(body);
+        else Notices.Add((name, title, body));
+    }
     public void ForgetCut(string processId) => ForgottenCuts.Add(processId);
 }

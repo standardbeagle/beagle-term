@@ -212,7 +212,7 @@ internal sealed partial class ProcessRpcHandler
         managed.LaunchCwd = cwd;
         _processIndex.TryAdd(managed.Id, managed);
         Step("pane", () => { if (pane is { } number) _panes.Bind(managed.Id, number, window: number, title: title, cwd: cwd); });
-        Step("tags", () => SetInitialTags(managed.Id, [BacklogTagPrefix + item.Id]));
+        Step("tags", () => SetInitialTags(managed, [BacklogTagPrefix + item.Id]));
         Step("events", () => WireIndexed(managed));
         Step("operation", () => _operations?.Begin("process", managed.Id, managed.Model.SessionManagerId, command, cwd));
         Step("repository", () => ReadRepo(cwd));

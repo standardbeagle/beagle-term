@@ -185,6 +185,8 @@ internal sealed partial class AddonSupervisor
             Watch(terminal);
             rt.ProcessId = rt.Record.ProcessId = terminal;
         }
+        // The same terminal, another copy of the program: tman started it again.
+        if (s?.LastExitAt is { } ended && rt.ProcessId is { } shown) _host.ForgetWords(shown, ended);
         EndExtras(rt);
     }
 

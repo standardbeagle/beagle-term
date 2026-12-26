@@ -97,9 +97,11 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>Sets a new process's tags before anything is said about it (process.started carries them).</summary>
-    private void SetInitialTags(string processId, IReadOnlyList<string>? tags)
+    private void SetInitialTags(ManagedProcess managed, IReadOnlyList<string>? tags)
     {
-        if (tags is { Count: > 0 }) _tags[processId] = tags.ToArray();
+        if (tags is not { Count: > 0 }) return;
+        _tags[managed.Id] = tags.ToArray();
+        managed.IsService = tags.Any(IsServiceTag);
     }
 
     /// <summary>
@@ -182,7 +184,7 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     internal bool TagOutsideService(string processId, string tag)
     {
-        while (TryGetLiveProcess(processId, out _))
+        while (TryGetLiveProcess(processId, out var managed))
         {
             var had = _tags.TryGetValue(processId, out var current) ? current : null;
             if (had?.Contains(tag, StringComparer.Ordinal) == true) return true;
@@ -191,10 +193,31 @@ internal sealed partial class ProcessRpcHandler
             if (!(had is null ? _tags.TryAdd(processId, next) : _tags.TryUpdate(processId, next, had))) continue;
             // It may have exited while we wrote: an exited process keeps no tags.
             if (!TryGetLiveProcess(processId, out _)) { ForgetTags(processId); return false; }
+            managed.IsService = true;
             ReportTags(processId, next);
+            UntagOutsideServices(t => t == tag, except: processId); // the terminal it was in before is an ordinary one again
             return true;
         }
         return false;
+    }
+
+    /// <summary>Takes the outside-service tags <paramref name="gone"/> names off every live terminal but one.</summary>
+    internal void UntagOutsideServices(Func<string, bool> gone, string? except = null)
+    {
+        foreach (var process in LiveProcesses())
+        {
+            if (process.Id == except) continue;
+            while (_tags.TryGetValue(process.Id, out var had) && had.Any(Goes))
+            {
+                var next = had.Where(t => !Goes(t)).ToArray();
+                if (!_tags.TryUpdate(process.Id, next, had)) continue;
+                process.IsService = next.Any(IsServiceTag);
+                ReportTags(process.Id, next);
+                break;
+            }
+        }
+
+        bool Goes(string tag) => tag.StartsWith(OutsideServiceTagPrefix, StringComparison.Ordinal) && gone(tag);
     }
 
     /// <summary>

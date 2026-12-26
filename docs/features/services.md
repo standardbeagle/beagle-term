@@ -89,6 +89,32 @@ With `supervised-by "outside"` the server never starts, stops or takes over the 
 outside supervisor names with `bctl service attach`, and the newest one when there are several. A terminal may name itself or one
 it started. Stop and restart are refused here, because the outside supervisor would undo them.
 
+## What a service says of itself
+
+BeagleTerm never reads a service's screen to guess what it does. A service that says nothing is `running`, and that is all
+that is shown. It can say more with [program status](program-status.md) (OSC 7501); `service.list` then carries the record as
+`says {state, kind, title, msg, at}`.
+
+| It reports | What you see |
+|---|---|
+| nothing, `idle`, `working` or `done` | its state and its words in the list; never a notice, a ring or a sound |
+| `blocked` | it waits for you: it is under Needs you, with its message |
+| `error` | one notice with its newest message, taken back when it has reported something else for a minute |
+
+When parts of a program report (`id=`), one that is `blocked` counts first, then one in `error`, then the program as a whole. A
+`working` that is not repeated is dropped after 12 hours. What a program said goes when it is restarted.
+
+## For program authors
+
+- **Report your state with OSC 7501.** Put what you wait for in `msg`: `state=idle` with "waits for a review of PR 12". A
+  script uses `bctl activity status idle --msg "..."`. Say `blocked` only when a person must act.
+- **Report a resume command (OSC 7577) only if you can be resumed and nothing else restarts you.** Two restarters make two
+  copies. A service is restarted by its declaration, so it needs no report.
+- **On SIGTERM or SIGHUP, save and leave, and do not send `clear`.** `clear` says that the user is done with you. Ended by a
+  signal, you are meant to come back.
+- **Take `OSC7577_TOKEN` out of the environment of the programs you start.** One of them could report itself, and would
+  then be started in your place.
+
 ## Requests
 
 | Request | Does |

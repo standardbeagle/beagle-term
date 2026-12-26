@@ -151,7 +151,7 @@ internal sealed partial class ProcessRpcHandler
         ProcessTokens.Restore(id, handed.Token, handed.QuestionToken);
         if (handed.PaneNumber is { } number)
             _panes.Restore(id, new PaneRegistry.Pane(number, handed.PaneWindow ?? number, handed.PaneTitle, handed.PaneCwd));
-        SetInitialTags(id, TagsHandedOver(handed));
+        SetInitialTags(managed, TagsHandedOver(handed));
         managed.GivenName = handed.GivenName;
         managed.RestoreReportedCwd(handed.ReportedCwd, handed.ReportedCwdHost);
         if (handed.ReportTo is { } reportTo) _reportTo[id] = (reportTo, handed.ReportToCommand ?? "");

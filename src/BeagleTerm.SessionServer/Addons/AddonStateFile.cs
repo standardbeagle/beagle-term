@@ -28,6 +28,8 @@ internal sealed class AddonRecord
     /// says nothing about the service.
     /// </summary>
     public DateTimeOffset? RunsSince { get; set; }
+    /// <summary>What it said when it reported an error, while the notice of it stands.</summary>
+    public string? SaidError { get; set; }
     /// <summary><see cref="RunsSince"/> is there only because the records were lost: on a host without tman it means nothing.</summary>
     public bool RunsGuessed { get; set; }
     /// <summary>The terminal it was started in without tman: a live tman run beside it is a second copy.</summary>

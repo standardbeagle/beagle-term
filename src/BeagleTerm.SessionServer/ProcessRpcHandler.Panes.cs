@@ -183,7 +183,7 @@ internal sealed partial class ProcessRpcHandler
         var managed = await SpawnPaneAsync(new PaneSpawn(source.Model.SessionManagerId, command, args, cwd,
             source.Model.Cols > 0 ? source.Model.Cols : 80, source.Model.Rows > 0 ? source.Model.Rows : 24,
             PaneRegistry.PaneId(number), templated?.Expanded.Env), ct);
-        if (templated is not null) SetInitialTags(managed.Id, [templated.Tag]);
+        if (templated is not null) SetInitialTags(managed, [templated.Tag]);
         _processIndex.TryAdd(managed.Id, managed);
         WireIndexed(managed);
         _operations?.Begin("process", managed.Id, source.Model.SessionManagerId, command);
