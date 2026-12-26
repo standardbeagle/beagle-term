@@ -34,6 +34,7 @@ public static class ServerImage
     internal static readonly string[] Excluded = ["session-server", "wwwroot"];
 
     private const string DaemonDll = "BeagleTerm.SessionServer.dll";
+    private const string DaemonExe = "BeagleTerm.SessionServer.exe";
     private const string StagingPrefix = ".staging-";
     private const string SweepPrefix = ".sweep-";
 
@@ -45,18 +46,25 @@ public static class ServerImage
         File.Exists(Path.Combine(dir, DaemonDll)) && File.Exists(Path.Combine(dir, "BeagleTerm.exe"));
 
     /// <summary>
-    /// The daemon to start for the install at <paramref name="installDir"/>: on Windows, its image (made when
+    /// The session server in <paramref name="dir"/> of a Windows build: its own program when the .NET runtime ships beside it
+    /// (the machine may have no <c>dotnet</c>, and <c>dotnet exec</c> refuses such a build), else its dll, for <c>dotnet exec</c>.
+    /// </summary>
+    internal static string ProgramIn(string dir) =>
+        Path.Combine(dir, File.Exists(Path.Combine(dir, "coreclr.dll")) && File.Exists(Path.Combine(dir, DaemonExe)) ? DaemonExe : DaemonDll);
+
+    /// <summary>
+    /// The daemon to start for the install at <paramref name="installDir"/> (<see cref="ProgramIn"/>): on Windows, its image's (made when
     /// missing); elsewhere, for an image itself, or when the image cannot be made, the daemon in <paramref name="installDir"/>. Never throws.
     /// </summary>
     public static string DaemonPathFor(string installDir, Action<string>? log = null)
     {
-        var inPlace = Path.Combine(installDir, DaemonDll);
+        var inPlace = ProgramIn(installDir);
         if (!OperatingSystem.IsWindows() || !IsInstall(installDir) || Disabled || SourceOf(installDir) is not null) return inPlace;
         try
         {
             var image = Prepare(installDir, BeagleTermPaths.ServerImageDirectory, log);
             SweepFormer(BeagleTermPaths.FormerServerImageDirectory, BeagleTermPaths.ServerImageDirectory, log);
-            return Path.Combine(image, DaemonDll);
+            return ProgramIn(image);
         }
         catch (Exception ex)
         {

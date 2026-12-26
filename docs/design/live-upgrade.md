@@ -634,7 +634,8 @@ place that decides for a terminal, and `PipeProcessConnection.SpawnAsync` for a 
 - **Never runs from the install directory.** The daemon copies `ptyhost/` to
   `<program copies>/ptyhost/<content hash>/` (`BeagleTermPaths.ProgramCopiesDirectoryFor`; its lock and log stay in `<data dir>/ptyhost`) and starts it from there, so an installer renaming the app
   directory never touches a running host, and a host binary that did not change between builds is
-  reused (same hash, same running host).
+  reused (same hash, same running host). A Windows package's `ptyhost/` has the .NET runtime in it
+  (`scripts/publish-windows.ps1`): the copy must run on a machine without .NET, and beyond the install it came from.
 - **Single instance** per pipe, by a lock file beside the copies. It exits after an idle timeout
   with no sessions and no clients, and logs to a file only.
 - **Fallback is always "spawn directly".** A host that cannot be started or reached, or refuses a
