@@ -159,7 +159,7 @@ internal sealed class WebApi
     private const string PagesPath = "/api/pages";
 
     /// <summary>
-    /// A dev server's page (<see cref="WebPages"/>): <c>GET</c> says whether this host opens them and which one the device has;
+    /// A dev server's page (<see cref="WebPages"/>): <c>GET</c> says whether this host opens them and which ones the device has;
     /// <c>open</c> answers with a link that works once; <c>close</c> ends it. Full terminal, which reaches the same ports by typing.
     /// </summary>
     private async Task PageAsync(HttpContext context, string path, JsonElement root)
@@ -169,14 +169,13 @@ internal sealed class WebApi
             await ErrorAsync(context, 401, "no-session");
             return;
         }
-        var pages = _auth.Pages is { Address: not null } listening ? listening : null;
+        var pages = _auth.Pages is { Addresses.Count: > 0 } listening ? listening : null;
         if (path == PagesPath)
         {
-            var mine = pages?.Of(session.DeviceId);
             await JsonAsync(context, 200, new
             {
                 available = pages is not null && session.Scopes.Contains(DeviceGate.Terminal),
-                page = mine is { } m ? new { id = m.Id, computer = m.Target.Computer, port = m.Target.Port } : null,
+                pages = (pages?.Of(session.DeviceId) ?? []).Select(m => new { id = m.Id, computer = m.Target.Computer, port = m.Target.Port }),
             });
             return;
         }
@@ -205,15 +204,17 @@ internal sealed class WebApi
             await ErrorAsync(context, 400, "bad-request");
             return;
         }
-        var opened = pages.Open(session, Str(root, "sessionManagerId"), port, start);
-        if (opened.Error is { } error) await ErrorAsync(context, error switch { "bad-request" => 400, "scope" => 403, _ => 409 }, error);
+        var opened = pages.Open(session, Str(root, "sessionManagerId"), port, start, Str(root, "over"));
+        // Not refused, only not done yet: the phone names that page to the user, and asks again with its id.
+        if (opened.InTheWay is { } place)
+            await JsonAsync(context, 409, new { error = opened.Error, over = new { id = place.PageId, computer = place.Computer, port = place.Port } });
+        else if (opened.Error is { } error) await ErrorAsync(context, error switch { "bad-request" => 400, "scope" => 403, _ => 409 }, error);
         else await JsonAsync(context, 200, new
         {
             id = opened.Id,
-            link = pages.Address + WebPageRelay.TicketPath + opened.Ticket,
+            link = opened.Address + WebPageRelay.TicketPath + opened.Ticket,
             computer = opened.Computer,
             port,
-            closed = opened.Closed is { } c ? new { computer = c.Computer, port = c.Port } : null,
         });
     }
 

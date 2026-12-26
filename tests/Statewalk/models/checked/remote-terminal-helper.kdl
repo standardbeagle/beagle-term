@@ -1,0 +1,104 @@
+// The helper that a terminal over PowerShell remoting needs on the other computer. Windows PowerShell 5.1 has it compiled by
+// Windows' own compiler, which works with files in the user's temp folder there. One computer, one connection at a time.
+//
+// Safety: nothing is compiled before the user has said yes for that computer (`asked-before-compiling`), and once
+// a terminal can be opened, or the computer has refused the helper, no file is left there, also none of a session that crashed
+// while compiling (`no-file-stays`). From a refusal no action leads on: no second way is tried.
+//
+// Not modelled: PowerShell 7, which is taken first where it is there and compiles in memory, so it needs neither the yes nor
+// the files; where the window keeps the yes; a file that a security program holds on to, which the next connect tries again.
+// Checked only: the compiler is Windows' own, on another computer. RemoteHolderTests drives the question and the refusal on a
+// fake target, PsRemoteWsmanIntegrationTests the files on a real one.
+model "remote-terminal-helper"
+fixture "a-computer-with-windows-powershell-only"
+
+actor "user" role="user"
+actor "holder" role="holder"
+actor "target" role="target"
+
+machine "Answer" {
+    state "None" initial=#true terminal=#true observe="the user was never asked for this computer"
+    state "Asked" terminal=#true observe="the window says what is compiled there, where, and that a security program may report it"
+    state "Yes" terminal=#true observe="the user agreed, for this computer"
+    state "No" terminal=#true observe="the user did not agree: no terminal there"
+    instance "a"
+
+    action "agree" description="the user says yes" {
+        move from="Asked" to="Yes"
+        roles "user"
+    }
+    action "decline" description="the user says no" {
+        move from="Asked" to="No"
+        roles "user"
+    }
+    action "reconsider" description="the user asks for a terminal there once more, and is asked again" {
+        move from="No" to="Asked"
+        roles "user"
+    }
+}
+
+machine "Session" {
+    state "None" initial=#true terminal=#true observe="there is no session for terminals"
+    state "Open" observe="it is open, and the version of PowerShell is known"
+    state "Compiling" observe="the compiler runs there"
+    state "Ready" terminal=#true observe="a terminal can be opened"
+    state "Refused" terminal=#true observe="a rule or the virus protection there refused the helper, and the reason is shown"
+    instance "s"
+
+    action "connect" description="the user wants a terminal there; what a crash left is removed" {
+        move from="None" to="Open"
+        roles "holder"
+        requires "not (a is No)"
+        effect machine="Files" from="Left" to="None"
+    }
+    action "ask" description="the user has not agreed yet: the session is closed, and the question shown" {
+        move from="Open" to="None"
+        roles "holder"
+        requires "a in (None, Asked)"
+        effect machine="Answer" from="None" to="Asked"
+    }
+    action "compile" description="the files go into a folder of their own" {
+        move from="Open" to="Compiling"
+        roles "holder"
+        requires "a is Yes"
+        effect machine="Files" from="None" to="Written"
+        effect machine="Files" from="Left" to="Written"
+    }
+    action "compiled" description="the helper is in memory, and its folder is removed" {
+        move from="Compiling" to="Ready"
+        roles "target"
+        effect machine="Files" from="Written" to="None"
+    }
+    action "refuse" environment=#true description="an app control rule or the virus protection there stops it" {
+        move from="Compiling" to="Refused"
+        roles "target"
+        effect machine="Files" from="Written" to="None"
+    }
+    action "crash" environment=#true description="the session ends in the middle: its files stay" {
+        move from="Compiling" to="None"
+        roles "target"
+        effect machine="Files" from="Written" to="Left"
+    }
+    action "end" description="the last terminal was closed" {
+        move from="Ready" to="None"
+        roles "holder"
+    }
+}
+
+machine "Files" {
+    state "None" initial=#true terminal=#true observe="no file of ours is there"
+    state "Written" observe="the compiler's files are in our folder"
+    state "Left" terminal=#true observe="a session that crashed left them"
+    instance "f"
+}
+
+invariant "asked-before-compiling" "(s is Compiling or f in (Written, Left)) => a is Yes"
+invariant "no-file-stays" "s in (Ready, Refused) => f is None"
+
+variant "unprotected" expect="asked-before-compiling" description="the helper is compiled without a question" {
+    remove "Session.compile" "requires" from="a is Yes"
+}
+
+variant "folder-stays" expect="no-file-stays" description="the folder is left for Windows to clean up" {
+    remove "Session.compiled" "effect" machine="Files" from="Written"
+}

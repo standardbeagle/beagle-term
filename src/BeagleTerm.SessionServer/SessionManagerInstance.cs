@@ -807,6 +807,7 @@ internal sealed class SessionManagerInstance : IDisposable
             // A grid selection made while the runspace was busy becomes $sel now, inside this command's turn.
             ApplyPendingSelection();
             BindHistoryList();
+            _host.SayLimitOnce(onOutput);
             // Cleared before every run, or a command that ends before the suffix (exit, return,
             // break at the top level) reports the PREVIOUS command's code. See ReadCapturedExitCode.
             if (CapturesExitCode)
@@ -818,7 +819,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 if (await _host.RunInOwnFolderAsync(command, bashMode, () => _host.ExecuteAsync(command + ExitCaptureSuffix,
                         onOutput, onObject, onError, cancellationToken, onXray, prompts)) is { } why)
                     throw new CwdSyncException(Cwd, why);
-                var snapshot = _host.GetVariable(ExitCaptureVar) as System.Management.Automation.PSObject;
+                var snapshot = Unwrapped(_host.GetVariable(ExitCaptureVar)) as System.Collections.IDictionary;
                 LastExitCode = bashMark is not null
                     ? BashExitStatus.Settle(_host, bashMark, CapturedSucceeded(snapshot))
                     : ReadCapturedExitCode(snapshot);
@@ -2418,9 +2419,10 @@ internal sealed class SessionManagerInstance : IDisposable
     // Appended to every executed command so $? and $LASTEXITCODE are snapshotted in the SAME
     // pipeline, right after the user command, into a global that survives the execution engine's
     // post-command Get-Location (which resets $? to true). The assignment emits no pipeline output.
+    // A plain hashtable: PowerShell's limited mode refuses [pscustomobject].
     private const string ExitCaptureVar = "__BeagleLastExit";
     private const string ExitCaptureSuffix =
-        "\n$global:" + ExitCaptureVar + " = [pscustomobject]@{ Ok = [bool]$?; Code = $LASTEXITCODE }";
+        "\n$global:" + ExitCaptureVar + " = @{ Ok = [bool]$?; Code = $LASTEXITCODE }";
 
     /// <summary>
     /// Reads the exit-state snapshot captured by <see cref="ExitCaptureSuffix"/>. $? is the
@@ -2437,19 +2439,21 @@ internal sealed class SessionManagerInstance : IDisposable
     /// PREVIOUS command had left in the variable.
     /// </para>
     /// </summary>
-    private static int ReadCapturedExitCode(System.Management.Automation.PSObject? snapshot)
+    private static int ReadCapturedExitCode(System.Collections.IDictionary? snapshot)
     {
         if (snapshot is null)
             return 1;
 
         if (CapturedSucceeded(snapshot) == true)
             return 0;
-        return snapshot.Properties["Code"]?.Value is int code && code != 0 ? code : 1;
+        return Unwrapped(snapshot["Code"]) is int code && code != 0 ? code : 1;
     }
 
     /// <summary>The snapshot's <c>$?</c>, or null when there is none (the command ended before the suffix ran).</summary>
-    private static bool? CapturedSucceeded(System.Management.Automation.PSObject? snapshot) =>
-        snapshot is null ? null : snapshot.Properties["Ok"]?.Value is bool ok && ok;
+    private static bool? CapturedSucceeded(System.Collections.IDictionary? snapshot) =>
+        snapshot is null ? null : Unwrapped(snapshot["Ok"]) is true;
+
+    private static object? Unwrapped(object? value) => value is System.Management.Automation.PSObject wrapped ? wrapped.BaseObject : value;
 
     private void SetCwd(string cwd)
     {

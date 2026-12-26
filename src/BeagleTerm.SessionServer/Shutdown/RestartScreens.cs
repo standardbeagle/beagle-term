@@ -242,14 +242,20 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
                 || was.Revision != revision && _time.GetElapsedTime(was.At) >= Interval);
     }
 
-    /// <summary>What the terminal shows now is what was saved.</summary>
-    public bool IsSaved(string id, long revision) { lock (_gate) return _saved.TryGetValue(id, out var was) && was.Revision == revision; }
+    /// <summary>What the terminal shows now is what was saved, and can be opened: the key may have gone since (<see cref="MemoryKeyProtector"/>).</summary>
+    public bool IsSaved(string id, long revision)
+    {
+        lock (_gate)
+            return _saved.TryGetValue(id, out var was) && was.Revision == revision
+                && (was.Lines is null || KeyLocked() is not null && _saved.ContainsKey(id));
+    }
 
     /// <summary>This server wrote the terminal's own file, so no earlier one stands for it any more.</summary>
     public bool Has(string id) { lock (_gate) return _saved.ContainsKey(id); }
 
     /// <param name="running">A program runs in front of the terminal's shell (<see cref="LastCommand.In"/>).</param>
-    public void Save(string id, string rows, long revision, bool running = false)
+    /// <returns>Whether these lines, or newer ones, are what stands on disk for the terminal.</returns>
+    public bool Save(string id, string rows, long revision, bool running = false)
     {
         // Values lent to this server: what the stream's redaction could not see whole, because a colour or a line's end split it.
         var set = _secrets();
@@ -259,20 +265,20 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
         text = PastText.Clean(text, SavedLines.WithoutCredentials);
         lock (_gate)
         {
-            if (!MaySaveLocked() || _closed.Contains(id)) return;
+            if (!MaySaveLocked() || _closed.Contains(id)) return false;
             // A stop reads the screens beside a pass that is under way: the older reading does not replace the newer one.
-            if (_saved.TryGetValue(id, out var was) && was.Revision > revision) return;
+            if (_saved.TryGetValue(id, out var was) && was.Revision > revision) return true;
             if (found) _commands[id] = command;
             // Lines are missing because there were too many, not because the user cleared them.
             else if (full) command = _commands.GetValueOrDefault(id);
             else _commands.Remove(id);
             var plain = text.Length == 0 ? "" : command + CommandEnd + text;
             var lines = text.Length == 0 ? null : SHA256.HashData(Encoding.UTF8.GetBytes(plain));
-            if (lines is not null && was.Lines is { } same && same.AsSpan().SequenceEqual(lines))
+            if (lines is not null && was.Lines is { } same && same.AsSpan().SequenceEqual(lines) && KeyLocked() is not null && _saved.ContainsKey(id))
             {
                 // A full-screen program draws above them, and they stay as they were.
                 _saved[id] = (revision, _time.GetTimestamp(), lines);
-                return;
+                return true;
             }
             var path = PathOf(id);
             var tmp = path + ".tmp";
@@ -287,11 +293,11 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
                 {
                     var room = _space.HasRoom(out var note);
                     if (note is not null) ServerLog.Log("restart-screens: " + note);
-                    if (!room || KeyLocked() is not { } key) return;
+                    if (!room || KeyLocked() is not { } key) return false;
                     if (!File.Exists(path) && OwnFiles().Count(f => f.EndsWith(Extension, StringComparison.OrdinalIgnoreCase)) >= MaxFiles)
                     {
                         Say("full", $"{MaxFiles} terminals are saved; more are not");
-                        return;
+                        return false;
                     }
                     var bytes = Seal(key, id, plain);
                     WriteThrough(tmp, bytes);
@@ -299,12 +305,14 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
                     File.Move(tmp, path, overwrite: true);
                 }
                 _saved[id] = (revision, _time.GetTimestamp(), lines);
+                return true;
             }
             catch (Exception ex)
             {
                 // The file before it stands; the next pass tries again.
                 Say("save", $"not saved ({ex.GetType().Name})");
                 TryDelete(tmp);
+                return false;
             }
         }
     }

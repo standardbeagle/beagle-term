@@ -318,6 +318,20 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
         catch (Exception ex) { ServerLog.Log($"ptyhost: session {Session} exit handler threw {ex.GetType().Name}"); }
     }
 
+    /// <summary>What a terminal on another computer says beside its output (RemoteTerminalState); null for one of this computer.</summary>
+    internal JsonObject? State => Volatile.Read(ref _state);
+    private JsonObject? _state;
+
+    /// <summary>Raised on the host connection's reader after <see cref="State"/> has changed.</summary>
+    internal event Action? StateChanged;
+
+    internal void OnState(JsonObject state)
+    {
+        Volatile.Write(ref _state, state);
+        try { StateChanged?.Invoke(); }
+        catch (Exception ex) { ServerLog.Log($"ptyhost: session {Session} state handler threw {ex.GetType().Name}"); }
+    }
+
     internal void OnHostLost()
     {
         if (_exited.IsSet || _released) return;

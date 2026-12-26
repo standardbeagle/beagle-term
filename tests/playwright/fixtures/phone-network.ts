@@ -1,6 +1,6 @@
 /**
- * A phone away from the computer, for specs that need the web host's real addresses: the host under a name of its own, its two
- * HTTPS ports as `tailscale serve` gives them, and a network that reaches those two and nothing else. So 127.0.0.1 and localhost are
+ * A phone away from the computer, for specs that need the web host's real addresses: the host under a name of its own, its
+ * HTTPS ports as `tailscale serve` gives them, and a network that reaches those and nothing else. So 127.0.0.1 and localhost are
  * the phone's own, where nothing listens, as on a real one.
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -13,7 +13,7 @@ import type { TestTempDir } from './temp';
 
 const NAME = 'computer.beagle-e2e.test';
 const APP = `${NAME}:8443`;
-const PAGES = `${NAME}:8444`;
+const PAGES = [8444, 8445, 8446, 8447].map((port) => `${NAME}:${port}`);
 
 export async function freePort(): Promise<number> {
   const probe = net.createServer();
@@ -40,8 +40,8 @@ async function listen(server: net.Server): Promise<number> {
 export interface PhoneNetwork {
   /** The app's address on the phone. */
   readonly app: string;
-  /** The address the computer's localhost pages have on the phone. */
-  readonly pages: string;
+  /** The addresses the computer's localhost pages have on the phone, in the order they are given out. */
+  readonly pages: readonly string[];
   /** The proxy a phone's browser context uses. */
   readonly proxy: string;
   close(): Promise<void>;
@@ -59,7 +59,7 @@ export async function phoneNetwork(webDll: string, wwwroot: string, dir: TestTem
   let web: ChildProcess | null = null;
   const start = () => {
     web = spawn('dotnet', [webDll, '--port', String(appPort), '--wwwroot', wwwroot, '--allow-host', APP,
-      '--pages-host', PAGES, '--pages-port', String(pagesPort)], { env, stdio: 'ignore' });
+      ...PAGES.flatMap((host) => ['--pages-host', host]), '--pages-port', String(pagesPort)], { env, stdio: 'ignore' });
   };
   start();
   await expect
@@ -76,7 +76,9 @@ export async function phoneNetwork(webDll: string, wwwroot: string, dir: TestTem
   const certificate = { key: readFileSync(key), cert: readFileSync(cert) };
   const fronts = [appPort, pagesPort].map((to) => tls.createServer(certificate, (phone) => join(phone, net.connect(to, '127.0.0.1'))));
   for (const front of fronts) front.on('tlsClientError', () => {});
-  const reach = new Map([[APP, await listen(fronts[0])], [PAGES, await listen(fronts[1])]]);
+  const [appFront, pagesFront] = [await listen(fronts[0]), await listen(fronts[1])];
+  // Every address of a page leads to the one listener, which tells them apart by the Host.
+  const reach = new Map([[APP, appFront], ...PAGES.map((host): [string, number] => [host, pagesFront])]);
 
   const open = new Set<net.Socket>();
   const proxy = http.createServer((_, res) => res.writeHead(502).end('nothing listens there'));
@@ -101,7 +103,7 @@ export async function phoneNetwork(webDll: string, wwwroot: string, dir: TestTem
 
   return {
     app: `https://${APP}`,
-    pages: `https://${PAGES}`,
+    pages: PAGES.map((host) => `https://${host}`),
     proxy: `http://127.0.0.1:${proxyPort}`,
     async close() {
       for (const socket of open) socket.destroy();

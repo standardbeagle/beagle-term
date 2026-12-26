@@ -104,7 +104,7 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         var pages = serving ? await _pages.StateAsync(ts.DnsName!, ct) : null;
         return new Dictionary<string, object?>
         {
-            ["pages"] = pages is null ? null : new { state = pages.Name, serving = pages.Serving, port = pages.Port },
+            ["pages"] = pages is null ? null : new { state = pages.Name, serving = pages.Serving, port = pages.Port, open = pages.Open, more = pages.More, lost = pages.Lost },
             ["tailscale"] = new { state = ts.State, dnsName = ts.DnsName, serving, url = ts.DnsName is null ? null : $"https://{ts.DnsName}:{TailscaleCli.ServePort}/" },
             ["host"] = new { running = host is not null, port = host?.Port, url = host?.Url,
                 // Why the host ended by itself and what was done about it (WebHostKeeper); null when it did not.
@@ -136,14 +136,14 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
             return;
         }
         var ts = await _tailscale.StatusAsync(CancellationToken.None);
-        if (ts.State != "running")
+        if (ts is not { State: "running", DnsName: { } name })
         {
             _sender.ReplyError(method, ids, ts.State == "missing" ? "Tailscale is not installed." : "Tailscale is not connected.");
             return;
         }
-        if (!await _tailscale.ServeAsync(host.Port, CancellationToken.None))
+        if (await _tailscale.PublishAsync(name, host.Port, CancellationToken.None) is { } problem)
         {
-            _sender.ReplyError(method, ids, "tailscale serve did not succeed. Check that HTTPS is enabled for your tailnet.");
+            _sender.ReplyError(method, ids, problem);
             return;
         }
         _sender.Reply(method, ids, await DescribeAsync(CancellationToken.None));

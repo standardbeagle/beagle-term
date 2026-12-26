@@ -37,8 +37,7 @@ public sealed record ScriptPolicyScopes(IReadOnlyList<(ExecutionPolicyScope Scop
             ScriptPolicyScopes read;
             try
             {
-                using var runspace = RunspaceFactory.CreateRunspace(DefaultSessionState.Create());
-                runspace.Open();
+                using var runspace = PolicyRunspace.Open(DefaultSessionState.Create());
                 using var ps = System.Management.Automation.PowerShell.Create();
                 ps.Runspace = runspace;
                 read = new(ps.AddCommand("Get-ExecutionPolicy").AddParameter("List").Invoke()

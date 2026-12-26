@@ -122,7 +122,19 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
     {
         if (request.IsNotification) return;
         // `liveUpgrade`: the requester will try the replace live — answer what that would cut off (LiveUpgradeReadiness).
-        await client.ReplyAsync(request, _planner.Preview(Flag(request, "liveUpgrade")).Wire(), ct);
+        // `saveScreens`: also save what the shells it ends show, and say of each whether that is on disk. Not for a terminal's program:
+        // the work is the server's own of each minute, but it is up to ten seconds of it.
+        if (!Flag(request, "saveScreens"))
+        {
+            await client.ReplyAsync(request, _planner.Preview(Flag(request, "liveUpgrade")).Wire(), ct);
+            return;
+        }
+        if (WhyRefused(client, request, out _) is { } refused)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refused, new { reason = "terminal-refused" }, ct);
+            return;
+        }
+        await client.ReplyAsync(request, (await _planner.PreviewAndSaveAsync(Flag(request, "liveUpgrade"))).Wire(), ct);
     }
 
     private static object WithFlags(ShutdownPlanView plan, bool alreadyPending) => new

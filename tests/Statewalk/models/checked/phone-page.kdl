@@ -11,7 +11,7 @@
 // finds it. Unprotected (variant `early-look`) the access is looked at before the page is listed, and it finds a page
 // that opens after the access ended.
 //
-// Not here: one page closing the one before, which is `close`; the times and the bounds (WebPagesTests).
+// Not here: the phone's other pages, and one that takes the address of another (`phone-page-addresses`); the times and the bounds (WebPagesTests).
 //
 // Check and TLC only: WebPagesTests ends the access at every step of the opening, while the ticket waits, while the page is open and
 // while an answer is sent, over real sockets.
@@ -48,7 +48,7 @@ machine "Page" {
         move from="Looked" to="Waiting"
         roles "host"
     }
-    action "closeWhileListed" description="another page is opened, or the host stops" {
+    action "closeWhileListed" description="another page takes its address, or the host stops" {
         move from="Listed" to="Closed"
         roles "phone"
     }
@@ -61,7 +61,7 @@ machine "Page" {
         roles "phone"
         requires "access is Allowed" bound=#true
     }
-    action "closeWhileWaiting" description="the ticket was not used in time, or another page is opened" {
+    action "closeWhileWaiting" description="the ticket was not used in time, or another page takes its address" {
         move from="Waiting" to="Closed"
         roles "phone"
     }

@@ -18,11 +18,9 @@ internal sealed record SessionCommandAliases(
     {
         var bash = BashAliasExpansion.ReadAliases(runspace) ?? new Dictionary<string, string>(StringComparer.Ordinal);
         var powerShell = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        using var ps = System.Management.Automation.PowerShell.Create();
-        ps.Runspace = runspace;
-        ps.AddScript("$ExecutionContext.SessionState.InvokeCommand.GetCommands('*', 'Alias', $false)");
-        foreach (var item in ps.Invoke())
-            if (item?.BaseObject is System.Management.Automation.AliasInfo alias) powerShell[alias.Name] = alias.Definition;
+        // Asked from here, not by a script: a session in PowerShell's limited mode refuses the method call.
+        foreach (var command in runspace.SessionStateProxy.InvokeCommand.GetCommands("*", System.Management.Automation.CommandTypes.Alias, nameIsPattern: true))
+            if (command is System.Management.Automation.AliasInfo alias) powerShell[alias.Name] = alias.Definition;
         return new SessionCommandAliases(bash, powerShell);
     }
 }

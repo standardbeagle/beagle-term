@@ -222,10 +222,15 @@ say whether it also restarted, so the pane says "restarted or you signed out". O
 Nothing that needs an administrator: no service, no scheduled task with elevation, no machine-wide key.
 
 - **The restart that Windows itself offers.** `RegisterApplicationRestart` tells Windows how to start
-  BeagleTerm again. Windows then reopens it after an update restart or a crash, and after a sign-in if
+  BeagleTerm again. Windows then reopens it after an update restart, and after a sign-in if
   the user has "Automatically save my restartable apps" on. It is the user's own Windows setting, it adds no startup
-  entry, and only runs if BeagleTerm was open. Recommended on by default. Decision 1.
+  entry, and only runs if BeagleTerm was open. **Done** (`WindowsRestart`), on by default (decision 1), for the installed app only: a named
+  instance would come back as the ordinary one. After a crash our own dialog offers Try again instead, so there are never two windows.
 - **Start at sign-in**, an ordinary per-user `Run` entry, in Settings and in Windows' own Startup Apps list. Opt-in.
+  **Done** (`SignInStart`), for the installed app only. When Windows' own list or a Group Policy holds it back, Settings says which.
+
+After an update restart both can start BeagleTerm. Each start says which of the two it is, and one window opens
+(`WindowStart`). A window the user opens is never refused.
 
 ## 7. Corporate machines
 
@@ -258,11 +263,12 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 
 ### 7.2 PowerShell under policy
 
-- **Constrained Language Mode.** Nothing detects it locally today (only for remote sessions). BeagleTerm's own functions need
-  full language. Plan: read the session's mode at start; when it is constrained, load none of our functions, run the
-  session plainly, and say so once in the tab. We never ask for a different mode. Whether a PowerShell session hosted in
-  our process is held to the machine's policy the way `pwsh.exe` is has to be proved on a managed VM
-  **before** runspace hosts become a default: if it is not, we must hold it to the policy ourselves.
+- **Constrained Language Mode.** PowerShell sessions follow the computer's script policy. `PolicyRunspace` is the one place
+  that opens a runspace: it asks Windows through PowerShell's own `SystemPolicy`, as `pwsh` does at its start, and applies
+  PowerShell's own table. No answer from Windows counts as an enforced policy. A test fails on a runspace opened elsewhere.
+  In limited mode the session is plain PowerShell: none of our functions are loaded (their names answer with the reason), nor
+  is ps-bash, and the tab says so once, with the first command. We never ask for a different mode. PowerShell keeps the
+  policy's answer for the life of a process, so a policy set later holds for sessions once BeagleTerm's server has restarted.
 - **Execution policy.** BeagleTerm sets the process-scope policy to `Bypass` and children inherit it
   (`PowerShellHost`). Group Policy scopes win over the process scope, so a policy set by the company
   still applies. Under a company's `AllSigned` our signature alone is not enough: PowerShell also wants the signing
@@ -329,7 +335,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | N | Screens in the record, encrypted. Built; how ConPTY paints over them on Windows is not proved yet | 2 days | 3 |
 | **O** | Reopen after a restart, with the lines in §6.2 (a PowerShell tab's folder is still to do) | done, **open** | 7, answered |
 | P | Windows reopens BeagleTerm after an update restart; Start at sign-in in Settings | 1 day | 1 |
-| Q | Constrained Language Mode and execution policy: detect, say, degrade | 3 days | 5 |
+| Q | Execution policy: decision 5 (Constrained Language Mode is done: 7.2) | 2 days | 5 |
 | R | Runspace hosts on by default on Windows | 1 day | 2 |
 
 About 45 working days in all. A to D and F are the ones a user feels in the first week.

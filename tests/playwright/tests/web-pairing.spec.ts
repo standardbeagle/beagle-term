@@ -219,7 +219,8 @@ test('a phone pairs with a code, is allowed on the desktop, and a revoked phone 
       writeFileSync(body, `Before.\n\n![a teal board](data:image/svg+xml;base64,${svg.toString('base64')})\n`);
       await closeSettings(desktop);
       // From a terminal that stays: a question whose terminal has ended is done, and is not drawn whole.
-      const post = `& ${psQuote(buildBctl())} notice post --kind action --title ${psQuote(`Look at this ${token}`)} --file ${psQuote(body)}`;
+      // It asks: the phone's inbox lists only what asks something.
+      const post = `& ${psQuote(buildBctl())} notice post --kind action --title ${psQuote(`Is this board right, ${token}?`)} --file ${psQuote(body)}`;
       await runCommand(desktop, `/x pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${Buffer.from(post, 'utf16le').toString('base64')}`);
       await phone.getByTestId('mobile-tab-inbox').tap();
       const picture = phone.getByTestId('mobile-row').filter({ hasText: token }).getByRole('img', { name: 'a teal board' });

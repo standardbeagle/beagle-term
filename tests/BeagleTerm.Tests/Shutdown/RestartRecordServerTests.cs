@@ -202,6 +202,59 @@ public sealed class RestartRecordServerTests
         Assert.True(recorded);
     }
 
+    /// <summary>
+    /// Whoever deploys by itself asks this before it ends a shell: what the shell shows is on disk, or the answer says that it is not,
+    /// also when the disk does not come back (SIMULATED: the key's file), and a stop goes on then. A key that went after the text was
+    /// saved leaves a file nobody can open.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("saved")]
+    [InlineData("off")]
+    [InlineData("no-key")]
+    [InlineData("key-gone")]
+    [InlineData("stuck")]
+    public async Task BeforeAnUpdate_TheServerSavesFirst_AndSaysPerShellWhetherItsTextIsSaved(string how)
+    {
+        Skip.IfNot(!OperatingSystem.IsWindows() && File.Exists("/bin/bash"), "process.spawn needs a real bash");
+        using var stuck = new ManualResetEventSlim(how != "stuck");
+        await using var server = Daemon.CreateIsolatedForTests();
+        server.OnlyWhenSomethingChangesForTests();
+        if (how == "stuck") server.ScreensBeforeUpdateForTests = TimeSpan.FromMilliseconds(300);
+        RestartScreens Screens(UnprotectedTestKey key) => new(Path.Combine(server.IsolatedStateRootForTests!, "test-screens"),
+            Path.Combine(server.IsolatedStateRootForTests!, "test-screens.json"), key, () => BeagleTerm.Utilities.PolicyAnswer.None);
+        var key = new UnprotectedTestKey { Fails = how == "no-key", BeforeCreating = stuck.Wait };
+        var screens = Screens(key);
+        if (how == "off") Assert.True(screens.Set(false));
+        server.SetRestartScreens(screens);
+        await using var client = await DaemonWireClient.ConnectAsync(server);
+        var id = await SpawnBashAsync(client, null);
+        await TypeAsync(client, id, "echo it-$((40+2))\n");
+        await UntilAsync(() => server.ProcessHandlerForTests.TryGetLiveProcess(id, out var p) && p.Pump.TryPastRows(100)?.Rows.Contains("it-42") == true);
+
+        try
+        {
+            if (how == "key-gone")
+            {
+                Assert.True(await TextSavedAsync());
+                key.Fails = true;
+            }
+            Assert.Equal(how == "saved", await TextSavedAsync());
+            // Not asked to save, it says nothing of it.
+            var plain = (await client.RequestAsync("server.shutdownPreview")).GetProperty("result").GetProperty("items")[0];
+            Assert.False(plain.TryGetProperty("textSaved", out _));
+            if (how == "stuck") await Task.Run(server.RecordAndSaveOnSignal).WaitAsync(TestTimeouts.Hang);
+        }
+        finally { stuck.Set(); }
+        if (how == "saved") Assert.Contains("it-42", Screens(new()).Load(id));
+
+        async Task<bool> TextSavedAsync()
+        {
+            var item = Assert.Single((await client.RequestAsync("server.shutdownPreview", new { saveScreens = true })).GetProperty("result").GetProperty("items").EnumerateArray());
+            Assert.Equal(id, item.GetProperty("id").GetString());
+            return item.GetProperty("textSaved").GetBoolean();
+        }
+    }
+
     [Fact]
     public async Task TheSwitch_IsTheUsers_AndSaysWhereItIsNotOffered()
     {
