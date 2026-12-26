@@ -7,7 +7,7 @@
  * outcome it keeps for an agent that finished while nobody was looking), the redacted prompt lines of a
  * terminal that waits (`process:preview`), and whether the computer can be reached at all.
  *
- * Sections, in the desktop Inbox's order (`buildInbox`): Needs you, Done, Working, Idle; and the hosts
+ * Sections, in the desktop Inbox's order (`buildInbox`): Needs you, To review, Done, Working, Idle; and the hosts
  * that cannot be reached. The desktop's `buildInbox` itself is not reused: it projects the window's
  * desktops (rail nodes), and the phone must never load desktop state — restoring it attaches every PTY.
  *
@@ -19,7 +19,7 @@
  */
 import { readAttention, shownState, shownWhy, type AskAttention } from '$lib/utils/ask-attention';
 import { promptIdOf } from './console-prompt';
-import { asks, isCurrent, type Post } from '$lib/stores/post-model';
+import { asks, asksUser, isCurrent, needsYou, postSection, waitedForAs, type Post } from '$lib/stores/post-model';
 import { unreadOf } from '$lib/utils/unread-messages';
 import type { Quiet } from '$lib/utils/activity-state';
 import { noStatusWord, readWhy, type ActivityWhy } from '$lib/utils/activity-why';
@@ -122,9 +122,8 @@ export interface InboxHost {
 }
 
 /**
- * `notice` is a project's own message that only informs — a status update, a direct answer, a call to act already
- * read — listed only on that project's sheet (Messages), never in the inbox's sections: the inbox is what waits on
- * the user or finished, and the project queue is everything the project's agents posted, read or not.
+ * `notice` is a message that asks the user nothing — a status update, a direct answer, something to be done. It is on
+ * its project's sheet (Messages), read or not; the inbox lists one only under To review ({@link postIsToReview}).
  */
 export type InboxSection = 'needs' | 'done' | 'working' | 'no-status' | 'idle' | 'notice';
 
@@ -178,6 +177,8 @@ export type InboxRow =
 
 export interface MobileInbox {
   needs: InboxRow[];
+  /** Messages that ask nothing and that the user should still see here ({@link postIsToReview}). */
+  review: InboxRow[];
   done: InboxRow[];
   working: InboxRow[];
   /** Agents whose state the daemon does not know. */
@@ -220,17 +221,11 @@ function promptWaits(p: Post): boolean {
 }
 
 /**
- * A post that is waiting on the user now: a question it can still take an answer to, or a call to act, that the user has
- * not put away. Opening one anywhere takes it off nowhere; `cleared` is the daemon's word on every surface: a question cleared
- * in one leaves them all, stays answerable in its project's messages ({@link postIsNotice}), and its terminal stays marked
- * until it is dealt with (`waits`).
+ * A post that is waiting on the user now, by the one rule the window's Inbox lists and counts by. Opening one anywhere takes it
+ * off nowhere; put away on one device it leaves them all, stays answerable in its project's messages ({@link postIsNotice}), and
+ * its terminal stays marked until it is dealt with (`waits`).
  */
-export function postNeedsYou(p: Post): boolean {
-  if (p.dismissedAt !== null || p.state !== 'open' || p.resolved) return false;
-  if (promptWaits(p)) return !p.cleared;
-  if (asks(p)) return p.answerable && !p.cleared;
-  return p.kind === 'action' && p.pressed === null && !p.cleared;
-}
+export const postNeedsYou = needsYou;
 
 /**
  * A post the user has dealt with: a question answered, or a call to act that was pressed or resolved — and not yet
@@ -251,6 +246,20 @@ export function postIsDone(p: Post): boolean {
  */
 export function postIsNotice(p: Post): boolean {
   return p.dismissedAt === null && !postNeedsYou(p) && !postIsDone(p) && (!asks(p) || questionWaits(p));
+}
+
+/** The project key of a message that belongs to no project: it is in its host's own queue (`Post.HostProjectKey`). */
+const HOST_QUEUE = 'host:';
+
+/**
+ * A message the inbox lists under To review until it is put away: one that wants something done and asks nothing, and, of a
+ * host's own queue, what only informs too, because no project's sheet on the phone shows that queue. The window lists every
+ * project's unread news there as well; here that stays on its project's sheet.
+ */
+export function postIsToReview(p: Post): boolean {
+  if (!postIsNotice(p) || p.cleared || p.answerWaits) return false;
+  const section = postSection(p);
+  return section === 'needs' || (section === 'review' && p.projectKey === HOST_QUEUE);
 }
 
 /**
@@ -295,39 +304,43 @@ const postAt = (p: Post, section: InboxSection): number =>
 export function buildMobileInbox(input: InboxInput): MobileInbox {
   const { now } = input;
   const needs: InboxRow[] = [];
+  const review: InboxRow[] = [];
   const done: InboxRow[] = [];
   const working: InboxRow[] = [];
   const noStatus: InboxRow[] = [];
   const idle: InboxRow[] = [];
 
-  // Processes that have a question listed for them already.
+  // Terminals the session server asks about here: the card stands for the terminal's wait.
+  const held = new Set<string>();
+  // Terminals with a question listed: a turn that ended on a question too asked the same thing twice.
   const asking = new Set<string>();
-  // Questions the user opened and left: they hide their own wait only, never what the terminal asks since.
-  const opened: Post[] = [];
+  // Every question still open, put away or not: its terminal's wait for the answer is the same ask. What the terminal asks
+  // besides keeps its own row, and so does the wait of an agent whose post asks nothing: that post does not say it.
+  const open = input.posts.filter((p) => p.waits !== 'none' && p.dismissedAt === null && (postNeedsYou(p) || asksUser(p) || p.answerWaits));
   for (const c of input.consents ?? []) {
     needs.push({ kind: 'consent', key: consentKey(c), section: 'needs', at: c.since, consent: c });
-    asking.add(c.ownerProcessId);
+    held.add(c.ownerProcessId);
   }
   for (const p of input.posts) {
     if (postNeedsYou(p)) {
-      // Its terminal's own wait is the same ask: one row, and clearing it puts both away (`waitOf`).
-      if (p.readAt !== null && !promptWaits(p)) opened.push(p);
-      else if (p.from.processId) asking.add(p.from.processId);
+      if (p.from.processId) asking.add(p.from.processId);
       needs.push({ kind: 'post', key: `post:${p.id}`, section: 'needs', at: postAt(p, 'needs'), post: p });
     } else if (postIsDone(p)) {
       const at = postAt(p, 'done');
       if (now - at <= DONE_WINDOW_MS) done.push({ kind: 'post', key: `post:${p.id}`, section: 'done', at, post: p });
+    } else if (postIsToReview(p)) {
+      review.push({ kind: 'post', key: `post:${p.id}`, section: 'notice', at: postAt(p, 'notice'), post: p });
     }
   }
 
   for (const a of input.activity) {
     const key = `term:${a.processId}`;
     if (a.state === 'needs-input') {
-      if (!asking.has(a.processId) && !opened.some((p) => isWaitFor(p, a))) needs.push({ kind: 'terminal', key, section: 'needs', at: a.since, activity: a, stalled: false });
+      if (!held.has(a.processId) && !open.some((p) => isWaitFor(p, a))) needs.push({ kind: 'terminal', key, section: 'needs', at: a.since, activity: a, stalled: false });
     } else if (a.outcome && a.state !== 'working' && !(a.outcome.kind === 'asked' && a.attention?.ignored)) {
       // An agent that ended its turn on a question is asking, though its prompt is idle; a finished one is news.
-      if (a.outcome.kind === 'asked' && !asking.has(a.processId)) {
-        needs.push({ kind: 'outcome', key, section: 'needs', at: a.outcome.at, activity: a });
+      if (a.outcome.kind === 'asked') {
+        if (!asking.has(a.processId) && !held.has(a.processId)) needs.push({ kind: 'outcome', key, section: 'needs', at: a.outcome.at, activity: a });
       } else if (a.outcome.kind === 'finished' && now - a.outcome.at <= DONE_WINDOW_MS) {
         done.push({ kind: 'outcome', key, section: 'done', at: a.outcome.at, activity: a });
       }
@@ -342,8 +355,9 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
     }
   }
 
-  // Needs you: longest waiting first. Done: newest first, bounded. Working and Idle: longest first.
+  // Needs you: longest waiting first. To review: newest first. Done: newest first, bounded. Working and Idle: longest first.
   needs.sort((x, y) => x.at - y.at || (x.key < y.key ? -1 : 1));
+  review.sort((x, y) => y.at - x.at || (x.key < y.key ? -1 : 1));
   done.sort((x, y) => y.at - x.at || (x.key < y.key ? -1 : 1));
   working.sort((x, y) => x.at - y.at || (x.key < y.key ? -1 : 1));
   noStatus.sort((x, y) => x.at - y.at || (x.key < y.key ? -1 : 1));
@@ -351,6 +365,7 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
 
   return {
     needs,
+    review,
     done: done.slice(0, DONE_LIMIT),
     working,
     noStatus,
@@ -396,7 +411,7 @@ export function clearsByReading(row: InboxRow): boolean {
 /** Whether what a post's terminal waits on is the post's own question. */
 function isWaitFor(p: Post, activity: TerminalActivity): boolean {
   if (activity.processId !== p.from.processId || activity.state !== 'needs-input') return false;
-  return waitsForAnswerTo(activity.evidence, p.title ?? p.surface?.id ?? p.summary ?? 'a notice');
+  return waitsForAnswerTo(activity.evidence, waitedForAs(p));
 }
 
 /**
@@ -536,7 +551,7 @@ export function ago(at: number, now: number): string {
  */
 export function rowKeyForRef(ref: string | null, inbox: MobileInbox): string | null {
   if (!ref) return null;
-  const rows = [...inbox.needs, ...inbox.done, ...inbox.working, ...inbox.noStatus, ...inbox.idle];
+  const rows = [...inbox.needs, ...inbox.review, ...inbox.done, ...inbox.working, ...inbox.noStatus, ...inbox.idle];
   if (rows.some((r) => r.key === ref)) return ref;
   if (ref.startsWith('term:')) {
     const pid = ref.slice('term:'.length);

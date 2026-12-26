@@ -19,6 +19,23 @@ const allocSnapshot = `{"rev":4,"at":1764590400000,"machines":[
  "allocations":[{"id":"fa-1","machine":"hub","queue":"agents","kind":"agent","state":"waiting","agentLabel":"lead","position":1,
    "owner":{"host":"hub","processId":"p1","name":"claude"},"slots":1,"queuedAt":1764590390000,"source":"beagleterm","actions":["unreserve","cancel"]}]}`
 
+func TestFleetTop_KeepsTheRunsOfASilentMachineAsLastSeen(t *testing.T) {
+	away := `"answeredAt":1764586620000,"away":{"lastSeenAt":1764586620000,"omitted":3,"runs":[
+	 {"id":"r1","state":"running","kind":"test","name":"unit-tests","repo":"shop"},{"id":"r2","state":"waiting","kind":"build"}]}`
+	f := &fakeFleet{replies: map[string][]string{"fleet.allocation": {strings.Replace(allocSnapshot, `"answeredAt":1764586620000`, away, 1)}}}
+	cli, out, errOut := newFleetCLI(f)
+	now := time.UnixMilli(1764590400000)
+	cli.now = func() time.Time { return now }
+	if code := cli.run([]string{"top"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	seen := userFormats().clock(time.UnixMilli(1764586620000), now)
+	want := "  unit-tests shop: was running on buildhost3, last seen " + seen + "\n  r2: waiting for buildhost3, last seen " + seen + "\n  and 3 more\n"
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("top lacks %q:\n%s", want, out)
+	}
+}
+
 func TestFleetTop_ShowsMachinesQueuesAndAllocations(t *testing.T) {
 	f := &fakeFleet{replies: map[string][]string{"fleet.allocation": {allocSnapshot}}}
 	cli, out, errOut := newFleetCLI(f)
@@ -266,6 +283,17 @@ const statsOutcomeReply = `{"days":1,"from":"2026-12-04","to":"2026-12-04","time
    "cancelledBySystem":1,"fleetFaults":5,"infraFailureRate":0.119,"unclassifiedRuns":0,"unclassifiedFailures":0,"bookedOverUsedCores":2.1,"bookedOverPeakMem":3.4,"unknown":7,"unmeasuredCoreHours":9.5,"unmeasuredRuns":3,"otherMayBeHolds":12}},
  "trend":{"verdict":"steady","windowDays":3},"collection":[],"storedHours":1,"retentionDays":400}`
 
+func TestFleetStats_SaysInWordsWhenTheTrendCannotBeCompared(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.stats": {strings.Replace(statsOutcomeReply, `"steady"`, `"not-comparable"`, 1)}}}
+	cli, out, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"stats"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if want := "Trend: can't tell yet: older days may count containers' holds as runs"; !strings.Contains(out.String(), want) {
+		t.Errorf("stats lacks %q:\n%s", want, out)
+	}
+}
+
 func TestFleetStats_ShowsFleetFaultsApartFromVerdicts_AndTheirCauses(t *testing.T) {
 	f := &fakeFleet{replies: map[string][]string{"fleet.stats": {statsOutcomeReply}}}
 	cli, out, errOut := newFleetCLI(f)
@@ -328,6 +356,15 @@ const diskSnapshot = `{"rev":5,"at":1764590400000,"machines":[
   "volumes":[{"mount":"/home","totalMb":1048576,"freeMb":614400,"level":"ok"}]},
  {"name":"runner-win","role":"e2e","reach":"ssh","state":"ok","host":"runner-win","os":"windows","surface":"native","queues":[]}],
  "allocations":[]}`
+
+func TestDiskCell_ADiskThatIsNotToBeRead_IsNotMeasured_NotUnknown(t *testing.T) {
+	if got := diskCell(fleetMachineView{DiskNotMeasured: true}); got != "not measured" {
+		t.Errorf("got %q", got)
+	}
+	if got := diskCell(fleetMachineView{}); got != "unknown" {
+		t.Errorf("got %q", got)
+	}
+}
 
 func TestFleetTop_ShowsEachMachinesFreeDisk_TheDaemonsWarning_AndUnknownAsUnknown(t *testing.T) {
 	f := &fakeFleet{replies: map[string][]string{"fleet.allocation": {diskSnapshot}}}

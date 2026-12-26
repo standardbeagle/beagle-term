@@ -325,6 +325,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         });
     }
 
+    /// <summary>What to tell when a terminal has ended, when the person started it (FirstTaskRpcHandler.WatchFor); set by the server.</summary>
+    internal Func<ServerClient, JsonRpcRequest, Action?>? PersonsTask { get; set; }
+
     /// <summary>A process of this daemon's is in the index, live: spawned, or taken over from another daemon.</summary>
     internal Action<string>? Indexed { get; set; }
 
@@ -445,6 +448,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         Register("process.attach", RpcWork.Plumbing, HandleProcessAttach);
         Register("process.reportActivity", RpcWork.Plumbing, HandleReportActivity);
         Register("process.openUrl", RpcWork.Plumbing, HandleOpenUrl);
+        Register("process.followUrl", RpcWork.Plumbing, HandleFollowUrl);
         Register("process.listActivity", RpcWork.Plumbing, HandleListActivity);
         RegisterWhyMethods();
         RegisterPromptMethods();
@@ -585,6 +589,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             ? false
             : true;
         var command = templated?.Expanded.Command ?? ResolveSpawnCommand(request.GetStringParam("command"), usePty);
+        // The bound its desktop keeps it by (DesktopRpcHandler): said now, not found missing after a reload.
+        if (!LaunchLimits.Fits(command, args))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "The command line is too long to start", new { reason = "command-too-long" }, cancellationToken);
+            return;
+        }
 
         // Optional working directory, so an operation can start somewhere other than where the session
         // happens to be. Absent keeps the session's cwd (every existing caller).
@@ -593,7 +604,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         // Either one stands in for the caller's cwd, which only says where the terminal was first started.
         string? cwd = WorkCwd.ForSpawn(
             ContinueOf(autoContinueAsk) is { } restartOf
-                ? Ledger?.Peek(restartOf) is { } cut ? cut.Cwd : RestartRecord?.Peek(restartOf)?.FolderInsteadOf(request.GetStringParam("cwd")) : null,
+                ? RestartRecord?.Peek(restartOf) is { } lost ? lost.FolderInsteadOf(request.GetStringParam("cwd")) : Ledger?.Peek(restartOf)?.Cwd : null,
             BesideCwd(request.GetStringParam("cwdOf")));
         if (cwd is null && request.GetStringParam("cwd") is { Length: > 0 } requestedCwd)
         {
@@ -759,11 +770,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 title: Title(request) ?? templated?.TitleFor(pane) ?? (admission.Wrapped ? ActivityClassifier.ProgramName(command) : null), cwd: cwd);
             managed.LaunchCwd = cwd;
             if (!usePty) managed.LaunchEnv = extraEnv;
+            if (PersonsTask?.Invoke(client, request) is { } done) managed.WhenEnded(done);
             managed.RunOnce = request.GetParam("once") is { ValueKind: JsonValueKind.True };
             managed.Rerun = request.GetParam("rerun") is { ValueKind: JsonValueKind.True };
             managed.EndsWithParent = endWithParent;
             // An operation (op start, run_command) is kept as it was asked, for the daemon's own re-run after a replace.
             if (request.GetStringParam("launch") == "operation") managed.RelaunchSpec = Shutdown.OperationRelaunch.SpecOf(request.Params);
+
+            var pastOf = ShowPastOf(continueOf, managed, rows);
 
             // Before it can be found: whoever takes it from then on is its owner.
             _processOwners[managed.Id] = client.Id;
@@ -780,7 +794,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             // A restart of what a stop or replace cut off takes its ledger record now, once (ShutdownLedger).
             // Whoever has mail for that one finds this one from here on: with the record gone it would count as gone for good.
             if (continueOf is not null && Ledger?.Peek(continueOf) is not null) _successors.TryAdd(continueOf, managed.Id);
-            var continued = TakeContinuation(continueOf, AutoContinueOff(request), heldBy: managed.Id, heldByShell: IsPlainShell(managed));
+            var continued = TakeContinuation(continueOf, AutoContinueOff(request), heldBy: managed.Id, heldByShell: IsPlainShell(managed), pastOf);
             // What its first start asked for still holds, whoever starts it again.
             if (continued is not null) KeepWhatItsStartAskedFor(managed, continued, request);
             _operations?.Begin("process", managed.Id, sessionManagerId, command, cwd, launched: managed.RelaunchSpec is not null);
@@ -1583,6 +1597,39 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         await client.ReplyAsync(request, new { delivered, target }, cancellationToken);
     }
 
+    /// <summary>
+    /// The user followed a link of a terminal on a device that cannot reach the address (<c>localhost</c> on a phone): the window that
+    /// holds the terminal opens it, and no other. Unlike <see cref="HandleOpenUrl"/>, a terminal that ended or that no window holds is
+    /// refused: in another window the address would be another computer's. A method of its own, so that an older daemon refuses it
+    /// instead of telling every window.
+    /// </summary>
+    private async Task HandleFollowUrl(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
+    {
+        var url = request.GetStringParam("url");
+        if (InvalidOpenUrl(url) is { } invalid)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, invalid, cancellationToken);
+            return;
+        }
+        var processId = request.GetStringParam("processId");
+        if (string.IsNullOrEmpty(processId) || !_processIndex.TryGetValue(processId, out var managed)
+            || !TryGetOwnerClient(processId, out var holder) || holder.Id == client.Id || !holder.IsLocalWindow)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "No BeagleTerm window has this terminal open", new { reason = "no-window" }, cancellationToken);
+            return;
+        }
+        await holder.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.urlRequested", new
+        {
+            url,
+            target = "default",
+            processId,
+            sessionManagerId = managed.Model.SessionManagerId,
+            followed = true,
+        }), cancellationToken);
+        await client.ReplyAsync(request, new { delivered = 1 }, cancellationToken);
+    }
+
     /// <summary>Most processes one preview call answers for; a rail of docked cards, not a bulk read.</summary>
     internal const int MaxPreviewProcesses = 32;
 
@@ -1806,7 +1853,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             resume,
             // A pipes chat (/claude) a replace cut off: whether it comes back by itself (ShutdownLedger) — its Resume then
             // names it (continueOf) and the reply to that spawn says what to send to continue.
-            continuable = Ledger?.Wire([processId])?.GetValueOrDefault(processId),
+            continuable = Shutdown.LostWorkAnswer.For(processId, Ledger, RestartRecord),
             // A recovered /claude chat's prompt queue, kept for its restart to adopt (absent when none).
             queue = QueueWireOf(processId, live: false),
             // A /claude chat continuing in a terminal (D8), and whether it may come back now.
@@ -1879,6 +1926,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         _ => "Refused",
     };
 
+    /// <summary>The text of a command sent as base64; empty when it is not that, which types nothing but Enter at the prompt.</summary>
+    private static string DecodedText(string data)
+    {
+        try { return System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(data)); }
+        catch (FormatException) { return ""; }
+    }
+
     private async Task HandleProcessInput(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -1928,11 +1982,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         // atPrompt: a line nobody is watching go in (the phone's "Run a command"), so only at the shell's own prompt.
         var policy = InputPolicy.KeysFrom(client, device, fullTerminal);
         if (request.GetParam("atPrompt") is { ValueKind: JsonValueKind.True }) policy = policy with { Shell = ShellPromptRule.Proven };
+        // command: a whole line the user pressed a button for ("Run again"): typed only at a shell's empty prompt, else refused.
+        var command = request.GetParam("command") is { ValueKind: JsonValueKind.True };
         InputOutcome outcome;
         try
         {
-            outcome = await Input.WriteAsync(managed, InputPayload.Raw(data, turnStart) with { Typist = typist, Answers = AnswersOf(client, request) },
-                policy, caller, cancellationToken);
+            outcome = await Input.WriteAsync(managed, command ? InputPayload.Line(DecodedText(data), submit: true)
+                    : InputPayload.Raw(data, turnStart) with { Typist = typist, Answers = AnswersOf(client, request) },
+                command ? InputPolicy.CommandAtPrompt(policy) : policy, caller, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -1973,6 +2030,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 if (!request.IsNotification)
                     await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, DeviceRefusalMessage(outcome.Reason),
                         new { processId, code = outcome.Reason, reason = outcome.Reason, state = outcome.State }, cancellationToken);
+                return;
+            case InputOutcome.NoTerminal:
+                if (!request.IsNotification)
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "Not sent: the shell is not at an empty prompt.",
+                        new { processId, code = outcome.Reason, reason = outcome.Reason }, cancellationToken);
                 return;
             case InputOutcome.ProgramStopped:
                 if (request.IsNotification) return;

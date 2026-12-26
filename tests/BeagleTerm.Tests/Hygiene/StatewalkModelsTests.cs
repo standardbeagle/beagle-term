@@ -4,11 +4,10 @@ using Xunit;
 namespace BeagleTerm.Tests.Hygiene;
 
 /// <summary>
-/// The state models under tests/Statewalk/models are found by looking in the folder, and so are their drivers and
-/// variants. Nothing lists them, so branches that each add one merge; this fails when one is there and would not be run,
-/// checked or shown: a driven model without a driver (or a driver without a model), a model that no variant names, a
-/// folder of models that no tier names. That each variant really fails its check is the models-tlc tier's to hold
-/// (scripts/state-docs.ps1 -Check).
+/// The state models under tests/Statewalk/models are found by looking in the folder, and so are their drivers. Nothing lists
+/// them, so branches that each add one merge; this fails when one is there and would not be run, checked or shown: a driven model without a driver (or a driver without a model), a model that declares no variant, a whole copy of a model, a
+/// folder of models that no tier names. That each variant breaks the rule it names is the models tier's to hold
+/// (<c>statewalk check --variants</c>).
 /// </summary>
 public partial class StatewalkModelsTests
 {
@@ -24,12 +23,12 @@ public partial class StatewalkModelsTests
     [GeneratedRegex(@"^export const fixture = '([^']+)'", RegexOptions.Multiline)]
     private static partial Regex FixtureOfScenario();
 
-    [GeneratedRegex(@"\A// UNPROTECTED VARIANT of (?:\.\./)?([\w-]+)\.kdl", RegexOptions.IgnoreCase)]
-    private static partial Regex VariantOf();
+    [GeneratedRegex(@"^variant ""[^""]+""", RegexOptions.Multiline)]
+    private static partial Regex Variant();
 
-    /// <summary>Every folder of models, as the repository spells it; the variants are beside them, not models.</summary>
+    /// <summary>Every folder of models, as the repository spells it.</summary>
     private static readonly string[] s_folders = Directory.GetDirectories(At(Models), "*", SearchOption.AllDirectories).Prepend(At(Models))
-        .Where(d => Path.GetFileName(d) != "unprotected" && Directory.EnumerateFiles(d, "*.kdl").Any())
+        .Where(d => Directory.EnumerateFiles(d, "*.kdl").Any())
         .Select(d => Path.GetRelativePath(s_root, d).Replace('\\', '/')).Order(StringComparer.Ordinal).ToArray();
 
     [Fact]
@@ -65,11 +64,50 @@ public partial class StatewalkModelsTests
         Assert.NotEmpty(s_folders);
         Assert.All(s_folders, folder =>
         {
-            var beside = At($"{folder}/unprotected");
-            var shown = (Directory.Exists(beside) ? Directory.GetFiles(beside, "*.kdl") : []).Select(f => VariantOf().Match(Read(f)).Groups[1].Value).ToHashSet(StringComparer.Ordinal);
-            Assert.All(Directory.GetFiles(At(folder), "*.kdl").Select(f => Path.GetFileNameWithoutExtension(f)!), m => Assert.True(shown.Contains(m),
-                $"{folder}/{m}.kdl has no variant in {folder}/unprotected: nothing shows that its rules can fail. Copy it there without its protection, with a first line \"// UNPROTECTED VARIANT of ../{m}.kdl, for evidence only: ...\"."));
+            Assert.All(Directory.GetFiles(At(folder), "*.kdl"), f => Assert.True(Variant().IsMatch(Read(f)),
+                $"{folder}/{Path.GetFileName(f)} declares no variant: nothing shows that its rules can fail. Take its protection out in one: variant \"unprotected\" expect=\"<the rule that must break>\" {{ ... }} (tests/Statewalk/README.md)."));
         });
+    }
+
+    /// <summary>
+    /// A model without its protection is a variant in the model's own file, never a second file: a copy drifts from its model
+    /// unseen. The whole copies there once were shared 79% of their lines or more with their model, and two models of different
+    /// things share at most 60%. Two models that are both driven, each by a driver of its own, may be alike: SSH's connection
+    /// is WSL's with another Reconnect now, and the product is held to both.
+    /// </summary>
+    [Fact]
+    public void NoModel_IsACopyOfAnother()
+    {
+        const double copy = 0.7;
+        var models = s_folders.SelectMany(folder => Directory.GetFiles(At(folder), "*.kdl").Select(f =>
+        {
+            var text = Read(f);
+            return (Path: $"{folder}/{Path.GetFileName(f)}", Driven: !folder.EndsWith("/checked", StringComparison.Ordinal),
+                Fixture: FixtureOfModel().Match(text).Groups[1].Value, Lines: Statements(text));
+        })).ToList();
+        var copies = from i in Enumerable.Range(0, models.Count)
+                     from j in Enumerable.Range(i + 1, models.Count - i - 1)
+                     let a = models[i]
+                     let b = models[j]
+                     where !(a.Driven && b.Driven && a.Fixture != b.Fixture)
+                     where Shared(a.Lines, b.Lines) >= copy
+                     select $"{a.Path} and {b.Path}";
+        var found = copies.ToList();
+        Assert.True(found.Count == 0, "These models are nearly the same text. Keep one and say what the other changes in a variant of it: "
+            + "variant \"unprotected\" expect=\"<the rule that must break>\" { ... } (tests/Statewalk/README.md). " + string.Join("; ", found));
+    }
+
+    /// <summary>The model's own statements, each with how often it stands there; comments, lone braces and its variants left out.</summary>
+    private static Dictionary<string, int> Statements(string model) => model.Split('\n').Select(l => l.Trim())
+        .TakeWhile(l => !Variant().IsMatch(l))
+        .Where(l => l.Length > 0 && l is not ("{" or "}") && !l.StartsWith("//", StringComparison.Ordinal))
+        .GroupBy(l => l, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+
+    /// <summary>How much of the shorter model stands in the other one too.</summary>
+    private static double Shared(Dictionary<string, int> a, Dictionary<string, int> b)
+    {
+        var shorter = Math.Min(a.Values.Sum(), b.Values.Sum());
+        return shorter == 0 ? 0 : (double)a.Sum(l => Math.Min(l.Value, b.GetValueOrDefault(l.Key))) / shorter;
     }
 
     [Fact]

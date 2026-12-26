@@ -1,14 +1,15 @@
 // A press meant for the question on screen while that question goes by itself (answered in another window or on the
-// phone, taken back, asked anew) and the next one takes its place: in the queue, the notice column, an agent's carousel
+// phone, taken back, asked anew) and the next one takes its place: in the panel, an agent's pinned notes
 // and the phone's Needs you. The next question often has its recommended option picked, so one press answers it.
 //
 // The page holds the question that came for a moment longer than a press takes to land (question-hold.svelte.ts,
 // HOLD_MS): what lands meanwhile sends nothing, and the page says that the question changed. That the hold outlasts a
-// press on its way is the assumption the model makes in `ready`. An answer given here is not in this model: the page
+// press on its way is the assumption the model makes in `ready`. A user who chooses that question has seen it: no press for
+// the one before is on its way any more, and the hold ends (`chooses`). An answer given here is not in this model: the page
 // moved on because of the press, and nothing else is on its way.
 //
 // Check and TLC only: this is the window's own state, which the daemon's driver does not host. The cases are driven
-// against the mounted pages by QuestionQueueDialog, NoticeColumn, AgentCarousel and MobileApp `.mounted.test.ts`.
+// against the mounted pages by NoticeColumn, AgentCarousel and MobileApp `.mounted.test.ts`.
 model "question-under-the-press"
 
 actor "user" role="user"
@@ -24,6 +25,11 @@ machine "Screen" {
         roles "user"
     }
     action "ready" environment=#true description="the moment is over: whatever was on its way has landed" {
+        move from="Held" to="Next"
+        roles "user"
+        requires "not (p is Coming)" bound=#true
+    }
+    action "chooses" description="the user chooses the question that came (its row, its terminal's marker): what they press next is meant for it" {
         move from="Held" to="Next"
         roles "user"
         requires "not (p is Coming)" bound=#true
@@ -61,3 +67,11 @@ machine "Press" {
 }
 
 invariant "an-answer-reaches-only-its-question" "not (p is Wrong)"
+
+variant "unprotected" expect="an-answer-reaches-only-its-question" description="the question that comes takes answers at once" {
+    remove "Screen.Held"
+    change "Screen.goesByItself" "move" from="First" to="Next"
+    remove "Screen.ready"
+    remove "Screen.chooses"
+    remove "Press.landsOnTheHeld"
+}

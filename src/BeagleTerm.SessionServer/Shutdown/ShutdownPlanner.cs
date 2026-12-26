@@ -104,6 +104,12 @@ internal interface IShutdownHost
     Task FinalStopAsync(string reason, CancellationToken ct);
 
     /// <summary>
+    /// An update is about to end the terminals that are not in <paramref name="moved"/>: what their shells show is saved for the ones
+    /// opened in their place. Returns those it is saved of. Bounded, never throws.
+    /// </summary>
+    Task<IReadOnlySet<string>> SaveScreensAsync(IReadOnlySet<string>? moved) => Task.FromResult<IReadOnlySet<string>>(new HashSet<string>());
+
+    /// <summary>
     /// The plan's notice for the user, in the host's own queue (<see cref="Posts.HostNotices"/>): said when the plan begins
     /// and when it changes, taken back when it ends. The daemon decides what the notice is; the window only renders it.
     /// </summary>
@@ -204,10 +210,17 @@ internal sealed record ShutdownAnnounced(ShutdownPlanView Plan, bool AlreadyPend
 /// <param name="Project">The project of that folder. Null when it is in none, or unknown.</param>
 internal sealed record CutItem(string Kind, string Id, string? Name, string? Agent, string State, string? Cwd, (string Key, string Name)? Project)
 {
+    /// <summary>
+    /// Whether what this terminal shows was saved just now, so that the one opened in its place has it. Null when that was not asked
+    /// (<c>saveScreens</c>), and for a chat or a command, which show nothing.
+    /// </summary>
+    public bool? TextSaved { get; init; }
+
     public object Wire() => new
     {
         kind = Kind, id = Id, name = Name, agent = Agent, state = State, cwd = Cwd,
         project = Project is { } p ? new { key = p.Key, name = p.Name } : null,
+        textSaved = TextSaved,
     };
 }
 
@@ -504,7 +517,8 @@ internal sealed class ShutdownPlanner : IDisposable
 
     /// <summary>The dry run: what a stop or replace would end now, and the plan in force. Announces nothing.</summary>
     /// <param name="liveUpgrade">The replace will be tried live (a fact from the requester): answer what a live upgrade would cut off.</param>
-    public ShutdownPreview Preview(bool liveUpgrade = false)
+    /// <param name="saved">The terminals whose screen was saved for this answer (<see cref="PreviewAndSaveAsync"/>).</param>
+    public ShutdownPreview Preview(bool liveUpgrade = false, IReadOnlySet<string>? saved = null)
     {
         var all = _host.Terminals();
         LiveUpgradeReadiness? live = null;
@@ -530,7 +544,7 @@ internal sealed class ShutdownPlanner : IDisposable
             (int)Math.Ceiling(DefaultGrace.TotalSeconds),
             plan is null ? null : View(plan, all, _time.GetUtcNow()))
         {
-            Items = ItemsOf(cut, work ?? []),
+            Items = ItemsOf(cut, work ?? [], saved),
             ItemsComplete = work is not null,
         };
         if (live is null) return preview;
@@ -554,7 +568,17 @@ internal sealed class ShutdownPlanner : IDisposable
         };
     }
 
-    private List<CutItem> ItemsOf(IReadOnlyList<ShutdownTerminal> cut, IReadOnlyList<LedgerTerminal> other)
+    /// <summary>
+    /// <see cref="Preview"/> after saving what the shells show that the replace would end: whoever deploys by itself reads per terminal
+    /// whether its text would be lost, and leaves the server alone then. Still announces and ends nothing.
+    /// </summary>
+    public async Task<ShutdownPreview> PreviewAndSaveAsync(bool liveUpgrade)
+    {
+        var moving = liveUpgrade && SafeReadiness() is { Available: true } live ? live.Moving : null;
+        return Preview(liveUpgrade, await _host.SaveScreensAsync(moving).ConfigureAwait(false));
+    }
+
+    private List<CutItem> ItemsOf(IReadOnlyList<ShutdownTerminal> cut, IReadOnlyList<LedgerTerminal> other, IReadOnlySet<string>? saved)
     {
         var projects = new Dictionary<string, (string Key, string Name)?>(StringComparer.Ordinal);
         (string Key, string Name)? ProjectOf(string? folder)
@@ -569,7 +593,7 @@ internal sealed class ShutdownPlanner : IDisposable
         return
         [
             .. cut.Select(t => new CutItem(t.Chat ? "chat" : string.IsNullOrEmpty(t.Agent) ? "terminal" : "agent",
-                t.ProcessId, t.Name, t.Agent, t.State, t.Cwd, ProjectOf(t.Record?.Cwd))),
+                t.ProcessId, t.Name, t.Agent, t.State, t.Cwd, ProjectOf(t.Record?.Cwd)) { TextSaved = t.Chat ? null : saved?.Contains(t.ProcessId) }),
             .. other.Select(w => new CutItem(w.Kind == LedgerKinds.Exec ? "command" : "chat",
                 w.ProcessId, null, w.Agent, w.State, DaemonShutdownHost.Tilde(w.Folder), ProjectOf(w.Folder))),
         ];
@@ -685,18 +709,22 @@ internal sealed class ShutdownPlanner : IDisposable
                     : Waited(plan, terminals).Count == 0 ? "nothing-running"
                     : IsIdle(plan, terminals) ? "idle"
                     : null;
-                if (trigger is not null) finalStop = Proceed(plan, trigger);
+                if (trigger is not null) finalStop = await ProceedAsync(plan, trigger).ConfigureAwait(false);
             }
             // Also when the caller went away in between: the tick then carries the plan on.
             finally { lock (_gate) plan.Announcing = false; }
         }
-        else if (request.Immediately) finalStop = Proceed(plan, "immediately");
+        else if (request.Immediately) finalStop = await ProceedAsync(plan, "immediately").ConfigureAwait(false);
         else if (switchedToIdle)
         {
             var terminals = _host.Terminals();
-            if (IsIdle(plan, terminals)) finalStop = Proceed(plan, "idle");
-            else
+            if (IsIdle(plan, terminals)) finalStop = await ProceedAsync(plan, "idle").ConfigureAwait(false);
+            bool waits;
+            lock (_gate) waits = ReferenceEquals(_plan, plan) && plan.State == StatePending;
+            if (waits)
             {
+                // Read again: saving the screens takes time, and the next tick only says what changed since its own last look.
+                terminals = _host.Terminals();
                 Update(plan, terminals);
                 // Waiting until idle is no longer a decision for the user: the notice says so.
                 if (liftedDeadline) NoticeIfPending(plan);
@@ -907,10 +935,10 @@ internal sealed class ShutdownPlanner : IDisposable
 
             bool due;
             lock (_gate) due = !plan.UntilIdle && now >= plan.Deadline;
-            if (due) { await RunAsync(Proceed(plan, "deadline")).ConfigureAwait(false); return; }
+            if (due) { await RunAsync(await ProceedAsync(plan, "deadline").ConfigureAwait(false)).ConfigureAwait(false); return; }
             if (IsIdle(plan, terminals))
             {
-                await RunAsync(Proceed(plan, "idle")).ConfigureAwait(false);
+                await RunAsync(await ProceedAsync(plan, "idle").ConfigureAwait(false)).ConfigureAwait(false);
                 return;
             }
             var signature = string.Join(',', terminals.Concat(BusyChats()).OrderBy(t => t.ProcessId, StringComparer.Ordinal).Select(t => t.ProcessId + ":" + t.State));
@@ -996,8 +1024,17 @@ internal sealed class ShutdownPlanner : IDisposable
     /// (a request handler runs it after its reply; the tick runs it at once). Null, and nothing happens, when the plan was
     /// cancelled or its deadline lifted since the caller looked (tests/Statewalk/models/checked/shutdown-plan.kdl).
     /// </summary>
-    private Func<Task>? Proceed(Plan plan, string trigger)
+    private async Task<Func<Task>?> ProceedAsync(Plan plan, string trigger)
     {
+        // Before the plan says that it proceeds: a replacer ends this server on that word. A stop saves them in its final step, and a
+        // live upgrade those of what it does not hand over.
+        if (plan is { Action: ActionReplace, Live: false })
+        {
+            await _host.SaveScreensAsync(null).ConfigureAwait(false);
+            // That can take seconds, and an agent may be at work again: the tick goes on waiting then.
+            var terminals = _host.Terminals();
+            if (trigger == "idle" && !IsIdle(plan, terminals) || trigger == "nothing-running" && Waited(plan, terminals).Count > 0) return null;
+        }
         lock (_gate)
         {
             if (!ReferenceEquals(_plan, plan) || plan.State != StatePending) return null;

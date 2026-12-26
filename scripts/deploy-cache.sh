@@ -12,7 +12,7 @@ DEPLOY_CACHE_KEEP="${DEPLOY_CACHE_KEEP:-3}"
 # projects' references and fails when one leaves this list.
 DEPLOY_PAYLOAD_INPUTS=(
     src/BeagleTerm.SessionServer src/BeagleTerm.Capabilities src/BeagleTerm.Core src/BeagleTerm.Services
-    src/BeagleTerm.PtyHost third_party/XTerm.NET src/BeagleTerm.Frontend/terminal-identity.json
+    src/BeagleTerm.PtyHost src/BeagleTerm.Tbl third_party/XTerm.NET src/BeagleTerm.Frontend/terminal-identity.json
     docs/privacy/telemetry-schema.v1.json tools/bctl NOTICE
     Precompile.targets Directory.Build.props Directory.Build.targets Directory.Packages.props global.json nuget.config .editorconfig
     scripts/build.sh scripts/deploy-cache.sh

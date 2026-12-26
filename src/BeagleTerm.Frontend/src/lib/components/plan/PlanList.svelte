@@ -19,6 +19,7 @@
     /** There may be more than `total`. */
     atLeast?: boolean;
     most?: number;
+    /** Also the name of this part for the next and previous section commands. */
     testId?: string;
   }
   let { title, items, keyOf, row, none, note = null, total = items.length, atLeast = false, most = 5, testId }: Props = $props();
@@ -38,7 +39,7 @@
   }
 </script>
 
-<section aria-label={title} data-testid={testId}>
+<section tabindex="-1" aria-label={title} data-testid={testId} data-plan-section={testId}>
   <h3>{title}{#if total > 0}<span>{least(total, atLeast)}</span>{/if}</h3>
   {#if note}<p>{note}</p>{/if}
   {#if items.length > 0}

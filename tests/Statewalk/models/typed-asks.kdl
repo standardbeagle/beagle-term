@@ -52,3 +52,7 @@ machine "Spinner" {
 }
 
 invariant "none-in-a-box-that-asks" "box is Asks => letters is Counted"
+
+variant "same-box" expect="none-in-a-box-that-asks" description="a box that has shown a letter stays proof, so a key typed into the box that asks for it may show" {
+    remove "Box.asks" "effect" instance="letters" from="MayShow"
+}

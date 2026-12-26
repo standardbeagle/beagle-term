@@ -82,6 +82,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     // Where console timelines and pipes streams outlive this daemon. Null: memory-only.
     private readonly TranscriptStore? _transcripts;
 
+    /// <summary>What ran when a daemon went without a word, or with the computer (<see cref="Shutdown.RestartRecord"/>).</summary>
+    internal Shutdown.RestartRecord? RestartRecord { get; set; }
+
     /// <summary>What the daemon before this one cut off (<see cref="Shutdown.ShutdownLedger"/>); null answers no <c>continuable</c>.</summary>
     internal Shutdown.ShutdownLedger? Ledger { get; set; }
 
@@ -613,7 +616,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // resume command on this host. Absent when not asked (resumeFor).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
                 // Of those, the ones a stop or replace cut off, and what comes back by itself (Shutdown.ShutdownLedger).
-                continuable = Ledger?.Wire(request.GetParam("resumeFor")),
+                continuable = Shutdown.LostWorkAnswer.For(request.GetParam("resumeFor"), Ledger, RestartRecord),
             }, cancellationToken);
             return;
         }
@@ -857,6 +860,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         {
             Command = command,
             Enhanced = enhanced,
+            Succeeded = PersonsTask?.Invoke(client, request),
             // The CLI order this command was accepted under (desktop.consoleAccept), kept on its Command entry so a
             // reload sorts the CLI's list by it. Opaque and bounded; a positive number or nothing.
             ConsoleSeq = request.GetParam("consoleSeq") is { ValueKind: JsonValueKind.Number } cs && cs.TryGetInt64(out var seqValue) && seqValue > 0 ? seqValue : null,
@@ -1194,6 +1198,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                     var console = sm.Console;
                     error = Secrets.SecretText.RedactOrNull(error);
                     if (error is not null) console.AppendError(error, executionId);
+                    // The rule that says a command failed says that this one did not (CommandFailureVerdict).
+                    if (commandFailure is null && !cancelled && !abandoned) record.Succeeded?.Invoke();
                     console.AppendComplete(exitCode, executionId);
 
                     if (error is not null)
@@ -1261,7 +1267,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
     }
 
-    /// <summary>Drops an execution from the registry once nothing will report on it again.</summary>
+    /// <summary>What to tell when a command has finished without an error, when it is the person's own (FirstTaskRpcHandler.WatchFor); set by the server.</summary>
+    internal Func<ServerClient, JsonRpcRequest, Action?>? PersonsTask { get; set; }
+
     /// <summary>
     /// Registers a command's terminal as a process (<see cref="ProcessRpcHandler.AdoptCommandTerminal"/>); set by the
     /// server. Null: no terminal is ever offered and programs run on pipes.
@@ -1991,7 +1999,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // OSC 7577: recorded terminals whose program said how to resume it (ProgramResumeStore).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
                 // Recorded terminals a stop or replace cut off, and what comes back by itself (Shutdown.ShutdownLedger).
-                continuable = Ledger?.Wire(request.GetParam("resumeFor")),
+                continuable = Shutdown.LostWorkAnswer.For(request.GetParam("resumeFor"), Ledger, RestartRecord),
             },
             cancellationToken);
     }

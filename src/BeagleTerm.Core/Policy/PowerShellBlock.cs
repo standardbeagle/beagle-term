@@ -29,7 +29,10 @@ public static partial class PowerShellBlock
         if (id.StartsWith("ScriptContainedMaliciousContent", StringComparison.Ordinal))
             return "The antivirus on this computer stopped this command because it takes the text for a threat. " +
                    "Other commands keep working. If it is wrong, ask whoever manages the antivirus to look at it; its history has the details.";
-        if (id.Contains("ConstrainedLanguage", StringComparison.Ordinal))
+        // Add-Type and calls across the two modes name the rule in words of their own.
+        if (id.Contains("ConstrainedLanguage", StringComparison.Ordinal)
+            || id.StartsWith("CannotDefineNewType", StringComparison.Ordinal)
+            || id.StartsWith("CantInvokeCallOperatorAcrossLanguageBoundaries", StringComparison.Ordinal))
             return "PowerShell is running in its limited mode (Constrained Language Mode). An administrator usually turns it on with " +
                    "AppLocker or App Control; the settings of a remote session can too. Programs and ordinary commands keep working; .NET calls, " +
                    "Add-Type and some scripts don't. Ask whoever manages the computer to allow more, for example by approving the script.";

@@ -65,6 +65,61 @@ public class PsRemoteSafetyTests
         Assert.Contains("'hostname'", refusal);
     }
 
+    [Theory]
+    [InlineData("", "FullLanguage", false, 26100, null)]
+    [InlineData("", "FullLanguage", false, 17763, null)]
+    [InlineData("", "FullLanguage", false, null, null)] // unknown is not held against the host
+    [InlineData("", null, false, 26100, null)]
+    [InlineData("", "ConstrainedLanguage", false, 26100, PsRemoteTerminalObstacle.LimitedLanguage)]
+    [InlineData("&configuration=Corp.Jea", "NoLanguage", true, 26100, PsRemoteTerminalObstacle.CommandsOnly)]
+    [InlineData("", "Restricted", true, null, PsRemoteTerminalObstacle.CommandsOnly)]
+    [InlineData("", "FullLanguage", false, 14393, PsRemoteTerminalObstacle.WindowsTooOld)]
+    public void WhatTheHostItselfRulesOut_IsNamed(string options, string? language, bool commandsOnly, int? build,
+        PsRemoteTerminalObstacle? expected)
+    {
+        var block = PsRemoteTerminalBlock.For(Wsman(options), language, commandsOnly, build);
+        Assert.Equal(expected, block?.Obstacle);
+        if (block is null) return;
+        Assert.Contains("srv01", block.Sentence);
+        Assert.Contains("go on working", block.Sentence);
+        if (options.Length > 0) Assert.Contains("endpoint Corp.Jea", block.Sentence);
+    }
+
+    [Fact]
+    public void RemotingOverSsh_IsAnObstacleOfItsOwn_WhateverTheHostAllows()
+    {
+        var ssh = (PsRemoteTransportConfig)TransportConfig.Parse("psremote://ops@srv01?transport=ssh")!;
+        Assert.Equal(PsRemoteTerminalObstacle.SshTransport,
+            PsRemoteTerminalBlock.For(ssh, "FullLanguage", false, 26100)?.Obstacle);
+    }
+
+    [Fact]
+    public void ARefusal_SaysWhatTheHostRulesOut_AndStillNamesTheWayToRunIt()
+    {
+        var block = PsRemoteTerminalBlock.For(Wsman(), "ConstrainedLanguage", false, 26100)!;
+        foreach (var refusal in new[]
+                 {
+                     PsRemoteTerminalPolicy.RefusalFor("vim x", "srv01", block: block),
+                     PsRemoteTerminalPolicy.RefusalFor("hostname", "srv01", explicitTerminal: true, block),
+                 })
+        {
+            Assert.Contains("needs a terminal", refusal);
+            Assert.Contains(block.Sentence, refusal);
+            Assert.EndsWith("Open an SSH session to the same host (workspace://srv01) to run it there.", refusal);
+        }
+        // A block is about terminals only: what needs none still runs.
+        Assert.Null(PsRemoteTerminalPolicy.RefusalFor("ipconfig /all", "srv01", block: block));
+    }
+
+    [Theory]
+    [InlineData("10.0.17763.1", null, 17763)]                      // Windows PowerShell 5.1
+    [InlineData(null, "Microsoft Windows 10.0.26100", 26100)]      // PowerShell 7
+    [InlineData(null, "Ubuntu 24.04.1 LTS", null)]
+    [InlineData("not a version", null, null)]
+    [InlineData(null, null, null)]
+    public void TheWindowsBuild_IsReadFromEitherEdition(string? buildVersion, string? os, int? expected) =>
+        Assert.Equal(expected, PsRemoteTerminalBlock.WindowsBuild(buildVersion, os));
+
     [Fact]
     public void Refusal_ReachesTheClientVerbatim()
     {

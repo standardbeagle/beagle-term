@@ -40,6 +40,14 @@ public sealed class ShutdownPlannerTests
             if (HoldMail is { } hold) await hold.Task.WaitAsync(ct);
             return true;
         }
+        /// <summary>The terminals whose screen gets saved, and what happens while that takes its time.</summary>
+        public readonly HashSet<string> Saves = [];
+        public Action? WhileSaving;
+        public Task<IReadOnlySet<string>> SaveScreensAsync(IReadOnlySet<string>? moved)
+        {
+            WhileSaving?.Invoke();
+            return Task.FromResult<IReadOnlySet<string>>(Saves);
+        }
         public void Emit(string type, object data)
         {
             Emitted.Add((type, data));
@@ -99,6 +107,76 @@ public sealed class ShutdownPlannerTests
 
         await planner.TickAsync();
         Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+    }
+
+    // ---- the screens are saved before a replace proceeds ----------------------------------------------------
+
+    /// <summary>Whoever replaces the server may end it on that word, so the screens are on disk by then.</summary>
+    [Fact]
+    public async Task AReplace_SavesTheScreens_BeforeItSaysThatItProceeds()
+    {
+        var (planner, host, _) = Make();
+        host.Set("a", "idle");
+        var saidBefore = new List<bool>();
+        host.WhileSaving = () => saidBefore.Add(host.Notified.Any(n => n.Method == ShutdownPlanner.ProceedingEvent)
+            || planner.Current()!.State == ShutdownPlanner.StateProceeding);
+
+        await planner.AnnounceAsync(Req(ShutdownPlanner.ActionReplace, immediately: true));
+
+        Assert.Equal([false], saidBefore);
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+    }
+
+    /// <summary>Saving can take seconds: an agent that goes to work meanwhile is not cut off as idle.</summary>
+    [Theory]
+    [InlineData("announced")]
+    [InlineData("tick")]
+    [InlineData("switched")]
+    public async Task AnAgentThatGoesToWorkWhileTheScreensAreSaved_IsWaitedFor(string by)
+    {
+        var (planner, host, _) = Make();
+        host.Set("a", by == "announced" ? "idle" : "working");
+        host.WhileSaving = () => host.Set("a", "working");
+        if (by == "switched") await planner.AnnounceAsync(Req(ShutdownPlanner.ActionReplace));
+        if (by == "switched") host.Set("a", "idle");
+        await planner.AnnounceAsync(UntilIdle());
+        if (by == "tick")
+        {
+            host.Set("a", "idle");
+            await planner.TickAsync();
+        }
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+
+        host.WhileSaving = null;
+        host.Set("a", "idle");
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+    }
+
+    [Fact]
+    public async Task ATerminalThatStartsWhileTheScreensAreSaved_IsToldAndWaitedFor()
+    {
+        var (planner, host, _) = Make();
+        host.WhileSaving = () => host.Set("a", "working");
+        await planner.AnnounceAsync(UntilIdle());
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+        await planner.TickAsync();
+        Assert.Equal("a", Assert.Single(host.Mail).Id);
+    }
+
+    [Fact]
+    public async Task PreviewAndSave_SaysPerTerminalWhetherItsTextIsSaved()
+    {
+        var (planner, host, _) = Make();
+        host.Set("a", "idle");
+        host.Set("b", "idle");
+        host.Saves.Add("a");
+
+        var items = (await planner.PreviewAndSaveAsync(liveUpgrade: false)).Items.ToDictionary(i => i.Id, i => i.TextSaved);
+
+        Assert.Equal(new Dictionary<string, bool?> { ["a"] = true, ["b"] = false }, items);
+        Assert.All(planner.Preview().Items, i => Assert.Null(i.TextSaved));
+        Assert.Null(planner.Current());
     }
 
     // ---- the dry run --------------------------------------------------------------------------------------

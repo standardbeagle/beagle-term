@@ -104,8 +104,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
+        _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _startHandler, _firstTaskHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
     ];
 
     /// <summary>
@@ -232,11 +232,16 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Capabilities.ProjectWork.ProjectWorkRpcHandler _projectWorkHandler = null!;
     internal Capabilities.ProjectWork.HostWork ProjectWorkForTests => _projectWorkHandler.Host;
     private Capabilities.ProjectWork.ProjectOverviewRpcHandler _projectOverviewHandler = null!;
+    private Capabilities.ProjectWork.ProjectGoalRpcHandler _projectGoalHandler = null!;
     private readonly Capabilities.MachineOutlook.MachineOutlookRpcHandler _machineOutlookHandler = new();
     private readonly Capabilities.AccountOutlook.AccountOutlookRpcHandler _accountOutlookHandler = new();
     private Capabilities.AgentCommands.AgentCommandsRpcHandler _agentCommandsHandler = null!;
     private Capabilities.Serve.ServeRpcHandler _serveHandler = null!;
     private Capabilities.UiActions.UiActionRpcHandler _uiActionHandler = null!;
+    /// <summary><c>start.found</c>: what is on this computer to start with (docs/features/start-page.md).</summary>
+    private readonly Capabilities.Start.StartRpcHandler _startHandler = new();
+    /// <summary><c>firstTask.*</c>: whether the person's first task has happened, and what may be asked after it.</summary>
+    private FirstTask.FirstTaskRpcHandler _firstTaskHandler = null!;
     private Capabilities.ClaudeAccounts.ClaudeAccountsRpcHandler _claudeAccountsHandler = null!;
     /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
     private Fleet.FleetRpcHandler _fleetHandler = null!;
@@ -506,17 +511,17 @@ public sealed partial class SessionServer : IAsyncDisposable
             SettleOutcome = (pid, at) => _processHandler.SettleOutcome?.Invoke(pid, at) ?? false,
             OutcomeOf = pid => _activityPublisher?.OutcomeOf(pid),
         };
-        void Acted(string pid)
+        void Heard(string pid, Action<string> act)
         {
             if (!follow.HasOpenItems(pid)) return;
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                try { follow.Acted(pid); }
+                try { act(pid); }
                 catch (Exception ex) { ServerLog.Log($"inbox follow: act on {pid} failed ({ex.GetType().Name})"); }
             });
         }
-        _processHandler.UserActed = Acted;
-        _surfaceHandler.Answered = Acted;
+        _processHandler.UserActed = pid => Heard(pid, follow.Acted);
+        _surfaceHandler.Answered = pid => Heard(pid, follow.Answered);
         _processHandler.Looked = follow.Look;
         return follow;
     }
@@ -531,6 +536,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         // One answer path: the surface handler and the post handler share one delivery over one post store.
         _noticeHandler.UseDelivery(_surfaceHandler.UsePosts(_noticeHandler.Store));
+        _noticeHandler.Pages = _surfaceHandler.Pages;
         // A terminal, or an /acp chat while it runs (AgentChatCallers): a question either posted is still waiting on it.
         _noticeHandler.Delivery.IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _) || AgentChatCallers.IsLive(pid);
         _noticeHandler.SurfacePostsRemoved = _surfaceHandler.ArchiveRemoved;
@@ -573,6 +579,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             _messageHandler.StartDeliveries();
             _messageHandler.MailUnheardAnswers(_noticeHandler.Delivery);
+            _noticeHandler.Store.PutAwayReadQuestions();
             // A terminal that ended while no daemon ran, or before this rule: what it asked is told so now.
             foreach (var pid in _noticeHandler.Store.GonePosters()) PosterGone(pid);
         };
@@ -640,6 +647,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     /// <summary>A test daemon's private state root (its ledger, data, transcripts), or null for a production one.</summary>
     internal string? IsolatedStateRootForTests => _isolatedStateRoot;
+
+    /// <summary>Test seam: <c>firstTask.*</c> as this daemon wired it.</summary>
+    internal FirstTask.FirstTaskRpcHandler FirstTaskForTests => _firstTaskHandler;
 
     /// <summary>Test seam: the mailboxes of this daemon.</summary>
     internal ProcessMailboxes MailboxesForTests => _messageHandler.Mailboxes;
@@ -716,6 +726,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _desktopHandler = new DesktopRpcHandler(new LayoutService(_desktopStore, msg => ServerLog.Log(msg), keepsAWindowTab: false));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess, OpenMailboxes(isolatedStateRoot));
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
+        _desktopHandler.DesktopClosed = _surfaceHandler.Store.ClosePicksOf;
         _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
         _callers.NameOf = _processHandler.NameOf;
         _processHandler.ProcessGone = pid =>
@@ -856,6 +867,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _desktopHandler = new DesktopRpcHandler(new LayoutService(_desktopStore, msg => ServerLog.Log(msg), keepsAWindowTab: false));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess, OpenMailboxes(_isolatedStateRoot));
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
+        _desktopHandler.DesktopClosed = _surfaceHandler.Store.ClosePicksOf;
         _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
         _callers.NameOf = _processHandler.NameOf;
         _processHandler.ProcessGone = pid =>
@@ -1115,7 +1127,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             // Not terminals, cut off all the same: PowerShell commands still running, and agent chats.
             () => [.. _smHandler.RunningWork(), .. _acpHandler.LiveChats()],
             // What a live upgrade would hand over: the plan waits for nothing that keeps running (LiveUpgradeReadiness).
-            ReadinessForLiveUpgrade, _hostNotices.Shutdown), ledger: ledger);
+            ReadinessForLiveUpgrade, _hostNotices.Shutdown, moved => SaveBeforeUpdateAsync(moved)), ledger: ledger);
         // A plan lives only in its daemon's memory: a shutdown notice an earlier daemon left behind is about one that is over.
         _hostNotices.ClearStale();
         _shutdownHandler = new Shutdown.ShutdownRpcHandler(_shutdown);
@@ -1138,6 +1150,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
         WireAgentCommands();
         WireServe();
+        WireStart();
         WireClaudeAccounts();
         WireBacklog();
         WireUiActions();
@@ -1210,7 +1223,10 @@ public sealed partial class SessionServer : IAsyncDisposable
                 .Select(id => id[Addons.HookedItems.ActionPrefix.Length..]).ToHashSet(StringComparer.Ordinal));
             // The environment of every terminal this process starts is built in one static place; a test daemon leaves it be.
             if (_isolatedStateRoot is null)
+            {
                 AgentPluginEnvironment.OffHere = off.Contains(Addons.HookedItems.AgentPrefix + Addons.AddonRpcHandler.ClaudeAgent);
+                PromptTable.OffHere = off.Contains(Addons.HookedItems.PromptTableId);
+            }
         };
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var offers = _isolatedStateRoot is { } root3
@@ -1230,6 +1246,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 ? (m.Preview(), m.LastOutputAt is { } at ? new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)) : null) : (null, null),
             // A Windows machine name has no case of its own; the window shows it in small letters.
             HostName = OperatingSystem.IsWindows() ? Posts.PostRpcHandler.HostName().ToLowerInvariant() : Posts.PostRpcHandler.HostName(),
+            HasPromptTable = () => _isolatedStateRoot is null && PromptTable.Shipped(ServerImage.ToolDirectory),
             Agents = _isolatedStateRoot is null ? new Addons.AgentIntegrations(AcpMcpOffer.BctlPath(ServerImage.ToolDirectory)) : null,
             AgentPluginSwitchedOff = () => AcpMcpOffer.SwitchedOff(Environment.GetEnvironmentVariable),
             Offers = () => Addons.AddonCatalog.List(offers, [Path.Combine(home, ".local", "bin"), Path.Combine(home, "bin")], host.Resolve),
@@ -1312,7 +1329,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// <c>project.work</c>, <c>project.attention</c> and <c>project.overview</c>, over one read of each repository. A folder this host has not seen yet is identified and
+    /// <c>project.work</c>, <c>project.attention</c>, <c>project.overview</c> and the goals, over one read of each repository. A folder this host has not seen yet is identified and
     /// recorded, as opening it would.
     /// </summary>
     private void WireProjectWork()
@@ -1323,6 +1340,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             Live = () => _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, p => p.DetectedAgent, StringComparer.Ordinal),
             Sightings = new Capabilities.ProjectWork.WorkSightings(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "work.db")),
+            Goals = new Capabilities.ProjectWork.GoalStore(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "goals.db")),
             Items = () => _backlogHandler.Service.List(), // wired after this one
             Projects = registry.ListOffered,
             Everywhere = _projectSummaryHandler.EveryTerminalAsync,
@@ -1331,6 +1349,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Resting = _processHandler.RestingThreads,
             Zone = () => ViewerFormatsBook.Here.ZoneOrUtc(),
         };
+        registry.Offer?.Reasons.Add(new("goals", Keys: host.Goals.LinkedProjects));
         _projectWorkHandler = new Capabilities.ProjectWork.ProjectWorkRpcHandler(host)
         {
             Find = reference =>
@@ -1345,6 +1364,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Catalog.Register(_projectWorkHandler);
         _projectOverviewHandler = new Capabilities.ProjectWork.ProjectOverviewRpcHandler(host);
         _capabilities.Catalog.Register(_projectOverviewHandler);
+        _projectGoalHandler = new Capabilities.ProjectWork.ProjectGoalRpcHandler(host) { Find = _projectWorkHandler.Find };
+        _capabilities.Catalog.Register(_projectGoalHandler);
         _machineOutlookHandler.Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct);
         _capabilities.Catalog.Register(_machineOutlookHandler);
         _capabilities.Catalog.Register(_accountOutlookHandler);
@@ -1383,6 +1404,18 @@ public sealed partial class SessionServer : IAsyncDisposable
                     p.LaunchCwd, p.Model.Command, p.Model.Args, p.Model.Pid)),
         };
         _capabilities.Catalog.Register(_serveHandler);
+    }
+
+    /// <summary>The start page: what is found here, and what waits for the first task (docs/features/start-page.md). Called from <see cref="WireEvents"/>.</summary>
+    private void WireStart()
+    {
+        _capabilities.Catalog.Register(_startHandler);
+        _firstTaskHandler = new FirstTask.FirstTaskRpcHandler(
+            // The question is this computer's: a daemon on another host only tells the window that started the task.
+            new FirstTask.FirstTaskRecord(_localMode ? Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "first-task") : null),
+            (window, method, payload) => _desktopHandler.Feed.NotifyWindow(window, method, payload),
+            (method, payload) => _desktopHandler.Feed.NotifyWindows(method, payload));
+        _smHandler.PersonsTask = _processHandler.PersonsTask = _firstTaskHandler.WatchFor;
     }
 
     /// <summary><c>claudeacct.*</c> (docs/features/claude-accounts.md). Called from <see cref="WireEvents"/>.</summary>
@@ -1510,8 +1543,16 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A chat started in a project (acp.create {project}) starts where the project's terminals do.
         _acpHandler.ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key));
         var dir = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
-        var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")))
+        // Off until the window can show it (docs/design/backlog/READY.md): an item that waits for a plan must not look stuck.
+        var plansFirst = Environment.GetEnvironmentVariable("BEAGLE_BACKLOG_PLANS") == "on";
+        var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), plansFirst: plansFirst)
         {
+            Main = plansFirst ? new Backlog.BacklogMain() : null,
+            BranchesOf = item => item.ProcessId is { } pid
+                ? [.. _projectWorkHandler.Host.Sightings.Of(item.Project).Where(s => s.ProcessId == pid).Select(s => s.Branch).Distinct(StringComparer.Ordinal)] : [],
+            PlanFolders = new Backlog.GitBacklogWorktrees("plan"),
+            PlanWriter = plansFirst ? Backlog.ClaudePlanWriter.Detect() : null,
+            AskAccountShort = async ct => Capabilities.AccountOutlook.AccountOutlookRules.WouldRunOut((await _accountOutlookHandler.OutlookAsync(ct)).Accounts, "claude"),
             Start = _processHandler.StartBacklogItemAsync,
             IsLive = _processHandler.RunsOrEndIsUntold,
             ActivityOf = _processHandler.ActivityStateOf,
@@ -1543,6 +1584,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             ResolveRepo = cwd => _smHandler.Repos.Get(cwd),
             Opened = (cwd, identity) => _projectHandler.Observe(cwd, identity, opened: true),
             Choices = new Backlog.BacklogChoices(Path.Combine(dir, "backlog-choices.json")),
+            Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct),
         };
         _processHandler.ExitObserved = (pid, code) => service.OnExited(pid, code);
         // The threads a /claude chat starts share the backlog's count of agents.
@@ -1563,7 +1605,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             return new Capabilities.ProjectWork.NeedsYou.Terminal(t.Terminal, t.Project, _activityPublisher?.OutcomeOf(id),
                 processes.GetValueOrDefault(id)?.CurrentSurface().Inferred,
                 _processHandler.AttentionOf?.Invoke(id) is { } a && (a.Cleared || a.Ignored));
-        })]);
+        })], _backlogHandler.Service.AskingUser());
     }
 
     /// <summary>Whether a question or a review a terminal posted still waits for the user.</summary>
@@ -1817,6 +1859,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             catch (Exception ex) { ServerLog.Log($"signal: ledger not recorded: {ex.GetType().Name}"); }
         }
         SaveState();
+        // Last: it is the largest, and the sender may not wait.
+        KeepWhatIsCutOff();
     }
 
     /// <summary>
@@ -2182,6 +2226,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         SaveState();
         // Whatever is still running is cut off by this stop: recorded so the next daemon brings it back.
         _shutdown.RecordAtFinalStop();
+        // After what a stop must save, and after the answer: the caller waits only so long for that.
+        KeepWhatIsCutOff();
 
         var notification = JsonRpcProtocol.SerializeNotification("server.shuttingDown", new
         {
@@ -3012,6 +3058,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         // Save state for crash recovery before tearing down
         RunDisposeStep("save-state", SaveState);
+        RunDisposeStep("screens", () => KeepWhatIsCutOff());
 
         // Dispose all sessions (kills PTY processes)
         RunDisposeStep("sessions", _sessionHandler.DisposeAll);
@@ -3427,6 +3474,14 @@ internal sealed class ServerClient : IAsyncDisposable
         return TryDeclareWindow(remote ? WindowOrigin.Remote : WindowOrigin.Local);
     }
 
+    private int _firstTaskTold;
+
+    /// <summary>True the first time only: a connection whose person's task is done is told of once (<c>firstTask.happened</c>).</summary>
+    internal bool MarkFirstTaskTold() => Interlocked.Exchange(ref _firstTaskTold, 1) == 0;
+
+    /// <summary>It did not listen: the next task of its person's tells it.</summary>
+    internal void FirstTaskNotTold() => Volatile.Write(ref _firstTaskTold, 0);
+
     private int _telemetryCounted;
 
     /// <summary>True the first time only: a connection is counted once for usage statistics (<see cref="TelemetryRpcHandler.NoteClient"/>).</summary>
@@ -3473,7 +3528,7 @@ internal sealed class ServerClient : IAsyncDisposable
     {
         _socket = socket;
         Id = Guid.NewGuid().ToString("N");
-        _stream = new NetworkStream(socket, ownsSocket: false);
+        _stream = BeagleTerm.Utilities.LocalSocketStream.Over(socket, ownsSocket: false);
         _reader = new StreamReader(_stream, leaveOpen: true);
         _writer = new StreamWriter(_stream, leaveOpen: true) { AutoFlush = true };
         _rawOut = _stream;

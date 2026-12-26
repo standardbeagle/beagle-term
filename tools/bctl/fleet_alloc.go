@@ -48,18 +48,22 @@ type fleetMachineView struct {
 	PolledAt   int64 `json:"polledAt"`
 	// How far its clock is ahead of the daemon's (behind: negative); the daemon corrects its times.
 	// Why its queue has no cores to give: the machine's other surface has them.
-	NoCoresWhy        string           `json:"noCoresWhy"`
-	ClockAheadSeconds int64            `json:"clockAheadSeconds"`
-	Host              string           `json:"host"`
-	Os                string           `json:"os"`
-	Surface           string           `json:"surface"`
-	Capacity          *fleetCost       `json:"capacity"`
-	UserReserve       *fleetCost       `json:"userReserve"`
-	Queues            []fleetQueueView `json:"queues"`
+	NoCoresWhy        string `json:"noCoresWhy"`
+	ClockAheadSeconds int64  `json:"clockAheadSeconds"`
+	// While it does not answer: what was started from here and ran or waited there when it last did.
+	Away        *fleetAwayView   `json:"away"`
+	Host        string           `json:"host"`
+	Os          string           `json:"os"`
+	Surface     string           `json:"surface"`
+	Capacity    *fleetCost       `json:"capacity"`
+	UserReserve *fleetCost       `json:"userReserve"`
+	Queues      []fleetQueueView `json:"queues"`
 	// What the machine's other surface has booked for work that runs on this one.
 	FromPeer *fleetCost `json:"fromPeer"`
 	// The filesystem holding its home, with the daemon's level; absent when it could not be read (unknown).
 	Volumes []fleetVolumeView `json:"volumes"`
+	// The inventory says its disk is not to be read.
+	DiskNotMeasured bool `json:"diskNotMeasured"`
 	// The daemon's verdicts on it (a "disk" alert under the floor); absent when none.
 	Alerts []fleetAlertView `json:"alerts"`
 }
@@ -77,6 +81,39 @@ func ageText(d time.Duration) string {
 		return fmt.Sprintf("%dh%dm", int(d.Hours()), int(d.Minutes())%60)
 	}
 	return fmt.Sprintf("%dd%dh", int(d.Hours())/24, int(d.Hours())%24)
+}
+
+type fleetAwayView struct {
+	LastSeenAt int64 `json:"lastSeenAt"`
+	Omitted    int   `json:"omitted"`
+	Runs       []struct {
+		ID    string `json:"id"`
+		State string `json:"state"`
+		Name  string `json:"name"`
+		Repo  string `json:"repo"`
+	} `json:"runs"`
+}
+
+// renderAwayRuns gives each run of a machine that does not answer a line under it, as it was when the machine last did.
+func renderAwayRuns(w io.Writer, m fleetMachineView, now time.Time) {
+	if m.Away == nil {
+		return
+	}
+	seen := userFormats().clock(time.UnixMilli(m.Away.LastSeenAt), now)
+	for _, r := range m.Away.Runs {
+		what := firstNonEmpty(r.Name, r.ID)
+		if r.Repo != "" {
+			what += " " + r.Repo
+		}
+		was := "was running on"
+		if r.State == "waiting" {
+			was = "waiting for"
+		}
+		fmt.Fprintf(w, "  %s: %s %s, last seen %s\n", what, was, m.Name, seen)
+	}
+	if m.Away.Omitted > 0 {
+		fmt.Fprintf(w, "  and %d more\n", m.Away.Omitted)
+	}
 }
 
 // stateCell is a machine's state for a table's column: how long it has been gone where the daemon says.
@@ -124,6 +161,7 @@ func renderSilentMachines(w io.Writer, machines []fleetMachineView, now time.Tim
 			line += ": " + m.Error
 		}
 		fmt.Fprintln(w, line)
+		renderAwayRuns(w, m, now)
 	}
 }
 
@@ -172,11 +210,14 @@ func worstVolume(m fleetMachineView) (fleetVolumeView, bool) {
 	return v, true
 }
 
-// diskCell is a machine's free disk for a table, with the daemon's level when it is not ok, or "unknown" when the
-// daemon could not read it - never a blank that reads as fine.
+// diskCell is a machine's free disk for a table, with the daemon's level when it is not ok, "not measured" when the
+// inventory says not to read it, or "unknown" when the daemon could not - never a blank that reads as fine.
 func diskCell(m fleetMachineView) string {
 	v, ok := worstVolume(m)
 	if !ok {
+		if m.DiskNotMeasured {
+			return "not measured"
+		}
 		return "unknown"
 	}
 	cell := mbText(v.FreeMb) + " free"
@@ -1132,10 +1173,11 @@ func (f *fleetCLI) stats(args []string) int {
 
 // trendWords says the daemon's verdict for a person.
 var trendWords = map[string]string{
-	"more-efficient":  "more efficient: more work done at the same or a lower wait",
-	"less-efficient":  "less efficient: less work done, or longer waits for the same work",
+	"more-efficient":  "more efficient: more work done without clearly longer waits, or the same work with clearly shorter ones",
+	"less-efficient":  "less efficient: clearly longer waits without more work done",
 	"mixed":           "mixed: more work but longer waits, or less work with shorter waits",
-	"steady":          "steady: about the same work at about the same wait",
+	"steady":          "steady: no more work than before, and about the same waits",
+	"not-comparable":  "can't tell yet: older days may count containers' holds as runs, and the answer depends on how many",
 	"not-enough-data": "not enough history yet (two complete days with runs on each side)",
 }
 

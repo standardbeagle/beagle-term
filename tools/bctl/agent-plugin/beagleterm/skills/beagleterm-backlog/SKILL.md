@@ -1,6 +1,6 @@
 ---
 name: beagleterm-backlog
-description: Queue new agent sessions (claude or agy) for a project in BeagleTerm's backlog instead of starting them now - the session server starts each in its own terminal when there is room, in priority order, and the user can pause it - with bctl backlog add|list|remove|move|pause|resume|retry|clear or the backlog_add, backlog_list, backlog_remove, backlog_reorder, backlog_pause, backlog_resume, backlog_retry and backlog_clear MCP tools; and import another tracker's ready tasks (worktrack) into a project's queue with bctl backlog source add|list|remove or backlog_source_add, backlog_source_list and backlog_source_remove. Use when you find follow-up work that deserves its own agent, want to hand off a task without starting it yourself, are asked to queue work for later, or need to see what is waiting or why something has not started, or want a tracker's tasks worked by agents as room frees.
+description: Queue new agent sessions (claude or agy) for a project in BeagleTerm's backlog instead of starting them now - the session server starts each in its own terminal when there is room, in priority order, and the user can pause it - with bctl backlog add|show|set-plan|done|list|remove|move|pause|resume|retry|clear or the backlog_add, backlog_list, backlog_remove, backlog_reorder, backlog_pause, backlog_resume, backlog_retry and backlog_clear MCP tools; and import another tracker's ready tasks (worktrack) into a project's queue with bctl backlog source add|list|remove or backlog_source_add, backlog_source_list and backlog_source_remove. Use when you find follow-up work that deserves its own agent, want to hand off a task without starting it yourself, are asked to queue work for later, or need to see what is waiting or why something has not started, or want a tracker's tasks worked by agents as room frees.
 ---
 
 # Backlog
@@ -33,9 +33,25 @@ the work came from), `--json` (the whole item).
     backlog_add {prompt: "Fix the flaky login test", priority: "high"}
     backlog_add {prompt: "...", project: "web", source: {kind: "github", ref: "owner/repo#12"}}
 
+## Entered and ready to run
+
+A new item is **entered**. It is **ready** once it has a plan that fits the current main and overlaps no other ready or
+running item, so any ready item can start at any time beside the others. An agent on the host writes the plans while there is
+room. If you know the code, send the plan along and save that run:
+
+    bctl backlog set-plan bl_3f9a0c1d2e --file plan.json     # {commit, summary, touches: [...], testedBy, questions: []}
+    bctl backlog show bl_3f9a0c1d2e                          # the plan, why it is not ready, what planning used
+    bctl backlog done bl_3f9a0c1d2e                          # its work is on main; --given-up when it never will be
+
+Name every file or folder the work changes in `touches`: an item that turns out to change more collides with its neighbours.
+Put a question in `questions` only when the user alone can answer it; the item then waits for the answer in the window. MCP:
+`backlog_set_plan`, `backlog_done`. `bctl backlog plan-now` and `start` (`backlog_plan_now`, `backlog_start`) put an item before
+the others, and `hold` / `release` (`backlog_hold`) keep a ready one from starting: do that when the user asks for it. `bctl backlog plans` shows whether plans are written and what they cost.
+A host that starts items without plans has neither state; its items are `queued`.
+
 ## When it starts
 
-Items start highest priority first, then in queue order, when all of these hold:
+Ready items start highest priority first, then in queue order, when all of these hold:
 
 - the backlog is not paused (globally or for that project);
 - fewer agents are running than the server's limit (`running/maxRunning` in the list); an agent that finished and
@@ -49,7 +65,10 @@ are first), or `not-saved`. A command refused as `not-saved` changed nothing; it
 
 ## Item states
 
-- **queued** - waiting; may carry the `reason` of an earlier failed start.
+- **entered** - not ready to run; `planning.why` says why (no plan yet, a question for the user, the code changed, another item
+  changes the same files), and `planning.now` that its plan is being written.
+- **ready** - may start as soon as there is room.
+- **queued** - waiting, on a host without plans; may carry the `reason` of an earlier failed start.
 - **starting** - its terminal is being made; it cannot be removed for that moment.
 - **running** - its agent runs in a terminal (`processId`); `activity` is working, needs-input or ready.
   An idle one has a `slot`: `held: false` with "finished, waiting for you", or `held: true` with why it still counts
@@ -57,6 +76,7 @@ are first), or `not-saved`. A command refused as `not-saved` changed nothing; it
   closed for it. If your own work is done, end your turn with a statement and no leftover background job; a closing
   question keeps the slot.
 - **finished** - the agent exited (`exitCode`). Hidden from the list unless `--all`.
+- **finished**, work not on main yet - other items that change the same files wait until it is (`planning.landing`).
 - **failed** - it could not start (`reason`: `spawn-failed: …`, `no-folder`, `interrupted`).
 
 ## Where it runs

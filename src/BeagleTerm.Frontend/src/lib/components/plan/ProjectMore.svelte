@@ -1,11 +1,10 @@
 <script lang="ts">
   /**
-   * What the earlier project panel told of a project that the page's own parts do not: its prompts, working trees, times,
-   * resources and each check in full. Its hosts are asked for that detail only while this is open.
+   * What the page's own parts do not tell of a project: its prompts, working trees, times, resources and each check in full. Its hosts are asked for that detail only while this is open.
    */
   import { onMount } from 'svelte';
   import { whileInUse } from '$lib/stores/page-use';
-  import { openTerminalOf } from '$lib/stores/plan-open';
+  import { planShell } from '$lib/stores/plan-shell';
   import { PROJECT_DETAIL_POLL_MS, projectSummaryStore } from '$lib/stores/project-summary.svelte';
   import type { ProjectView } from '$lib/types/project-summary';
   import { onlyHosts } from '$lib/utils/project-summary';
@@ -44,7 +43,7 @@
   });
 
   function show(processId: string): boolean {
-    void openTerminalOf(processId).then((why) => { if (!gone) refused = why; });
+    void planShell.openTerminal(processId).then((why) => { if (!gone) refused = why; });
     return true;
   }
 </script>
@@ -52,15 +51,16 @@
 {#each errors as e (e)}<p role="status">{e}</p>{/each}
 {#if refused}<p role="alert">{refused}</p>{/if}
 <div class="more">
-  <ProjectPromptsSection project={shown} {now} onFocusTerminal={show} />
-  <ProjectChecksSection project={shown} {now} />
-  <ProjectFeaturesSection project={shown} {now} />
-  <ProjectTimingSection project={shown} {now} />
-  <ProjectResourcesSection project={shown} />
+  <section tabindex="-1" aria-labelledby="more-prompts" data-plan-section="more-prompts"><h3 id="more-prompts">Prompts</h3><ProjectPromptsSection project={shown} {now} onFocusTerminal={show} /></section>
+  <section tabindex="-1" aria-labelledby="more-checks" data-plan-section="more-checks"><h3 id="more-checks">Each check in full</h3><ProjectChecksSection project={shown} {now} /></section>
+  <section tabindex="-1" aria-labelledby="more-folders" data-plan-section="more-folders"><h3 id="more-folders">Folders and branches</h3><ProjectFeaturesSection project={shown} {now} /></section>
+  <section tabindex="-1" aria-labelledby="more-time" data-plan-section="more-time"><h3 id="more-time">Time</h3><ProjectTimingSection project={shown} {now} /></section>
+  <section tabindex="-1" aria-labelledby="more-resources" data-plan-section="more-resources"><h3 id="more-resources">Resources</h3><ProjectResourcesSection project={shown} /></section>
 </div>
 
 <style>
   .more { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(28em, 100%), 1fr)); gap: 20px 32px; margin-top: 10px; }
-  .more > :global(*) { min-width: 0; }
+  section { min-width: 0; }
+  h3 { margin: 0 0 4px; font-size: 1em; font-weight: 650; }
   p { margin: 6px 0; color: var(--tx-trouble); overflow-wrap: anywhere; }
 </style>

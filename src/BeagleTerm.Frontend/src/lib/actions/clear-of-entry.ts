@@ -6,11 +6,11 @@ const ENTRY_BARS = '.command-input, .input-area';
 /** Drawn over the notifications while it is read. */
 const LEADER_MENU = '.leader-menu';
 
-/** Questions drawn over a pane, which change the size of nothing else: Claude's, the clipboard's. */
+/** Questions drawn over a pane, which change the size of nothing else (Claude's, the clipboard's), and the side panel's row of buttons. */
 const questions = new Set<HTMLElement>();
 const stacks = new Set<() => void>();
 
-/** For a question's card: the notifications keep clear of it, as of an entry, while it is open. */
+/** For a question's card or a panel's buttons: the notifications keep clear of it, as of an entry, while it is there. */
 export function keepClear(card: HTMLElement) {
   const placeAll = () => { for (const place of stacks) place(); };
   questions.add(card);
@@ -24,7 +24,7 @@ export function keepClear(card: HTMLElement) {
 }
 
 /**
- * Keeps the notifications in the corner clear of the entry bars, of the questions marked with `keepClear` and, where
+ * Keeps the notifications in the corner (and the usage statistics card, which sits there too) clear of the entry bars, of the questions marked with `keepClear` and, where
  * there is room, of the leader's menu (`placeToasts` has the rule), by setting `--toast-bottom` and
  * `--toast-max-height` on the stack.
  *
@@ -58,7 +58,7 @@ export function clearOfEntry(node: HTMLElement, _trigger?: unknown) {
       viewportHeight: window.innerHeight,
       left,
       right,
-      height: node.scrollHeight,
+      height: wantedHeight(node),
       bars: [...bars.map(boxOf), ...[...questions].map((card) => card.getBoundingClientRect())],
       menu: menu?.getBoundingClientRect()
     });
@@ -88,6 +88,12 @@ export function clearOfEntry(node: HTMLElement, _trigger?: unknown) {
       document.removeEventListener('focusin', place);
     }
   };
+}
+
+/** The height without a limit. A card that scrolls only its text (`data-scroll-body`) hides the rest inside that. */
+function wantedHeight(node: HTMLElement): number {
+  const body = node.querySelector<HTMLElement>('[data-scroll-body]');
+  return body ? node.offsetHeight + body.scrollHeight - body.clientHeight : node.scrollHeight;
 }
 
 /** The chat's messages, for a chat's entry. */

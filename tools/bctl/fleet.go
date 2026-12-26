@@ -42,7 +42,7 @@ Allocation - what every machine's tman runs, and the holds BeagleTerm takes for 
   bctl fleet top [--json] [--watch]          Machines, their queues, and every allocation
   bctl fleet stats [--days N] [--json]       Builds, tests and CI per host per day (default 14 days):
       runs, cpu-hours, booked core-hours, median and p90 queue wait, utilisation of the cores, and
-      whether the fleet is doing more work at the same or a lower wait (the trend)
+      whether the fleet is doing more work without clearly longer waits (the trend)
   bctl fleet reserve --kind <kind> [--machine m] [--queue q] [--cores N] [--mem 2G] [--slots N]
                           [--reason r] [--wait [--timeout 10m]] [--json]
       Book capacity in a machine's tman for THIS terminal (default: this host). It ends on

@@ -15,16 +15,18 @@ the Inbox or the user's phone.
 | ask whether to proceed, or choose between options | `notice_post` with `question.options`, recommended first / `bctl notice post --option` | beagleterm-notices |
 | ask about several decisions, or before writing a plan | `interview_ask`, one card per decision | beagleterm-interview |
 | say you finished, are blocked, or need the user | `notice_post` (kind `update` or `action`) | beagleterm-notices |
-| summarize results, report back, show a plan or diff summary | `notice_post` body or `html`; `surface_ask` to get it approved | beagleterm-notices, beagleterm-surfaces |
+| show a report or design page you wrote as HTML, with or without a question | `notice_post` with `html_file` / `bctl notice post --html-file` (never the viewer, a browser or your own server) | beagleterm-notices |
+| summarize results, report back, show a plan or diff summary | `notice_post` body; `surface_ask` to get it approved | beagleterm-notices, beagleterm-surfaces |
 | keep a short value in view (spend, quota, a watched build) | `status_set` / `bctl status set <key> <text>` | beagleterm-notices |
 | give the user a one-click command in a folder's menu or the palette | `action_register` / `bctl action register <id> --title T --target folder -- <argv>` | beagleterm-actions |
 | show a table, chart, test results or progress over time | `surface_post` / `surface_update`, `note_pin`, `widget_publish` | beagleterm-surfaces |
 | show a dev server, a web page, a preview or an OAuth sign-in | `bctl open`, `ui {domain:"browser"}` | beagleterm-browser |
 | see which Claude account is running out, or put up the card that switches it (the user presses, never you) | `bctl claude accounts`, `bctl claude card` | bctl claude --help |
-| start a project's dev server or a static server for a page | `serve_list` / `serve_run`, `bctl serve run dev` | beagleterm-browser |
+| start a project's dev server | `serve_list` / `serve_run`, `bctl serve run dev` | beagleterm-browser |
 | see a project's pull requests, their checks, its issues and its worktrack tasks, without polling gh | `project_work` / `bctl project work` | bctl project --help |
 | see what waits for the user and what an agent should pick up, on the host or in one project | `project_attention` / `bctl project attention` | bctl project --help |
 | see every project of a host at once: what is under way, how far each piece is, what is likely to merge next | `project_overview` / `bctl project overview` | bctl project --help |
+| read the user's goals, or suggest which one your work serves (the user decides) | `project_goals`, `project_goal_suggest` / `bctl project goals`, `bctl project suggest-goal` | bctl project --help |
 | see what each machine has free, what runs and waits there and when that ends | `machine_outlook` / `bctl machines` | bctl machines --help |
 | see what each AI account has left and when it runs out or fills up | `account_outlook` / `bctl accounts` | bctl accounts --help |
 | show the user a file, a diff or git state | `ui {domain:"editor"}`, `bctl edit --git HEAD f` | beagleterm-window |

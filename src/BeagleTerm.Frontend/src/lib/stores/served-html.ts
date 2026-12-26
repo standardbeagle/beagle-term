@@ -1,5 +1,6 @@
 /**
- * A local HTML page is viewed as a SERVED page, never rendered from its file contents.
+ * A local HTML page that loads anything is viewed as a SERVED page, never rendered from its file contents. One that has everything
+ * in it (`selfContained`: a report, an exported design) needs no server and no address, and the viewer draws it itself.
  *
  * A page read as file contents has no base it can load from: `<video src="clip.webm">`, a stylesheet,
  * a script, an `<img>` — every relative asset — resolved against the viewer's file URL and failed, so a
@@ -13,10 +14,7 @@
  *  3. open the page in a browser panel (`reachPage` forwards the host's port);
  *  4. tie the server to that panel (served-page-links.ts): closing the panel ends a server this started.
  *
- * Every `.html` / `.htm` file goes this way, not only pages found to reference relative assets.
- * Deciding by reading the page would miss assets a script loads, `srcset`, CSS `url()` and `<base>`,
- * would need the whole file read first, and would give two behaviours for one file type; a served page
- * renders a self-contained page exactly as well. The viewer keeps its Source view, and the browser panel
+ * In doubt a page is served: `selfContained` answers no for anything that may load, store or go somewhere. The viewer keeps its Source view, and the browser panel
  * offers Source too. Where nothing can serve (no python3 on the host), the viewer falls back to the
  * inert rendering it always had, and says why.
  */
@@ -26,6 +24,37 @@ import { servedPageLinks, type ServedPageLink } from './served-page-links.svelte
 /** Whether a path is a web page the viewer shows as a served page. */
 export function isHtmlPath(path: string): boolean {
   return /\.(html?|xhtml)$/i.test(path);
+}
+
+/** What only a page with an address of its own can do: load, store, send, ask in a dialog, go somewhere. */
+const NEEDS_SERVER = new RegExp(
+  '\\b(?:fetch|import|importScripts|eval|alert|confirm|prompt|print|sendBeacon|XMLHttpRequest|EventSource|WebSocket|SharedWorker|Worker|Function|FontFace|open)\\s*\\(' +
+  '|\\bimport\\s+[\\w{*"\']|\\b(?:localStorage|sessionStorage|indexedDB|caches|serviceWorker|cookie|clipboard|history|location|opener|navigator)\\b' +
+  '|\\.\\s*(?:src|srcset|href|action)\\s*=(?!=)|setAttribute\\s*\\(\\s*["\'](?:src|srcset|href)');
+
+/**
+ * Whether a page has everything it shows in it: no asset, script, style or page of another file, nothing its script fetches, stores
+ * or goes to (a sandboxed page has no storage and no address). Only then is its text the whole page. In doubt it is not.
+ */
+export function selfContained(html: string): boolean {
+  // An embedded picture is megabytes of text that names nothing.
+  const text = html.replace(/data:[a-z0-9.+-]+\/[a-z0-9.+-]+(;[a-z0-9=-]+)*,[^"'\s)>]*/gi, 'data:');
+  if (/<\s*(base|iframe|frame|object|embed|applet|form)\b/i.test(text)) return false;
+  if (/<\s*meta\b[^>]*http-equiv\s*=\s*["']?\s*refresh/i.test(text)) return false;
+  for (const m of text.matchAll(/\s(?:src|srcset|poster|data|xlink:href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
+    if (!/^\s*(data:|#|$)/i.test(m[1] ?? m[2] ?? m[3] ?? '')) return false;
+  }
+  // A link to a page beside this one works only where that page is served too; one to the web is asked about (PageReader).
+  for (const m of text.matchAll(/<\s*(?:a|area)\b[^>]*?\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
+    if (!/^\s*(#|$|https?:|mailto:|tel:)/i.test(m[1] ?? m[2] ?? m[3] ?? '')) return false;
+  }
+  for (const [tag] of text.matchAll(/<\s*link\b[^>]*>/gi)) {
+    if (/\brel\s*=\s*["']?[^"'>]*(stylesheet|preload|manifest)/i.test(tag) && !/\bhref\s*=\s*["']?data:/i.test(tag)) return false;
+  }
+  if (/@import\b/i.test(text) || /\burl\(\s*["']?(?!data:|#|["')])/i.test(text)) return false;
+  const scripts = [...text.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script/gi)].map((m) => m[1]);
+  const handlers = [...text.matchAll(/\son[a-z]+\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)].map((m) => m[1] ?? m[2] ?? m[3]);
+  return !NEEDS_SERVER.test([...scripts, ...handlers].join('\n'));
 }
 
 /** The page's address on a static server in its folder. */

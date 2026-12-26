@@ -82,3 +82,12 @@ machine "Pull" {
 }
 
 invariant "only-a-closed-task-takes-its-item" "item is Gone => task is Closed"
+
+variant "unprotected" expect="only-a-closed-task-takes-its-item" description="whatever is queued and not in the answer goes" {
+    change "Pull.answeredTaken" {
+        description "the older answer comes in, and takes out an item queued since"
+    }
+    add "Pull.answeredTaken" {
+        effect instance="item" from="Queued" to="Gone"
+    }
+}

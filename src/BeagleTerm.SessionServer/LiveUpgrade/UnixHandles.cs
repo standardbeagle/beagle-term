@@ -26,7 +26,7 @@ internal static class UnixHandles
     internal const int FGetFd = 1, FSetFd = 2, FGetFl = 3, FSetFl = 4;
     internal const int FdCloexec = 1;
     internal const int ONonblock = 0x800;
-    internal const int EIntr = 4, EAgain = 11, EIo = 5, ESrch = 3, EChild = 10;
+    internal const int EIntr = 4, EAgain = 11, EIo = 5, ESrch = 3, EChild = 10, ENoMem = 12, EInval = 22, ENfile = 23, EMfile = 24;
     internal const int SigHup = 1, SigKill = 9;
     internal const int WNoHang = 1;
 
@@ -130,14 +130,6 @@ internal static class UnixHandles
     internal static (int Code, int Signal) FromWaitStatus(int status) =>
         (status & 0x7f) is var signal and not 0 ? (128 + signal, signal) : ((status >> 8) & 0xff, 0);
 
-    /// <summary>Whether this kernel has pidfds (5.3+), which an adopted terminal's exit watch needs.</summary>
-    internal static bool HasPidfd()
-    {
-        var fd = PidfdOpen(Environment.ProcessId);
-        if (fd < 0) return false;
-        close(fd);
-        return true;
-    }
 
     internal static void SetCloexec(int fd)
     {

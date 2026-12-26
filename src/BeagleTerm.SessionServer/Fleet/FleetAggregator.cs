@@ -54,7 +54,11 @@ internal sealed record FleetMachineWire(
     // How far its clock is ahead of the daemon's (behind: negative); the times it gave are corrected by it. Absent when it is right.
     long? ClockAheadSeconds = null,
     // Why its queue has no cores to give while it runs nothing itself: its sibling has them (NoCoresWhyOf). Absent when it has some.
-    string? NoCoresWhy = null);
+    string? NoCoresWhy = null,
+    // While it does not answer: what was started from here and ran or waited there when it last did (FleetAwayRuns). Absent when nothing was.
+    FleetAwayWire? Away = null,
+    // True when the inventory says its disk is not to be read: `volumes` is absent because nobody measured, not because a read failed.
+    bool? DiskNotMeasured = null);
 
 internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces,
     FleetHostRunsWire? Runs = null, FleetSplitWire? Split = null);
@@ -237,7 +241,7 @@ internal static class FleetAggregator
                 onHost.Count > 1 ? FleetPairs.FromPeers(onHost.FindIndex(m => ReferenceEquals(m.Spec, spec)), onHost) : null,
                 poll.DownSince?.ToUnixTimeMilliseconds(), poll.AnsweredAt?.ToUnixTimeMilliseconds(),
                 poll.ClockAhead == TimeSpan.Zero ? null : (long)poll.ClockAhead.TotalSeconds,
-                NoCoresWhyOf(q, spec, onHost)));
+                NoCoresWhyOf(q, spec, onHost), DiskNotMeasured: spec.ReadsDisk ? null : true));
 
             // tman's runs and holds on this machine, the queue report joined with ls (which has the session and pid).
             var byId = new Dictionary<string, TmanEntry>(StringComparer.Ordinal);

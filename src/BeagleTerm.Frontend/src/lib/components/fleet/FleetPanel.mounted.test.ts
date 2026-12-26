@@ -591,6 +591,21 @@ describe('a machine that does not answer', () => {
     expect(q('[data-testid="fleet-panel-summary"]').textContent).toContain('buildhost3 offline 1h 2m');
   });
 
+  it('keeps the runs it had, as waiting for it and never as live', async () => {
+    const lastSeenAt = NOW - 63 * MIN;
+    const el = await show({ state: 'unreachable', downSince: NOW - 62 * MIN, answeredAt: lastSeenAt, away: { lastSeenAt, omitted: 3, runs: [
+      { id: 'r1', state: 'running', kind: 'test', name: 'unit-tests', repo: 'shop' },
+      { id: 'r2', state: 'waiting', kind: 'build' }
+    ] } });
+    const lines = [...el.querySelectorAll('[data-testid="fleet-surface-away"] li')].map((l) => l.textContent!.replace(/\s+/g, ' ').trim());
+    expect(lines).toEqual([
+      `unit-tests · shop was running on buildhost3, last seen ${clockText(lastSeenAt, NOW)}`,
+      `r2 waiting for buildhost3, last seen ${clockText(lastSeenAt, NOW)}`,
+      'and 3 more'
+    ]);
+    expect(host!.querySelector('[data-allocation="r1"]')).toBeNull();
+  });
+
   it('gives its dock line the room its use would take, so the name is not cut to a letter', async () => {
     render(FleetDockLines, { snapshot: down({ downSince: NOW - 62 * MIN, answeredAt: NOW - 63 * MIN }), onOpen: vi.fn() });
     await settle();

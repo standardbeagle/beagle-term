@@ -39,12 +39,11 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     internal const int MaxIdChars = 128;
     internal const int MaxNameChars = 256;
     internal const int MaxFieldChars = 4096;
-    internal const int MaxArgs = 256;
     internal const int MaxPayloadBytes = 4 * 1024 * 1024;
 
     /// <summary>
-    /// The most attachment payload one desktop may hold in all. Each payload is capped at
-    /// <see cref="MaxPayloadBytes"/>, but restore sends every desktop's attachments in one reply, so the total is
+    /// The most attachment payload and command lines one desktop may hold in all. Each is capped (<see cref="MaxPayloadBytes"/>,
+    /// <see cref="LaunchLimits"/>), but restore sends every desktop in one reply and each change sends its rows, so the total is
     /// bounded where it is recorded and refused there with a reason, rather than found at restore as a reply too
     /// large to read.
     /// </summary>
@@ -121,7 +120,14 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
 
     // -- Plumbing -------------------------------------------------------------
 
-    private sealed class Invalid(string message) : Exception(message);
+    /// <param name="reason">A fixed word for the window, which says it in its own words (LayoutHandler.WhyNotSaved).</param>
+    /// <param name="field">What was too long, by its name on the wire.</param>
+    private sealed class Invalid(string message, string? reason = null, string? field = null) : Exception(message)
+    {
+        public object? Details { get; } = reason is null ? null : new { reason, field };
+    }
+
+    private static Invalid TooLong(string field) => new($"'{field}' is too long", "too-long", field);
 
     /// <summary>
     /// What a write changed, for <c>desktop.changed</c>: the desktops whose RESULTING rows are sent,
@@ -148,7 +154,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             }
             catch (Invalid bad)
             {
-                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, bad.Message, ct);
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, bad.Message, bad.Details, ct);
                 return;
             }
             // Announced before the reply is written, on this chain: the revision order is the write order.
@@ -283,7 +289,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     {
         var v = r.GetStringParam(name);
         if (v is null) return null;
-        if (v.Length > max) throw new Invalid($"'{name}' is too long");
+        if (v.Length > max) throw TooLong(name);
         return v;
     }
 
@@ -524,10 +530,13 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         var name = Text(r, "name", MaxNameChars);
         var existing = _layout.ListDesktops().Desktops;
         if (existing.Count >= MaxDesktops && (id is null || existing.All(d => d.Id != id)))
-            throw new Invalid("Desktop limit reached");
+            throw new Invalid("Desktop limit reached", "too-many-desktops");
         var made = _layout.CreateDesktop(name, id);
         return Done(ForDesktop(made), new { id = made });
     }
+
+    /// <summary>Raised when the user closes a desktop, with the daemon processes it showed: they run on, but nobody sees them.</summary>
+    internal Action<IReadOnlyList<string>>? DesktopClosed { get; set; }
 
     private Outcome HandleDetach(JsonRpcRequest r)
     {
@@ -537,7 +546,9 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         if (summaryError is not null) throw new Invalid(summaryError);
         var id = Id(r, "id");
         var replacementId = OptionalId(r, "replacementId");
+        string[] shown = [.. DesktopsByDaemonProcess().Where(p => p.Value.Id == id).Select(p => p.Key)];
         _layout.DetachDesktop(id, replacementId, Text(r, "replacementName", MaxNameChars), summary);
+        DesktopClosed?.Invoke(shown);
         return Done(new Change(replacementId is null ? [id] : [id, replacementId]));
     }
 
@@ -806,18 +817,25 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         var desktop = _layout.ListDesktops().Desktops.FirstOrDefault(d => d.Id == desktopId);
         if (desktop is not null && desktop.Processes.Count >= MaxProcessesPerDesktop
             && desktop.Processes.All(p => p.Id != JsonString(el, "id")))
-            throw new Invalid("Process limit reached");
+            throw new Invalid("Process limit reached", "desktop-full");
 
         var processId = BoundedId(el, "id");
+        var (command, args) = (JsonString(el, "command", LaunchLimits.MaxCommandLineChars), JsonArgs(el));
         // A re-add from another desktop moves the process: both desktops' rows change.
-        var from = _layout.ListDesktops().Desktops.FirstOrDefault(d => d.Processes.Any(p => p.Id == processId))?.Id;
+        var owner = _layout.ListDesktops().Desktops.FirstOrDefault(d => d.Processes.Any(p => p.Id == processId));
+        var from = owner?.Id;
+        var prior = owner?.Processes.First(p => p.Id == processId);
+        // What will be stored: a re-add without arguments keeps the row's own (LayoutService.AddProcess).
+        if (!LaunchLimits.Fits(command, args ?? prior?.Args)) throw TooLong("args");
+        RefuseOverTotal(desktop, LineChars(command, args ?? prior?.Args),
+            from == desktopId ? LineChars(prior?.Command, prior?.Args) : 0, "the command line");
         _layout.AddProcess(desktopId, new DesktopProcess
         {
             Id = processId,
             DesktopId = desktopId,
             Name = JsonString(el, "name", MaxNameChars) ?? "",
             Type = JsonString(el, "type", 64) ?? "powershell",
-            Command = JsonString(el, "command", MaxFieldChars),
+            Command = command,
             // Never stored: a profile id is minted per install and means nothing on another computer.
             ConnectionProfileId = null,
             SourceKind = JsonString(el, "sourceKind", 64),
@@ -830,7 +848,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             DaemonProcessId = JsonString(el, "daemonProcessId", MaxFieldChars),
             DaemonInstanceId = JsonString(el, "daemonInstanceId", MaxFieldChars),
             SessionKey = JsonString(el, "sessionKey", MaxFieldChars),
-            Args = JsonArgs(el),
+            Args = args,
             NameSource = ProcessNameSources.Normalize(JsonString(el, "nameSource", 16)),
             Place = ProcessPlaces.Normalize(JsonString(el, "place", ProcessPlaces.MaxChars)),
         });
@@ -858,6 +876,14 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     private Outcome HandleUpdateProcess(JsonRpcRequest r)
     {
         var processId = Id(r, "processId");
+        var command = Text(r, "command", LaunchLimits.MaxCommandLineChars);
+        if (command is not null)
+        {
+            var desktop = _layout.ListDesktops().Desktops.FirstOrDefault(d => d.Processes.Any(p => p.Id == processId));
+            var prior = desktop?.Processes.First(p => p.Id == processId);
+            if (!LaunchLimits.Fits(command, prior?.Args)) throw TooLong("command");
+            RefuseOverTotal(desktop, LineChars(command, prior?.Args), LineChars(prior?.Command, prior?.Args), "the command line");
+        }
         _layout.UpdateProcess(processId,
             state: Text(r, "state", 64),
             pid: GetIntParam(r, "pid"),
@@ -866,7 +892,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             daemonInstanceId: Text(r, "daemonInstanceId", MaxFieldChars),
             sessionKey: Text(r, "sessionKey", MaxFieldChars),
             name: Text(r, "name", MaxNameChars),
-            command: Text(r, "command", MaxFieldChars),
+            command: command,
             nameSource: ProcessNameSources.Normalize(Text(r, "nameSource", 16)),
             place: ProcessPlaces.Normalize(Text(r, "place", ProcessPlaces.MaxChars)));
         return Done(ForDesktop(DesktopOfProcess(processId), ProcessField(processId)));
@@ -886,7 +912,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         var target = desktops.FirstOrDefault(d => d.Id == toDesktopId) ?? throw new Invalid("Unknown desktop");
         if (desktops.All(d => d.Processes.All(p => p.Id != processId))) throw new Invalid("Unknown process");
         if (target.Processes.Count >= MaxProcessesPerDesktop && target.Processes.All(p => p.Id != processId))
-            throw new Invalid("Process limit reached");
+            throw new Invalid("Process limit reached", "desktop-full");
         string from;
         try { from = _layout.MoveProcess(processId, toDesktopId) ?? throw new Invalid("Unknown process"); }
         catch (ConsoleOpException refused) { throw new Invalid(refused.Message); }
@@ -980,7 +1006,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             // Objects only, stored verbatim. A scalar or array signals the caller meant something else.
             if (p.ValueKind != JsonValueKind.Object) throw new Invalid("'payload' must be an object");
             payload = p.GetRawText();
-            if (payload.Length > MaxPayloadBytes) throw new Invalid("'payload' is too large");
+            if (payload.Length > MaxPayloadBytes) throw new Invalid("'payload' is too large", "too-large");
             // An HTTP request panel's definition is stored with its typed credentials blanked.
             payload = BeagleTerm.Capabilities.HttpCredentials.ForPersistedPanelPayload(payload);
         }
@@ -988,22 +1014,39 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         var desktop = _layout.ListDesktops().Desktops.FirstOrDefault(d => d.Id == desktopId);
         if (desktop?.Attachments is { } existing && existing.Count >= MaxAttachmentsPerDesktop
             && existing.All(a => a.Id != id))
-            throw new Invalid("Attachment limit reached");
+            throw new Invalid("Attachment limit reached", "desktop-full");
 
-        // A re-record replaces its own payload, so it is not counted twice.
-        var others = desktop?.Attachments?.Where(a => a.Id != id).Sum(a => (long)(a.Payload?.Length ?? 0)) ?? 0;
-        if (payload is not null && others + payload.Length > MaxDesktopPayloadBytes)
-            throw new Invalid($"'payload' would take this desktop's attachments over {MaxDesktopPayloadBytes} bytes " +
-                $"({others} held, {payload.Length} more)");
+        var command = Text(r, "command", LaunchLimits.MaxCommandLineChars);
+        // A re-record replaces the attachment, and keeps its payload when it brings none (LayoutService.RecordAttachment).
+        var prior = desktop?.Attachments?.FirstOrDefault(a => a.Id == id);
+        RefuseOverTotal(desktop, ((payload ?? prior?.Payload)?.Length ?? 0) + LineChars(command, null),
+            (prior?.Payload?.Length ?? 0) + LineChars(prior?.Command, null), "'payload' and 'command'");
 
         _layout.RecordAttachment(desktopId, id, kind,
-            command: Text(r, "command", MaxFieldChars),
+            command: command,
             ownerProcessId: OptionalId(r, "ownerProcessId"),
             sourceKind: Text(r, "sourceKind", 64),
             sourceUri: Text(r, "sourceUri", MaxFieldChars),
             daemonInstanceId: Text(r, "daemonInstanceId", MaxFieldChars),
             payload: payload);
         return Done(ForDesktop(desktopId, new Dictionary<string, object?> { ["attachmentId"] = id }));
+    }
+
+    private static long LineChars(string? command, IReadOnlyList<string>? args) =>
+        (command?.Length ?? 0) + (args?.Sum(a => a.Length + 1L) ?? 0);
+
+    /// <summary>
+    /// Refuses a write that takes the desktop over <see cref="MaxDesktopPayloadBytes"/>: <paramref name="now"/> is stored
+    /// where <paramref name="was"/> was. One that does not grow the desktop is never refused, also where it is over already
+    /// (a move brings a process in unchecked).
+    /// </summary>
+    private void RefuseOverTotal(DesktopSnapshot? desktop, long now, long was, string what)
+    {
+        if (desktop is null || now <= was) return;
+        var others = desktop.Processes.Sum(p => LineChars(p.Command, p.Args))
+            + (desktop.Attachments?.Sum(a => (a.Payload?.Length ?? 0) + LineChars(a.Command, null)) ?? 0) - was;
+        if (others + now > MaxDesktopPayloadBytes)
+            throw new Invalid($"{what} would take this desktop over {MaxDesktopPayloadBytes} characters ({others} held, {now} more)", "too-large");
     }
 
     /// <summary>The user closed a terminal or chat a desktop showed; it may be a lost one. Told before the desktop forgets it: after that nothing leads to it.</summary>
@@ -1030,7 +1073,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     {
         var desktopId = Id(r, "desktopId");
         if (r.GetParam("change") is not { ValueKind: JsonValueKind.Object } change) throw new Invalid("Missing 'change'");
-        if (change.GetRawText().Length > MaxPayloadBytes) throw new Invalid("'change' is too large");
+        if (change.GetRawText().Length > MaxPayloadBytes) throw new Invalid("'change' is too large", "too-large");
         var state = _layout.ChangePaneTabs(desktopId, change);
         var paneTabs = new { seq = state.Seq, groups = state.Groups };
         return Done(new Change([], null, new Dictionary<string, object?> { ["desktopId"] = desktopId, ["paneTabs"] = paneTabs }),
@@ -1043,7 +1086,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     {
         if (!el.TryGetProperty(name, out var v) || v.ValueKind != JsonValueKind.String) return null;
         var s = v.GetString();
-        if (s is not null && s.Length > max) throw new Invalid($"'{name}' is too long");
+        if (s is not null && s.Length > max) throw TooLong(name);
         return s;
     }
 
@@ -1061,14 +1104,12 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     private static IReadOnlyList<string>? JsonArgs(JsonElement el)
     {
         if (!el.TryGetProperty("args", out var v) || v.ValueKind != JsonValueKind.Array) return null;
-        if (v.GetArrayLength() > MaxArgs) throw new Invalid("'args' is too long");
+        if (v.GetArrayLength() > LaunchLimits.MaxCommandLineChars) throw TooLong("args");
         var list = new List<string>(v.GetArrayLength());
         foreach (var item in v.EnumerateArray())
         {
             if (item.ValueKind != JsonValueKind.String) return null;
-            var s = item.GetString()!;
-            if (s.Length > MaxFieldChars) throw new Invalid("'args' entry is too long");
-            list.Add(s);
+            list.Add(item.GetString()!);
         }
         return list;
     }

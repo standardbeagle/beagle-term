@@ -14,19 +14,20 @@
   import { createNeedsRound } from '../needs-round.svelte';
   import { matchPanelKey, isTextField, isOption, optionsIn, pickOptionN, moveOption, confirmQuestion, PANEL_BINDINGS } from '$lib/utils/panel-keys';
   import type { SwipeDirection } from '$lib/utils/swipe-gesture';
-  import { actsOnQuestion, askedAs, createQuestionHold, ownActs } from '$lib/utils/question-hold.svelte';
+  import { askedAs, createQuestionHold, HOLD_MS, ownActs } from '$lib/utils/question-hold.svelte';
   import QuestionChanged from '$lib/components/QuestionChanged.svelte';
   import InboxItem from './InboxItem.svelte';
 
   interface Props {
     store: MobileInboxStore;
-    id: InboxSection;
+    /** The section; `review` holds `notice` rows. */
+    id: InboxSection | 'review';
     title: string;
     rows: InboxRow[];
     empty?: string;
     /** The row a tapped notification points at, if it is in this section. */
     focusKey?: string | null;
-    /** Offers "Clear all" for the section's clearable rows (Needs you, Done). */
+    /** Offers "Clear all" for the section's clearable rows (Needs you, To review, Done). */
     clearable?: boolean;
   }
 
@@ -95,6 +96,16 @@
   // question under a finger already on its way down.
   const hold = createQuestionHold();
   let stood: Array<{ key: string; as: string }> = [];
+  /** When a row's own question last became another one. */
+  const askedAnew = new Map<string, number>();
+  /** A page read over the whole screen holds its row's question alone: what other rows do moves nothing under the finger there. */
+  function heldOnlyBelow(e: Event): boolean {
+    const over = (e.target as Element | null)?.closest('[role="dialog"]')?.closest<HTMLElement>('[data-testid="mobile-row"]');
+    return !!over && Date.now() - (askedAnew.get(over.dataset.rowKey ?? '') ?? -Infinity) >= HOLD_MS;
+  }
+  function stopClick(e: Event) {
+    if (!heldOnlyBelow(e)) hold.stopClick(e);
+  }
   $effect(() => {
     const now = paged ? shown.map((r) => ({ key: r.key, as: r.kind === 'post' ? askedAs(r.post) : r.key })) : [];
     untrack(() => {
@@ -103,6 +114,8 @@
       const gone = before.filter((b) => !now.some((n) => n.as === b.as));
       const last = now.findLastIndex((n) => before.some((b) => b.as === n.as));
       const came = now.filter((n) => !before.some((b) => b.as === n.as));
+      for (const g of gone) askedAnew.delete(g.key);
+      for (const n of came) if (before.some((b) => b.key === n.key)) askedAnew.set(n.key, Date.now());
       // One that Undo brought back came by the user's own press.
       const cameAbove = came.some((n) => now.indexOf(n) < last && !ownActs.has(n.key));
       const byItself = gone.some((g) => !ownActs.has(g.key));
@@ -159,15 +172,16 @@
     const row = rows.find((r) => r.key === el?.dataset.rowKey);
     if (!el || !row) return;
     const question = isQuestion(row);
+    const onOption = isOption(el, active);
     const action = matchPanelKey(event, {
       kind: question ? 'question' : 'update',
       inText: isTextField(active),
-      onOption: isOption(el, active),
+      onOption,
       dismissible: dismissible(row),
       escDismisses: true
     });
     if (!action) return;
-    if (actsOnQuestion(action.type) && hold.blocks(event)) {
+    if ((event.repeat || !heldOnlyBelow(event)) && hold.blocksKey(event, action.type, onOption)) {
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -302,7 +316,7 @@
   {#if shown.length}
     <!-- A feed is a div of articles, not a list (ARIA in HTML: role=feed is not allowed on <ul>). -->
     <svelte:element this={paged ? 'div' : 'ul'} class="rows" role={paged ? 'feed' : undefined} aria-busy={paged ? 'false' : undefined}
-      onclickcapture={paged ? hold.stopClick : undefined}>
+      onclickcapture={paged ? stopClick : undefined}>
       {#each shown as row (row.key)}
         <svelte:element this={paged ? 'div' : 'li'}>
           {#if paged && round}
@@ -337,8 +351,6 @@
     gap: 8px;
     font-size: 13px;
     font-weight: 650;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
     color: var(--text-muted);
     padding: 0 4px;
   }
@@ -354,8 +366,6 @@
     font: inherit;
     font-size: 14px;
     font-weight: 600;
-    letter-spacing: 0;
-    text-transform: none;
     touch-action: manipulation;
   }
 
@@ -367,8 +377,6 @@
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    letter-spacing: 0;
-    text-transform: none;
   }
 
   .nav,
@@ -392,8 +400,6 @@
   .skipped {
     font-size: 13px;
     font-variant-numeric: tabular-nums;
-    letter-spacing: 0;
-    text-transform: none;
   }
 
   .hint {
@@ -454,7 +460,6 @@
     font-size: 12px;
     line-height: 20px;
     text-align: center;
-    letter-spacing: 0;
   }
 
   .count[data-section='needs'] {

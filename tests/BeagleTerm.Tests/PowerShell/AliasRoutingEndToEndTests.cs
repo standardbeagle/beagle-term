@@ -8,7 +8,8 @@ namespace BeagleTerm.Tests.PowerShell;
 /// session host. The unit tests in CommandAliasResolverTests hand-write the function shape; this
 /// pins the shape ps-bash actually produces, for an arbitrary program the resolver has never heard of.
 /// </summary>
-[Collection("PsRunspaceSerial")]
+// A host given PSBASH_HOME writes it into the process, where every other host built meanwhile reads it.
+[Collection("ProcessEnvironment")]
 public class AliasRoutingEndToEndTests : IDisposable
 {
     private static string NativeExe => OperatingSystem.IsWindows() ? "cmd.exe" : "sh";

@@ -31,6 +31,7 @@ import { expandObjectsBatch, type SmObjectsPayload } from './object-batch';
 import { appendExecution, backgroundExecution, endExecution, endedExecution, endingOf, inlinePtyProcessOf, type EndReason } from './desktop-shared';
 import { turnIndex } from './turn-index.svelte';
 import { CAME_BACK_NOTE } from '$lib/utils/replace-flow';
+import { notTypedText, type ReopenedNote } from '$lib/utils/gone-work';
 import { tileArgv, tileLabel, type TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import { coalesceText } from './text-coalesce';
 import { xrayEnabled } from './object-preferences.svelte';
@@ -1121,10 +1122,37 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   }
   // A replace the user asked for restarts its casualties itself; a restart that started settles
   // its tombstone exactly as the marker's Restart does.
-  interruptions.setLostSessionSettler((sessionId, cameBackAs, by) => {
+  interruptions.setLostSessionSettler((sessionId, cameBackAs, by, reopened) => {
     dismissLostSession(sessionId);
-    if (cameBackAs && by) noteCameBack(cameBackAs, CAME_BACK_NOTE[by]);
+    if (cameBackAs && reopened) noteReopened(cameBackAs, reopened);
+    else if (cameBackAs && by) noteCameBack(cameBackAs, CAME_BACK_NOTE[by]);
   });
+
+  /** What the block of a shell that opened again after a restart of the computer says, with what ran in it. */
+  function noteReopened(executionId: string, note: ReopenedNote) {
+    const processId = ctx.getExecutionProcess(executionId);
+    if (!processId) return;
+    ctx.updateProcessState(processId, (s) => {
+      const e = s.executions.find((x) => x.id === executionId);
+      if (e) e.outputs = [...e.outputs, { type: 'info', message: note.message, ...(note.line ? { runAgain: note.line } : {}) }];
+    });
+  }
+
+  /** "Run again": runs the line in its shell, once. Resolves what to tell the user when it was not typed. */
+  async function runAgain(executionId: string): Promise<string | null> {
+    const processId = ctx.getExecutionProcess(executionId);
+    const block = processId ? ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId) : undefined;
+    const line = block?.outputs.flatMap((o) => (o.type === 'info' && o.runAgain ? [o.runAgain] : []))[0];
+    const session = ctx.getLiveInlinePtySession(executionId);
+    if (!processId || !line || !session || block?.endTime) return null;
+    const typed = await processStore.runCommand(session, line);
+    if (!typed.ok) return notTypedText((typed.error.payload as { code?: string } | undefined)?.code, line);
+    ctx.updateProcessState(processId, (s) => {
+      const e = s.executions.find((x) => x.id === executionId);
+      if (e) e.outputs = e.outputs.map((o) => (o.type === 'info' && o.runAgain ? { type: 'info', message: o.message } : o));
+    });
+    return null;
+  }
 
   /** Says on the block in a stopped terminal's place how it came back: its conversation goes on, or it started again. */
   function noteCameBack(executionId: string, message: string) {
@@ -1913,6 +1941,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     createDesktopPtyTerminal,
     createLostSessionExecution,
     dismissLostSession,
+    noteReopened,
+    runAgain,
     completePtyExecution,
     createXtermSnapshot,
     subscribeTerminalEvents,

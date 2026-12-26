@@ -15,11 +15,13 @@ src/BeagleTerm.Core/PowerShell/Prompts/BeagleHost.cs::private readonly CultureIn
 src/BeagleTerm.Core/PowerShell/Prompts/BeagleHost.cs::public override CultureInfo CurrentCulture => _culture;  # the session's own culture, as PowerShell asks its host for it
 src/BeagleTerm.Core/PowerShell/Styling/StrataHtmlRenderer.cs::IFormattable f => f.ToString(null, CultureInfo.CurrentCulture),  # debt: a cell of a user's own object, in the host's culture
 src/BeagleTerm.Core/Telemetry/TelemetryPayload.cs::["day"] = day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),  # wire: the day a count belongs to
+src/BeagleTerm.Services/Git/GitHistoryApplyService.cs::private const string IdTime = "yyyyMMdd'T'HHmmssfff'Z'";  # part of a git ref's name, read back by the same service
 src/BeagleTerm.Services/Store/SessionStoreOpener.cs::var name = $"{path}.damaged-{DateTime.Now.ToString("yyyy-MM-dd-HHmmss", CultureInfo.InvariantCulture)}";  # a file or folder name
 src/BeagleTerm.Services/Store/StoreCopies.cs::private const string Stamp = "yyyyMMdd'T'HHmmss'Z'";  # a file or folder name
 src/BeagleTerm.SessionServer/Capabilities/Http/HttpClientStore.cs::var aside = $"{file}.bad-{_time.GetUtcNow():yyyyMMddHHmmss}";  # a file or folder name
 src/BeagleTerm.SessionServer/Capabilities/PasteRpcHandler.Files.cs::var dir = Path.Combine(_filesDirectory, $"{now:yyyyMMdd-HHmmss}-{id[..8]}");  # a file or folder name
 src/BeagleTerm.SessionServer/Capabilities/PasteRpcHandler.cs::var name = $"paste-{now:yyyyMMdd-HHmmss}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}.{extension}";  # a file or folder name
+src/BeagleTerm.SessionServer/Capabilities/ProjectWork/GoalRules.cs::DateOnly.TryParseExact(day, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : null;  # wire: the day a goal is due
 src/BeagleTerm.SessionServer/DeliveryStore.cs::private static string Stamp(DateTime at) => at.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture);  # storage: a sortable instant
 src/BeagleTerm.SessionServer/Events/EventLog.cs::if (DateOnly.TryParseExact(Path.GetFileNameWithoutExtension(path), "yyyy-MM-dd", CultureInfo.InvariantCulture,  # a file or folder name
 src/BeagleTerm.SessionServer/Events/EventLog.cs::private string FileFor(DateOnly day) => Path.Combine(Directory, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".jsonl");  # a file or folder name
@@ -53,6 +55,12 @@ src/BeagleTerm/App/Telemetry/TelemetryStore.cs::&& DateOnly.TryParseExact(d.GetS
 src/BeagleTerm/App/Telemetry/TelemetryStore.cs::&& DateOnly.TryParseExact(name, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)  # wire: the day a count belongs to
 src/BeagleTerm/App/Telemetry/TelemetryStore.cs::public static string Day(DateOnly d) => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);  # wire: the day a count belongs to
 src/BeagleTerm/Services/Diagnostics/BeagleTrace.cs::var date = utcNow.ToString("yyyyMMdd");  # a log file's name
+src/BeagleTerm.Tbl/CellText.cs::case IFormattable formattable: return formattable.ToString(null, CultureInfo.CurrentCulture);  # a cell of the user's own table, in their PowerShell session's culture, as PowerShell itself prints it
+src/BeagleTerm.Tbl/CellText.cs::case decimal m: return m.ToString("F", CultureInfo.CurrentCulture);  # a cell of the user's own table, in their PowerShell session's culture, as PowerShell itself prints it
+src/BeagleTerm.Tbl/CellText.cs::case double d: return d.ToString("F", CultureInfo.CurrentCulture);  # a cell of the user's own table, in their PowerShell session's culture, as PowerShell itself prints it
+src/BeagleTerm.Tbl/CellText.cs::case float f: return f.ToString("F", CultureInfo.CurrentCulture);  # a cell of the user's own table, in their PowerShell session's culture, as PowerShell itself prints it
+src/BeagleTerm.Tbl/CellText.cs::double.TryParse(text, NumberStyles.Number, CultureInfo.CurrentCulture, out var n) && !double.IsNaN(n) && !double.IsInfinity(n) ? n : (double?)null;  # reads back a number the session's own format view printed, in the same culture
+src/BeagleTerm.Tbl/TableDocument.cs::private static string N(long n) => n.ToString("N0", CultureInfo.CurrentCulture);  # the line above the user's own table, in their PowerShell session's culture like its cells
 tools/bctl/agent_here.go::stamp := h.now().Format("20060102-1504")  # a file name
 tools/bctl/agent_plugin.go::backup := file + ".beagle-bak-" + a.now.Format("20060102-150405")  # a file name
 tools/bctl/cliname.go::backup := file + ".beagle-bak-" + now.Format("20060102-150405")  # a file name

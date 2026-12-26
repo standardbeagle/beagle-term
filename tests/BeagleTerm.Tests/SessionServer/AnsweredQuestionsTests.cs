@@ -3,6 +3,7 @@ using System.Text;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
 using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
 using Porta.Pty;
 using Xunit;
 
@@ -54,6 +55,19 @@ public sealed class AnsweredQuestionsTests
         Assert.True(Take(7));
     }
 
+    /// <summary>Seen on 25 Dec 2026: beside an open panel a window had the prompt two rows lower, and `7;1R7;18R` was typed at it.</summary>
+    [Fact]
+    public void WindowsThatPlaceTheCursorDifferently_ReplyToOneQuestion()
+    {
+        const string asks = "\x1b[R";
+        Assert.True(_questions.Take(new AnswerName(7, "\x1b[5;1R", 0, asks, 119, 40)));
+        Assert.False(_questions.Take(new AnswerName(7, "\x1b[7;1R", 0, asks, 60, 40)));
+        Assert.True(_questions.Take(new AnswerName(7, "\x1b[7;18R", 1, asks, 60, 40)));
+        Assert.False(_questions.Take(new AnswerName(7, "\x1b[5;18R", 1, asks, 119, 40)));
+        _questions.GiveBack(new AnswerName(7, "\x1b[7;18R", 1, asks, 60, 40));
+        Assert.True(_questions.Take(new AnswerName(7, "\x1b[5;18R", 1, asks, 119, 40)));
+    }
+
     /// <summary>A window far behind the others: no question loses its only reply, however many were answered since.</summary>
     [Fact]
     public void AQuestionOlderThanAllThatAreRemembered_StillGetsItsReply()
@@ -70,15 +84,18 @@ public sealed class AnsweredQuestionsTests
     {
         var pty = new Pty();
         using var process = Terminal(pty);
-        process.AttachAndStartReading(null);
+        process.Pump.StallClock = new FakeTimeProvider(); // the window replies in time, however slow the test
+        // A window has the question; with none there the daemon replies (TerminalQuestionsTests).
+        await using var window = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(Stream.Null));
+        process.AttachAndStartReading(window);
         await pty.SayAsync("\x1b[4;18H\x1b[6nasked");
         for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until; await Task.Delay(5))
             if (process.Preview()?.Contains("asked") == true) break;
 
         void Input(string s, AnswerName? answers = null) =>
             Assert.Null(process.WriteInput(Convert.ToBase64String(Encoding.Latin1.GetBytes(s)), fromUser: true, answers: answers));
-        Input(Cursor, new AnswerName(0, Cursor, 0));
-        Input(Cursor, new AnswerName(0, Cursor, 0));
+        Input(Cursor, new AnswerName(0, Cursor, 0, "\x1b[R", 80, 24));
+        Input("\x1b[6;18R", new AnswerName(0, "\x1b[6;18R", 0, "\x1b[R", 60, 24));
         Input("ls\r");
         Input(Cursor);
 

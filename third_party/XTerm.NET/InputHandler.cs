@@ -1205,8 +1205,10 @@ public class InputHandler
                 if (_buffer.X + 1 >= _terminal.Cols && _buffer.Y + 1 < _terminal.Rows
                     && _buffer.Lines[_buffer.YBase + _buffer.Y + 1] is { } next) next.IsWrapped = false;
                 break;
+            case 3: // Erase scrollback (extension): the screen stays, as in xterm
+                _buffer.ClearScrollback();
+                break;
             case 2: // Erase all
-            case 3: // Erase scrollback (extension)
                 for (int i = 0; i < _terminal.Rows; i++)
                 {
                     EraseWholeLine(_buffer.Lines[_buffer.YBase + i], emptyCell);
@@ -2496,6 +2498,7 @@ public class InputHandler
         _buffer.SavedCursorState.X = _buffer.X;
         _buffer.SavedCursorState.Y = _buffer.Y;
         _buffer.SavedCursorState.Attr = _curAttr;
+        _buffer.SavedCursorState.IsSet = true;
     }
 
     private void RestoreCursor()

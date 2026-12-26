@@ -52,6 +52,12 @@ alone is a `notice_post` question (beagleterm-notices); a document to approve is
   one editable line each, tagged with where it came from (`file:docs/x.md`, `git:`, `answer`,
   `guess`). Act only on `confirmed`. Then `interview_done` with what you are doing next.
 
+## A report or design to read first
+
+Give the page with the round: `html_file` (`--html-file`) is a path to an HTML file, up to 16 MB with its
+pictures. The user reads it beside the questions, on the phone too, and it stays through later rounds until
+you pass another. Do not post the page separately, open it in a browser or serve it.
+
 ## An update that needs decisions is a round
 
 When the news you are about to post needs the user to decide two or more things, do not write them
@@ -132,10 +138,9 @@ confirmed, stays there as the record. Answers reach you the same way however the
 
 While a round waits, your terminal reads as needs-input ("Waiting for your answer: <title>"): the
 desktop's tab lights and the user gets a notification if they are looking elsewhere. In the window
-the interview is a thread in the post column, never a popup over the terminals: your terminal (or
-/claude chat, or its dock card) shows an "Asks you something" marker, and it and the Inbox open the
-column at your round, with earlier rounds listed under it. Nothing opens or takes focus on its own.
-Leaving the column is "not now", never an answer: the round keeps waiting with what they typed.
+the interview is an item in the one panel that lists everything waiting for the user: the panel opens
+for it by itself but never takes the keyboard, and the marker on your terminal (or /claude chat, or
+its dock card) and the Inbox open it there, with earlier rounds listed under it. Closing the panel is "not now", never an answer: the round keeps waiting with what they typed.
 `dismissed` comes only from an explicit Dismiss.
 
     interview_summary {items: [{text: "Events go to SQLite, kept 7 days", provenance: "answer"},

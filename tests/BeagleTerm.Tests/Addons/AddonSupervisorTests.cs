@@ -246,6 +246,60 @@ public sealed class AddonSupervisorTests : IDisposable
         Assert.Null(view.LastError);
     }
 
+    [Theory]
+    [InlineData("switch")]          // turned off here
+    [InlineData("off-while-down")]  // turned off in the file while no server ran
+    [InlineData("gone-while-down")] // its entry taken out meanwhile
+    [InlineData("moved-while-down")] // given to another machine meanwhile
+    public async Task What_need_not_work_any_more_is_not_reported_as_broken(string how)
+    {
+        _host.Installed.Remove("ai-usage");
+        await WriteAsync(Usage());
+        using (var s = NewSupervisor())
+        {
+            await s.ReconcileAsync();
+            Assert.NotNull(_host.Notices.Last(n => n.Name == "ai-usage").Title);
+            if (how == "switch") await s.SetEnabledAsync("ai-usage", false);
+        }
+        if (how == "off-while-down") await WriteAsync(Usage() with { Enabled = false });
+        if (how == "gone-while-down") await WriteAsync();
+        if (how == "moved-while-down") await WriteAsync(Usage() with { Host = "some-other-box" });
+        using var next = NewSupervisor();
+        await next.ReconcileAsync();
+        Assert.Null(_host.Notices.Last(n => n.Name == "ai-usage").Title);
+
+        // Wanted again and still not there: said again.
+        await WriteAsync(Usage());
+        await next.ReconcileAsync();
+        await next.ReconcileAsync();
+        Assert.Equal(2, _host.Notices.Count(n => n.Name == "ai-usage" && n.Title is not null));
+    }
+
+    [Theory]
+    [InlineData(true)]  // mended in the file while no server ran
+    [InlineData(false)] // left as it was
+    public async Task A_crash_loop_is_reported_until_its_entry_changes_also_while_no_server_runs(bool mended)
+    {
+        await WriteAsync(Usage());
+        using (var s = NewSupervisor())
+        {
+            await s.ReconcileAsync();
+            for (var i = 0; i < 3; i++)
+            {
+                _host.Exit(_host.Spawns[^1].ProcessId, 1, "TypeError: cannot read usage");
+                await SettleAsync(s);
+                _time.Advance(TimeSpan.FromSeconds(30));
+                await s.ReconcileAsync();
+            }
+            Assert.Equal(AddonStates.CrashLoop, (await ViewAsync(s)).State);
+        }
+        if (mended) await WriteAsync(Usage(true, "--status", "--compact"));
+        using var next = NewSupervisor();
+        await next.ReconcileAsync();
+        Assert.Equal(mended ? AddonStates.Running : AddonStates.CrashLoop, (await ViewAsync(next)).State);
+        Assert.Equal(mended, _host.Notices.Last(n => n.Name == "ai-usage").Title is null);
+    }
+
     [Fact]
     public async Task Disable_ends_it_and_enable_starts_it_again()
     {
@@ -713,6 +767,26 @@ public sealed class AddonSupervisorTests : IDisposable
             Assert.Equal(("you, in Settings", "Watches"), ((await ViewAsync(s, "mine")).Entry!.AddedBy, (await ViewAsync(s, "mine")).Entry!.About));
         }
         finally { ProcessTokens.Revoke(terminal); }
+    }
+
+    [Fact]
+    public async Task The_tbl_command_is_listed_where_it_ships_and_has_one_switch()
+    {
+        using var s = NewSupervisor();
+        var with = new AddonRpcHandler(s, new HookedSources { HasPromptTable = () => true });
+        async Task<JsonElement?> Item(AddonRpcHandler h) => (await CallAsync(h, NewWindow(), "addon.hooked", new { })).GetProperty("result").GetProperty("items")
+            .EnumerateArray().Where(i => i.GetProperty("id").GetString() == "prompt:tbl").Select(i => (JsonElement?)i).FirstOrDefault();
+
+        Assert.True((await Item(with))!.Value.GetProperty("on").GetBoolean());
+        Assert.Null(Reason(await CallAsync(with, NewWindow(), "addon.switch", new { id = "prompt:tbl", on = false })));
+        Assert.Contains("prompt:tbl", s.Off);
+        Assert.False((await Item(with))!.Value.GetProperty("on").GetBoolean());
+        Assert.Null(Reason(await CallAsync(with, NewWindow(), "addon.switch", new { id = "prompt:tbl", on = true })));
+        Assert.DoesNotContain("prompt:tbl", s.Off);
+
+        var without = new AddonRpcHandler(s, new HookedSources());
+        Assert.Null(await Item(without));
+        Assert.Equal("not-found", Reason(await CallAsync(without, NewWindow(), "addon.switch", new { id = "prompt:tbl", on = false })));
     }
 
     [Fact]

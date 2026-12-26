@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Capabilities.ProjectView;
 using BeagleTerm.SessionServer.Capabilities.ProjectWork;
 using BeagleTerm.SessionServer.Posts;
@@ -60,6 +61,8 @@ public sealed class NeedsYouTests
         Assert.Equal(("question", ""), Decide([Note(ask: Choice)]));
         // Having read a question does not answer it.
         Assert.Equal(("question", ""), Decide([Note(ask: Choice) with { ReadAt = Now }]));
+        // Put away unanswered, it is not raised again, and neither is its terminal's wait for the answer.
+        Assert.Equal(("", ""), Decide([Note(ask: Choice) with { ClearedAt = Now }], [At(state: "needs-input")]));
         Assert.Equal(("decision", ""), Decide([Note(kind: "action", title: "Deploy it now?", actions: [Button])]));
         Assert.Equal(("decision", ""), Decide([Note(kind: "action", title: "Deploy", actions: [Button], demand: "decide")]));
         Assert.Equal(("", "notice"), Decide([Note(kind: "action", title: "The nightly crashed", actions: [Button])]));
@@ -76,6 +79,13 @@ public sealed class NeedsYouTests
         Assert.Equal(("question", ""), Decide([Note(kind: "action", title: "Which plan?")]));
         Assert.Equal(("question", ""), Decide([Note(title: "Shall I merge #12?")]));
         Assert.Equal(("question", ""), Decide([Note(title: "The plan", demand: "decide")]));
+        // Seen is not answered; put away is.
+        foreach (var asked in new[] { Note(title: "Shall I merge #12?"), Note(title: "The plan", demand: "decide") })
+        {
+            Assert.Equal(("question", ""), Decide([asked with { ReadAt = Now }]));
+            Assert.Equal(("", ""), Decide([asked with { ReadAt = Now, ClearedAt = Now }]));
+            Assert.Equal(("", ""), Decide([asked with { ReadAt = Now, Resolved = new PostResolved(InboxRule.Answered, Now) }]));
+        }
         Assert.Equal(("", "notice"), Decide([Note(title: "No disk left", demand: "blocked")]));
         Assert.Equal(("decision", ""), Decide([Note(kind: "action", title: "Built", actions: [Button]) with { Body = "All green.\nShip it now?\n" }]));
         Assert.Equal(("", ""), Decide([Note(kind: "action", title: "Which plan?") with { Answer = new PostAnswer(null, [], "the first", null, "window", Now) }]));
@@ -94,6 +104,13 @@ public sealed class NeedsYouTests
         // Reading that something waits, or does not work, does not end it.
         foreach (var posts in new[] { store.List(), [.. store.List().Select(p => p with { ReadAt = Now })] })
             Assert.Equal(["outage", "permission"], Decide(posts).User.Split(' ').Order());
+
+        // Nor is it off the user's lists by being read, until they put it away: a window goes by that.
+        store.MarkRead(null, Post.HostProjectKey);
+        Assert.Equal(["outage", "permission"], Decide([.. store.List().Where(p => !store.Cleared(p))]).User.Split(' ').Order());
+        store.MarkRead(null, Post.HostProjectKey, clear: true);
+        Assert.DoesNotContain(store.List(), p => !store.Cleared(p));
+        Assert.Equal(("", ""), Decide(store.List()));
     }
 
     [Fact]
@@ -159,6 +176,25 @@ public sealed class NeedsYouTests
     }
 
     [Fact]
+    public void ANotice_TheUserPutAway_WaitsNoLonger_NorDoesItsTerminalInItsPlace()
+    {
+        foreach (var n in new[] { Note(ask: Choice), Note(kind: "action", title: "Deploy it now?", actions: [Button]), Note(kind: "action", title: "The nightly crashed") })
+            Assert.Equal(("", ""), Decide([n with { ReadAt = Now, ClearedAt = Now }]));
+        Assert.Equal(("", ""), Decide([Note(ask: Choice) with { ReadAt = Now, ClearedAt = Now }], [At(state: "needs-input")]));
+        // What the terminal comes to ask later is another wait; what it waited for already is not.
+        var earlier = Note(ask: Choice) with { ReadAt = Now, ClearedAt = Now.AddMinutes(-5) };
+        Assert.Equal(("question", ""), Decide([earlier], [At(state: "idle", said: "Shall I merge it?")]));
+        Assert.Equal(("", ""), Decide([earlier with { ClearedAt = Now }], [At(state: "idle", said: "Shall I merge it?")]));
+        var since = new ActivityWhy.Why(ActivityWhy.NeedsYou, "Waiting on you", "Which branch?", null, Now, null);
+        Assert.Equal(("waiting", ""), Decide([earlier], [At(state: "needs-input", why: since)]));
+        // A guess read off the screen later may be of the same question, which still stands there.
+        Assert.Equal(("", ""), Decide([earlier], [At(inferred: InferredStatus.NeedsInput)]));
+        // A prompt on its screen is another wait.
+        var prompt = new PromptView("p", "Do you want to proceed?", [], []);
+        Assert.Equal(("permission", ""), Decide([Note(ask: Choice) with { ReadAt = Now, ClearedAt = Now }], [At(state: "needs-input", prompt: prompt)]));
+    }
+
+    [Fact]
     public void AQuietAgent_IsAnAgentsJob_UnlessItAsked()
     {
         var stuck = new ActivityWhy.Why(ActivityWhy.Stuck, "Said nothing for 11 h", null, null, Now, null);
@@ -194,6 +230,24 @@ public sealed class NeedsYouTests
         Assert.Equal(["old", "new"], user.Select(i => i.NoticeId));
         Assert.True(user[0].Title.Length <= NeedsYou.MaxTitleChars);
         Assert.EndsWith("x…", user[0].Title);
+    }
+
+    [Fact]
+    public void APlansQuestions_AreOneWait_InItsItem()
+    {
+        var item = new BacklogItem
+        {
+            Id = "b1", Project = Web.Key, ProjectName = Web.Name, Agent = BacklogAgents.Claude, Prompt = "do it", Title = "Move the cache", CreatedAt = Now,
+            Plan = new WorkPlan
+            {
+                Revision = 1, Summary = "s", Touches = ["src"], Questions = ["Keep the old one?", "For how long?"], CheckedCommit = new string('a', 40),
+                CheckedAt = Now, WrittenBy = "agent", WrittenAt = Now.AddHours(-1),
+            },
+        };
+        var (user, agents) = NeedsYou.Decide(new([Note(ask: Choice)], [], [], [item]), []);
+        Assert.Empty(agents);
+        Assert.Equal([(AttentionKinds.Question, "b1", "Keep the old one?"), (AttentionKinds.Question, null, "Done")], user.Select(i => (i.Kind, i.ItemId, i.Title)));
+        Assert.Equal((Web.Key, Web.Name, new DateTimeOffset(Now.AddHours(-1)).ToUnixTimeMilliseconds()), (user[0].Key, user[0].Project, user[0].Since));
     }
 
     [Fact]

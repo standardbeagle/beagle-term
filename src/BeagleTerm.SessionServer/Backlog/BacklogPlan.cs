@@ -111,7 +111,7 @@ internal static class BacklogPlan
                 : lengths[q].Length == 0 ? BacklogUnknowns.NoBasis : BacklogUnknowns.NoPlace));
         }
         var none = new BacklogRange(null, null);
-        planned.AddRange(BacklogOrder.WithinProject(input.Items.Where(i => i.State == BacklogStates.Queued && input.Pause.Blocks(i.Project)))
+        planned.AddRange(BacklogOrder.WithinProject(input.Items.Where(i => i.MayStart && input.Pause.Blocks(i.Project)))
             .Select(i => new BacklogPlanned(i, null, none, none, BacklogUnknowns.Paused)));
         return planned;
     }

@@ -1,11 +1,11 @@
 # Project view
 
 What every project is doing, across every host the window is connected to: a mini view in the dock
-sidebar (one line per project), a page for each project, and the earlier detail panel. A project's
-name, in the dock's line, the Projects lens or on the page All projects, opens its page: the next step,
+sidebar (one line per project) and a page for each project. A project's
+name, in the dock's line, the Projects lens or on the page All projects, opens its page, and so do **Project summary**
+in the lens row's menu and the leader's project commands ([leader-key.md](leader-key.md)): the next step,
 what waits for you, its pieces of work with a detail beside them, pull requests, issues, tasks, runs,
-checks and BeagleTerm's own backlog of it. The earlier panel, described below, is in the page's **More**
-menu and in the lens row's menu as **Project summary**.
+checks and BeagleTerm's own backlog of it.
 
 ## Where the data comes from
 
@@ -136,7 +136,8 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
   or its first commit is not known). Work without a pull request has no `finish`. `usual` is the repository's own measure.
 - `late` says whether a piece is late, decided in `Capabilities/ProjectWork/LateWork.cs` for every view. `state` is
   `late`, `in-time` or `no-basis`; `limitAt` is the moment from which it is late. Its own date comes first (`by` is
-  `date`): the earliest milestone date of the open issues it closes, late once that day is over for the reader. Without
+  `date`): the day of the open goal it is under (`goal` names it), else the earliest milestone date of the open issues it
+  closes, late once that day is over for the reader. Without
   one (`usual`) it is late when it has been open longer than 8 in 10 of the merged ones took, on `samples` of them; it
   is measured from its first commit, without a pull request too: there it is the branch's first commit that is not on
   `origin`'s default branch, read from the repository on the host and not fetched. A branch made from another unmerged
@@ -176,7 +177,7 @@ the notices, surfaces, terminals and GitHub's last answer say now.
 
 | `kind` | What |
 |---|---|
-| `question` | An open question, or an agent's turn that ended on one and was not read yet |
+| `question` | An open question, an agent's turn that ended on one and was not read yet, or a question in a backlog item's plan (`itemId`) |
 | `decision` | A notice or card with a choice to make: a review, a consent, trusting a project's settings, a sign-in |
 | `permission` | A program stopped at a prompt that could be read from its screen |
 | `waiting` | A terminal that waits for the user. With `guess`, a model read that off the screen |
@@ -189,10 +190,18 @@ terminal that has it in hand. Without one, nobody on this host has.
 
 - **One wait is one entry.** A card and the notice that announces it are one; so are an agent's card and its terminal's
   waiting. A prompt on the screen counts beside a card, because answering the card does not answer the prompt.
-- **What the user put away stays away**: a dismissed notice, a cleared wait, an ignored terminal.
+- **A plan's questions are one wait**, answered together in their item. An item the user put back, or whose plan is being
+  written again, asks nothing. Nor does any on a host that starts items without a plan.
+- **What the user put away stays away**: a dismissed notice, a question cleared or marked read without an answer, a cleared
+  wait, an ignored terminal. The terminal that asked such a question is not listed in its place, unless it stops at a prompt or
+  says itself that it waits for something that came up later. A guess read off its screen does not count: it may be of the same question.
 - **Empty is an answer.** Drafts, running checks and pull requests in the merge queue are in neither list.
 - **An agent's notice is the user's only when it asks**: a question, a title, summary or last line that ends on a question
   mark, or `--demand decide`. Kind `action` alone, or calling itself blocked, makes it an agent's.
+- **It stays until it is answered or put away**, never because it was seen: opening it or looking at its terminal takes it off
+  nowhere. A reply to it ends it, and so does typing in its terminal, read before or not, for an update that asks in words
+  ([its states](../states/question-in-words.md)). A message of kind `action` with nothing to press ends only with a reply: its
+  agent may have asked several things at once.
 - For one project GitHub is read as for `project.work`. For the whole host the answer holds what was read before.
   `readAt` on a pull request is how old the statement is, and `projectsNotRead` counts the projects that were never read
   or whose last read failed.
@@ -200,11 +209,107 @@ terminal that has it in hand. Without one, nobody on this host has.
   open than were read, so there may be more. `terminalsNotPlaced` is as in `project.work`.
 - For one project, `needsYou` holds what stands in it and what waits in a terminal that is on one of its pieces, even
   after that terminal moved elsewhere. Such a wait is counted in both projects, and once for the host.
-- **One count in the window.** The bar's "need you" and the planning pages show the same list (`utils/needs-you-list.ts`):
+- **One count in the window.** The bar's "need you", the planning pages, the Inbox with its badge and Ctrl+Alt+J go by the same
+  list (`utils/needs-you-list.ts`; its rows in the Inbox: `utils/inbox-needs.ts`):
   each host's `needsYou`, asked as `plan:attention` every 15 seconds and a second after a card, an answer or a prompt is
   pushed. The window adds its own dialogs, a chat panel's question, a terminal another window holds, a question that came up
-  since the host was last asked, and what it sees itself of a host without this method. A question it saw answered goes at once.
+  since the host was last asked, and what it sees itself of a host without this method. A question it saw answered or put away
+  goes at once, and an older answer does not bring it back ([its states](../states/needs-you-one-list.md)). A message that wants
+  something done and asks nothing is in the Inbox under "To review" and is not counted. So is a terminal another window holds
+  while its own question is listed: the question is what waits, and the terminal can still be taken over there.
+  The phone's pages go by `project.overview`.
 - **Missing:** a permission question inside a chat panel (`/acp`, `/copilot`) is known only to the window that shows it.
+
+## What the user works towards: goals
+
+A goal is a title and, if the user wants, a day (`dueOn`). It is not tied to a project: any piece of work of any project
+can be under it, and a piece is under one goal at most. `project.work` and `project.overview` name it on the piece
+(`goal`), beside what agents suggested (`suggestions`). `project.goals {project?, deleted?}` lists them with their pieces.
+
+**The user sets goals, agents suggest.** `goal.create`, `edit`, `delete`, `restore`, `link`, `unlink`, `take`, `refuse` and
+`merge` are for the window on the user's own computer, which is that window to every host it is connected to. A phone and a
+connection that ever showed a terminal's token are refused with `window-only`, whatever they claim. `goal.suggest` needs that token, and the suggestion carries the terminal it proves. `bctl project goals` and
+`bctl project suggest-goal`, and the MCP tools `project_goals` and `project_goal_suggest`, are all an agent has.
+
+- **A suggestion interrupts nobody.** It is shown with its piece and is not in `needsYou`. One the user refused is not taken
+  again for that piece. 200 can wait, 20 of one terminal; the next is refused and says so. One for work that
+  is gone or merged is not shown and does not count, and putting the piece under the goal by hand answers it.
+- **A host keeps 5000 suggestions**, the refused ones among them. The one that was refused longest ago makes room for a new one,
+  and after the refused ones an open one that is older than 30 days and for work that is gone or merged, where all of its project
+  could be read. Work can look gone for a while, as during a rebase. One that waits for the user never makes room.
+- **A piece keeps its goal** where something proves it is the same work: a branch that gets a pull request, a backlog item
+  that starts on a branch, also after the item is cleared. A goal put on a terminal without a branch of its own stays with
+  that terminal, and does not follow when the terminal goes to a branch: whether it made that branch for this work or went to
+  one that was there is not known. The user puts the branch under the goal then.
+- **Nothing is changed that the user did not see.** `goal.edit`, `delete` and `restore` take the `revision` that was shown;
+  `link` and `unlink` take `seen`, the choice that was shown for the piece (`goalChoice` in `project.work`, `choice` in
+  `project.goals`), null where there was none.
+  `take` puts the suggestion's piece under a goal, so it takes `seen` too. When it is another by now the answer is `changed`,
+  with the `goal` or `link` as it is.
+- **`goal.edit` always takes `dueOn`**, null for no day, and refuses without it: many writers leave out what is null, and the
+  old day would stay. A `title` or `state` that is left out stays.
+- **A day is over when it is over for the reader**, in the time zone the window passed on, and in the host's own only when
+  none ever was. `overdue` and `late` both follow from that one decision. A goal that is done holds no work to its day.
+- **Kept in `goals.db`** in the daemon's data directory. No goal and no choice goes by age or size. A change is saved or refused with a
+  `reason` (`not-saved`, `full`, `changed`, `deleted`, `newer`), and a file that cannot be read is said (`store` and `text` in a
+  list, `not-read` elsewhere), never shown as no goals. A host keeps 1000 goals, 10,000 with the deleted ones, and the goals of
+  20,000 pieces. No room is made for these by itself: at the limit a deleted goal can be restored under a new title, and pieces that have or
+  had a goal can still be changed. A deleted goal can be restored, and has its pieces again.
+
+**On several hosts** each keeps a copy, and the window carries changes with `goal.merge`: goals and links, 200 records in a
+call. A host that was away catches up with `goal.records`, whose `next` says that there is more and is passed back as
+`after`. What holds then ([model](../states/goal-copies.md)):
+
+- **The higher `revision` wins**, which counts the changes, then the later `changedAt`. So the last change in time need not hold: a
+  goal renamed twice on one host while it was deleted once on another comes back.
+- **What the user chose and a merge replaced is kept** in `goal.history` on the host that held it: a goal's by `id`, a piece's links by
+  `project` (its key) and `piece`, the last 20 of each (`kept`). A copy that was only older is not in there: every change has a
+  `version` and names the 20 before it (`past`). One that is further behind is kept once more than needed.
+- A deleted goal and a piece taken off its goal stay as records, so an old copy brings neither back. A link whose goal has not arrived
+  is kept and shown once it has.
+- **Links of a project without a shared address stay on their host** (`one-host` in `refused`). A repository without an origin, one whose
+  origin is a path or this very computer, and a folder are known by their path, and another host can have other work there. An origin
+  through a name of the user's own SSH configuration cannot be told from a shared one.
+- **What a newer BeagleTerm wrote in a record** and this one does not know is kept and sent on, up to 4000 characters; a record with
+  more is refused. One this build cannot read at all is named in `refused`, and the others in the call are taken.
+- **A time far in the future is refused**: more than 30 days ahead of the host's clock. The next choice for a piece is made later than
+  all before it, so one at the end of time would let none follow. A goal that was made while this host's clock was that far ahead
+  gets a true time with the user's next change to it, and goes to the other hosts then. An earlier choice for a piece goes with the next one
+  for it. When it was made is not known, so it counts as older than any other: its `changedAt` is on the first day of 1970, which a view
+  shows as not known.
+
+## What belongs to a piece, corrected by hand
+
+`piece.correct {project, piece, part, belongs, seen, again?}` is the user's word on whether `part` belongs to `piece`. A part is a pull
+request (`pr:`), a backlog item (`item:`), an agent's terminal (`terminal:`) or a tracker's task (`task:`). It is for the window
+alone, as the goals are, and is kept beside them in `goals.db`.
+
+- **The user's word beats every proof** until they take it back with `belongs` null. What is in a piece only by their word has
+  `user` in `by`. `corrections` on the piece lists what they said, with the `version` that `seen` takes.
+- **`belongs` true** puts the part in the piece. Anything but a task leaves the piece it was in. A piece's branch is set by putting
+  its item or terminal in `branch:<name>`, which needs nothing else on that branch yet. The default branch is refused, and so is a
+  task on a branch without work, where nothing would show it.
+- **`belongs` false** takes the part out of that one piece. It is a piece of its own then, until something proves that it belongs
+  to another one. Taking away what only the user had put there takes that word back.
+- **An item and the terminal it was started in are one part**, named by the item while it runs.
+- **A change is undone in one step**: `belongs` null with `again`, what the change named in `removed`, also when that is empty. The host has all of it back
+  as it was, versions too, or refuses as `changed` when the part was put somewhere else meanwhile. A word that is gone already
+  is answered with an empty `removed`, whoever took it back.
+- **What cannot hold changes nothing**: a piece that has ended, or parts put to each other in a circle. The proof holds then,
+  and the correction stands on the part's own piece, where it can be taken back.
+- **A correction follows an item** to the branch it works on, and stays there after the item has ended, for as long as the
+  backlog lists it.
+- **Kept on one host.** Each host answers for its own terminals and items, and a correction of a pull request or a task is not
+  carried to another host that lists the same one. A host keeps 5000; the next is refused as `full`.
+- **In the window** a piece's detail says what was corrected, with "Take back", and "Correct what belongs to it" takes a part out,
+  puts it with other work or on a branch, and adds a task (`piece:correct`). A task is added or taken out on every connected
+  host that has the piece, and moved by putting it on those that have the piece it goes to and then taking it out on those that have
+  the one it leaves. A pull request is corrected on every host that lists it. They are asked one after the other. A host that refuses keeps none of the
+  others from it, and is named, as is one that gives no answer now. Undo puts back what was replaced, on
+  every host that did it, also when one did it only on a second try. A host whose answer never came is named, and Undo leaves what it did not
+  answer to. A task goes out of the piece it was put with only once a host has it back in the one it left, and there is no Undo where
+  the only answer to taking it out was lost. It is not moved while
+  no host that answers has the piece it leaves. A paired device shows the corrections and changes none.
 
 ## Every project at once: `project.overview`
 
@@ -243,7 +348,7 @@ step it stands at: `task`, `branch`, `pull-request`, `checks` or `merge`. `done`
 
 | `state` | When |
 |---|---|
-| `waits-for-user` | One of its terminals is in `needsYou` |
+| `waits-for-user` | One of its terminals or backlog items is in `needsYou` |
 | `in-merge-queue` | Its pull request is in the merge queue, by a read less than 15 minutes old |
 | `working` | An agent works on it, or the backlog is starting one |
 | `checks-failed`, `changes-requested`, `conflicts`, `passed` | What its pull request is stuck on, as in `forAgents` |
@@ -251,7 +356,7 @@ step it stands at: `task`, `branch`, `pull-request`, `checks` or `merge`. `done`
 | `stalled` | Its checks or the merge queue were under way, and each read found them the same for an hour while all of them waited for their start, or for six hours where one had started or it is in the merge queue: GitHub ends a job on its own machines after six. `since` is the first of those reads. Reads 15 minutes or more apart do not count as one stretch |
 | `idle` | Its agent is there and does nothing |
 | `open` | A pull request without checks or a verdict |
-| `queued` | In the backlog, not started |
+| `queued` | In the backlog, not started: in line, entered or ready to run |
 | `resting` | Nothing says that anybody is at it |
 
 `since` is there only where something says since when. `unattended` marks a piece nobody is on, for which nothing runs, and
@@ -297,14 +402,14 @@ key}` it asks one host for one project in detail. The page merges hosts by the w
 `lib/utils/project-summary.ts`. States use the shared activity vocabulary (`activity-state.ts`,
 `StateRing`).
 
-**What waits on the user is said once, first.** The panel used to say "needs you" five times and never what was asked.
+**What waits on the user is said once, first**, with what is asked.
 The question is `why.detail`, decided by the daemon and never worked out by a view; the dock's project line carries the
 same text in its tooltip (`waitingReason`).
 
 **A question can be answered where it is shown, when the daemon read all of it.** `ProjectTerminal.prompt` holds the
 question, the text it is about and every choice in the program's own words (`PromptReader`: Claude Code's folder trust
 question and its "Do you want to …?" / "Would you like to …?" menus). Anything it is not certain of has no `prompt`, and
-the terminal is the only place to answer. `PromptChoices.svelte` (panel and phone) draws the choices alike and selects none.
+the terminal is the only place to answer. `PromptChoices.svelte` (page and phone) draws the choices alike and selects none.
 A press sends `project:answerPrompt {hostKey, processId, promptId, choice, label}`; the backend passes it to that host's
 `process.answerPrompt`, which takes it only from a window, reads the screen again, moves the pointer to the choice, checks
 that it stands there, and presses Enter. When the question changed, another device answered it, or the terminal ended,
@@ -320,31 +425,88 @@ A program that is too busy to move its pointer within two seconds gets no Enter,
 remembered, across a live upgrade too. Until the pointer moves, or the program has gone on without the question for a second,
 every press is refused: an Enter typed behind that arrow would take another choice (`docs/states/prompt-late-arrow.md`).
 
-While something waits, the tests, prompts and figures are behind one "Details" line, which still says when a check failed;
-with nothing waiting they are shown. Once they were on screen, a question that arrives does not fold them away.
+On the page a question also says which program asks, on which branch, in which folder, and on which desktop its terminal is
+or opens. The prompts, folders, times, resources and full checks are behind one line, which still says how many checks failed.
 
-**Opening a terminal has one owner**, `lib/stores/show-terminal.ts`, used by the panel and the dock's Unplaced section:
+**What else goes on** stands under the page's next step: unread notices, checks and operations running, operations that failed
+or found something. What is 0 is left out. Notices lead to the project's queue and checks to the page's list; no view lists
+operations, so those are text. They are the summary's counts and no part of "Needs you", which is `project.attention`. Each agent's
+line says how long it worked and waited for you and when it asked last. A host that did not answer is named, and what it
+would have told is said to be not known.
+
+**Opening a terminal has one owner**, `lib/stores/show-terminal.ts`, used by the pages and the dock's Unplaced section:
 the pane that shows it, else its closed desktop brought back, else put on the desktop in front (an agent started from
 the backlog is on none). When the window cannot, `whyNotShown` says why beside the button (`ShowTerminalButton`).
 
-**Next days** (`lib/components/plan/NextDays.svelte`, sidebar, Projects) is BeagleTerm's own backlog in the order it
-starts, across projects and per host, with the machines' runs and the AI accounts beside it. A move has two steps:
+**Next days** (`lib/components/plan/NextDays.svelte`, sidebar, Projects) is BeagleTerm's own backlog across projects
+and hosts, with the machines' runs and the AI accounts beside it. A project's page has the same lists for that project.
+An account that two hosts are signed in to is one row, by its newest reading: same provider, same name, and limits that refill at the
+same moments. Where that is not shown, both stay and each names its host (`mergeAccounts`).
+`WorkLists` draws both: what runs, what is ready to run in the order it starts, and what is entered with the reason it is
+not ready, in the daemon's words ([READY.md](../design/backlog/READY.md)). A row offers what applies now: Start now,
+Answer, Plan now, Terminal, Try again. The detail beside it has the plan, its questions, what planning used, the lease
+and the folder. `work-list.ts` turns items and plan into rows, `work-acts.svelte.ts` sends what is pressed and keeps
+what a host refused in sight, and `add-work.svelte.ts` holds the form "Add work", which opens over any page with the last
+chosen host, project, agent and priority. A move has two steps:
 `plan:backlog {hostKey, move}` asks that host's daemon what the move does and changes nothing, and `plan:move` makes it with
 the `order` of that answer, so it is refused (`changed`) when the line is no longer the one on screen. The answer holds the
 undo, which stays in sight until it is used or put away. The page works out no place and no time. An item can be placed
 before one of its own project only; between projects the priority decides, and the menu says when a choice changes it. A
 machine or account that is not read is said to be so and never counted as free, and only a reserved start is said as one.
 A paired device may change the order when it has the "Start agents" permission (`mayMovePlan` of its session, the device
-gate's own answer). Without it the page says so beside the line and where that is given, and a preview has those words in
+gate's own answer). Without it a preview says so, and where that is given, in
 place of its button (`stores/plan-access.svelte.ts`). When the permission is taken away while the page is open, the gate
 refuses the next move, the page says why and shows the line as it is, and the buttons go.
 
-Components (`lib/components/project/`): `ProjectDockLines`, `ProjectRunSparkline`, `ProjectPanel`,
-and one component per section (`ProjectWaitingSection`, `ProjectTimingSection`, `ProjectAgentsSection`,
+`plan:fit {project, agent?, hostKey?}` asks every connected host how well it could take one more agent (`backlog.fit`: is the
+project there, is the agent installed, is there a place, how busy are the processor and the memory) and answers with the one to
+suggest: a host with a place first, then the least loaded; about the same load keeps the chosen host. The Add work form shows
+it. `plan:rehost {hostKey, id, to}` gives an entered or ready item to another host, where it is planned again. It is held back on both
+hosts while it changes hands, under a name of that move, so a host that gives no word, or a second move, can't lose it or start it twice (state model `backlog-rehost`). One whose
+prompt, title or priority changes meanwhile keeps the change and stays. One cut short is held back, and says itself that the other
+host may list it too. An item that waits for another of its host, or that one there waits for, stays. An
+item that names a folder of its host, or was imported by a source there, stays.
+
+**The user's goals** are on three pages. All projects lists its pieces of work by project or by goal; the window remembers
+which. By goal the open goals come by their day, then those without one, and what is under no goal comes last. One project has
+its pieces under the same goals, and is one plain list before the first goal. A piece's detail names its goal, changes it or
+takes it off, and shows what an agent suggests; a suggestion is counted nowhere. A goal opens from its name. Deleting one and
+taking a piece off have an Undo instead of a question. Next days says which goals a move would make late, from the finish times
+that both answers carry.
+
+`stores/project-goals.svelte.ts` holds the list and every change, `utils/plan-goals.ts` groups the pieces and words the rest.
+How far a goal is counts its pieces that are no longer open, and only for projects whose open pieces were all listed. No daemon
+says how such a piece ended, so the page says "1 of 3 pieces done or dropped", and "0 of 3 pieces done" while all are open. Pieces
+without a time are named before the time of the others, so no date hides them. A change goes to one host: for a piece the one
+whose `goalChoice` is shown, for a new goal this computer, or the piece's host when it is made there. `changed` means that
+nothing was made: the page shows the goal or the choice as it is now and why. A failed change stays in sight until the next try.
+
+The backend carries each change to the other connected hosts (`goal.merge`) and compares the lists when a host connects
+(`goal.records`); `behind` in every answer names the hosts that have not got the last one yet
+([model](../states/goal-carrier.md)). A change that got no answer may still be written later, so its host is asked an empty merge
+before it is read again. The lists carry deleted goals too: a host that is away still has the goal, and only the newer record says
+that it is gone. A change made by another computer's window reaches this one's other hosts at their next
+connect. A paired device reads all of it and is refused every change, so its pages say why and have no buttons for it.
+
+Components (`lib/components/project/`): `ProjectDockLines`, `ProjectRunSparkline`, and one component
+per section behind the page's fold (`ProjectMore`): `ProjectTimingSection`,
 `ProjectResourcesSection`, `ProjectChecksSection`, `ProjectFeaturesSection`,
-`ProjectPromptsSection`), each taking a merged `ProjectView` so another client can reuse them.
+`ProjectPromptsSection`. Each takes a merged `ProjectView` so another client can reuse them.
 
 ## Mobile
+
+**The planning pages** open over the phone's lists with the dock's **Projects** button (`src/mobile/components/PlanScreen.svelte`):
+the window's own pages, which lay themselves out by their width, with All projects, One project and Next days as tabs at the
+bottom and the same Add work form as a full page. They load with the first one opened and never bring the window's desktop,
+sessions or terminals along (`mobile-import-boundary.test.ts`): which hosts can be asked comes through `stores/host-routes.ts`,
+and opening a terminal, a web page or an inbox row through `stores/plan-shell.ts`. The window binds both (`host-links.svelte.ts`,
+`plan-shell-window.ts`), the phone binds its own (`src/mobile/phone-plan.svelte.ts`). What the device may do is asked again
+with every page. Whether it may answer an agent's question is told the same way (`mayAnswerPrompt` of its session). A device
+that may not reads the question and its choices with one sentence in place of the buttons, and the gate stays the judge.
+An app update waits while the form has text, and opens the same page again after its reload.
+"One project" also reaches a project that only `project:summary` tells of: the summary is asked for there while an overview
+could not be read or a host is too old for one. A project's notices open the **Messages** tab of its sheet, on the host with
+the most that are unread.
 
 A project sheet's **Summary** tab (`src/mobile/components/ProjectSummary.svelte`) shows the six
 sections as one column of cards. A phone's project is one host's project, so it asks that host for
@@ -360,7 +522,7 @@ the user's *remote window* (`window: true, remote: true`), so prompts come back 
 is consistent with the device model (AGENTS.md, security item 6; `DeviceGate`): the web host enforces
 the device's scopes, and Observe already includes watching any terminal's screen (`screen:watch`),
 where the same prompt was typed. A host that withholds it (`promptsShown: false`) gets its turns
-listed without text, with a line saying so.
+listed without text, with a line that names the host.
 
 ## Machines: `machines.outlook`
 

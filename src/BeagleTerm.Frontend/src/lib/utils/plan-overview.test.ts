@@ -21,7 +21,7 @@ const project = (o: PlanOverview, key: string) => o.projects.find((p) => p.key =
 
 describe('the sentence at the top', () => {
   it('says what needs the user, what needs an agent, what runs and what is done next', () => {
-    expect(of('normal').say).toBe('2 things need you, 2 need an agent, 3 running and 1 in line. Next to finish: Compress old snapshots in tidepool, 16:00 to 16:30.');
+    expect(of('normal').say).toBe('2 things need you, 2 need an agent, 3 running and 1 in the backlog. Next to finish: Compress old snapshots in tidepool, 16:00 to 16:30.');
   });
 
   it('says that nothing waits, and names a host that does not answer but not one that is only older', () => {
@@ -38,7 +38,7 @@ describe('the sentence at the top', () => {
 
   it('never gives a count that is only the least there is as the count', () => {
     const { o, say } = of('cutShort');
-    expect(say).toContain('2 things need you, at least 13 need an agent, at least 3 running and 1 in line.');
+    expect(say).toContain('2 things need you, at least 13 need an agent, at least 3 running and 1 in the backlog.');
     o.projects[0].counts.running = 0;
     o.projects[1].counts.running = 0;
     expect(leadSentence(o, [], NOW).map((p) => p.text).join('')).toContain(', 0 known running and');
@@ -54,7 +54,7 @@ describe('the sentence at the top', () => {
 
   it('counts and names nothing that stands still as running or next', () => {
     const { say } = of('standsStill');
-    expect(say).toContain(', 2 running and 1 in line.');
+    expect(say).toContain(', 2 running and 1 in the backlog.');
     expect(say).not.toContain('Compress old snapshots');
   });
 
@@ -144,12 +144,18 @@ describe('what waits', () => {
     expect(attentionAct({ ...q, surfaceId: null }).act).toBe('terminal');
     expect(attentionAct({ ...q, surfaceId: null, owner: null }).act).toBeNull();
     expect(attentionAct(o.forAgents[0])).toEqual({ act: 'page', label: 'Open the pull request' });
+    const inPlan = { ...q, surfaceId: null, owner: null, itemId: 'b1' };
+    expect(attentionAct(inPlan)).toEqual({ act: 'item', label: 'Answer' });
+    expect(attentionWords(inPlan, NOW).why).toBe('Question in a plan, waiting 52 min');
   });
 
   it('belongs to the piece with its terminal or its pull request', () => {
     const { o } = of('normal');
     const p = project(o, ORCHARD);
     expect(p.pieces.map((x) => waitsOn(x, p, o).map((i) => i.kind))).toEqual([['question'], [], [], ['conflicts']]);
+    const asks = { ...o.needsYou[0], surfaceId: null, owner: null, itemId: 'b1' };
+    const planned = { ...p.pieces[1], backlog: [{ id: 'b1' }] } as unknown as typeof p.pieces[0];
+    expect([planned, p.pieces[2]].map((x) => waitsOn(x, p, { ...o, needsYou: [asks], forAgents: [] }).length)).toEqual([1, 0]);
   });
 });
 
@@ -176,6 +182,12 @@ describe('the room', () => {
     expect(a({ ...WEEK_RUNS_OUT, leftPct: 0, emptyFrom: null, emptyUntil: null, emptyLimit: null, limits: WEEK_RUNS_OUT.limits.map((l) => ({ ...l, leftPct: 0 })) }).text).toMatch(/^0% left, refills .+15:20$/);
   });
 
+  it('gives one that is used up its refill, and no later end of its week', () => {
+    const limits = [{ name: '5h', leftPct: 0, refillsAt: NOW + HOUR, oneModel: false }, { name: 'week', leftPct: 30, refillsAt: NOW + 72 * HOUR, oneModel: false }];
+    expect(a({ leftPct: 0, emptyFrom: NOW + 20 * HOUR, emptyUntil: NOW + 30 * HOUR, emptyLimit: 'week', refillsAt: NOW + HOUR, limits }))
+      .toMatchObject({ text: '0% left, refills 16:20', warn: null });
+  });
+
   it('names the host of an account only where another has the same name', () => {
     const s = scenes.normal();
     expect(namesRepeat(mergeAccounts(s.accounts))).toBe(false);
@@ -196,6 +208,8 @@ describe('the room', () => {
     expect(risks({ terminals: [at, { ...at, processId: 'other' }] })).toHaveLength(1);
     const mine = accounts.find((a) => a.provider === 'claude' && a.onHosts.some((h) => h.hostKey === at.hostKey))!;
     expect(risks({}, [...accounts, { ...mine, id: 'second' }])).toEqual([]);
+    const spent = { ...mine, leftPct: 0, refillsAt: NOW + HOUR, limits: [{ name: '5h', leftPct: 0, refillsAt: NOW + HOUR, oneModel: false }] };
+    expect(risks({}, accounts.map((a) => (a === mine ? spent : a)))).toEqual(['Claude, main: nothing left, refills 16:20']);
     expect(risks({ terminals: [{ ...at, hostKey: 'elsewhere' }] })).toEqual([]);
   });
 });
@@ -204,7 +218,7 @@ describe('the sidebar\'s line', () => {
   const line = (name: SceneName, key: string) => { const { o, silent } = of(name); return railStatus(project(o, key), o, new Set(silent.map((h) => h.hostKey)), NOW); };
 
   it('says what waits, what runs and what is open', () => {
-    expect(line('normal', ORCHARD)).toEqual({ text: 'Needs you, 52 min, 1 running, 1 in line, 1 open, 3 issues', tone: 'need', next: '16:50 to 19:20' });
+    expect(line('normal', ORCHARD)).toEqual({ text: 'Needs you, 52 min, 1 running, 1 in the backlog, 1 open, 3 issues', tone: 'need', next: '16:50 to 19:20' });
     expect(line('normal', PAPERKITE_HERE)).toMatchObject({ text: '1 open', tone: 'quiet', next: null });
   });
 
@@ -222,7 +236,7 @@ describe('the sidebar\'s line', () => {
   });
 
   it('says of what it could not count in full that it is the least', () => {
-    expect(line('cutShort', ORCHARD).text).toBe('Needs you, 52 min, at least 1 running, 1 in line, at least 348 open, 3 issues');
+    expect(line('cutShort', ORCHARD).text).toBe('Needs you, 52 min, at least 1 running, 1 in the backlog, at least 348 open, 3 issues');
     expect(line('cutShort', TIDEPOOL).next).toBeNull();
   });
 

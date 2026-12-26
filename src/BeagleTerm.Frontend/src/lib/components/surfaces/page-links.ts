@@ -44,15 +44,20 @@ export function pageLinkTarget(href: string): { kind: 'web' | 'app'; url: string
   return { kind: 'none', why: `Links that start with "${url.protocol}" are not opened from a page.` };
 }
 
-/** Opens a followed link. `userActive`: the browser's own word that the user just acted in this window. */
-export async function followPageLink(link: PageLink, origin: LinkOrigin,
-  userActive: boolean = navigator.userActivation?.isActive ?? true): Promise<LinkOutcome> {
+/** Opens an address; resolves to why it did not, or null. False: the user is being asked what to do with it, so nothing is said under the page. */
+export type OpenPageLink = (to: { kind: 'web' | 'app'; url: string }, link: PageLink) => Promise<string | null | false>;
+
+/** Opens a followed link: the window's way for the host it came from, or `via` another. `userActive`: the browser's own word that the user just acted in this window. Null: the user is asked elsewhere. */
+export async function followPageLink(link: PageLink, via: LinkOrigin | OpenPageLink,
+  userActive: boolean = navigator.userActivation?.isActive ?? true): Promise<LinkOutcome | null> {
   if (!userActive) return notNow(link);
   const to = pageLinkTarget(link.href);
   const address = short(to.kind === 'none' ? link.href.trim() : to.url);
   if (to.kind === 'none') return { opened: false, address, why: to.why };
-  const why = to.kind === 'app' ? await openInSystemApp(to.url)
-    : await openLink(to.url, origin, link.middle ? 'system' : targetFromModifiers(link));
+  const why = typeof via === 'function' ? await via(to, link)
+    : to.kind === 'app' ? await openInSystemApp(to.url)
+    : await openLink(to.url, via, link.middle ? 'system' : targetFromModifiers(link));
+  if (why === false) return null;
   return why ? { opened: false, address, why } : { opened: true, address };
 }
 

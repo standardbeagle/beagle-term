@@ -117,6 +117,7 @@ internal static class OperationRelaunch
             "not-rerunnable" => " (a command that pushes, publishes or deploys never does so by itself)",
             "ends-with-parent" => " (the terminal it belonged to is gone)",
             "auto-restart-off" => " (restarting by itself is switched off)",
+            "computer-restarted" => " (the computer was restarted)",
             ConversationUnknown => " (its agent's conversation is not known)",
             ShutdownLedger.TooLargeReason => " (its command is too long to keep)",
             StartFailed => " (it could not be started)",

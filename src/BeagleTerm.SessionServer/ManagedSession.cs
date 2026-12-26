@@ -140,6 +140,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
             DetachBufferLimits.ProcessMaxBytes, DetachBufferLimits.ProcessMaxChunks,
             new OutputNotificationFrame("output", "sessionId", id));
         _pump.ScreenOwners = PtyScreenOwners.For(_connection);
+        _pump.Answer = new TerminalAnswerWriter($"Session {id}", bytes => { if (IsRunning) WriteToProgram(bytes); }).Write;
         _connection.ProcessExited += OnProcessExited;
         Secrets.SecretUsage.Process.Track(id, Secrets.SecretUsage.AutoNamesNow(agent: agent), DateTimeOffset.UtcNow);
         _cols = cols;
@@ -272,8 +273,20 @@ internal sealed class ManagedSession : IExitedPtyHolder
             throw new ArgumentException($"Invalid base64 input: {ex.Message}", nameof(data));
         }
         ShelllessSuspend.WatchIfSuspendKey(_connection.Pid, bytes, $"Session {Id}");
-        _connection.WriterStream.Write(bytes);
-        _connection.WriterStream.Flush();
+        _pump.NoteTyped(bytes);
+        WriteToProgram(bytes);
+    }
+
+    private readonly Lock _inputWriteLock = new();
+
+    /// <summary>One write at a time: a key and the daemon's own answer (<see cref="TerminalQuestions"/>) never mix.</summary>
+    private void WriteToProgram(byte[] bytes)
+    {
+        lock (_inputWriteLock)
+        {
+            _connection.WriterStream.Write(bytes);
+            _connection.WriterStream.Flush();
+        }
     }
 
     public void Resize(int cols, int rows, CellPixelSize? cell = null)
@@ -303,7 +316,8 @@ internal sealed class ManagedSession : IExitedPtyHolder
 
     internal IPtyConnection Connection => _connection;
     internal (int Cols, int Rows) Geometry => (Volatile.Read(ref _cols), Volatile.Read(ref _rows));
-    internal int? CollectedExitCode => ExitCodeKnown ? PendingExitCode : null;
+    /// <summary>The exit code for the manifest (<see cref="PtyExitTracker.CodeToHand"/>).</summary>
+    internal int? ExitCodeToHand(bool nobodyToAsk) => _exit.CodeToHand(_connection, nobodyToAsk);
     private bool ExitCodeKnown => _connection is not IExitStatusKnowledge k || k.ExitCodeKnown;
     /// <summary>The program's own code, for a reply: null while it runs, and where nobody knows it.</summary>
     internal int? ReportedExitCode => ExitCodeKnown ? ExitCode : null;

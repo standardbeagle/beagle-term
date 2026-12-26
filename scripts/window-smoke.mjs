@@ -70,11 +70,11 @@ function inPage(base) {
   };
   (async () => {
     trace(again ? 'second load' : 'first load');
-    // A first start shows the tour, and then asks what to connect to: the first target is this computer.
+    // An empty desktop shows the start page; its list of connections, opened, has this computer first.
     const bar = '.desktop-content:not(.hidden) .command-input textarea';
     while (!document.querySelector(bar)) {
-      [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Skip')?.click();
-      document.querySelector('.autocomplete-item:not(.unavailable)')?.click();
+      const local = document.querySelector('.autocomplete-item:not(.unavailable)');
+      (local ?? document.querySelector('.empty-connections[aria-expanded="false"]'))?.click();
       await sleep(500);
     }
     await sleep(2000);

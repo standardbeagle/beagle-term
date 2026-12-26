@@ -69,12 +69,13 @@ async function submit(name: string) {
 }
 
 describe('GitHistoryWidget', () => {
-  it('shows both columns and says it cannot apply yet', async () => {
+  it('shows both columns, and no Apply for a host that keeps no draft', async () => {
     render({ data: reply('main', 'conflict'), client: { call: vi.fn() } });
     await waitFor(() => text().includes('After the rebase'), 'the columns');
     expect(text()).toContain('Your branch now');
     expect(text()).toContain('Conflict in x.ts');
-    expect(text()).toContain('cannot apply the result yet');
+    expect(text()).toContain('Preview only: nothing has been changed.');
+    expect(text()).not.toContain('Apply');
   });
 
   it('keeps only the reply for the base asked for last', async () => {

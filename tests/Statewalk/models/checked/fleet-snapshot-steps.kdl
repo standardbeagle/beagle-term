@@ -4,8 +4,8 @@
 //
 // Safety: a page never shows a snapshot the fleet never had, and once it has heard of a revision it does not hold it goes on asking until it
 // holds it. An answer made before the change arrives after the push that told of it, so one ask is not enough. If a step is taken
-// onto any revision, the change before it is lost for good and nothing shows it (unprotected/fleet-snapshot-steps.kdl). If the page
-// asks once and stops, it stays behind (unprotected/fleet-snapshot-steps-asks-once.kdl).
+// onto any revision, the change before it is lost for good and nothing shows it (variant `unprotected`). If the page
+// asks once and stops, it stays behind (variant `asks-once`).
 //
 // Check and TLC only: the page is the window's. Driven by FleetSnapshotLogTests (the daemon) and fleet-allocation.test.ts (the page), which
 // share tests/fixtures/fleet-steps-vectors.json.
@@ -155,3 +155,23 @@ machine "Ask" {
 invariant "no-fleet-that-never-was" "count(Page, Wrong) == 0"
 invariant "what-it-missed-is-asked-for" "h is Of3 => k in (Asked, With1, With2, With3)"
 invariant "a-step-read-is-shown-or-asked-for" "p3 is Done => g is At3 or h is Of3"
+
+variant "unprotected" expect="a-step-read-is-shown-or-asked-for no-fleet-that-never-was" description="a page takes a step onto whatever revision it holds" {
+    change "Page.finds3Missing2" {
+        description "step 3 arrives on revision 1 and is taken"
+    }
+    change "Page.finds3Missing2" "move" from="At1" to="Wrong"
+    remove "Page.finds3Missing2" "effect" instance="h" from="Level"
+    remove "Page.finds3Missing2" "effect" instance="k" from="Idle"
+}
+
+variant "asks-once" expect="what-it-missed-is-asked-for" description="a page that missed a step asks once and takes the answer for the newest" {
+    change "Ask.read1AndAskAgain" {
+        description "the same, and the page has heard of revision 3, and asks no more"
+    }
+    change "Ask.read1AndAskAgain" "move" from="With1" to="Idle"
+    change "Ask.read2AndAskAgain" {
+        description "an answer with revision 2 arrives, and the page has heard of revision 3, and asks no more"
+    }
+    change "Ask.read2AndAskAgain" "move" from="With2" to="Idle"
+}

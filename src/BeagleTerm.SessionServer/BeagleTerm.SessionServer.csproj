@@ -78,6 +78,14 @@
     <Compile Include="..\BeagleTerm.PtyHost\Protocol\PtyHostProtocol.cs" Link="PtyHost\PtyHostProtocol.cs" />
     <!-- "Has it ended already?": the one rule the host, the session server and the window all ask. -->
     <Compile Include="..\BeagleTerm.PtyHost\UnheardExit.cs" Link="PtyHost\UnheardExit.cs" />
+    <!-- The host's server again, for terminals on another computer (RemoteTerminals/): same offsets, attach and life, another source. -->
+    <Compile Include="..\BeagleTerm.PtyHost\PtyHostServer.cs" Link="RemoteTerminals\PtyHostServer.cs" />
+    <Compile Include="..\BeagleTerm.PtyHost\TerminalSource.cs" Link="RemoteTerminals\TerminalSource.cs" />
+    <Compile Include="..\BeagleTerm.PtyHost\SessionEnding.cs" Link="RemoteTerminals\SessionEnding.cs" />
+    <Compile Include="..\BeagleTerm.PtyHost\StdioChild.cs" Link="RemoteTerminals\StdioChild.cs" />
+    <!-- Sent to the other computer as text and compiled there; C# 5, never part of this program. -->
+    <Compile Remove="RemoteTerminals\Target\RemoteTerminal.cs" />
+    <EmbeddedResource Include="RemoteTerminals\Target\RemoteTerminal.cs" LogicalName="RemoteTerminal.cs" />
     <ProjectReference Include="..\BeagleTerm.PtyHost\BeagleTerm.PtyHost.csproj"
                       ReferenceOutputAssembly="false" OutputItemType="PtyHostAssembly"
                       GlobalPropertiesToRemove="SelfContained" />
@@ -95,6 +103,23 @@
       <_PtyHostPublishFile Include="%(_PtyHostPublishDir.Identity)**\*" Exclude="%(_PtyHostPublishDir.Identity)**\*.pdb" />
     </ItemGroup>
     <Copy SourceFiles="@(_PtyHostPublishFile)" DestinationFiles="@(_PtyHostPublishFile->'$(PublishDir)ptyhost\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+
+  <!--
+    The tbl command's PowerShell module (docs/features/tbl.md): one .NET Framework assembly in tbl/ beside the daemon, which
+    PromptTable copies for the PowerShell terminals it starts. Built, never referenced, and the same file for every platform,
+    so neither the runtime identifier nor this project's framework is passed on.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\BeagleTerm.Tbl\BeagleTerm.Tbl.csproj"
+                      ReferenceOutputAssembly="false" OutputItemType="TblModule" SkipGetTargetFrameworkProperties="true"
+                      GlobalPropertiesToRemove="SelfContained;RuntimeIdentifier;TargetFramework" />
+  </ItemGroup>
+  <Target Name="CopyTblModule" AfterTargets="Build" Condition="'@(TblModule)' != ''">
+    <Copy SourceFiles="@(TblModule)" DestinationFolder="$(OutDir)tbl" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="PublishTblModule" AfterTargets="Publish" Condition="'@(TblModule)' != ''">
+    <Copy SourceFiles="@(TblModule)" DestinationFolder="$(PublishDir)tbl" SkipUnchangedFiles="true" />
   </Target>
 
   <!--

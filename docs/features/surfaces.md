@@ -43,9 +43,9 @@ survive GUI reloads and reconnects but not a daemon restart.
   resolution.
 - `kind` is fixed once posted. A different kind needs a new id.
 - `placement`: `panel` (the default), `pinned`, `overlay`, `inline`. In a terminal pane, the strip above
-  the output shows `pinned` notes collapsed to a line. `panel` surfaces appear as pane tabs
+  the output shows `pinned` notes collapsed to a line; a pinned page is a button there that opens it in the panel. `panel` surfaces appear as pane tabs
   (`PaneTabs`). On hosts that support posts, interviews and other surfaces awaiting an answer appear
-  in the post column regardless of placement; the terminal shows a marker that opens the post. On
+  in the post column regardless of placement; the terminal's title bar has a small button with a count that opens the post, and no row above the output. On
   hosts without post support, the strip shows interview chips. The strip draws `panel` surfaces only where there is no pane around it.
   Overlay and inline placements are not drawn yet. An interview (`app: "beagle-interview/1"`) is the exception, whatever its placement:
   see Apps below.
@@ -142,18 +142,26 @@ as the answer to the new one.
 
 ## Frames
 
-`SurfaceFrame.svelte` writes the page into an `<iframe sandbox="allow-scripts" srcdoc>`, which gives it
-an opaque origin. The page cannot use same-origin APIs, forms, popups or top navigation. The
-document begins with its own Content-Security-Policy, **before** any of the program's markup:
+`SurfaceFrame.svelte` draws the page in an `<iframe sandbox="allow-scripts">` that opens one empty page, `/frame.html`
+(`public/frame.html`), the same in the window and on the phone. It has an opaque origin: no same-origin APIs, forms, popups or top
+navigation. It gets the program's page over a private channel, so nothing is in its address and it needs no cookie and no key. It
+carries its own Content-Security-Policy, **before** anything runs:
 
     default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:;
     font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'
+
+The web host (`WebRequestPolicy.FramePageHeaders`) and the dev server send the same policy as a header, with
+`sandbox allow-scripts` and `frame-ancestors 'self'`, so the page is as closed when it is opened by its address. The app's own
+policy stays as it is. The packaged window's resource handler can send no headers; there the frame's `sandbox` and the policy in
+the page hold, and the page does nothing in a frame that is not sandboxed.
 
 A policy that appears later in the page can only narrow this one. The page reaches the app through
 `window.beagle` only:
 
 - `action(id, values)` raises an event.
 - `onData(fn)` and `data` deliver every `data` field except `html`, pushed again on each update.
+
+A page does not refresh itself with a reload: it takes its new values through `onData`, or the program posts a new `html`.
 
 The keyboard is the user's (`frame-focus.ts`; [its model](../states/frame-focus.md)). A page has the focus only after the user went
 there: by a press in it, by Tab or F6, or by the button **Go into the page** before the frame, which shows while it has the focus
@@ -176,18 +184,61 @@ Two things it does not cover: a frame inside the page can hear such a key, and t
 held back. The window cannot tell a press in a frame inside the page from that frame's own doing, so a press there can shut the page,
 and moving the pointer opens it again: **Go into the page** is the sure way to a field in such a frame. Once the user is in a page, Tab is the page's, as in any browser: one that keeps it is left with a press elsewhere.
 
-The window accepts a message only from the document it put in the frame (`frame-life.ts`), and only
-in the shapes `readFrameMessage` knows. Actions are rate-limited to a burst of 5, then 2 a second, and
-`values` are bounded as the daemon bounds them. A new `html` reloads the page. Any other change is
-pushed to it.
+The window accepts a message only in the shapes `readFrameMessage` knows. Actions are rate-limited to a burst of 5, then 2 a second, and
+`values` are bounded as the daemon bounds them. A new `html` with a script or a document-level tag loads the page anew, any other is
+put into it in place. Any other change is pushed to it.
+
+## Pages
+
+A report or a design is a whole HTML document with its pictures. It is shown in the panel: as a notice's page (`notice_post`,
+where the question is beside it), as a frame surface, or beside an interview's questions (`data.report`). No server and no
+address is involved, and the frame above is its only sandbox.
+
+**In.** A program names a file: `--html-file`, or `html_file` in MCP. `bctl` puts the pictures the page names by relative path into it,
+says which it did not find, and sends it in parts, so that nothing else on the connection waits behind it:
+
+    page.begin {bytes, sha256}         → {page, partBytes, maxBytes}
+    page.part  {page, offset, data}    → {received, done}               data: base64, in order
+    surface.post | surface.update | post.post {…, page}                 the upload, instead of html
+
+An upload belongs to its connection and is used once. It goes with that connection, or after a minute without a part.
+A `surface.update` with `data` and no page keeps the page that is up.
+
+**Out.** `surface.list` / `surface.subscribe`, `post.get` and `notice.get` take `pages: true`: a page over 64 KiB is then named
+(`page {hash, bytes}`) instead of carried, and the window reads it with `page.read {hash, offset}` → `{hash, offset, bytes, data}`.
+A client that does not ask gets the page whole, as before. The name is the page's SHA-256, so a window never puts parts of two
+pages together: a replaced page is refused (`no-page`) and the window reads the new one. The states are generated from the model
+that tests them: [page-read](../states/page-read.md).
+
+**Its room** (`page-room.ts`, `notice-placement.ts`). The window's panel is beside the terminals, or a sheet over them where the area is
+under 640 px wide; it is never above a terminal, and as a sheet it does not open by itself, not for what was open the last time either. A page is as high as its content, so the box
+around it (the panel, a pane, the whole window) has the one scrollbar. `vh` in its styles means the window, not the page's own height.
+A page that is too wide first gets a wider panel, as far as the terminals stay usable; then its long words may break; then it is drawn
+smaller. The user drags the panel's edge (or uses the arrow keys on it) to any width up to 160 px short of the area; a double click
+fits it to its content again. The width is remembered per window. The page follows the edge at once, the terminals once, when it is let go.
+
+The panel's top is dragged like the bar of any other panel: what it shows becomes a pane, a card on the dock or a process of
+another desktop, and **Back to the side panel** returns it. **To a pane** does the same from the keyboard. Closing such a pane
+answers and dismisses nothing.
+
+**Kept.** A notice's page is in `posts.db` with its post, and is kept when the question is answered or dismissed. A surface's page is
+in memory with its surface, and in `posts.db` once it asks something.
+
+**In the window** (`PageReader.svelte`; the phone uses it too, in the whole screen). A whole document gets find (Ctrl+F), text size,
+the whole window (Escape goes back), a press on a picture to enlarge it, and Save, which writes the page as a file to print or send. The place in it is
+kept for the last 60 pages, through an update, a close and a reload. A whole
+document keeps a browser's own defaults; a fragment takes the panel's font size and colours. A self-contained `.html`
+file opened in the viewer is drawn the same way; one that loads other files is served ([serve](serve.md)).
 
 ## Bounds (refused, never silently dropped)
 
 | Limit | Value | Refusal reason |
 |---|---|---|
 | Payload | 64 KiB (frame 512 KiB, published widget 256 KiB) | `too-large` |
+| Page sent in parts | 16 MiB, parts of 256 KiB | `too-large`, `bad-part`, `bad-offset`, `bad-page` |
+| Pages being sent | 2 per connection, 64 MiB together | `too-many`, `busy` |
 | Surfaces per owner | 32 | `too-many` |
-| Store total | 8 MiB | `store-full` |
+| Store total | 48 MiB | `store-full` |
 | Posts per owner | 5/s, burst 20 | `rate-limited` |
 | Actions per surface | 16 | `bad-actions` |
 | Queued events per owner | 64 | `queue-full` |
@@ -228,12 +279,14 @@ column or field:
 
 | kind | document | caps |
 |---|---|---|
-| table | `columns[{key, label?, align?: left/right/center}]` (or key strings), `rows[{id?, status?, cells{key: value}}]` | 1–24 columns, 500 rows |
+| table | `columns[{key, label?, align?: left/right/center}]` (or key strings), `rows[{id?, status?, cells{key: value}, sort?{key: number}}]` | 1–24 columns, 500 rows |
 | list | `items[{id?, label, detail?, badge?, status?}]` | 500 items |
 | chart | `type: line/area/bar`, `x?{label}`, `y?{label}`, `series[{name, points[[x, y] or {x, y}]}]` | 1–12 series × 2000 points |
 
 All kinds take `title` (≤ 200), `caption` (≤ 500) and `actions` (the surface action list, its own
-bounds). `status` is `ok`, `info`, `warn`, `error` or `muted`, else refused. Cells are strings,
+bounds). If present, `status` must be `ok`, `info`, `warn`, `error`, or `muted`; any other value is refused. `sort` gives the
+numeric value to sort a cell by when its text would sort incorrectly ("1.2 MB", a date). If a table has at least one such
+value, click a column heading to sort the rows. Cells are strings,
 finite numbers, booleans or null; an object or array cell is refused, a cell no column shows is
 dropped. Text loses control characters (newlines and tabs become spaces) and is cut to length
 (cells and details 500, labels 80). Row ids are 1–128 printable characters and unique within the
@@ -245,6 +298,10 @@ When the publisher exits, the widget is kept as an **ended** record (`state: "cl
 like a pin: still drawn where its terminal is, and listed in the rail's "Ended" section once the
 terminal is gone. Ended records are bounded together — `MaxEnded` (64), `EndedTtl` (24h), oldest
 first, each removal logged and announced — and anyone may close a gone owner's widget.
+
+**A table can wait for ticked rows:** `surface.publish {pick: true}` (used by `bctl widget pick`, which
+[`tbl -PassThru`](tbl.md) runs) adds a tick to each row and a *Use ticked rows* button. The program waits for the ticked
+rows with `surface.waitPick`. See [tbl-pick](../states/tbl-pick.md) for how a wait stays active and how it ends.
 
 **Why a layer over surfaces and not a new verb.** Everything item 9 asked for but the typed document
 and the lifetime already existed for surfaces and was already token-proven, bounded, broadcast and
@@ -258,7 +315,8 @@ to the window: `http(s)` opens in the user's browser or a browser panel as their
 host's localhost port forwarded, and `mailto:` and `tel:` in the app for it. A localhost page that cannot be brought here is not opened. The page stays where it is, and a line under it
 says which address was opened. Any other address, a relative one included, is not opened, and the line says why. `#part` scrolls, a
 `javascript:` link does not run and the line says so (give the page a button), and a link whose click the page cancels stays the page's. A
-click made by the page's script opens nothing (`page-links.ts`).
+click made by the page's script opens nothing (`page-links.ts`). On the phone a link opens in the phone's browser; one to a host's own
+`localhost` opens the link sheet over the page, which offers to open it on the computer.
 
 ## Lifetime
 
@@ -333,7 +391,7 @@ The window shows "not saved" for it rather than losing it silently.
 - The **Inbox** lists each pending review under "Needs you": the title, "waiting for your answer", who asked, the desktop and project, and since when.
 - The **Projects** lens ends with **Reviews**, grouped by project key (else by folder). Each group shows its pending reviews and an "Archive" fold, newest first.
 - A pending row brings the asking desktop forward and focuses the panel. The panel expands, scrolls into view and flashes. The focus request is held in the surfaces store, so a card that mounts later still answers it.
-- An archived row opens an inline read-only view. It shows the question (a closed card with no actions; a frame page is not re-run, and an interview shows its question list) and the answer, relabelled by field label, question title and option label.
+- An archived row opens an inline read-only view. It shows the question (a closed card with no actions; a frame page is there to read and its actions do nothing, and an interview shows its question list) and the answer, relabelled by field label, question title and option label.
 - The archive is re-read from each host on every connect, so it survives a reload and a daemon restart.
 
 ## Apps
@@ -389,20 +447,22 @@ The window shows "not saved" for it rather than losing it silently.
   `answers`), so bctl, the daemon and the needs-input attention path are unchanged. Drafts live
   in `interview-state.svelte.ts`, keyed by surface, so a desktop switch keeps a half-answered round.
 
-  **An interview opens in a popup, never in the pane.** Drawn in the strip it took a fixed-height
-  block of the agent's pane with its own scrollbar, and a second question's inputs ended up under
-  the terminal. The strip (terminal pane and /claude chat), the process's dock card and the Inbox now
-  carry a button instead (`InterviewChip`: "Questions · round 2 · 3 to answer" in the needs-you
-  accent, "Sent — waiting for the agent", "the agent is working", "summary to confirm"), and each
-  opens the one modal dialog the app shell mounts (`InterviewPopup`, state in
-  `stores/interview-popup.svelte.ts`). The Inbox row's button is Answer; its body (and a pending
-  row in Reviews) goes to the terminal and opens the popup. Esc, × and the backdrop close the popup
-  only — "not now": nothing is sent, the round keeps waiting, drafts stay. Dismiss in its header is
-  the old card's × (`surface:dismiss`); End interview stays inside it. Focus moves in, is trapped,
-  and returns to the button that opened it (or its rebuilt twin, `data-focus-key`). A new round
-  never opens the popup or takes focus: the button changes, and the daemon's needs-input lights
-  the tab and lists the row. The popup draws the card bare (`SurfaceCard bare`), so an interview
-  this build cannot draw natively shows its page there too. Other panels are drawn as before.
+  **Everything that asks or is to be read is in the window's one panel** (`NoticeColumn`, mounted once around the
+  desktops by `NoticeFrame`; state in `stores/notice-column.svelte.ts`, list in `utils/panel-items.ts`; model
+  `one-panel`). Questions, interviews, cards and pages of every terminal and host are one list, the chosen one is
+  below it, and there is one way to answer. A question that arrives opens the panel by itself and does nothing else:
+  the keyboard stays where it is, and an item that is open stays on screen. × closes it in one press and answers
+  nothing; a tab on the window's edge then says how many wait. Pop out puts the same panel over the window, to be
+  moved and resized by pointer, touch or arrow keys; it remembers its place and always fits inside the window
+  (`utils/floating-rect.ts`). A surface posted with `placement: "overlay"` is shown in the panel too.
+
+  An interview is never drawn in a pane. The strip (terminal pane and /claude chat), the process's dock card and the
+  Inbox carry a button (`InterviewChip`: "Questions · round 2 · 3 to answer" in the needs-you accent, "Sent — waiting
+  for the agent", "the agent is working", "summary to confirm"), and each opens it in the panel with the keyboard;
+  closing gives the keyboard back to the button. Drafts stay. On a host from before posts the surface itself is the
+  item (`SurfaceCard bare`), with its own Dismiss (`surface:dismiss`); it opens no panel by itself, and the edge tab
+  counts it. An answer that only stands because it was recommended is counted as "recommended answer chosen", not
+  as answered; Send works either way.
   An option `preview` is the one piece of agent HTML it draws: in a frame sandboxed without
   `allow-scripts` and a CSP allowing inline style and `data:` images only — never a shadow root in
   the window's own document, where an `onerror` attribute would run in the app.

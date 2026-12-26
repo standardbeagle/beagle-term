@@ -3,7 +3,7 @@
  * daemon decides what is a project, how it is keyed, what is kept and when one leaves; this store
  * only holds each host's list and merges hosts by the window's key.
  *
- * For every host link (host-links.svelte.ts) it asks `project:list`, which also subscribes this window to
+ * For every host link (host-routes.ts) it asks `project:list`, which also subscribes this window to
  * `project:changed` / `project:removed` from that host. It is also the window's door to a host's
  * `project.identify` (the repository a path is in) and to pin / forget, which are the user's.
  *
@@ -15,7 +15,7 @@
 import { flushSync } from 'svelte';
 import { on } from './messages';
 import { onSessionManagerGone } from './session-manager-gone';
-import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
+import { hostRoutes } from './host-routes';
 import { tryRequest } from './rpc';
 import { given } from './given.svelte';
 import { hostDidNotAnswer, mintGivenId } from './given-list.svelte';
@@ -112,8 +112,7 @@ function createProjectRegistry() {
 
   function hostOfStamp(p: Stamped): string | undefined {
     const id = p.sessionManagerId ?? p.sessionId;
-    if (!id) return undefined;
-    return hostOfManager.get(id) ?? hostKeyOfRoute(id);
+    return (id && hostOfManager.get(id)) || hostRoutes.keyOf(id);
   }
 
   function put(host: string, p: RegistryProject) {
@@ -139,9 +138,9 @@ function createProjectRegistry() {
     flushSync();
   }
 
-  async function refresh(sessionManagerId: string, connectionKey?: string | null): Promise<void> {
-    const host = hostOf(connectionKey ?? hostKeyOfRoute(sessionManagerId));
-    hostOfManager.set(sessionManagerId, host);
+  async function refresh(sessionManagerId: string | undefined, connectionKey?: string | null): Promise<void> {
+    const host = hostOf(connectionKey ?? hostRoutes.keyOf(sessionManagerId));
+    if (sessionManagerId) hostOfManager.set(sessionManagerId, host);
     const outcome = await tryRequest<{ projects?: unknown[] }>('project:list', { sessionManagerId });
     // A host whose daemon predates the registry simply has none.
     if (!outcome.ok) return;
@@ -168,15 +167,15 @@ function createProjectRegistry() {
     },
     /** Whether this window can reach the host's daemon. */
     canReach(hostKey: string | null | undefined): boolean {
-      return !!hostLinks.routeTo(hostOf(hostKey));
+      return hostRoutes.reaches(hostOf(hostKey));
     },
     /**
      * The repository each path on a host is in, read by that host's daemon. Undefined when no
      * session manager reaches the host or the request failed (the caller retries later).
      */
     async identify(hostKey: string | null | undefined, paths: string[]): Promise<IdentifiedPath[] | undefined> {
-      const sessionManagerId = hostLinks.routeTo(hostOf(hostKey));
-      if (!sessionManagerId || paths.length === 0) return undefined;
+      if (!hostRoutes.reaches(hostOf(hostKey)) || paths.length === 0) return undefined;
+      const sessionManagerId = hostRoutes.idOf(hostOf(hostKey));
       const outcome = await tryRequest<{ identities?: Array<{ path?: unknown; repo?: unknown }> }>(
         'project:identify', { sessionManagerId, paths }, { timeoutMs: 15_000 });
       if (!outcome.ok) return undefined;
@@ -187,8 +186,8 @@ function createProjectRegistry() {
     },
     /** Pins (or unpins) the project a path on a host is in. Resolves to the refusal text, or null. */
     async pinPath(hostKey: string | null | undefined, path: string, pinned = true): Promise<string | null> {
-      const sessionManagerId = hostLinks.routeTo(hostOf(hostKey));
-      if (!sessionManagerId) return 'That host is not connected';
+      if (!hostRoutes.reaches(hostOf(hostKey))) return 'That host is not connected';
+      const sessionManagerId = hostRoutes.idOf(hostOf(hostKey));
       const outcome = await tryRequest<{ project?: unknown }>('project:pin', { sessionManagerId, path, pinned });
       if (!outcome.ok) return outcome.error.message;
       const host = hostOf(hostKey);
@@ -201,8 +200,8 @@ function createProjectRegistry() {
     },
     /** Pins (or unpins) a project on its host; kept on this computer, and set when the host is back, while that is away. */
     async setPinned(project: RegistryProject, pinned: boolean): Promise<string | null> {
-      const sessionManagerId = hostLinks.routeTo(project.hostKey);
-      const outcome = sessionManagerId
+      const sessionManagerId = hostRoutes.idOf(project.hostKey);
+      const outcome = hostRoutes.reaches(project.hostKey)
         ? await tryRequest<{ project?: unknown }>('project:pin', { sessionManagerId, key: project.daemonKey, pinned })
         : null;
       if (!outcome || (!outcome.ok && hostDidNotAnswer(outcome.error))) {
@@ -228,8 +227,8 @@ function createProjectRegistry() {
     },
     /** The user's Forget: the host drops it from its history. */
     async forget(project: RegistryProject): Promise<string | null> {
-      const sessionManagerId = hostLinks.routeTo(project.hostKey);
-      if (!sessionManagerId) return 'That host is not connected';
+      if (!hostRoutes.reaches(project.hostKey)) return 'That host is not connected';
+      const sessionManagerId = hostRoutes.idOf(project.hostKey);
       const outcome = await tryRequest('project:forget', { sessionManagerId, key: project.daemonKey });
       if (!outcome.ok) return outcome.error.message;
       removed({ sessionManagerId, key: project.daemonKey });
@@ -243,7 +242,7 @@ function createProjectRegistry() {
       unsubs = [
         on<Stamped & { project?: unknown }>('project:changed', changed),
         on<Stamped & { key?: string }>('project:removed', removed),
-        hostLinks.onLinked((l) => void refresh(l.sessionManagerId, l.connectionKey)),
+        hostRoutes.onLinked((l) => void refresh(l.sessionManagerId, l.connectionKey)),
         onSessionManagerGone(forgetManager)
       ];
     },

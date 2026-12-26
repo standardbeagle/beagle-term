@@ -17,13 +17,16 @@ import (
 	"unicode"
 )
 
-// `bctl agent-here new|remove`: the commands behind BeagleTerm's bundled UI actions New agent here and Remove this
-// worktree (docs/features/ui-actions.md, "Bundled actions"). They are built only on the public API: the action's
+// `bctl agent-here start|new|remove`: the commands behind BeagleTerm's bundled UI actions Start an agent (agent_start.go),
+// New agent here and Remove this worktree (docs/features/ui-actions.md, "Bundled actions"). They are built only on the public API: the action's
 // context from BEAGLE_ACTION_*, a question (notice.post) or a form (surface.post) the user answers, git on this
 // host, and action.result to open the agent beside the user. Nothing here is the daemon's: it runs the command and
 // carries out the result.
 
 const agentHereUsage = `Usage:
+  bctl agent-here start [--path DIR]
+        Start an agent that is installed on this computer, in a folder you choose: lists the installed agents, what
+        BeagleTerm sees of each, and asks for the agent, the folder (DIR at first), where to open it and a first prompt.
   bctl agent-here new [--path DIR] [--root DIR]
         Start an agent in a fresh worktree of the repository DIR is in: asks for the branch, the base, the agent,
         where to open it and a first prompt, makes <repo-parent>/<repo>-wt/<folder> (or under --root /
@@ -41,7 +44,8 @@ const (
 	agentHereGitTimeout = 60 * time.Second
 )
 
-var agentHereAgents = []string{"claude", "codex", "agy", "opencode", "shell"}
+// agentHereAgents are the agents a first prompt can be handed to (agentArgv), in the order the forms offer them.
+var agentHereAgents = []string{"claude", "codex", "agy", "opencode"}
 
 func cmdAgentHere(args []string) {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
@@ -54,7 +58,7 @@ func cmdAgentHere(args []string) {
 	sub := args[0]
 	path, rest := takeStringFlag(args[1:], "--path")
 	root, rest := takeStringFlag(rest, "--root")
-	if len(rest) != 0 || (sub != "new" && sub != "remove") || (sub == "remove" && root != "") {
+	if len(rest) != 0 || !contains([]string{"start", "new", "remove"}, sub) || (sub != "new" && root != "") {
 		fatal("unexpected arguments\n" + agentHereUsage)
 	}
 	// An action's command talks to the session server that started it, on this host.
@@ -63,9 +67,13 @@ func cmdAgentHere(args []string) {
 		fatal(err.Error())
 	}
 	defer client.Close()
+	home, goos := thisComputer()
 	h := &agentHere{c: client, getenv: os.Getenv, getwd: os.Getwd, now: time.Now, out: os.Stdout, errOut: os.Stderr,
-		fetchTimeout: 20 * time.Second, waitSeconds: 600}
-	if sub == "new" {
+		fetchTimeout: 20 * time.Second, waitSeconds: 600, home: home, goos: goos}
+	switch sub {
+	case "start":
+		os.Exit(h.startAgent(path))
+	case "new":
 		os.Exit(h.newAgent(path, root))
 	}
 	os.Exit(h.removeWorktree(path))
@@ -80,6 +88,7 @@ type agentHere struct {
 	out, errOut  io.Writer
 	fetchTimeout time.Duration
 	waitSeconds  float64 // how long a question or the form waits for the user
+	home, goos   string  // the user's home and this computer's system
 }
 
 // folder is the directory the action was chosen on: --path, else BEAGLE_ACTION_PATH, else here.
@@ -255,7 +264,14 @@ func currentRef(repo string) string {
 
 // agentForm is what the form asks.
 type agentForm struct {
-	Branch, Base, Agent, Open, Prompt string
+	Branch, Base, Agent, Folder, Open, Prompt string
+}
+
+// formAsk is one form: its id and words, the agents to choose from, and which of the two places it asks for.
+type formAsk struct {
+	ID, Title, Markdown string
+	Agents              []string
+	Branch, Folder      bool
 }
 
 func (f agentForm) placement() string {
@@ -266,25 +282,29 @@ func (f agentForm) placement() string {
 }
 
 // askForm posts the form and waits. answered is false when the user cancelled, dismissed it or did not answer.
-func (h *agentHere) askForm(title, markdown string, f agentForm, withBranch bool) (agentForm, bool, error) {
+func (h *agentHere) askForm(ask formAsk, f agentForm) (agentForm, bool, error) {
 	var fields []any
-	if withBranch {
+	if ask.Branch {
 		fields = append(fields,
 			map[string]any{"name": "branch", "label": "Branch", "type": "text", "value": f.Branch},
 			map[string]any{"name": "base", "label": "Base", "type": "text", "value": f.Base})
 	}
 	fields = append(fields,
-		map[string]any{"name": "agent", "label": "Agent", "type": "select", "options": agentHereAgents, "value": f.Agent},
+		map[string]any{"name": "agent", "label": "Agent", "type": "select", "options": ask.Agents, "value": f.Agent})
+	if ask.Folder {
+		fields = append(fields, map[string]any{"name": "folder", "label": "Folder", "type": "text", "value": f.Folder})
+	}
+	fields = append(fields,
 		map[string]any{"name": "open", "label": "Open it in", "type": "select",
 			"options": []string{agentHereTileLabel, agentHereDeskLabel}, "value": f.Open},
 		map[string]any{"name": "prompt", "label": "First prompt (optional)", "type": "textarea", "value": f.Prompt})
-	params := map[string]any{"as": "", "id": agentHereFormID, "carrier": "rpc", "kind": "form", "title": title,
-		"data": map[string]any{"markdown": markdown, "fields": fields},
+	params := map[string]any{"as": "", "id": ask.ID, "carrier": "rpc", "kind": "form", "title": ask.Title,
+		"data": map[string]any{"markdown": ask.Markdown, "fields": fields},
 		"actions": []any{
 			map[string]any{"id": "start", "label": "Start", "style": "primary"},
 			map[string]any{"id": "cancel", "label": "Cancel"},
 		}}
-	answer, err := askSurface(h.c, "", agentHereFormID, params, h.waitSeconds)
+	answer, err := askSurface(h.c, "", ask.ID, params, h.waitSeconds)
 	if err != nil {
 		return f, false, err
 	}
@@ -294,6 +314,7 @@ func (h *agentHere) askForm(title, markdown string, f agentForm, withBranch bool
 			Branch *string `json:"branch"`
 			Base   *string `json:"base"`
 			Agent  *string `json:"agent"`
+			Folder *string `json:"folder"`
 			Open   *string `json:"open"`
 			Prompt *string `json:"prompt"`
 		} `json:"values"`
@@ -307,8 +328,8 @@ func (h *agentHere) askForm(title, markdown string, f agentForm, withBranch bool
 	for _, v := range []struct {
 		got *string
 		dst *string
-	}{{a.Values.Branch, &f.Branch}, {a.Values.Base, &f.Base}, {a.Values.Agent, &f.Agent}, {a.Values.Open, &f.Open},
-		{a.Values.Prompt, &f.Prompt}} {
+	}{{a.Values.Branch, &f.Branch}, {a.Values.Base, &f.Base}, {a.Values.Agent, &f.Agent}, {a.Values.Folder, &f.Folder},
+		{a.Values.Open, &f.Open}, {a.Values.Prompt, &f.Prompt}} {
 		if v.got != nil {
 			*v.dst = strings.TrimSpace(*v.got)
 		}
@@ -438,8 +459,9 @@ func (h *agentHere) newAgent(pathArg, rootArg string) int {
 	}
 	root = filepath.Clean(root)
 
+	agents, agentsNote := h.offeredHere()
 	stamp := h.now().Format("20060102-1504")
-	f := agentForm{Branch: "agent/" + slugFor(filepath.Base(path)) + "-" + stamp, Base: base, Agent: "claude", Open: agentHereTileLabel}
+	f := agentForm{Branch: "agent/" + slugFor(filepath.Base(path)) + "-" + stamp, Base: base, Agent: agents[0], Open: agentHereTileLabel}
 	problem := ""
 	for round := 0; round < agentHereMaxRounds; round++ {
 		where := worktreeFolder(root, f.Branch)
@@ -461,10 +483,13 @@ func (h *agentHere) newAgent(pathArg, rootArg string) int {
 		if note != "" {
 			fmt.Fprintf(&md, "\n_%s_\n", note)
 		}
+		if agentsNote != "" {
+			fmt.Fprintf(&md, "\n%s\n", agentsNote)
+		}
 		if dirty {
 			fmt.Fprintf(&md, "\n`%s` has uncommitted changes: they stay where they are and are not carried over.\n", top)
 		}
-		got, answered, err := h.askForm("New agent here", md.String(), f, true)
+		got, answered, err := h.askForm(formAsk{ID: agentHereFormID, Title: "New agent here", Markdown: md.String(), Agents: agents, Branch: true}, f)
 		if err != nil {
 			fmt.Fprintf(h.errOut, "bctl: %s\n", err)
 			return 1
@@ -474,7 +499,7 @@ func (h *agentHere) newAgent(pathArg, rootArg string) int {
 			return 0
 		}
 		f = got
-		if problem = h.formProblem(main, root, f); problem != "" {
+		if problem = h.formProblem(main, root, agents, f); problem != "" {
 			continue
 		}
 		where = worktreeFolder(root, f.Branch)
@@ -494,9 +519,9 @@ func (h *agentHere) newAgent(pathArg, rootArg string) int {
 }
 
 // formProblem checks an answered form; "" when it can be made.
-func (h *agentHere) formProblem(repo, root string, f agentForm) string {
-	if !contains(agentHereAgents, f.Agent) {
-		return fmt.Sprintf("Choose an agent: %s.", strings.Join(agentHereAgents, ", "))
+func (h *agentHere) formProblem(repo, root string, agents []string, f agentForm) string {
+	if !contains(agents, f.Agent) {
+		return fmt.Sprintf("Choose an agent: %s.", strings.Join(agents, ", "))
 	}
 	if p := branchProblem(repo, f.Branch); p != "" {
 		return p
@@ -533,8 +558,13 @@ func (h *agentHere) newWithoutRepo(path string) int {
 		fmt.Fprintln(h.out, "New agent here: nothing started")
 		return 0
 	}
-	f, answered, err := h.askForm("New agent here", fmt.Sprintf("Starts the agent in `%s`.", path),
-		agentForm{Agent: "claude", Open: agentHereTileLabel}, false)
+	agents, agentsNote := h.offeredHere()
+	md := fmt.Sprintf("Starts the agent in `%s`.\n", path)
+	if agentsNote != "" {
+		md += "\n" + agentsNote + "\n"
+	}
+	f, answered, err := h.askForm(formAsk{ID: agentHereFormID, Title: "New agent here", Markdown: md, Agents: agents},
+		agentForm{Agent: agents[0], Open: agentHereTileLabel})
 	if err != nil {
 		fmt.Fprintf(h.errOut, "bctl: %s\n", err)
 		return 1
@@ -543,8 +573,8 @@ func (h *agentHere) newWithoutRepo(path string) int {
 		fmt.Fprintln(h.out, "New agent here: nothing started")
 		return 0
 	}
-	if !contains(agentHereAgents, f.Agent) {
-		f.Agent = "claude"
+	if !contains(agents, f.Agent) {
+		f.Agent = agents[0]
 	}
 	return h.open(f, path, filepath.Base(path), fmt.Sprintf("Started %s in %s", f.Agent, path),
 		fmt.Sprintf("Started %s in %s", f.Agent, path))

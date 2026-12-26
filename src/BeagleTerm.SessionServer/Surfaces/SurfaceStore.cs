@@ -19,6 +19,8 @@ internal sealed record SurfaceEmitter(string ProcessId, string Name, string? Pan
 /// <para><see cref="Published"/>: a published widget (<see cref="PublishedWidget"/>) — its data was
 /// validated and rebuilt by the daemon, only a republish changes it, and it outlives its owner as an
 /// ended record the way a pin does.</para>
+/// <para><see cref="PageHash"/>: SHA-256 of a frame's page (<c>data.html</c>), so a window fetches a large one once and in
+/// parts instead of with every change (<c>page.read</c>).</para>
 /// <para><see cref="AnsweredAt"/>: since when it has its answer and asks nothing more (<see cref="IsAnswered"/>); it then closes itself
 /// (<see cref="ClosesAt"/>) unless its emitter keeps it, and says why (<see cref="Keep"/>).</para>
 /// </summary>
@@ -38,6 +40,9 @@ internal sealed record SurfaceRecord(
     int Bytes,
     SurfaceReview? Review = null,
     bool Published = false,
+    string? PageHash = null,
+    int PageBytes = 0,
+    SurfacePick? Pick = null,
     SurfaceChoice? Chosen = null,
     DateTime? AnsweredAt = null,
     string? Keep = null)
@@ -68,7 +73,9 @@ internal sealed record SurfaceRecord(
 
     /// <summary>Whether <paramref name="other"/> asks the same: a redrawn surface keeps its id and may ask something else.</summary>
     internal bool StillAsks(SurfaceRecord other) => ReferenceEquals(this, other)
-        || (Kind == other.Kind && Title == other.Title && Data.GetRawText() == other.Data.GetRawText() && Actions.SequenceEqual(other.Actions));
+        // By what the data says, not by how it is spelled: an update that keeps its values writes the JSON anew.
+        || (Kind == other.Kind && Title == other.Title && PageHash == other.PageHash && Actions.SequenceEqual(other.Actions)
+            && JsonElement.DeepEquals(Data, other.Data));
 
     /// <summary>bctl's interview app (<c>bctl interview</c>, the <c>interview_*</c> MCP tools).</summary>
     internal const string InterviewApp = "beagle-interview/1";
@@ -160,14 +167,17 @@ internal sealed record HeldValue(SurfaceEvent Act, DateTime Since);
 /// closed by anyone but its (gone) owner, and nothing ever removed it.
 /// </para>
 /// </summary>
-internal sealed class SurfaceStore
+internal sealed partial class SurfaceStore
 {
     internal const int MaxPayloadBytes = 64 * 1024;
     /// <summary>A published widget's cap: a typed table of up to 500 rows is bigger than a note.</summary>
     internal const int MaxPublishedBytes = 256 * 1024;
+    /// <summary>A frame's page sent inside the request itself. A larger one is uploaded in parts (<see cref="Pages.PageUploads"/>).</summary>
     internal const int MaxFrameBytes = 512 * 1024;
+    /// <summary>A frame with an uploaded page: the largest page, and the room any surface has beside it.</summary>
+    internal const int MaxPagedFrameBytes = Pages.PageUploads.MaxPageBytes + MaxFrameBytes;
     internal const int MaxPerOwner = 32;
-    internal const long MaxTotalBytes = 8L * 1024 * 1024;
+    internal const long MaxTotalBytes = 48L * 1024 * 1024;
     internal const int MaxActions = 16;
     internal const int MaxEventsPerOwner = 64;
     internal const int MaxValuesBytes = 16 * 1024;
@@ -255,8 +265,7 @@ internal sealed class SurfaceStore
     /// </summary>
     public (PutResult Result, SurfaceRecord Stored) PutAndGet(SurfaceRecord record, bool byUser = false, bool update = false)
     {
-        var limit = record.Kind == "frame" ? MaxFrameBytes : record.Published ? MaxPublishedBytes : MaxPayloadBytes;
-        if (record.Bytes > limit) return (PutResult.TooLarge, record);
+        if (IsTooLarge(record)) return (PutResult.TooLarge, record);
         List<SurfaceRecord> expired = [];
         PutResult result;
         lock (_lock)
@@ -267,6 +276,27 @@ internal sealed class SurfaceStore
         Expired(expired, "store full or aged out");
         if (result == PutResult.Ok) Changed?.Invoke(record);
         return (result, record);
+    }
+
+    /// <summary>What a stored surface of this kind may weigh. Whether a page came in one request or in parts is the handler's check.</summary>
+    internal static int LimitOf(SurfaceRecord r) =>
+        r.Kind == "frame" ? MaxPagedFrameBytes : r.Published ? MaxPublishedBytes : MaxPayloadBytes;
+
+    /// <summary>Over its kind's limit; a frame's other data has its own, so a small page leaves no room for a large rest.</summary>
+    internal static bool IsTooLarge(SurfaceRecord r) =>
+        r.Bytes > LimitOf(r) || r.Kind == "frame" && r.Bytes - r.PageBytes > MaxPagedFrameBytes - Pages.PageUploads.MaxPageBytes;
+
+    internal bool ShowsPage(string hash)
+    {
+        lock (_lock) return _owners.Values.Any(o => o.Surfaces.Values.Any(r => r.PageHash == hash));
+    }
+
+    /// <summary>The page of a surface up now, by its hash (<c>page.read</c>).</summary>
+    internal string? PageOf(string hash)
+    {
+        lock (_lock)
+            return _owners.Values.SelectMany(o => o.Surfaces.Values).FirstOrDefault(r => r.PageHash == hash) is { } r
+                && r.Data.TryGetProperty("html", out var h) ? h.GetString() : null;
     }
 
     /// <summary>
@@ -341,6 +371,7 @@ internal sealed class SurfaceStore
         // Every redraw of an interview that asks nothing starts its time again: its agent is at work, or has just said its last words.
         record = record with { AnsweredAt = record.IsAnswered ? record.AnsweredAt ?? _now() : null };
         owner.Surfaces[record.Id] = record;
+        PickStoredLocked(record, prior);
         _closedAnswered.Remove(record.Key);
         _totalBytes += record.Bytes - (prior?.Bytes ?? 0);
         return PutResult.Ok;
@@ -448,6 +479,7 @@ internal sealed class SurfaceStore
         {
             if (!_owners.TryGetValue(ownerProcessId, out var owner) || !owner.Surfaces.Remove(id, out var r)) return false;
             _totalBytes -= r.Bytes;
+            PickEndedLocked(r, new(PickClosed, Reason: reason));
             if (owner.Gone && owner.Surfaces.Count == 0) _owners.Remove(ownerProcessId);
         }
         Removed?.Invoke(ownerProcessId, id, reason);
@@ -557,10 +589,11 @@ internal sealed class SurfaceStore
             wake = owner.Arrived;
             foreach (var r in owner.Surfaces.Values.ToList())
             {
+                PickEndedLocked(r, new(PickClosed, Reason: "owner-exited"));
                 if (r.Placement == "pinned" || r.Published)
                 {
                     // Nothing is waiting on an ended record: the handler archived a pending review first.
-                    var c = r with { State = "closed", Actions = [], Seq = NextSeq(), UpdatedAt = _now(), Review = null };
+                    var c = r with { State = "closed", Actions = [], Seq = NextSeq(), UpdatedAt = _now(), Review = null, Pick = null };
                     owner.Surfaces[r.Id] = c;
                     closed.Add(c);
                 }
@@ -1138,11 +1171,14 @@ internal sealed class SurfaceStore
     {
         lock (_lock)
         {
-            if (!_owners.TryGetValue(ownerProcessId, out var owner) || owner.Gone) return null;
-            if (owner.Surfaces.Count == 0 && owner.Events.Count == 0 && owner.Values.Count == 0) return null;
+            var endedPicks = EndedPicksLocked(ownerProcessId);
+            if (!_owners.TryGetValue(ownerProcessId, out var owner))
+                return endedPicks is null ? null : new LiveUpgrade.HandedSurfaceOwner(ownerProcessId, [], []) { EndedPicks = endedPicks };
+            if (owner.Gone) return null;
+            if (owner.Surfaces.Count == 0 && owner.Events.Count == 0 && owner.Values.Count == 0 && endedPicks is null) return null;
             return new LiveUpgrade.HandedSurfaceOwner(ownerProcessId,
                 owner.Surfaces.Values.OrderBy(r => r.Seq).ToList(), owner.Events.ToList())
-            { Values = owner.Values.Count > 0 ? owner.Values.ToList() : null };
+            { Values = owner.Values.Count > 0 ? owner.Values.ToList() : null, EndedPicks = endedPicks };
         }
     }
 
@@ -1157,14 +1193,14 @@ internal sealed class SurfaceStore
         List<SurfaceRecord> expired = [];
         lock (_lock)
         {
+            foreach (var p in handed.EndedPicks ?? []) RememberEndLocked(handed.OwnerProcessId, p.Id, p.End);
             foreach (var r in handed.Records)
             {
                 if (r is null || r.OwnerProcessId != handed.OwnerProcessId) continue;
-                var limit = r.Kind == "frame" ? MaxFrameBytes : r.Published ? MaxPublishedBytes : MaxPayloadBytes;
                 var record = r with { Seq = NextSeq() };
                 // An older donor does not say so, but what was submitted is on its post.
                 if (record is { Review.State: SurfaceReview.Submitted, Chosen: { Filed: false } given }) record = record with { Chosen = given with { Filed = true } };
-                if (record.Bytes > limit || PutLocked(ref record, byUser: true, update: false, expired) != PutResult.Ok)
+                if (IsTooLarge(record) || PutLocked(ref record, byUser: true, update: false, expired) != PutResult.Ok)
                 {
                     ServerLog.Log($"live-upgrade: surface {r.Id} of {handed.OwnerProcessId} did not fit; not carried");
                     continue;

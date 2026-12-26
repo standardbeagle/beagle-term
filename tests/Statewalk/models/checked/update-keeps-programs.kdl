@@ -9,7 +9,7 @@
 // Safety: programs end only by a press that was made knowing it (`no-program-ends-unasked`), and the directory is never replaced
 // under a server that runs from it (`the-swap-finds-the-folder-free`): when one has moved in after the check, Windows refuses
 // the swap, and the old version says so when it starts again (UpdateAttempt).
-// The unprotected variant (unprotected/update-keeps-programs.kdl) stops the server once the button has said that sessions end,
+// The unprotected variant stops the server once the button has said that sessions end,
 // whichever press comes next. statewalk check finds: movedIn, two presses, the first is asked, the second ends the programs.
 //
 // Not modelled: the check and the download, and the live upgrade by the new app, which has models of its own.
@@ -126,3 +126,16 @@ machine "Folder" {
 
 invariant "no-program-ends-unasked" "not (one is EndedUnasked or two is EndedUnasked)"
 invariant "the-swap-finds-the-folder-free" "f is New => not (s is InInstall)"
+
+variant "unprotected" expect="no-program-ends-unasked" description="that the button says \"sessions end\" counts as the user's answer, also for a press that was on its way before it did" {
+    remove "Press.askAgain"
+    add "Press" {
+        action "stopUnasked" description="the button has said it by now: the server is stopped" {
+            move from="Plain" to="EndedUnasked"
+            roles "app"
+            requires "s is InInstall and page is Ends and f is Old"
+            effect instance="s" from="InInstall" to="Stopped"
+            effect instance="f" from="Old" to="Swapping"
+        }
+    }
+}

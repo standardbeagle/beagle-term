@@ -17,13 +17,14 @@ Tests use `http://127.0.0.1:<port>` directly. Every rule below holds for both.
 | `/` | `302` to `/m/` |
 | `/m`, `/m/` | `mobile.html` from the wwwroot (W4 builds it; 404 until it exists) |
 | `/pair` | `pair.html` (W3): reads the code from `location.hash` (`#c=<code>`), pairs, then goes to `/m/` |
+| `/frame.html` | the empty page a program's page is drawn in ([surfaces](../../features/surfaces.md), Frames), with headers of its own |
 | `/assets/*`, other static files | the built frontend, as in W2 |
 | `/api/*` | §2 |
 | `/ws` | §3 |
 | `/session-file`, `/plugins/*` | always 404 |
 
-Headers on every response (W2): `Content-Security-Policy: default-src 'self'`, `Referrer-Policy: no-referrer`,
-`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`. **No CORS header, ever.**
+Headers on every response but `/frame.html` (W2): `Content-Security-Policy: default-src 'self'; img-src 'self' data:`,
+`Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`. **No CORS header, ever.**
 Under that CSP a page may not use inline `<script>`, inline `<style>`, or `style="…"` attributes set from markup
 (the CSSOM, `el.style.x = …`, is allowed). `connect-src` falls back to `'self'`, which covers same-host `wss:`.
 
@@ -37,8 +38,8 @@ Every `/api/*` request:
 - Errors are JSON: `{"error": "<code>"}`. The codes are fixed words, listed per endpoint. Nothing else is said.
 - `429` carries `Retry-After` (seconds).
 
-No secret ever goes in a URL. The pairing code travels in the fragment (never sent to the server by the
-browser) and then in a POST body.
+No secret goes in a URL, with one exception: the ticket of a localhost page (§2.6), which works once and for a
+minute. The pairing code travels in the fragment (never sent to the server by the browser) and then in a POST body.
 
 ### 2.1 Pairing
 
@@ -102,7 +103,7 @@ private key is a non-extractable `CryptoKey`. To get a session:
 - `401 bad-signature` | `401 unknown-device` | `401 bad-nonce` (unknown, used or expired: ask for a new one).
 
 **`GET /api/session`** (the cookie rides along) → `200 { "deviceId", "label", "scopes", "expiresAt",
-"mayMovePlan" }` or `401 no-session`. `mayMovePlan` says whether the device gate lets this device send `plan:move` (the `agents` scope). A cookie is bound to its device: a revoked device's cookie stops working at once.
+"mayMovePlan", "mayAnswerPrompt" }` or `401 no-session`. `mayMovePlan` says whether the device gate lets this device send `plan:move` (the `agents` scope), and `mayAnswerPrompt` the same for `project:answerPrompt` (the `respond` scope). A cookie is bound to its device: a revoked device's cookie stops working at once.
 
 **`POST /api/session/end`** → `204`, the session is dropped and the cookie cleared.
 
@@ -197,6 +198,28 @@ challenge; the `401` words are the consent answer's.
 Secrets and SSH credential prompts are not consent cards: no scope or assertion reaches `secret:*` or `auth:*`, and a
 secret store is approved only by the local window.
 
+### 2.6 Localhost pages
+
+A dev server's page on a computer of the user, opened on the phone (DESIGN.md, "Localhost pages"). Every request needs the
+device cookie (`401 no-session`).
+
+**`GET /api/pages`** → `200 { "available": true, "pages": [{ "id", "computer", "port" }] }`. `available` is false where
+the host opens no pages and for a device without Full terminal. `pages` are those this device has open.
+
+**`POST /api/pages/open`** `{ "sessionManagerId": "host:…" | null, "port": 5173, "path": "/docs?a=b", "over"?: "pg_…" }`
+
+- `sessionManagerId`: the computer, as in §3.3.1; null or absent is the host's own. An id that is not known is refused,
+  never answered with this computer: the same port there is another page.
+- `path`: path and query as the link had them, 2048 characters at most, without spaces or a backslash.
+- `200` → `{ "id", "link", "computer", "port" }`. `link` works once, for 60 seconds, at its own address.
+- `409 closes` with `"over": { "id", "computer", "port" }`: every address has had a page on this phone, and this one would get that
+  server's. Nothing was closed. The phone names it to the user, whose tab of it has to go, and asks again with `over` set to its `id`.
+- `400 bad-request`, `403 scope` (needs Full terminal), `404 not-found` (this host opens no pages), `409 port`
+  (BeagleTerm's own, or a usual debugging port), `409 unreachable` (the computer is not known or not connected this way),
+  `409 closed` (it closed while it was being opened), `409 full` (16 pages are open on all phones together).
+
+**`POST /api/pages/close`** `{ "id": "pg_…" }` → `204`, also when it was closed already. A device closes its own only.
+
 ## 3. The WebSocket
 
 `wss://<host>/ws` (`ws://127.0.0.1:<port>/ws` in tests) — exactly the URL `messages.ts` already derives.
@@ -252,6 +275,7 @@ refused whatever the device's scopes.
 | `process:listActivity` `{ needsInput? }` | every live terminal's activity now (§3.4); display fields only, no pid or command line |
 | `process:messages` `{ processId }` | the messages waiting unread in a terminal's mailbox, to look at; it cannot take one. Its reply goes to the asking socket only |
 | `surface:list`, `surface:listArchive`, `surface:getArchived` | agents' surfaces |
+| `page:read` `{ hash, offset }` | one part of a page a surface or a post shows |
 | `notice:list`, `notice:get`, `post:list`, `post:get`, `project:list` | the notice queue |
 | `screen:watch` `{ processId, sessionManagerId? }`, `screen:unwatch` `{ watchId }` | W5: a terminal's screen, read-only (§3.6) |
 | `backlog:list` `{ project?, sessionManagerId? }` | a host's agent backlog (queued, starting, running), and subscribes to its `backlog:*` pushes |
@@ -520,13 +544,15 @@ live device's scopes in case a write was missed.
 Settings → Remote access, over the desktop window's own transport. Each request is answered with
 `<type>:result` (the payload below) or `<type>:error` (`{ error }`, in words the page can show), as `rpc.ts`
 expects. `status` is `{ tailscale: { state: "missing"|"stopped"|"running", dnsName, serving, url }, host: { running,
-port, url } }`.
+port, url }, pages: { state: "on"|"off"|"closed"|"broken"|"taken"|"unknown", serving, port, open, more, lost } }`. `open` are the HTTPS ports pages have, `more` those that turning it on would add, `lost` those a page may still be given although something else uses them now (turning it on leaves them out). `pages` is null until the app itself is published.
 
 | Request | `:result` payload | |
 | --- | --- | --- |
 | `remote:status` | status | reads `tailscale status --json` and `web.json`; changes nothing |
 | `remote:start` | status | starts `beagle-web` (allowed host: the tailscale name with `:8443`, when there is one) |
-| `remote:serve` | status | runs `tailscale serve --bg --https=8443 http://127.0.0.1:<port>` — only on this click |
+| `remote:serve` | status | runs `tailscale serve --bg --https=8443 http://127.0.0.1:<port>` — only on this click, and only when port 8443 of the tailnet address is free or already ours: it never replaces another share |
+| `remote:pagesOn` | status | paired phones may open this computer's localhost pages: starts the web host again with its pages, then runs `tailscale serve --bg --https=<port> http://127.0.0.1:<pages port>` for each free one of 8444 to 8447, and is refused when none is — only on this click. With the pages on it adds the free ones, without a new start |
+| `remote:pagesOff` | status | `tailscale serve --https=8444 off`, only when that share is ours; then the web host starts again without the pages |
 | `remote:pairCode` | `{ code, url, expiresAt }` | the QR is drawn from `url`; the code is in its fragment |
 | `remote:devices` | `{ devices: [{ id, label, fingerprint, scopes, createdAt, lastSeenAt, connected }] }` | active devices only |
 | `remote:revoke` `{ deviceId }` | the `remote:devices` payload | cuts that device's sockets at once (`web.sock`); with no host running, the row is revoked directly |
@@ -564,6 +590,8 @@ real one), and `BEAGLE_WEB_PORT` the port a started host binds (default 5290).
 - Challenge: 30 per minute per device; 4 open nonces per device.
 - Sockets: 3 per device. Sessions: 5 per device (the oldest is dropped), each 12 h.
 - Terminal views: 4 per device (web host), 64 per window connection, 256 per daemon (session server).
+- Connections: 256 to the app's listener, 128 of them WebSockets; 64 to the one for localhost pages, 16 of them WebSockets.
+- Localhost pages: as many per phone as there are addresses (4), 16 per host. A ticket works once, for 60 s; a page closes after 15 min without a request and after 8 h.
 - Devices: 20 active. A revoked or expired device row is deleted 30 days later.
 - Push subscriptions: one per device, deleted with the device (revoke, expiry) and on a 404/410 from the push service.
 - WebAuthn: one credential per device (`web_device_credentials`, migration 18), deleted with the device. Open challenges

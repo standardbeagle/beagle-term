@@ -7,7 +7,7 @@
  * has a result, and an `unresolved` one reconciles nothing. Written from phase 1c-i; nothing reads
  * it until 2b-iii.
  */
-import { SvelteMap } from 'svelte/reactivity';
+import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 
 export type UnresolvedReason = 'history-failed' | 'not-connected' | 'unverified' | 'timeout' | 'no-turn-state';
 
@@ -21,6 +21,8 @@ export type RestoreResult =
 
 function createRestoreResults() {
   const results = new SvelteMap<string, RestoreResult>();
+  /** Owners whose console history was asked for and has not come yet: empty may still turn out not to be. */
+  const reading = new SvelteSet<string>();
 
   return {
     /**
@@ -29,6 +31,7 @@ function createRestoreResults() {
      * one pass (inline blocks, then a tile's own process).
      */
     settle(ownerId: string, result: RestoreResult) {
+      reading.delete(ownerId);
       const held = results.get(ownerId);
       if (held?.kind === 'live-verified' && result.kind === 'live-verified') {
         const alive = new Set([...held.alive, ...result.alive]);
@@ -39,9 +42,12 @@ function createRestoreResults() {
       }
       results.set(ownerId, result);
     },
+    /** Its history is being read; ends with the next {@link settle}. */
+    begin(ownerId: string) { reading.add(ownerId); },
+    isReading: (ownerId: string): boolean => reading.has(ownerId),
     get: (ownerId: string): RestoreResult | undefined => results.get(ownerId),
-    forget(ownerId: string) { results.delete(ownerId); },
-    reset() { results.clear(); }
+    forget(ownerId: string) { results.delete(ownerId); reading.delete(ownerId); },
+    reset() { results.clear(); reading.clear(); }
   };
 }
 

@@ -94,15 +94,144 @@ public sealed class WebHostHttpTests : IAsyncLifetime
             Assert.DoesNotContain("access-control-", r.Head, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// A page on another port of the same name is the same site: its GET brings the cookie and names no Origin.
+    /// Every kind of address is asked, so one that goes around the rule shows here.
+    /// </summary>
+    [Theory]
+    [InlineData("GET", "/")]
+    [InlineData("GET", "/index.html")]
+    [InlineData("GET", WebHost.VersionPath)]
+    [InlineData("GET", "/missing")]
+    [InlineData("GET", "/api/session")]
+    [InlineData("POST", "/api/session")]
+    [InlineData("GET", WebDownloads.FilePath + "x")]
+    [InlineData("GET", "/ws")]
+    public async Task APageOfAnotherOrigin_IsRefusedOnEveryAddress(string method, string path)
+    {
+        string[] upgrade = path == "/ws"
+            ? ["Origin: https://" + Name, "Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="]
+            : [];
+        string[] body = method == "POST" ? ["Origin: https://" + Name, "Content-Type: application/json", "Content-Length: 0"] : [];
+        foreach (var site in new[] { "same-site", "cross-site" })
+        {
+            var refused = await SendAsync(method, path, Name, ["Sec-Fetch-Site: " + site, "Sec-Fetch-Mode: no-cors", "Sec-Fetch-Dest: empty", .. upgrade, .. body]);
+            Assert.Equal(403, refused.Status);
+            Assert.Contains("Cross-Origin-Resource-Policy: same-origin", refused.Head);
+        }
+        // The same request from the app itself gets past the rule, so it is the rule that refused.
+        var own = await SendAsync(method, path, Name, ["Sec-Fetch-Site: same-origin", .. upgrade, .. body]);
+        Assert.NotEqual(403, own.Status);
+    }
+
+    [Fact]
+    public async Task ALinkFromAnotherPage_StillOpensTheApp()
+    {
+        string[] link = ["Sec-Fetch-Site: same-site", "Sec-Fetch-Mode: navigate", "Sec-Fetch-Dest: document"];
+        Assert.Equal(302, (await SendAsync("GET", "/", Name, link)).Status);
+        Assert.Equal(200, (await SendAsync("GET", "/index.html", Name, link)).Status);
+    }
+
     [Fact]
     public async Task EveryResponse_CarriesTheSecurityHeaders_RefusalsIncluded()
     {
         foreach (var r in new[] { await SendAsync("GET", "/", Name), await SendAsync("GET", "/", "evil.example"), await SendAsync("GET", "/missing", Name) })
         {
-            Assert.Contains("Content-Security-Policy: default-src 'self'", r.Head);
+            Assert.Contains("Content-Security-Policy: default-src 'self'; img-src 'self' data:\r\n", r.Head);
             Assert.Contains("Referrer-Policy: no-referrer", r.Head);
             Assert.Contains("X-Frame-Options: DENY", r.Head);
             Assert.DoesNotContain("Server:", r.Head);
+        }
+    }
+
+    /// <summary>A page on another port of this name fills the jar: whatever is asked for, the answer empties it, and never a bare refusal.</summary>
+    [Theory]
+    [InlineData("GET", "/m/")]
+    [InlineData("GET", "/api/session")]
+    [InlineData("GET", "/ws")]
+    public async Task AFullCookieJar_IsEmptied_AndThePageLoadsAgain(string method, string path)
+    {
+        // As many and as large as a browser keeps for one site.
+        var cookies = string.Join("; ", Enumerable.Range(0, 180).Select(i => $"c{i}=" + new string('x', 4090)));
+        string[] upgrade = path == "/ws"
+            ? ["Origin: https://" + Name, "Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="]
+            : [];
+        var r = await SendAsync(method, path, Name, ["Cookie: " + cookies + "; __Host-bt_session=t", .. upgrade]);
+        Assert.Equal(431, r.Status);
+        // The phone's key is in its storage, which stays.
+        Assert.Contains("Clear-Site-Data: \"cookies\"\r\n", r.Head + "\r\n");
+        foreach (var name in new[] { "c0", "c179", "__Host-bt_session" })
+            Assert.Contains($"Set-Cookie: {name}=; Path=/; Max-Age=0; Secure\r\n", r.Head + "\r\n");
+        Assert.True(r.Head.Length < 200 * 1024, $"{r.Head.Length}");
+        Assert.Contains("http-equiv=\"refresh\"", r.Body);
+
+        // Nobody else gets the cookies removed by asking from elsewhere.
+        var foreign = await SendAsync(method, path, Name, ["Cookie: " + cookies, "Sec-Fetch-Site: same-site", "Sec-Fetch-Mode: no-cors", "Sec-Fetch-Dest: empty", .. upgrade]);
+        Assert.Equal(403, foreign.Status);
+        Assert.DoesNotContain("Clear-Site-Data", foreign.Head);
+    }
+
+    [Fact]
+    public async Task CookiesThatFit_AreLeftAlone_WhateverBytesTheyHave()
+    {
+        var some = await SendAsync("GET", "/index.html", Name, "Cookie: a=" + new string('x', CookieJar.MaxCookieChars - 2));
+        Assert.Equal(200, some.Status);
+        Assert.DoesNotContain("Set-Cookie", some.Head);
+
+        using var cts = TestTimeouts.HangToken();
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, _host!.Port, cts.Token);
+        await client.GetStream().WriteAsync(Encoding.Latin1.GetBytes($"GET /index.html HTTP/1.1\r\nHost: {Name}\r\nCookie: a=\u00ff\u00fe\r\nConnection: close\r\n\r\n"), cts.Token);
+        Assert.StartsWith("HTTP/1.1 200", await new StreamReader(client.GetStream()).ReadToEndAsync(cts.Token));
+    }
+
+    [Fact]
+    public void ACookie_IsExpiredForEveryPathAndDomainThatReachesTheAddress()
+    {
+        var all = CookieJar.Expired(["a", "__Host-b", "a", ""], "box.tail.ts.net", "/m/x;y/z?q=/r").ToArray();
+        string[] domains = ["", "; Domain=box.tail.ts.net", "; Domain=tail.ts.net", "; Domain=ts.net"];
+        var expected = new[] { "/", "/m", "/m/" }
+            .SelectMany(p => domains.SelectMany(d => new[] { "a=", "=x" }.Select(n => $"{n}; Path={p}{d}; Max-Age=0; Secure")))
+            .Append("__Host-b=; Path=/; Max-Age=0; Secure");
+        Assert.Equal(expected.Order(StringComparer.Ordinal), all.Order(StringComparer.Ordinal));
+        // An answer has a size, and what is likeliest to help comes first.
+        var many = CookieJar.Fitting(CookieJar.Expired(Enumerable.Range(0, 180).Select(i => new string('n', 3000) + i), "box.tail.ts.net", "/a/b")).ToArray();
+        Assert.InRange(many.Sum(l => l.Length), 1, CookieJar.MaxAnswerChars);
+        Assert.All(many, l => Assert.Contains("; Path=/; Max-Age", l));
+        // Whoever reaches the port chooses the path and the names, before any sign-in: neither makes the work grow without end.
+        var deep = string.Concat(Enumerable.Repeat("/a", 4000));
+        Assert.Equal(CookieJar.MaxPaths * domains.Length, CookieJar.Expired(["a"], "box.tail.ts.net", deep).Count());
+        Assert.Equal(2000, CookieJar.Fitting(CookieJar.Expired(Enumerable.Range(0, 2000).Select(i => $"__Host-{i}"), "box.tail.ts.net", deep)).Count());
+    }
+
+    [Fact]
+    public async Task TheEmptyPageOfAProgramsPage_HasAPolicyOfItsOwn_AndNothingElseHas()
+    {
+        const string App = "Content-Security-Policy: default-src 'self'; img-src 'self' data:\r\n", Own = "Content-Security-Policy: sandbox allow-scripts; default-src 'none';";
+        Assert.Contains(App, (await SendAsync("GET", "/frame.html", Name)).Head + "\r\n"); // not in this package
+        File.WriteAllText(Path.Combine(_dir, "wwwroot", "frame.html"), "<html>empty</html>");
+
+        var page = await SendAsync("GET", "/frame.html", Name);
+        Assert.Equal(200, page.Status);
+        Assert.Contains(Own, page.Head);
+        Assert.Contains("frame-ancestors 'self'", page.Head);
+        Assert.Contains("X-Frame-Options: SAMEORIGIN", page.Head);
+        Assert.DoesNotContain("allow-same-origin", page.Head);
+        Assert.DoesNotContain("Set-Cookie", page.Head);
+        Assert.Single(page.Head.Split("\r\n"), l => l.StartsWith("Content-Security-Policy:", StringComparison.OrdinalIgnoreCase));
+
+        foreach (var (path, host) in new[] { ("/index.html", Name), ("/frame.html/", Name), ("/frame.html", "evil.example"), ("/FRAME.html", Name) })
+        {
+            var other = await SendAsync("GET", path, host);
+            Assert.DoesNotContain("allow-scripts", other.Head);
+            Assert.Contains("X-Frame-Options: DENY", other.Head);
+        }
+
+        foreach (var spelling in new[] { "//frame.html", "/x/..%2fframe.html", "/%2fframe.html", "/FRAME.html" })
+        {
+            var other = await SendAsync("GET", spelling, Name);
+            Assert.NotEqual(200, other.Status);
+            Assert.DoesNotContain("empty", other.Body);
         }
     }
 

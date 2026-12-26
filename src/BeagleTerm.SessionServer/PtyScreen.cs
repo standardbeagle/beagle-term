@@ -73,6 +73,8 @@ internal sealed class PtyScreen
     private readonly XTerm.Terminal _terminal;
     private readonly XTerm.TerminalByteFeed _feed;
     private readonly string _ownerId;
+    /// <summary>To this screen's own terminal, which goes when it does.</summary>
+    private readonly BeagleTerm.Utilities.EventSubscriptionTracker _subscriptions = new();
 
     /// <param name="ownerId">Session or process id, used only to attribute log lines.</param>
     public PtyScreen(string ownerId, int cols, int rows)
@@ -88,6 +90,8 @@ internal sealed class PtyScreen
         _terminal.Resize(cols, rows);
         _feed = new XTerm.TerminalByteFeed(_terminal);
         _terminal.OscReceived += payload => OscObserver?.Invoke(payload);
+        EventHandler<XTerm.Events.TerminalEvents.DataEventArgs> answered = (_, e) => AnswerObserver?.Invoke(e.Data);
+        _subscriptions.Track(() => _terminal.DataReceived += answered, () => _terminal.DataReceived -= answered);
         _terminal.FullReset += () =>
         {
             LinesTrimmed = false; // the terminal starts anew, and so does what it can have lost
@@ -129,6 +133,12 @@ internal sealed class PtyScreen
     /// owner's lock, so it must only record and return.
     /// </summary>
     public Action<string>? OscObserver { get; set; }
+
+    /// <summary>
+    /// Told what this screen would reply to a question in the stream (<see cref="TerminalQuestions"/>), at the point of the question.
+    /// Runs on the feeding thread under the owner's lock, so it must only record and return.
+    /// </summary>
+    public Action<string>? AnswerObserver { get; set; }
 
     /// <summary>
     /// Applies raw PTY bytes to the screen.
@@ -221,6 +231,8 @@ internal sealed class PtyScreen
     public bool IsAlternateScreen => _terminal.IsAlternateBufferActive;
 
     public int Cols => _terminal.Cols;
+
+    public int Rows => _terminal.Rows;
 
     /// <summary>
     /// What writes <paramref name="text"/> over the last row of the screen and puts the cursor back. Without DECSC: the
@@ -676,6 +688,20 @@ internal sealed class PtyScreen
     private static int AttrBits(AttributeData a) =>
         (a.IsBold() ? 1 : 0) | (a.IsDim() ? 2 : 0) | (a.IsItalic() ? 4 : 0) | (a.IsUnderline() ? 8 : 0)
         | (a.IsInverse() ? 16 : 0) | (a.IsStrikethrough() ? 32 : 0) | (a.IsInvisible() ? 64 : 0);
+
+    /// <summary>
+    /// The last lines of the normal screen and its scrollback as text and colours (<see cref="Shutdown.PastText"/> makes sure of
+    /// it), or null when they cannot be read. Never logged with what it read.
+    /// </summary>
+    public string? TryPastRows(int maxRows)
+    {
+        try { return XTerm.TerminalSerializer.SerializePastRows(_terminal, maxRows); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"{_ownerId} past lines were not read: {ex.GetType().Name}");
+            return null;
+        }
+    }
 
     /// <summary>
     /// The current screen as a base64 payload of replayable escape sequences, or null when it

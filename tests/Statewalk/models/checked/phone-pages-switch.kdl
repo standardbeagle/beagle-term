@@ -1,0 +1,186 @@
+// "Let paired phones open pages from this computer" (BeagleTerm/App/RemoteAccess/PhonePagesSwitch.cs): the web host serves the pages on a
+// loopback port, and tailscale serve shares that port on the tailnet.
+//
+// Safety: the port is shared by us only while the web host has it (`shared-only-while-served`). Otherwise whatever program takes the
+// port next is on the tailnet. So the pages start before the share, and end after it. A share that is not ours is never changed: no
+// action of the app leaves or enters `Theirs`.
+//
+// Unprotected the port is shared before the pages are served, and statewalk check finds it.
+//
+// The web host can end while the share stays, as at every restart. When it starts again and another program has the port, it takes our
+// own share back by itself, and is done without pages only when that share is gone (`settle`; PhonePagesSwitch.TakeBackAsync). While
+// tailscale does not say, it stays in `PortTaken` and asks again. `Ours` is the share on record; one made by
+// hand is `Theirs`, and only the user's click on Turn on or Turn off makes it ours or ends it (not a step here).
+//
+// Unprotected (variant `left-shared`) it goes on without looking at the share, and statewalk check finds it.
+//
+// `Share` is the first address. `More` is one of the further ones, which lead to the same port: shared after the first, or without it when something
+// else uses that one (`Theirs` stays as it is), and gone before the pages end. It has a record of its own (`Record`), written before it is shared and dropped after it is gone (`more-on-record`).
+//
+// `Version`: the user can go back to a version that knows the first address only. That one ends the pages without looking at `More`, and
+// leaves its record. The next newer version finds it: it goes on as if its port were taken, until that share is gone too. While the
+// older one runs, what `More` leads to is not covered, and docs/design/web-client/DESIGN.md says so.
+//
+// Unprotected (variant `one-file`) the records are a list in the one file that the older version writes anew, and statewalk check finds
+// a share that nobody knows to be ours.
+//
+// Not here: while the web host is down nothing holds the port for it. Settings says that the pages do not work (`broken`).
+//
+// Check and TLC only: PhonePagesSwitchTests fails every step of both ways with a tailscale and a web host of its own, and looks at the
+// rule after each of them; PhonePagesAddressesTests does the same with all addresses, and with the older version in between.
+model "phone-pages-switch"
+
+actor "app" role="app"
+actor "other" role="other"
+
+machine "Pages" {
+    state "NotServed" initial=#true terminal=#true observe="the web host has no port for pages"
+    state "Served" terminal=#true observe="the web host has the port"
+    state "Down" terminal=#true observe="the web host has ended, or is starting again"
+    state "PortTaken" observe="the web host runs, and another program has the port"
+    instance "pages"
+
+    action "serve" description="the web host starts again with its pages" {
+        move from="NotServed" to="Served"
+        roles "app"
+        requires "share in (Free, Theirs)" bound=#true
+    }
+    action "end" description="the web host starts again without them: turned off, or sharing failed" {
+        move from="Served" to="NotServed"
+        roles "app"
+        requires "share in (Free, Theirs)" bound=#true
+        requires "more is Free or version is Older" bound=#true
+    }
+    action "stop" environment=#true description="the web host ends: an update, the computer, a crash" {
+        move from="Served" to="Down"
+        roles "other"
+    }
+    action "startAgain" description="it starts again with its pages" {
+        move from="Down" to="Served"
+        roles "app"
+    }
+    action "startTaken" environment=#true description="it starts again, and another program has the port" {
+        move from="Down" to="PortTaken"
+        roles "other"
+    }
+    action "settle" description="it goes on without pages: our share is gone, or there was none" {
+        move from="PortTaken" to="NotServed"
+        roles "app"
+        requires "share in (Free, Theirs)" bound=#true
+        requires "more is Free or version is Older" bound=#true
+    }
+}
+
+machine "Share" {
+    state "Free" initial=#true terminal=#true observe="tailscale does nothing with the port"
+    state "Ours" terminal=#true observe="tailscale forwards it to the web host's pages"
+    state "Theirs" terminal=#true observe="the user, or another program, shares something else there"
+    instance "share"
+
+    action "share" description="tailscale serve, after the user's click" {
+        move from="Free" to="Ours"
+        roles "app"
+        requires "pages is Served" bound=#true
+    }
+    action "takeBack" description="tailscale serve off, after the user's click" {
+        move from="Ours" to="Free"
+        roles "app"
+    }
+    action "takeBackOwn" description="tailscale serve off by the web host itself, for the share on record only" {
+        move from="Ours" to="Free"
+        roles "app"
+        requires "pages is PortTaken" bound=#true
+    }
+    action "shareOther" environment=#true description="something else is shared there" {
+        move from="Free" to="Theirs"
+        roles "other"
+    }
+    action "endOther" environment=#true description="and is not any more" {
+        move from="Theirs" to="Free"
+        roles "other"
+    }
+}
+
+machine "More" {
+    state "Free" initial=#true terminal=#true observe="tailscale does nothing with this port"
+    state "Ours" terminal=#true observe="tailscale forwards it to the web host's pages too"
+    instance "more"
+
+    action "shareMore" description="tailscale serve for this port, after the first address, or when something else uses that one" {
+        move from="Free" to="Ours"
+        roles "app"
+        requires "version is Current" bound=#true
+        requires "pages is Served" bound=#true
+        requires "share in (Ours, Theirs)" bound=#true
+        requires "record is There" bound=#true
+    }
+    action "takeBackMore" description="tailscale serve off, after the user's click" {
+        move from="Ours" to="Free"
+        roles "app"
+        requires "version is Current" bound=#true
+    }
+    action "takeBackMoreOwn" description="tailscale serve off by the web host itself, for the share on record only" {
+        move from="Ours" to="Free"
+        roles "app"
+        requires "version is Current" bound=#true
+        requires "pages is PortTaken" bound=#true
+        requires "record is There" bound=#true
+    }
+}
+
+machine "Record" {
+    state "Missing" initial=#true terminal=#true observe="nothing says that this port may be shared by us"
+    state "There" terminal=#true observe="web.pages.8445.json"
+    instance "record"
+
+    action "write" description="just before the port is shared" {
+        move from="Missing" to="There"
+        roles "app"
+        requires "version is Current" bound=#true
+        requires "pages is Served" bound=#true
+    }
+    action "drop" description="tailscale says that the port is not shared" {
+        move from="There" to="Missing"
+        roles "app"
+        requires "more is Free" bound=#true
+    }
+}
+
+machine "Version" {
+    state "Current" initial=#true terminal=#true observe="it knows all addresses"
+    state "Older" terminal=#true observe="it knows the first address only"
+    instance "version"
+
+    action "goBack" environment=#true description="the user installs the older version" {
+        move from="Current" to="Older"
+        roles "other"
+    }
+    action "update" environment=#true description="the newer one again, and there is nothing to take back" {
+        move from="Older" to="Current"
+        roles "other"
+        requires "not (pages is NotServed and more is Ours)" bound=#true
+    }
+    action "updateAndTakeBack" environment=#true description="the newer one again; it finds the record of a share without pages" {
+        move from="Older" to="Current"
+        roles "other"
+        requires "pages is NotServed" bound=#true
+        requires "more is Ours" bound=#true
+        requires "record is There" bound=#true
+        effect instance="pages" from="NotServed" to="PortTaken"
+    }
+}
+
+invariant "shared-only-while-served" "not (pages is NotServed and (share is Ours or (more is Ours and version is Current)))"
+invariant "more-on-record" "not (more is Ours and record is Missing)"
+
+variant "unprotected" expect="shared-only-while-served" description="the port is shared before the web host has it" {
+    remove "Share.share" kind="action" "requires" from="pages is Served"
+}
+
+variant "left-shared" expect="shared-only-while-served" description="the web host finds its port taken and goes on without looking at the share that leads there" {
+    remove "Pages.settle" "requires" from="share in (Free, Theirs)"
+}
+
+variant "one-file" expect="more-on-record" description="the records are in the file that the older version writes anew with what it knows" {
+    remove "Record.drop" "requires" from="more is Free"
+}

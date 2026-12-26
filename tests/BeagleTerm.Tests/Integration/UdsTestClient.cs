@@ -15,7 +15,7 @@ internal static class UdsTestClient
         try
         {
             await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), ct);
-            return new NetworkStream(socket, ownsSocket: true);
+            return BeagleTerm.Utilities.LocalSocketStream.Over(socket, ownsSocket: true); // as the window connects
         }
         catch
         {

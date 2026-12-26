@@ -184,13 +184,23 @@ announced stop or a live upgrade cut off stays the shutdown ledger's: where both
 was ever printed. It is encrypted with the user's Windows key (DPAPI, current user), bounded, kept
 out of anything that syncs, and deleted when the terminal is closed. Decision 3.
 
+Built (part N) as `Shutdown/RestartScreens.cs`: one file a terminal in `%LOCALAPPDATA%\beagle-term\screens`, under a key of
+its own. On Linux that key is in memory only (`Shutdown/MemoryKeyProtector.cs`), so there the lines survive an update and not a
+restart of the computer. Where the key has no protection nothing is saved, and there is no plain form. A stop or an update saves
+the screens of the plain shells it ends once more, and the reopened shell names its last command without running it. The old file goes only once the
+reopened terminal has one of its own (`docs/states/restart-screen.md`). Settings > Privacy turns it off, and so does the policy
+value `SaveTerminalScreens`; both delete what was saved, and nothing else in the folder. Closing the terminal or dismissing a
+lost one deletes its file at once; after a plain `exit` it can stay a few minutes. An older server neither deletes these files
+nor honours the switch. The switch is one for all hosts: the window tells each connected host the choice and its age, and the
+host keeps the newest (`docs/states/saved-screens-on-hosts.md`). A line with a credential is left out (`Shutdown/SavedLines.cs`). An uninstall leaves the files, encrypted, like all user data.
+
 ### 6.2 What reopens
 
 | Work | After a reboot |
 |---|---|
 | A shell at its prompt | a new shell in the same folder, under the old screen, with a line between them: "Reopened after a restart at 03:12" |
-| A shell with a program running in it | the same, and the line names the program: "`npm run dev` was running", with **Run it again** |
-| A terminal that was one command (`/tile npm test`) | the old screen and **Run it again**. Never by itself |
+| A shell with a program running in it | the same, and the line names the program: "`npm run dev` was running", with **Run again** |
+| A terminal that was one command (`/tile npm test`) | the old screen and **Run again**. Never by itself |
 | A PowerShell tab | a new session in the same folder with its history; a line says the variables are gone |
 | A `/claude` or `/acp` chat | open on its conversation, resumed with no message sent. The agent waits for the user |
 | An editor draft, the desktops | as today: back |
@@ -200,15 +210,27 @@ runs it again ([shutdown-alerts.md](../features/shutdown-alerts.md)). A command 
 database is not safe because it is not on a list of dangerous ones. The one exception is an operation
 whose starter asked for a re-run (`bctl op start --rerun`).
 
+Built (part O) in `Shutdown/LostWorkAnswer.cs`, the one place where a window is told about lost work. An orderly shutdown of the
+computer also writes the ledger, so the ledger records the start of the computer it was written in and starts nothing but
+conversations after another one; the restart record answers for the terminals. A shell whose folder is gone, or on a drive or
+share that does not answer in 2 seconds, is not opened: its pane says why and offers **Reopen in…**. A command whose
+arguments were withheld as a possible secret is named, without the button in a shell. After a sign-out Windows does not
+say whether it also restarted, so the pane says "restarted or you signed out". Only the crash of the server keeps the plain Restart.
+
 ### 6.3 What starts by itself
 
 Nothing that needs an administrator: no service, no scheduled task with elevation, no machine-wide key.
 
 - **The restart that Windows itself offers.** `RegisterApplicationRestart` tells Windows how to start
-  BeagleTerm again. Windows then reopens it after an update restart or a crash, and after a sign-in if
+  BeagleTerm again. Windows then reopens it after an update restart, and after a sign-in if
   the user has "Automatically save my restartable apps" on. It is the user's own Windows setting, it adds no startup
-  entry, and only runs if BeagleTerm was open. Recommended on by default. Decision 1.
+  entry, and only runs if BeagleTerm was open. **Done** (`WindowsRestart`), on by default (decision 1), for the installed app only: a named
+  instance would come back as the ordinary one. After a crash our own dialog offers Try again instead, so there are never two windows.
 - **Start at sign-in**, an ordinary per-user `Run` entry, in Settings and in Windows' own Startup Apps list. Opt-in.
+  **Done** (`SignInStart`), for the installed app only. When Windows' own list or a Group Policy holds it back, Settings says which.
+
+After an update restart both can start BeagleTerm. Each start says which of the two it is, and one window opens
+(`WindowStart`). A window the user opens is never refused.
 
 ## 7. Corporate machines
 
@@ -220,9 +242,10 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 |---|---|---|
 | `BeagleTerm.exe`, `bctl.exe`, `beagle-web.exe`, `program-ask.exe`, `tmux-shim\tmux.exe` | the per-user install folder | yes (every packed `.exe` and `.dll`, when the signing secrets are set) |
 | `Update.exe`, `Setup.exe` | the per-user install root | yes |
-| `dotnet.exe` running `BeagleTerm.SessionServer.dll` | a copy per build in `%USERPROFILE%\.config\beagleterm\server-images\<hash>\` | `dotnet.exe` by Microsoft; the DLLs as above |
-| `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\.config\beagleterm\ptyhost\<hash>\` | checked file by file (`scripts/check-signatures.ps1`): a signed release with an unsigned program or script in it fails |
-| `dotnet.exe` as a runspace host | `…\.config\beagleterm\pshost\<hash>\` | as above |
+| `dotnet.exe` running `BeagleTerm.SessionServer.dll` | a copy per build in `%LOCALAPPDATA%\beagle-term\programs\server-images\<hash>\` | `dotnet.exe` by Microsoft; the DLLs as above |
+| `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\programs\ptyhost\<hash>\` | checked file by file (`scripts/check-signatures.ps1`): a signed release with an unsigned program or script in it fails |
+| `dotnet.exe` as a runspace host | `…\programs\pshost\<hash>\` | as above |
+| The `tbl` module (`BeagleTerm.Tbl.dll`), loaded by PowerShell terminals | `…\programs\tbl\<hash>\` | as above |
 | The ps-bash module (`.psd1`, `.psm1`, `.ps1xml`) | the install's `psbash` folder (a build without it unpacks to `%TEMP%\ps-bash`) | yes, with the package |
 | BeagleTerm's own PowerShell functions | from inside the DLLs, as text | as their DLL |
 | WebView2 | Microsoft's install | Microsoft |
@@ -234,16 +257,18 @@ Each of these is a requirement. "Today" was read from the code and, where marked
   published with a ready-made publisher rule (PR J, PR K).
 - A blocked start is recognised (AppLocker, App Control and antivirus, by Windows' error number) and said where a
   missing program is said: the program, the kind of rule, what still works, whom to ask and where Windows recorded it
-  (`WindowsBlock`, `ProgramBlockedException`). It is never retried from another place. **Done.** Still open: a PTY host
-  that is blocked falls back to terminals inside the server, and only the log says that they no longer survive a crash.
+  (`WindowsBlock`, `ProgramBlockedException`). It is never retried from another place. **Done.** A PTY host
+  that is blocked or does not start leaves new terminals inside the server, where an update or a crash ends them: a notice says so,
+  with the cause, until a host is there again (`PtyHostTrouble`).
 
 ### 7.2 PowerShell under policy
 
-- **Constrained Language Mode.** Nothing detects it locally today (only for remote sessions). BeagleTerm's own functions need
-  full language. Plan: read the session's mode at start; when it is constrained, load none of our functions, run the
-  session plainly, and say so once in the tab. We never ask for a different mode. Whether a PowerShell session hosted in
-  our process is held to the machine's policy the way `pwsh.exe` is has to be proved on a managed VM
-  **before** runspace hosts become a default: if it is not, we must hold it to the policy ourselves.
+- **Constrained Language Mode.** PowerShell sessions follow the computer's script policy. `PolicyRunspace` is the one place
+  that opens a runspace: it asks Windows through PowerShell's own `SystemPolicy`, as `pwsh` does at its start, and applies
+  PowerShell's own table. No answer from Windows counts as an enforced policy. A test fails on a runspace opened elsewhere.
+  In limited mode the session is plain PowerShell: none of our functions are loaded (their names answer with the reason), nor
+  is ps-bash, and the tab says so once, with the first command. We never ask for a different mode. PowerShell keeps the
+  policy's answer for the life of a process, so a policy set later holds for sessions once BeagleTerm's server has restarted.
 - **Execution policy.** BeagleTerm sets the process-scope policy to `Bypass` and children inherit it
   (`PowerShellHost`). Group Policy scopes win over the process scope, so a policy set by the company
   still applies. Under a company's `AllSigned` our signature alone is not enough: PowerShell also wants the signing
@@ -258,20 +283,34 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 
 ### 7.3 Profiles and folders
 
-- `%USERPROFILE%\.config\beagleterm` holds the databases, the transcripts **and about 100 MB per
-  build of program files**. It is outside `AppData\Local`, so a roaming profile copies all of it at every
-  sign-in and sign-out. The debug logs are in `%APPDATA%`, which roams and is often redirected to a
-  network share. Plan: program copies, databases and logs in `%LOCALAPPDATA%\BeagleTerm`, moved once, with the old place read until
-  the move is verified (PR K). Decision 6.
+- **Program copies: done.** About 100 MB per build, in `%LOCALAPPDATA%\beagle-term\programs`; the old ones in
+  `%USERPROFILE%\.config\beagleterm` go once nothing runs from them. Not `%LOCALAPPDATA%\BeagleTerm`, as this plan first
+  said: that is the installer's folder, and an uninstall deletes all of it.
+- **Logs: done** (but for the PTY host's own small `ptyhost.log`, which stays beside its lock in the data folder). The window's debug logs and `server.log` are in `%LOCALAPPDATA%\beagle-term\logs`. The debug logs were in
+  `%APPDATA%`, which a company may copy at every sign-in or keep on a network share, so every line could go over the network.
+  Logs in the earlier folders still end by the same age rule.
+- **Databases and transcripts stay in `%USERPROFILE%\.config\beagleterm`.** Decided by the user on 2026-12-24 (decision 6);
+  don't propose the move again unless one of these reasons changes:
+  - An ordinary profile is not copied anywhere, so the move gains nothing there.
+  - A roaming profile copies this folder at every sign-in and sign-out. Moving it saves that, and stops saved connections
+    and preferences from following the user to another PC.
+  - With the policy "Delete cached copies of roaming profiles", `AppData\Local` is gone after every sign-out, and the
+    desktops and history with it.
+
+  A company that wants them elsewhere can set `data` (`BEAGLE_DATA_DIR`).
 - OneDrive redirects Desktop, Documents and Pictures. We keep nothing there. The user's PowerShell profile
   lives in Documents; a profile that is slow or offline has to show as "loading your profile", not as a hang.
-- A SQLite database on a network share is not safe. If the data folder resolves to one, say so and use the local folder.
+- A SQLite database on a network share is not safe. **Done:** when the data folder resolves to one (through a drive letter or a link
+  too), a notice says so once and gives the steps to move it (`DataFolderPlace`). It is not moved for the user: on a computer that
+  clears local folders at sign-out, the share is the only place that keeps it.
 
 ### 7.4 Network, antivirus, install
 
-- **Proxies.** .NET uses the Windows proxy settings, but not the signed-in user's credentials for a
-  proxy that asks for them. Updates then fail with nothing said. Plan: offer the default credentials to
-  the configured proxy, and name the proxy in the failure (PR L).
+- **Proxies.** **Done** for updates (PR L, `SystemProxyHandler`). They go through the system's proxy. One that asks is offered the
+  signed-in user's Windows sign-in, but only when a proxy variable, the typed-in address or the named setup script gives its address,
+  the script only when it is fetched over https: Windows also takes a proxy from whatever network it is on, and that one (or one
+  whoever runs the network wrote into an http script) gets nothing, and the message says what to change. Each failure says what stood in the way:
+  the proxy, the server it refused, a certificate this computer does not trust and who signed it, or being offline.
 - **Antivirus and EDR.** Every new build is new files that start processes and own consoles. Signing is
   what helps. The crash-loop message names security software because that is the usual cause.
 - **No administrator rights** are needed for install, update or anything in this plan.
@@ -290,13 +329,13 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | H | Runspace hosts survive an upgrade and a crash | 4 days | no (still off) |
 | I | Warm spare runspace host; Windows memory and start-up measured | 2 days | no (still off) |
 | J | The file inventory as a test in the release (every file signed), and blocked starts explained | 2 days | no |
-| K | Program copies, databases and logs in `%LOCALAPPDATA%`; the ps-bash module shipped signed in the install | 4 days | 6 |
+| K | Program copies and logs in `%LOCALAPPDATA%` (done; databases and transcripts stay, decision 6); the ps-bash module shipped signed in the install | 4 days | 6 |
 | L | Proxy credentials for updates | 1 day | no |
 | **M** | The restart record on disk: shells, folders, programs | done, **open** | no |
-| N | Screens in the record, encrypted | 2 days | 3 |
-| O | Reopen after a restart, with the lines in §6.2 | 4 days | 7 |
+| N | Screens in the record, encrypted. Built; how ConPTY paints over them on Windows is not proved yet | 2 days | 3 |
+| **O** | Reopen after a restart, with the lines in §6.2 (a PowerShell tab's folder is still to do) | done, **open** | 7, answered |
 | P | Windows reopens BeagleTerm after an update restart; Start at sign-in in Settings | 1 day | 1 |
-| Q | Constrained Language Mode and execution policy: detect, say, degrade | 3 days | 5 |
+| Q | Execution policy: decision 5 (Constrained Language Mode is done: 7.2) | 2 days | 5 |
 | R | Runspace hosts on by default on Windows | 1 day | 2 |
 
 About 45 working days in all. A to D and F are the ones a user feels in the first week.
@@ -308,13 +347,15 @@ About 45 working days in all. A to D and F are the ones a user feels in the firs
 2. **PowerShell sessions in their own process by default, at about 150 MB a tab?** *Recommended: yes on Windows, after H and I, one
    release as opt-in first.* The memory buys variables and running commands that survive a crash.
 3. **Save the last 500 lines of each terminal to disk so a reopened one shows its past?** *Recommended: yes,
-   encrypted for the Windows user, with a switch in Settings and a policy an administrator can set to off.*
+   encrypted for the Windows user, with a switch in Settings and a policy an administrator can set to off.* **Answered: yes**, 24 December 2026, on by default.
 4. **Restart a hung server by itself?** *Recommended: no. Show it after 30 s with a button.* PowerShell sessions
    in it are lost, and a machine short of memory looks the same.
 5. **Stop overriding the machine's execution policy for the user's own scripts?** *Recommended: yes.* Keep
    `Bypass` to our own signed module. Someone on the Windows default will see their unsigned scripts
    refused in BeagleTerm as in any PowerShell window; the message has to say how to change it.
-6. **Move BeagleTerm's files from `.config` to `%LOCALAPPDATA%` on Windows?** *Recommended: yes, once, verified, with the
-   old folder kept for one release.* `BEAGLE_DATA_DIR` keeps working.
+6. **Move BeagleTerm's files from `.config` to `%LOCALAPPDATA%` on Windows?** **Decided 2026-12-24: only the program copies and
+   the logs. The databases and transcripts stay where they are.** This plan first recommended moving everything; 7.3 has the
+   three reasons against it. `BEAGLE_DATA_DIR` keeps working.
 7. **After a reboot, reopen shells by itself, or show the old desktop with a button per terminal?** *Recommended: reopen shells and resume
-   chats without sending anything; ask for every command.*
+   chats without sending anything; ask for every command.* **Answered: yes**, 24 December 2026. A command is only shown, with
+   Run again, a terminal that was one command included.

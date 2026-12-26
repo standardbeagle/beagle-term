@@ -1,6 +1,9 @@
 <script lang="ts">
   import { remoteTerminalCommand } from '$lib/utils/remote-terminal-command';
   import EmptyStateTip from './assist/EmptyStateTip.svelte';
+  import StartPage from './StartPage.svelte';
+  import { restoreResults } from '$lib/stores/restore-results.svelte';
+  import { lineFor } from '$lib/utils/start-found';
   import { assistOn, assistTips } from '$lib/stores/assist-preferences.svelte';
   import { frontKindOf } from '$lib/utils/placeholder';
   import { grewNote } from '$lib/utils/transfer-note';
@@ -73,7 +76,7 @@
   import ViewerHost from './ViewerHost.svelte';
   import PaneTabs from './PaneTabs.svelte';
   import PanelHost from './PanelHost.svelte';
-  import { peelTab, closeCliTab, cliCanLeave } from '$lib/stores/pane-tab-peel';
+  import { peelTab, closeCliTab, cliCanLeave, SIDE_PANEL, takeOutShown } from '$lib/stores/pane-tab-peel';
   import { panelsOfPane } from '$lib/stores/panel-views.svelte';
   import { isViewProcess } from '$lib/types/desktop';
   import { clearActionFor } from '$lib/stores/process-clear';
@@ -121,6 +124,7 @@ import type { Execution } from '$lib/types';
   import { cardSizes, focusCeilingPx } from '$lib/utils/console-cards';
   import SurfaceStrip from './surfaces/SurfaceStrip.svelte';
   import AgentCarousel from './surfaces/AgentCarousel.svelte';
+  import PostMarker from './posts/PostMarker.svelte';
   import { agentDetail } from '$lib/stores/agent-detail.svelte';
   import { liveShelfVisibility, observeVisibility } from '$lib/stores/live-shelf.svelte';
   import { followsAfterResize } from '$lib/utils/live-shelf';
@@ -1057,6 +1061,21 @@ import type { Execution } from '$lib/types';
   const scopedExecutions = $derived(
     desktopId ? desktopStore.executionsForDesktop(desktopId) : desktopStore.executions
   );
+
+  /**
+   * The start page (docs/features/start-page.md): this desktop's terminal on this computer is ready and nothing has been
+   * run in it. Not after a `clear`, which asks for an empty screen, and not for another computer's: what is found is here.
+   */
+  let startPageRef = $state<{ enter: () => boolean }>();
+  const startPageShown = $derived.by(() => {
+    if (!desktopId || desktopStore.clearedCommandsForDesktop(desktopId).length > 0) return false;
+    const front = desktopStore.desktops.find((d) => d.id === desktopId);
+    const process = front?.processes.find((p) => p.id === front.foregroundProcessId);
+    if (process && restoreResults.isReading(process.id)) return false;
+    const smId = process && cliOf(front)?.id === process.id ? consoleStore.sessionManagerOf(consoleStore.targetOf(process), process) : process?.sessionManagerId;
+    const session = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
+    return session?.state === 'connected' && session.connectionKind === 'local';
+  });
 
   // What is mounted: the foreground process's blocks, plus the LIVE terminals of the desktop's other
   // processes, parked (display:none). A tab switch then toggles CSS instead of tearing a running
@@ -2113,8 +2132,10 @@ import type { Execution } from '$lib/types';
   }
   const barApplies = (d: { desktopId: string; processId: string }) => !!cliRow && d.processId !== cliRow.id
     && (!d.processId.startsWith(STAND_IN) || renderedExecutions.some((r) => r.execution.id === d.processId.slice(STAND_IN.length)));
-  function dropOnBar(target: BarTarget, processId: string): boolean {
-    if (!desktopId) return false;
+  function dropOnBar(target: BarTarget, carried: string): boolean {
+    // The window's side panel is a process only once it is let go somewhere.
+    const processId = carried === SIDE_PANEL ? takeOutShown() : carried;
+    if (!desktopId || !processId) return false;
     // A pane's tab carried out (PaneTabs): the panel becomes a panel process at the target.
     if (processId.startsWith('tab:')) {
       const [host, key] = processId.slice('tab:'.length).split('\u001f');
@@ -2766,11 +2787,13 @@ import type { Execution } from '$lib/types';
          (process-drag.svelte.ts) — never the body, where a drag selects text. A shell pane's blocks
          carry no placement controls of their own (a tile's, a chat's and a page's headers do), so
          its splits are here; `lone` is the header of a shell shown alone, which has no zoom. -->
-    <!-- Messages the pane's agents have not read, at the end of its title (every view's mark: CountMark). -->
+    <!-- At the end of a pane's title: what its programs ask (opens it in the window's panel), and the messages its agents
+         have not read (every view's mark: CountMark). -->
     {#snippet mailMark(processId: string)}
       {@const process = processById.get(processId)}
       {@const owners = process ? terminalIdsOf(process) : []}
       {@const unread = processMessages.unread(owners)}
+      <PostMarker {owners} inTitle />
       <CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
         onopen={(el) => openMessages(owners, process?.name ?? 'this terminal', el)} />
     {/snippet}
@@ -3091,7 +3114,12 @@ import type { Execution } from '$lib/types';
         !parked && cliRowsShown.length === 1 && !!desktopId && paneTabs.hasTabs(desktopId, processId) && fillsPane(processId, execution), processId)}{/each}
       {#if cliPlan && cliPlan.earlier.length > 0 && listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
       {#if listAtTop}{@render paneNotices()}{/if}
-      {#if !agentInFront && !browserInFront && !viewerInFront && !panelInFront && renderedExecutions.length === 0 && assistOn(assistTips)}<EmptyStateTip />{/if}
+      {#if !agentInFront && !browserInFront && !viewerInFront && !panelInFront && renderedExecutions.length === 0}
+        {#if startPageShown}
+          <StartPage bind:this={startPageRef} onTake={(entry) => commandInputRef?.runLine(lineFor(entry), null)} onLeave={() => commandInputRef?.focus()} />
+        {/if}
+        {#if assistOn(assistTips)}<EmptyStateTip />{/if}
+      {/if}
     {/if}
 
 
@@ -3139,7 +3167,7 @@ import type { Execution } from '$lib/types';
   {/if}
 
   <div class="command-input-slot" class:input-hidden={inputHidden} data-input-hidden={inputHidden || undefined}>
-    <CommandInput bind:this={commandInputRef} {desktopId}
+    <CommandInput bind:this={commandInputRef} {desktopId} onEmptyTab={() => startPageRef?.enter() ?? false}
       busy={showSpinner ? { control: queueControl, onBackground: backgroundCurrentExecution, onStopQueue: stopQueue } : null} />
   </div>
 </div>

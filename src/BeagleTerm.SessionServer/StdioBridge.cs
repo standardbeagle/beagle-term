@@ -106,7 +106,7 @@ internal static class StdioBridge
             return 1;
         }
 
-        await using var networkStream = new NetworkStream(socket, ownsSocket: false);
+        await using var networkStream = BeagleTerm.Utilities.LocalSocketStream.Over(socket, ownsSocket: false);
 
         // Authenticate before starting the bidirectional copy
         try

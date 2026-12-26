@@ -7,7 +7,7 @@
 // ServerLogTests. The window's log (DiagnosticLog.KeepWithinAge) retries in the same way.
 //
 // Progress: the old lines always end up gone (OldLines has no other final state). Safety: nothing is moved while held.
-// The unprotected variant (unprotected/old-log-lines-go.kdl) has no later check for such a file, and gets stuck.
+// The unprotected variant has no later check for such a file, and gets stuck.
 // Checked only: ServerLogTests.AStartThatFindsTheFilesHeld_LeavesTheUndatedFileToTheNextCheck_NotForGood runs the code.
 model "old-log-lines-go"
 fixture "one-quiet-server"
@@ -64,3 +64,7 @@ machine "OldLines" {
 }
 
 invariant "an-ended-file-is-only-moved-when-free" "h is Holding => l is InTheOpenFile"
+
+variant "unprotected" expect="deadlock" description="only the check at the start ends an undated file" {
+    remove "OldLines.laterCheckEndsIt"
+}

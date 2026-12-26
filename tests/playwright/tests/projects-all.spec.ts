@@ -83,10 +83,33 @@ if (SCENE_FILE) {
     });
   }
 
+  for (const size of SIZES) {
+    test(`a plan's question waits under "Needs you" and is answered in its item: ${size.name}`, async ({ browser, baseURL }) => {
+      await open(browser, baseURL, size, scenes.readyWork(), async (w) => {
+        await w.openPage();
+        const ask = w.frame().getByTestId('plan-waits').filter({ hasText: 'Should the new palette be the one everybody gets at first?' });
+        await expect(ask).toHaveCount(1);
+        await ask.scrollIntoViewIfNeeded();
+        for (const scheme of ['dark', 'light'] as const) {
+          await w.page.emulateMedia({ colorScheme: scheme });
+          await picture(w.page, `plan-asks-${size.name}-${scheme}`);
+        }
+        expect(await overflowing(w.frame())).toEqual([]);
+        await w.press(ask.getByRole('button'));
+        await expect(w.frame().getByTestId('work-answer-form')).toBeInViewport();
+        await expect(w.frame().getByTestId('work-detail')).toContainText('Colours for people who mix up red and green');
+        await picture(w.page, `plan-asked-${size.name}`);
+      });
+    });
+  }
+
   test('all the way through by keyboard', async ({ browser, baseURL }) => {
     await open(browser, baseURL, SIZES[0], scenes.normal(), async (w) => {
       const { page } = w;
       await w.openProjects();
+      // The list's filter button lies over the corner: the first entry ends before it.
+      const first = (await page.getByTestId('plan-nav').getByRole('button').first().boundingBox())!;
+      expect(first.x + first.width).toBeLessThanOrEqual((await page.getByTestId('rail-filter-button').boundingBox())!.x);
       const entry = page.getByTestId('plan-nav').getByRole('button', { name: /All projects/ });
       await entry.focus();
       await page.keyboard.press('Enter');

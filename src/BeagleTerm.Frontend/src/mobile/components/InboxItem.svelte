@@ -17,7 +17,7 @@
    * What the user has picked is this row's own state until it is sent; the store holds the rest, the typed text too
    * (a post whose terminal ends moves section, and the words must not go with the old row).
    */
-  import { untrack } from 'svelte';
+  import { getContext, untrack } from 'svelte';
   import { askText } from '$lib/utils/ask-text';
   import StateRing from '$lib/components/StateRing.svelte';
   import RichBody from '$lib/components/rich/RichBody.svelte';
@@ -26,13 +26,17 @@
   import type { ActivityState } from '$lib/utils/activity-state';
   import { noStatusWord } from '$lib/utils/activity-why';
   import { HOLD_MS } from '$lib/utils/question-hold.svelte';
-  import { type Post } from '$lib/stores/post-model';
-  import { ago, clearsByReading, dismissible, postHeadline, type InboxRow } from '../inbox-model';
+  import { postSection, type Post } from '$lib/stores/post-model';
+  import { postPageKey } from '$lib/stores/pages';
+  import { saveText } from '../save-text';
+  import { openOnPhone } from '../open-link';
+  import { ago, clearsByReading, dismissible, postHeadline, postIsToReview, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import { swipeToDismiss } from '../swipe-dismiss';
   import { swipePanel, type SwipeDirection } from '$lib/utils/swipe-gesture';
   import { quickAnswersFromLines } from '../screen-model';
   import { quickReplies } from '../quick-replies.svelte';
+  import { ASK_COMPUTER_LINK, linkRouteOf, type AskComputerLink } from '../computer-link';
   import { cardAccessibleName, cardIdentity, chosenName, type CardIdentity } from '$lib/utils/card-identity';
   import { cardFactsOf, phoneCardOf } from '../card-facts';
   import CardHeader from './CardHeader.svelte';
@@ -44,7 +48,7 @@
   import ConsolePromptCard from './ConsolePromptCard.svelte';
   import MobileInterview from './MobileInterview.svelte';
   import MobileRound from './MobileRound.svelte';
-  import { postIsInterview } from '$lib/utils/agent-carousel';
+  import { postIsInterview } from '$lib/utils/post-placement';
   import { promptIdOf } from '../console-prompt';
 
   interface Props {
@@ -102,10 +106,14 @@
   const asksRound = $derived(post?.round?.protocol === 'question');
   /** An agent's interview round, drawn by the window's own page. */
   const interview = $derived(post && postIsInterview(post) ? post.surface : null);
+  /** The page it is about (a report, a design): read in the whole screen, and fetched only then. */
+  const pageKey = $derived(post ? postPageKey(post) : null);
   /** It asks in a way the phone cannot answer (an edit or offer round, a page of the agent's own). */
   const answerElsewhere = $derived(
-    !!post && toAnswer && !!((post.round && !asksRound) || (post.surface && !interview && actions.length === 0))
+    !!post && toAnswer && !!((post.round && !asksRound) || (post.surface && !interview && actions.length === 0 && !pageKey))
   );
+
+  let reading = $state(false);
 
   /** An earlier answer given while this host was away that did not arrive: why, above the question it may be answered again in. */
   const ended = $derived(post && toAnswer ? store.given?.find('answer', post.hostKey, post.id) : undefined);
@@ -206,6 +214,9 @@
   // --- who it is (card-identity.ts): every row leads with its project and agent --------------------
   /** The terminal the row is about: its own, a post's asker's, a consent card's held terminal. */
   const subjectId = $derived(activity?.processId ?? post?.from.processId ?? consent?.ownerProcessId ?? null);
+  const linkRoute = $derived(linkRouteOf(activity?.via, post?.sessionManagerId, consent?.via));
+  const askComputerLink = getContext<AskComputerLink | undefined>(ASK_COMPUTER_LINK);
+  const askPageLink = askComputerLink && ((url: string) => askComputerLink({ url, processId: subjectId, sessionManagerId: linkRoute ?? null }));
   const look = $derived(subjectId ? store.look(subjectId) : undefined);
   const identity = $derived.by((): CardIdentity => {
     if (look) return look.identity;
@@ -233,7 +244,7 @@
   });
   const stateWord = $derived(
     consent ? 'Asks to use a terminal'
-      : post ? (row.section === 'needs' ? 'Asks you' : row.section === 'notice' ? (toAnswer ? 'Not answered' : post.readAt === null ? 'Unread' : 'Read') : 'Answered')
+      : post ? (row.section === 'needs' ? 'Asks you' : row.section === 'notice' ? (postIsToReview(post) && postSection(post) === 'needs' ? 'Something to do' : toAnswer ? 'Not answered' : post.readAt === null ? 'Unread' : 'Read') : 'Answered')
       : terminalWord
   );
 
@@ -257,6 +268,8 @@
   data-kind={row.kind}
   data-section={row.section}
   data-surface-id={post?.surface?.id}
+  data-link-process={subjectId}
+  data-link-route={linkRoute}
   data-unread={row.section === 'notice' && post?.readAt === null ? 'true' : undefined}
   data-dismissible={canDismiss || undefined}
   aria-busy={busy}
@@ -269,6 +282,76 @@
       data-testid="mobile-dismiss">✕</button>
   {/if}
   {#if ring}<StateRing state={ring} announce={false} />{/if}
+
+  <!-- What the user answers with: in the item, or below its page while that is read over the whole screen. -->
+  {#snippet answers(post: Post)}
+    {#if consolePrompt}
+      <ConsolePromptCard {store} {post} />
+    {:else if asksRound}
+      <MobileRound {store} {post} {busy} />
+    {:else if interview}
+      <MobileInterview {store} {post} asked={interview} />
+    {:else if actions.length}
+      {#if ownWords}
+        <label class="reply">
+          <span class="words">In your own words <OptionalMark /></span>
+          <textarea rows="2" bind:value={() => text, write} disabled={busy} data-testid="mobile-own-words"></textarea>
+          <MicButton value={text} onvalue={write} disabled={busy} />
+        </label>
+      {/if}
+      <div class="actions" role="group" aria-label="Answer">
+        {#each actions as a (a.id)}
+          <button type="button" class="act" data-style={a.style ?? 'default'} disabled={busy}
+            onclick={() => void press(post, a.id)}>{a.label}</button>
+        {/each}
+      </div>
+    {:else if question && question.options.length}
+      <div class="options" role={question.multiple ? 'group' : 'radiogroup'} aria-label="Choices">
+        {#each question.options as o (o.id)}
+          <button type="button" class="option" role={question.multiple ? 'checkbox' : 'radio'}
+            aria-checked={picked.includes(o.id)} disabled={busy} onclick={() => toggle(o.id)}>
+            <span class="label">{o.label}{#if question.recommended.includes(o.id)}<span class="rec">{' '}(recommended)</span>{/if}</span>
+            {#if o.detail}<span class="detail">{o.detail}</span>{/if}
+          </button>
+        {/each}
+      </div>
+    {/if}
+
+    {#if canWrite}
+      <label class="reply">
+        {#if question?.options.length}
+          <span class="words">Something else, or anything to add <OptionalMark /></span>
+        {:else}
+          <span class="visually-hidden">Your answer</span>
+        {/if}
+        <textarea rows="2" bind:value={() => text, write} placeholder={post.replyable && !question ? 'Reply…' : question?.options.length ? 'In your own words' : 'Your answer'} disabled={busy}></textarea>
+        <MicButton value={text} onvalue={write} disabled={busy} />
+      </label>
+    {/if}
+
+    {#if (question && question.options.length && !actions.length) || canWrite}
+      <div class="actions">
+        <button type="button" class="act" data-style="primary" data-testid="mobile-send" disabled={busy || (!picked.length && !text.trim())}
+          onclick={() => void send(post)}>Send</button>
+      </div>
+    {/if}
+
+    {#if noticeActs.length || (post.kind === 'action' && !post.question && !post.surface && !post.replyable && !post.round)}
+      <div class="actions">
+        {#each noticeActs as a (a.id)}
+          <button type="button" class="act" disabled={busy || held} aria-busy={(busy && pressing === a.id) || undefined}
+            onclick={() => void pressNotice(post, a.id)}>{busy && pressing === a.id ? 'Sending…' : a.label}</button>
+        {/each}
+        <button type="button" class="act" data-style="primary" data-testid="mobile-got-it" disabled={busy} onclick={() => void store.markRead(post)}>Got it</button>
+      </div>
+    {/if}
+
+    {#if answerElsewhere}
+      <p class="note">Answer this one on your computer.</p>
+    {:else if awaitsWord(post)}
+      <p class="note" data-testid="mobile-awaits">{awaitsWord(post)}</p>
+    {/if}
+  {/snippet}
 
   {#if consent}
     <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} trailingAt={row.at} /></div>
@@ -291,78 +374,31 @@
     <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} trailingAt={row.at} /></div>
     <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{postHeadline(post)}</h3>
 
+    {#if pageKey}
+      <div class="actions">
+        <button type="button" class="act" data-testid="mobile-open-page" aria-haspopup="dialog" onclick={() => (reading = true)}>Read the page</button>
+      </div>
+      {#if reading}
+        {#snippet asked()}{@render answers(post)}{/snippet}
+        {#await import('$lib/components/surfaces/PageReader.svelte')}
+          <p class="note" role="status">Loading the page…</p>
+        {:then { default: PageReader }}
+          <PageReader title={postHeadline(post)} {pageKey} load={(onProgress) => store.page(post, onProgress)} data={post.surface?.data ?? undefined}
+            place={`${post.hostKey}/${post.id}`} save={saveText} openLink={openOnPhone(hostLabelOf(post.hostKey), askPageLink)}
+            onaction={post.surface && post.answerable && !interview ? (actionId, values) => store.answer(post, { actionId, ...(values ? { values } : {}) }) : undefined}
+            below={toAnswer ? asked : undefined} onback={() => (reading = false)} />
+        {:catch}
+          <p class="error" role="alert">The page could not be opened. Close it and try again.</p>
+        {/await}
+      {/if}
+    {/if}
+
     {#if ended}<GivenNote item={ended} hostKey={post.hostKey} list={store.given} />{/if}
     {#if toAnswer}
       {#if markdown && markdown.trim() !== postHeadline(post)}
         <RichBody class="body" markdown={markdown} maxDiagrams={2} />
       {/if}
-
-      {#if consolePrompt}
-        <ConsolePromptCard {store} {post} />
-      {:else if asksRound}
-        <MobileRound {store} {post} {busy} />
-      {:else if interview}
-        <MobileInterview {store} {post} asked={interview} />
-      {:else if actions.length}
-        {#if ownWords}
-          <label class="reply">
-            <span class="words">In your own words <OptionalMark /></span>
-            <textarea rows="2" bind:value={() => text, write} disabled={busy} data-testid="mobile-own-words"></textarea>
-            <MicButton value={text} onvalue={write} disabled={busy} />
-          </label>
-        {/if}
-        <div class="actions" role="group" aria-label="Answer">
-          {#each actions as a (a.id)}
-            <button type="button" class="act" data-style={a.style ?? 'default'} disabled={busy}
-              onclick={() => void press(post, a.id)}>{a.label}</button>
-          {/each}
-        </div>
-      {:else if question && question.options.length}
-        <div class="options" role={question.multiple ? 'group' : 'radiogroup'} aria-label="Choices">
-          {#each question.options as o (o.id)}
-            <button type="button" class="option" role={question.multiple ? 'checkbox' : 'radio'}
-              aria-checked={picked.includes(o.id)} disabled={busy} onclick={() => toggle(o.id)}>
-              <span class="label">{o.label}{#if question.recommended.includes(o.id)}<span class="rec">{' '}(recommended)</span>{/if}</span>
-              {#if o.detail}<span class="detail">{o.detail}</span>{/if}
-            </button>
-          {/each}
-        </div>
-      {/if}
-
-      {#if canWrite}
-        <label class="reply">
-          {#if question?.options.length}
-            <span class="words">Something else, or anything to add <OptionalMark /></span>
-          {:else}
-            <span class="visually-hidden">Your answer</span>
-          {/if}
-          <textarea rows="2" bind:value={() => text, write} placeholder={post.replyable && !question ? 'Reply…' : question?.options.length ? 'In your own words' : 'Your answer'} disabled={busy}></textarea>
-          <MicButton value={text} onvalue={write} disabled={busy} />
-        </label>
-      {/if}
-
-      {#if (question && question.options.length && !actions.length) || canWrite}
-        <div class="actions">
-          <button type="button" class="act" data-style="primary" data-testid="mobile-send" disabled={busy || (!picked.length && !text.trim())}
-            onclick={() => void send(post)}>Send</button>
-        </div>
-      {/if}
-
-      {#if noticeActs.length || (post.kind === 'action' && !post.question && !post.surface && !post.replyable && !post.round)}
-        <div class="actions">
-          {#each noticeActs as a (a.id)}
-            <button type="button" class="act" disabled={busy || held} aria-busy={(busy && pressing === a.id) || undefined}
-              onclick={() => void pressNotice(post, a.id)}>{busy && pressing === a.id ? 'Sending…' : a.label}</button>
-          {/each}
-          <button type="button" class="act" data-style="primary" data-testid="mobile-got-it" disabled={busy} onclick={() => void store.markRead(post)}>Got it</button>
-        </div>
-      {/if}
-
-      {#if answerElsewhere}
-        <p class="note">Answer this one on your computer.</p>
-      {:else if awaitsWord(post)}
-        <p class="note" data-testid="mobile-awaits">{awaitsWord(post)}</p>
-      {/if}
+      {#if !reading}{@render answers(post)}{/if}
     {:else if row.section === 'notice'}
       <!-- A project's message that only informs: read or not is the daemon's readAt, which looking at the sheet sets. -->
       {#if markdown && markdown.trim() !== postHeadline(post)}

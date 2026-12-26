@@ -6,11 +6,11 @@
 //
 // Safety:
 //  - A terminal in front of someone is never left without a size while no report is on its way (`first-box-is-sized`). A first
-//    observer that told only of changes would never size one that had its box already (unprotected/terminal-first-box-unseen.kdl).
+//    observer that told only of changes would never size one that had its box already (variant `unseen`).
 //  - Once followed and with every report handled, a terminal that is shown has the size of its box (`shown-is-fitted`). What
 //    keeps this is that observing reports the box as it is, not only what changes from then on: a box that changed during the
 //    pause, or before the first observer was there, is in the first report. An observer that told only of changes would leave the
-//    terminal at the wrong size until the next one (unprotected/terminal-first-box.kdl). So no timed check stands behind it.
+//    terminal at the wrong size until the next one (variant `unprotected`). So no timed check stands behind it.
 //
 // Not here: a page that draws nothing (minimized, a hidden tab) gets its reports with its next frame, so before anyone sees it;
 // a font change, which alters the size of a cell and not the box; and the program, which is started after 500 ms without a box;
@@ -158,3 +158,17 @@ machine "Size" {
 
 invariant "first-box-is-sized" "not (watch is First and report is Quiet and (box is Narrow or box is Wide))"
 invariant "shown-is-fitted" "not (watch is Following and report is Quiet and ((box is Narrow and size is Wide) or (box is Wide and size is Narrow)))"
+
+variant "unprotected" expect="shown-is-fitted" description="following tells only of changes from then on, so a box that changed during the pause is missed and the terminal stays at the wrong size" {
+    change "Watch.follow" {
+        description "told only of changes from now on"
+    }
+    remove "Watch.follow" "effect" instance="report" from="Quiet"
+}
+
+variant "unseen" expect="first-box-is-sized" description="the first observer tells only of changes from then on, so a terminal that has its box already when the wait begins is never sized" {
+    change "Watch.observeFirst" {
+        description "told only of changes from now on"
+    }
+    remove "Watch.observeFirst" "effect" instance="report" from="Quiet"
+}

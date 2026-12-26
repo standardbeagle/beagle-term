@@ -31,7 +31,8 @@ func noticeMCPTools() []mcpTool {
 				"kind: update (default; progress, results), answer (a direct reply to the user), action (the user " +
 				"must do something — add actions for it). A post with the same key replaces your earlier notice in " +
 				"place instead of stacking: give a status that changes a stable key. body is markdown (64 KB); for a " +
-				"full report page pass html (or html_file) instead, which opens in the viewer. To ask the user something " +
+				"report or design page pass html_file instead: it is shown in the notice itself, on the phone too, with the question's options " +
+				"beside it. To ask the user something " +
 				"and get the answer back, pass question: options they choose from (with your recommendation), or " +
 				"none, for their own words; they answer it in the window, in place, and wait_seconds waits for it " +
 				"(else call notice_wait; an answer you do not wait for comes to your mailbox); a plain question (no project, severity, category, summary, html or actions) " +
@@ -44,15 +45,15 @@ func noticeMCPTools() []mcpTool {
 				"title":     str("One line the queue shows (up to 200 characters)."),
 				"summary":   str("A one-line TL;DR (up to 200 characters) the rail and inbox show instead of the body. Default: the title."),
 				"body":      str("Markdown, up to 64 KB. Not with html."),
-				"html":      str("A whole HTML page (up to 1 MB), opened in the viewer. Not with body."),
-				"html_file": str("A path to an HTML file on this host, read and sent as html."),
+				"html":      str("A whole HTML page as text. Not with body. Prefer html_file."),
+				"html_file": str("A path to an HTML file on this host: a report or design page with its pictures, up to 16 MB (relative <img> files are put in; scripts and styles inline). Add question to ask over it."),
 				"kind":      {"type": "string", "enum": noticeKinds, "description": "update (default) | answer | action (the user must act)."},
 				"severity":  {"type": "string", "enum": noticeSeverities, "description": "info (default) | warning | error."},
 				"category":  str("<tool>.<kind>, lowercase, e.g. kw.verify or ci.build."),
 				"key":       str("A stable key (up to 128): posting it again replaces that notice instead of adding one."),
 				"project":   str("A project key, name or path. Default: the project of your working directory."),
 				"scope":     {"type": "string", "enum": []string{"project", "host"}, "description": "project (default) | host: about this machine as a whole (its server, its disk), filed in the host's own queue. A host notice names no project."},
-				"demand":    {"type": "string", "enum": []string{"ambient", "outcome", "decide", "blocked"}, "description": "What it asks of the user, which decides where the window shows it: ambient (only in its queue and history), outcome (To review), decide or blocked (Needs you). Default: from kind."},
+				"demand":    {"type": "string", "enum": []string{"ambient", "outcome", "decide", "blocked"}, "description": "What it asks of the user, which decides where the window shows it: ambient (only in its queue and history), outcome (To review), decide (the choice is theirs: Needs you, until they answer it or put it away), blocked (something is stuck, which is an agent's to pick up: To review, unless it also asks a question). Default: from what it says - a question, or a title, summary or last line ending in a question mark, is under Needs you, anything else, kind action too, under To review."},
 				"terminal":  str(aboutTerminal),
 				"question": map[string]any{
 					"type": "object",
@@ -77,15 +78,16 @@ func noticeMCPTools() []mcpTool {
 					Category: strArg(a, "category"), Key: strArg(a, "key"), Title: strArg(a, "title"),
 					Summary: strArg(a, "summary"), Scope: strArg(a, "scope"), Demand: strArg(a, "demand"), Terminal: strArg(a, "terminal"),
 					Body: strArg(a, "body"), HTML: strArg(a, "html")}
+				note := ""
 				if f := strArg(a, "html_file"); f != "" {
 					if p.HTML != "" {
 						return "", errors.New("pass html or html_file, not both")
 					}
-					b, err := readBounded(os.ReadFile, f, noticeMaxHTML)
+					html, missing, err := readPage(os.ReadFile, f)
 					if err != nil {
 						return "", err
 					}
-					p.HTML = string(b)
+					p.HTML, note = html, missingNote(missing)
 				}
 				raw, ok, err := objArg(a, "actions")
 				if err != nil {
@@ -126,10 +128,11 @@ func noticeMCPTools() []mcpTool {
 					}
 				}
 				if wait <= 0 {
-					return noticeCall(s, a, "notice.post", params)
+					reply, err := noticeCall(s, a, "notice.post", params)
+					return withNote(reply, note, err)
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
-					posted, err := c.Call("notice.post", params)
+					posted, err := callWithPage(c, "notice.post", params)
 					if err != nil {
 						return "", errors.New(noticeRefusalText(err))
 					}
@@ -143,7 +146,7 @@ func noticeMCPTools() []mcpTool {
 					if err != nil {
 						return "", err
 					}
-					return fmt.Sprintf(`{"posted":%s,"answer":%s}`, withTerminalNote(params, posted), answer), nil
+					return withNote(fmt.Sprintf(`{"posted":%s,"answer":%s}`, withTerminalNote(params, posted), answer), note, nil)
 				})
 			},
 		},
@@ -216,6 +219,24 @@ func noticeMCPTools() []mcpTool {
 				return listed, err
 			},
 		},
+		{
+			Name: "notice_takeover",
+			Description: "You go on with the work of an agent that ENDED, in another conversation: ask the user whether you get " +
+				"its open questions, the answers it has not read and its messages, instead of asking them again. The user sees one " +
+				"card that names you both, and decides; nothing is yours before. A message in your mailbox says how it ended. " +
+				"An agent that was resumed gets them by itself: do not call this for your own conversation. " +
+				"Returns {asked, noticeId, title, hint}.",
+			InputSchema: schema(map[string]map[string]any{
+				"id": str("The id of any one question that agent asked (notice_list)."),
+			}, "id"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				id := strArg(a, "id")
+				if id == "" {
+					return "", errors.New("id is required")
+				}
+				return noticeCall(s, a, "notice.takeOver", map[string]any{"id": id})
+			},
+		},
 	}
 }
 
@@ -237,7 +258,7 @@ func allEnded(listed string) bool {
 
 func noticeCall(s *mcpServer, a map[string]any, method string, params map[string]any) (string, error) {
 	return s.withClient(a, func(c *Client) (string, error) {
-		r, err := c.Call(method, params)
+		r, err := callWithPage(c, method, params)
 		if err != nil {
 			return "", errors.New(noticeRefusalText(err))
 		}

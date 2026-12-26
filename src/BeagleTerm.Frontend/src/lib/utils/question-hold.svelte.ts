@@ -1,7 +1,7 @@
 /**
  * A press meant for one question must never answer another.
  *
- * Every place that shows questions one after the other (the queue, the notice column, an agent's carousel, the phone's
+ * Every place that shows questions one after the other (the panel, an agent's pinned notes, the phone's
  * Needs you) puts the next one where the last one was. When this page answered, that is the point. When the question went
  * by itself (answered in another window or on the phone, taken back, asked anew under the same id), the user's Enter, number
  * or tap can be on its way already, and the next question's recommended option is picked for them. So for a moment
@@ -67,6 +67,13 @@ export function createQuestionHold() {
     said = held && say;
   }
 
+  /** The user chose what is on screen now: a press is meant for it, but not the second one of the double click that chose it. */
+  function chosen(): void {
+    changedAt = Date.now();
+    held = false;
+    said = false;
+  }
+
   function blocks(e: Event): boolean {
     const repeats = (e as Partial<KeyboardEvent>).repeat === true;
     if (repeats) return true;
@@ -80,6 +87,7 @@ export function createQuestionHold() {
 
   return {
     replaced,
+    chosen,
     /** For a place that shows one question: called with each one shown. One still waiting was left by the user. */
     shows(now: ShownQuestion | null, waits: (key: string) => boolean): void {
       const before = was;
@@ -94,11 +102,20 @@ export function createQuestionHold() {
     /** Whether a press now may have been meant for the question before. */
     blocks,
     /**
+     * The same for a panel key: only one that acts on the question. Enter on a button that is no option presses that button and
+     * nothing else, so its own click is judged ({@link stopClick}): it may be the one that closes the panel, or leaves a page.
+     */
+    blocksKey(e: KeyboardEvent, action: string, onOption: boolean): boolean {
+      if (!ACTS.has(action)) return false;
+      if (action === 'confirm' && !e.repeat && !onOption && document.activeElement instanceof HTMLButtonElement) return false;
+      return blocks(e);
+    },
+    /**
      * A click on the question's card (mouse, tap, or the keyboard's own on a button): stopped before it reaches anything.
-     * A button that only opens the questions answers none, and is let through.
+     * A button that only opens the questions, or belongs to the page above them, answers none, and is let through.
      */
     stopClick(e: Event): void {
-      if ((e.target as Element | null)?.closest?.('[aria-haspopup="dialog"]')) return;
+      if ((e.target as Element | null)?.closest?.('[aria-haspopup="dialog"], [data-answers-nothing]')) return;
       if (!blocks(e)) return;
       e.preventDefault();
       e.stopPropagation();
@@ -117,4 +134,3 @@ export type QuestionHold = ReturnType<typeof createQuestionHold>;
 
 /** The panel keys that act on the question shown, as opposed to moving, closing or helping. */
 const ACTS = new Set(['pick', 'confirm', 'submit-text', 'dismiss', 'mark-read']);
-export const actsOnQuestion = (type: string): boolean => ACTS.has(type);

@@ -41,6 +41,9 @@ public static class CapabilityIds
     /// <summary>Every project of the host in one answer: what waits, what is under way, what is likely to be done next.</summary>
     public const string ProjectOverview = "projectoverview";
 
+    /// <summary>What the user works towards, and which pieces of work are under it.</summary>
+    public const string ProjectGoals = "projectgoals";
+
     /// <summary>The machines work can run on: what is free, what runs and waits there, and maintenance.</summary>
     public const string MachineOutlook = "machineoutlook";
 
@@ -55,6 +58,9 @@ public static class CapabilityIds
 
     /// <summary>Which Claude account each config folder on the host is signed in to, and Claude Code's own sign-in run there.</summary>
     public const string ClaudeAccounts = "claudeacct";
+
+    /// <summary>What is on the computer to start with: PowerShell versions, WSL distros, SSH hosts, agent CLIs.</summary>
+    public const string Start = "start";
 }
 
 /// <summary>
@@ -116,6 +122,10 @@ public static class GitCapabilityMethods
     public const string HistoryEdit = "git.history.edit";
     /// <summary>Goes back or forward to a version of the draft.</summary>
     public const string HistoryGoTo = "git.history.goto";
+    public const string HistoryApply = "git.history.apply";
+    public const string HistoryGoBack = "git.history.goback";
+    public const string HistoryRestorePoints = "git.history.restorepoints";
+    public const string HistoryForget = "git.history.forget";
     public const string ConflictFile = "git.conflictFile";
     public const string Merge = "git.merge";
     public const string MergeAbort = "git.merge.abort";

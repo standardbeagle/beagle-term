@@ -425,11 +425,17 @@ public sealed partial class SessionServer
         var processes = _processHandler.HandoverCandidates();
         var sessions = _sessionHandler.HandoverCandidates();
         if (HandoverPreflight(processes, sessions) is { } why) return Shutdown.LiveUpgradeReadiness.Unavailable(why);
-        var moving = new HashSet<string>(processes.Select(p => p.Id), StringComparer.Ordinal);
-        // A pipes process the PTY host runs moves too, to a successor of this build (which adopts them).
-        foreach (var p in _processHandler.PipeHandoverCandidates()) moving.Add(p.Id);
+        var moving = ReadinessMoving();
         var shells = _sessionManagers.Values.Count(sm => sm.ConnectionKind != BeagleTerm.Sessions.ConnectionKind.PsRemote);
         return new Shutdown.LiveUpgradeReadiness(true, null, moving, shells) { NotSaved = NotSavedForUpgrade() };
+    }
+
+    private HashSet<string> ReadinessMoving()
+    {
+        var moving = _processHandler.HandoverCandidates().Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+        // A pipes process the PTY host runs moves too, to a successor of this build (which adopts them).
+        foreach (var p in _processHandler.PipeHandoverCandidates()) moving.Add(p.Id);
+        return moving;
     }
 
     /// <summary>Why the terminals cannot be handed over, or null when they can.</summary>
@@ -453,7 +459,11 @@ public sealed partial class SessionServer
             var first = connections[0];
             return $"{first.Kind} {Short(first.Id)} was started outside the PTY host (BEAGLE_PTY_HOST), so it cannot outlive this session server";
         }
-        if (!UnixHandles.HasPidfd()) return "this kernel has no pidfd (Linux 5.3+ is needed)";
+        var (own, error) = OpenPidfd(Environment.ProcessId);
+        if (own < 0)
+            return error is UnixHandles.EMfile or UnixHandles.ENfile or UnixHandles.ENoMem
+                ? NoHandleException.Words(error) : "this kernel has no pidfd (Linux 5.3+ is needed)";
+        UnixHandles.close(own);
         if (!PortaPoller.IsBound) return "this build cannot bind the PTY poller";
         foreach (var c in connections)
             if (!CanHandOver(c.Connection)) return $"{c.Kind} {Short(c.Id)} cannot be read without blocking";
@@ -481,7 +491,7 @@ public sealed partial class SessionServer
     {
         var processes = _processHandler.HandoverCandidates();
         var sessions = _sessionHandler.HandoverCandidates();
-        if (HandoverPreflight(processes, sessions) is { } why) return new UpgradeOutcome(false, "preflight", why);
+        if (HandoverPreflight(processes, sessions) is { } why) return new UpgradeOutcome(false, StageOf(why), why);
 
         var hostWire = UsesHostWire(processes, sessions);
         var format = hostWire ? HandoverManifest.HostFormat : HandoverManifest.Format;
@@ -515,6 +525,10 @@ public sealed partial class SessionServer
             {
                 return new UpgradeOutcome(false, "preflight", "nothing on this platform can carry a handover without the PTY host");
             }
+
+            // While everything runs and nobody waits: what this upgrade ends has its screen on disk. Saved again below, in the short time
+            // there is then, is only what printed since.
+            await SaveBeforeUpdateAsync(ReadinessMoving(), ct).ConfigureAwait(false);
 
             int adopterPid;
             try { adopterPid = startAdopter(adoptArg); }
@@ -594,7 +608,7 @@ public sealed partial class SessionServer
             // A terminal started while the successor did moves too.
             processes = _processHandler.HandoverCandidates();
             sessions = _sessionHandler.HandoverCandidates();
-            if (HandoverPreflight(processes, sessions) is { } changed) return new UpgradeOutcome(false, "preflight", changed);
+            if (HandoverPreflight(processes, sessions) is { } changed) return new UpgradeOutcome(false, StageOf(changed), changed);
             if (UsesHostWire(processes, sessions) != hostWire) return new UpgradeOutcome(false, "preflight", "the terminals changed while the new session server started");
 
             // Pipes processes in the PTY host go only to a successor that says it adopts them; otherwise they stay
@@ -644,7 +658,7 @@ public sealed partial class SessionServer
                 {
                     Id = s.Id, Name = s.Name, Command = s.Command, Cwd = s.Cwd, Pid = s.Pid,
                     MasterFd = master, Pidfd = pidfd, Cols = cols, Rows = rows,
-                    Screen = s.SnapshotForHandover(), ExitCode = s.CollectedExitCode, Host = host, WindowHeld = s.IsWindowHeld,
+                    Screen = s.SnapshotForHandover(), ExitCode = s.ExitCodeToHand(nobodyToAsk: host is null && pidfd < 0), Host = host, WindowHeld = s.IsWindowHeld,
                 });
             }
             var handedPipes = new List<HandedProcess>();
@@ -667,6 +681,7 @@ public sealed partial class SessionServer
                 FdCount = fds.Count,
                 Pipes = handedPipes.Count > 0 ? handedPipes : null,
                 Surfaces = surfaces.Count > 0 ? surfaces : null,
+                SurfaceWindow = _surfaceHandler.Store.HasWindow,
                 AnswersOnDisk = true,
                 Starts = _processHandler.TileStarts.Export() is { Count: > 0 } starts ? starts : null,
             };
@@ -751,6 +766,7 @@ public sealed partial class SessionServer
                 // What this upgrade ends would be gone without a trace: it does not go on, and is tried again later (RefusedOverSave).
                 if (LiveUpgradeFaults.Is("donor-record-not-saved")) notSaved = Shutdown.ShutdownLedger.NotSavedWords;
                 if (notSaved is not null) throw new IOException(notSaved);
+                KeepWhatIsCutOff(moved);
 
                 // The successor reads the file next and writes it from here on, unless this fails.
                 notSaved = BacklogNotSaved;
@@ -842,6 +858,11 @@ public sealed partial class SessionServer
         {
             return await endForStop().ConfigureAwait(false);
         }
+        catch (NoHandleException ex)
+        {
+            ServerLog.Log($"live-upgrade: called off: {ex.Message}");
+            return new UpgradeOutcome(false, HandlesStage, ex.Message);
+        }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             ServerLog.Log($"live-upgrade: handover failed: {ex.GetType().Name}: {ex.Message}");
@@ -912,9 +933,13 @@ public sealed partial class SessionServer
     /// Adds a terminal's master and pidfd to the descriptor list and returns their indexes. A pidfd for
     /// a child this daemon spawned is opened now, while it is still the parent (so the pid is the child's);
     /// one that already exited gets -1. An adopted terminal passes on the pidfd it was given.
+    /// Only "no such process" says that it exited, or EINVAL where an older kernel still has the pid as that of a group. Any other
+    /// failure (too many open files) says nothing of the program: it may run, and the successor would report it as ended. So that
+    /// calls the upgrade off.
     /// </summary>
+    /// <exception cref="NoHandleException">The program may run and has no pidfd.</exception>
     [SupportedOSPlatform("linux")]
-    private static (int Master, int Pidfd) HandleIndexes(Porta.Pty.IPtyConnection connection, List<int> fds, List<int> temporary)
+    private (int Master, int Pidfd) HandleIndexes(Porta.Pty.IPtyConnection connection, List<int> fds, List<int> temporary)
     {
         int raw;
         int pidfd;
@@ -927,7 +952,7 @@ public sealed partial class SessionServer
         {
             raw = -1;
             PortaDescriptor.Of(connection)!.With(fd => { raw = fd; return true; });
-            pidfd = connection.HasExited ? -1 : UnixHandles.PidfdOpen(connection.Pid);
+            pidfd = connection.HasExited ? -1 : Open(connection.Pid);
             if (pidfd >= 0) temporary.Add(pidfd);
         }
         fds.Add(raw);
@@ -935,6 +960,37 @@ public sealed partial class SessionServer
         if (pidfd < 0) return (master, -1);
         fds.Add(pidfd);
         return (master, fds.Count - 1);
+
+        int Open(int pid)
+        {
+            var (fd, error) = OpenPidfd(pid);
+            return fd >= 0 || error is UnixHandles.ESrch or UnixHandles.EInval ? fd : throw new NoHandleException(error);
+        }
+    }
+
+    [SupportedOSPlatform("linux")]
+    private (int Fd, int Error) OpenPidfd(int pid)
+    {
+        if (OpenPidfdForTests is { } open) return open(pid);
+        var fd = UnixHandles.PidfdOpen(pid);
+        return (fd, fd < 0 ? UnixHandles.LastError : 0);
+    }
+
+    /// <summary>The stage of a refusal by <see cref="HandoverPreflight"/>: a shortage may pass, the rest does not.</summary>
+    private static string StageOf(string why) => why is NoHandleException.TooManyFiles or NoHandleException.TooLittleMemory ? HandlesStage : "preflight";
+
+    /// <summary>The system gave no handle for a program that may still run (<see cref="HandleIndexes"/>). The message is for the user.</summary>
+    private sealed class NoHandleException(int error) : Exception(Words(error))
+    {
+        internal const string TooManyFiles = "too many files are open to hand the running programs over";
+        internal const string TooLittleMemory = "there is too little memory to hand the running programs over";
+
+        internal static string Words(int error) => error switch
+        {
+            UnixHandles.EMfile or UnixHandles.ENfile => TooManyFiles,
+            UnixHandles.ENoMem => TooLittleMemory,
+            _ => $"the system gave no handle for a running program (error {error})",
+        };
     }
 
     /// <summary>
@@ -1126,6 +1182,7 @@ public sealed partial class SessionServer
         _projectWorkHandler.Host.Sightings.Reload();
         if (!manifest.AnswersOnDisk)
             _surfaceHandler.Store.ForgetSaved(manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id));
+        if (manifest.SurfaceWindow) _surfaceHandler.Store.ExpectWindow();
         foreach (var owner in manifest.Surfaces ?? []) _surfaceHandler.Store.ImportOwner(owner);
         _processHandler.TileStarts.Import(manifest.Starts);
         _processHandler.TileStarts.Load();

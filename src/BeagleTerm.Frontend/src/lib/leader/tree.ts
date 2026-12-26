@@ -157,7 +157,6 @@ export const LEADER_GROUPS: readonly LeaderGroupSpec[] = [
       { id: 'app:report', label: 'Report a problem', mnemonic: 'r', seed: 2 },
       { id: 'app:feedback', label: 'Send feedback', mnemonic: 'fb', seed: 2 },
       { id: 'app:docs', label: 'Online docs', detail: 'Opens in your browser', mnemonic: 'do', seed: 3 },
-      { id: 'assist:tour', label: 'PowerShell tour', mnemonic: 't', seed: 1 },
       { id: 'app:reload', label: 'Reload window', mnemonic: 'lw', seed: 5 },
       { id: 'app:exit', label: 'Exit', detail: 'Close the window; sessions keep running', mnemonic: 'xq', seed: 3 },
       { id: 'app:close-all', label: 'Close all', detail: 'Stop everything, the local daemon too (asks first)', mnemonic: 'ca', seed: 1, confirm: true },

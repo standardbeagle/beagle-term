@@ -1,17 +1,17 @@
-// A notice in "Needs you" with a button that opens a file, and a reply box: an agent, a timer or a script says something is
-// wrong and goes on or ends (PostStore.Hears, TakesAnswer, PosterGone; PostRpcHandler.AnswerAsync; InboxRule). The user reads
-// it, and may reply.
+// A notice in the Inbox with a button that opens a file, and a reply box: an agent, a timer or a script says something is
+// wrong, asks nothing (so it is to review, not under Needs you), and goes on or ends (PostStore.Hears, TakesAnswer, PosterGone;
+// PostRpcHandler.AnswerAsync; InboxRule). The user reads it, and may reply.
 //
 // The protection: one rule says whether anybody hears a reply (the poster runs, or was an agent that can be resumed), and both
-// the box and the answer ask it. When nobody does, the box goes, in every window at once; a notice the user has read leaves
-// "Needs you", and one they have not read stays until they have, for its button still opens the file. A daemon that has only
+// the box and the answer ask it. When nobody does, the box goes, in every window at once; a notice the user has read is
+// closed, and one they have not read stays until they have, for its button still opens the file. A daemon that has only
 // just started, and may still take the terminal over, decides none of this: the box stays, and a reply is refused as too early.
 //
 // Safety:
 // - `a-box-has-a-hearer`: a reply box is shown only while a reply reaches somebody. Without the rule in the offer
-//   (unprotected/reply-has-a-hearer.kdl, the code before this) statewalk check finds: ends.
+//   (variant `unprotected`, the code before this) statewalk check finds: ends.
 // - `a-read-notice-nobody-hears-has-left`: once its poster is gone for good, a notice the user has read, or replied to, does not
-//   go on asking. Resolving it only when the poster ends (unprotected/reply-has-a-hearer-read-later.kdl) finds: ends, readLate.
+//   go on asking. Resolving it only when the poster ends (variant `read-later`) finds: ends, readLate.
 //
 // Driven (tests/Statewalk/Driver/Follow/ReplyHearerDriver.cs): notice.post {actions: open-file} from a terminal; post.read and
 // post.answer {text} from the window; the terminal's program ends, or its daemon dies and another starts over the files.
@@ -56,9 +56,9 @@ machine "Poster" {
 }
 
 machine "Notice" {
-    state "Unread" initial=#true terminal=#true observe="open in Needs you, not read"
-    state "Read" terminal=#true observe="open in Needs you, read"
-    state "Closed" terminal=#true observe="it has left Needs you"
+    state "Unread" initial=#true terminal=#true observe="open in the Inbox, not read"
+    state "Read" terminal=#true observe="open in the Inbox, read"
+    state "Closed" terminal=#true observe="closed: it asks for nothing any more"
     instance "n"
 
     action "read" environment=#true description="post.read while somebody hears a reply, or may" {
@@ -106,3 +106,15 @@ machine "Reply" {
 
 invariant "a-box-has-a-hearer" "not (b is Shown and p is Ended)"
 invariant "a-read-notice-nobody-hears-has-left" "not (n is Read and p is Ended)"
+
+variant "unprotected" expect="a-box-has-a-hearer a-read-notice-nobody-hears-has-left" description="the box asks only whether the notice came from a terminal, and an ended one's notice with a file stays open" {
+    remove "Poster.ends" "effect" machine="Notice" from="Read"
+    remove "Poster.ends" "effect" machine="Box" from="Shown"
+    remove "Poster.notThere" "effect" machine="Notice" from="Read"
+    remove "Poster.notThere" "effect" machine="Box" from="Shown"
+    change "Notice.readLate" "move" from="Unread" to="Read"
+}
+
+variant "read-later" expect="a-read-notice-nobody-hears-has-left" description="a notice read after its poster ended is left open" {
+    change "Notice.readLate" "move" from="Unread" to="Read"
+}

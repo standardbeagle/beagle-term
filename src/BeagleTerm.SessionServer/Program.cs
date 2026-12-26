@@ -29,6 +29,7 @@ return mode switch
     Mode.TcpRelay => await RunTcpRelayAsync(args),
     Mode.Run => await RunScriptAsync(args),
     Mode.PsHost => await RunPsHostAsync(args),
+    Mode.RemoteHost => await RunRemoteHostAsync(args),
     Mode.Version => RunVersion(),
     Mode.HashDir => RunHashDir(args),
     Mode.WritePsBash => RunWritePsBash(args),
@@ -52,6 +53,7 @@ static Mode ParseMode(string[] args)
         BeagleTerm.Utilities.TcpRelayHandshake.Mode => Mode.TcpRelay,
         "--run" => Mode.Run,
         BeagleTerm.SessionServer.RunspaceHost.RunspaceHostProtocol.Mode => Mode.PsHost,
+        BeagleTerm.SessionServer.RemoteTerminals.RemoteHolderMain.Mode => Mode.RemoteHost,
         "--version" or "-v" => Mode.Version,
         "--hash-dir" => Mode.HashDir,
         "--write-psbash" => Mode.WritePsBash,
@@ -216,6 +218,18 @@ static Task<int> RunPsHostAsync(string[] args)
     return BeagleTerm.SessionServer.RunspaceHost.RunspaceHostMain.RunAsync(args);
 }
 
+/// <summary>
+/// <c>--remote-host</c>: holds the terminals of one PowerShell remoting connection, so that they outlive the daemon that opened
+/// them. Set up as a runspace host is; the rest is <see cref="BeagleTerm.SessionServer.RemoteTerminals.RemoteHolderMain"/>.
+/// </summary>
+static Task<int> RunRemoteHostAsync(string[] args)
+{
+    ConfigurePowerShellSdk();
+    RuntimeTempAdoption.AtStartup(PathSettings.Current);
+    DaemonLaunchEnvironment.RemoveFromProcess();
+    return BeagleTerm.SessionServer.RemoteTerminals.RemoteHolderMain.RunAsync(args);
+}
+
 // The PTY host (docs/design/live-upgrade.md §10): where this daemon's terminals live, so they outlive it. What a
 // crashed predecessor left there is taken over once this daemon has its socket (SessionServer.RecoverFromCrashAsync).
 static void ConfigurePtyHost() =>
@@ -316,6 +330,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     BeagleTerm.SessionServer.HubGuard.HubStepGuard.ShimRoot = BeagleTermPaths.DataDirectory;
     // This host's smart cd, as RunLocalAsync has it: without it cd and z on a WSL or SSH host are the plain cd.
     BeagleTerm.SessionServer.SmartCd.SmartCdEngine.StartForDaemon();
+    BeagleTerm.SessionServer.PromptTable.StartForDaemon();
     SessionServer server;
     BeagleTerm.Store.StoreRecovery? recovered;
     try
@@ -389,6 +404,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     // The add-ons this host's addons.kdl declares (docs/features/addons.md): after a live upgrade's terminals are taken,
     // so one still running is taken back rather than started a second time.
     server.StartAddons();
+    server.SayWhenTerminalsWontSurvive();
     server.ReportReplacedDesktops(recovered);
     server.KeepDesktopCopies(DesktopStoreStart.DefaultPath);
 
@@ -581,6 +597,7 @@ static async Task<int> RunLocalAsync(string[] args)
     if (port == 0) BeagleTerm.SessionServer.HubGuard.HubStepGuard.ShimRoot = BeagleTermPaths.DataDirectory;
     // The smart cd's record and zoxide link: a real daemon's only, so no test writes the user's history.
     if (port == 0) BeagleTerm.SessionServer.SmartCd.SmartCdEngine.StartForDaemon();
+    if (port == 0) BeagleTerm.SessionServer.PromptTable.StartForDaemon();
     SessionServer server;
     BeagleTerm.Store.StoreRecovery? recovered = null;
     try
@@ -693,10 +710,12 @@ static async Task<int> RunLocalAsync(string[] args)
     // The add-ons this host's addons.kdl declares (docs/features/addons.md): after a live upgrade's terminals are taken,
     // so one still running is taken back rather than started a second time.
     server.StartAddons();
+    server.SayWhenTerminalsWontSurvive();
     if (port == 0)
     {
         server.ReportReplacedDesktops(recovered);
         server.KeepDesktopCopies(DesktopStoreStart.DefaultPath);
+        server.ReportDataFolderPlace(DesktopStoreStart.DefaultPath);
     }
 
     Console.Error.WriteLine(
@@ -1002,6 +1021,7 @@ static void WarmPowerShellInBackground(bool runspaceHosts = false)
             // probe keeps running past this and applies its answer whenever it lands.
             shellEnvironment.Wait(TimeSpan.FromSeconds(15));
 
+            BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher.PruneFormerCopies();
             if (runspaceHosts && BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher.Current is { } launcher)
             {
                 // Sessions run in host processes: what is worth paying ahead here is the copy they
@@ -1057,6 +1077,7 @@ static void WarmPowerShellInBackground(bool runspaceHosts = false)
 enum Mode
 {
     PsHost,
+    RemoteHost,
     WritePsBash,
     Upgrade,
     Paths,

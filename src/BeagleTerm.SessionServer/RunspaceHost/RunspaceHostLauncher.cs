@@ -17,14 +17,14 @@ internal sealed class RunspaceHostLauncher
     internal const string MaxEnvVar = "BEAGLE_PS_HOST_MAX";
     internal const string MemoryEnvVar = "BEAGLE_PS_HOST_MEMORY_MB";
     internal const string OrphanEnvVar = "BEAGLE_PS_HOST_ORPHAN_SECONDS";
-    internal const string HostDirName = "pshost";
+    internal const string HostDirName = BeagleTermPaths.RunspaceHostFolderName;
     internal const string InUsePrefix = ".inuse-";
     internal const int DefaultMaxHosts = 32;
     internal const int DefaultMemoryMb = 2048;
 
     /// <summary>What is not copied: payloads for other machines, the PTY host, the GUI's web root, older copies.</summary>
     internal static readonly string[] ExcludedTopDirs =
-        ["linux-x64", "linux-x64-fd", "session-server", "ptyhost", HostDirName, "wwwroot", "agent-plugin", "publish"];
+        ["linux-x64", "linux-x64-fd", "session-server", "ptyhost", "tbl", HostDirName, "wwwroot", "agent-plugin", "publish"];
 
     /// <summary>How long a started host may take to accept its pipe, and to say welcome (it builds its runspace first).</summary>
     internal static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(20);
@@ -69,7 +69,12 @@ internal sealed class RunspaceHostLauncher
             "on" or "1" or "true" or "yes" => true,
             _ => defaultOn,
         };
-        if (!on) return null;
+        return on ? Read() : null;
+    }
+
+    /// <summary>The options as the environment sets them, whether or not PowerShell sessions run in hosts: remote terminals always do.</summary>
+    internal static Options Read()
+    {
         static int Int(string name, int fallback, int min) =>
             int.TryParse(Environment.GetEnvironmentVariable(name), out var v) && v >= min ? v : fallback;
         return new Options(
@@ -77,8 +82,20 @@ internal sealed class RunspaceHostLauncher
             Int(MemoryEnvVar, DefaultMemoryMb, 256),
             Int(OrphanEnvVar, (int)RunspaceHostMain.DefaultOrphanTimeout.TotalSeconds, 5),
             AppContext.BaseDirectory,
-            Path.Combine(BeagleTermPaths.DataDirectory, HostDirName),
+            Path.Combine(BeagleTermPaths.ProgramCopiesDirectoryFor(BeagleTermPaths.InstanceName, PathSettings.Current), HostDirName),
             []);
+    }
+
+    /// <summary>
+    /// Clears the folder the copies were in before <see cref="BeagleTermPaths.ProgramCopiesDirectoryFor(string?, PathSettings)"/>.
+    /// Whether or not runspace hosts are on now: they may have been.
+    /// </summary>
+    internal static void PruneFormerCopies()
+    {
+        var former = Path.Combine(BeagleTermPaths.DataDirectory, HostDirName);
+        var now = Path.Combine(BeagleTermPaths.ProgramCopiesDirectoryFor(BeagleTermPaths.InstanceName, PathSettings.Current), HostDirName);
+        if (string.Equals(former, now, StringComparison.OrdinalIgnoreCase)) return;
+        PruneCopies(new Options(0, 0, 0, "", former, []));
     }
 
     /// <summary>Hosts this launcher started that are still live (spares included).</summary>
@@ -166,6 +183,24 @@ internal sealed class RunspaceHostLauncher
 
     private Process Start(string dir, string pipe, string sessionId, string hostId, SpareHostSpec spec, UserShellEnvironment.Snapshot? shell)
     {
+        var argv = new List<string>(Program(dir))
+        {
+            RunspaceHostProtocol.Mode, "--pipe", pipe, "--session-id", sessionId,
+            "--orphan-seconds", Settings.OrphanSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        };
+        argv.AddRange(Settings.ExtraArgs);
+        return StartProcess(Settings, argv, $"pshost-{hostId}.log", env =>
+        {
+            env[RunspaceHostMain.DefaultRcEnvVar] = spec.DefaultPsBashRc is { } rc ? Convert.ToBase64String(Encoding.UTF8.GetBytes(rc)) : null;
+            env[RunspaceHostMain.ShellEnvVar] = RunspaceHostMain.WriteShellSnapshot(shell);
+            if (spec.Environment is { } extra)
+                foreach (var (k, v) in extra) env[k] = v;
+        });
+    }
+
+    /// <summary>Starts a host process that outlives this one: no window, no console of ours, its own log under the copies' folder.</summary>
+    internal static Process StartProcess(Options settings, List<string> argv, string logName, Action<IDictionary<string, string?>>? more = null)
+    {
         var psi = new ProcessStartInfo
         {
             UseShellExecute = false,
@@ -181,12 +216,6 @@ internal sealed class RunspaceHostLauncher
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        var argv = new List<string>(Program(dir))
-        {
-            RunspaceHostProtocol.Mode, "--pipe", pipe, "--session-id", sessionId,
-            "--orphan-seconds", Settings.OrphanSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture),
-        };
-        argv.AddRange(Settings.ExtraArgs);
         if (OperatingSystem.IsLinux() && CommandTerminal.SetsidPath is { } setsid)
         {
             // Its own session: a signal to the daemon's process group must not reach a runspace.
@@ -201,21 +230,18 @@ internal sealed class RunspaceHostLauncher
 
         var env = psi.Environment;
         // The managed heap is bounded per session: a runaway session fails in its own process.
-        env["DOTNET_GCHeapHardLimit"] = ((long)Settings.MemoryMb * 1024 * 1024).ToString("X");
+        env["DOTNET_GCHeapHardLimit"] = ((long)settings.MemoryMb * 1024 * 1024).ToString("X");
         // One heap, not one per core: a host is one session, and server GC would multiply its footprint.
         env["DOTNET_gcServer"] = "0";
-        Directory.CreateDirectory(Settings.LogDir);
-        env[ServerLog.PathOverrideEnvVar] = Path.Combine(Settings.LogDir, $"pshost-{hostId}.log");
-        env[RunspaceHostMain.DefaultRcEnvVar] = spec.DefaultPsBashRc is { } rc ? Convert.ToBase64String(Encoding.UTF8.GetBytes(rc)) : null;
-        env[RunspaceHostMain.ShellEnvVar] = RunspaceHostMain.WriteShellSnapshot(shell);
-        if (spec.Environment is { } extra)
-            foreach (var (k, v) in extra) env[k] = v;
+        Directory.CreateDirectory(settings.LogDir);
+        env[ServerLog.PathOverrideEnvVar] = Path.Combine(settings.LogDir, logName);
+        more?.Invoke(env);
         GlobalizationFallback.ApplyTo(env);
         // Its runtime endpoints in the private runtime temp directory, not the shared $TMPDIR; it gives the
         // session the user's TMPDIR back at startup (RuntimeTempAdoption).
         RuntimeTempDirectory.ApplyTo(env, PathSettings.Current);
 
-        var process = System.Diagnostics.Process.Start(psi) ?? throw new InvalidOperationException("the runspace host did not start");
+        var process = System.Diagnostics.Process.Start(psi) ?? throw new InvalidOperationException("the host process did not start");
         try { process.StandardInput.Close(); process.StandardOutput.Close(); process.StandardError.Close(); } catch { }
         return process;
     }

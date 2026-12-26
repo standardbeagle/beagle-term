@@ -16,10 +16,11 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
+import { goneFromPanel, pickOption, pressesCount, showQuestion } from '../fixtures/questions';
 
 const active = '.desktop-content:not(.hidden)';
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
-const queue = (page: Page) => page.getByTestId('question-queue');
+const queue = (page: Page) => page.getByTestId('notice-column');
 const card = (page: Page) => queue(page).locator('[data-testid="post-card"]');
 
 /** The text of every terminal on the active desktop. */
@@ -76,17 +77,6 @@ async function startAgent(page: Page, option: string, conversation: string): Pro
   await expect.poll(() => processTabs(page).count(), { timeout: 30_000 }).toBeGreaterThan(before);
 }
 
-/** Opens the queue on the question titled `title`; another spec's may be waiting before it. */
-async function showQuestion(page: Page, title: string): Promise<void> {
-  await expect(page.getByTestId('questions-pill')).toBeVisible({ timeout: 30_000 });
-  if (!(await queue(page).isVisible())) await page.getByTestId('questions-queue-open').click();
-  await expect(queue(page)).toBeVisible();
-  for (let i = 0; i < 12 && !(await queue(page).innerText()).includes(title); i++) {
-    await queue(page).getByTestId('question-queue-next').click();
-  }
-  await expect(card(page)).toContainText(title, { timeout: 15_000 });
-}
-
 /** An agent asks, its program ends with its terminal, and the card says the answer is kept. */
 async function askAndEnd(page: Page, conversation: string, title: string, route: 'round' | 'notice'): Promise<void> {
   for (const left of ['end', 'summary.txt']) rmSync(join(dir, left), { force: true });
@@ -109,12 +99,6 @@ async function askAndEnd(page: Page, conversation: string, title: string, route:
   await expect(card(page)).toContainText(title);
 }
 
-async function closeQueue(page: Page, title: string): Promise<void> {
-  await expect(queue(page).filter({ hasText: title }), 'the question is still asked').toHaveCount(0, { timeout: 15_000 });
-  if (await queue(page).isVisible()) await page.keyboard.press('Escape');
-  await expect(queue(page)).toBeHidden({ timeout: 10_000 });
-}
-
 // How it was asked must not matter: only a title and choices (a protocol round), or with a summary (a notice).
 for (const route of ['round', 'notice'] as const) {
   test(`an answer given after the agent ended reaches the terminal that resumes its conversation, once (${route})`, async ({ page }) => {
@@ -125,10 +109,10 @@ for (const route of ['round', 'notice'] as const) {
     await askAndEnd(page, conversation, title, route);
 
     // A round has a form of its own on the card.
-    if (route === 'round') await card(page).locator('[data-testid="post-round-option"][data-option="ship"]').click({ timeout: 15_000 });
-    else await card(page).getByRole('button', { name: /Ship it/ }).first().click({ timeout: 15_000 });
+    if (route === 'round') await pickOption(card(page).locator('[data-testid="post-round-option"][data-option="ship"]'));
+    else await pickOption(card(page).getByRole('button', { name: /Ship it/ }).first());
     await card(page).getByTestId(route === 'round' ? 'post-round-send' : 'post-send').click({ timeout: 15_000 });
-    await closeQueue(page, title);
+    await goneFromPanel(page, title, 'the question is still asked');
 
     await startAgent(page, '--resume', conversation);
     await expect.poll(() => screens(page), { timeout: 60_000, message: 'the resumed agent never heard the answer' }).toContain('heard ship');
@@ -144,8 +128,9 @@ test('a question dismissed after its agent ended is gone, and the resumed agent 
   const title = `Drop build ${conversation.slice(0, 6)}?`;
   await askAndEnd(page, conversation, title, 'round');
 
+  await pressesCount(page);
   await card(page).getByRole('button', { name: 'Dismiss', exact: true }).click();
-  await closeQueue(page, title);
+  await goneFromPanel(page, title, 'the question is still asked');
 
   await startAgent(page, '--resume', conversation);
   await expect.poll(() => screens(page), { timeout: 60_000, message: 'the resumed agent was not told' }).toContain('told dismissed');

@@ -75,3 +75,17 @@ machine "Wait" {
 }
 
 invariant "acknowledged-is-not-offered" "not (w is Stale)"
+
+variant "unprotected" expect="acknowledged-is-not-offered" description="no lock: an acknowledgement lands while the wait has read the row and not queued it" {
+    remove "Ack.Blocked"
+    remove "Ack.ackSent" "requires" from="w in (Unsent, Answered)"
+    remove "Ack.ackBlocked"
+    remove "Wait.waitAnswersThenAck"
+    add "Wait" {
+        action "waitAnswersStale" environment=#true description="it queues the answer it read and replies with it, acknowledged or not" {
+            move from="Reading" to="Stale"
+            roles "daemon"
+            requires "k is Answered" bound=#true
+        }
+    }
+}

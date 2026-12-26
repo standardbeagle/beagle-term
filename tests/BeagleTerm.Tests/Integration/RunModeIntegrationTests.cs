@@ -178,6 +178,23 @@ public class RunModeIntegrationTests
     }
 
     [Fact]
+    public async Task RunMode_AScriptKnowsItsOwnFolder_AndFindsTheFileBesideIt()
+    {
+        using var dir = TestTempDir.Create("run mode");
+        var script = dir.File("it's Andy\u2019s.ps1");
+        File.WriteAllText(dir.File("beside.ps1"), "'BESIDE:' + (20 + 22)");
+        File.WriteAllText(script, "'ROOT:' + $PSScriptRoot\n'FILE:' + (Split-Path -Leaf $PSCommandPath)\n. (Join-Path $PSScriptRoot 'beside.ps1')\n");
+
+        var (lines, exitCode, _) = await RunSessionServerAsync(script);
+
+        var output = lines.Where(l => l.GetProperty("type").GetString() == "output").Select(l => l.GetProperty("content").GetString()).ToList();
+        Assert.Contains("ROOT:" + Path.GetDirectoryName(script), output);
+        Assert.Contains("FILE:" + Path.GetFileName(script), output);
+        Assert.Contains("BESIDE:42", output);
+        Assert.Equal(0, exitCode);
+    }
+
+    [Fact]
     public async Task RunMode_NonexistentScript_ReturnsExitCode2()
     {
         var scriptPath = "/nonexistent/path/to/script.ps1";

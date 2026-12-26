@@ -5,7 +5,7 @@
 //
 // Safety: a line taken back is never sent (`a-line-taken-back-does-not-run`). The key takes the line back in the window,
 // and the dispatch looks before it claims and again before it sends. The unprotected variant
-// (unprotected/ctrl-c-before-sent.kdl) is the old rule, the key finds nothing running and does nothing: statewalk check
+// (variant `unprotected`) is the old rule, the key finds nothing running and does nothing: statewalk check
 // finds the command running in full after the user pressed Ctrl+C.
 //
 // The row the daemon accepted is taken back too, so its owner does not start it after a reload; without a link that waits
@@ -88,3 +88,8 @@ machine "Key" {
 }
 
 invariant "a-line-taken-back-does-not-run" "not (k is Pressed and l is Sent)"
+
+variant "unprotected" expect="a-line-taken-back-does-not-run" description="with nothing running, Ctrl+C does nothing" {
+    remove "Key.pressWhileAccepting" "effect" instance="l" from="Accepting"
+    remove "Key.pressWhileClaiming" "effect" instance="l" from="Claiming"
+}

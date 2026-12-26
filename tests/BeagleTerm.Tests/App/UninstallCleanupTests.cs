@@ -28,7 +28,7 @@ public sealed class UninstallCleanupTests
         Action<Action<string>>? prune = null) => new(
             StopDaemons: daemons ?? (_ => { r.Add("daemons"); return [new("/run/beagle-term", 101, true), new("/run/beagle-term-e2e", 202, false)]; }),
             StopStrays: strays ?? (_ => { r.Add("strays"); return ["BeagleTerm.PtyHost pid 303 (/x/ptyhost/BeagleTerm.PtyHost.exe)"]; }),
-            PruneServerImages: prune ?? (_ => r.Add("prune")),
+            PruneCopies: prune ?? (_ => r.Add("prune")),
             KeptUserData: Kept);
 
     [Fact]
@@ -117,8 +117,11 @@ public sealed class UninstallCleanupTests
         var steps = UninstallCleanup.ForThisUser();
 
         Assert.Contains(steps.KeptUserData, k => string.Equals(k, BeagleTermPaths.DataDirectoryFor(null), StringComparison.OrdinalIgnoreCase));
-        // The images live under the data root that is kept; the prune step is what removes them.
-        Assert.True(UninstallCleanup.IsUnder(BeagleTermPaths.ServerImageDirectory, BeagleTermPaths.DataDirectoryFor(null)));
+        // Wherever the daemon's image is now or was before, the roots the uninstall searches cover it.
+        var roots = BeagleTermPaths.ProgramCopyRoots(PathSettings.Current, OperatingSystem.IsWindows(),
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+        Assert.All(new[] { BeagleTermPaths.ServerImageDirectory, BeagleTermPaths.FormerServerImageDirectory, BeagleTermPaths.PromptTableDirectory },
+            images => Assert.Contains(roots, root => UninstallCleanup.IsUnder(images, root)));
     }
 
     [Theory]
@@ -132,30 +135,92 @@ public sealed class UninstallCleanupTests
     public void IsUnder_IsCaseAndSeparatorBlind_AndRespectsBoundaries(string path, string root, bool expected)
         => Assert.Equal(expected, UninstallCleanup.IsUnder(path, root));
 
+    /// <summary>The cleanup's own deletions, over the folders as they are on Windows: only the program copies go, of every instance.</summary>
     [Fact]
-    public void PruneServerImages_RemovesEveryImage_AndTheEmptyRoot()
+    public void Uninstall_LeavesEveryFileOfTheUsers_InBothDataFolders()
     {
         using var tmp = TestTempDir.Create("uninstall");
-        var root = tmp.File("server-images");
-        foreach (var image in new[] { "aaaa1111", "bbbb2222" })
+        string Write(string relative)
         {
-            Directory.CreateDirectory(Path.Combine(root, image));
-            File.WriteAllText(Path.Combine(root, image, "BeagleTerm.SessionServer.dll"), "daemon");
+            var path = tmp.File(relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, relative);
+            return path;
         }
-        var log = new List<string>();
+        var local = "AppData/Local/beagle-term";
+        var data = ".config/beagleterm";
+        string[] users =
+        [
+            .. new[] { local, data }.SelectMany(root => new[]
+            {
+                Write($"{root}/sessions.db"), Write($"{root}/desktops.db"), Write($"{root}/transcripts/pipes/a.jsonl"),
+                Write($"{root}/secrets/vault"), Write($"{root}/instances/dev/sessions.db"),
+            }),
+            Write($"{local}/crash-1.log"), Write($"{data}/ptyhost/ptyhost.log"), Write($"{data}/instances/dev/ptyhost/ptyhost.lock"),
+            Write($"{data}/ptyhost/mine/notes.txt"),
+        ];
+        foreach (var root in new[] { $"{local}/programs", $"{local}/programs/instances/dev", data, $"{data}/instances/dev" })
+        {
+            Write($"{root}/server-images/aaaa1111/BeagleTerm.SessionServer.dll");
+            Write($"{root}/ptyhost/bbbb2222/BeagleTerm.PtyHost.dll");
+            Write($"{root}/pshost/cccc3333/BeagleTerm.SessionServer.dll");
+            Write($"{root}/tbl/dddd4444/BeagleTerm.Tbl.dll");
+        }
 
-        UninstallCleanup.PruneServerImages(root, log.Add);
+        var r = new Recorder();
+        UninstallCleanup.Run(Steps(r, prune: log =>
+        {
+            UninstallCleanup.PruneCopies(tmp.File($"{local}/programs"), log);
+            UninstallCleanup.PruneCopies(tmp.File(data), log);
+        }), r.Write, TimeSpan.FromSeconds(25));
 
-        Assert.False(Directory.Exists(root));
-        Assert.Contains(log, l => l.Contains("removed the server images"));
+        Assert.False(Directory.Exists(tmp.File($"{local}/programs")));
+        Assert.Empty(Directory.GetFiles(tmp.Path, "*.dll", SearchOption.AllDirectories));
+        Assert.All(users, path => Assert.Equal(Path.GetRelativePath(tmp.Path, path).Replace('\\', '/'), File.ReadAllText(path)));
+    }
+
+    /// <summary>
+    /// The installer (Velopack, packId BeagleTerm) owns %LOCALAPPDATA%\BeagleTerm, and an uninstall deletes the whole folder
+    /// after our cleanup. So nothing of the user's may ever be kept in it. The smoke test does a real uninstall.
+    /// </summary>
+    [Fact]
+    public void NoLocationOfOurs_IsInTheInstallersFolder()
+    {
+        var installer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BeagleTerm");
+        var ours = BeagleTermPaths.Describe(PathSettings.Current).Select(l => l.Path).OfType<string>().Where(Path.IsPathRooted)
+            .Concat(UninstallCleanup.ForThisUser().KeptUserData).ToList();
+        Assert.NotEmpty(ours);
+        Assert.All(ours, path => Assert.False(UninstallCleanup.IsUnder(path, installer), $"{path} is deleted by an uninstall"));
     }
 
     [Fact]
-    public void PruneServerImages_WithNoImages_SaysSo()
+    public void WithTheDataSetting_TheCopiesFromBeforeItWasSet_AreStillFound()
     {
-        using var tmp = TestTempDir.Create("uninstall");
-        var log = new List<string>();
-        UninstallCleanup.PruneServerImages(tmp.File("none"), log.Add);
-        Assert.Contains(log, l => l.Contains("no server images"));
+        var settings = PathSettings.Resolve(v => v == "BEAGLE_DATA_DIR" ? Path.GetFullPath("/d/bt") : null, null, null, "/home/u");
+        Assert.Equal([Path.Combine("/local", "beagle-term", "programs"), Path.GetFullPath("/d/bt"), BeagleTermPaths.ConfigRoot],
+            BeagleTermPaths.ProgramCopyRoots(settings, windows: true, "/local"));
+        Assert.Equal([Path.GetFullPath("/d/bt"), BeagleTermPaths.ConfigRoot], BeagleTermPaths.ProgramCopyRoots(settings, windows: false, "/local"));
+        var none = PathSettings.Resolve(_ => null, null, null, "/home/u");
+        Assert.Equal([BeagleTermPaths.ConfigRoot], BeagleTermPaths.ProgramCopyRoots(none, windows: false, "/local"));
+    }
+
+    [SkippableFact]
+    public void AFolderThatCannotBeRead_DoesNotKeepTheOthers_AndTheUsersFolderStays()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "takes the right to read away with a Unix mode");
+        using var tmp = TestTempDir.Create("uninstall-unreadable");
+        string Copy(string folder)
+        {
+            var dir = Directory.CreateDirectory(Path.Combine(tmp.Path, folder, "abc")).FullName;
+            File.WriteAllText(Path.Combine(dir, "BeagleTerm.X.dll"), "x");
+            return dir;
+        }
+        var closed = Copy("server-images");
+        var open = Copy("ptyhost");
+        File.SetUnixFileMode(closed, UnixFileMode.None);
+        try { UninstallCleanup.PruneCopies(tmp.Path, _ => { }, keepRoot: true); }
+        finally { if (Directory.Exists(closed)) File.SetUnixFileMode(closed, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+        Assert.False(Directory.Exists(open));
+        Assert.True(Directory.Exists(tmp.Path));
     }
 }

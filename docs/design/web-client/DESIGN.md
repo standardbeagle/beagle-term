@@ -36,8 +36,12 @@ Paths are relative to the repository root.
 - **Request checks:**
   - Host allowlist: the configured ts.net name, or 127.0.0.1 for tests.
   - Exact Origin match. No CORS headers at all.
+  - Any request a page of another origin caused is refused on every address (`Sec-Fetch-Site`), a page on another port of the same
+    name included: it is the same site, so the SameSite cookie does not hold it back. A link that opens the app in a tab still works.
+    A browser too old to send the header (Safari before 16.4) is held by the Origin and session checks only.
   - Headers: `CSP default-src 'self'`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`.
   - `/session-file` and `/plugins/*` are refused.
+  - Pictures may also be `data:` (CSP `img-src 'self' data:`): one written into a message shows, one at another address does not.
   - Spike first: does `HttpListener` accept a forwarded `Host: *.ts.net`? If not, use Kestrel bound to 127.0.0.1.
 - **Daemon identity:** `ServerClient.WindowOrigin { Local, Remote }`; a remote window declares `window: true, remote: …`.
   - `IsWindow` stays true for it, so it hears activity, surfaces and notices.
@@ -68,7 +72,10 @@ Paths are relative to the repository root.
   - **Never imported:** `desktop.svelte.ts`, `desktop-restore.ts`, layout stores. Desktop restore attaches every PTY with takeover. `mobile-import-boundary.test.ts` enforces this.
 - **Inbox** (`mobile-inbox.svelte.ts`):
   - Sources: each host's processes plus `process.activity`, turn outcomes, surfaces, notices, host state, desktop names.
-  - Sections in `buildInbox` order: Needs you / Done / Working, Stalled / Idle / Disconnected hosts.
+  - Sections in `buildInbox` order: Needs you / To review / Done / Working, Stalled / Idle / Disconnected hosts.
+  - **To review** (`postIsToReview`): messages that want something done and ask nothing, of any project, and every unread
+    message that belongs to no project, because no project's sheet shows those. A project's unread news stays on its sheet.
+    A row stays until it is put away, here or in the window; the section is left out when it is empty.
   - Rows show the redacted prompt lines from `process.preview`.
 - **Cards** (`card-identity.ts`, drawn by `CardHeader.svelte`): every terminal card, inbox row, question and consent
   card leads with WHO it is, so two Claude sessions are told apart at a glance.
@@ -88,7 +95,7 @@ Paths are relative to the repository root.
 - **Terminal view:** a `screen:watch` / `screen:unwatch` relay over `process.watch` (counted per device). `WatchScreen.svelte` draws rows as DOM. Never resize, never attach.
   - **Wrapped by default** (2026-12-11, user request: "wrap the terminal lines by default"): the rows the desktop's emulator soft-wrapped are joined back into the line the program printed (the daemon names them: `wrapped` on the watch stream) and wrapped again at the phone's width at a readable size (`screen-layout.ts`). The PTY is never resized for it: the phone is one viewer of a terminal the desktop also shows, and resizing would reflow the desktop window. The cost: a program that positions its own output (a TUI's columns, Claude Code's box borders) loses that layout when wrapped, so the **Grid** toggle shows the exact cols×rows (fit to width, pinch zoom and pan), remembered per device, and the alternate screen (a full-screen program) is always the grid. A rule or box edge is clipped rather than wrapped into two.
   - **Links, as the desktop terminal has them:** a printed web address (`link-scan.ts`) and an OSC 8 hyperlink (the run's `href`, which the daemon sends only for http(s)) open in the phone's browser; a file path with `:line[:col]` (`agent-path-links.ts`, the desktop's detector) opens a sheet to copy it or add it to the message. Links are found on the joined line, so one the terminal wrapped is one link.
-  - **One link menu with the desktop (`link-actions.ts`).** What a link offers is decided once, for both clients: the desktop's right-click menu (`LinkMenu.svelte`) and the phone's link sheet (`PathSheet.svelte`) render the same model and perform it. A path offers Download to this phone (through the Files sheet, so the `files` scope applies), Copy path and, where the phone may type, Add to message; an address offers Open in browser and Copy link. Pressing and holding a link opens its sheet; the **Links** button lists every link on screen, newest first.
+  - **One link menu with the desktop (`link-actions.ts`).** What a link offers is decided once, for both clients: the desktop's right-click menu (`LinkMenu.svelte`) and the phone's link sheet (`PathSheet.svelte`) render the same model and perform it. A path offers Download to this phone (through the Files sheet, so the `files` scope applies), Copy path and, where the phone may type, Add to message; an address offers Open in browser and Copy link. An address on the computer itself (`localhost`, `127.0.0.1`) would be the phone's own there: a tap on such a link (`computer-link.ts`) opens the sheet instead, which says that the page is on the computer and offers **Open on the computer** (`process:open-url`, respond scope, that computer's own pages only, ten a minute): the window that holds the link's terminal opens it, and no other (`process.followUrl`); a terminal that ended, or that no window holds, is refused. Pressing and holding a link opens its sheet; the **Links** button lists every link on screen, newest first.
 - **Key bar:** Esc, ^C, arrows, Tab, Enter, PgUp/PgDn, a Ctrl menu, plus quick answers read from a visible numbered menu.
   One row that never scrolls sideways (`key-bar.ts`): as many 44px keys as the width takes, most useful first
   (Esc, ^C, ↑, ↓, →, then Tab, ←, Ctrl, PgUp, PgDn — 2026-12-11, user: "right arrow is common with claude, ctrl on
@@ -440,6 +447,90 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
 - **The worker never serves a page.** It has no `fetch` listener, so every navigation and bundle goes to the network;
   it skips waiting on install, claims pages on activate, and empties CacheStorage of anything an older build left.
 
+### Localhost pages
+
+A localhost link in a terminal means that terminal's computer. The phone opens it through the web host, on an address of its
+own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or `--pages-host` names that address).
+
+- **Its own listener**, 127.0.0.1:5291 by default, for a second `tailscale serve` port. A dev server's page is somebody's
+  code, so it never shares the app's origin. Cookies ignore ports, though, and a browser sends the app's cookie along: the
+  relay takes both of our cookies, and those of other programs, out of what the dev server receives, and drops them from what it sets. The app refuses
+  requests that a page of another origin started.
+- **Who**: a signed-in device with Full terminal, which reaches the same ports by typing. That is looked up for every
+  request. Sign-out, removal and turning Full terminal off end the page and what is on its way.
+- **What**: the one port that was pressed, on the computer of the terminal (`HostPorts`). Another computer is reached by a
+  channel of the SSH connection that is up, so nothing listens on the host for it. An id that is not known is refused.
+- **Refused ports**: the web host's own, and 9222 and 9229, where browsers and Node are usually debugged. A debugging port
+  that was set to another number is **not** recognised, and a device with Full terminal can open it.
+- **An address for each page**, as two ports have on the computer: a phone has as many pages open as there are addresses, 16 on all
+  phones together. The relay tells the addresses apart by the exact Host. A page is found by its address and that address's own cookie,
+  a ticket works at its own address, and one page can neither frame, call nor use up the connections of another.
+- **Which address** (`WebPages.Choose`, `PagePlaces`): the one this server had before on this phone; else one no page has had there;
+  else the one closed longest ago, or unused longest when all are open. In that last case a tab of the server before may still be there,
+  so nothing closes until the phone has named it to the user. Then that page ends at once: its ticket, its answers and its live
+  connections. The browser clears the cache and storage of an address before another server's page loads there, or when nothing is known
+  of it, and no page can install a service worker. The list (device, address, computer, port) is in `web.pages.seen.json`, and a
+  removed device's lines go with it.
+- **Whose a cookie is** (`PageCookies`, `docs/states/page-cookies.md`): a cookie does not say which port set it, so those of every other
+  program on this computer's name come along. The page's own are the ones its server set, and those whose name first came with one of
+  its requests. Only these go to its server, and only these are expired when another server's page takes the address. A name that was there when this or an earlier page opened is
+  another program's: it is not passed on and not expired. `Clear-Site-Data: "cookies"` would take all of them, the app's sign-in included.
+  - Two pages open at once: what A's server set stays A's. A cookie a script of A set may first come with a request of B, and then
+    counts as B's. On the computer itself two localhost ports share all their cookies.
+  - When another server's page takes A's address, the pages still open keep what A had from their servers, value for value: a cookie of
+    a name that one of them has too is not expired. A script's cookie that is exactly the same as one of A's is kept back as well.
+  - Taken for the page's though it is not: a cookie of another program that is for one path only, that is set while the page is open, or
+    that takes a name the page used before.
+  - When A's server sets a cookie with the name, path and domain of another program's, the browser replaces that one, and what A set is
+    expired later. A page's scripts can also read and overwrite any cookie of this name that is not `HttpOnly`. No server in
+    between can prevent either.
+  - Left behind, and not passed on to B when it is for the whole address: a cookie a script of A set that no request of A carried. One for
+    a path is not seen when B opens, and B gets it there. The same goes for a script's cookie with the same name and value in a second
+    path, and for more than 8 places of one name or 128 names.
+  - After a restart of the web host, or when the phone is paired again, nothing is known of what A stored, so it counts as another
+    program's. So does a script's cookie that no request carried before its page was opened again. A dev server that finds its cookie
+    missing sets a new one. One that only a script sets does not reach a server under that name, on any page of this phone, until it is
+    removed in the browser and the web host starts again. With 512 names of others no new script's cookie is passed on.
+- **Not covered: a tab of the page before at the same address that is still open.** For the browser it is the same origin as the new
+  page, so its scripts can read the new page and send it requests. That is why the phone names it first.
+  It cannot when nothing is known of the address: after the phone was paired again, when the list could not be read, and for a
+  page that an earlier version showed in between. The address is cleared then, and an old tab stays unnamed.
+- **Not covered: a browser that sends no `Sec-Fetch-*` headers** can embed plain GETs of one page in another. Current ones all send them.
+- **WSL** shares its localhost with Windows: a Windows program on the same port is what opens under the WSL terminal's name.
+- The dev server is told `localhost:<port>`, and redirects to itself are turned into the page's address. A page that calls
+  another localhost port, or a sign-in that returns to localhost, does not work.
+- **Too many cookies** (`CookieJar`): a page can fill the jar the app is sent as well. Both listeners read up to 1 MB of
+  headers. Over 16 KB of cookies they answer only with the removal of all cookies, and the page loads again; the phone signs
+  in with its key. The dev servers' cookies, and those of other programs on this computer's name, are lost: this is the one case.
+- **On the phone** (`phone-page.svelte.ts`): the link sheet offers "Open on this phone" for a plain-HTTP address whose terminal is
+  known. The page opens in a new tab that cannot reach the app. The app shows "localhost:5173 on <computer>" with Close for as
+  long as the page is open. A browser may refuse the tab without saying so, so the link stays there until it runs out.
+- **Turning it on** (`PhonePagesSwitch`): Settings › Remote access › "Open four addresses in your tailnet for pages from this
+  computer". The web host starts again with its pages and only then `tailscale serve` shares their port as :8444, and after it as
+  :8445 to :8447; turning it off goes the other way round. So neither button leaves the port shared without the pages
+  (`docs/states/phone-pages-switch.md`). A share of these ports that is not ours, Funnel included, is never changed: such an address
+  is left out, :8444 too, as is one a program listens on at the tailnet address without `tailscale serve`; the button says which
+  it opens. When all four are used, it is refused with that reason and nothing changes. When something else takes an address later, Settings says so and leaves it out with a press. Whoever has one address from an earlier
+  version keeps that one until they press "Open three more addresses".
+- **When another program has the port** as the web host starts, the web host takes the share back by itself, because that only closes
+  something. It does so for the shares on record alone, each when name, port and target are still exactly that. While tailscale
+  does not say, or is not connected under the name the share was made for, it is asked again every minute. Settings then says why the pages are off, and turning them on
+  again takes the user's click. Not covered: the time in which no web host runs, a share made by hand that the user never turned on in
+  Settings, and one made under an earlier tailnet name once the pages are turned on under a new one: one share is on record.
+- **Where the choice is kept**: `web.pages.json` beside `web.json`, read by every start of the web host, so it holds after a log-in or
+  an update. It names :8444, and says whether that one is shared; each other address has a record of its own (`web.pages.8445.json`), there from just before it is
+  shared until tailscale says that it is not. When something else joins our share at :8444, what may be left of it goes to
+  `web.pages.8444.json`, and is ended once it is alone there and the pages are off. A page gets only an address that is on record, looked up as it opens, so more addresses
+  need no new start. For a web host on another computer there is no button yet: it needs `--pages-host`, once for each address, and
+  the commands run by hand.
+- **Going back to a version that knows one address**: it reads and rewrites `web.pages.json` alone, so the other records stay, and it
+  answers at the other addresses that they are none of a page. The next newer version uses them again, or takes them back when the
+  pages were turned off meanwhile. As the older one does not say which page it showed at :8444, that address is
+  cleared once after every start of the web host. Not covered: while the older one runs and another program has the port, that version takes back
+  :8444 only.
+- States: `docs/states/phone-page.md`, and with several pages `docs/states/phone-page-addresses.md`. The page is listed before the access is looked at, so an access that ends in between
+  finds it.
+
 ### Approvals (consent cards with WebAuthn)
 
 - **Two halves, both required.** The web host verifies; the session server insists. `WebApprovals`
@@ -527,8 +618,7 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
   phone says "Showing the first N of M" — never a silent cut; a cut preview is never editable. Whether a file is text
   is the daemon's call (`unsupportedReason`, now also for a cut preview whose bytes hold a NUL), and the phone names a
   binary file instead of showing it. Images (PNG, JPEG, GIF, WebP, AVIF, BMP, ICO up to 10 MB) come through
-  `files:download` and are decoded in the page and drawn on a canvas: the web host's CSP (`default-src 'self'`)
-  refuses a `blob:` image, so an SVG opens as its text. Text is highlighted by the desktop editor's CodeMirror and
+  `files:download` and are decoded in the page and drawn on a canvas: the web host's CSP refuses a `blob:` image. Text is highlighted by the desktop editor's CodeMirror and
   language rule (`language-detect.ts`), loaded with `import()` when a file opens.
   **Editing** a whole, versioned text file of at most 160 KB (one save must fit a 256 KB device frame) saves through
   `files:write` → `file.write` with the content version the read returned (`expectedVersion`, mandatory on this road).
@@ -539,5 +629,19 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
   was based on; reopening the file checks it with the desktop's `restoredDraftConflict` before any save. Saving needs
   the **terminal** scope (Full terminal) as well as **files**: writing any file the user can write is as much power as
   typing into a shell (`DeviceGate.Refuse`). Without it the viewer says how to turn it on.
+- **Shown, not saved** (added 2026-12-25). An SVG, a larger picture, a video, a sound and an HTML page are drawn by an
+  element of the phone's page (`<img>`, `<video>`, `<audio>`, a frame) that reads them from the web host's own address
+  (`WebViews`, `mobile/file-show.ts`): a phone cannot reach the loopback address the desktop's viewer uses. The page asks for the
+  file (`POST /api/files/view/begin`), gets a link for this device and this one file (`GET …/file/<link>`), and ends it with
+  `…/close`. Every request needs the signed-in device's cookie and the files scope, and one another site caused is refused;
+  the link is in none of our logs. One range per request (206), streamed a slice at a time, of any size; a file that
+  changed, also one that only grew, ends its link (410) on every connection and breaks off what is being sent, so no player puts
+  parts of two versions together; the page offers to open it again, except for an HTML page, whose frame does not say that it
+  got nothing. A released host that names no versions sends the file whole each time, never a part. What is in a file is not trusted: each answer
+  is a CSP sandbox without scripts that loads nothing, only the app may frame it, and the frame has an empty `sandbox` of its own. Bounds: 8 open files
+  per device (the one not read for longest goes) and 64 in all, 6 connections per device, 2 minutes without a byte taken, 4 hours
+  without a request. Revoking the device, taking the scope away or signing out ends all of it at once, also a file still being
+  opened (`docs/states/phone-view.md`). PDF and everything else is saved to the phone instead; what the phone cannot
+  play says so and offers that.
 - **Deferred:** the Web Share Target (sharing a file INTO the installed app from another app) needs a POST endpoint
   and the service worker to hand the file to a chosen terminal.
