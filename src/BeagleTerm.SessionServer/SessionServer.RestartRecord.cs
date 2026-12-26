@@ -17,6 +17,10 @@ public sealed partial class SessionServer
 
     /// <summary>What a stop spends on the screens, at most: whoever stops this server waits only so long. The passes saved the rest within the last minute.</summary>
     internal static readonly TimeSpan ScreensAtStop = TimeSpan.FromSeconds(1);
+    /// <summary>What an update spends on them before it ends anything: it can wait, unlike a stop. Less than a caller waits for an answer (<c>AutoLiveUpgrade.PreviewTimeout</c>).</summary>
+    internal static readonly TimeSpan ScreensBeforeUpdate = TimeSpan.FromSeconds(10);
+    /// <summary>Test seam: a shorter <see cref="ScreensBeforeUpdate"/>.</summary>
+    internal TimeSpan? ScreensBeforeUpdateForTests { get; set; }
 
     private RestartRecord _restartRecord = null!;
     private ShutdownLedger? _restartLedger;
@@ -191,10 +195,38 @@ public sealed partial class SessionServer
     /// <param name="moved">Terminals a live upgrade hands on: nothing ends them.</param>
     private void KeepWhatIsCutOff(IReadOnlySet<string>? moved = null)
     {
+        // On a disk that is stuck, a pass or an earlier save holds the files for good: a stop goes on without. Twice the time, so that a
+        // write that has begun can end.
+        if (!OnItsOwnThread(() => KeepWhatIsCutOff(moved, ScreensAtStop, null)).Wait(ScreensAtStop * 2))
+            ServerLog.Log("restart-screens: the disk did not answer at the stop; what the last pass saved stands");
+    }
+
+    /// <summary>What may never come back holds no thread the server's requests need, and does not wait for one of those either.</summary>
+    private static Task OnItsOwnThread(Action work) =>
+        Task.Factory.StartNew(work, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    /// <summary>
+    /// The same for an update, while everything still runs: which of the shells it would end have what they show on disk. One that is
+    /// not named does not, whatever the reason (saving is off, no key, no room, a disk that is too slow). Takes at most
+    /// <see cref="ScreensBeforeUpdate"/>, and throws only when <paramref name="ct"/> says so.
+    /// </summary>
+    internal async Task<IReadOnlySet<string>> SaveBeforeUpdateAsync(IReadOnlySet<string>? moved, CancellationToken ct = default)
+    {
+        var limit = ScreensBeforeUpdateForTests ?? ScreensBeforeUpdate;
+        var saved = new ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
+        // A write on a stuck disk does not come back: it is left behind, and what was saved until then is the answer.
+        try { await OnItsOwnThread(() => KeepWhatIsCutOff(moved, limit, saved)).WaitAsync(limit, ct).ConfigureAwait(false); }
+        catch (TimeoutException) { ServerLog.Log($"restart-screens: not every screen was saved within {limit.TotalSeconds:0}s, before an update"); }
+        return saved.Keys.ToHashSet(StringComparer.Ordinal);
+    }
+
+    /// <param name="saved">Told each terminal whose screen is on disk.</param>
+    private void KeepWhatIsCutOff(IReadOnlySet<string>? moved, TimeSpan limit, ConcurrentDictionary<string, bool>? saved)
+    {
         if (HandedOver) return;
         var sw = System.Diagnostics.Stopwatch.StartNew();
         // Beside a pass, that pass could forget that the user closed a terminal whose screen is in hand here. One that is stuck is not waited for.
-        var alone = Monitor.TryEnter(_restartRecordPass, ScreensAtStop / 4);
+        var alone = Monitor.TryEnter(_restartRecordPass, limit / 4);
         try
         {
             if (!_restartScreens.Begin()) return;
@@ -203,11 +235,12 @@ public sealed partial class SessionServer
             {
                 if (p.IsReadOnly || !p.HasScreen || moved?.Contains(p.Id) == true || !PlainShell.Is(p.Model.Command, p.Model.Args) || IsOnAnotherComputer(p)) continue;
                 // A stop comes by here more than once.
-                if (_restartScreens.IsSaved(p.Id, p.Pump.ScreenRevision)) continue;
-                if (sw.Elapsed > ScreensAtStop) { late++; continue; }
+                if (_restartScreens.IsSaved(p.Id, p.Pump.ScreenRevision)) { saved?.TryAdd(p.Id, true); continue; }
+                if (sw.Elapsed > limit) { late++; continue; }
                 try
                 {
-                    if (p.Pump.TryPastRows(PastText.MaxLines) is { } past) _restartScreens.Save(p.Id, past.Rows, past.Revision, p.ProgramInFront() is not null);
+                    if (p.Pump.TryPastRows(PastText.MaxLines) is { } past && _restartScreens.Save(p.Id, past.Rows, past.Revision, p.ProgramInFront() is not null))
+                        saved?.TryAdd(p.Id, true);
                 }
                 catch (Exception ex) { ServerLog.Log($"restart-screens: the screen of {Short(p.Id)} was not read ({ex.GetType().Name})"); }
             }
