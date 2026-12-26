@@ -519,6 +519,20 @@ public static class BeagleTermPaths
     public const string AddonsStateFileName = "addons-state.json";
 
     /// <summary>
+    /// The services this instance's session server keeps running (docs/features/services.md): <c>services.kdl</c> beside
+    /// <see cref="AddonsConfigPathFor"/>, and by the same rule one per instance.
+    /// </summary>
+    public static string ServicesConfigPathFor(string? instance, PathSettings settings)
+        => Path.Combine(DataDirectoryFor(instance, settings), ServicesFileName);
+
+    /// <summary>What the daemon last saw of each service, as <see cref="AddonsStatePathFor"/> is of each add-on.</summary>
+    public static string ServicesStatePathFor(string? instance, PathSettings settings)
+        => Path.Combine(DataDirectoryFor(instance, settings), ServicesStateFileName);
+
+    public const string ServicesFileName = "services.kdl";
+    public const string ServicesStateFileName = "services-state.json";
+
+    /// <summary>
     /// <c>plugins.kdl</c>: inside a configured plugins directory, else beside the default one
     /// (<c>~/.beagleterm/plugins.kdl</c>, where it has always been).
     /// </summary>
@@ -555,6 +569,7 @@ public static class BeagleTermPaths
             ("templates", TemplatesDirectory(settings), Src(PathSetting.Data)),
             ("tool config", UserToolConfigDirectory(), "default"),
             ("add-ons", AddonsConfigPathFor(instance, settings), Src(PathSetting.Data)),
+            ("services", ServicesConfigPathFor(instance, settings), Src(PathSetting.Data)),
             ("webview", WebViewDataDirectory(settings), IsDefaultInstance ? "default (Photino's)" : Src(PathSetting.Data)),
             ("temp", Path.GetTempPath(), "TEMP/TMPDIR"),
         ];

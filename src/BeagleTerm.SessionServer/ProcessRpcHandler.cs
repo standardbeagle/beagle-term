@@ -1908,6 +1908,15 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         return _provenParent.TryGetValue(targetPid, out var down) && down == callerPid;
     }
 
+    /// <summary>Whether <paramref name="ancestorPid"/> started <paramref name="processId"/>, by proven links only, however many steps up.</summary>
+    internal bool IsStartedBy(string processId, string ancestorPid)
+    {
+        // Bounded: the links of terminals that call each other parent must not make a circle of this.
+        for (var steps = 0; steps < 32 && _provenParent.TryGetValue(processId, out var parent); steps++, processId = parent)
+            if (parent == ancestorPid) return true;
+        return false;
+    }
+
     /// <summary>
     /// How long input that would press Enter waits for the user's unfinished line in that terminal,
     /// since their last key (<see cref="UserDraft"/>; <c>BEAGLE_DRAFT_WAIT_SECONDS</c>, default 60,

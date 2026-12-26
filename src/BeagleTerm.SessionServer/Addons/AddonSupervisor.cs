@@ -35,7 +35,8 @@ internal interface IAddonHost
     /// launched work under tman (the daemon's one booking decision, LaunchBooking), at that floor; null starts it as
     /// is. Throws <see cref="AddonStartDeferred"/> when the server starts nothing now.
     /// </summary>
-    Task<string> SpawnAsync(string name, string program, string[] args, string tag, AddonBooking? booking,
+    /// <param name="cwd">The folder it runs in; null: the user's home.</param>
+    Task<string> SpawnAsync(string name, string program, string[] args, string? cwd, string tag, AddonBooking? booking,
         IReadOnlyList<string> secrets, CancellationToken ct);
     /// <summary>Which of these secrets this host does not hold now: an add-on is never started without a key it asked for.</summary>
     IReadOnlyList<string> MissingSecrets(IReadOnlyList<string> names);
@@ -117,6 +118,7 @@ internal sealed class AddonSupervisor : IDisposable
     }
 
     private readonly IAddonHost _host;
+    private readonly SupervisedKind _kind;
     private readonly string _configPath;
     private readonly AddonStateFile _stateFile;
     private readonly TimeProvider _time;
@@ -135,7 +137,7 @@ internal sealed class AddonSupervisor : IDisposable
     /// asked again every <see cref="AddonRules.StopRetry"/>, and forgotten when they have gone.
     /// </summary>
     private readonly ConcurrentDictionary<string, DateTimeOffset> _ending = new();
-    /// <summary>The add-ons (<see cref="AddonRules.Tag"/>) the file declared when it was last read; null until it has been.</summary>
+    /// <summary>The add-ons (<see cref="SupervisedKind.Tag"/>) the file declared when it was last read; null until it has been.</summary>
     private HashSet<string>? _declared;
     private bool _readOnce;
     private bool _forgotCuts;
@@ -144,8 +146,10 @@ internal sealed class AddonSupervisor : IDisposable
     private IReadOnlyList<string> _off = [];
     private Task? _loop;
 
-    public AddonSupervisor(IAddonHost host, string configPath, AddonStateFile stateFile, TimeProvider? time = null)
+    public AddonSupervisor(IAddonHost host, string configPath, AddonStateFile stateFile, TimeProvider? time = null,
+        SupervisedKind? kind = null)
     {
+        _kind = kind ?? SupervisedKind.Addon;
         _host = host;
         _configPath = configPath;
         _stateFile = stateFile;
@@ -170,7 +174,7 @@ internal sealed class AddonSupervisor : IDisposable
         {
             try { await ReconcileAsync(_cts.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (_cts.IsCancellationRequested) { return; }
-            catch (Exception ex) { ServerLog.Log($"addons: pass failed: {ex.GetType().Name}: {ex.Message}"); }
+            catch (Exception ex) { ServerLog.Log($"{_kind.Log}: pass failed: {ex.GetType().Name}: {ex.Message}"); }
 
             var wait = ConfigPoll;
             var now = _time.GetUtcNow();
@@ -211,14 +215,14 @@ internal sealed class AddonSupervisor : IDisposable
         var stamp = AddonConfigFile.Stamp(_configPath);
         if (force || !_readOnce || stamp != _stamp)
         {
-            var config = AddonConfigFile.Read(_configPath);
+            var config = AddonConfigFile.Read(_configPath, _kind);
             // A hand edit that would end a running add-on is taken only once the file reads the same on the next pass: an
             // editor that truncates the file and then writes it is caught between the two, and that is not a removal.
             if (!force && _readOnce && EndsARunningAddon(config) && !(_hasSettling && _settling == stamp))
             {
                 _settling = stamp;
                 _hasSettling = true;
-                ServerLog.Log($"addons: {Path.GetFileName(_configPath)} changed and would end a running add-on; taken if it reads the same next pass");
+                ServerLog.Log($"{_kind.Log}: {Path.GetFileName(_configPath)} changed and would end a running add-on; taken if it reads the same next pass");
             }
             else
             {
@@ -257,15 +261,15 @@ internal sealed class AddonSupervisor : IDisposable
     /// <summary>Takes the file's entries in: new ones start pending, a changed one starts over, a removed one is stopped.</summary>
     private void Apply(AddonConfig config)
     {
-        foreach (var p in config.Problems) ServerLog.Log($"addons: {p}");
+        foreach (var p in config.Problems) ServerLog.Log($"{_kind.Log}: {p}");
         if (!config.Usable)
         {
             // The file cannot be used at all (a syntax error, too large, unreadable): it says nothing about which add-ons
             // should run, so what runs keeps running as last read — a typo saved by hand must never end every add-on.
-            _problems = [.. config.Problems, "The add-ons are kept as they were until the file reads again."];
-            ServerLog.Log($"addons: {Path.GetFileName(_configPath)} cannot be used; the add-ons are kept as last read");
+            _problems = [.. config.Problems, $"The {_kind.Name}s are kept as they were until the file reads again."];
+            ServerLog.Log($"{_kind.Log}: {Path.GetFileName(_configPath)} cannot be used; what runs is kept as last read");
             _host.Notice(FileNoticeName, $"{Path.GetFileName(_configPath)} has a problem",
-                $"{config.Problems[0]}\n\nThe add-ons keep running as they were last read; nothing is started, stopped or "
+                $"{config.Problems[0]}\n\nThe {_kind.Name}s keep running as they were last read; nothing is started, stopped or "
                 + $"changed until the file reads again. Fix it in `{_configPath}`.");
             return;
         }
@@ -292,28 +296,28 @@ internal sealed class AddonSupervisor : IDisposable
                 if (record.NotifiedFingerprint != entry.Fingerprint) TakeBackNotice(entry.Name, record);
                 rt = new Runtime(entry, record);
                 // A stop the last server made for this very configuration stands: it waits for a change, as before.
-                if (record.StoppedFingerprint == entry.Fingerprint && record.State is AddonStates.Missing or AddonStates.CrashLoop or AddonStates.Unsure)
-                    rt.State = record.State;
+                if (record.StoppedFingerprint == entry.Fingerprint && AddonStates.WaitsForUser(record.State))
+                    rt.State = record.State!;
                 lock (_addons) _addons[entry.Name] = rt;
                 continue;
             }
             if (rt.Entry.Fingerprint != entry.Fingerprint)
             {
-                ServerLog.Log($"addons: {entry.Name}: its entry changed");
-                if (rt.State is AddonStates.Missing or AddonStates.CrashLoop or AddonStates.Unsure) StartOver(rt);
+                ServerLog.Log($"{_kind.Log}: {entry.Name}: its entry changed");
+                if (AddonStates.WaitsForUser(rt.State)) StartOver(rt);
                 rt.Entry = entry;
                 // A running copy keeps running what it was started as until the entry is restarted (Settings, bctl addon restart).
             }
             else rt.Entry = entry;
         }
 
-        _declared = config.Entries.Select(e => e.Name).Concat(config.Held ?? new HashSet<string>()).Select(AddonRules.Tag).ToHashSet(StringComparer.Ordinal);
+        _declared = config.Entries.Select(e => e.Name).Concat(config.Held ?? new HashSet<string>()).Select(_kind.Tag).ToHashSet(StringComparer.Ordinal);
         List<Runtime> removed;
         // An add-on whose entry has a problem is held as it was (Held): only one the file no longer names is removed.
         lock (_addons) removed = _addons.Values.Where(rt => !seen.Contains(rt.Entry.Name) && !config.Declares(rt.Entry.Name)).ToList();
         foreach (var rt in removed)
         {
-            ServerLog.Log($"addons: {rt.Entry.Name}: removed from {Path.GetFileName(_configPath)}");
+            ServerLog.Log($"{_kind.Log}: {rt.Entry.Name}: removed from {Path.GetFileName(_configPath)}");
             lock (_addons) _addons.Remove(rt.Entry.Name);
             _records.Remove(rt.Entry.Name);
             _host.Notice(rt.Entry.Name, null, "");
@@ -331,6 +335,7 @@ internal sealed class AddonSupervisor : IDisposable
         // Wanted again, it is tried again, and the same trouble is said again.
         record.NotifiedState = null;
         record.StoppedFingerprint = null;
+        record.RanFingerprint = null;
         _host.Notice(name, null, "");
     }
 
@@ -368,6 +373,7 @@ internal sealed class AddonSupervisor : IDisposable
         rt.Consecutive = 0;
         rt.RetryAt = null;
         rt.Record.StoppedFingerprint = null;
+        rt.Record.RanFingerprint = null;
         // The notice goes with this, so the same trouble after it is said again.
         rt.Record.NotifiedState = null;
         _host.Notice(rt.Entry.Name, null, "");
@@ -382,9 +388,15 @@ internal sealed class AddonSupervisor : IDisposable
             rt.State = await EndAllAsync(rt).ConfigureAwait(false) ? AddonStates.OtherHost : AddonStates.Stopping;
             return;
         }
+        if (entry.Outside)
+        {
+            await ShowOutsideAsync(rt).ConfigureAwait(false);
+            return;
+        }
         if (!entry.Enabled)
         {
             TakeBackNotice(entry.Name, rt.Record);
+            rt.Record.RanFingerprint = null; // turned on again, by whatever hand, it runs again
             rt.State = await EndAllAsync(rt).ConfigureAwait(false) ? AddonStates.Disabled : AddonStates.Stopping;
             return;
         }
@@ -393,14 +405,14 @@ internal sealed class AddonSupervisor : IDisposable
             case AddonStates.Running:
                 EndExtras(rt);
                 return;
-            case AddonStates.Unsure when _host.Tagged(AddonRules.Tag(entry.Name)).Any(p => !_ending.ContainsKey(p.ProcessId)):
+            case AddonStates.Unsure when _host.Tagged(_kind.Tag(entry.Name)).Any(p => !_ending.ContainsKey(p.ProcessId)):
                 // It is there after all: that settles it.
                 rt.Record.StoppedFingerprint = null;
                 rt.Record.NotifiedState = null;
                 _host.Notice(entry.Name, null, "");
                 await StartOrAdoptAsync(rt, ct).ConfigureAwait(false);
                 return;
-            case AddonStates.Missing or AddonStates.CrashLoop or AddonStates.Unsure:
+            case var stopped when AddonStates.WaitsForUser(stopped):
                 return;
             case AddonStates.Backoff or AddonStates.Waiting when rt.RetryAt is { } at && _time.GetUtcNow() < at:
                 return;
@@ -411,13 +423,29 @@ internal sealed class AddonSupervisor : IDisposable
     }
 
     /// <summary>
+    /// A service somebody else starts again: only shown. The terminal it runs in was named by that supervisor
+    /// (<c>service.attach</c>); this one starts none and ends none, except a copy of its own from before the entry said so.
+    /// </summary>
+    private async Task ShowOutsideAsync(Runtime rt)
+    {
+        TakeBackNotice(rt.Entry.Name, rt.Record);
+        if (_host.Tagged(_kind.Tag(rt.Entry.Name)).Count > 0) await EndAllAsync(rt).ConfigureAwait(false);
+        // The newest: a supervisor that replaces one names the new terminal while the old one may still be going.
+        var now = _host.Tagged(SupervisedKind.OutsideTag(rt.Entry.Name)) is [.., var newest] ? newest : null;
+        rt.State = now is null ? AddonStates.Ended : AddonStates.Running;
+        rt.ProcessId = now?.ProcessId;
+        rt.StartedAt = now is null ? null : new DateTimeOffset(DateTime.SpecifyKind(now.StartedAt, DateTimeKind.Utc));
+        rt.RetryAt = null;
+    }
+
+    /// <summary>
     /// The one way an add-on is started: a live process carrying its tag is taken back (the oldest; any other is ended),
     /// and only when there is none is one spawned. A missing command stops it until its entry changes, said once.
     /// </summary>
     private async Task StartOrAdoptAsync(Runtime rt, CancellationToken ct)
     {
         var entry = rt.Entry;
-        var tag = AddonRules.Tag(entry.Name);
+        var tag = _kind.Tag(entry.Name);
         var tagged = _host.Tagged(tag);
         // A copy the supervisor asked to end (a restart whose stop wait ran out) is dying, not the add-on: never taken back.
         var live = tagged.Where(p => !_ending.ContainsKey(p.ProcessId)).ToList();
@@ -425,7 +453,7 @@ internal sealed class AddonSupervisor : IDisposable
         {
             // Started only once it has gone: two copies at once is what the supervisor exists to prevent.
             rt.State = AddonStates.Stopping;
-            ServerLog.Log($"addons: {entry.Name}: an ended copy is still going away; started once it has");
+            ServerLog.Log($"{_kind.Log}: {entry.Name}: an ended copy is still going away; started once it has");
             foreach (var p in tagged) _ = EndAsync(p.ProcessId);
             return;
         }
@@ -438,7 +466,8 @@ internal sealed class AddonSupervisor : IDisposable
             rt.RetryAt = null;
             rt.Adopted = true;
             rt.Record.ProcessId = keep.ProcessId;
-            ServerLog.Log($"addons: {entry.Name}: still running as {keep.ProcessId}; taken back, not started again");
+            if (entry.Restart == RestartRules.Never) rt.Record.RanFingerprint = entry.Fingerprint;
+            ServerLog.Log($"{_kind.Log}: {entry.Name}: still running as {keep.ProcessId}; taken back, not started again");
             Watch(keep.ProcessId);
             EndExtras(rt);
             return;
@@ -452,14 +481,14 @@ internal sealed class AddonSupervisor : IDisposable
             rt.Record.StoppedFingerprint = entry.Fingerprint;
             var shown = AddonRules.ShownArgs([entry.Command])[0];
             SetError(rt, $"{shown} is not on this host");
-            ServerLog.Log($"addons: {entry.Name}: {shown} not found; not tried again until its entry changes");
+            ServerLog.Log($"{_kind.Log}: {entry.Name}: {shown} not found; not tried again until its entry changes");
             if (rt.Record.NotifiedFingerprint != entry.Fingerprint || rt.Record.NotifiedState != AddonStates.Missing)
             {
                 rt.Record.NotifiedFingerprint = entry.Fingerprint;
                 rt.Record.NotifiedState = AddonStates.Missing;
-                _host.Notice(entry.Name, $"Add-on {entry.Name} cannot start",
+                _host.Notice(entry.Name, $"{_kind.Title} {entry.Name} cannot start",
                     $"Its command `{shown}` is not on this host, so it was not started. It is not tried again until its "
-                    + $"entry changes (Settings > Add-ons, or `bctl addon restart {entry.Name}` once it is installed).");
+                    + $"entry changes, or until you restart it once it is installed ({_kind.Restart(entry.Name)}).");
             }
             return;
         }
@@ -474,18 +503,31 @@ internal sealed class AddonSupervisor : IDisposable
             return;
         }
 
+        var once = entry.Restart == RestartRules.Never;
+        if (once && rt.Record.RanFingerprint == entry.Fingerprint)
+        {
+            // It ran, and nobody was there to see it end: a server or the computer went away under it.
+            EndedForGood(rt, "ended while no session server ran", null, failed: true);
+            return;
+        }
         var args = entry.Args.ToArray();
+        var cwd = entry.Cwd is null ? null : AddonRules.ExpandHome(entry.Cwd, _host.Home);
+        if (once)
+        {
+            rt.Record.RanFingerprint = entry.Fingerprint;
+            Save();
+        }
         var booking = entry.Service ? new AddonBooking(entry.Cores, entry.MemoryMb) : null;
         try
         {
-            var pid = await _host.SpawnAsync(entry.Name, program, args, tag, booking, secrets, ct).ConfigureAwait(false);
+            var pid = await _host.SpawnAsync(entry.Name, program, args, cwd, tag, booking, secrets, ct).ConfigureAwait(false);
             rt.ProcessId = pid;
             rt.StartedAt = _time.GetUtcNow();
             rt.State = AddonStates.Running;
             rt.RetryAt = null;
             rt.Adopted = false;
             rt.Record.ProcessId = pid;
-            ServerLog.Log($"addons: {entry.Name}: started as {pid}{(booking is null ? "" : " (service booking)")}: {CommandLog.Name(program, args)}");
+            ServerLog.Log($"{_kind.Log}: {entry.Name}: started as {pid}{(booking is null ? "" : " (service booking)")}: {CommandLog.Name(program, args)}");
             Save(); // which process it is, before anything can end this server
             if (rt.Record.NotifiedState is AddonStates.Missing or AddonStates.Unsure)
             {
@@ -496,9 +538,10 @@ internal sealed class AddonSupervisor : IDisposable
         }
         catch (AddonStartDeferred ex)
         {
+            rt.Record.RanFingerprint = null;
             rt.State = AddonStates.Waiting;
             rt.RetryAt = _time.GetUtcNow() + AddonRules.DrainRetry;
-            ServerLog.Log($"addons: {entry.Name}: not started now ({ex.Message}); asked again in {AddonRules.DrainRetry.TotalSeconds:0} s");
+            ServerLog.Log($"{_kind.Log}: {entry.Name}: not started now ({ex.Message}); asked again in {AddonRules.DrainRetry.TotalSeconds:0} s");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (StartUnsureException ex)
@@ -508,21 +551,20 @@ internal sealed class AddonSupervisor : IDisposable
             rt.RetryAt = null;
             rt.Record.StoppedFingerprint = entry.Fingerprint;
             SetError(rt, ex.Message);
-            ServerLog.Log($"addons: {entry.Name}: it may have been started; not tried again until it is restarted or its entry changes");
+            ServerLog.Log($"{_kind.Log}: {entry.Name}: it may have been started; not tried again until it is restarted or its entry changes");
             if (rt.Record.NotifiedFingerprint != entry.Fingerprint || rt.Record.NotifiedState != AddonStates.Unsure)
             {
                 rt.Record.NotifiedFingerprint = entry.Fingerprint;
                 rt.Record.NotifiedState = AddonStates.Unsure;
-                _host.Notice(entry.Name, $"Add-on {entry.Name} may be running",
-                    $"{ex.Message} It is not started again by itself. Restart it in Settings > Add-ons, or with "
-                    + $"`bctl addon restart {entry.Name}`.");
+                _host.Notice(entry.Name, $"{_kind.Title} {entry.Name} may be running",
+                    $"{ex.Message} It is not started again by itself. Restart it: {_kind.Restart(entry.Name)}.");
             }
         }
         catch (Exception ex)
         {
             // What the daemon's own handlers answer (InvalidOperationException) is written for clients; anything else is not.
-            ServerLog.Log($"addons: {entry.Name}: start failed: {ex.GetType().Name}: {ex.Message}");
-            Crashed(rt, ex is InvalidOperationException ? $"could not start: {ex.Message}" : "could not start", null);
+            ServerLog.Log($"{_kind.Log}: {entry.Name}: start failed: {ex.GetType().Name}: {ex.Message}");
+            Crashed(rt, ex is InvalidOperationException ? $"could not start: {ex.Message}" : "could not start", null, null);
         }
     }
 
@@ -536,11 +578,11 @@ internal sealed class AddonSupervisor : IDisposable
     private void EndExtras(Runtime rt)
     {
         if (rt.ProcessId is not { } keep) return;
-        foreach (var extra in _host.Tagged(AddonRules.Tag(rt.Entry.Name)))
+        foreach (var extra in _host.Tagged(_kind.Tag(rt.Entry.Name)))
         {
             if (extra.ProcessId == keep) continue;
             if (!_ending.ContainsKey(extra.ProcessId))
-                ServerLog.Log($"addons: {rt.Entry.Name}: a second copy ({extra.ProcessId}) beside {keep}; ending it");
+                ServerLog.Log($"{_kind.Log}: {rt.Entry.Name}: a second copy ({extra.ProcessId}) beside {keep}; ending it");
             _ = EndAsync(extra.ProcessId);
         }
     }
@@ -555,7 +597,7 @@ internal sealed class AddonSupervisor : IDisposable
         }
         catch (OperationCanceledException) { }
         catch (ObjectDisposedException) { }
-        catch (Exception ex) { ServerLog.Log($"addons: watching {processId} failed: {ex.GetType().Name}"); }
+        catch (Exception ex) { ServerLog.Log($"{_kind.Log}: watching {processId} failed: {ex.GetType().Name}"); }
     });
 
     /// <summary>An add-on's process ended. Not asked to and the server is not stopping: a crash.</summary>
@@ -573,11 +615,34 @@ internal sealed class AddonSupervisor : IDisposable
             return;
         }
         var what = exit.ExitCode is { } code ? $"exited with code {code}" : "ended";
-        Crashed(rt, what, exit.Tail);
+        Crashed(rt, what, exit.Tail, exit.ExitCode);
     }
 
-    private void Crashed(Runtime rt, string error, string? tail)
+    /// <summary>It ended, and its restart rule says that this is the end: it waits for the user, who is told when it failed.</summary>
+    private void EndedForGood(Runtime rt, string how, string? tail, bool failed)
     {
+        var name = rt.Entry.Name;
+        rt.State = AddonStates.Ended;
+        rt.StartedAt = null;
+        rt.RetryAt = null;
+        rt.Record.StoppedFingerprint = rt.Entry.Fingerprint;
+        SetError(rt, how);
+        if (AddonRules.LastLines(tail) is { } lines) rt.Record.LastOutput = lines;
+        ServerLog.Log($"{_kind.Log}: {name}: {how}; its restart rule is {rt.Entry.Restart}, so it is not started again");
+        if (!failed) return;
+        rt.Record.NotifiedFingerprint = rt.Entry.Fingerprint;
+        rt.Record.NotifiedState = AddonStates.Ended;
+        _host.Notice(name, $"{_kind.Title} {name} ended",
+            $"`{rt.Entry.CommandLine}` {how}. Its restart rule is `{rt.Entry.Restart}`, so it is not started again. Start it with {_kind.Restart(name)}."
+            + LastOutput(rt));
+    }
+
+    private static string LastOutput(Runtime rt) =>
+        rt.Record.LastOutput is { } output ? "\n\nIts last output:\n```\n" + output + "\n```" : "";
+
+    private void Crashed(Runtime rt, string error, string? tail, int? exitCode)
+    {
+        if (!RestartRules.StartsAgain(rt.Entry.Restart, exitCode)) { EndedForGood(rt, error, tail, failed: exitCode != 0); return; }
         var now = _time.GetUtcNow();
         if (rt.StartedAt is { } started && now - started >= AddonRules.StableRun) rt.Consecutive = 0;
         rt.Crashes = AddonRules.InWindow(rt.Crashes.Append(now), now);
@@ -593,18 +658,17 @@ internal sealed class AddonSupervisor : IDisposable
             rt.Record.StoppedFingerprint = rt.Entry.Fingerprint;
             rt.Record.NotifiedFingerprint = rt.Entry.Fingerprint;
             rt.Record.NotifiedState = AddonStates.CrashLoop;
-            ServerLog.Log($"addons: {name}: {error}; {rt.Crashes.Count} times in {AddonRules.CrashWindow.TotalMinutes:0} min, stopped");
+            ServerLog.Log($"{_kind.Log}: {name}: {error}; {rt.Crashes.Count} times in {AddonRules.CrashWindow.TotalMinutes:0} min, stopped");
             var body = $"`{rt.Entry.CommandLine}` ended {rt.Crashes.Count} times in {AddonRules.CrashWindow.TotalMinutes:0} minutes "
-                + $"(last: {error}), so it was stopped. Fix it, then turn it on again or restart it (Settings > Add-ons, or "
-                + $"`bctl addon restart {name}`).";
-            if (rt.Record.LastOutput is { } output) body += "\n\nIts last output:\n```\n" + output + "\n```";
-            _host.Notice(name, $"Add-on {name} keeps crashing", body);
+                + $"(last: {error}), so it was stopped. Fix it, then start it again ({_kind.Restart(name)}).";
+            body += LastOutput(rt);
+            _host.Notice(name, $"{_kind.Title} {name} keeps crashing", body);
             return;
         }
         rt.State = AddonStates.Backoff;
         var wait = AddonRules.Backoff(rt.Consecutive);
         rt.RetryAt = now + wait;
-        ServerLog.Log($"addons: {name}: {error}; started again in {wait.TotalSeconds:0} s");
+        ServerLog.Log($"{_kind.Log}: {name}: {error}; started again in {wait.TotalSeconds:0} s");
     }
 
     private void SetError(Runtime rt, string error)
@@ -620,7 +684,7 @@ internal sealed class AddonSupervisor : IDisposable
     /// </summary>
     private async Task<bool> EndAllAsync(Runtime rt)
     {
-        var tag = AddonRules.Tag(rt.Entry.Name);
+        var tag = _kind.Tag(rt.Entry.Name);
         rt.ProcessId = null;
         rt.Record.ProcessId = null;
         rt.StartedAt = null;
@@ -635,13 +699,13 @@ internal sealed class AddonSupervisor : IDisposable
         var now = _time.GetUtcNow();
         if (_ending.TryGetValue(processId, out var asked) && now - asked < AddonRules.StopRetry) return;
         _ending[processId] = now;
-        ServerLog.Log($"addons: stopping {processId}");
+        ServerLog.Log($"{_kind.Log}: stopping {processId}");
         try
         {
             if (await _host.StopAsync(processId).ConfigureAwait(false)) _ending.TryRemove(processId, out _);
-            else ServerLog.Log($"addons: {processId} has not ended; asked again in {AddonRules.StopRetry.TotalSeconds:0} s");
+            else ServerLog.Log($"{_kind.Log}: {processId} has not ended; asked again in {AddonRules.StopRetry.TotalSeconds:0} s");
         }
-        catch (Exception ex) { ServerLog.Log($"addons: stopping {processId} failed: {ex.GetType().Name}"); }
+        catch (Exception ex) { ServerLog.Log($"{_kind.Log}: stopping {processId} failed: {ex.GetType().Name}"); }
     }
 
     private void Save()
@@ -651,7 +715,7 @@ internal sealed class AddonSupervisor : IDisposable
             {
                 rt.Record.State = rt.State;
                 var (text, tone) = AddonRules.Mark(rt.State);
-                _host.Mark(rt.Entry.Name, text, text is null ? null : $"{rt.Entry.Name} {text}\n{rt.Record.LastError}\nClick to open Settings > Add-ons", tone);
+                if (!_kind.HasRules) _host.Mark(rt.Entry.Name, text, text is null ? null : $"{rt.Entry.Name} {text}\n{rt.Record.LastError}\nClick to open Settings > Add-ons", tone);
             }
         _stateFile.Save(_records);
     }
@@ -664,6 +728,9 @@ internal sealed class AddonSupervisor : IDisposable
         try
         {
             if (!_readOnce) await ReconcileLockedAsync(force: false, ct).ConfigureAwait(false);
+            List<Runtime> outside;
+            lock (_addons) outside = _addons.Values.Where(rt => rt.Entry.Outside && RunsHere(rt.Entry)).ToList();
+            foreach (var rt in outside) await ShowOutsideAsync(rt).ConfigureAwait(false); // nothing tells this supervisor of its end
             var now = _time.GetUtcNow();
             List<AddonView> views;
             lock (_addons)
@@ -682,10 +749,11 @@ internal sealed class AddonSupervisor : IDisposable
         {
             var current = Current();
             Expect(current, name, expected);
+            if (rt is not null) RefuseOutside(rt.Entry);
             if (_records.TryGetValue(name, out var record) && current.Entries.FirstOrDefault(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)) is { } was)
                 record.KnownFingerprint = (was with { Enabled = enabled }).Stamp;
             var entries = current.Entries.Select(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase) ? e with { Enabled = enabled } : e).ToList();
-            await AddonConfigFile.WriteAsync(_configPath, entries, ct, current.Off).ConfigureAwait(false);
+            await AddonConfigFile.WriteAsync(_configPath, entries, ct, current.Off, _kind).ConfigureAwait(false);
             if (enabled && rt is not null) StartOver(rt);
         }, ct);
 
@@ -694,10 +762,17 @@ internal sealed class AddonSupervisor : IDisposable
         MutateAsync(name, async rt =>
         {
             if (rt is null) return;
-            if (!rt.Entry.Enabled) throw new AddonRefusal("disabled", $"Add-on '{name}' is turned off; turn it on to start it");
+            if (!rt.Entry.Enabled) throw new AddonRefusal("disabled", $"{_kind.Title} '{name}' is turned off; turn it on to start it");
+            RefuseOutside(rt.Entry);
             await EndAllAsync(rt).ConfigureAwait(false);
             StartOver(rt);
         }, ct);
+
+    /// <summary>Its supervisor starts and stops it: doing either here would be undone, or done twice.</summary>
+    private void RefuseOutside(AddonEntry entry)
+    {
+        if (entry.Outside) throw new AddonRefusal("outside", $"{_kind.Title} '{entry.Name}' is started and stopped by its own supervisor, not by BeagleTerm");
+    }
 
     /// <summary>Adds an entry (or replaces one of that name when <paramref name="replace"/>).</summary>
     public async Task<AddonView> AddAsync(AddonEntry entry, bool replace, CancellationToken ct = default, AddonExpectation? expected = null)
@@ -709,14 +784,14 @@ internal sealed class AddonSupervisor : IDisposable
             Expect(current, entry.Name, expected);
             var entries = current.Entries.ToList();
             var at = entries.FindIndex(e => string.Equals(e.Name, entry.Name, StringComparison.OrdinalIgnoreCase));
-            if (at >= 0 && !replace) throw new AddonRefusal("exists", $"Add-on '{entry.Name}' already exists (replace it, or remove it first)");
-            if (at < 0 && entries.Count >= AddonEntry.MaxAddons) throw new AddonRefusal("too-many", $"At most {AddonEntry.MaxAddons} add-ons");
+            if (at >= 0 && !replace) throw new AddonRefusal("exists", $"{_kind.Title} '{entry.Name}' already exists (replace it, or remove it first)");
+            if (at < 0 && entries.Count >= _kind.Max) throw new AddonRefusal("too-many", $"At most {_kind.Max} {_kind.Name}s");
             if (at >= 0) entries[at] = entry; else entries.Add(entry);
-            await AddonConfigFile.WriteAsync(_configPath, entries, ct, current.Off).ConfigureAwait(false);
+            await AddonConfigFile.WriteAsync(_configPath, entries, ct, current.Off, _kind).ConfigureAwait(false);
             if (!_records.TryGetValue(entry.Name, out var record)) _records[entry.Name] = record = new AddonRecord();
             record.KnownFingerprint = entry.Stamp;
             await ReconcileLockedAsync(force: true, ct).ConfigureAwait(false);
-            return ViewOf(entry.Name) ?? throw new AddonRefusal("not-found", $"Add-on '{entry.Name}' was not read back");
+            return ViewOf(entry.Name) ?? throw new AddonRefusal("not-found", $"{_kind.Title} '{entry.Name}' was not read back");
         }
         finally { _gate.Release(); }
     }
@@ -731,8 +806,8 @@ internal sealed class AddonSupervisor : IDisposable
             Expect(current, name, expected);
             var entries = current.Entries.ToList();
             if (entries.RemoveAll(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)) == 0)
-                throw new AddonRefusal("not-found", $"No add-on named '{name}'");
-            await AddonConfigFile.WriteAsync(_configPath, entries, ct, current.Off).ConfigureAwait(false);
+                throw new AddonRefusal("not-found", $"No {_kind.Name} named '{name}'");
+            await AddonConfigFile.WriteAsync(_configPath, entries, ct, current.Off, _kind).ConfigureAwait(false);
             await ReconcileLockedAsync(force: true, ct).ConfigureAwait(false);
         }
         finally { _gate.Release(); }
@@ -745,12 +820,12 @@ internal sealed class AddonSupervisor : IDisposable
         {
             if (!_readOnce) await ReconcileLockedAsync(force: false, ct).ConfigureAwait(false);
             if (!Current().Entries.Any(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)))
-                throw new AddonRefusal("not-found", $"No add-on named '{name}'");
+                throw new AddonRefusal("not-found", $"No {_kind.Name} named '{name}'");
             Runtime? rt;
             lock (_addons) _addons.TryGetValue(name, out rt);
             await change(rt).ConfigureAwait(false);
             await ReconcileLockedAsync(force: true, ct).ConfigureAwait(false);
-            return ViewOf(name) ?? throw new AddonRefusal("not-found", $"No add-on named '{name}'");
+            return ViewOf(name) ?? throw new AddonRefusal("not-found", $"No {_kind.Name} named '{name}'");
         }
         finally { _gate.Release(); }
     }
@@ -761,7 +836,7 @@ internal sealed class AddonSupervisor : IDisposable
     /// </summary>
     private AddonConfig Current()
     {
-        var config = AddonConfigFile.Read(_configPath);
+        var config = AddonConfigFile.Read(_configPath, _kind);
         if (config.Problems.Count > 0 && File.Exists(_configPath))
             throw new AddonRefusal("unreadable", $"{Path.GetFileName(_configPath)} has a problem, so it is not rewritten: {config.Problems[0]}");
         return config;
@@ -783,7 +858,7 @@ internal sealed class AddonSupervisor : IDisposable
                 if (off.Count >= AddonConfigFile.MaxOff) throw new AddonRefusal("too-many", $"At most {AddonConfigFile.MaxOff} things can be switched off");
                 off.Add(id);
             }
-            await AddonConfigFile.WriteAsync(_configPath, current.Entries, ct, off).ConfigureAwait(false);
+            await AddonConfigFile.WriteAsync(_configPath, current.Entries, ct, off, _kind).ConfigureAwait(false);
             await ReconcileLockedAsync(force: true, ct).ConfigureAwait(false);
         }
         finally { _gate.Release(); }
@@ -796,7 +871,7 @@ internal sealed class AddonSupervisor : IDisposable
     public async Task<AddonEntry?> EntryOfAsync(string name, CancellationToken ct = default)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
-        try { return Find(AddonConfigFile.Read(_configPath), name); }
+        try { return Find(AddonConfigFile.Read(_configPath, _kind), name); }
         finally { _gate.Release(); }
     }
 
@@ -807,10 +882,10 @@ internal sealed class AddonSupervisor : IDisposable
     /// Refuses a change to an entry that is no longer the one the user was shown: checked under the gate, against the file the
     /// change is about to rewrite.
     /// </summary>
-    private static void Expect(AddonConfig current, string name, AddonExpectation? expected)
+    private void Expect(AddonConfig current, string name, AddonExpectation? expected)
     {
         if (expected is { } e && Find(current, name)?.Stamp != e.Stamp)
-            throw new AddonRefusal("changed", $"Add-on '{name}' changed meanwhile; try again");
+            throw new AddonRefusal("changed", $"{_kind.Title} '{name}' changed meanwhile; try again");
     }
 
     /// <summary>What is switched off on this host besides add-ons.</summary>

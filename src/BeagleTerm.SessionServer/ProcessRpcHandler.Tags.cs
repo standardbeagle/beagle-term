@@ -88,7 +88,7 @@ internal sealed partial class ProcessRpcHandler
             var tag = item.ValueKind == JsonValueKind.String ? item.GetString() : null;
             if (tag is null || !TagPattern.IsMatch(tag))
                 return (null, $"A tag is 1-{MaxTagChars} letters, digits, '.', '_', ':' or '-' (e.g. team:refactor)");
-            if (IsReservedTag(tag) && !(daemonSelf && IsAddonTag(tag)))
+            if (IsReservedTag(tag) && !(daemonSelf && IsSupervisedTag(tag)))
                 return (null, $"'{tag}' is set by the daemon, never by a client");
             if (!list.Contains(tag)) list.Add(tag);
             if (list.Count > MaxTags) return (null, $"At most {MaxTags} tags");
@@ -153,17 +153,49 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>
-    /// A tag only the daemon sets, refused from every client: <see cref="ReadonlyTag"/>, and an add-on's
-    /// (<see cref="AddonTagPrefix"/>). The add-on supervisor adopts and ends processes by their tag
+    /// A tag only the daemon sets, refused from every client: <see cref="ReadonlyTag"/>, and an add-on's or a service's
+    /// (<see cref="AddonTagPrefix"/>, <see cref="ServiceTagPrefix"/>, <see cref="OutsideServiceTagPrefix"/>). The add-on supervisor adopts and ends processes by their tag
     /// (<c>Addons/AddonSupervisor</c>), so a client that could add one would make it end or adopt any terminal, and one
     /// that could remove one would make it start a second copy. Only the daemon's own spawn sets it.
     /// </summary>
-    internal static bool IsReservedTag(string tag) => string.Equals(tag, ReadonlyTag, StringComparison.Ordinal) || IsAddonTag(tag);
+    internal static bool IsReservedTag(string tag) => string.Equals(tag, ReadonlyTag, StringComparison.Ordinal) || IsSupervisedTag(tag);
 
-    /// <summary>The prefix of an add-on's process tag (<c>AddonRules.Tag</c>).</summary>
+    /// <summary>The prefix of an add-on's process tag (<see cref="Addons.SupervisedKind.Tag"/>).</summary>
     internal const string AddonTagPrefix = "addon:";
 
+    /// <summary>The prefix of the tag of a service this daemon runs.</summary>
+    internal const string ServiceTagPrefix = "service:";
+
+    /// <summary>The prefix of the tag of a terminal an outside supervisor runs a service in: shown, never taken back or ended.</summary>
+    internal const string OutsideServiceTagPrefix = "service-outside:";
+
     internal static bool IsAddonTag(string tag) => tag.StartsWith(AddonTagPrefix, StringComparison.Ordinal);
+
+    internal static bool IsServiceTag(string tag) => tag.StartsWith(ServiceTagPrefix, StringComparison.Ordinal)
+        || tag.StartsWith(OutsideServiceTagPrefix, StringComparison.Ordinal);
+
+    private static bool IsSupervisedTag(string tag) => IsAddonTag(tag) || IsServiceTag(tag);
+
+    /// <summary>
+    /// Marks a live terminal as the one an outside supervisor runs a service in, in place of any it was before; false when it
+    /// is gone or has no room for a tag.
+    /// </summary>
+    internal bool TagOutsideService(string processId, string tag)
+    {
+        while (TryGetLiveProcess(processId, out _))
+        {
+            var had = _tags.TryGetValue(processId, out var current) ? current : null;
+            if (had?.Contains(tag, StringComparer.Ordinal) == true) return true;
+            var next = (had ?? []).Where(t => !t.StartsWith(OutsideServiceTagPrefix, StringComparison.Ordinal)).Append(tag).ToArray();
+            if (next.Length > MaxTags) return false;
+            if (!(had is null ? _tags.TryAdd(processId, next) : _tags.TryUpdate(processId, next, had))) continue;
+            // It may have exited while we wrote: an exited process keeps no tags.
+            if (!TryGetLiveProcess(processId, out _)) { ForgetTags(processId); return false; }
+            ReportTags(processId, next);
+            return true;
+        }
+        return false;
+    }
 
     /// <summary>
     /// The program an operation's terminal was started to run, as it was asked (<c>bctl op start -- prog args</c>, before any
@@ -178,9 +210,9 @@ internal sealed partial class ProcessRpcHandler
         return (command, args);
     }
 
-    /// <summary>A handed-over terminal's tags: an add-on's only from a donor that kept that tag to itself.</summary>
+    /// <summary>A handed-over terminal's tags: an add-on's or a service's only from a donor that kept that tag to itself.</summary>
     internal static IReadOnlyList<string>? TagsHandedOver(LiveUpgrade.HandedProcess handed) =>
-        handed.AddonTagsReserved ? handed.Tags : handed.Tags?.Where(t => !IsAddonTag(t)).ToArray();
+        handed.Tags?.Where(t => (handed.AddonTagsReserved || !IsAddonTag(t)) && (handed.ServiceTagsReserved || !IsServiceTag(t))).ToArray();
 
     private static string EventsText(string? s) => Events.EventTypes.Bound(s, 64) ?? "";
 }

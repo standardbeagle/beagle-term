@@ -1,0 +1,78 @@
+# Services
+
+A service is a program that is meant to stay on: an agent that loops, a dev server, a feed. BeagleTerm's session server
+keeps it running by a rule you choose, on the host it is declared on. It comes back after a crash, a server restart, a live
+upgrade and a reboot, and never runs twice.
+
+[Add-ons](addons.md) are kept running the same way, by the same supervisor (`Addons/AddonSupervisor`). An add-on is part of
+your BeagleTerm setup; a service is your own work. The lists are apart: `addons.kdl` and `services.kdl`.
+
+Services are declared in the file below or with the `service.*` requests. The `bctl` commands, the MCP tools and the window's
+list come next and are not there yet.
+
+## The file
+
+`services.kdl` is in the session server's data directory (`~/.config/beagleterm/` for the installed app), one per instance.
+A change by hand is taken within a few seconds. An entry with a mistake is left as it was, and `service.list` names the line.
+
+```kdl
+service "lane-docs" {
+    command "~/.local/bin/lane"
+    args "run" "docs"
+    cwd "~/work/docs"          // a full path or one under ~; left out: your home
+    restart "on-failure"       // always (the default), on-failure or never
+    booking cores=0.5 mem=512  // what tman books for it; #false starts it without a booking
+    secrets "OPENAI_API_KEY"   // names from Settings > Secrets, never values
+    host "local"               // or a machine's name, when the file is shared
+}
+
+service "lane-review" {
+    command "lane"
+    args "run" "review"
+    supervised-by "outside"    // something else restarts it: BeagleTerm only shows it
+}
+```
+
+A host has at most 64 services. A name is 1 to 40 letters, digits, `.`, `_` or `-`.
+
+## The restart rule
+
+| Rule | It ended with code 0 | It failed, or nobody saw how it ended | The server or the computer went away |
+|---|---|---|---|
+| `always` | started again | started again | started again |
+| `on-failure` | ended | started again | started again |
+| `never` | ended | ended, with one notice | ended, with one notice |
+
+- The wait before a restart grows from 5 seconds to at most 5 minutes. A run of 10 minutes starts the waits over.
+- Three crashes in ten minutes stop it, with one notice that carries its last output. It stays stopped until you start it or
+  change its entry.
+- `never` means one run each time you start it, so a program that must not run twice is safe under it.
+- Before every start the server looks for a copy that still runs and takes that one back.
+- Your stop stays a stop. It is written in the file (`enabled #false`), and no restart of anything undoes it.
+
+The states are drawn in [states/addon-lifecycle](../states/addon-lifecycle.md).
+
+## One that something else restarts
+
+With `supervised-by "outside"` the server never starts, stops or takes over the program. It shows the terminal that the
+outside supervisor names with `service.attach`, and the newest one when there are several. A terminal may name itself or one
+it started. Stop and restart are refused here, because the outside supervisor would undo them.
+
+## Requests
+
+| Request | Does |
+|---|---|
+| `service.list` | every service with its state, terminal, last error and next try |
+| `service.add {name, command, args?, cwd?, restart?, supervisedBy?, booking?, cores?, mem?, secrets?, about?, host?, enabled?, replace?}` | declares one and starts it |
+| `service.stop {name}`, `service.start {name}` | your stop, and the end of it |
+| `service.restart {name}` | ends the running copy and starts it again, also after a crash loop |
+| `service.remove {name}` | ends it and forgets it |
+| `service.attach {name, processId?}` | names the terminal an outside supervisor runs it in |
+
+The window on your computer changes services directly. When a terminal adds, replaces, removes, stops or starts one, you are
+asked first and shown every word that would run. Restarting one that is already on asks nothing, and neither does declaring
+one that is supervised outside, because nothing runs by it here.
+
+States: `pending`, `running`, `backoff` (waiting to restart, see `retryAt`), `waiting` (for a secret, or a server that is
+about to be replaced), `crash-loop`, `missing` (its command is not on this host), `unsure` (it may be running; restart it to
+settle that), `ended`, `stopping`, `stopped` (by you) and `other-host`.

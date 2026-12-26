@@ -14,10 +14,15 @@ internal sealed class AddonRecord
     public string? NotifiedFingerprint { get; set; }
     /// <summary>Which problem that was (<see cref="AddonStates.Missing"/>, <see cref="AddonStates.CrashLoop"/> or <see cref="AddonStates.Unsure"/>).</summary>
     public string? NotifiedState { get; set; }
-    /// <summary>The configuration a stop (missing, crash loop, may be running) is for: a different one starts again.</summary>
+    /// <summary>The configuration a stop (missing, crash loop, may be running, ended) is for: a different one starts again.</summary>
     public string? StoppedFingerprint { get; set; }
     /// <summary>The entry (<see cref="AddonEntry.Stamp"/>) somebody added or changed through the daemon: any other one is a hand edit, said once.</summary>
     public string? KnownFingerprint { get; set; }
+    /// <summary>
+    /// The configuration that was started and must not be started again by itself (<see cref="RestartRules.Never"/>): written
+    /// before the start, so a server or a computer that goes away under it cannot make it run twice.
+    /// </summary>
+    public string? RanFingerprint { get; set; }
     /// <summary>The process the daemon last ran it as: the next one takes the record its shutdown left for it.</summary>
     public string? ProcessId { get; set; }
 }
@@ -35,7 +40,7 @@ internal sealed class AddonStateFile(string? path)
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    private const int MaxBytes = 256 * 1024;
+    private const int MaxBytes = 1024 * 1024;
 
     public Dictionary<string, AddonRecord> Load()
     {
@@ -64,7 +69,7 @@ internal sealed class AddonStateFile(string? path)
         try
         {
             if (Path.GetDirectoryName(path) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
-            var text = JsonSerializer.Serialize(records.Take(AddonEntry.MaxAddons * 2).ToDictionary(), Json);
+            var text = JsonSerializer.Serialize(records.Take(SupervisedKind.Service.Max * 2).ToDictionary(), Json);
             if (text.Length > MaxBytes) { ServerLog.Log("addons: state not saved: larger than its bound"); return; }
             BeagleTerm.Utilities.AtomicFile.WriteAllTextAsync(path, text).GetAwaiter().GetResult();
         }

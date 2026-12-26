@@ -25,6 +25,8 @@ internal sealed class HostNotices
     internal const string GivenKeyPrefix = "beagleterm.server.given.";
     internal const string SameIdKey = "beagleterm.server.mail.same-id";
     internal const string AddonKeyPrefix = "beagleterm.server.addon.";
+    /// <summary>The same for a service.</summary>
+    internal const string ServiceKeyPrefix = "beagleterm.server.service.";
     /// <summary>What an add-on's notice is about, before its name in the key: a name can never be read as another kind.</summary>
     internal const string AddonState = "state.", AddonAdded = "added.";
 
@@ -181,9 +183,10 @@ internal sealed class HostNotices
             []);
     }
 
-    /// <summary>Whether a post says that an add-on does not work: it is taken back when the add-on works again.</summary>
+    /// <summary>Whether a post says that an add-on or a service does not work: it is taken back when the add-on works again.</summary>
     internal static bool IsAddonFault(Post post) =>
-        IsOurs(post) && post.Key?.StartsWith(AddonKeyPrefix + AddonState, StringComparison.Ordinal) == true;
+        IsOurs(post) && (post.Key?.StartsWith(AddonKeyPrefix + AddonState, StringComparison.Ordinal) == true
+            || post.Key?.StartsWith(ServiceKeyPrefix + AddonState, StringComparison.Ordinal) == true);
 
     /// <summary>The prompt id a prompt notice's key names, or null for any other post.</summary>
     internal static string? PromptIdOf(Post post) =>
@@ -423,9 +426,9 @@ internal sealed class HostNotices
     /// minutes): one notice per add-on, updated in place; a null <paramref name="title"/> takes it back (it runs again, it
     /// was removed, the user started it over). A problem the user must act on, never silent.
     /// </summary>
-    public void Addon(string name, string? title, string body, string about = AddonState)
+    public void Addon(string name, string? title, string body, string about = AddonState, string prefix = AddonKeyPrefix)
     {
-        var key = AddonKeyPrefix + about + Addons.AddonRules.Key(name);
+        var key = prefix + about + Addons.AddonRules.Key(name);
         if (title is null) { Withdraw(key); return; }
         Write(key, "error", "outcome", title, body, []);
     }
