@@ -83,14 +83,15 @@ sealed class AnswerAckRaceDriver : IScenarioDriver
             case "ackSent":
             case "ackBlocked":
                 _ack = Flight.Send("ack", _daemon.Surfaces, _daemon.NewPeer(), "surface.ack", Args(new JsonObject { ["ids"] = new JsonArray(_event) }));
-                await _seams.SettleAsync("ack", _ack.Reply);
+                if (r.Action == "ackBlocked") await _seams.SettleAsync("ack", _ack.Reply);
+                else await _seams.ParkedOrEndedAsync("ack", _ack.Reply);
                 return Reply.Done();
             case "waitReads":
             case "waitFindsNothing":
                 if (r.Action == "waitReads") _seams.Arm("wait", Point);
                 _ackedBeforeItWentOn = _ack?.Outcome == "";
                 _wait = Flight.Send("wait", _daemon.Surfaces, _daemon.NewPeer(), "surface.waitEvent", WaitArgs(0));
-                await _seams.SettleAsync("wait", _wait.Reply);
+                await _seams.ParkedOrEndedAsync("wait", _wait.Reply);
                 return Reply.Done();
             case "waitAnswers":
             case "waitAnswersThenAck":
