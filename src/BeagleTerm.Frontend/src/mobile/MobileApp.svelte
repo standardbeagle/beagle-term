@@ -7,7 +7,7 @@
    * Never imports desktop state (`mobile-import-boundary.test.ts`): desktop restore attaches every PTY with
    * takeover, and a phone must never resize or claim a desktop terminal.
    */
-  import { flushSync, onMount } from 'svelte';
+  import { flushSync, onMount, setContext } from 'svelte';
   import { chooseTransport, type MobileTransport, type SessionState } from './transport';
   import { createMobileInbox, type MobileInboxStore } from './mobile-inbox.svelte';
   import GivenSection from '$lib/components/posts/GivenSection.svelte';
@@ -16,7 +16,8 @@
   import { NO_STATUS_WORD } from '$lib/utils/activity-why';
   import TerminalView from './components/TerminalView.svelte';
   import PathSheet from './components/PathSheet.svelte';
-  import { computerLinkOf, computerOffer, type ComputerLink } from './computer-link';
+  import { ASK_COMPUTER_LINK, computerLinkOf, computerOffer, type AskComputerLink, type ComputerLink } from './computer-link';
+  import OverEverything from './components/OverEverything.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { knownTime } from './terminals-model';
   import { rowKeyForRef, terminalName, type InboxHost } from './inbox-model';
@@ -360,6 +361,9 @@
     e.stopPropagation();
     computerLink = link;
   }
+  // A link in a page's frame is not in this document: what shows the page asks.
+  setContext<AskComputerLink>(ASK_COMPUTER_LINK, (link) => (computerLink = link));
+  const closeComputerLink = () => (computerLink = null);
 </script>
 
 <svelte:window onclickcapture={keepComputerLink} />
@@ -509,7 +513,9 @@
   {/if}
 
   {#if computerLink}
-    <PathSheet link={{ kind: 'url', url: computerLink.url }} onclose={() => (computerLink = null)} {...computerOffer(transport, computerLink, scopes)} />
+    <OverEverything onclose={closeComputerLink}>
+      <PathSheet link={{ kind: 'url', url: computerLink.url }} onclose={closeComputerLink} {...computerOffer(transport, computerLink, scopes)} />
+    </OverEverything>
   {/if}
 
   {#if whatsNewOpen && news}

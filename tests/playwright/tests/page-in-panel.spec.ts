@@ -45,7 +45,7 @@ const report = (token: string) => `<!doctype html><meta charset=utf-8><meta name
 @media (prefers-color-scheme:dark){.note{background:#234}}@media (prefers-color-scheme:light){.note{background:#def}}</style>
 <h1 id=top>Two layouts ${token}</h1><p class=note>Read this, then choose.<img src=shot.png alt="The board" width=600>
 ${Array.from({ length: 60 }, (_, i) => `<h2>Step ${i + 1}</h2><p>What step ${i + 1} changes, and why it is worth it.`).join('\n')}
-<p id=last>The needle is at the end. <a href=ftp://example.com/spec>The spec</a> <a href=#top>Back to the top</a>`;
+<p id=last>The needle is at the end. <a href=ftp://example.com/spec>The spec</a> <a href=#top>Back to the top</a> <a href=http://localhost:5999/${token}>The preview</a>`;
 
 const colours = (page: FrameLocator) => page.locator('html').evaluate((root) => {
   const parse = (c: string) => (c.match(/[\d.]+/g) ?? []).map(Number);
@@ -162,6 +162,16 @@ test('a large page is read in the panel with its question, in the window and on 
     expect(dark.text - dark.back, 'light on dark on a dark phone').toBeGreaterThan(0.6);
     expect(await small.locator('html').evaluate((r) => r.scrollWidth - innerWidth), 'nothing scrolls sideways').toBeLessThanOrEqual(0);
     for (const b of await phone.getByTestId('page-reader').getByRole('toolbar').getByRole('button').all()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    // A page on the computer itself: the link sheet comes over the page, and the page is still there after it.
+    await small.getByRole('link', { name: 'The preview' }).tap();
+    const sheet = phone.getByTestId('link-sheet');
+    await expect(sheet.getByTestId('path-sheet-path')).toHaveText(`http://localhost:5999/${token}`);
+    await expect(sheet.locator('.action')).toHaveText(['Open on the computer', 'Copy link']);
+    await expect(phone.getByTestId('frame-link')).toHaveCount(0);
+    await shoot(phone, 'phone-page-link');
+    await phone.getByTestId('link-sheet-close').tap(); // refused by Playwright if anything lies over it
+    await expect(sheet).toHaveCount(0);
+    await expect(phone.getByTestId('page-reader')).toBeVisible();
     const under = phone.getByTestId('page-below');
     await under.getByRole('radio', { name: /List/ }).tap();
     const [pageBox, underBox] = [await phone.getByTestId('page-room').boundingBox(), await under.boundingBox()];
