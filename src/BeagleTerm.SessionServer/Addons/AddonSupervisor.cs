@@ -343,11 +343,13 @@ internal sealed class AddonSupervisor : IDisposable
             _host.Mark(rt.Entry.Name, null, null, null);
         }
         // One removed while no server ran: only its record is left to say that a notice stands.
-        foreach (var (name, record) in _records.ToList())
+        foreach (var (name, record) in _records)
         {
             if (seen.Contains(name) || config.Declares(name)) continue;
+            // The file may have been read while an editor was writing it: that it had its one run is kept (AddAsync forgets it).
+            var ran = record.RanFingerprint;
             TakeBackNotice(name, record);
-            _records.Remove(name); // declared again, it is a new one
+            record.RanFingerprint = ran;
         }
     }
 
@@ -410,6 +412,8 @@ internal sealed class AddonSupervisor : IDisposable
         if (!entry.RunsOn(_host.MachineName))
         {
             TakeBackNotice(entry.Name, rt.Record);
+            rt.StartUnderWay = false;
+            rt.OutsideProcessId = null;
             rt.State = await EndAllAsync(rt).ConfigureAwait(false) ? AddonStates.OtherHost : AddonStates.Stopping;
             return;
         }
@@ -422,6 +426,7 @@ internal sealed class AddonSupervisor : IDisposable
         {
             TakeBackNotice(entry.Name, rt.Record);
             rt.Record.RanFingerprint = null; // turned on again, by whatever hand, it runs again
+            rt.StartUnderWay = false;
             rt.State = await EndAllAsync(rt).ConfigureAwait(false) ? AddonStates.Disabled : AddonStates.Stopping;
             return;
         }
@@ -829,7 +834,8 @@ internal sealed class AddonSupervisor : IDisposable
             if (at < 0 && entries.Count >= _kind.Max) throw new AddonRefusal("too-many", $"At most {_kind.Max} {_kind.Name}s");
             if (at >= 0) entries[at] = entry; else entries.Add(entry);
             await AddonConfigFile.WriteAsync(_configPath, entries, ct, current.Off, _kind).ConfigureAwait(false);
-            if (!_records.TryGetValue(entry.Name, out var record)) _records[entry.Name] = record = new AddonRecord();
+            // One the file did not name is new, whatever a record from before says of its end.
+            if (at < 0 || !_records.TryGetValue(entry.Name, out var record)) _records[entry.Name] = record = new AddonRecord();
             record.KnownFingerprint = entry.Stamp;
             await ReconcileLockedAsync(force: true, ct).ConfigureAwait(false);
             return ViewOf(entry.Name) ?? throw new AddonRefusal("not-found", $"{_kind.Title} '{entry.Name}' was not read back");

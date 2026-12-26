@@ -951,7 +951,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     {
         var p = P<GitHistoryPreviewRequest>(x);
         return await _history.PreviewAsync(p.Cwd, p.Onto, ct, branch => _drafts.Get(p.Cwd, branch)).ConfigureAwait(false)
-            with { CanApply = _apply.WorksHere };
+            with { CanApply = _apply.WorksHere, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct).ConfigureAwait(false) };
     }
 
     private object HistoryEdit(GitHistoryEditRequest p) =>
