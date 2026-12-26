@@ -1061,6 +1061,8 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
         if (badAck) { await BadAckAsync(client, request, ct); return; }
         if (ack is not null) Store.Heard(owner.Id, ack);
         var wait = TimeSpan.FromMilliseconds(Math.Clamp(GetIntParam(request, "waitMs") ?? 0, 0, (int)MaxWait.TotalMilliseconds));
+        // A caller that knows the reply says `answered` is told at once, when an interview has its answer and nothing is left to hear.
+        var tellAnswered = request.GetParam("tellAnswered") is { ValueKind: JsonValueKind.True };
         // An act it has not heard yet comes first: the question was answered, so this wait does not ask it again. Unless
         // the surface was redrawn since, for something new: then it asks that, and the old act is only handed over.
         var unheard = await Store.OfferEventsAsync(owner.Id, surfaceId, TimeSpan.Zero, claim: false, ct);
@@ -1070,13 +1072,19 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
         if (wait <= TimeSpan.Zero || (unheard.Count > 0 && !asksAnew))
         {
             var now = ack is null ? await Store.OfferEventsAsync(owner.Id, surfaceId, TimeSpan.Zero, claim: true, ct) : unheard;
-            await GiveAsync(client, request, owner.Id, surfaceId, now, ack is not null, ct);
+            await GiveAsync(client, request, owner.Id, surfaceId, now, ack is not null, tellAnswered, ct);
             return;
         }
         if (surfaceId is not null && Store.ClosedAnswered(owner.Id, surfaceId)) { await ClosedItselfAsync(client, request, ct); return; }
+        var answered = surfaceId is not null && Store.Get(owner.Id, surfaceId) is { IsAnsweredInterview: true };
+        if (answered && tellAnswered && unheard.Count == 0)
+        {
+            await GiveAsync(client, request, owner.Id, surfaceId, unheard, ack is not null, tellAnswered, ct);
+            return;
+        }
         // Waiting on a surface it has up is waiting on the user: the terminal says so (needs-input), and
         // the window rings its tab and notifies, as for any prompt (ManagedProcess.BeginUserWait).
-        var asks = wait > TimeSpan.Zero && surfaceId is not null && Store.Get(owner.Id, surfaceId) is { State: not "closed" } shown
+        var asks = !answered && wait > TimeSpan.Zero && surfaceId is not null && Store.Get(owner.Id, surfaceId) is { State: not "closed" } shown
             ? $"Waiting for your answer: {shown.Title ?? surfaceId}"
             : null;
         IReadOnlyList<SurfaceEvent> events = [];
@@ -1105,7 +1113,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
         {
             if (userWait is not null) owner.Process.EndUserWait(userWait, answered: events.Count > 0, DateTime.UtcNow);
         }
-        await GiveAsync(client, request, owner.Id, surfaceId, events, ack is not null, ct);
+        await GiveAsync(client, request, owner.Id, surfaceId, events, ack is not null, tellAnswered, ct);
     }
 
     /// <summary>
@@ -1113,13 +1121,15 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
     /// nobody reads (the connection is gone) leaves the events for the next wait, and mails them.
     /// </summary>
     private async Task GiveAsync(ServerClient client, JsonRpcRequest request, string ownerId, string? surfaceId, IReadOnlyList<SurfaceEvent> events,
-        bool acknowledges, CancellationToken ct)
+        bool acknowledges, bool tellAnswered, CancellationToken ct)
     {
         var said = new Dictionary<string, object?> { ["events"] = events.Select(EventWire).ToArray() };
         // No answer yet, and the user said when they will look at it: the asker can plan by that.
         if (events.Count == 0 && surfaceId is not null && Delivery.Posts.LastIn(ownerId, surfaceId) is { } post && Delivery.Posts.SnoozedUntil(post) is { } until)
             said["snoozedUntil"] = until;
         if (acknowledges) said["needsAck"] = true;
+        if (tellAnswered && events.Count == 0 && surfaceId is not null && Store.Get(ownerId, surfaceId) is { IsAnsweredInterview: true })
+            said["answered"] = true;
         // Asked before the write: a client that has read its reply may close at once. The wait outlives the connection, and
         // while it is open what the user does is not mailed (AnswerDelivery.Mailed), so a wait nobody reads says so below.
         var live = client.IsLiveHolder;

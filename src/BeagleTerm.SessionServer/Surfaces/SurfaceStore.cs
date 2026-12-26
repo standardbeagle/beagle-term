@@ -66,6 +66,16 @@ internal sealed record SurfaceRecord(
     internal DateTime? ClosesAt => Keep is null && AnsweredAt is { } at
         ? at + (InterviewStatus(Kind, Data) is null ? AnsweredFor : InterviewAnsweredFor) : null;
 
+    /// <summary>
+    /// An interview that has its answer. No wait puts it up again, only its emitter does: a second wait, or one that had
+    /// not heard of a newer round, showed the user the page they had just answered.
+    /// </summary>
+    internal bool IsAnsweredInterview => InterviewStatus(Kind, Data) is not null && (Review is { State: SurfaceReview.Submitted } || Rests);
+
+    /// <summary>The round an interview's page is on; null for any other surface.</summary>
+    internal int? InterviewRound => InterviewStatus(Kind, Data) is not null
+        && Data.TryGetProperty("round", out var round) && round.ValueKind == JsonValueKind.Number && round.TryGetInt32(out var n) ? n : null;
+
     public string Key => SurfaceStore.KeyOf(OwnerProcessId, Id);
 
     /// <summary>The terminal it is about, when its emitter named one; null: the emitter's own.</summary>
