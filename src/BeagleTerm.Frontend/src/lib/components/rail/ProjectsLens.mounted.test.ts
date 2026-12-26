@@ -58,7 +58,6 @@ import { projectRegistry } from '$lib/stores/project-registry.svelte';
 import { notices } from '$lib/stores/posts.svelte';
 import { checksStore } from '$lib/stores/checks.svelte';
 import { PREF_KEY_OTHER_TERMINALS_OPEN } from '$lib/stores/projects.svelte';
-import { projectPanel } from '$lib/stores/project-summary.svelte';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { addWork } from '$lib/stores/add-work.svelte';
 import { backlogStore } from '$lib/stores/backlog.svelte';
@@ -239,7 +238,6 @@ describe('the Projects lens (spec v11 §6)', () => {
     desktopStore.desktops[0].processes[0].sessionManagerId = 'sm1';
     flushSync();
     await render();
-    projectPanel.close();
     const tree = host!.querySelector<HTMLElement>('[role="tree"][aria-label="Projects"]')!;
     tree.querySelector<HTMLElement>('[data-testid="project-open-summary"]')!.click();
     await settle();
@@ -254,7 +252,6 @@ describe('the Projects lens (spec v11 §6)', () => {
     expect(items?.map((i) => i.label)).toEqual(expect.arrayContaining(['Open the project', 'Project summary']));
     items!.find((i) => i.label === 'Project summary')!.action();
     expect([planView.page, planView.projectKey]).toEqual(['project', 'origin:github.com/acme/app']);
-    expect(projectPanel.isOpen).toBe(false);
     planView.close();
     sessionManagerStore.cleanup();
   });

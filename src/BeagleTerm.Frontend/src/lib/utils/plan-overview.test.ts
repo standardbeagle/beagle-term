@@ -182,6 +182,12 @@ describe('the room', () => {
     expect(a({ ...WEEK_RUNS_OUT, leftPct: 0, emptyFrom: null, emptyUntil: null, emptyLimit: null, limits: WEEK_RUNS_OUT.limits.map((l) => ({ ...l, leftPct: 0 })) }).text).toMatch(/^0% left, refills .+15:20$/);
   });
 
+  it('gives one that is used up its refill, and no later end of its week', () => {
+    const limits = [{ name: '5h', leftPct: 0, refillsAt: NOW + HOUR, oneModel: false }, { name: 'week', leftPct: 30, refillsAt: NOW + 72 * HOUR, oneModel: false }];
+    expect(a({ leftPct: 0, emptyFrom: NOW + 20 * HOUR, emptyUntil: NOW + 30 * HOUR, emptyLimit: 'week', refillsAt: NOW + HOUR, limits }))
+      .toMatchObject({ text: '0% left, refills 16:20', warn: null });
+  });
+
   it('names the host of an account only where another has the same name', () => {
     const s = scenes.normal();
     expect(namesRepeat(mergeAccounts(s.accounts))).toBe(false);
@@ -202,6 +208,8 @@ describe('the room', () => {
     expect(risks({ terminals: [at, { ...at, processId: 'other' }] })).toHaveLength(1);
     const mine = accounts.find((a) => a.provider === 'claude' && a.onHosts.some((h) => h.hostKey === at.hostKey))!;
     expect(risks({}, [...accounts, { ...mine, id: 'second' }])).toEqual([]);
+    const spent = { ...mine, leftPct: 0, refillsAt: NOW + HOUR, limits: [{ name: '5h', leftPct: 0, refillsAt: NOW + HOUR, oneModel: false }] };
+    expect(risks({}, accounts.map((a) => (a === mine ? spent : a)))).toEqual(['Claude, main: nothing left, refills 16:20']);
     expect(risks({ terminals: [{ ...at, hostKey: 'elsewhere' }] })).toEqual([]);
   });
 });

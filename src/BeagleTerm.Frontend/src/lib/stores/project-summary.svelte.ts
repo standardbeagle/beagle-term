@@ -4,26 +4,22 @@
  * (utils/project-summary.ts). The daemons decide what a project is doing; this store holds the latest
  * answer and nothing else.
  *
- * Asked while something shows it: the sidebar's mini view and the detail panel each `start()` a viewer
+ * Asked while something shows it: the sidebar's mini view and the planning pages each `start()` a viewer
  * (counted), and the store polls every `PROJECT_SUMMARY_POLL_MS` while the window is visible, at once on
- * becoming visible. The detail panel asks the hosts its project lives on for that project in detail
+ * becoming visible. The project's page asks the hosts its project lives on for that project in detail
  * (turns, commits) — `detail(view)` — on its own, faster, cadence.
- *
- * `projectPanel` is the one flag for the detail panel, like `fleetPanel`. Nothing in the window opens it any more: a
- * project opens on its page (plan-view.svelte.ts).
  */
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
 import { whileInUse } from './page-use';
 import { pageVisibility } from './page-visibility.svelte';
 import { planAccess } from './plan-access.svelte';
-import { stepIndex } from './view-nav';
 import { mergeProjects, parseSummaryHosts } from '$lib/utils/project-summary';
 import { answerPrompt, type PromptAnswerResult } from '$lib/utils/prompt-answer';
 import type { ProjectSummaryHost, ProjectView, PromptChoice } from '$lib/types/project-summary';
 
 export const PROJECT_SUMMARY_POLL_MS = 10_000;
-/** The panel's detail cadence: its timeline is what someone is reading now. */
+/** The detail cadence of a project's page: its timeline is what someone is reading now. */
 export const PROJECT_DETAIL_POLL_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 25_000;
 
@@ -140,27 +136,6 @@ function createProjectSummaryStore() {
 }
 
 export const projectSummaryStore = createProjectSummaryStore();
-
-let panelKey = $state<string | null>(null);
-let lastKey: string | null = null;
-
-/** Whether the project detail panel is open, and on which project (the window's key). */
-export const projectPanel = {
-  get isOpen() { return panelKey !== null; },
-  get key() { return panelKey; },
-  open(key: string) { panelKey = key; lastKey = key; },
-  close() { panelKey = null; },
-  /** The project the panel showed last, while a host still has it. */
-  get last() { return lastKey !== null && projectSummaryStore.byKey(lastKey) ? lastKey : null; },
-  /** The next or previous project, in the Projects lists' order. False at the end of the list. */
-  step(step: 1 | -1): boolean {
-    const projects = projectSummaryStore.projects;
-    const to = stepIndex(projects.findIndex((p) => p.key === panelKey), step, projects.length);
-    if (to === null) return false;
-    this.open(projects[to].key);
-    return true;
-  }
-};
 
 /** The project of the first terminal `on` picks, by the daemon's id of its process. */
 export function projectWithTerminal(on: (daemonProcessId: string) => boolean): string | null {

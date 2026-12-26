@@ -219,6 +219,17 @@ public class TerminalBuffer
     }
 
     /// <summary>
+    /// Drops the lines above the screen, as ED 3 (<c>CSI 3 J</c>) asks; the screen and the cursor stay. <see cref="Trimmed"/> is
+    /// not raised: it is for lines there was no room for, and these are gone because the program wanted it.
+    /// </summary>
+    public void ClearScrollback()
+    {
+        _lines.TrimStart(_yBase);
+        _yBase = 0;
+        _yDisp = 0;
+    }
+
+    /// <summary>
     /// Scrolls the buffer down by a specified number of lines.
     /// This is reverse scrolling within the scroll region.
     /// </summary>

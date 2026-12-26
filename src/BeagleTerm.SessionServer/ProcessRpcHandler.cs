@@ -773,6 +773,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             // An operation (op start, run_command) is kept as it was asked, for the daemon's own re-run after a replace.
             if (request.GetStringParam("launch") == "operation") managed.RelaunchSpec = Shutdown.OperationRelaunch.SpecOf(request.Params);
 
+            var pastOf = ShowPastOf(continueOf, managed, rows);
+
             // Before it can be found: whoever takes it from then on is its owner.
             _processOwners[managed.Id] = client.Id;
             // Add to global process index for fast lookup
@@ -788,7 +790,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             // A restart of what a stop or replace cut off takes its ledger record now, once (ShutdownLedger).
             // Whoever has mail for that one finds this one from here on: with the record gone it would count as gone for good.
             if (continueOf is not null && Ledger?.Peek(continueOf) is not null) _successors.TryAdd(continueOf, managed.Id);
-            var continued = TakeContinuation(continueOf, AutoContinueOff(request), heldBy: managed.Id, heldByShell: IsPlainShell(managed));
+            var continued = TakeContinuation(continueOf, AutoContinueOff(request), heldBy: managed.Id, heldByShell: IsPlainShell(managed), pastOf);
             // What its first start asked for still holds, whoever starts it again.
             if (continued is not null) KeepWhatItsStartAskedFor(managed, continued, request);
             _operations?.Begin("process", managed.Id, sessionManagerId, command, cwd, launched: managed.RelaunchSpec is not null);

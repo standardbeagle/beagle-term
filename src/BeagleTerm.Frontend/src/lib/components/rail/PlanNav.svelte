@@ -55,6 +55,8 @@
   button[aria-current='page'] { background: var(--surface-selected); box-shadow: inset 3px 0 0 var(--accent); }
   .add { min-height: 32px; margin-bottom: 4px; border: 1px solid var(--border-strong); }
   .add svg { grid-row: auto; }
+  /* The list's filter button lies over its top right corner (DesktopSidebar, .filter-pin): with the padding, 38px clear. */
+  nav > button:first-child { margin-right: 32px; }
   svg { grid-row: 1 / 3; width: calc(18 * var(--px)); height: calc(18 * var(--px)); }
   b { font-weight: 600; }
   b, span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

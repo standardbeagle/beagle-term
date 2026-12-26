@@ -350,8 +350,6 @@
     gap: 8px;
     font-size: 13px;
     font-weight: 650;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
     color: var(--text-muted);
     padding: 0 4px;
   }
@@ -367,8 +365,6 @@
     font: inherit;
     font-size: 14px;
     font-weight: 600;
-    letter-spacing: 0;
-    text-transform: none;
     touch-action: manipulation;
   }
 
@@ -380,8 +376,6 @@
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    letter-spacing: 0;
-    text-transform: none;
   }
 
   .nav,
@@ -405,8 +399,6 @@
   .skipped {
     font-size: 13px;
     font-variant-numeric: tabular-nums;
-    letter-spacing: 0;
-    text-transform: none;
   }
 
   .hint {
@@ -467,7 +459,6 @@
     font-size: 12px;
     line-height: 20px;
     text-align: center;
-    letter-spacing: 0;
   }
 
   .count[data-section='needs'] {

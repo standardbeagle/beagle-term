@@ -1,0 +1,94 @@
+// The switch "Save the last lines of each terminal" on a host that two computers are connected to. Each host saves its own
+// terminals' lines; the window tells it the choice made on its computer, and how old that is (SavedScreensOnHosts).
+//
+// Safety: once the host has confirmed the off, it saves nothing, whoever connects to it (`off-is-off-on-the-host`): it keeps the
+// newest choice. The unprotected variant takes whatever it was told last, and the other
+// computer's older on makes it save again.
+//
+// Not covered: which of two choices is the newer one when the computers' clocks differ (RestartScreensTests); and a host that no window has told yet saves by default, also when the user turned it off meanwhile.
+// Checked only: SavedScreensOnHostsTests drives the windows against the real store.
+model "saved-screens-on-hosts"
+fixture "one-host-two-computers"
+
+actor "user" role="user"
+actor "window" role="window"
+
+machine "Switch" {
+    state "On" initial=#true terminal=#true observe="savedScreens.get on this computer answers choice on, or none" description="The lines are saved."
+    state "Off" terminal=#true observe="savedScreens.get on this computer answers choice off" description="The user turned it off, after the other computer's choice was made."
+    instance "s"
+
+    action "turnOff" description="the user turns the switch off; every connected host is told again (SavedScreensOnHosts.TellAll)" {
+        move from="On" to="Off"
+        roles "user"
+        effect instance="mine" from="Told" to="Telling"
+    }
+}
+
+machine "Host" {
+    state "Saving" initial=#true terminal=#true observe="the host's terminals have .screen files" description="The default, or told on."
+    state "Off" terminal=#true observe="the host has no .screen file and no key" description="Told off; what was saved is deleted."
+    instance "h"
+}
+
+machine "MyLink" {
+    state "Away" initial=#true terminal=#true observe="this computer's window is not connected to the host" description="Nothing can be told."
+    state "Telling" observe="connected; the host has not confirmed the choice" description="Told again until it does (RetriedPass)."
+    state "Told" terminal=#true observe="the host confirmed the choice" description="Settings names no host as waiting."
+    instance "mine"
+
+    action "connect" description="the window connects to the host (HostLinks.Linked)" {
+        move from="Away" to="Telling"
+        roles "window"
+    }
+    action "tellOn" description="savedScreens.set with on, or nothing where nobody chose" {
+        move from="Telling" to="Told"
+        roles "window"
+        requires "s is On" bound=#true
+    }
+    action "tellOff" description="savedScreens.set with off and the age of the choice: the newest one, so the host takes it" {
+        move from="Telling" to="Told"
+        roles "window"
+        requires "s is Off" bound=#true
+        effect instance="h" from="Saving" to="Off"
+    }
+    action "dropTelling" environment=#true description="the connection ends before the host confirmed" {
+        move from="Telling" to="Away"
+        roles "window"
+    }
+    action "dropTold" environment=#true description="the connection ends" {
+        move from="Told" to="Away"
+        roles "window"
+    }
+}
+
+machine "OtherLink" {
+    state "Away" initial=#true terminal=#true observe="the other computer's window is not connected to the host" description="It was turned on there long ago."
+    state "Telling" observe="connected; the host has not confirmed" description="Its older choice is on its way."
+    state "Told" terminal=#true observe="the host answered it" description="With its own, newer choice if it has one."
+    instance "other"
+
+    action "connectOther" description="the other computer connects to the same host" {
+        move from="Away" to="Telling"
+        roles "window"
+    }
+    action "tellOlderOn" description="savedScreens.set with on and its greater age: the host keeps its newer choice (RestartScreens.Take)" {
+        move from="Telling" to="Told"
+        roles "window"
+    }
+    action "dropOther" environment=#true description="the other computer's connection ends" {
+        move from="Told" to="Away"
+        roles "window"
+    }
+}
+
+invariant "off-is-off-on-the-host" "not (s is Off and mine is Told and h is Saving)"
+
+variant "unprotected" expect="off-is-off-on-the-host" description="the host takes the last choice it is told, however old" {
+    change "OtherLink.tellOlderOn" {
+        description "savedScreens.set with on: the host takes what it was told last"
+    }
+    add "OtherLink.tellOlderOn" {
+        effect instance="h" from="Off" to="Saving"
+    }
+}
