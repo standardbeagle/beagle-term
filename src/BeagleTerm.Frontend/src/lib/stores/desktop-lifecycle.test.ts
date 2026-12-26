@@ -22,6 +22,7 @@ vi.mock('svelte', async () => {
   return { ...actual, flushSync: (fn?: () => void) => fn?.() };
 });
 
+import { centerFocus } from './center-focus.svelte';
 import { desktopStore } from './desktop.svelte';
 import { isOwnEdit } from './layout-commands';
 import { notificationStore } from './notifications.svelte';
@@ -227,6 +228,24 @@ describe('closing a desktop detaches it', () => {
 
         expect(ran).toEqual(shown);
         expect(desktopStore.activeDesktopId).toBe(leaves ? 'd-other' : 'd-old');
+      });
+
+    it.each([['with the keyboard in it', undefined, true], ['and the keyboard stays where it is', { keepKeyboard: true }, false]])(
+      'brings the desktop to the front %s', async (_, opts, takes) => {
+        detachedOld();
+        const request = vi.spyOn(centerFocus, 'request');
+        desktopStore.reattachDesktop('d-old', undefined, opts);
+        const [req] = sent('desktop:reattach');
+        emit('desktop:reattached', {
+          id: 'd-old', correlationId: req.correlationId,
+          desktops: [attachedDesktop({ id: 'd-old', name: 'Old', isActive: true, foregroundProcessId: null, processes: [] })]
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(desktopStore.activeDesktopId).toBe('d-old');
+        expect(request.mock.calls.some(([id]) => id === 'd-old')).toBe(takes);
+        request.mockRestore();
       });
 
     it('on a backend error, keeps the entry, clears pending and shows the failure', async () => {

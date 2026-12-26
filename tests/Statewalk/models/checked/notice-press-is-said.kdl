@@ -66,3 +66,12 @@ machine "Answer" {
 
 invariant "an-accepted-press-is-said" "not (n is Silent)"
 invariant "said-only-when-saved" "not (n is Said and a is Unsaved)"
+
+variant "unprotected" expect="an-accepted-press-is-said" description="an accepted press changes nothing on the notice" {
+    change "Notice.accepted" "move" from="Sending" to="Silent"
+    change "Notice.acceptedAgain" "move" from="Sending" to="Silent"
+}
+
+variant "unsaved" expect="said-only-when-saved" description="a press that saved nothing is recorded and said like any other" {
+    change "Notice.notSaved" "move" from="Sending" to="Said"
+}

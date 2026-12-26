@@ -10,8 +10,8 @@
 // (TypedEcho.BoxMayComeBack).
 //
 // Safety: a letter is never gone from the window before the box has it (`never-gone`) and never there twice (`never-twice`).
-// The unprotected variants, for which statewalk check finds the fault: typed-shown-receipt (the terminal's receipt counts as
-// shown), typed-shown-late-word (the window is told after the output) and typed-shown-cut-redraw (no box on the screen counts
+// The unprotected variants, for which statewalk check finds the fault: `receipt` (the terminal's receipt counts as
+// shown), `late-word` (the window is told after the output) and `cut-redraw` (no box on the screen counts
 // as shown).
 //
 // Not here: what happens as time passes (a key the program ignores is given up after a while, and so is a box that stays away)
@@ -103,3 +103,21 @@ machine "Spinner" {
 
 invariant "never-gone" "count(First, Gone) == 0 and count(Second, Gone) == 0"
 invariant "never-twice" "count(First, Twice) == 0 and count(Second, Twice) == 0"
+
+variant "late-word" expect="never-twice" description="the window is told after the output that shows the letter, so it has it twice for a moment" {
+    change "First.drawA" "move" from="Read" to="Twice"
+    change "First.drawA" "effect" instance="b" from="Read" to="Twice"
+    change "Second.drawB" "move" from="Read" to="Twice"
+}
+
+variant "receipt" expect="never-gone" description="the terminal's receipt of a key counts as shown, so the letter is gone until the program draws it" {
+    change "First.typeA" "move" from="NotTyped" to="Gone"
+    change "Second.typeB" "move" from="NotTyped" to="Gone"
+}
+
+variant "cut-redraw" expect="never-gone" description="a screen with no box on it counts as the answer, so a letter the program has read is gone until the rest of its picture arrives" {
+    add "Spinner.cut" {
+        effect instance="a" from="Read" to="Gone"
+        effect instance="b" from="Read" to="Gone"
+    }
+}

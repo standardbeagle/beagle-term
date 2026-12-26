@@ -8,7 +8,7 @@
 // that it is one, for a minute at most (PtyOutputPumpKeptForWindowTests).
 //
 // Safety: `the-users-terminal-is-not-touched`: nothing an agent does reaches it unasked while the window is there or on its way
-// back. Without the protection (unprotected/hold-through-upgrade.kdl) statewalk check finds: handOver, actMeanwhile.
+// back. Without the protection (variant `unprotected`) statewalk check finds: handOver, actMeanwhile.
 // Checked only: PtyOutputPumpKeptForWindowTests forces the steps, LiveUpgradeRequestTests acts after a real hand-over. Not in the
 // model: a terminal of the agent's own pane session, which it may act on throughout, the user's Allow, and a client that is neither a
 // window nor sends a token, which may attach: the window's connection attaches before it has said what it is.
@@ -64,3 +64,14 @@ machine "Act" {
 }
 
 invariant "the-users-terminal-is-not-touched" "count(Act, DoneToTheUsers) == 0"
+
+variant "unprotected" expect="the-users-terminal-is-not-touched" description="the new daemon does not know who held the terminal" {
+    change "Act.act" "requires" from="not (t is Free)" to="t in (Held, Attached)"
+    add "Act" {
+        action "actMeanwhile" description="the same while nobody is attached to the new daemon yet" {
+            move from="Unsent" to="DoneToTheUsers"
+            roles "agent"
+            requires "t is Kept" bound=#true
+        }
+    }
+}

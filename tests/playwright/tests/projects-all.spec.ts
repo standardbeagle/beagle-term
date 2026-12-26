@@ -107,6 +107,9 @@ if (SCENE_FILE) {
     await open(browser, baseURL, SIZES[0], scenes.normal(), async (w) => {
       const { page } = w;
       await w.openProjects();
+      // The list's filter button lies over the corner: the first entry ends before it.
+      const first = (await page.getByTestId('plan-nav').getByRole('button').first().boundingBox())!;
+      expect(first.x + first.width).toBeLessThanOrEqual((await page.getByTestId('rail-filter-button').boundingBox())!.x);
       const entry = page.getByTestId('plan-nav').getByRole('button', { name: /All projects/ });
       await entry.focus();
       await page.keyboard.press('Enter');

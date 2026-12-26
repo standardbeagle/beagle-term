@@ -70,3 +70,14 @@ machine "End" {
 }
 
 invariant "an-ended-run-reads-ended" "(run is Ended and not (findings is Made) and not (end is Made)) => window is Ended"
+
+variant "unprotected" expect="deadlock an-ended-run-reads-ended" description="each announces its own change when it gets to it" {
+    change "Findings.findingsSaid" {
+        description "the findings are announced, with the run as it was"
+    }
+    remove "Findings.findingsSaid" "requires" from="run is Running"
+    add "Findings.findingsSaid" {
+        effect instance="window" from="Ended" to="Running"
+    }
+    remove "Findings.findingsSaidLate"
+}

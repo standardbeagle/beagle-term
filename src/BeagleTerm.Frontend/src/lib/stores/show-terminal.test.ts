@@ -20,8 +20,8 @@ vi.mock('./desktop.svelte', () => ({
     locateDaemonProcess: (id: string) => (d.panes.has(id) ? { desktopName: 'Desktop 1' } : undefined),
     detachedDesktopShowing: (id: string) => d.detached.get(id),
     goToTerminal: (id: string, p: string) => d.calls.push(`terminal ${id}/${p}`),
-    reattachDesktop: (id: string, onShown?: () => void) => {
-      d.calls.push(`reattach ${id}`);
+    reattachDesktop: (id: string, onShown?: () => void, o: { keepKeyboard?: boolean } = {}) => {
+      d.calls.push(`reattach ${id}${o.keepKeyboard ? ', keyboard kept' : ''}`);
       for (const [pid, away] of d.detached) if (away.desktopId === id) d.panes.set(pid, { desktopId: id, processId: `pane-${pid}` });
       onShown?.();
     },
@@ -111,6 +111,7 @@ describe('showing a terminal', () => {
     d.detached.set('p1', { desktopId: 'd9', name: 'Old' });
     expect(showTerminal('p1', { stay: true })).toBe(true);
     expect(d.calls.filter((c) => c.startsWith('terminal'))).toEqual(['terminal d2/x', 'terminal d1/pane-p1', 'terminal d9/pane-p1']);
+    expect(d.calls).toContain('reattach d9, keyboard kept');
     expect(d.calls.filter((c) => c.startsWith('focus'))).toEqual([]);
   });
 

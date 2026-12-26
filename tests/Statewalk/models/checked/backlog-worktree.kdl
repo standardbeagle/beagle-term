@@ -11,7 +11,7 @@
 //
 // Safety: a worktree left behind is on record (`what-is-left-is-on-record`), and an agent's worktree stands while it works
 // (`an-agents-worktree-stands`).
-// The unprotected variant (unprotected/backlog-worktree.kdl) records the worktree after it was made: a kill in between leaves one
+// The unprotected variant records the worktree after it was made: a kill in between leaves one
 // that nobody knows of.
 //
 // Check and TLC only: BacklogServiceTests and GitBacklogWorktreesTests drive the cases on a real file and a real repository.
@@ -116,3 +116,21 @@ machine "Run" {
 
 invariant "what-is-left-is-on-record" "(g is Made and (r is Ended or r is Queued)) => n is Names"
 invariant "an-agents-worktree-stands" "r is AtWork => g is Made"
+
+variant "unprotected" expect="what-is-left-is-on-record" description="the worktree is put on record after git has made it" {
+    add "Record" {
+        action "record" description="the item learns which worktree it was given" {
+            move from="Empty" to="Names"
+            roles "daemon"
+            requires "r is Ready and f is Saves" bound=#true
+        }
+    }
+    change "Run.plan" {
+        description "git is asked for the worktree"
+    }
+    remove "Run.plan" "requires" from="f is Saves"
+    remove "Run.plan" "effect" instance="n" from="Empty"
+    add "Run.open" {
+        requires "n is Names" bound=#true
+    }
+}

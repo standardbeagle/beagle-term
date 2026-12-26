@@ -77,3 +77,10 @@ machine "Wire" {
 
 invariant "given-once" "not (record is Twice)"
 invariant "never-dropped" "prompt is Done => not (record is Without)"
+
+variant "unprotected" expect="given-once" description="the host takes a prompt id it has as a new prompt" {
+    add "Record.arrives" {
+        move from="Once" to="Twice"
+    }
+    remove "Wire.arrivesAgain"
+}

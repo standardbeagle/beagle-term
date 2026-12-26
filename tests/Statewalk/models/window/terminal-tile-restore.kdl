@@ -7,11 +7,11 @@
 // running that they were not told about (`closed-means-ended`); a tile never waits for an answer that nobody owes it
 // (`something-is-awaited`); and it never says it is not connected when it is, or still may be (`no-false-alarm`). Each
 // protection has a variant without it, and statewalk check finds the fault in each:
-//   unprotected/terminal-tile-restore.kdl         any connect that fails is reported, whatever became of the other one
-//   unprotected/terminal-tile-restore-closed.kdl  a session that comes up for a closed tile is let go, its terminal left alone
-//   unprotected/terminal-tile-restore-unsure.kdl  a terminal the host cannot place counts as ended
-//   unprotected/terminal-tile-restore-away.kdl    a session that came up while the tab was closed counts as the tile's
-//   unprotected/terminal-tile-restore-again.kdl   a session the tile had still counts after the user asked for another check
+//   variant `unprotected`         any connect that fails is reported, whatever became of the other one
+//   variant `closed`  a session that comes up for a closed tile is let go, its terminal left alone
+//   variant `unsure`  a terminal the host cannot place counts as ended
+//   variant `away`    a session that came up while the tab was closed counts as the tile's
+//   variant `again`   a session the tile had still counts after the user asked for another check
 //
 // Driven against the window's own desktop store, over its message bus, by the window driver, which plays the host.
 //
@@ -271,3 +271,33 @@ invariant "closed-means-ended" "(tile is Closed and count(Connect, Out) == 0) =>
 invariant "something-is-awaited" "face is Waiting => count(Connect, Out, AskedAgain, Listing, ListingAgain) >= 1"
 invariant "no-false-alarm" "count(Face, FalseAlarm) == 0"
 invariant "live-means-running" "face is Live => term is Running"
+
+variant "unprotected" expect="no-false-alarm" description="any connect that fails is reported on the tile, although the other one is still out or already gave it its session" {
+    add "Connect.failsBesideOther" {
+        effect instance="face" from="Waiting" to="FalseAlarm"
+        effect instance="face" from="Live" to="FalseAlarm"
+    }
+}
+
+variant "again" expect="something-is-awaited" description="the session the tile had still counts after the user asked for another check, so a connect that fails after that is not reported" {
+    change "Connect.fails" "requires" from="tile is OnTab and count(Connect, Out, AskedAgain) == 1 and count(Connect, Listing, Answered, ListingAgain, AnsweredAgain) == 0" to="tile is OnTab and count(Connect, Out, AskedAgain) == 1 and count(Connect, Listing, Answered, ListingAgain, AnsweredAgain, FailedAgain) == 0"
+    change "Connect.failsAgain" "requires" from="tile is OnTab and count(Connect, Out, AskedAgain) == 1 and count(Connect, Listing, Answered, ListingAgain, AnsweredAgain) == 0" to="tile in (Recorded) and count(Connect, Out, AskedAgain) == 1 and count(Connect, Listing, Answered, ListingAgain, AnsweredAgain) == 0"
+    change "Connect.failsBesideOther" "requires" from="tile is OnTab and (count(Connect, Out, AskedAgain) == 2 or count(Connect, Listing, Answered, ListingAgain, AnsweredAgain) >= 1)" to="tile is OnTab and (self is AskedAgain or count(Connect, Out, AskedAgain) == 2 or count(Connect, Listing, Answered, ListingAgain, AnsweredAgain, FailedAgain) >= 1)"
+}
+
+variant "away" expect="something-is-awaited" description="a session that came up while the tab was closed counts as one the tile has, so the connect that fails after the tab is opened again is not reported" {
+    change "Connect.fails" "requires" from="tile is OnTab and count(Connect, Out, AskedAgain) == 1 and count(Connect, Listing, Answered, ListingAgain, AnsweredAgain) == 0" to="tile is OnTab and count(Connect, Out, AskedAgain) == 1 and count(Connect, Listing, Answered, ListingAgain, AnsweredAgain, LandedAway) == 0"
+    change "Connect.failsBesideOther" "requires" from="tile is OnTab and (count(Connect, Out, AskedAgain) == 2 or count(Connect, Listing, Answered, ListingAgain, AnsweredAgain) >= 1)" to="tile is OnTab and (count(Connect, Out, AskedAgain) == 2 or count(Connect, Listing, Answered, ListingAgain, AnsweredAgain, LandedAway) >= 1)"
+}
+
+variant "closed" expect="closed-means-ended" description="a session that comes up for a tile the user closed meanwhile is let go without naming the terminal" {
+    remove "Connect.landsForNobody" "effect" instance="term" from="Running"
+}
+
+variant "unsure" expect="forgotten-means-ended" description="a terminal the host cannot place counts as ended" {
+    change "Connect.answersUnsure" "effect" instance="face" from="Waiting" to="Off"
+    change "Connect.answersUnsure" "effect" instance="face" from="CheckFailed" to="Off"
+    add "Connect.answersUnsure" {
+        effect instance="tile" from="OnTab" to="Forgotten"
+    }
+}

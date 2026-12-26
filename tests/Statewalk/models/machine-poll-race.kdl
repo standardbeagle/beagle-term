@@ -173,3 +173,16 @@ machine "PollB" {
 
 invariant "later-start-wins" "not (order is AFirst and lastBy is A and pB is Applied) and not (order is BFirst and lastBy is B and pA is Applied)"
 invariant "no-hold-ended-by-an-old-report" "count(Hold, Ended) == 0"
+
+variant "unprotected" expect="later-start-wins no-hold-ended-by-an-old-report" description="the picture is whatever lands last, and the ten seconds are counted to when a report is applied" {
+    add "PollA.landA" "move" from="PrintedOld" {
+        effect instance="h1" from="HeldLong" to="Ended"
+    }
+    change "PollA.landA" "requires" from="not (lastBy is B and order is AFirst)" to="lastBy in (Neither, A, B)"
+    change "PollA.landAStale" "requires" from="lastBy is B and order is AFirst" to="lastBy is B and lastBy is A"
+    add "PollB.landB" "move" from="PrintedOld" {
+        effect instance="h1" from="HeldLong" to="Ended"
+    }
+    change "PollB.landB" "requires" from="not (lastBy is A and order is BFirst)" to="lastBy in (Neither, A, B)"
+    change "PollB.landBStale" "requires" from="lastBy is A and order is BFirst" to="lastBy is B and lastBy is A"
+}

@@ -13,7 +13,7 @@
 // Safety: once Stop has landed (and SessionEnd has not), the terminal is at rest whatever lands after it
 // (`later-report-wins`); once SessionEnd has landed nothing of the agent's is working or running
 // (`gone-leaves-no-working-record`); a tool whose end has landed is not running (`no-tool-after-its-end`).
-// The unprotected variant (unprotected/activity-hook-order.kdl) stamps each hook when it lands, as the daemon did:
+// The unprotected variant stamps each hook when it lands, as the daemon did:
 // statewalk check finds deliverStop, deliverPostLate.
 model "activity-hook-order"
 fixture "claude-turn-hooks"
@@ -109,3 +109,28 @@ machine "End" {
 invariant "later-report-wins" "(stop is Delivered and end is Pending) => turn is Idle"
 invariant "gone-leaves-no-working-record" "end is Delivered => (turn is Gone and not (x is Running))"
 invariant "no-tool-after-its-end" "(post is Delivered or stop is Delivered or end is Delivered) => not (x is Running)"
+
+variant "unprotected" expect="deadlock gone-leaves-no-working-record later-report-wins no-tool-after-its-end" description="each hook is stamped when it lands, as the daemon did before hooks carried `at` — the last to land wins" {
+    change "Pre.deliverPreLate" {
+        description "PreToolUse x lands after a hook the agent fired later: stamped now, it starts x and says working"
+    }
+    add "Pre.deliverPreLate" {
+        effect instance="x" from="Done" to="Running"
+        effect instance="turn" from="Idle" to="Working"
+        effect instance="turn" from="Gone" to="Working"
+    }
+    change "Post.deliverPostLate" {
+        description "PostToolUse x lands after the Stop or SessionEnd it preceded: stamped now, its working is the newest report"
+    }
+    add "Post.deliverPostLate" {
+        effect instance="turn" from="Idle" to="Working"
+        effect instance="turn" from="Gone" to="Working"
+    }
+    change "Stop.deliverStopLate" {
+        description "Stop lands after SessionEnd: stamped now, its idle is the newest report"
+    }
+    add "Stop.deliverStopLate" {
+        effect instance="turn" from="Gone" to="Idle"
+        effect instance="turn" from="Working" to="Idle"
+    }
+}

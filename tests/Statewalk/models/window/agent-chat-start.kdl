@@ -8,9 +8,9 @@
 // Safety: an agent that runs is always the chat's, on the desktop's record, or ended (`none-adrift`); a chat has one agent at
 // most (`one-agent`); and the old conversation goes only when an agent has it, or when the user closes the chat
 // (`conversation-kept`). Each protection has a variant without it, and statewalk check finds the fault in each:
-//   unprotected/agent-chat-start.kdl          the window stops listening for an answer once it has waited long enough
-//   unprotected/agent-chat-start-refused.kdl  the old chat is closed whatever the agent answered
-//   unprotected/agent-chat-start-retry.kdl    an answer to the first request still binds after Retry sent a second
+//   variant `unprotected`          the window stops listening for an answer once it has waited long enough
+//   variant `refused`  the old chat is closed whatever the agent answered
+//   variant `retry`    an answer to the first request still binds after Retry sent a second
 //
 // Driven against the window's own code (the lifecycle, the message bus, the deadlines) by the window driver. The driver
 // plays the host, and the part of the chat component that calls the lifecycle; that component is tested in
@@ -210,3 +210,27 @@ machine "Old" {
 invariant "none-adrift" "count(First, Adrift) == 0 and count(Second, Adrift) == 0"
 invariant "one-agent" "not (first is Bound and second is Bound)"
 invariant "conversation-kept" "count(Old, Lost) == 0"
+
+variant "unprotected" expect="none-adrift" description="once the window has waited long enough it stops listening, and an agent that starts after that is nobody's" {
+    change "First.firstTakesUpUnseen" "requires" from="chat is Hidden and second is Unasked" to="chat is Hidden and second is Unasked and wait is Waiting"
+    change "First.firstStartsAnewUnseen" "requires" from="chat is Hidden and second is Unasked" to="chat is Hidden and second is Unasked and wait is Waiting"
+    add "First" {
+        action "firstStartsUnheard" environment=#true description="the agent runs, and the window had stopped listening" {
+            move from="Asked" to="Adrift"
+            roles "daemon"
+            requires "chat is Hidden and second is Unasked and wait is Quiet" bound=#true
+        }
+    }
+    change "Second.secondStartsAnewUnseen" "requires" from="chat is Hidden" to="chat is Hidden and wait is Waiting"
+}
+
+variant "refused" expect="conversation-kept" description="the old chat is closed as soon as the new agent runs, whatever it answered" {
+    change "First.firstStartsAnew" "effect" instance="old" from="Kept" to="Lost"
+    change "First.firstStartsAnewUnseen" "effect" instance="old" from="Kept" to="Lost"
+    change "Second.secondStartsAnew" "effect" instance="old" from="Kept" to="Lost"
+    change "Second.secondStartsAnewUnseen" "effect" instance="old" from="Kept" to="Lost"
+}
+
+variant "retry" expect="one-agent" description="the answer to the first request still binds, after Retry asked for another" {
+    change "First.firstTakesUp" "requires" from="chat is Shown and second is Unasked" to="chat is Shown"
+}

@@ -12,9 +12,9 @@
 //
 // Left out: a save that works again, which writes the state and takes the mark away (chat-queue-save); a disk on which nothing at all can
 // be written, where the old file is believed; and the reasons other than Stop, which take the same way.
-// The unprotected variants, each `unprotected/chat-queue-restart*.kdl`: the next daemon goes on whatever the file says; -no-record takes a
-// file that says nothing for a running queue; -no-mark believes a file that is behind; -agent-ends writes
-// an agent that ended down as a stop, so a queue nobody stopped waits; -half-sent does not look for a prompt that was being handed over.
+// The unprotected variants: in `unprotected` the next daemon goes on whatever the file says; `no-record` takes a
+// file that says nothing for a running queue; `no-mark` believes a file that is behind; `agent-ends` writes
+// an agent that ended down as a stop, so a queue nobody stopped waits; `half-sent` does not look for a prompt that was being handed over.
 model "chat-queue-restart"
 fixture "a-chat-with-queued-prompts"
 
@@ -163,3 +163,28 @@ machine "Prompt" {
 invariant "a-stopped-queue-waits" "server is GoesOn => not (queue is Stopped)"
 invariant "a-queue-nobody-stopped-goes-on" "server is Waits => (queue is Stopped or mark is Behind or record is SaysNothing or prompt is Sending)"
 invariant "nothing-is-sent-twice-by-itself" "not (prompt is SentTwice)"
+
+variant "unprotected" expect="a-stopped-queue-waits nothing-is-sent-twice-by-itself" description="the next server goes on whatever the file says" {
+    remove "Server.read-running" "requires" from="record is SaysRunning"
+    remove "Server.read-running" "requires" from="mark is None"
+    remove "Server.read-running" "requires" from="not (prompt is Sending)"
+}
+
+variant "agent-ends" expect="a-queue-nobody-stopped-goes-on" description="an agent that ends is written down as a stop" {
+    add "Queue.agent-ends" {
+        requires "record is SaysRunning" bound=#true
+        effect instance="record" from="SaysRunning" to="SaysStopped"
+    }
+}
+
+variant "half-sent" expect="nothing-is-sent-twice-by-itself" description="a prompt that was being handed over is not looked for" {
+    remove "Server.read-running" "requires" from="not (prompt is Sending)"
+}
+
+variant "no-mark" expect="a-stopped-queue-waits nothing-is-sent-twice-by-itself" description="a file that is behind is believed" {
+    remove "Server.read-running" "requires" from="mark is None"
+}
+
+variant "no-record" expect="a-stopped-queue-waits" description="a file that does not say is taken for a running queue" {
+    change "Server.read-running" "requires" from="record is SaysRunning" to="not (record is SaysStopped)"
+}

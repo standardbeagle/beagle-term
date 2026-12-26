@@ -223,7 +223,7 @@ export function accountRisks(piece: PlanPiece, accounts: PlanAccount[], now: num
   const told = new Set<string>();
   for (const t of piece.terminals) {
     const own = accounts.filter((a) => a.provider === t.agent && a.onHosts.some((h) => h.hostKey === t.hostKey));
-    const words = own.length === 1 ? emptyWords(own[0], now) : null;
+    const words = own.length === 1 ? spentWords(own[0], now) ?? emptyWords(own[0], now) : null;
     if (words) told.add(`${own[0].name}: ${words.charAt(0).toLowerCase()}${words.slice(1)}`);
   }
   return [...told].sort(compareNames);
@@ -242,8 +242,17 @@ export function accountRoom(a: PlanAccount, now: number, withHost = false): Room
   };
 }
 
+/** Of an account with nothing left: when it has room again. Null once that time is past: what was read then no longer holds. */
+function spentWords(a: PlanAccount, now: number): string | null {
+  if (a.leftPct === null || a.leftPct > 0) return null;
+  const at = refillOf(a, now);
+  if (at !== null && at <= now) return null;
+  return `Nothing left${at !== null ? `, refills ${whenText(at, now)}` : ''}`;
+}
+
 export function emptyWords(a: PlanAccount, now: number): string | null {
-  if (a.emptyFrom === null) return null;
+  // One with nothing left is empty now, also when its week has room and is said to run out later.
+  if (a.emptyFrom === null || (a.leftPct !== null && a.leftPct <= 0)) return null;
   const until = a.emptyUntil ?? a.emptyFrom;
   if (until <= now) return 'May be empty by now';
   const refills = emptyRefillsAt(a);

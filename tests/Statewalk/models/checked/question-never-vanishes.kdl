@@ -101,3 +101,13 @@ machine "Project" {
 
 invariant "only-ended-ones-go" "q is Dropped => e is Yes"
 invariant "nobody-waits-for-nothing" "q is Dropped => not (w is Waits)"
+
+variant "unprotected" expect="deadlock nobody-waits-for-nothing only-ended-ones-go" description="over a bound the oldest read post goes, a question too" {
+    change "Question.makeRoom" {
+        description "the project is over its bound, and the question is the oldest"
+    }
+    change "Question.makeRoom" "requires" from="p is Full and not (w is Waits)" to="p is Full"
+    add "Question.makeRoom" {
+        move from="Open" to="Dropped"
+    }
+}

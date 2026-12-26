@@ -8,7 +8,7 @@
 //
 // Left out: the button on the shutdown alert, which cancels the server's plan and is not remembered; why an upgrade waits or fails (upgrade-waits-for-save.kdl), another window's plan, and a swap that has begun: a choice made
 // then is too late.
-// The unprotected variant: unprotected/kept-older-server.kdl forgets a choice made while the host is away.
+// The unprotected variant: variant `unprotected` forgets a choice made while the host is away.
 model "kept-older-server"
 fixture "an-older-server-with-a-waiting-upgrade"
 
@@ -110,3 +110,7 @@ machine "Note" {
 }
 
 invariant "a-kept-server-stays" "wish is Keep => server is Older"
+
+variant "unprotected" expect="a-kept-server-stays" description="Keep older server is forgotten when the host is away" {
+    remove "Wish.keep-while-away" "effect" instance="note" from="Nothing"
+}

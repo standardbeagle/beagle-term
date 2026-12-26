@@ -66,3 +66,7 @@ machine "Wish" {
 }
 
 invariant "the-cancel-ends-only-what-it-cancelled" "s is EndedByTheWindow => w is Cancel"
+
+variant "unprotected" expect="the-cancel-ends-only-what-it-cancelled" description="a Reconnect leaves the Cancel's timer running" {
+    remove "Wish.reconnects" "effect" instance="t" from="Armed"
+}

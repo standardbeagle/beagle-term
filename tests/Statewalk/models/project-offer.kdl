@@ -7,7 +7,7 @@
 //
 // Safety: a project that holds something of the user's is never removed, also while the store that would say so can't be
 // read (`nothing-the-user-keeps-is-removed`).
-// The unprotected variant (unprotected/project-offer.kdl) takes a store that can't be read for an empty one: statewalk check
+// The unprotected variant takes a store that can't be read for an empty one: statewalk check
 // finds notice, storeFails, dayPassesUnsure.
 model "project-offer"
 fixture "a-project-in-a-temp-folder"
@@ -89,3 +89,8 @@ machine "Hold" {
 }
 
 invariant "nothing-the-user-keeps-is-removed" "entry is Gone => hold is None"
+
+variant "unprotected" expect="nothing-the-user-keeps-is-removed" description="a store that can't be read counts as an empty one" {
+    change "Entry.dayPassesUnsure" "move" from="Offered" to="Gone"
+    change "Entry.dayPassesUnsure" "move" from="Hidden" to="Gone"
+}

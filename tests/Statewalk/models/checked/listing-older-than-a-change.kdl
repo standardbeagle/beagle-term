@@ -103,3 +103,12 @@ machine "Page" {
 }
 
 invariant "what-was-heard-is-shown" "not (listing is Done and news is Heard and page is ShowsBefore)"
+
+variant "unprotected" expect="what-was-heard-is-shown" description="an answer is applied whatever was heard since it was asked for" {
+    remove "Listing.applyBefore" "requires" from="since is Nothing"
+    remove "Listing.applyAfter" "requires" from="since is Nothing"
+    remove "Listing.askAgain"
+    change "Since.Something" {
+        terminal #true
+    }
+}
