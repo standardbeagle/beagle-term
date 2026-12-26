@@ -1,0 +1,100 @@
+// A service while its session server is about to stop (docs/features/services.md; Shutdown/ShutdownPlanner,
+// Addons/AddonSupervisor.Leaving). The end of a server gives a terminal one second. A service is asked to leave earlier, while
+// the plan still waits, so that it can save; the next server starts it by its declaration.
+//
+// Fixture: one server with a stop announced, one service that runs. The user may cancel the plan until it proceeds, also after
+// the service was asked and has gone. A service that does not leave in its time is ended with the server (Cut).
+//
+// Safety: from the moment the services were asked until the plan is over, none runs that was not asked (`asked-is-asked`): the
+// supervisor sees the service end and must not take that for a crash. Progress: a cancelled plan ends with the service running
+// (`statewalk check` reports a deadlock otherwise).
+// The careless variants: `restarts` starts the service again as soon as it has left, and `sudden` goes on to the stop without
+// asking one that runs.
+// Checked only: ServiceSupervisorTests and ShutdownPlannerTests drive the same cases on a fake host and clock. A stop that waits
+// for nothing (`immediately`) and a live upgrade, which hands the service over, are not in the model.
+model "service-shutdown"
+fixture "one-service-one-announced-stop"
+
+actor "daemon" role="daemon"
+actor "user" role="user"
+actor "os" role="os"
+
+machine "Plan" {
+    state "Pending" initial=#true observe="shutdown.status says pending"
+    state "Asked" observe="shutdown.status says pending; the services were asked to leave, and none is started"
+    state "Stopped" terminal=#true observe="no session server answers; the next one starts the service"
+    state "Cancelled" terminal=#true observe="shutdown.status names no plan, and the server goes on"
+    instance "plan"
+
+    action "askServices" description="nothing else is waited for, or the deadline is near: SIGHUP, and SIGKILL after 12 s" {
+        move from="Pending" to="Asked"
+        roles "daemon"
+        requires "service is Running"
+        effect instance="service" from="Running" to="Asking"
+    }
+    action "askAgain" description="the same after a wait that began again, before the service was back" {
+        move from="Pending" to="Asked"
+        roles "daemon"
+        requires "service is Asking or service is Left"
+    }
+    action "worksAgain" description="a terminal works again and the deadline is not near: the services run on" {
+        move from="Asked" to="Pending"
+        roles "daemon"
+    }
+    action "stops" description="the services have left, or their time is over: what still runs is ended with the server" {
+        move from="Asked" to="Stopped"
+        roles "daemon"
+    }
+    action "cancel" description="Cancel in the window, or bctl shutdown cancel" {
+        move from="Pending" to="Cancelled"
+        roles "user"
+    }
+    action "cancelAsked" description="the same, after the services were asked" {
+        move from="Asked" to="Cancelled"
+        roles "user"
+    }
+}
+
+machine "Service" {
+    state "Running" initial=#true observe="service.list says running"
+    state "Asking" observe="it was sent the hang-up, and saves"
+    state "Left" observe="no terminal carries its tag"
+    state "Cut" terminal=#true observe="ended with the server"
+    state "Kept" terminal=#true observe="service.list says running, and no stop is announced"
+    instance "service"
+
+    action "leaves" environment=#true description="it has saved and ended, or was ended after its grace" {
+        move from="Asking" to="Left"
+        roles "os"
+    }
+    action "startedAgain" description="the plan is cancelled or waits for work again: no crash is counted" {
+        move from="Left" to="Running"
+        roles "daemon"
+        requires "plan is Pending or plan is Cancelled"
+    }
+    action "cutAsking" environment=#true description="it did not leave in time" {
+        move from="Asking" to="Cut"
+        roles "os"
+        requires "plan is Stopped"
+    }
+    action "goneWithServer" environment=#true description="it had left in time" {
+        move from="Left" to="Cut"
+        roles "os"
+        requires "plan is Stopped"
+    }
+    action "goesOn" description="the server goes on, and so does the service" {
+        move from="Running" to="Kept"
+        roles "daemon"
+        requires "plan is Cancelled"
+    }
+}
+
+invariant "asked-is-asked" "not ((plan is Asked or plan is Stopped) and service is Running)"
+
+variant "restarts" expect="asked-is-asked" description="a supervisor that takes the end of a service it asked to leave for a crash, and starts it again under a server that is stopping" {
+    change "Service.startedAgain" "requires" from="plan is Pending or plan is Cancelled" to="plan is Pending or plan is Asked or plan is Cancelled"
+}
+
+variant "sudden" expect="asked-is-asked" description="a plan that goes on without asking a service that runs" {
+    change "Plan.askAgain" "requires" from="service is Asking or service is Left" to="service is Asking or service is Left or service is Running"
+}

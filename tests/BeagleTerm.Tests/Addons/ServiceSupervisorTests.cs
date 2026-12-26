@@ -63,6 +63,117 @@ public sealed class ServiceSupervisorTests : IDisposable
         Assert.Equal(0, Raised);
     }
 
+    /// <summary>A pass that has seen the end of every process asked to leave.</summary>
+    private static async Task PassAsync(AddonSupervisor s, Func<bool> until)
+    {
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+        while (!until())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "it did not come to that");
+            await Task.Delay(10);
+            await s.ReconcileAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_server_about_to_stop_asks_it_to_leave_and_the_next_one_starts_it()
+    {
+        using (var s = NewServer())
+        {
+            await s.AddAsync(Lane(), replace: false);
+            await s.LeaveAsync();
+            Assert.Equal(AddonSupervisor.LeaveGrace, Assert.Single(_host.AskedToLeave).Grace);
+            _time.Advance(TimeSpan.FromMinutes(1));
+            await PassAsync(s, () => s.PendingExitsForTests == 0 && _host.AllTagged().Count == 0);
+            await s.RestartAsync("lane"); // also when somebody asks for it
+            Assert.Single(_host.Spawns);
+        }
+        using var next = NewServer();
+        await next.ReconcileAsync();
+        Assert.Equal(AddonStates.Running, (await ViewAsync(next)).State);
+        Assert.Equal(2, _host.Spawns.Count);
+        Assert.Equal(0, Raised);
+    }
+
+    [Fact]
+    public async Task A_server_that_goes_on_after_all_starts_it_again_once_the_old_copy_is_gone()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        _host.LeavesLate = true;
+        var leaving = s.LeaveAsync();
+        s.Stay();
+        await s.ReconcileAsync();
+        Assert.Single(_host.Spawns);
+        _host.Exit(_host.Spawns[0].ProcessId, null, null);
+        await leaving.WaitAsync(TestTimeouts.Hang);
+        await PassAsync(s, () => _host.Spawns.Count == 2);
+        var view = await ViewAsync(s);
+        Assert.Equal(AddonStates.Running, view.State);
+        Assert.Equal(0, view.RecentCrashes);
+    }
+
+    private static ResumeCommand Resume(params string[] argv) => new(argv, "/work/lane");
+
+    [Fact]
+    public async Task One_that_failed_is_continued_with_the_command_it_reported_and_only_once()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        _host.Resumes[_host.Spawns[0].ProcessId] = Resume("watcher", "--resume", "42");
+        await s.ReconcileAsync();
+        await EndsAsync(s, 1);
+        _time.Advance(AddonRules.Backoff(1));
+        await s.ReconcileAsync();
+        Assert.Equal(["--resume", "42"], _host.Spawns[1].Args);
+        Assert.Equal("/work/lane", _host.Folders[1]);
+        await EndsAsync(s, 1); // it could not be continued, and reported nothing
+        _time.Advance(AddonRules.Backoff(2));
+        await s.ReconcileAsync();
+        Assert.Equal(["--on"], _host.Spawns[2].Args);
+    }
+
+    [Fact]
+    public async Task The_next_server_continues_it_with_the_command_it_reported()
+    {
+        using (var s = NewServer())
+        {
+            await s.AddAsync(Lane(), replace: false);
+            _host.Resumes[_host.Spawns[0].ProcessId] = Resume("watcher", "--resume", "42");
+            await s.LeaveAsync();
+        }
+        using var next = NewServer();
+        await next.ReconcileAsync();
+        Assert.Equal(["--resume", "42"], _host.Spawns[1].Args);
+    }
+
+    [Theory]
+    [InlineData("done")]
+    [InlineData("stopped")]
+    [InlineData("taken back")]
+    [InlineData("not here")]
+    public async Task It_starts_as_declared_when_there_is_nothing_to_continue(string why)
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        var first = _host.Spawns[0].ProcessId;
+        _host.Resumes[first] = Resume(why == "not here" ? "gone" : "watcher", "--resume", "42");
+        await s.ReconcileAsync();
+        if (why == "stopped")
+        {
+            await s.SetEnabledAsync("lane", false);
+            await s.SetEnabledAsync("lane", true);
+        }
+        else
+        {
+            if (why == "taken back") { _host.Resumes.Clear(); await s.ReconcileAsync(); }
+            await EndsAsync(s, why == "done" ? 0 : 1);
+            _time.Advance(AddonRules.Backoff(1));
+        }
+        await s.ReconcileAsync();
+        Assert.Equal(["--on"], _host.Spawns[1].Args);
+    }
+
     [Fact]
     public async Task Three_quick_crashes_stop_it_with_one_notice_also_for_the_next_server()
     {

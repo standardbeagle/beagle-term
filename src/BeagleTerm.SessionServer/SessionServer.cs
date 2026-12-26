@@ -1153,7 +1153,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             () => [.. _smHandler.RunningWork(), .. _acpHandler.LiveChats()],
             // What a live upgrade would hand over: the plan waits for nothing that keeps running (LiveUpgradeReadiness).
             ReadinessForLiveUpgrade, _hostNotices.Shutdown, moved => SaveBeforeUpdateAsync(moved),
-            () => _restartScreens.IsWanted, SavesTextOf), ledger: ledger);
+            () => _restartScreens.IsWanted, SavesTextOf,
+            leaveServices: () => _services?.LeaveAsync() ?? Task.CompletedTask, stayServices: () => _services?.Stay()), ledger: ledger);
         // A plan lives only in its daemon's memory: a shutdown notice an earlier daemon left behind is about one that is over.
         _hostNotices.ClearStale();
         _shutdownHandler = new Shutdown.ShutdownRpcHandler(_shutdown);

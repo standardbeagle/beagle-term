@@ -148,6 +148,18 @@ internal sealed class DaemonAddonHost(
         return !processes.TryGetLiveProcess(processId, out _);
     }
 
+    /// <summary>Only the terminal's first program is the service. Under tman that is tman, which starts the program again itself.</summary>
+    public ResumeCommand? ResumeOf(string processId) =>
+        processes.TryGetLiveProcess(processId, out var managed) && managed.CurrentResumeOwner is { } owner && owner.Pid == managed.Model.Pid
+            ? managed.CurrentResume : null;
+
+    public async Task LeaveAsync(string processId, TimeSpan grace)
+    {
+        if (!processes.TryGetLiveProcess(processId, out var managed)) return;
+        operations.RequestCancel(OperationStore.IdForProcess(processId));
+        await managed.TerminateAsync(grace: grace).ConfigureAwait(false);
+    }
+
     public void Notice(string name, string? title, string body) => notices.Addon(name, title, body, prefix: NoticePrefix);
 
     private string NoticePrefix => kind.HasRules ? Posts.HostNotices.ServiceKeyPrefix : Posts.HostNotices.AddonKeyPrefix;

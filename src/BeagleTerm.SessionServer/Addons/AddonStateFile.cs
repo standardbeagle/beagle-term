@@ -31,6 +31,13 @@ internal sealed class AddonRecord
     public string? SettledRun { get; set; }
     /// <summary>The file does not name it any more; kept until tman names no live run of it.</summary>
     public bool Removed { get; set; }
+    /// <summary>
+    /// The command its program reported to be continued with (OSC 7577), for one start in place of the declared one after it was
+    /// cut off or failed; <see cref="ResumeFor"/> is the configuration that program ran as.
+    /// </summary>
+    public string[]? ResumeArgv { get; set; }
+    public string? ResumeCwd { get; set; }
+    public string? ResumeFor { get; set; }
     /// <summary>The process the daemon last ran it as: the next one takes the record its shutdown left for it.</summary>
     public string? ProcessId { get; set; }
 }

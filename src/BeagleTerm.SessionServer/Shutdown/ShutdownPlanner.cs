@@ -28,11 +28,17 @@ internal sealed record ShutdownTerminal(string ProcessId, string? PaneId, string
 
     public LedgerTerminal ForLedger() => (Record ?? new(ProcessId, State, Agent, CommandLine, RunOnce)) with { Chat = Chat, Resumable = Resumable };
 
+    /// <summary>
+    /// It runs a declared service: asked to leave before the stop (<see cref="IShutdownHost.LeaveServicesAsync"/>) and started again by
+    /// the next server. It is meant to stay on, so no plan waits for it to be idle, whatever it says it is doing.
+    /// </summary>
+    public bool Service { get; init; }
+
     /// <summary>Only a working terminal has something a stop would cut short; idle, needs-input and unknown do not.</summary>
-    public bool IsWorking => State == ActivityClassifier.Working;
+    public bool IsWorking => !Service && State == ActivityClassifier.Working;
 
     /// <summary>A terminal waiting on the user: a stop would not cut work short, but it would lose the question.</summary>
-    public bool NeedsInput => State == ActivityClassifier.NeedsInput;
+    public bool NeedsInput => !Service && State == ActivityClassifier.NeedsInput;
 
     /// <summary>
     /// What an until-idle plan waits for: working, or waiting on the user. A replace deferred "until idle" must never
@@ -117,6 +123,12 @@ internal interface IShutdownHost
     /// goes is known then, and no replace asks about it.
     /// </summary>
     bool SavesScreens => true;
+
+    /// <summary>The server is about to stop: asks its services to leave, and starts none. Ends when they have; bounded.</summary>
+    Task LeaveServicesAsync() => Task.CompletedTask;
+
+    /// <summary>The server goes on after all: the services that were asked to leave run again.</summary>
+    void StayServices() { }
 
     /// <summary>
     /// The plan's notice for the user, in the host's own queue (<see cref="Posts.HostNotices"/>): said when the plan begins
@@ -409,6 +421,9 @@ internal sealed class ShutdownPlanner : IDisposable
     /// <summary>How often an open <see cref="UnsavedQuestion"/> tries again to save the text: one try can take ten seconds.</summary>
     internal static readonly TimeSpan SaveAgainEvery = TimeSpan.FromSeconds(15);
 
+    /// <summary>What services have to leave before the server stops: their own grace, and the moment it takes to end one that did not.</summary>
+    internal static readonly TimeSpan ServicesLeave = TimeSpan.FromSeconds(15);
+
     /// <summary>How long a proceeding plan is held: a replacer that never came, or a stop that did not end the process, is not a state to keep for ever.</summary>
     internal static readonly TimeSpan ProceedingHold = TimeSpan.FromMinutes(2);
 
@@ -455,6 +470,9 @@ internal sealed class ShutdownPlanner : IDisposable
         public string? HeldTrigger;
         public long Asked;
         public DateTimeOffset SaveAgainAt;
+        /// <summary>The services were asked to leave (guarded by _gate): it goes on when they have, or at <see cref="LeaveUntil"/>.</summary>
+        public Task? Leaving;
+        public DateTimeOffset LeaveUntil;
         /// <summary>The shells the user goes on without the text of.</summary>
         public readonly HashSet<string> GoOnWithout = new(StringComparer.Ordinal);
         /// <summary>
@@ -841,6 +859,8 @@ internal sealed class ShutdownPlanner : IDisposable
         lock (_gate) live = plan.Live;
         var readiness = live ? SafeReadiness() : null;
         var liveText = LiveNoteText(plan.Reason, ComesBack);
+        // A service gets a signal instead: the note's "commands are not run again" is not true of it.
+        terminals = [.. terminals.Where(t => !t.Service)];
         var sent = await Task.WhenAll(terminals.Select(async t =>
         {
             // A terminal that moves is told it keeps running, never to park: stopping its work is what live upgrade spares it.
@@ -1026,6 +1046,7 @@ internal sealed class ShutdownPlanner : IDisposable
     private void Cancelled(Plan plan, string by, string reason)
     {
         ServerLog.Log($"shutdown plan {plan.Id} cancelled by {by}: {reason}");
+        ServicesStay(plan);
         try
         {
             if (_ledger is not null)
@@ -1100,7 +1121,7 @@ internal sealed class ShutdownPlanner : IDisposable
             {
                 wait = plan.Wait;
                 held = plan.Question is null ? null : plan.HeldTrigger;
-                saveAgain = held is not null && now >= plan.SaveAgainAt;
+                saveAgain = held is not null && (now >= plan.SaveAgainAt || plan.Leaving is not null);
             }
             if (saveAgain) await ProceedAsync(plan, held!, wait).ConfigureAwait(false);
             if (held is not null) return;
@@ -1113,6 +1134,11 @@ internal sealed class ShutdownPlanner : IDisposable
                 await RunAsync(await ProceedAsync(plan, "idle").ConfigureAwait(false)).ConfigureAwait(false);
                 return;
             }
+            // Something works again: the services wait for it too, running. Close to the deadline they are on their way out for good.
+            bool near;
+            lock (_gate) near = !plan.UntilIdle && plan.Deadline - now <= ServicesLeave;
+            if (near) ServicesAreLeaving(plan);
+            else ServicesStay(plan);
             var signature = string.Join(',', terminals.Concat(BusyChats()).OrderBy(t => t.ProcessId, StringComparer.Ordinal).Select(t => t.ProcessId + ":" + t.State));
             bool changed;
             lock (_gate) { changed = signature != plan.LastSignature; plan.LastSignature = signature; }
@@ -1218,8 +1244,13 @@ internal sealed class ShutdownPlanner : IDisposable
                 _ => true,
             };
         }
+        // Asked here, before the plan says that it proceeds and only when nothing else holds it.
+        bool open;
+        lock (_gate) open = unsaved.Any(t => !plan.GoOnWithout.Contains(t.ProcessId));
+        if (trigger != "immediately" && idle && !open && ServicesAreLeaving(plan)) return null;
         if (!TryEndWait(plan, trigger, ended, unsaved, idle, out var changed))
         {
+            ServicesStay(plan);
             if (!changed) return null;
             ServerLog.Log($"shutdown plan {plan.Id}: " + (idle ? $"asks about {unsaved.Count} terminal(s) whose text is not saved" : "waits for idle again"));
             Update(plan);
@@ -1252,6 +1283,45 @@ internal sealed class ShutdownPlanner : IDisposable
             try { await _host.FinalStopAsync(plan.Reason, CancellationToken.None).ConfigureAwait(false); }
             catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: the final stop failed: {ex.GetType().Name}: {ex.Message}"); }
         };
+    }
+
+    /// <summary>
+    /// Whether the plan still waits for the services to leave; asks them the first time. Not past the deadline, unless that has
+    /// passed already (the user answered a question late). A live upgrade hands them over, so there none is asked.
+    /// </summary>
+    private bool ServicesAreLeaving(Plan plan)
+    {
+        if (plan.Live && SafeReadiness().Available) return false;
+        var now = _time.GetUtcNow();
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_plan, plan) || plan.State != StatePending) return false;
+            if (plan.Leaving is null)
+            {
+                plan.LeaveUntil = now + ServicesLeave;
+                if (!plan.UntilIdle && plan.Question is null && plan.Deadline < plan.LeaveUntil) plan.LeaveUntil = plan.Deadline;
+                if (plan.LeaveUntil <= now) return false;
+                try { plan.Leaving = _host.LeaveServicesAsync(); }
+                catch (Exception ex)
+                {
+                    ServerLog.Log($"shutdown plan {plan.Id}: the services were not asked to leave: {ex.GetType().Name}");
+                    plan.Leaving = Task.CompletedTask;
+                }
+            }
+            return !plan.Leaving.IsCompleted && now < plan.LeaveUntil;
+        }
+    }
+
+    /// <summary>The plan is over, or waits for something else again: the services it asked to leave run again.</summary>
+    private void ServicesStay(Plan plan)
+    {
+        lock (_gate)
+        {
+            if (plan.Leaving is null) return;
+            plan.Leaving = null;
+        }
+        try { _host.StayServices(); }
+        catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: the services were not started again: {ex.GetType().Name}"); }
     }
 
     /// <summary>

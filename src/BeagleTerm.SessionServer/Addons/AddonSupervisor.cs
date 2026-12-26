@@ -65,6 +65,13 @@ internal interface IAddonHost
     void ForgetCut(string processId);
     /// <summary>What restarts services on this host, when something does.</summary>
     IServiceRunner? Runner => null;
+    /// <summary>
+    /// The command the terminal's own program reported to be continued with (OSC 7577). Null when it reported none, and when one of
+    /// the programs it started did: that one is not the service.
+    /// </summary>
+    ResumeCommand? ResumeOf(string processId) => null;
+    /// <summary>The server is about to stop: asks the process to leave, and ends it when it has not after <paramref name="grace"/>.</summary>
+    Task LeaveAsync(string processId, TimeSpan grace);
     /// <summary>What the program in that terminal says of itself (OSC 7501); null when it says nothing.</summary>
     ProgramStatusRecord? WordOf(string processId) => null;
 }
@@ -274,8 +281,9 @@ internal sealed partial class AddonSupervisor : IDisposable
         lock (_addons) all = _addons.Values.ToList();
         foreach (var rt in all)
         {
-            if (_cts.IsCancellationRequested || _host.Stopping) break;
+            if (_cts.IsCancellationRequested || _host.Stopping || _leaving) break;
             await StepAsync(rt, ct).ConfigureAwait(false);
+            NoteResume(rt);
             SayItsError(rt);
         }
         Save();
@@ -447,6 +455,7 @@ internal sealed partial class AddonSupervisor : IDisposable
         if (!entry.Enabled)
         {
             TakeBackNotice(entry.Name, rt.Record);
+            ForgetResume(rt);
             rt.Record.RanFingerprint = null; // turned on again, by whatever hand, it runs again
             rt.StartUnderWay = false;
             rt.State = await EndAllAsync(rt).ConfigureAwait(false) ? AddonStates.Disabled : AddonStates.Stopping;
@@ -574,6 +583,8 @@ internal sealed partial class AddonSupervisor : IDisposable
         }
         var args = entry.Args.ToArray();
         var cwd = entry.Cwd is null ? null : AddonRules.ExpandHome(entry.Cwd, _host.Home);
+        if (!byRunner && !rt.StartUnderWay && TakeResume(rt) is var (resumed, resumeArgs, resumeCwd))
+            (program, args, cwd) = (resumed, resumeArgs, resumeCwd ?? cwd);
         if (once)
         {
             rt.Record.RanFingerprint = entry.Fingerprint;
@@ -683,12 +694,13 @@ internal sealed partial class AddonSupervisor : IDisposable
         if (rt is null) return; // one it ended itself (a restart, a second copy, a removed entry)
         rt.ProcessId = null;
         rt.Record.ProcessId = null;
-        if (_host.Stopping || _cts.IsCancellationRequested)
+        if (_left.TryRemove(processId, out _) || _host.Stopping || _cts.IsCancellationRequested)
         {
             // Not a crash; if this server goes on after all (a live upgrade that failed), it is simply started again.
             rt.State = AddonStates.Pending;
             return;
         }
+        if (exit.ExitCode == 0) ForgetResume(rt); // it was done: the next start is a new one
         if (Runner is not null) rt.EndedUnseen = exit; // decided in this pass, with what tman says of the run
         else Crashed(rt, HowItEnded(exit.ExitCode), exit.Tail, exit.ExitCode);
     }

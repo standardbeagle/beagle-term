@@ -35,6 +35,20 @@ internal sealed class FakeAddonHost(FakeTimeProvider time) : IAddonHost
     public readonly Dictionary<string, ProgramStatusRecord> Words = [];
     public ProgramStatusRecord? WordOf(string processId) => Words.GetValueOrDefault(processId);
 
+    /// <summary>What the programs report to be continued with, by process.</summary>
+    public readonly Dictionary<string, ResumeCommand> Resumes = [];
+    public ResumeCommand? ResumeOf(string processId) => Resumes.GetValueOrDefault(processId);
+
+    public readonly List<(string ProcessId, TimeSpan Grace)> AskedToLeave = [];
+    /// <summary>One asked to leave goes on until the test ends it.</summary>
+    public bool LeavesLate;
+    public async Task LeaveAsync(string processId, TimeSpan grace)
+    {
+        lock (AskedToLeave) AskedToLeave.Add((processId, grace));
+        if (!LeavesLate) Exit(processId, null, null);
+        await WaitForExitAsync(processId, CancellationToken.None);
+    }
+
     public string Live(string tag)
     {
         var id = "p" + ++_next;
