@@ -61,8 +61,8 @@ internal sealed class LiveUpgradeLaunch : IDisposable
             ServerLog.Log($"live-upgrade: 'serving' did not reach the donor: {ex.GetType().Name}");
         }
         // The donor has let go: a failure from here on must not end this server, which would end every terminal.
-        try { server.StartHeldResumes(); }
-        catch (Exception ex) { ServerLog.Log($"live-upgrade: held resumes not started: {ex.GetType().Name}: {ex.Message}"); }
+        try { server.GoOnWithWhatWasTakenOver(); }
+        catch (Exception ex) { ServerLog.Log($"live-upgrade: what waited for this server did not go on: {ex.GetType().Name}: {ex.Message}"); }
         ServerLog.Log("live-upgrade: serving");
     }
 
