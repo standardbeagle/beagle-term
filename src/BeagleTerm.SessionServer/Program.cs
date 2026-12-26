@@ -389,6 +389,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     // The add-ons this host's addons.kdl declares (docs/features/addons.md): after a live upgrade's terminals are taken,
     // so one still running is taken back rather than started a second time.
     server.StartAddons();
+    server.SayWhenTerminalsWontSurvive();
     server.ReportReplacedDesktops(recovered);
     server.KeepDesktopCopies(DesktopStoreStart.DefaultPath);
 
@@ -693,6 +694,7 @@ static async Task<int> RunLocalAsync(string[] args)
     // The add-ons this host's addons.kdl declares (docs/features/addons.md): after a live upgrade's terminals are taken,
     // so one still running is taken back rather than started a second time.
     server.StartAddons();
+    server.SayWhenTerminalsWontSurvive();
     if (port == 0)
     {
         server.ReportReplacedDesktops(recovered);
