@@ -8,7 +8,7 @@
 //
 // Safety:
 // - `offered-only-while-it-waits`: the window never offers to send rows to a command that no longer waits. Where the
-//   program alone ends its wait and the daemon is not told (unprotected/tbl-pick.kdl), statewalk check finds: cancel.
+//   program alone ends its wait and the daemon is not told (variant `unprotected`), statewalk check finds: cancel.
 // - `rows-only-by-the-users-press`: the program is given rows only when the user pressed the button.
 // - `nobody-waits-on-an-ended-one`: once it has ended a program that waits has heard so.
 //
@@ -155,3 +155,7 @@ machine "Program" {
 invariant "offered-only-while-it-waits" "b is Offered => w is Waiting"
 invariant "rows-only-by-the-users-press" "r is Kept => w in (Returned, ReturnedThenClosed)"
 invariant "nobody-waits-on-an-ended-one" "p is Waits => w is Waiting"
+
+variant "unprotected" expect="offered-only-while-it-waits" description="Ctrl+C ends the wait in the program alone, and the daemon is not told (no surface.cancelPick), so the table goes on offering its button" {
+    remove "Wait.cancel" "effect" instance="b" from="Offered"
+}
