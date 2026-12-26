@@ -1,0 +1,68 @@
+// Checked only: QueueTakenOverTests drives the new server's half; what takes a chat back is live-upgrade-rollback.kdl.
+//
+// A live upgrade hands a /claude chat over while it runs. Its queued prompts are in a file that both servers can read. The old server
+// can take the chat back until the new one has said that it serves, and then goes on with the queue it has in memory.
+//
+// The protection: the new server sends nothing from the queue before it has said so (GoOnWithWhatWasTakenOver).
+//
+// Left out: a word that was said and got lost (the old server asks who serves, live-upgrade-rollback.kdl), and a queue that waits for the
+// user (chat-queue-restart.kdl).
+// The unprotected variant: in `unprotected` the new server goes on with the queue as soon as it has the chat.
+model "chat-queue-handover"
+fixture "a-chat-with-a-queued-prompt-is-handed-over"
+
+actor "server" role="server"
+
+machine "Chat" {
+    state "Old" initial=#true terminal=#true observe="the old server has the chat"
+    state "Taken" observe="the new server has it and has not said that it serves"
+    state "New" terminal=#true observe="the new server serves, and the old one has let go"
+    state "Back" terminal=#true observe="the new server failed, and the old one took the chat back"
+    instance "chat"
+
+    action "take-over" description="the new server adopts the chat" {
+        move from="Old" to="Taken"
+        roles "server"
+        requires "prompt is Waiting" bound=#true
+    }
+    action "serve" description="the new server says that it serves" {
+        move from="Taken" to="New"
+        roles "server"
+    }
+    action "fail" environment=#true description="the new server ends before it has said so" {
+        move from="Taken" to="Back"
+    }
+}
+
+machine "Prompt" {
+    state "Waiting" initial=#true terminal=#true observe="the prompt waits in the queue"
+    state "Sent" terminal=#true observe="the agent has the prompt"
+    state "SentTwice" terminal=#true observe="the agent got the same prompt again"
+    instance "prompt"
+
+    action "old-sends" description="the old server sends the prompt it has in memory, when the turn has ended" {
+        move from="Waiting" to="Sent"
+        move from="Sent" to="SentTwice"
+        roles "server"
+        requires "chat is Back" bound=#true
+        requires "turn is Unsent" bound=#true
+        effect instance="turn" from="Unsent" to="OldSent"
+    }
+    action "new-sends" description="the new server sends the prompt from the file" {
+        move from="Waiting" to="Sent"
+        roles "server"
+        requires "chat is New" bound=#true
+    }
+}
+
+machine "Turn" {
+    state "Unsent" initial=#true terminal=#true observe="the old server has not sent the prompt"
+    state "OldSent" terminal=#true observe="the old server has sent it"
+    instance "turn"
+}
+
+invariant "nothing-is-sent-twice" "not (prompt is SentTwice)"
+
+variant "unprotected" expect="nothing-is-sent-twice" description="the new server sends as soon as it has the chat" {
+    change "Prompt.new-sends" "requires" from="chat is New" to="chat in (Taken, New)"
+}

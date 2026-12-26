@@ -12,6 +12,8 @@ export interface Applied {
   /** Files that git did not write, although it moved the branch, and what it said. */
   notWritten: string[];
   message: string | null;
+  /** What to remember or forget could not be saved. */
+  answersNotSaved: boolean;
   commitsBefore: number;
   commitsAfter: number;
 }
@@ -27,7 +29,7 @@ export function extractApplied(value: Record<string, unknown>): Applied | Refuse
     branch: text('branch'), before: text('before'), after: text('after'), restorePoint: text('restorePoint'),
     leftOut: text('leftOut') || null,
     notWritten: Array.isArray(value.notWritten) ? value.notWritten.filter((f) => typeof f === 'string') : [],
-    message: text('message') || null,
+    message: text('message') || null, answersNotSaved: value.answersNotSaved === true,
     commitsBefore: number('commitsBefore'), commitsAfter: number('commitsAfter'),
   };
 }
@@ -69,7 +71,7 @@ export function applyRefusalText(refusal: string): string {
     case 'nothing-to-apply': return 'Nothing to apply: your commits stay as they are.';
     case 'branch-moved': return 'Your branch has changed since this was worked out. Look at the new result, then apply it.';
     case 'base-moved': return 'The new base has changed since this was worked out. Look at the new result, then apply it.';
-    case 'draft-changed': return 'This draft was changed in another window. Look at the new result, then apply it.';
+    case 'draft-changed': return 'This draft, or an answer it uses, was changed in another window. Look at the new result, then apply it.';
     case 'in-progress': return 'A merge, rebase, cherry-pick or revert is in progress. Finish or abort it first.';
     case 'other-worktree': return 'This branch is also open in another worktree.';
     case 'no-identity': return 'git does not know your name and email address on this host. Set user.name and user.email first.';
@@ -92,6 +94,6 @@ export function yoursText(done: Applied): string {
 export function appliedText(done: Applied, wentBack: boolean): string {
   return wentBack
     ? `${done.branch} is back on its earlier commits.`
-    : `Applied to ${done.branch}: ${count(done.commitsBefore, 'commit')}${done.commitsBefore === done.commitsAfter ? '' : ` became ${done.commitsAfter}`}.`;
+    : `Applied to ${done.branch}: ${count(done.commitsBefore, 'commit')}${done.commitsBefore === done.commitsAfter ? '' : ` became ${done.commitsAfter}`}.${done.answersNotSaved ? ' But the change to your remembered answers could not be saved.' : ''}`;
 }
 

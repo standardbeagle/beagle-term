@@ -738,6 +738,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             if (start is not null) start.Refusal = admission.Refusal;
             return;
         }
+        if (admission.NoResume) (extraEnv ??= new Dictionary<string, string>())["TMAN_NO_RESUME"] = "1";
         var processId = SessionManagerInstance.NewProcessId();
         if (start is not null)
         {

@@ -292,6 +292,7 @@ test('A conflict is answered in the preview, and Apply uses the answer', async (
   const box = question.getByRole('textbox');
   await expect(box).toHaveValue('one\ntwo, sorted\nthree\n');
   await box.fill('one\ntwo, sorted and paged\nthree\n');
+  await question.getByRole('checkbox', { name: /Remember my answer/ }).check();
   await question.getByRole('button', { name: 'Save answer' }).click();
   await expect(view.locator('[data-cell=conflicts]')).toContainText('None');
   await expect(after.getByRole('button', { name: /Sort the list.*with your answer/s })).toBeVisible();
@@ -301,4 +302,13 @@ test('A conflict is answered in the preview, and Apply uses the answer', async (
   await expect.poll(() => git('log', '--format=%s', 'feature')).toBe('Sort the list\nPage the list\nStart\n');
   expect(readFileSync(join(repo, 'list.txt'), 'utf8')).toBe('one\ntwo, sorted and paged\nthree\n');
   expect(git('status', '--porcelain')).toBe('');
+
+  // The same conflict again: the answer is there, and can still be changed.
+  await view.getByRole('button', { name: /^Go back/ }).first().click();
+  await expect.poll(() => git('log', '--format=%s', 'feature')).toBe('Sort the list\nStart\n');
+  // It is still selected, as before Apply.
+  await expect(after.getByRole('button', { name: /Sort the list.*answered as before/s })).toBeVisible();
+  await expect(view.locator('[data-cell=remembered]')).toContainText('1');
+  await view.getByRole('button', { name: 'Change', exact: true }).click();
+  await expect(question.getByRole('checkbox', { name: /Remember my answer/ })).toBeChecked();
 });

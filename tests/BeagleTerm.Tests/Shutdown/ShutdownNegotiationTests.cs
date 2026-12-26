@@ -210,6 +210,15 @@ public sealed class ShutdownNegotiationTests
         Assert.Equal(expected, string.Join(",", d.Calls.Select(c => c.Method + (c.Args.Contains("\"notComing\":true") ? "+notComing" : ""))));
     }
 
+    /// <summary>Chosen on the alert of one plan: the server is asked to end that one, and refuses when another has taken its place.</summary>
+    [Fact]
+    public async Task KeepingTheServer_NamesThePlanTheUserWasShown()
+    {
+        var d = new ByMethod(new() { ["server.cancelShutdown"] = [Ok("""{"cancelled":true}""")] });
+        await ShutdownNegotiation.KeepServerAsync(d.Send, null, onlyAWindowsReplace: false, CancellationToken.None, shownPlan: "sd-7");
+        Assert.Contains("\"id\":\"sd-7\"", Assert.Single(d.Calls).Args);
+    }
+
     // ---- replace when idle -------------------------------------------------------------------------------
 
     /// <summary>A daemon that answers by method, each method's answers in turn (the last repeats).</summary>

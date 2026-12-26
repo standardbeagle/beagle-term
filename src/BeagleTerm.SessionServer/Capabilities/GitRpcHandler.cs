@@ -831,7 +831,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 || new[] { answer.Base, answer.BelowHash, answer.CommitHash }.Any(h => h is not null && !IsFullHash(h))
                 || !answered.Add((answer.Path, answer.Base, answer.BelowHash, answer.CommitHash)))
                 throw new GitRequestValidationException("an answer does not name its file and texts, or is there twice");
-            if (answer.Take is not (HistoryAnswer.Below or HistoryAnswer.Commit or HistoryAnswer.Written)
+            if (answer.Take is not (HistoryAnswer.Below or HistoryAnswer.Commit or HistoryAnswer.Written or HistoryAnswer.Ask)
                 || (answer.Take == HistoryAnswer.Written) != (answer.Text is not null))
                 throw new GitRequestValidationException("an answer is one of the sides, or a text");
             if (answer.Text?.Contains('\0') == true) throw new GitRequestValidationException("an answer cannot contain a NUL character");
@@ -968,7 +968,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private async Task<object> HistoryPreview(JsonElement? x, CancellationToken ct)
     {
         var p = P<GitHistoryPreviewRequest>(x);
-        return await _history.PreviewAsync(p.Cwd, p.Onto, ct, branch => _drafts.Get(p.Cwd, branch)).ConfigureAwait(false)
+        return await _history.PreviewAsync(p.Cwd, p.Onto, ct, branch => _drafts.Get(p.Cwd, branch),
+            // An older window could neither say that an answer was remembered nor change it.
+            p.Remembers && _apply.WorksHere ? _drafts.Remembered : null).ConfigureAwait(false)
             with { CanApply = _apply.WorksHere, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct).ConfigureAwait(false) };
     }
 
@@ -976,17 +978,31 @@ internal sealed class GitRpcHandler : CapabilityHandler
         DraftReply(_drafts.Edit(p.Cwd, p.Branch, p.Version, new HistoryVersion(p.Name,
             new HistoryPlan(p.Steps, p.Dropped, [.. (p.Messages ?? []).Select(m => new HistoryMessage(m.Hash, m.Text))],
                 p.Answers is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Answers
-                    : [.. p.Answers.Select(a => new HistoryAnswer(a.Path, a.Base, a.BelowHash, a.CommitHash, a.Take, a.Text))]))));
+                    : [.. p.Answers.Select(a => new HistoryAnswer(a.Path, a.Base, a.BelowHash, a.CommitHash, a.Take, a.Text, a.Remember))]))));
 
     private object HistoryGoTo(GitHistoryGoToRequest p) => DraftReply(_drafts.GoTo(p.Cwd, p.Branch, p.Version, p.At));
 
     private async Task<object> HistoryApply(GitHistoryApplyRequest p, CancellationToken ct)
     {
-        var applied = await _apply.ApplyAsync(p.Cwd, p.Onto, new HistorySeen(p.Head, p.OntoHash, p.Version),
-            branch => _drafts.Get(p.Cwd, branch), ct).ConfigureAwait(false);
+        var draft = HistoryDraft.None;
+        var applied = await _apply.ApplyAsync(p.Cwd, p.Onto, new HistorySeen(p.Head, p.OntoHash, p.Version, p.Remembered),
+            branch => draft = _drafts.Get(p.Cwd, branch), ct, p.Remembered is null ? null : _drafts.Remembered).ConfigureAwait(false);
         // The branch has moved; a draft that could not be forgotten names commits it no longer has, and says so.
         if (applied.Refusal is null)
         {
+            try
+            {
+                // Only what the result used: the draft can still hold answers to questions that it no longer asks.
+                var answers = draft.Plan?.Answers.Where(a => a.Remember is not null && applied.Answered.Contains(a with { Text = null })).ToList();
+                if (answers is { Count: > 0 })
+                    _drafts.Remember(await _history.RepositoryOf(p.Cwd, CancellationToken.None).ConfigureAwait(false)
+                        ?? throw new InvalidOperationException("git does not name the repository"), answers);
+            }
+            catch (Exception ex)
+            {
+                applied = applied with { AnswersNotSaved = true };
+                ServerLog.Log($"history drafts: answers could not be remembered ({ex.GetType().Name}: {ex.Message})");
+            }
             try { _drafts.Forget(p.Cwd, applied.Branch, p.Version); }
             catch (Exception ex) { ServerLog.Log($"history drafts: an applied draft could not be forgotten ({ex.GetType().Name}: {ex.Message})"); }
         }

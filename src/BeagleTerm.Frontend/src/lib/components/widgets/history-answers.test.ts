@@ -78,7 +78,7 @@ describe('answers in a plan', () => {
     const both = answer(answer(plan, question(), 'below'), other, 'commit');
     const changed = answer(both, question(), 'text', 'new');
     expect(changed.answers!.map((a) => [a.belowHash, a.take, a.text])).toEqual([[X, 'commit', null], [Y, 'text', 'new']]);
-    expect(changed.answers![1]).toEqual({ path: 'src/a.txt', base: X, belowHash: Y, commitHash: null, take: 'text', text: 'new' });
+    expect(changed.answers![1]).toEqual({ path: 'src/a.txt', base: X, belowHash: Y, commitHash: null, take: 'text', text: 'new', remember: null });
     expect(answer(changed, question()).answers!.map((a) => a.belowHash)).toEqual([X]);
   });
 

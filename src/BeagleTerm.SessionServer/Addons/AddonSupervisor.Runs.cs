@@ -4,29 +4,61 @@ namespace BeagleTerm.SessionServer.Addons;
 /// Services on a host whose tman restarts them (<see cref="IServiceRunner"/>). The model is
 /// tests/Statewalk/models/checked/service-under-tman.kdl: a run is started only after tman named no live one, a run that
 /// outlived an earlier server is the service, and what tman says of a run that ended is the last word on it.
+/// <para>That a run may live is remembered (<see cref="AddonRecord.RunsSince"/>), never guessed from what tman can do or say
+/// now. A service without that word on a host whose tman does not restart is the supervisor's alone, as an add-on is.</para>
 /// </summary>
 internal sealed partial class AddonSupervisor
 {
-    /// <summary>How old tman's listing may be for showing a service; before a start or a stop it is always asked for anew.</summary>
+    /// <summary>How old tman's listing may be for showing a service; a start and a stop are decided on this pass's own.</summary>
     internal static readonly TimeSpan RunsEvery = TimeSpan.FromSeconds(15);
+    /// <summary>How long a tman that did not answer is left alone: asking holds up everything else that is asked of the services.</summary>
+    internal static readonly TimeSpan QuietFor = TimeSpan.FromMinutes(1);
+
+    /// <summary>tman's times may be whole seconds: a run started right after its start was written down seems older.</summary>
+    private static readonly TimeSpan StampSlack = TimeSpan.FromSeconds(1);
+
+    private const int MaxDoneRuns = 8;
+
+    private const string NoWord = "not started: tman does not say whether it already runs";
+
+    private const string TmanGone = "not started: this host has no tman any more, and a run it was given may still live; start it yourself if none does";
+
+    private const string RunUnseen = "this host has no tman any more: whether the run it was given still lives cannot be seen";
 
     private IReadOnlyList<ServiceRun>? _runs;
     private DateTimeOffset _runsAt = DateTimeOffset.MinValue;
-    /// <summary>Runs asked to stop: dying, never shown as the service.</summary>
-    private readonly HashSet<string> _endingRuns = new(StringComparer.Ordinal);
+    private long _pass;
+    private long _runsPass = -1;
+    /// <summary>The pass in which a stop was not done in its time: the others of that pass are not waited for.</summary>
+    private long _slowStopPass = -1;
+    /// <summary>Runs asked to stop, and when: dying, never shown as the service, and asked again every <see cref="AddonRules.StopRetry"/>.</summary>
+    private readonly Dictionary<string, DateTimeOffset> _endingRuns = new(StringComparer.Ordinal);
 
-    /// <summary>The runner that restarts this list's programs here. Add-ons are still the supervisor's own.</summary>
-    private IServiceRunner? Runner => _kind.HasRules && _host.Runner is { Mode: not RunnerMode.None } r ? r : null;
+    /// <summary>The runner that has a word on this service: it restarts what is started now, or a run it was given may still live.</summary>
+    /// <param name="entry">Null for a service the file does not name any more.</param>
+    private IServiceRunner? RunnerOf(AddonRecord record, AddonEntry? entry) =>
+        _kind.HasRules && _host.Runner is { } r && (record.RunsSince is not null || (r.Restarts && GoesUnder(r, entry))) ? r : null;
 
-    private void ForgetRuns() => _runsAt = DateTimeOffset.MinValue;
+    private bool GoesUnder(IServiceRunner runner, AddonEntry? entry) =>
+        _kind.HasRules && entry is { Service: true } && runner.Takes(entry.Command, entry.Args);
 
+    private void ForgetRuns()
+    {
+        _runsAt = DateTimeOffset.MinValue;
+        _runsPass = -1;
+    }
+
+    /// <param name="fresh">Asked in this pass, once for all services: nobody but this supervisor starts one of its runs.</param>
     private async Task<IReadOnlyList<ServiceRun>?> RunsAsync(IServiceRunner runner, bool fresh, CancellationToken ct)
     {
-        var now = _time.GetUtcNow();
-        if (!fresh && now - _runsAt < RunsEvery) return _runs;
-        _runs = runner.Mode == RunnerMode.Ready ? await runner.ListAsync(ct).ConfigureAwait(false) : null;
-        _runsAt = now;
-        if (_runs is { } runs) _endingRuns.RemoveWhere(id => !runs.Any(r => r.Live && r.Id == id));
+        if (_runsPass == _pass) return _runs;
+        var age = _time.GetUtcNow() - _runsAt;
+        if (_runs is null ? age < QuietFor : !fresh && age < RunsEvery) return _runs;
+        _runs = await runner.ListAsync(ct).ConfigureAwait(false);
+        _runsAt = _time.GetUtcNow(); // when it answered: one that took its whole time is not old already
+        _runsPass = _pass;
+        if (_runs is { } runs)
+            foreach (var gone in _endingRuns.Keys.Where(id => !runs.Any(r => r.Live && r.Id == id)).ToList()) _endingRuns.Remove(gone);
         return _runs;
     }
 
@@ -46,48 +78,74 @@ internal sealed partial class AddonSupervisor
         if (runs is null)
         {
             if (tagged.Count > 0) return false;
-            if (AddonStates.WaitsForUser(rt.State) || rt.State is AddonStates.Running or AddonStates.Backoff) return true;
+            if (!due && rt.EndedUnseen is null)
+            {
+                if (runner.Missing && rt.State == AddonStates.Running && rt.Record.LastError != RunUnseen) SetError(rt, RunUnseen);
+                return true;
+            }
             rt.State = AddonStates.Waiting;
             rt.RetryAt = _time.GetUtcNow() + AddonRules.DrainRetry;
-            SetError(rt, "not started: tman does not say whether it already runs");
+            SetError(rt, runner.Missing ? TmanGone : NoWord);
             return true;
         }
         var name = runner.RunName(rt.Entry.Name);
         var live = LiveOf(runs, name);
+        if (live.Count > 0 && rt.Record.Direct is { } own && tagged.Any(p => p.ProcessId == own))
+        {
+            // Started without tman, when nobody could say that this run lives: the copy in hand stays.
+            foreach (var run in live)
+            {
+                Done(rt.Record, run.Id);
+                _ = StopRunAsync(runner, run, wait: false);
+            }
+            return false;
+        }
         if (live.Count > 0)
         {
-            var kept = live.FirstOrDefault(r => !_endingRuns.Contains(r.Id));
-            if (kept is null)
+            var kept = live.FirstOrDefault(r => !_endingRuns.ContainsKey(r.Id));
+            // It waits to start a program its entry does not name any more: the entry of now is started instead.
+            var outdated = kept is { Supervised.State: "waiting-to-restart" } && rt.Record.RunFor is { } made && made != rt.Entry.Fingerprint;
+            foreach (var run in live.Where(r => r != kept || outdated))
             {
-                rt.State = AddonStates.Stopping; // started again once it has gone
-                rt.RetryAt = null;
-                ForgetRuns();
+                if (run != kept && !_endingRuns.ContainsKey(run.Id)) ServerLog.Log($"{_kind.Log}: {rt.Entry.Name}: a second run ({run.Id}) beside {kept?.Id}; stopping it");
+                _ = StopRunAsync(runner, run, wait: false);
+            }
+            if (kept is not null && !outdated)
+            {
+                if (live.Count > 1) LetGo(tagged.Skip(1)); // of a run that has its grace now
+                Show(rt, kept, tagged);
                 return true;
             }
-            foreach (var extra in live.Where(r => r != kept && _endingRuns.Add(r.Id)))
-            {
-                ServerLog.Log($"{_kind.Log}: {rt.Entry.Name}: a second run ({extra.Id}) beside {kept.Id}; stopping it");
-                await runner.StopAsync(extra.Id, ct).ConfigureAwait(false);
-            }
-            Show(rt, kept, tagged);
+            foreach (var run in live) Done(rt.Record, run.Id);
+            LetGo(tagged);
+            rt.ProcessId = rt.Record.ProcessId = null; // its end is no crash
+            rt.State = AddonStates.Stopping; // started again once it has gone
+            rt.RetryAt = null;
             return true;
         }
         if (tagged.Count > 0) return false;
+        var ended = rt.EndedUnseen;
+        // Its terminal has gone and what it answered is on its way here: that decides, not the gap.
+        if (ended is null && rt.ProcessId is not null) return true;
 
         // Only a run made since this configuration was first started speaks for it: tman keeps a day of others.
-        var last = !AddonStates.WaitsForUser(rt.State) && rt.Record.RunsSince is { } since
-            ? runs.Where(r => !r.Live && r.Name == name && r.StartedAt >= since && r.Id != rt.Record.SettledRun).MaxBy(r => r.StartedAt)
-            : null;
-        var ended = rt.EndedUnseen;
+        var mine = AddonStates.WaitsForUser(rt.State) || rt.Record.RunsSince is not { } since ? []
+            : runs.Where(r => !r.Live && r.Name == name && (r.Id == rt.Record.RunId || (r.StartedAt >= since - StampSlack && rt.Record.DoneRuns?.Contains(r.Id) != true))).ToList();
+        var last = mine.FirstOrDefault(r => r.Id == rt.Record.RunId) ?? mine.MaxBy(r => r.StartedAt);
+        var news = last is not null || ended is not null || rt.Record.RunsSince is not null || rt.State is AddonStates.Running or AddonStates.Stopping;
+        if (!news) return false;
         rt.EndedUnseen = null;
+        rt.ProcessId = rt.Record.ProcessId = null;
+        rt.RunCrashes = null;
+        rt.Record.NoRun(); // tman named no live run, and what it says of the last is decided on here, once
         if (last is not null)
         {
-            rt.Record.SettledRun = last.Id;
-            Settle(rt, last, seen: ended is not null);
-            Save();
+            Done(rt.Record, last.Id);
+            Settle(rt, last, ended);
         }
         else if (ended is not null) Crashed(rt, HowItEnded(ended.ExitCode), ended.Tail, ended.ExitCode); // tman ran nothing (it refused the start), or this was no run of its
-        else if (rt.State == AddonStates.Running) rt.State = AddonStates.Pending;
+        else if (rt.State is AddonStates.Running or AddonStates.Stopping) rt.State = AddonStates.Pending;
+        Save();
         return false;
     }
 
@@ -97,7 +155,11 @@ internal sealed partial class AddonSupervisor
         var s = run.Supervised;
         if (rt.Record.NotifiedState is not null) TakeBackNotice(rt.Entry.Name, rt.Record);
         rt.Record.StoppedFingerprint = null;
-        rt.Record.RunsSince ??= run.StartedAt;
+        // It is the service, whenever it was started: how it ends is the last word on it.
+        if (rt.Record.RunsSince is not { } since || since > run.StartedAt) rt.Record.RunsSince = run.StartedAt;
+        rt.Record.RunsGuessed = false;
+        rt.Record.RunId = run.Id;
+        if (s?.State != "stopping") rt.Record.DoneRuns?.Remove(run.Id); // a stop that was written down and never made
         if (rt.Entry.Restart == RestartRules.Never) rt.Record.RanFingerprint = rt.Entry.Fingerprint;
         rt.StartUnderWay = false;
         rt.EndedUnseen = null;
@@ -110,63 +172,126 @@ internal sealed partial class AddonSupervisor
         rt.RetryAt = rt.State == AddonStates.Backoff && s?.RestartAt is { } at && at > _time.GetUtcNow() ? at : null;
         rt.StartedAt = run.StartedAt;
         rt.RunCrashes = s?.Crashes;
+        ForgetNoWord(rt);
         if (s is { LastExitAt: { } when } && when != rt.Record.LastErrorAt)
         {
             rt.Record.LastError = HowItEnded(s.LastExitCode);
             rt.Record.LastErrorAt = when;
             if (AddonRules.LastLines(s.LastOutput) is { } lines) rt.Record.LastOutput = lines;
         }
-        var terminal = tagged.FirstOrDefault()?.ProcessId;
-        if (terminal is not null && terminal != rt.ProcessId) Watch(terminal);
-        rt.ProcessId = rt.Record.ProcessId = terminal;
+        // A terminal that has just gone stays its own until its end was seen (OnExit).
+        if (tagged.FirstOrDefault()?.ProcessId is { } terminal && terminal != rt.ProcessId)
+        {
+            Watch(terminal);
+            rt.ProcessId = rt.Record.ProcessId = terminal;
+        }
         EndExtras(rt);
     }
 
+    private static void ForgetNoWord(Runtime rt)
+    {
+        if (rt.Record.LastError is NoWord or TmanGone or RunUnseen) (rt.Record.LastError, rt.Record.LastErrorAt) = (null, null);
+    }
+
     /// <summary>What became of a run that ended while the service was wanted.</summary>
-    /// <param name="seen">It ended under this server, not while none was there.</param>
-    private void Settle(Runtime rt, ServiceRun run, bool seen)
+    /// <param name="seen">How its terminal ended; null when it ended while no server was there.</param>
+    private void Settle(Runtime rt, ServiceRun run, AddonExit? seen)
     {
         var s = run.Supervised;
-        rt.ProcessId = rt.Record.ProcessId = null;
-        rt.RunCrashes = null;
         var code = s?.LastExitCode ?? run.ExitCode;
         if (AddonRules.LastLines(s?.LastOutput) is { } lines) rt.Record.LastOutput = lines;
-        if (run.CrashLoop || s?.State == "crash-looping") LoopedNow(rt, HowItEnded(code), Math.Max(s?.Crashes ?? 0, AddonRules.LoopCrashes));
-        else if (s?.State == "stopped") EndedForGood(rt, "was stopped through tman", null, failed: false);
+        // Its entry was changed since: how a run of the old one ended counts as one crash, and no more, of the new.
+        var outdated = rt.Record.RunFor is { } made && made != rt.Entry.Fingerprint;
+        if (s?.State == "stopped") EndedForGood(rt, "was stopped through tman", null, failed: false);
+        else if (!outdated && (run.CrashLoop || s?.State == "crash-looping"))
+        {
+            rt.RunCrashes = Math.Max(s?.Crashes ?? 0, AddonRules.LoopCrashes);
+            LoopedNow(rt, HowItEnded(code), rt.RunCrashes.Value);
+        }
         // tman itself was ended: the program had no say in it, and it is started again. With no server there that is what a
         // stop of the server or of the machine does, and no crash; a run whose rule is never stays down (StartOrAdoptAsync).
-        else if (s is null || run.Cut || run.ExitCode is null)
+        else if (run.Cut || (code ?? seen?.ExitCode) is null)
         {
-            if (seen) Crashed(rt, "ended with its tman run", null, null);
+            if (seen is not null) Crashed(rt, "ended with its tman run", null, null);
             else (rt.State, rt.RetryAt) = (AddonStates.Pending, null);
         }
-        else EndedForGood(rt, HowItEnded(code), null, failed: code != 0);
+        else Crashed(rt, HowItEnded(code ?? seen?.ExitCode), null, code ?? seen?.ExitCode); // by the rule of now
     }
 
     private static string HowItEnded(int? exitCode) => exitCode is { } code ? $"exited with code {code}" : "ended";
 
-    /// <summary>Stops every live run of a service; true when tman names none any more. No answer is no: it is asked again.</summary>
-    private async Task<bool> EndRunsAsync(string service)
+    /// <summary>What tman tells of this run's end is no word on the service any more, also to the next server.</summary>
+    private static void Done(AddonRecord record, string runId)
     {
-        if (Runner is not { } runner) return true;
-        var name = runner.RunName(service);
-        if (await RunsAsync(runner, fresh: false, _cts.Token).ConfigureAwait(false) is not { } runs) return false;
-        var live = LiveOf(runs, name);
-        if (live.Count == 0) return true;
-        foreach (var run in live)
+        if (record.RunId == runId) record.RunId = null;
+        var done = record.DoneRuns ??= [];
+        if (done.Contains(runId)) return;
+        done.Add(runId);
+        if (done.Count > MaxDoneRuns) done.RemoveAt(0);
+    }
+
+    /// <summary>Terminals that go with the run that was asked to stop: never taken back, and not cut off in its grace.</summary>
+    private void LetGo(IEnumerable<AddonProcess> terminals)
+    {
+        foreach (var p in terminals) _ending.TryAdd(p.ProcessId, _time.GetUtcNow());
+    }
+
+    /// <summary>Asks a run to stop, at most once per <see cref="AddonRules.StopRetry"/>: one that was not done is asked again.</summary>
+    /// <param name="wait">False leaves it to go on by itself; the next pass sees what came of it.</param>
+    private async Task StopRunAsync(IServiceRunner runner, ServiceRun run, bool wait)
+    {
+        var now = _time.GetUtcNow();
+        if (_endingRuns.TryGetValue(run.Id, out var asked) && now - asked < AddonRules.StopRetry) return;
+        _endingRuns[run.Id] = now;
+        ServerLog.Log($"{_kind.Log}: stopping tman run {run.Id}");
+        var stop = StopAsync();
+        if (!wait) return;
+        if (!await stop.ConfigureAwait(false)) _slowStopPass = _pass;
+        ForgetRuns();
+
+        async Task<bool> StopAsync()
         {
-            _endingRuns.Add(run.Id);
-            ServerLog.Log($"{_kind.Log}: {service}: stopping its tman run {run.Id}");
-            await runner.StopAsync(run.Id, _cts.Token).ConfigureAwait(false);
+            var done = false;
+            try { done = await runner.StopAsync(run.Id, _cts.Token).ConfigureAwait(false); }
+            catch (Exception ex) { if (!_cts.IsCancellationRequested) ServerLog.Log($"{_kind.Log}: stopping tman run {run.Id} failed: {ex.GetType().Name}"); }
+            if (!done) ServerLog.Log($"{_kind.Log}: tman run {run.Id} has not ended; asked again in {AddonRules.StopRetry.TotalSeconds:0} s");
+            return done;
         }
-        return await RunsAsync(runner, fresh: true, _cts.Token).ConfigureAwait(false) is { } left && LiveOf(left, name).Count == 0;
+    }
+
+    /// <summary>
+    /// Stops every live run of a service. True when tman names none any more, or is gone itself: the stop is then all that can be
+    /// done, and the record keeps that a run may live. Null when tman does not say.
+    /// </summary>
+    private async Task<bool?> EndRunsAsync(string service, AddonRecord record, AddonEntry? entry)
+    {
+        if (RunnerOf(record, entry) is not { } runner) return true;
+        var name = runner.RunName(service);
+        // With no run known to be there, one made by something else is still found, a little later.
+        if (await RunsAsync(runner, fresh: record.RunsSince is not null, _cts.Token).ConfigureAwait(false) is not { } runs) return runner.Missing ? true : null;
+        var live = LiveOf(runs, name);
+        if (live.Count > 0)
+        {
+            record.RunsSince ??= live[0].StartedAt;
+            foreach (var run in live) Done(record, run.Id);
+            Save();
+            foreach (var run in live) await StopRunAsync(runner, run, wait: _slowStopPass != _pass).ConfigureAwait(false);
+            if (await RunsAsync(runner, fresh: true, _cts.Token).ConfigureAwait(false) is not { } left) return null;
+            if (LiveOf(left, name).Count > 0) return false;
+        }
+        record.NoRun();
+        return true;
     }
 
     /// <summary>The runs of services the file does not name any more: only those this server's records know, never a stranger's.</summary>
     private async Task EndUndeclaredRunsAsync()
     {
-        if (Runner is null || _declared is not { } declared || _host.Stopping) return;
-        foreach (var name in _records.Keys.Where(n => !declared.Contains(_kind.Tag(n))).ToList())
-            if (await EndRunsAsync(name).ConfigureAwait(false) && _records[name].Removed) _records.Remove(name);
+        if (!_kind.HasRules || _host.Runner is null || _declared is not { } declared || _host.Stopping) return;
+        foreach (var (name, record) in _records.Where(r => !declared.Contains(_kind.Tag(r.Key))).ToList())
+        {
+            var gone = await EndRunsAsync(name, record, null).ConfigureAwait(false);
+            if (gone == false) LetGo(_host.Tagged(_kind.Tag(name)));
+            if (gone == true && record.Removed) _records.Remove(name);
+        }
     }
 }

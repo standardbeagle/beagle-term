@@ -15,7 +15,7 @@
     /** A message is being written, and would be lost. */
     writing: boolean;
     /** The branch may have moved: read it again. */
-    onSettled: () => void;
+    onSettled: (applied: boolean) => void;
   }
 
   let { preview, client, connected, after, busy, writing, onSettled }: Props = $props();
@@ -47,7 +47,7 @@
       // It can have been done all the same: only the answer is missing.
       problem = `${outcome.error.message} Look below at where your branch is now before you try again.`;
     }
-    onSettled();
+    onSettled(outcome.ok && problem === null);
   }
 
   function apply(): void {
@@ -55,6 +55,7 @@
     void send('git:historyApply', {
       head: preview.head, ontoHash: preview.ontoHash, version: preview.draft?.version ?? 0,
       ...(preview.onto === null ? {} : { onto: preview.onto }),
+      ...(preview.remembered === null ? {} : { remembered: preview.remembered }),
     }, false);
   }
 

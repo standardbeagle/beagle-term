@@ -83,6 +83,45 @@ public sealed class HistoryDraftStoreTests : IDisposable
     }
 
     [Fact]
+    public void ARememberedAnswer_IsForOneQuestionInOneRepository_AndOutlivesTheDaemon()
+    {
+        var answer = new HistoryAnswer("f", null, "1", "2", HistoryAnswer.Written, "both", Remember: true);
+        using (var store = new HistoryDraftStore(File, _time))
+        {
+            store.Remember("/r/.git", [answer, answer with { Path = "g", Remember = null }]);
+        }
+        using var again = new HistoryDraftStore(File, _time);
+        HistoryAnswer? Kept(HistoryAnswer question, string repository = "/r/.git") =>
+            again.Remembered(repository, question with { Take = HistoryAnswer.Ask, Text = null, Remember = null });
+
+        Assert.Equal((HistoryAnswer.Written, "both", _time.GetUtcNow()), (Kept(answer)!.Take, Kept(answer)!.Text, Kept(answer)!.RememberedAt));
+        Assert.Null(Kept(answer, "/other/.git"));
+        Assert.All(new[] { answer with { Path = "g" }, answer with { Base = "0" }, answer with { BelowHash = "2" }, answer with { CommitHash = null } },
+            other => Assert.Null(Kept(other)));
+
+        again.Remember("/r/.git", [answer with { Take = HistoryAnswer.Commit, Text = null }]);
+        Assert.Equal((HistoryAnswer.Commit, null), (Kept(answer)!.Take, Kept(answer)!.Text));
+        again.Remember("/r/.git", [answer with { Remember = false }]);
+        Assert.Null(Kept(answer));
+    }
+
+    [Fact]
+    public void WithTooMuchRemembered_TheOldestAnswersGo()
+    {
+        using var store = new HistoryDraftStore(null, _time);
+        HistoryAnswer Answer(string path, string? text = null) =>
+            new(path, null, "1", "2", text is null ? HistoryAnswer.Commit : HistoryAnswer.Written, text, Remember: true);
+        bool Has(string path) => store.Remembered("/r", Answer(path)) is not null;
+
+        foreach (var path in new[] { "a", "b", "c" })
+            store.Remember("/r", [Answer(path, new string('x', HistoryDraftStore.MaxRememberedText / 2))]);
+        Assert.Equal((false, true, true), (Has("a"), Has("b"), Has("c")));
+
+        store.Remember("/r", Enumerable.Range(0, HistoryDraftStore.MaxRemembered - 1).Select(i => Answer($"n{i}")));
+        Assert.Equal((false, true, true), (Has("b"), Has("c"), Has("n0")));
+    }
+
+    [Fact]
     public void WithTooMuchText_TheOldestVersionsGo_AndTheLatestStays()
     {
         using var store = new HistoryDraftStore(null, _time);

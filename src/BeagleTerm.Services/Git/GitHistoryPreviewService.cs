@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Globalization;
 using System.Text.RegularExpressions;
 
@@ -79,6 +81,10 @@ public sealed record HistoryPreview
     public IReadOnlyList<HistoryMessage> Messages { get; init; } = [];
     /// <summary>All answers of the draft, also those that fit nothing now.</summary>
     public IReadOnlyList<HistoryAnswer> Answers { get; init; } = [];
+    /// <summary>Names the remembered answers this result uses, for Apply to use the same ones; null without any.</summary>
+    public string? Remembered { get; init; }
+    /// <summary>This host remembers answers.</summary>
+    public bool CanRemember { get; init; }
     public HistoryDraftState? Draft { get; init; }
     public IReadOnlyList<HistoryPreviewFile>? Files { get; init; }
     public int FileCount { get; init; }
@@ -135,12 +141,18 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
 
     /// <param name="draftOf">The user's edits to a branch, by its name; null for a detached HEAD.</param>
     public Task<HistoryPreview> PreviewAsync(
-        string cwd, string? onto, CancellationToken ct = default, Func<string?, HistoryDraft>? draftOf = null) =>
-        PreviewAsync(cwd, onto, draftOf, then: null, ct);
+        string cwd, string? onto, CancellationToken ct = default, Func<string?, HistoryDraft>? draftOf = null,
+        HistoryRemembered? remembered = null) =>
+        PreviewAsync(cwd, onto, draftOf, then: null, ct, remembered);
+
+    /// <summary>What answers are remembered under: the git directory that all worktrees of a repository share.</summary>
+    public Task<string?> RepositoryOf(string cwd, CancellationToken ct = default) =>
+        Line(cwd, ct, "rev-parse", "--path-format=absolute", "--git-common-dir");
 
     /// <param name="then">Gets a result without conflicts while the objects it is made of still exist.</param>
     internal async Task<HistoryPreview> PreviewAsync(
-        string cwd, string? onto, Func<string?, HistoryDraft>? draftOf, Func<HistoryPreview, HistoryResult, Task>? then, CancellationToken ct)
+        string cwd, string? onto, Func<string?, HistoryDraft>? draftOf, Func<HistoryPreview, HistoryResult, Task>? then, CancellationToken ct,
+        HistoryRemembered? remembered = null)
     {
         var version = AnswerAs ?? ParseVersion((await Git(cwd, ct, "--version").ConfigureAwait(false)).Stdout);
         if (version is null || version < MinimumGit) return Refused(HistoryPreviewRefusal.GitTooOld);
@@ -153,7 +165,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         if (onto is null || await Resolve(cwd, onto, ct).ConfigureAwait(false) is not { } ontoHash)
             return Refused(HistoryPreviewRefusal.UnknownBase) with { Branch = branch, Head = head, Onto = onto };
 
-        var preview = new HistoryPreview { Branch = branch, Head = head, Onto = onto, OntoHash = ontoHash };
+        var preview = new HistoryPreview { Branch = branch, Head = head, Onto = onto, OntoHash = ontoHash, CanRemember = remembered is not null };
         if (await OperationInProgress(cwd, ct).ConfigureAwait(false))
             return preview with { Refusal = HistoryPreviewRefusal.InProgress };
         if (await Line(cwd, ct, "merge-base", ontoHash, head).ConfigureAwait(false) is not { } mergeBase)
@@ -204,7 +216,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         if (mergeBase == ontoHash && !edited)
             return preview with { Rows = [.. commits.Select(c => Row(c, HistoryRowOutcome.Same))], Files = [] };
 
-        return await Replay(cwd, preview, commits, plan, edited, toReplay, Row, version, then, ct)
+        return await Replay(cwd, preview, commits, plan, edited, toReplay, Row, version, then, remembered, ct)
             .ConfigureAwait(false);
     }
 
@@ -226,7 +238,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
     private async Task<HistoryPreview> Replay(
         string cwd, HistoryPreview preview, List<Commit> commits, HistoryPlan plan, bool edited, HashSet<string> toReplay,
         Func<Commit, string, IReadOnlyList<string>?, HistoryPreviewRow> row, Version git,
-        Func<HistoryPreview, HistoryResult, Task>? then, CancellationToken ct)
+        Func<HistoryPreview, HistoryResult, Task>? then, HistoryRemembered? remembered, CancellationToken ct)
     {
         var objects = await Line(cwd, ct, "rev-parse", "--path-format=absolute", "--git-path", "objects").ConfigureAwait(false);
         if (objects is null) return preview with { Refusal = HistoryPreviewRefusal.Failed };
@@ -249,8 +261,17 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                 h => h, _ => (Outcome: HistoryRowOutcome.Dropped, Conflicts: (IReadOnlyList<string>?)null), StringComparer.Ordinal);
             var questions = new Dictionary<string, IReadOnlyList<HistoryQuestion>>(StringComparer.Ordinal);
             var answered = new Dictionary<string, IReadOnlyList<HistoryAnswer>>(StringComparer.Ordinal);
+            string? repository = null;
+            var used = new List<HistoryAnswer>();
+            async Task<HistoryAnswer?> Remembered(HistoryConflict c)
+            {
+                if (remembered is null || !c.CanAnswer) return null;
+                repository ??= await RepositoryOf(cwd, ct).ConfigureAwait(false);
+                return repository is not null && remembered(repository, HistoryAnswer.AskFor(c)) is { } earlier && earlier.Fits(c) ? earlier : null;
+            }
             HistoryPreview Done() => preview with
             {
+                Remembered = used.Count == 0 ? null : NameOf(used),
                 Rows = [.. commits.Select(c => row(c, outcomes[c.Hash].Outcome, outcomes[c.Hash].Conflicts) with
                 {
                     Questions = outcomes[c.Hash].Outcome == HistoryRowOutcome.Conflict ? questions[c.Hash] : [],
@@ -309,13 +330,25 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                     if (merged.Conflicts.Count > 0)
                     {
                         var conflicts = await Checked(cwd, tip, hash, merged.Conflicts, env, ct).ConfigureAwait(false);
-                        var answers = conflicts.Select(c => (Conflict: c, Answer: plan.Answers.LastOrDefault(a => a.Fits(c)))).ToList();
+                        var answers = new List<(HistoryConflict Conflict, HistoryAnswer? Answer)>();
+                        var askedAnyway = new HashSet<string>(StringComparer.Ordinal);
+                        foreach (var c in conflicts)
+                        {
+                            var given = plan.Answers.LastOrDefault(a => a.Fits(c));
+                            if (given is null && await Remembered(c).ConfigureAwait(false) is { } earlier)
+                            {
+                                if (plan.Answers.Any(a => a.Take == HistoryAnswer.Ask && a.IsFor(c))) askedAnyway.Add(c.Path);
+                                else used.Add(given = earlier);
+                            }
+                            answers.Add((c, given));
+                        }
                         var open = answers.Where(a => a.Answer is null).Select(a => a.Conflict).ToList();
                         answered[hash] = [.. answers.Select(a => a.Answer).OfType<HistoryAnswer>().Select(a => a with { Text = null })];
                         if (open.Count > 0)
                         {
                             outcomes[hash] = (HistoryRowOutcome.Conflict, [.. open.Select(c => c.Path)]);
-                            questions[hash] = await Questions(cwd, merged.Tree, open, room, env, ct).ConfigureAwait(false);
+                            questions[hash] = [.. (await Questions(cwd, merged.Tree, open, room, env, ct).ConfigureAwait(false))
+                                .Select(q => q with { Remembered = askedAnyway.Contains(q.Path) })];
                             room -= questions[hash].Sum(q => q.Merged?.Length ?? 0);
                             stopped = true;
                             continue;
@@ -369,6 +402,10 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             DeleteObjects(folder);
         }
     }
+
+    /// <summary>The same for the same answers to the same questions, whenever they were remembered.</summary>
+    private static string NameOf(IEnumerable<HistoryAnswer> answers) => Convert.ToHexStringLower(SHA256.HashData(
+        JsonSerializer.SerializeToUtf8Bytes(answers.Select(a => new[] { a.Path, a.Base, a.BelowHash, a.CommitHash, a.Take, a.Text }))));
 
     /// <summary>One merge in a git process of its own, for a git that <see cref="GitMergeStream"/> cannot use.</summary>
     private async Task<(string Tree, IReadOnlyList<HistoryConflict> Conflicts)?> MergeOne(
