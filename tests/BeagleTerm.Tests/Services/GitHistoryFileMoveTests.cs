@@ -608,6 +608,19 @@ public sealed class GitHistoryFileMoveTests
         Assert.Equal(before, State(repo));
     }
 
+    [SkippableFact]
+    public async Task ARepositoryWithSha256Names_IsTheSame()
+    {
+        using var repo = Repo(hashes: "sha256");
+        var before = State(repo);
+        await Assert.ThrowsAsync<Killed>(() => Apply(repo, at: s => { if (s == "stepped") throw new Killed(); }));
+        Assert.Equal(HistoryRecovery.WentBack, await Recover(repo));
+        Assert.Equal(before, State(repo));
+        Assert.Null((await Apply(repo)).Refusal);
+        AssertNew(repo);
+        AssertNothingLeft(repo);
+    }
+
     /// <summary>Two texts of the user's for one file: one is on disk, the other among the copies, and its restore point stays.</summary>
     [SkippableFact]
     public async Task ATextThatHasNoPlace_KeepsItsRestorePoint()
@@ -910,16 +923,16 @@ public sealed class GitHistoryFileMoveTests
         Assert.Equal(recovered != HistoryRecovery.WentBack, repo.Git("for-each-ref", GitHistoryApplyService.RestoreRefs).Length > 0);
     }
 
-    private static ScratchRepo Scratch()
+    private static ScratchRepo Scratch(string hashes = "sha1")
     {
         Skip.IfNot(OperatingSystem.IsLinux(), "Apply that changes files is built for Linux first");
-        return new ScratchRepo("history-files");
+        return new ScratchRepo("history-files", hashes);
     }
 
     /// <summary><c>feature</c>, one commit on an older <c>main</c>. The rebase changes edit.txt, removes gone.txt and brings in new.env, which is ignored.</summary>
-    private static ScratchRepo Repo(Action<ScratchRepo>? start = null, Action<ScratchRepo>? extra = null)
+    private static ScratchRepo Repo(Action<ScratchRepo>? start = null, Action<ScratchRepo>? extra = null, string hashes = "sha1")
     {
-        var repo = Scratch();
+        var repo = Scratch(hashes);
         repo.Git("checkout", "-q", "main");
         repo.Write("edit.txt", "old\n");
         repo.Write("gone.txt", "old\n");

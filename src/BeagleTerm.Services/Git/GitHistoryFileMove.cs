@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using BeagleTerm.Utilities;
 
@@ -629,14 +630,35 @@ public sealed class GitHistoryFileMove : GitServiceBase
     {
         var info = new FileInfo(file);
         if (info.LinkTarget is { } target)
-            return c.Old!.Mode == Link && (await RunGitAsync(["hash-object", "--stdin"], at.Root, target, CancellationToken.None).ConfigureAwait(false))
-                .Stdout.Trim() == c.Old.Id;
+            return c.Old!.Mode == Link && IsBlob(c.Old.Id, new MemoryStream(Encoding.UTF8.GetBytes(target)));
         if (!info.Exists || c.Old!.Mode == Link) return false;
         if (!OperatingSystem.IsWindows() && (info.UnixFileMode & UnixFileMode.UserExecute) != 0 != (c.Old.Mode == Executable)
             && await IsTrue(at, "core.fileMode", true).ConfigureAwait(false)) return false;
-        foreach (var how in new[] { "--path=" + c.Path, "--no-filters" })
-            if (await RunGitAsync(["hash-object", how, "--", file], at.Root).ConfigureAwait(false) is { ExitCode: 0 } r && r.Stdout.Trim() == c.Old.Id) return true;
-        return false;
+        // Nearly every file, so git is started only for one that a filter changed, or the user did.
+        try
+        {
+            await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (IsBlob(c.Old.Id, stream)) return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Not known to be the old one, so it is treated as the user's.
+            return false;
+        }
+        return await RunGitAsync(["hash-object", "--path=" + c.Path, "--", file], at.Root).ConfigureAwait(false) is { ExitCode: 0 } r && r.Stdout.Trim() == c.Old.Id;
+    }
+
+    /// <summary>
+    /// Whether git calls these bytes <paramref name="id"/>: the hash of "blob", their number and the bytes. A file that grows
+    /// meanwhile only gives another hash.
+    /// </summary>
+    private static bool IsBlob(string id, Stream bytes)
+    {
+        using var hash = IncrementalHash.CreateHash(id.Length == 64 ? HashAlgorithmName.SHA256 : HashAlgorithmName.SHA1);
+        hash.AppendData(Encoding.ASCII.GetBytes(string.Create(CultureInfo.InvariantCulture, $"blob {bytes.Length}\0")));
+        var buffer = new byte[64 * 1024];
+        for (int n; (n = bytes.Read(buffer)) > 0;) hash.AppendData(buffer, 0, n);
+        return Convert.ToHexStringLower(hash.GetHashAndReset()) == id;
     }
 
     /// <summary>What a file is, byte for byte, without asking git; null for a folder or nothing.</summary>
