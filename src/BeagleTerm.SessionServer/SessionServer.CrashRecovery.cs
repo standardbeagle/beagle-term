@@ -347,9 +347,6 @@ public sealed partial class SessionServer
     /// <summary>What a client is told about one. Shown as it is (ErrorSanitizer allowlists it as a daemon refusal).</summary>
     internal const string StillRunningMessage = "Still running. BeagleTerm hasn't reconnected to it yet, and keeps trying.";
 
-    /// <summary>The same for one that may run in a host of another version.</summary>
-    internal const string OtherVersionMessage = "It may still be running. Another version of BeagleTerm started terminals that this version can't show.";
-
     /// <summary>By host session: the process id, null when its note could not be read either.</summary>
     private readonly ConcurrentDictionary<uint, string?> _left = new();
     private readonly object _leftLock = new();
@@ -364,17 +361,16 @@ public sealed partial class SessionServer
     /// The terminals known to be running that this server does not hold yet, and whether there are more it cannot name.
     /// One taken over stays listed until its session manager is rebuilt too, and is then held. So a request reads this
     /// FIRST and what the server holds after it: the other way round, one taken over between the two reads is in neither,
-    /// which a window reads as proof that it is gone. <c>OtherVersion</c>: some run in a host this build cannot speak to, for
-    /// as long as that host does. Nothing here waits for those, but none of them may be called ended.
+    /// which a window reads as proof that it is gone.
     /// </summary>
-    internal (IReadOnlyList<string> StillRunning, bool Unnamed, bool OtherVersion) LeftRunning
+    internal (IReadOnlyList<string> StillRunning, bool Unnamed) LeftRunning
     {
         get
         {
             ReadingLeftForTests?.Invoke();
             var unread = _hostUnread; // first: a pass names what is left before it clears this
             var ids = _left.Values.ToList();
-            return ([.. ids.OfType<string>()], unread || ids.Any(i => i is null), PtyHostRouting.OtherVersionRuns());
+            return ([.. ids.OfType<string>()], unread || ids.Any(i => i is null));
         }
     }
 

@@ -570,15 +570,12 @@ public sealed partial class SessionServer : IAsyncDisposable
             && NothingLeft && _heldElsewhere.IsEmpty;
         _messageHandler.Settled = _noticeHandler.Store.Settled = follow.Settled;
         _messageHandler.StillRunning = () => LeftRunning.StillRunning;
-        _messageHandler.OthersMayRun = PtyHost.PtyHostRouting.OtherVersionRuns;
         follow.OnSettled = () =>
         {
             _messageHandler.StartDeliveries();
             _messageHandler.MailUnheardAnswers(_noticeHandler.Delivery);
             // A terminal that ended while no daemon ran, or before this rule: what it asked is told so now.
-            // One in a host of another version runs on, and can't be told from those.
-            if (!PtyHost.PtyHostRouting.OtherVersionRuns())
-                foreach (var pid in _noticeHandler.Store.GonePosters()) PosterGone(pid);
+            foreach (var pid in _noticeHandler.Store.GonePosters()) PosterGone(pid);
         };
         void PosterGone(string pid)
         {

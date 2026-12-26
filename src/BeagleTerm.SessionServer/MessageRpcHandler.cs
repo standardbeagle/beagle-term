@@ -207,9 +207,6 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// </summary>
     internal Func<IReadOnlyList<string>> StillRunning { get; set; } = () => [];
 
-    /// <summary>More may run than <see cref="StillRunning"/> can name (<c>OtherVersion</c> there), so one that is not here has not ended.</summary>
-    internal Func<bool> OthersMayRun { get; set; } = () => false;
-
     /// <summary>
     /// What this daemon has yet to take over, and which of it a send meant. Made before the processes are looked through: one
     /// taken over meanwhile is then found there.
@@ -686,7 +683,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// </summary>
     internal Task SweepNeverTakenOverAsync()
     {
-        if (!Settled() || OthersMayRun()) return Task.CompletedTask;
+        if (!Settled()) return Task.CompletedTask;
         var left = StillRunning();
         return TellSendersAndDropAsync([.. Mailboxes.HeldProcesses().Where(p => !left.Contains(p) && Resolve(p) is null)]);
     }

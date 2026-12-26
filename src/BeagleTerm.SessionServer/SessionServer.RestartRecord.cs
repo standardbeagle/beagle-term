@@ -31,7 +31,7 @@ public sealed partial class SessionServer
     {
         _restartRecord = RestartRecord.In(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, ledgerHas: id => ledger.Peek(id) is { ComputerRestarted: false },
             isLive: id => _processHandler.TryGetLiveProcess(id, out _),
-            mayRun: id => LeftRunning is var left && (left.Unnamed || left.OtherVersion || left.StillRunning.Contains(id)));
+            mayRun: id => LeftRunning is var left && (left.Unnamed || left.StillRunning.Contains(id)));
         _processHandler.RestartRecord = _smHandler.RestartRecord = _restartRecord;
         _processHandler.RestartFactsChanged = RestartFactsChanged;
         _processHandler.ClosedByUser = ForgetForRestart;

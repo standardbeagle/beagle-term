@@ -126,7 +126,7 @@ internal static class SessionReconciler
             if (alive.Contains(id)) verdicts[id] = ReconcileVerdict.IsAlive;
             else if (lostWithHost.Contains(id)) verdicts[id] = new ReconcileVerdict.DaemonRestarted(daemonInstanceId);
             else if (exited.TryGetValue(id, out var code)) verdicts[id] = new ReconcileVerdict.Exited(code);
-            else if (left.VerdictOf(id, ofThisDaemon: known == true && recordedDaemonInstanceId is not null && recordedDaemonInstanceId == daemonInstanceId) is { } running) verdicts[id] = running;
+            else if (left.VerdictOf(id) is { } running) verdicts[id] = running;
             else if (known == true && takenOver) verdicts[id] = new ReconcileVerdict.DaemonRestarted(daemonInstanceId);
             // The same manager on the same daemon no longer tracks it: it ended and was pruned.
             else if (known == true) verdicts[id] = new ReconcileVerdict.Exited(null);
@@ -246,11 +246,10 @@ internal static class SessionReconciler
         // Gone with the process that ran them, on the same daemon: a loss to report, as a restart's casualties are.
         var lost = ReadStrings(result, "lostWithHost");
         var left = LeftRunning.Read(result);
-        var ofThisDaemon = records.Where(r => r.DaemonInstanceId is not null && r.DaemonInstanceId == daemon).Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
         return verdicts.ToDictionary(v => v.Key,
             v => v.Value is ReconcileVerdict.Alive ? v.Value
                 : lost.Contains(v.Key) ? new ReconcileVerdict.DaemonRestarted(daemon)
-                : listed.ContainsKey(v.Key) ? v.Value : left.VerdictOf(v.Key, ofThisDaemon.Contains(v.Key)) ?? v.Value, StringComparer.Ordinal);
+                : listed.ContainsKey(v.Key) ? v.Value : left.VerdictOf(v.Key) ?? v.Value, StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -376,12 +375,10 @@ internal static class SessionReconciler
 /// <c>stillRunning</c> on a daemon's reply: terminals a crashed daemon left that run in their host and that this one has
 /// not reconnected to yet. Never a loss. The daemon goes on trying, so the same question gets another answer later.
 /// </summary>
-/// <param name="OtherVersion">Some run in a terminal host of another version, which this daemon cannot ask.</param>
-internal readonly record struct LeftRunning(IReadOnlySet<string>? Ids, bool Unnamed, bool OtherVersion)
+internal readonly record struct LeftRunning(IReadOnlySet<string>? Ids, bool Unnamed)
 {
     internal const string Reason = "Still running. BeagleTerm hasn't reconnected to it yet, and keeps trying.";
     internal const string MayRunReason = "BeagleTerm is still reconnecting to terminals";
-    internal const string OtherVersionReason = "another version of BeagleTerm started terminals that this version can't show";
 
     public static LeftRunning Read(JsonElement result)
     {
@@ -389,17 +386,14 @@ internal readonly record struct LeftRunning(IReadOnlySet<string>? Ids, bool Unna
             return default;
         var ids = el.TryGetProperty("ids", out var arr) && arr.ValueKind == JsonValueKind.Array
             ? arr.EnumerateArray().Where(i => i.ValueKind == JsonValueKind.String).Select(i => i.GetString()!).ToHashSet(StringComparer.Ordinal) : null;
-        return new(ids, Flag("unnamed"), Flag("otherVersion"));
-        bool Flag(string name) => el.TryGetProperty(name, out var f) && f.ValueKind == JsonValueKind.True;
+        return new(ids, el.TryGetProperty("unnamed", out var u) && u.ValueKind == JsonValueKind.True);
     }
 
     /// <summary>Some terminal runs that the daemon does not hold yet. Whose it was cannot be told, so no manager of the daemon before it is proven gone.</summary>
-    public bool Any => Unnamed || OtherVersion || Ids is { Count: > 0 };
+    public bool Any => Unnamed || Ids is { Count: > 0 };
 
-    /// <param name="ofThisDaemon">The daemon that answers started it, so it is in no other version's host.</param>
-    public ReconcileVerdict? VerdictOf(string id, bool ofThisDaemon = false) => Ids?.Contains(id) == true ? new ReconcileVerdict.Unverified(Reason)
-        : Unnamed ? new ReconcileVerdict.Unverified(MayRunReason)
-        : OtherVersion && !ofThisDaemon ? new ReconcileVerdict.Unverified(OtherVersionReason) : null;
+    public ReconcileVerdict? VerdictOf(string id) => Ids?.Contains(id) == true ? new ReconcileVerdict.Unverified(Reason)
+        : Unnamed ? new ReconcileVerdict.Unverified(MayRunReason) : null;
 }
 
 /// <summary>A session restore or a reconcile asks about: its id and the daemon it was recorded under.</summary>

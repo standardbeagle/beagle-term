@@ -34,8 +34,6 @@ internal static class PtyHostRouting
     private static Options? _options;
     private static PtyHostClient? _client;
     private static DateTime _retryAfter;
-    /// <summary>The host that runs speaks a protocol this build cannot. It keeps the terminals it has, unseen, until it ends.</summary>
-    private static volatile bool _otherVersion;
     private static Timer? _logCheck;
 
     public static bool Enabled => Volatile.Read(ref _options) is not null;
@@ -67,7 +65,6 @@ internal static class PtyHostRouting
     {
         Volatile.Write(ref _options, options);
         _retryAfter = DateTime.MinValue;
-        _otherVersion = false;
         Interlocked.Exchange(ref _logCheck, options?.LogPath is { } log
             ? new Timer(CallbackGuard.ForTimer("pty host log check", m => ServerLog.Log(m), () => KeepLogWithinLimits(log)), null, TimeSpan.Zero, LogFiles.AgeCheckEvery)
             : null)?.Dispose();
@@ -142,7 +139,7 @@ internal static class PtyHostRouting
         lock (TroubleLock)
         {
             _client = client;
-            _otherVersion = false;
+            _retryAfter = DateTime.MinValue;
             _failures = 0;
             _standing = null;
             _trouble?.Invoke(null);
@@ -150,11 +147,8 @@ internal static class PtyHostRouting
         return client;
     }
 
-    /// <summary>
-    /// Not tried now: a start failed a moment ago, or the host that runs is one this process will never speak to. That one's
-    /// end is seen here, and the next terminal starts a host of this build.
-    /// </summary>
-    private static bool Resting => _otherVersion ? LockHeld() : DateTime.UtcNow < _retryAfter;
+    /// <summary>Not tried now: a start failed a moment ago, or the host that runs is one this process will never speak to.</summary>
+    private static bool Resting => DateTime.UtcNow < _retryAfter;
 
     /// <summary>The connected host, starting it when none runs. Null when routing is off or the host cannot be had.</summary>
     public static async Task<PtyHostClient?> GetAsync(CancellationToken ct)
@@ -183,16 +177,16 @@ internal static class PtyHostRouting
             }
             catch (PtyHostIncompatibleException ex)
             {
-                // The host keeps the terminals it has; this daemon spawns its own, which a stop then hands to the ledger.
+                // Not retried: this process will never speak that protocol. The host keeps the terminals
+                // it has; this daemon spawns its own, which a stop then hands to the ledger.
                 ServerLog.Log($"ptyhost: {ex.Message}; spawning terminals directly");
-                _otherVersion = true;
+                _retryAfter = DateTime.MaxValue;
                 Failed(ex);
                 return null;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 ServerLog.Log($"ptyhost: unavailable ({ex.GetType().Name}: {ex.Message}); spawning terminals directly for 30s");
-                _otherVersion = false;
                 _retryAfter = DateTime.UtcNow + TimeSpan.FromSeconds(30);
                 Failed(ex);
                 return null;
@@ -242,7 +236,7 @@ internal static class PtyHostRouting
             try { return await ConnectToRunningAsync(options, ct).ConfigureAwait(false) is { } running ? Took(running) : null; }
             catch (PtyHostIncompatibleException ex)
             {
-                _otherVersion = true;
+                _retryAfter = DateTime.MaxValue;
                 Failed(ex);
                 return null;
             }
@@ -254,14 +248,9 @@ internal static class PtyHostRouting
     /// Whether a host process runs that may yet answer (not one whose protocol this build cannot speak): it holds its lock file for life and the OS drops that with the
     /// process. What tells "no host, so no terminals" from "a host too busy to answer", whose terminals run on.
     /// </summary>
-    public static bool HostRuns() => !_otherVersion && LockHeld();
-
-    /// <summary>A host runs that this build cannot speak to: its terminals run on, and nobody here can say which they are.</summary>
-    public static bool OtherVersionRuns() => _otherVersion && LockHeld();
-
-    private static bool LockHeld()
+    public static bool HostRuns()
     {
-        if (Current is not { } options || !File.Exists(options.LockPath)) return false;
+        if (_retryAfter == DateTime.MaxValue || Current is not { } options || !File.Exists(options.LockPath)) return false;
         try
         {
             using var probe = new FileStream(options.LockPath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
@@ -418,7 +407,6 @@ internal static class PtyHostRouting
         _client = null;
         Volatile.Write(ref _options, null);
         _retryAfter = DateTime.MinValue;
-        _otherVersion = false;
         _trouble = null;
         _standing = null;
         _failures = 0;

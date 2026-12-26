@@ -27,13 +27,13 @@ public sealed partial class SessionServer
     /// BEFORE the records, and in the order a pass settles things backwards: it notes what another server holds before it
     /// counts the host as read, and names what was let go as left before it drops it.
     /// </summary>
-    internal Func<Shutdown.LedgerDecision, bool> MayStillRun()
+    private Func<Shutdown.LedgerDecision, bool> MayStillRun()
     {
         var any = _hostUnread || (AdoptsFromDonor && !_hasHandedTerminals);
         var (scanDue, donor, donorRuns) = (_hostScanDue, _donorInstanceId, !_donorExit.IsCompleted);
         any |= !_heldElsewhere.IsEmpty;
         var left = LeftRunning;
-        return d => any || left.Unnamed || left.OtherVersion || (d.Cut == donor ? donorRuns : scanDue) || left.StillRunning.Contains(d.ProcessId);
+        return d => any || left.Unnamed || (d.Cut == donor ? donorRuns : scanDue) || left.StillRunning.Contains(d.ProcessId);
     }
 
     /// <summary>The operations this server is starting again now. One may wait long for an agent slot; the others don't wait for it.</summary>

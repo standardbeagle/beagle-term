@@ -89,15 +89,14 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     internal Shutdown.ShutdownLedger? Ledger { get; set; }
 
     /// <summary>As <see cref="ProcessRpcHandler.LeftRunning"/>: terminals that run and are not held yet.</summary>
-    internal Func<(IReadOnlyList<string> StillRunning, bool Unnamed, bool OtherVersion)>? LeftRunning { get; set; }
+    internal Func<(IReadOnlyList<string> StillRunning, bool Unnamed)>? LeftRunning { get; set; }
     internal Func<CancellationToken, Task>? RetryLeft { get; set; }
 
     /// <summary><c>stillRunning</c> on a list or a reconcile: absent when there is none, so a missing process means what it did.</summary>
     private object? StillRunningWire() => LeftRunning?.Invoke() is { } left ? StillRunningWire(left) : null;
 
-    private static object? StillRunningWire((IReadOnlyList<string> StillRunning, bool Unnamed, bool OtherVersion) left) =>
-        left.Unnamed || left.OtherVersion || left.StillRunning.Count > 0
-            ? new { ids = left.StillRunning, unnamed = left.Unnamed, otherVersion = left.OtherVersion } : null;
+    private static object? StillRunningWire((IReadOnlyList<string> StillRunning, bool Unnamed) left) =>
+        left.Unnamed || left.StillRunning.Count > 0 ? new { ids = left.StillRunning, unnamed = left.Unnamed } : null;
 
     /// <summary>
     /// How long a detached user-owned shell is kept, and which ones a limit disposed. The sweep
@@ -1944,7 +1943,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
         if (RetryLeft is { } retry) await retry(cancellationToken);
         if (Ledger is { } ledger) await ledger.WhenGoneAsync(request.GetParam("resumeFor"), cancellationToken);
-        var left = LeftRunning?.Invoke() ?? ([], false, false); // before the processes (SessionServer.LeftRunning)
+        var left = LeftRunning?.Invoke() ?? ([], false); // before the processes (SessionServer.LeftRunning)
         var processes = new List<object>();
 
         // Console process is always present
@@ -2011,14 +2010,14 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// <para>One a crash left running (<paramref name="left"/>) has a transcript too and is not among them: opened
     /// read-only it would offer to resume, beside the process that still writes the conversation.</para>
     /// </summary>
-    private List<string>? KeptPipesTranscripts(JsonRpcRequest request, (IReadOnlyList<string> StillRunning, bool Unnamed, bool OtherVersion) left)
+    private List<string>? KeptPipesTranscripts(JsonRpcRequest request, (IReadOnlyList<string> StillRunning, bool Unnamed) left)
     {
         if (_transcripts is not { } store) return null;
         if (request.Params is not { ValueKind: JsonValueKind.Object } p
             || !p.TryGetProperty("transcriptsFor", out var asked)
             || asked.ValueKind != JsonValueKind.Array) return null;
         var kept = new List<string>();
-        if (left.Unnamed || left.OtherVersion) return kept; // some process still runs and it is not known which
+        if (left.Unnamed) return kept; // some process still runs and it is not known which
         var seen = 0;
         foreach (var el in asked.EnumerateArray())
         {
