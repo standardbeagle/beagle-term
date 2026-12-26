@@ -1543,8 +1543,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A chat started in a project (acp.create {project}) starts where the project's terminals do.
         _acpHandler.ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key));
         var dir = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
-        // Off until the window can show it (docs/design/backlog/READY.md): an item that waits for a plan must not look stuck.
-        var plansFirst = Environment.GetEnvironmentVariable("BEAGLE_BACKLOG_PLANS") == "on";
+        // This host's own choice, off without one (docs/design/backlog/READY.md).
+        var plansFirst = Backlog.BacklogSettings.PlansFirst(dir, Environment.GetEnvironmentVariable(Backlog.BacklogSettings.PlansVariable), m => ServerLog.Log(m, "backlog"));
         var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), plansFirst: plansFirst)
         {
             Main = plansFirst ? new Backlog.BacklogMain() : null,

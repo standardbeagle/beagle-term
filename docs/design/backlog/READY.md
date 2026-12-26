@@ -105,7 +105,9 @@ so one written for the old task is never taken, and "Start now" never starts a p
 Items in line become Entered when the daemon loads them; nothing is dropped or started. Running and ended items stay as they
 are. An older daemon knows neither status and starts neither.
 
-`BEAGLE_BACKLOG_PLANS=on` turns all of this on. It is off until the window shows it. Turned off again, entered and ready
+`plans "on"` in `backlog.kdl`, beside `backlog.db` on the host (`~/.config/beagleterm`), turns all of this on from the next start of its
+daemon, a live upgrade included. It is off without it. `BEAGLE_BACKLOG_PLANS` (`on` or `off`) wins over the file, but lasts only as long as
+daemons follow each other by live upgrade. A file that can't be understood counts as on, and the log says so. Turned off again, entered and ready
 items are in line as before, except those held back: they stay back until let go.
 
 Known limit: an item removed while its plan is written leaves the planning copy behind if the daemon is killed in that moment.
