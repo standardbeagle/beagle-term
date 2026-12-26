@@ -488,7 +488,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         var found = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var some in paths.Chunk(100))
         {
-            var list = await RunGitAsync(["ls-tree", "-z", "--full-tree", tree, "--", .. some], cwd, env, ct).ConfigureAwait(false);
+            var list = await RunGitAsync(["--literal-pathspecs", "ls-tree", "-z", "--full-tree", tree, "--", .. some], cwd, env, ct).ConfigureAwait(false);
             if (list.ExitCode != 0 || list.StdoutTruncated) continue;
             foreach (var entry in list.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries))
                 if (entry.Split('\t', 2) is [var about, var path] && about.Split(' ') is [_, _, var hash]) found[path] = hash;

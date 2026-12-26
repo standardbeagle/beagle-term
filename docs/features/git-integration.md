@@ -212,7 +212,8 @@ that you dropped.
 The session server of the repository's host keeps this draft (`history-drafts.db`), one for each branch in each
 worktree, so it is still there after a restart. New commits on the branch are added to it, and commits that left
 the branch leave it too. When two windows change the same draft, the second one is told and nothing is
-overwritten: it shows the first one's version and offers **Use mine instead**.
+overwritten: it shows the first one's version and offers **Use mine instead**. The last 100 changes are kept, fewer when
+you wrote very long answers.
 
 A commit whose change is already in the new base is crossed out, because git leaves it out. Type another
 branch, tag or commit to put your commits on that instead. The preview needs git 2.38 or newer on the

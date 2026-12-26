@@ -4,7 +4,7 @@
    * nothing here touches the file on disk.
    */
   import { untrack } from 'svelte';
-  import { editable, hasMarks, hunks, settle, written, type Question, type Take } from './history-answers';
+  import { editable, hunks, settle, unsettled, written, type Question, type Take } from './history-answers';
 
   interface Props {
     question: Question;
@@ -20,10 +20,14 @@
   let { question, subject, disabled, typed, onType, onAnswer }: Props = $props();
 
   const start = untrack(() => editable(question));
-  let text = $state(untrack(() => typed ?? start));
+  // What was typed belongs to a file that can be edited here.
+  let text = $state(untrack(() => (start === null ? null : typed ?? start)));
+  /** The texts before each button, to go back to; what is typed after one is the text box's own to undo. */
+  let past: string[] = [];
+  let typing = false;
   let box = $state<HTMLTextAreaElement>();
   const open = $derived(text === null ? [] : hunks(text));
-  const marked = $derived(text !== null && hasMarks(text));
+  const marked = $derived(text !== null && unsettled(start!, text));
   const id = $props.id();
 
   function change(next: string): void {
@@ -32,18 +36,21 @@
   }
 
   function use(next: string): void {
+    past.push(text!);
+    typing = false;
     change(next);
     // The button goes with its place.
     box?.focus();
   }
 
-  /** Undo here is about this answer, and only then about the draft. */
+  /** Undo here is about this answer, one step at a time, and only then about the draft. */
   function onKeydown(event: KeyboardEvent): void {
     if (event.key.toLowerCase() !== 'z' || !(event.ctrlKey || event.metaKey) || event.shiftKey || text === start) return;
-    if (event.target === box) return;
+    if (typing && event.target === box) return;
     event.preventDefault();
     event.stopPropagation();
-    change(start!);
+    if (!typing && past.length) change(past.pop()!);
+    box?.focus();
   }
 </script>
 
@@ -71,8 +78,7 @@
       <label for="{id}-text">The file after this commit. You can edit it here; the file on disk stays as it is.</label>
       <textarea
         id="{id}-text" rows="8" spellcheck="false" value={text} bind:this={box}
-        oninput={(e) => change(e.currentTarget.value)}
-        onkeydown={(e) => e.stopPropagation()}
+        oninput={(e) => { typing = true; change(e.currentTarget.value); }}
       ></textarea>
     {:else}
       <p>This file cannot be edited here: it is not plain text, is very long, mixes two kinds of line ends, or has lines that look like conflict marks. You can take one side whole.</p>
@@ -81,7 +87,7 @@
       {#if text !== null}
         <button type="button" disabled={disabled || marked} onclick={() => onAnswer('text', written(question, text!))}>Save answer</button>
         {#if text !== start}<button type="button" {disabled} onclick={() => use(start!)}>Start again</button>{/if}
-        {#if marked}<span>{open.length ? `${open.length} ${open.length === 1 ? 'place' : 'places'} left to settle` : 'Part of a conflict mark is still in the text'}</span>{/if}
+        {#if marked}<span>{open.length ? `${open.length} ${open.length === 1 ? 'place' : 'places'} left to settle` : 'Part of a conflict mark is still in the text, such as ======='}</span>{/if}
       {/if}
       <button type="button" {disabled} onclick={() => onAnswer('below')}>
         {question.belowHash ? 'Whole file as already in the result' : 'Leave the file deleted'}

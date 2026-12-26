@@ -624,6 +624,29 @@ describe('answering a conflict', () => {
     expect(area().value).toBe('half done');
   });
 
+  it('undoes one choice at a time, and never what was typed', async () => {
+    const h = await open();
+    const undo = () => press('z', { ctrlKey: true });
+    uses()[0].click();
+    await tick();
+    undo();
+    await tick();
+    expect(uses()).toHaveLength(2);
+    area().value = 'a long answer';
+    area().dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    button('Save answer').focus();
+    undo();
+    await tick();
+    expect(area().value).toBe('a long answer');
+    button('Start again').click();
+    await tick();
+    undo();
+    await tick();
+    expect(area().value).toBe('a long answer');
+    expect(h.calls).toEqual([]);
+  });
+
   it('offers whole sides only for a deleted file, and nothing where one file is not the whole question', async () => {
     await open({ ...question, commitHash: null, merged: null });
     expect(area()).toBeNull();

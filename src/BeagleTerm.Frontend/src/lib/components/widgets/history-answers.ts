@@ -125,6 +125,17 @@ export function settle(edited: string, hunk: Hunk, lines: string[]): string {
 export const hasMarks = (edited: string): boolean =>
   /^(<{7,}|>{7,}|\|{7,})( |$)/m.test(edited);
 
+const lone = (lines: string[]): number => lines.filter((l) => l === BETWEEN).length;
+
+/**
+ * Whether the text cannot be saved yet: a mark is left, or a `=======` that the file did not have outside its conflicts,
+ * which is what stays when the other two were deleted by hand.
+ */
+export function unsettled(start: string, edited: string): boolean {
+  const own = lone(start.split('\n')) - hunks(start).length;
+  return hasMarks(edited) || lone(edited.split('\n')) > own;
+}
+
 /** What goes to the host: the text with the line ends the file has. */
 export const written = (question: Question, edited: string): string =>
   lineEnd(question.merged ?? '') === '\r\n' ? edited.replace(/\n/g, '\r\n') : edited;

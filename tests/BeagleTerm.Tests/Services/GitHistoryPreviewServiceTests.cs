@@ -612,6 +612,20 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     }
 
     [SkippableFact]
+    public async Task ANameThatLooksLikeAPattern_IsANameOnly()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "no file there can have a colon in its name");
+        StartFeature();
+        Commit("a", ("s.txt", "a\n"), (":(x)y", "a\n"));
+        OnMain("Upstream", ("s.txt", "main\n"), (":(x)y", "main\n"));
+
+        var questions = (await Preview()).Rows[0].Questions;
+
+        Assert.Equal([":(x)y", "s.txt"], questions.Select(q => q.Path));
+        Assert.All(questions, q => Assert.True(q.CanAnswer));
+    }
+
+    [SkippableFact]
     public async Task WithOneFileOfTwoAnswered_TheOtherIsStillAsked()
     {
         StartFeature();

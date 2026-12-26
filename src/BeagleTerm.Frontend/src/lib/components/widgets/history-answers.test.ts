@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_TEXT, answer, editable, fileName, extractAnswer, hasMarks, hunks, lineEnd, settle, written, type Question } from './history-answers';
+import { MAX_TEXT, answer, editable, fileName, extractAnswer, hasMarks, hunks, lineEnd, settle, unsettled, written, type Question } from './history-answers';
 import type { Plan } from './history-edit';
 
 const [X, Y] = ['1'.repeat(40), '2'.repeat(40)];
@@ -58,6 +58,15 @@ describe('settling a conflict', () => {
     const text = editable(question())!;
     expect(hasMarks(text.replace(/^<.*\n/m, ''))).toBe(true);
     expect(hunks(text.replace(/^<.*\n/m, ''))).toEqual([]);
+  });
+});
+
+describe('a text that can be saved', () => {
+  it('has no middle line of a conflict left, but may have the ones of the file', () => {
+    const start = editable(question(`Title\n=======\n${merged}`))!;
+    expect(unsettled(start, 'Title\n=======\ntop\nmain\n=======\nmine\nend\n')).toBe(true);
+    expect(unsettled(start, 'Title\n=======\ntop\nmain\nmine\nend\n')).toBe(false);
+    expect(unsettled(start, start)).toBe(true);
   });
 });
 

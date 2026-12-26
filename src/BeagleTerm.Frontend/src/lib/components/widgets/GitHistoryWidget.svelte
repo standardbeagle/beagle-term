@@ -159,7 +159,8 @@
   function answerQuestion(question: QuestionKey, take?: Take, text?: string): void {
     const used = preview?.rows.flatMap((r) => r.answered);
     draft.edit({ name: `${take ? 'Answered' : 'Asked again'}: ${fileName(question.path)}`, plan: answer(plan, question, take, text ?? null, used) });
-    if (take) typing.delete(keyOf(question));
+    // Kept with a whole side: after Undo the text is there again.
+    if (take === 'text') typing.delete(keyOf(question));
     // The button that was used goes, and the keys act on the focused commit.
     if (selectedResult) void focusRow('after', selectedResult.hash);
   }
