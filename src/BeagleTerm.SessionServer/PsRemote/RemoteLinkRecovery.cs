@@ -13,6 +13,8 @@ internal enum RemoteLinkPhase
     Ended,
     /// <summary>The host refused the credentials. They are never sent again.</summary>
     Refused,
+    /// <summary>The user stopped it. A try already on its way may still bring the link back; no other follows until somebody asks.</summary>
+    Stopped,
 }
 
 internal enum RemoteLinkResult
@@ -70,7 +72,8 @@ internal sealed class RemoteLinkRecovery(string host, Func<CancellationToken, Ta
         lock (_gate)
         {
             // A run in progress looks at the link again before it calls itself done.
-            if (_run is not null || _phase == RemoteLinkPhase.Refused) return;
+            // Stopped: the link that is down still is, and says so once more (Disconnected, then Broken).
+            if (_run is not null || _phase is RemoteLinkPhase.Refused or RemoteLinkPhase.Stopped) return;
             // By the clock, not by the timer: a computer that sleeps uses up the host's time too.
             _droppedAt = _time.GetUtcNow();
             _kept = kept;
@@ -91,7 +94,12 @@ internal sealed class RemoteLinkRecovery(string host, Func<CancellationToken, Ta
                     _tries = 0;
                     _wake!.TrySetResult();
                     return Say(new("reconnecting", Again: true));
+                case RemoteLinkPhase.Stopped when _run is not null:
+                    _tries = 0;
+                    _phase = RemoteLinkPhase.Trying; // the try on its way is this one's first
+                    return Say(new("reconnecting"));
                 case var _ when !isDown():
+                    if (_phase == RemoteLinkPhase.Stopped) _phase = RemoteLinkPhase.Idle;
                     return Say(new("connected", Again: true));
                 case RemoteLinkPhase.Refused:
                     return Say(new("failed", _error, Again: true));
@@ -99,6 +107,33 @@ internal sealed class RemoteLinkRecovery(string host, Func<CancellationToken, Ta
                     Start();
                     return new("reconnecting");
             }
+        }
+    }
+
+    /// <summary>
+    /// The user stops the tries, until <see cref="TryNow"/>. A try on its way is not cut off: the SDK cannot take a connect
+    /// back, so the link could come up later with nobody told and the command in it unread.
+    /// </summary>
+    public RemoteLinkReport Stop()
+    {
+        lock (_gate)
+        {
+            switch (_phase)
+            {
+                case RemoteLinkPhase.Trying:
+                    break;
+                case RemoteLinkPhase.Waiting:
+                    _run = null;
+                    _wake!.TrySetResult(); // its loop finds that it is no longer the one, and ends
+                    break;
+                case var _ when !isDown():
+                    return Say(new("connected", Again: true));
+                default:
+                    return Say(new("failed", _error, Again: true));
+            }
+            _phase = RemoteLinkPhase.Stopped;
+            _error = $"Stopped reconnecting to {host}. Reconnect tries again.";
+            return Say(new("failed", _error));
         }
     }
 
@@ -151,12 +186,17 @@ internal sealed class RemoteLinkRecovery(string host, Func<CancellationToken, Ta
                     case RemoteLinkResult.Up:
                         // Dropped again before this was over, and that drop started nothing because this ran.
                         _droppedAt = _time.GetUtcNow();
-                        break;
+                        if (_phase != RemoteLinkPhase.Stopped) break;
+                        _run = null;
+                        return;
                     case RemoteLinkResult.Refused:
                         End(RemoteLinkPhase.Refused, new("failed", answer.Error));
                         return;
                     case RemoteLinkResult.Hopeless:
                         End(RemoteLinkPhase.Ended, new("failed", answer.Error));
+                        return;
+                    case var _ when _phase == RemoteLinkPhase.Stopped:
+                        _run = null;
                         return;
                 }
 

@@ -75,7 +75,7 @@ internal sealed class SmReconnectHandler : IMessageHandler
 
         // The local daemon holds this session's link to its host: it tries, and reports the states itself.
         if (config is { ServedByLocalDaemon: true } and not LocalTransportConfig)
-            return RelayReconnectAsync(sessionManagerId, scope);
+            return RelayAsync("sm.reconnect", sessionManagerId, scope);
 
         // Cancel any existing in-flight reconnect for this session manager.
         // The superseded attempt may already be in its finally, disposing this very CTS.
@@ -161,13 +161,13 @@ internal sealed class SmReconnectHandler : IMessageHandler
         return Task.CompletedTask;
     }
 
-    private async Task RelayReconnectAsync(string sessionManagerId, ReplyScope scope)
+    private async Task RelayAsync(string method, string sessionManagerId, ReplyScope scope)
     {
-        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.reconnect",
+        var reply = await _pipeline.SendAsync(sessionManagerId, method,
             new Dictionary<string, object?> { ["sessionManagerId"] = sessionManagerId }, scope);
         if (reply.Answered) return;
         if (reply.TryGetResult(out var result)) scope.Result(MessageSenderReplyExtensions.Flatten(result));
-        else scope.Error(reply.Refusal?.Message ?? BridgeRefusals.NoResult("sm.reconnect"));
+        else scope.Error(reply.Refusal?.Message ?? BridgeRefusals.NoResult(method));
     }
 
     /// <summary>
@@ -197,6 +197,10 @@ internal sealed class SmReconnectHandler : IMessageHandler
             scope.Error("sm:cancel-reconnect must name a session manager");
             return Task.CompletedTask;
         }
+
+        // The local daemon tries this session's link: only it can stop, and it reports the state itself.
+        if (_registry.TryGet(sessionManagerId, out var held) && held is { ServedByLocalDaemon: true } and not LocalTransportConfig)
+            return RelayAsync("sm.cancelReconnect", sessionManagerId, scope);
 
         var cancelled = false;
         // Cancel any in-flight reconnect task tracked in this handler.

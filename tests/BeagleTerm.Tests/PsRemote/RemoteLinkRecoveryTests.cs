@@ -171,6 +171,94 @@ public sealed class RemoteLinkRecoveryTests
         Assert.Equal(0, _tries);
     }
 
+    /// <summary>The user pressed Cancel. It used to go on, for as long as the host keeps the session.</summary>
+    [Fact]
+    public async Task StoppedWhileItWaits_NothingIsTried_UntilSomebodyAsks()
+    {
+        Drop(TimeSpan.FromHours(24));
+        await UntilAsync(RemoteLinkPhase.Waiting);
+        var tries = _tries;
+
+        Assert.Equal("failed", _recovery.Stop().State);
+        _recovery.Dropped(TimeSpan.FromHours(24)); // the same link, first Disconnected and then Broken
+        for (var i = 0; i < 20; i++)
+        {
+            _clock.Advance(TimeSpan.FromMinutes(5));
+            await Task.Delay(1);
+        }
+
+        Assert.Equal(RemoteLinkPhase.Stopped, _recovery.Phase);
+        Assert.Equal(tries, _tries);
+        Assert.Equal("failed", Last.State);
+
+        _host = ComesBack;
+        Assert.Equal("reconnecting", _recovery.TryNow().State);
+        await UntilAsync(RemoteLinkPhase.Idle);
+        Assert.Equal("connected", Last.State);
+    }
+
+    /// <summary>A connect cannot be taken back. What it brings is told, and what it does not is not tried again.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StoppedDuringATry_ThatTryIsTheLast(bool comesBack)
+    {
+        using var asked = new SemaphoreSlim(0);
+        using var answer = new SemaphoreSlim(0);
+        _host = () =>
+        {
+            asked.Release();
+            Assert.True(answer.Wait(TestTimeouts.Hang));
+            return comesBack ? ComesBack() : new(RemoteLinkResult.Retry, "no answer");
+        };
+        Drop(TimeSpan.FromHours(24));
+        Assert.True(await asked.WaitAsync(TestTimeouts.Hang));
+
+        Assert.Equal("failed", _recovery.Stop().State);
+        answer.Release();
+
+        if (comesBack)
+        {
+            await UntilAsync(RemoteLinkPhase.Idle);
+            Assert.Equal("connected", Last.State);
+            return;
+        }
+        for (var i = 0; i < 20; i++)
+        {
+            _clock.Advance(TimeSpan.FromMinutes(5));
+            await Task.Delay(1);
+        }
+        Assert.Equal(1, _tries);
+        Assert.Equal(RemoteLinkPhase.Stopped, _recovery.Phase);
+        Assert.Equal("failed", Last.State);
+    }
+
+    /// <summary>Reconnect pressed while the last try is still out: that one counts, and others follow it again.</summary>
+    [Fact]
+    public async Task AskedAgainDuringTheLastTry_ItGoesOn()
+    {
+        using var asked = new SemaphoreSlim(0);
+        using var answer = new SemaphoreSlim(0);
+        _host = () =>
+        {
+            asked.Release();
+            Assert.True(answer.Wait(TestTimeouts.Hang));
+            return new(RemoteLinkResult.Retry, "no answer");
+        };
+        Drop(TimeSpan.FromHours(24));
+        Assert.True(await asked.WaitAsync(TestTimeouts.Hang));
+        _recovery.Stop();
+
+        Assert.Equal("reconnecting", _recovery.TryNow().State);
+        Assert.Equal(1, _tries);
+        answer.Release();
+
+        await UntilAsync(RemoteLinkPhase.Waiting);
+        _host = ComesBack;
+        await PassUntilAsync(RemoteLinkPhase.Idle);
+        Assert.Equal("connected", Last.State);
+    }
+
     [Fact]
     public async Task ASessionBeingEnded_IsNotTriedAgain()
     {

@@ -1,6 +1,7 @@
 // Bringing a dropped PowerShell remoting link back (RemoteLinkRecovery).
 // The host keeps the session, and what runs in it, for the time it granted. As long as that lasts the server goes on trying:
 // quickly at first, then every few minutes. After that it stops, and the user's Reconnect or a connect of the tab starts again.
+// The user's Cancel ends it too. A try on its way then is the last one: a connect cannot be taken back, so what it brings is told.
 // A refused sign-in ends it at once. Every further try with the same password counts towards locking the account out, so
 // nothing sends it again, not even a press.
 //
@@ -16,7 +17,7 @@
 // Safety: a link that is down is being tried for as long as its session is kept (`a-kept-session-is-tried`), a recovery that is
 // done has a link (`done-means-up`), a refused sign-in happens once (`refused-once`), a command that runs is read whenever
 // there is a link (`a-running-command-is-read`), no command is sent into a busy session (`one-at-a-time`), and neither is a question (`output-is-not-held-back`). One unprotected
-// variant gives up after a number of tries, one lets a press try again after a refusal, one finds the session again
+// variant gives up after a number of tries, one lets go of the try that a Cancel met, one lets a press try again after a refusal, one finds the session again
 // without taking up its command, and one asks it at once.
 //
 // Not here: a command typed between two tries is sent to the link that is down, and fails; a stop. And answers that stay the same until somebody changes the host (no such endpoint, a certificate that is not trusted).
@@ -44,14 +45,14 @@ machine "Link" {
     action "drops-again" environment=#true description="it goes away again before the try that brought it back has ended" {
         move from="Up" to="Down"
         roles "server"
-        requires "recovery is Trying" bound=#true
+        requires "recovery in (Trying, LastTry)" bound=#true
         effect instance="command" from="Read" to="CutOff"
         effect instance="questions" from="Asked" to="PutOff"
     }
     action "comes-back" description="the host answers the try; a command found running is read on" {
         move from="Down" to="Up"
         roles "server"
-        requires "recovery is Trying and host is Answers" bound=#true
+        requires "recovery in (Trying, LastTry) and host is Answers" bound=#true
         effect instance="command" from="CutOff" to="Read"
         effect instance="questions" from="Answered" to="PutOff"
     }
@@ -96,10 +97,13 @@ machine "Recovery" {
     state "Waiting" observe="connection:stateChanged reconnecting, with what went wrong"
     state "Ended" terminal=#true observe="connection:stateChanged failed: gave up"
     state "Refused" terminal=#true observe="connection:stateChanged failed: the credentials were refused"
+    state "LastTry" observe="connection:stateChanged failed: stopped, while a try is still out"
+    state "Stopped" terminal=#true observe="connection:stateChanged failed: stopped"
     instance "recovery"
 
     action "done" description="the try ended and the link is there" {
         move from="Trying" to="Idle"
+        move from="LastTry" to="Idle"
         roles "server"
         requires "link is Up" bound=#true
     }
@@ -117,12 +121,25 @@ machine "Recovery" {
         roles "server"
         requires "link is Down and host is Silent and session is Expired" bound=#true
     }
+    action "cancelled" description="the user presses Cancel" {
+        move from="Trying" to="LastTry"
+        move from="Waiting" to="Stopped"
+        roles "user"
+    }
+    action "last-try-ends" description="the last try found nothing, or the link it brought is gone again" {
+        move from="LastTry" to="Stopped"
+        roles "server"
+        requires "link is Down" bound=#true
+    }
     action "asked-after-the-end" description="the user presses Reconnect, or the tab connects" {
         move from="Ended" to="Trying"
+        move from="LastTry" to="Trying"
+        move from="Stopped" to="Trying"
         roles "user"
     }
     action "is-refused" description="the host refuses the credentials" {
         move from="Trying" to="Refused"
+        move from="LastTry" to="Refused"
         roles "server"
         requires "link is Down and host is Refuses and sign-in is NotRefused" bound=#true
         effect instance="sign-in" from="NotRefused" to="RefusedOnce"
@@ -196,8 +213,9 @@ machine "Questions" {
     }
 }
 
-invariant "a-kept-session-is-tried" "link is Down and session is Kept => recovery in (Trying, Waiting, Refused)"
+invariant "a-kept-session-is-tried" "link is Down and session is Kept => recovery in (Trying, Waiting, Refused, LastTry, Stopped)"
 invariant "done-means-up" "recovery is Idle => link is Up"
+invariant "told-when-it-is-up" "recovery is Stopped => link is Down"
 invariant "refused-once" "not (sign-in is RefusedAgain)"
 invariant "a-running-command-is-read" "link is Up => not (command is CutOff)"
 invariant "one-at-a-time" "not (next is Failed)"
@@ -214,6 +232,11 @@ variant "refused" expect="deadlock refused-once" description="a press after a re
     add "Recovery.asked-after-the-end" {
         move from="Refused" to="Trying"
     }
+}
+
+variant "try-forgotten" expect="told-when-it-is-up" description="a cancelled try is let go of, and still brings the link back" {
+    change "Recovery.cancelled" "move" from="Trying" to="Stopped"
+    change "Link.comes-back" "requires" from="recovery in (Trying, LastTry) and host is Answers" to="recovery in (Trying, Stopped) and host is Answers"
 }
 
 variant "unread" expect="a-running-command-is-read one-at-a-time" description="the session is found again, and its running command is not taken up" {

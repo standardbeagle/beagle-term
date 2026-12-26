@@ -475,6 +475,11 @@ internal sealed partial class SessionManagerInstance : IDisposable
         _recovery is null ? new("connected") : IsStopping ? new("failed", StoppingMessage)
             : WaitingFor is { } host ? new("failed", WaitingMessage(host)) : _recovery.TryNow();
 
+    /// <summary>The user no longer wants the remote link tried. <see cref="RetryRemoteNow"/>, or a window that connects, tries again.</summary>
+    internal PsRemote.RemoteLinkReport StopRetryingRemote() =>
+        _recovery is null ? new("connected") : IsStopping ? new("failed", StoppingMessage)
+            : WaitingFor is { } host ? new("failed", WaitingMessage(host)) : _recovery.Stop();
+
     /// <summary>
     /// The host of a remote session that an earlier server had open and nobody has signed in to since
     /// (<see cref="PsRemote.PsRemoteChannel.IsWaiting"/>), else null. Its terminals are used and closed as before; a command
