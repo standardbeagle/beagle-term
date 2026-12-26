@@ -179,3 +179,17 @@ What to know about these files:
 
 Temporary scratch files still go to TEMP. Only socket paths are length-limited, so they are the only thing that falls back.
 
+
+## PowerShell and your organization's script policy
+
+On Windows, PowerShell sessions follow the computer's script policy (AppLocker or App Control), as `pwsh` does. Under such a
+policy a session runs in PowerShell's Constrained Language Mode and says so with its first command:
+
+- Programs and ordinary PowerShell commands work.
+- .NET calls and `Add-Type` are refused by PowerShell.
+- BeagleTerm's bash commands and its own PowerShell functions are off, because they need PowerShell's full language. The
+  switch beside the input changes it from bash to PS.
+- If Windows doesn't say which policy applies, the session is limited too, and the message names the reason.
+
+PowerShell reads the policy once per process. After you change it, restart BeagleTerm and its session server so that
+sessions follow the new one.

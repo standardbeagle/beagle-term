@@ -1,3 +1,4 @@
+using System.Management.Automation.Language;
 using System.Text.Json;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
@@ -23,46 +24,52 @@ internal static class ScriptRunner
 
         using var host = new PowerShellHost("script-runner");
 
+        // Under a script policy PowerShell judges the file itself: a refused one doesn't run, an approved one isn't limited.
+        if (host.LanguageLimit is not null && Path.GetExtension(scriptPath).Equals(".ps1", StringComparison.OrdinalIgnoreCase))
+            scriptContent = $"& '{CodeGeneration.EscapeSingleQuotedStringContent(Path.GetFullPath(scriptPath))}'";
+
         // Set location to the script's directory so relative paths work
         var scriptDir = Path.GetDirectoryName(Path.GetFullPath(scriptPath));
         if (!string.IsNullOrEmpty(scriptDir))
         {
             await host.ExecuteAsync(
-                $"Set-Location -LiteralPath '{scriptDir.Replace("'", "''")}'",
+                $"Set-Location -LiteralPath '{CodeGeneration.EscapeSingleQuotedStringContent(scriptDir)}'",
                 _ => { }, _ => { }, _ => { });
         }
 
         try
         {
+            void OnOutput(OutputBlock output)
+            {
+                if (jsonOutput)
+                {
+                    var streamName = output.Stream switch
+                    {
+                        OutputStream.Stdout => "output",
+                        OutputStream.Warning => "warning",
+                        OutputStream.Verbose => "verbose",
+                        OutputStream.Debug => "debug",
+                        OutputStream.Information => "information",
+                        _ => "output"
+                    };
+                    WriteJsonLine(new { type = "output", content = output.Content, stream = streamName });
+                }
+                else
+                {
+                    var prefix = output.Stream switch
+                    {
+                        OutputStream.Warning => "WARNING: ",
+                        OutputStream.Verbose => "VERBOSE: ",
+                        OutputStream.Debug => "DEBUG: ",
+                        _ => ""
+                    };
+                    Console.WriteLine($"{prefix}{output.Content}");
+                }
+            }
+            host.SayLimitOnce(OnOutput);
             await host.ExecuteAsync(
                 scriptContent,
-                output =>
-                {
-                    if (jsonOutput)
-                    {
-                        var streamName = output.Stream switch
-                        {
-                            OutputStream.Stdout => "output",
-                            OutputStream.Warning => "warning",
-                            OutputStream.Verbose => "verbose",
-                            OutputStream.Debug => "debug",
-                            OutputStream.Information => "information",
-                            _ => "output"
-                        };
-                        WriteJsonLine(new { type = "output", content = output.Content, stream = streamName });
-                    }
-                    else
-                    {
-                        var prefix = output.Stream switch
-                        {
-                            OutputStream.Warning => "WARNING: ",
-                            OutputStream.Verbose => "VERBOSE: ",
-                            OutputStream.Debug => "DEBUG: ",
-                            _ => ""
-                        };
-                        Console.WriteLine($"{prefix}{output.Content}");
-                    }
-                },
+                OnOutput,
                 obj =>
                 {
                     if (jsonOutput)
