@@ -64,10 +64,13 @@ describe('the question about unsaved text', () => {
 
   it('says what is lost, or that it goes on trying', () => {
     expect(unsavedSummary(asking, 'devbox', false)).toBe(
-      'Could not save earlier output from 1 terminal on devbox. Still trying. Replace the server anyway?');
+      'Could not save earlier output from 1 terminal on devbox. The server will be replaced once saving succeeds. Replace now?');
     expect(unsavedSummary({ ...asking, live: true, unsaved: [...asking.unsaved, ...asking.unsaved] }, 'devbox', true)).toBe(
       'Still trying to save earlier output from 2 terminals on devbox. Upgrades the server once it is saved.');
-    expect(unsavedSummary({ ...asking, cutsWork: true, working: 2 }, 'devbox', false)).toContain('Still trying. 2 still working. Replace');
+    expect(unsavedSummary({ ...asking, cutsWork: true, working: 2 }, 'devbox', false)).toContain(
+      'on devbox. Replacing the server stops 2 running programs. The server will be replaced');
+    expect(unsavedSummary({ ...asking, live: true, cutsWork: true, working: 1 }, 'devbox', false)).toBe(
+      'Could not save earlier output from 1 terminal on devbox. Upgrading the server stops 1 running program. The server will be upgraded once saving succeeds. Upgrade now?');
   });
 });
 

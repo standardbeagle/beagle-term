@@ -50,7 +50,7 @@
         class:primary={!waits}
         data-testid="shutdown-go-on"
         disabled={alert.busy !== null}
-        title="The shells open again in the same folder, without what they show now"
+        title="Shells reopen in the same folders. Only unsaved output is lost"
         onclick={() => shutdownAlerts.choose(alert.hostKey, 'goOn')}
       >{labels.verb} and lose output</button>
       {#if !waits}
@@ -58,7 +58,7 @@
           type="button"
           data-testid="shutdown-keep-trying"
           disabled={alert.busy !== null}
-          title="Wait: the server goes on by itself once the output is saved"
+          title={`The server is ${labels.verb.toLowerCase()}d automatically once the output is saved`}
           onclick={() => shutdownAlerts.keepTrying(alert.hostKey)}
         >Keep trying</button>
       {/if}
@@ -105,7 +105,7 @@
     {/if}
     {#if listed.length > 0}
       <details class="terminals" open={phase === 'ask' || alert.working > 0}>
-        <summary aria-label="Show terminals">Terminals ({listed.length})</summary>
+        <summary aria-label="Show terminals">{phase === 'ask' ? 'Unsaved output' : 'Terminals'} ({listed.length})</summary>
         <ul>
           {#each terminalGroups(listed) as group (group.state)}
             {#each group.terminals as t (t.processId)}
@@ -150,6 +150,12 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
+  }
+
+  /* The question is read whole before it is answered: it wraps, and in a narrow window the buttons go below it. */
+  .shutdown-bar[data-phase='ask'] .summary {
+    flex-basis: 24em;
+    white-space: normal;
   }
 
   .cwd {

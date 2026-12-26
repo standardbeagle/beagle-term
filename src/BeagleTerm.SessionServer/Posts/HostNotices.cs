@@ -385,11 +385,11 @@ internal sealed class HostNotices
         const int named = 5;
         var names = string.Join(", ", question.Shells.Take(named).Select(t => t.Cwd is { } cwd ? $"{t.Name} in {cwd}" : t.Name));
         if (question.Shells.Count > named) names += $" and {question.Shells.Count - named} more";
-        var again = question.Shells.Count == 1 ? "the shell opens again in the same folder" : "the shells open again in the same folders";
-        Write(ShutdownKey, "warning", "decide", $"{_hostName}: replace the server without earlier output?",
-            $"On {_hostName}, BeagleTerm could not save the earlier output of {names}. If you replace the server, that output is lost: {again}. " +
+        var again = question.Shells.Count == 1 ? "The shell reopens in the same folder" : "Shells reopen in the same folders";
+        Write(ShutdownKey, "warning", "decide", $"{_hostName}: replace the server and lose unsaved output?",
+            $"On {_hostName}, BeagleTerm could not save the earlier output of {names}. If you replace the server now, that output is lost. {again}. " +
             (question.CutsWork ? "Work that is still running and cannot move to the new server ends too. " : "") +
-            "Nothing is replaced until you answer or the output is saved.",
+            "BeagleTerm keeps trying and replaces the server once the output is saved.",
             [new PostAction(ActGoOn(question), "Replace and lose output", "event"), new PostAction(ActCancel, "Keep older server", "event")]);
     }
 

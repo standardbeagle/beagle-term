@@ -223,11 +223,11 @@ export function unsavedSummary(plan: Pick<ShutdownPlan, 'unsaved' | 'live' | 'wo
   const n = plan.unsaved.length;
   const what = `earlier output from ${n} ${n === 1 ? 'terminal' : 'terminals'} on ${hostLabel}`;
   const verb = plan.live ? 'Upgrade' : 'Replace';
-  // The list below names only the unsaved ones.
-  const cuts = plan.cutsWork && plan.working > 0 ? ` ${plan.working} still working.` : '';
+  // The list below names only the unsaved ones, so the work that ends is said here.
+  const cuts = plan.cutsWork && plan.working > 0 ? ` ${plan.live ? 'Upgrading' : 'Replacing'} the server stops ${plan.working} running ${plan.working === 1 ? 'program' : 'programs'}.` : '';
   return waits
     ? `Still trying to save ${what}. ${plan.live ? 'Upgrades' : 'Replaces'} the server once it is saved.${cuts}`
-    : `Could not save ${what}. Still trying.${cuts} ${verb} the server anyway?`;
+    : `Could not save ${what}.${cuts} The server will be ${verb.toLowerCase()}d once saving succeeds. ${verb} now?`;
 }
 
 /** The daemon's default reason for a replace: the summary already says it, so the alert does not repeat it. */
