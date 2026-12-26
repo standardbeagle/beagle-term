@@ -29,6 +29,17 @@ describe('a web address’s menu', () => {
     }
     expect(onComputerOnly({ kind: 'url', url: 'https://localhost.example.com/' })).toBe(false);
   });
+
+  it('a plain-HTTP page on the computer opens on the phone where the host does that', () => {
+    const pages = { ...phone, hasPages: true };
+    const link = { kind: 'url', url: 'http://localhost:5173/' } as const;
+    const offered = linkActions(link, { ...pages, hasComputer: true });
+    expect(offered.map((x) => x.label)).toEqual(['Open on this phone', 'Open on the computer', 'Copy link']);
+    expect(offered.filter((x) => x.primary).map((x) => x.id)).toEqual(['open-on-phone']);
+    expect(ids(link, pages)).toEqual(['open-on-phone', 'copy-link']);
+    expect(ids({ kind: 'url', url: 'https://localhost:5173/' }, pages)).toEqual(['copy-link']);
+    expect(ids({ kind: 'url', url: 'http://x.dev/' }, pages)).toEqual(['open', 'copy-link']);
+  });
 });
 
 describe('a file path’s menu', () => {
