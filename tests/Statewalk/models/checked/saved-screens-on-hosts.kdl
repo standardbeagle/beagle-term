@@ -2,7 +2,7 @@
 // terminals' lines; the window tells it the choice made on its computer, and how old that is (SavedScreensOnHosts).
 //
 // Safety: once the host has confirmed the off, it saves nothing, whoever connects to it (`off-is-off-on-the-host`): it keeps the
-// newest choice. The unprotected variant (unprotected/saved-screens-on-hosts.kdl) takes whatever it was told last, and the other
+// newest choice. The unprotected variant takes whatever it was told last, and the other
 // computer's older on makes it save again.
 //
 // Not covered: which of two choices is the newer one when the computers' clocks differ (RestartScreensTests); and a host that no window has told yet saves by default, also when the user turned it off meanwhile.
@@ -83,3 +83,12 @@ machine "OtherLink" {
 }
 
 invariant "off-is-off-on-the-host" "not (s is Off and mine is Told and h is Saving)"
+
+variant "unprotected" expect="off-is-off-on-the-host" description="the host takes the last choice it is told, however old" {
+    change "OtherLink.tellOlderOn" {
+        description "savedScreens.set with on: the host takes what it was told last"
+    }
+    add "OtherLink.tellOlderOn" {
+        effect instance="h" from="Off" to="Saving"
+    }
+}
