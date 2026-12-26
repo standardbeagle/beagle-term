@@ -27,6 +27,10 @@ internal sealed partial class ProcessRpcHandler
         LiveProcesses().Where(p => !p.HasScreen && !p.IsReadOnly && !_commandTerminals.ContainsKey(p.Id)
             && p.Connection is PtyHost.HostPtyConnection { Client.IsClosed: false }).ToList();
 
+    /// <summary>Whether this server holds that session of the host at <paramref name="pipe"/>, on whichever connection, ended or not.</summary>
+    internal bool HoldsHostSession(string pipe, uint session) => _processIndex.Values.Any(p =>
+        p.Connection is PtyHost.HostPtyConnection { Client.IsClosed: false } c && c.Session == session && c.PipeName == pipe);
+
     /// <summary>What the activity tick keeps of a terminal's turns (<see cref="ActivityPublisher.Describe"/>), once wired.</summary>
     internal Func<string, HandedTurn?>? DescribeTurn { get; set; }
 

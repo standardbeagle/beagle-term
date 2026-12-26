@@ -42,7 +42,7 @@ internal sealed class PsRemoteChannel : IDisposable
     public PsRemoteTransportConfig Config { get; }
 
     /// <summary>The credential that opened the session. Never logged, never sent anywhere but WinRM.</summary>
-    private readonly PSCredential? _credential;
+    private PSCredential? _credential;
 
     /// <summary>The host over the CURRENT runspace; replaced by <see cref="RecoverAsync"/> when a new one is opened.</summary>
     public PowerShellHost Host { get; private set; }
@@ -77,6 +77,17 @@ internal sealed class PsRemoteChannel : IDisposable
     /// <summary>Raised (off any lock) when the link dropped without this process asking: the owner starts recovery.</summary>
     public event Action<PsRemoteChannel, RunspaceState>? Dropped;
 
+    /// <summary>
+    /// Taken over from another server, which kept its sign-in to itself, and not connected since: the address is known, nothing
+    /// can run, and nothing is tried before somebody has signed in (<see cref="ConnectAsync"/>). The states of
+    /// tests/Statewalk/models/checked/remote-manager-upgrade.kdl.
+    /// </summary>
+    public bool IsWaiting => _waiting;
+    private volatile bool _waiting;
+
+    /// <summary>The session on the host that a waiting channel looks for first; null when none is known.</summary>
+    private Guid? _lookFor;
+
     public Guid InstanceId => Host.GetRunspace().InstanceId;
 
     /// <summary>The link is not there: nothing can run until <see cref="RecoverAsync"/> has brought it back.</summary>
@@ -89,14 +100,34 @@ internal sealed class PsRemoteChannel : IDisposable
     private readonly PsRemoteDialer _dialer;
 
     private PsRemoteChannel(PsRemoteTransportConfig config, PSCredential? credential, PowerShellHost host,
-        PsRemoteEndpoint endpoint, PsRemoteDialer dialer)
+        PsRemoteEndpoint endpoint, PsRemoteDialer dialer, bool waiting = false)
     {
         _dialer = dialer;
         Config = config;
         _credential = credential;
         Host = host;
         Endpoint = endpoint;
-        Watch(host.GetRunspace());
+        if (!waiting) Watch(host.GetRunspace());
+        _waiting = waiting;
+    }
+
+    /// <summary>A channel for a session that an earlier server had open, which waits to be connected (<see cref="IsWaiting"/>).</summary>
+    /// <param name="cwd">Where the session was on the host.</param>
+    internal static PsRemoteChannel Waiting(PsRemoteTransportConfig config, string? cwd, string name, PsRemoteDialer dialer) =>
+        new(config, null, PowerShellHost.NotConnected(cwd, BeagleServices.Converters, name), UnknownEndpoint(config, null), dialer, waiting: true);
+
+    /// <summary>
+    /// Connects a waiting channel: picks <paramref name="reattachTo"/> (or the config's own <c>session=</c>) up again where the
+    /// host still has it, else opens a new session. The caller holds the session's exec gate. A failure
+    /// (<see cref="PsRemoteException"/>) leaves it waiting, and forgets the credential.
+    /// </summary>
+    internal async Task<PsRemoteRecovery> ConnectAsync(PSCredential? credential, Guid? reattachTo, CancellationToken ct)
+    {
+        if (!_waiting) throw new InvalidOperationException("The channel is connected");
+        _credential = credential;
+        _lookFor = reattachTo ?? Config.SessionInstanceId;
+        try { return await RecoverAsync(mayReplaceHost: true, ct).ConfigureAwait(false); }
+        finally { if (_waiting) _credential = null; }
     }
 
     /// <summary>
@@ -193,11 +224,11 @@ internal sealed class PsRemoteChannel : IDisposable
         Runspace fresh;
         System.Management.Automation.PowerShell? resumedCommand = null;
         var outcome = PsRemoteRecovery.Reopened;
-        if (CanReattach)
+        if (CanReattach && (_waiting ? _lookFor : runspace.InstanceId) is { } last)
         {
             try
             {
-                (fresh, resumedCommand) = await _dialer.Reattach(Config, _credential, runspace.InstanceId, ct)
+                (fresh, resumedCommand) = await _dialer.Reattach(Config, _credential, last, ct)
                     .ConfigureAwait(false);
                 outcome = PsRemoteRecovery.Reattached;
             }
@@ -222,6 +253,7 @@ internal sealed class PsRemoteChannel : IDisposable
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
             Watch(fresh); // throws the same once the channel is let go of
+            _waiting = false;
         }
         catch (ObjectDisposedException)
         {
@@ -348,10 +380,14 @@ internal sealed class PsRemoteChannel : IDisposable
         {
             // A restricted endpoint may refuse scripts outright: the session still works for the
             // commands it does allow, so this is not a connect failure.
-            return new PsRemoteEndpoint(config.Username ?? "", config.Hostname, "~",
-                config.EffectiveTransport == PsRemoteTransport.WSMan ? "Win32NT" : "Unix", null, "Restricted");
+            return UnknownEndpoint(config, "Restricted");
         }
     }
+
+    /// <summary>What the address alone says of the far side.</summary>
+    private static PsRemoteEndpoint UnknownEndpoint(PsRemoteTransportConfig config, string? languageMode) =>
+        new(config.Username ?? "", config.Hostname, "~",
+            config.EffectiveTransport == PsRemoteTransport.WSMan ? "Win32NT" : "Unix", null, languageMode);
 }
 
 /// <summary>How a <see cref="PsRemoteChannel"/> reaches its host: opens a new session there, or picks one up by its id.</summary>

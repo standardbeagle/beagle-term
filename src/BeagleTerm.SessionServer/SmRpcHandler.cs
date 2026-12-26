@@ -289,6 +289,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             if (await OwnershipGuard.RefuseIfForeignAsync(client, request, HolderToAsk(client, request, existing), cancellationToken))
                 return;
 
+            // One an earlier server had open is connected in place, with its terminals, or the window hears why not.
+            if (existing.WaitingFor is not null && !await ConnectWaitingAsync(client, request, existing, connectionKind, connectionUri, cancellationToken))
+                return;
+
             // Hand the manager over from whoever held it.
             HandOver(client, existing);
             ApplyClaudeTui(existing, request);

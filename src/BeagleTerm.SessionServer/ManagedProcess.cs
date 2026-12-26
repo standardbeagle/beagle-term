@@ -4155,6 +4155,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             Interlocked.Exchange(ref _exitReported, 1); // a full fence: WhenEnded writes its callback, then reads this
             TellEnded();
             _exitSettled.TrySetResult();
+            // A holder of remote terminals runs, and keeps the sign-in, while a session server has one of its terminals. An ended
+            // one has nothing left to give: not kept until the sweep, which knows none without a session.
+            if (_connection is PtyHost.HostPtyConnection { Client.LeavesWithLast: true } held) held.Dispose();
         }
     }
 
