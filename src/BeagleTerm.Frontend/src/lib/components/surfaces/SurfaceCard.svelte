@@ -30,7 +30,8 @@
   import { pages, parsePageRef, type PageProgress } from '$lib/stores/pages';
   import { tryRequest } from '$lib/stores/rpc';
   import { nativeAppFor, type SurfaceAppComponent } from './surface-apps';
-  import { readRows, ROW_STATUSES, type RowStatus } from './surface-table';
+  import { ROW_STATUSES, type RowStatus } from './surface-table';
+  import SurfaceTable from './SurfaceTable.svelte';
 
   interface Props {
     surface: Surface;
@@ -152,16 +153,6 @@
   const html = $derived(markdownRenderer.renderSurface && md ? markdownRenderer.renderSurface(md) : null);
   const firstLine = $derived(md.split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '') ?? '');
 
-  // A table row is either a plain record of cells, or — what a published widget always sends — the
-  // typed form {id?, status?, cells}. `tableRows` reads both into one shape.
-  type Column = { key: string; label: string; align?: 'left' | 'right' | 'center' };
-  const tableRows = $derived(readRows(surface.data.rows));
-  const columns = $derived<Column[]>(
-    Array.isArray(surface.data.columns)
-      ? (surface.data.columns as Array<Column | string>).map((c) => (typeof c === 'string' ? { key: c, label: c } : c))
-      : tableRows.length ? Object.keys(tableRows[0].cells).map((k) => ({ key: k, label: k })) : []
-  );
-
   type Item = { id?: string; label?: string; detail?: string; badge?: string; status?: string };
   const items = $derived<Item[]>(Array.isArray(surface.data.items) ? (surface.data.items as Item[]).slice(0, 500) : []);
   const caption = $derived(typeof surface.data.caption === 'string' ? surface.data.caption : '');
@@ -192,11 +183,6 @@
    */
   function statusOf(v: unknown): RowStatus | null {
     return typeof v === 'string' && (ROW_STATUSES as readonly string[]).includes(v) ? (v as RowStatus) : null;
-  }
-
-  function cell(v: unknown): string {
-    if (v === null || v === undefined) return '';
-    return typeof v === 'object' ? JSON.stringify(v) : String(v);
   }
 
   const sessionOnHost = () => hostLinks.managerOn(hostKeyOfRoute(surface.sessionManagerId) ?? '');
@@ -367,7 +353,7 @@
   {/if}
 
   {#if expanded}
-    <div class="body" class:app={drawnNative} class:page={showsPage && !drawnNative} class:with-report={showsPage && drawnNative}>
+    <div class="body" class:app={drawnNative} class:sheet={surface.kind === 'table'} class:page={showsPage && !drawnNative} class:with-report={showsPage && drawnNative}>
       {#if surface.kind === 'markdown' || (surface.kind === 'form' && md)}
         {#if html}
           <!-- Sanitized by renderSurfaceMarkdown: raw HTML escaped, forms, frames and images removed. -->
@@ -379,24 +365,7 @@
       {/if}
 
       {#if surface.kind === 'table'}
-        <div class="table-wrap">
-          <table>
-            <thead><tr>{#each columns as c (c.key)}<th style:text-align={c.align}>{c.label}</th>{/each}</tr></thead>
-            <tbody>
-              <!-- Keyed by the row's own id when it has one: a republish moves and updates rows in place. -->
-              {#each tableRows as row (row.key)}
-                <tr data-status={row.status} data-row-id={row.id}>
-                  {#each columns as c, ci (c.key)}
-                    <td style:text-align={c.align} data-label={c.label}>
-                      {#if ci === 0 && row.status}<span class="status-dot" role="img" title={row.status} aria-label={row.status}></span>{/if}
-                      {cell(row.cells[c.key])}
-                    </td>
-                  {/each}
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
+        <SurfaceTable {surface} {readOnly} />
         {#if caption}<div class="detail caption">{caption}</div>{/if}
       {:else if surface.kind === 'list'}
         <ul class="items">
@@ -655,6 +624,16 @@
     padding: 0;
     overflow: hidden;
   }
+  /* A table's rows scroll under its headings; what is below them (its button, its caption) stays in view. */
+  .surface.pane-fill > .body.sheet {
+    display: flex;
+    flex-direction: column;
+    padding: 0 0 4px;
+    overflow: hidden;
+  }
+  .surface.pane-fill > .body.sheet > .caption {
+    padding: 4px 8px 0;
+  }
   /* A native app is a whole page's worth (an interview round): it gets the room its frame would. */
   .body.app {
     max-height: 70vh;
@@ -836,30 +815,7 @@
     white-space: pre-wrap;
     font-family: var(--font-mono);
   }
-  /* A table that does not fit scrolls sideways by itself, and only a very long word breaks. */
-  .table-wrap {
-    min-width: 0;
-    overflow: auto hidden;
-  }
-  table {
-    border-collapse: collapse;
-    font-family: var(--font-mono);
-    font-size: calc(11 * var(--px));
-  }
-  th,
-  td {
-    padding: 2px 8px;
-    border-bottom: 1px solid var(--border-color);
-    text-align: left;
-    vertical-align: top;
-    max-width: 36ch;
-    overflow-wrap: break-word;
-  }
-  th {
-    color: var(--fg-muted);
-    font-weight: 600;
-  }
-  /* A row or item's status (a published widget's rows): a dot in its first cell, and a tint for errors. */
+  /* A list item's status: a dot before it. A table's rows have theirs in SurfaceTable. */
   .status-dot {
     display: inline-block;
     width: 7px;
@@ -881,10 +837,6 @@
   [data-status='error'] .status-dot {
     background: var(--accent-red);
   }
-  tr[data-status='error'] td {
-    color: var(--accent-red);
-  }
-  tr[data-status='muted'] td,
   li[data-status='muted'] {
     color: var(--fg-muted);
   }

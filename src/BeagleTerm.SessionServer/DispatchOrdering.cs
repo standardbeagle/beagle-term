@@ -382,7 +382,7 @@ internal static class DispatchOrdering
         // A page's parts come in order from the one program that sends it: a chain per upload. A read owns no stream.
         Add((r, _) => Scoped("page-upload", r.GetStringParam("page")), "page.part");
         Add(Unordered, "page.begin", "page.read");
-        Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.ack", "surface.archiveList", "surface.archiveGet");
+        Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.waitPick", "surface.usePick", "surface.cancelPick", "surface.ack", "surface.archiveList", "surface.archiveGet");
         // project.*: the registry locks for itself; an identify reads files through the shared cache. No stream.
         Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");
         // backlog.*: the service locks for itself and a start runs on its own loop, never on the request. No stream.
