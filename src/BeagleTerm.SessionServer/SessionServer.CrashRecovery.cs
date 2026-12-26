@@ -3,6 +3,7 @@ using System.Diagnostics;
 using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.SessionServer.PtyHost;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
