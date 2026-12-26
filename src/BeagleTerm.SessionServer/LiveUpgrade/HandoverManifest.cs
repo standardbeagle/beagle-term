@@ -137,6 +137,8 @@ internal sealed record HandedProcess
     /// client set it: what it hands over with one is a terminal somebody tagged, never an add-on to take back or end.
     /// </summary>
     public bool AddonTagsReserved { get; init; }
+    /// <summary>The same of a service's tags, which a donor from before services let any client set.</summary>
+    public bool ServiceTagsReserved { get; init; }
     public string? ReportTo { get; init; }
     public string? ReportToCommand { get; init; }
     public string? ProvenParent { get; init; }

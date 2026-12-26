@@ -118,7 +118,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _startHandler, _firstTaskHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _serviceHandler, _formatsHandler,
     ];
 
     /// <summary>
@@ -283,7 +283,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Leftovers.LeftoverWatch? _leftovers;
     private Leftovers.LeftoverRpcHandler _leftoverHandler = null!;
     private Addons.AddonSupervisor? _addons;
+    private Addons.AddonSupervisor? _services;
     private Addons.AddonRpcHandler _addonHandler = null!;
+    private Addons.ServiceRpcHandler _serviceHandler = null!;
     private readonly Surfaces.SurfaceRpcHandler _surfaceHandler;
     private IDisposable? _autoContinueRegistration;
     private readonly Projects.ProjectRpcHandler _projectHandler;
@@ -1181,6 +1183,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireFleet();
         WireLeftovers();
         WireAddons();
+        WireServices();
         // Auto-continue (AutoContinue): the coordinator, its pinned note's action, and the spawn param.
         _autoContinueRegistration = _processHandler.WireAutoContinue(new AutoContinue(), _surfaceHandler);
         // Tags outlast a restart on the desktop row (docs/features/events.md): a change is mirrored
@@ -1234,10 +1237,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         var statePath = _isolatedStateRoot is { } root2
             ? Path.Combine(root2, BeagleTermPaths.AddonsStateFileName)
             : BeagleTermPaths.AddonsStatePathFor(BeagleTermPaths.InstanceName, settings);
-        var host = new Addons.DaemonAddonHost(_processHandler, _operations, SpawnAsSelfAsync,
-            stopping: () => Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver,
-            draining: () => _shutdown?.Draining() is not null,
-            _hostNotices, _processHandler.Ledger, _statusHandler.Store);
+        var host = AddonHostFor(Addons.SupervisedKind.Addon);
         _addons = new Addons.AddonSupervisor(host, configPath, new Addons.AddonStateFile(statePath));
         _addons.SwitchesChanged = off =>
         {
@@ -1268,14 +1268,50 @@ public sealed partial class SessionServer : IAsyncDisposable
             EndTerminal = host.StopAsync,
             OutputOf = pid => _processHandler.TryGetLiveProcess(pid, out var m)
                 ? (m.Preview(), m.LastOutputAt is { } at ? new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)) : null) : (null, null),
-            // A Windows machine name has no case of its own; the window shows it in small letters.
-            HostName = OperatingSystem.IsWindows() ? Posts.PostRpcHandler.HostName().ToLowerInvariant() : Posts.PostRpcHandler.HostName(),
+            HostName = ShownHostName(),
             HasPromptTable = () => _isolatedStateRoot is null && PromptTable.Shipped(ServerImage.ToolDirectory),
             Agents = _isolatedStateRoot is null ? new Addons.AgentIntegrations(AcpMcpOffer.BctlPath(ServerImage.ToolDirectory)) : null,
             AgentPluginSwitchedOff = () => AcpMcpOffer.SwitchedOff(Environment.GetEnvironmentVariable),
             Offers = () => Addons.AddonCatalog.List(offers, [Path.Combine(home, ".local", "bin"), Path.Combine(home, "bin")], host.Resolve),
             AskUser = async (clientId, pid, title, md, ct) =>
                 await _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your add-ons", title, md, ct).ConfigureAwait(false)
+                == UserConsent.Outcome.Allowed,
+        });
+    }
+
+    /// <summary>What a supervisor of <paramref name="kind"/> asks of this daemon.</summary>
+    private Addons.DaemonAddonHost AddonHostFor(Addons.SupervisedKind kind) => new(_processHandler, _operations, SpawnAsSelfAsync,
+        stopping: () => Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver,
+        draining: () => _shutdown?.Draining() is not null,
+        _hostNotices, _processHandler.Ledger, _statusHandler.Store, kind);
+
+    /// <summary>A Windows machine name has no case of its own; the window shows it in small letters.</summary>
+    private static string ShownHostName() =>
+        OperatingSystem.IsWindows() ? Posts.PostRpcHandler.HostName().ToLowerInvariant() : Posts.PostRpcHandler.HostName();
+
+    /// <summary>
+    /// Services (docs/features/services.md): the add-ons' supervisor again, over <c>services.kdl</c>. Started, isolated in a
+    /// test daemon and stopped with the add-ons (<see cref="WireAddons"/>).
+    /// </summary>
+    private void WireServices()
+    {
+        var settings = BeagleTerm.Utilities.PathSettings.Current;
+        var configPath = _isolatedStateRoot is { } root
+            ? Path.Combine(root, BeagleTermPaths.ServicesFileName)
+            : BeagleTermPaths.ServicesConfigPathFor(BeagleTermPaths.InstanceName, settings);
+        var statePath = _isolatedStateRoot is { } root2
+            ? Path.Combine(root2, BeagleTermPaths.ServicesStateFileName)
+            : BeagleTermPaths.ServicesStatePathFor(BeagleTermPaths.InstanceName, settings);
+        _services = new Addons.AddonSupervisor(AddonHostFor(Addons.SupervisedKind.Service), configPath,
+            new Addons.AddonStateFile(statePath), kind: Addons.SupervisedKind.Service);
+        _serviceHandler = new Addons.ServiceRpcHandler(_services, new Addons.HookedSources
+        {
+            NameOf = _processHandler.NameOf,
+            HostName = ShownHostName(),
+            IsStartedBy = _processHandler.IsStartedBy,
+            MarkOutside = _processHandler.TagOutsideService,
+            AskUser = async (clientId, pid, title, md, ct) =>
+                await _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your services", title, md, ct).ConfigureAwait(false)
                 == UserConsent.Outcome.Allowed,
         });
     }
@@ -1296,11 +1332,18 @@ public sealed partial class SessionServer : IAsyncDisposable
         finally { await CleanupDisconnectedClientAsync(self.Client).ConfigureAwait(false); }
     }
 
-    /// <summary>Starts the add-ons (<see cref="Addons.AddonSupervisor"/>). Called by Program for the real daemon only.</summary>
-    internal void StartAddons() => _addons?.Start();
+    /// <summary>Starts the add-ons and the services (<see cref="Addons.AddonSupervisor"/>). Called by Program for the real daemon only.</summary>
+    internal void StartAddons()
+    {
+        _addons?.Start();
+        _services?.Start();
+    }
 
     /// <summary>The add-on supervisor, for tests that drive it on an isolated daemon.</summary>
     internal Addons.AddonSupervisor? AddonsForTests => _addons;
+
+    /// <summary>The same for the services' supervisor.</summary>
+    internal Addons.AddonSupervisor? ServicesForTests => _services;
 
     private void WireChecks()
     {
@@ -3079,6 +3122,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _leftovers?.Dispose();
         // Before anything below ends a terminal: an add-on the teardown ends is not a crash to restart.
         _addons?.Dispose();
+        _services?.Dispose();
         _fleetHandler?.Dispose();
         _statusHandler.Dispose();
         await RunDisposeStepAsync("project-overview", () => _projectOverviewHandler.DisposeAsync().AsTask());

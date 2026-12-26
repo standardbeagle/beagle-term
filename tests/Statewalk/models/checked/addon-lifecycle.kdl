@@ -1,4 +1,5 @@
-// An add-on's lifecycle (Addons/AddonSupervisor, docs/features/addons.md): a program a host's addons.kdl says starts
+// The lifecycle of an add-on and of a service (Addons/AddonSupervisor, docs/features/addons.md, docs/features/services.md):
+// one supervisor for every long-running program, over addons.kdl and over services.kdl. An add-on is a program a host's addons.kdl says starts
 // with the session server and keeps running - the status-bar feed `ai-usage --status`, which was started by hand as an
 // operation and had to be started again by hand after every restart. A status item belongs to the process that set it,
 // so two copies show two items, and the daemon restarts: on a live upgrade or a crash a copy keeps running (the
@@ -21,10 +22,15 @@
 // Off and removed mean ended (`off-means-ended`): turning one off, or removing it, first ends every copy (Stopping, Removing)
 // and only then reads as off or gone; a removal that lands while it is being started ends what was started; and a daemon that
 // goes in between leaves it to the next one, which finds the copy by its tag though nothing remembers it.
+// A stop stays a stop (`a-stop-stays`): what the file says (Word) is written with the user's stop, and a daemon that comes later
+// reads it before it starts anything. A service's restart rule may say that its end is the end (Ended): on-failure after a clean
+// exit, never after any, an end no daemon was there to see included; only the user starts it again. A service that an outside
+// supervisor restarts is not in the model: this one neither starts nor ends it (ServiceSupervisorTests).
 // The unprotected variants: variant `unprotected` starts the add-on on a daemon's start without looking for a
 // copy still running, and statewalk check finds two copies after a restart; variant `off` says off at
-// once and leaves the copy to be ended, and statewalk check finds one running under an add-on that reads as off.
-// Checked only: AddonSupervisorTests drives the same cases through the supervisor on a fake host and clock.
+// once and leaves the copy to be ended, and statewalk check finds one running under an add-on that reads as off; variant
+// `forgetful` starts everything declared on a daemon's start, and statewalk check finds one due that the user had stopped.
+// Checked only: AddonSupervisorTests and ServiceSupervisorTests drive the same cases through the supervisor on a fake host and clock.
 model "addon-lifecycle"
 fixture "one-enabled-addon-two-process-slots"
 
@@ -54,6 +60,12 @@ machine "Daemon" {
     }
 }
 
+machine "Word" {
+    state "On" initial=#true terminal=#true observe="its entry in the file does not say enabled #false"
+    state "Off" terminal=#true observe="its entry says enabled #false"
+    instance "word"
+}
+
 machine "Addon" {
     state "Due" initial=#true observe="addon.list says pending"
     state "Tracking" terminal=#true observe="addon.list says running, with the process id of a live copy"
@@ -66,6 +78,7 @@ machine "Addon" {
     state "Removing" observe="its entry is out of addons.kdl; a copy may still run"
     state "Removed" terminal=#true observe="addon.list does not name it, and no copy runs"
     state "Restarting" observe="addon.restart was asked of a running copy; the supervisor is ending it"
+    state "Ended" terminal=#true observe="service.list says ended: it ended, and its restart rule does not start it again"
     state "Lost" observe="a daemon that went had it running, due or waiting; nothing remembers which"
     instance "addon"
 
@@ -89,10 +102,25 @@ machine "Addon" {
         roles "os"
         requires "daemon is Gone"
     }
-    action "reconsider" description="the new daemon's first pass reads addons.kdl and the state file" {
+    action "forgetStopping" environment=#true description="the daemon that was ending it went" {
+        move from="Stopping" to="Lost"
+        roles "os"
+        requires "daemon is Gone"
+    }
+    action "forgetDisabled" environment=#true description="the daemon that knew it as off went" {
+        move from="Disabled" to="Lost"
+        roles "os"
+        requires "daemon is Gone"
+    }
+    action "reconsider" description="the new daemon's first pass reads the file and the state file: it is wanted" {
         move from="Lost" to="Due"
         roles "daemon"
-        requires "daemon is Fresh"
+        requires "daemon is Fresh and word is On" bound=#true
+    }
+    action "reconsiderOff" description="the new daemon's first pass reads that the user stopped it: any copy is ended, none is started" {
+        move from="Lost" to="Stopping"
+        roles "daemon"
+        requires "daemon is Fresh and word is Off" bound=#true
     }
     action "tracks" description="StartOrAdopt finds a live copy tagged addon:<name> (one it spawned, or one still running)" {
         move from="Due" to="Tracking"
@@ -130,6 +158,7 @@ machine "Addon" {
     action "disableUnsure" description="turned off while nobody can tell whether it runs" {
         move from="Unsure" to="Stopping"
         roles "user"
+        effect instance="word" from="On" to="Off"
     }
     action "removeUnsure" description="removed while nobody can tell whether it runs" {
         move from="Unsure" to="Removing"
@@ -155,14 +184,17 @@ machine "Addon" {
     action "disable" description="the switch in Settings or on the phone, or bctl addon disable" {
         move from="Tracking" to="Stopping"
         roles "user"
+        effect instance="word" from="On" to="Off"
     }
     action "disableWhileStarting" description="turned off before its copy was started, or while it was" {
         move from="Due" to="Stopping"
         roles "user"
+        effect instance="word" from="On" to="Off"
     }
     action "disableWaiting" description="turned off during its wait after a crash" {
         move from="Backoff" to="Stopping"
         roles "user"
+        effect instance="word" from="On" to="Off"
     }
     action "disabledNow" description="EndAllAsync: no process carries its tag any more" {
         move from="Stopping" to="Disabled"
@@ -192,6 +224,30 @@ machine "Addon" {
     }
     action "enable" description="Settings' switch, or bctl addon enable" {
         move from="Disabled" to="Due"
+        roles "user"
+        effect instance="word" from="Off" to="On"
+    }
+    action "endedForGood" description="it exited, and its restart rule says that this is the end: never, or on-failure after a clean exit" {
+        move from="Tracking" to="Ended"
+        roles "daemon"
+        requires "not (first is Running) and not (second is Running)"
+    }
+    action "endedUnseen" description="restart rule never, and no daemon was there when it ended: it ran, no copy runs, so it is not started again" {
+        move from="Due" to="Ended"
+        roles "daemon"
+        requires "daemon is Fresh and not (first is Running) and not (second is Running)"
+    }
+    action "userStartsEnded" description="bctl service start or restart, or a changed entry" {
+        move from="Ended" to="Due"
+        roles "user"
+    }
+    action "disableEnded" description="stopped by the user after it ended" {
+        move from="Ended" to="Stopping"
+        roles "user"
+        effect instance="word" from="On" to="Off"
+    }
+    action "removeEnded" description="removed after it ended" {
+        move from="Ended" to="Removing"
         roles "user"
     }
 }
@@ -261,6 +317,8 @@ machine "Second" {
 invariant "one-copy" "not ((first is Running or first is Ending) and (second is Running or second is Ending))"
 invariant "off-means-ended" "not ((addon is Disabled or addon is Removed) and (first is Running or first is Ending or second is Running or second is Ending))"
 
+invariant "a-stop-stays" "not (word is Off and (addon is Due or addon is Tracking or addon is Backoff or addon is Restarting))"
+
 variant "unprotected" expect="one-copy" description="a daemon that starts every enabled add-on when it starts, without looking for a copy still running (a live upgrade's adopted terminal, a tman service that outlived a crash)" {
     change "First.spawnFirst" "requires" from="addon is Due and daemon is Serving and not (second is Running) and not (second is Ending)" to="addon is Due and daemon is Serving"
     change "Second.spawnSecond" "requires" from="addon is Due and daemon is Serving and not (first is Running) and not (first is Ending)" to="addon is Due and daemon is Serving"
@@ -269,4 +327,8 @@ variant "unprotected" expect="one-copy" description="a daemon that starts every 
 variant "off" expect="off-means-ended" description="a supervisor that says an add-on is off, or removed, as soon as it is asked, whatever still runs - what it did before a stop that ran out of time was shown as stopping, and before a new daemon looked for the copies of add-ons that are off or gone" {
     change "Addon.disabledNow" "requires" from="daemon is Serving and first is Absent and second is Absent" to="daemon is Serving"
     change "Addon.removedNow" "requires" from="daemon is Serving and first is Absent and second is Absent" to="daemon is Serving"
+}
+
+variant "forgetful" expect="a-stop-stays" description="a daemon that starts everything the file declares when it starts, without reading that the user had stopped it" {
+    change "Addon.reconsider" "requires" from="daemon is Fresh and word is On" to="daemon is Fresh"
 }

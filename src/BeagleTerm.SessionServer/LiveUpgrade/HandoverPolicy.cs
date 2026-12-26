@@ -103,6 +103,7 @@ internal static class HandoverPolicy
         Leftovers.LeftoverRpcHandler.ModeMethod, Shutdown.SavedScreensRpcHandler.SetMethod,
         // Add-ons: a change rewrites addons.kdl and starts or ends one; the successor's supervisor is the one that acts.
         "addon.add", "addon.switch", "addon.remove", "addon.enable", "addon.disable", "addon.restart",
+        "service.add", "service.remove", "service.start", "service.stop", "service.restart", "service.attach",
         HttpCapabilityMethods.CollectionsSave, HttpCapabilityMethods.CollectionsSaveRequest, HttpCapabilityMethods.CollectionsDelete,
         HttpCapabilityMethods.EnvironmentsSave, HttpCapabilityMethods.EnvironmentsDelete,
     };
@@ -190,7 +191,7 @@ internal static class HandoverPolicy
         "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential", "secret.leasesFor",
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",
         "file.stat", "file.read", "file.serve", "filetree.list", "filetree.stat", "net.listeners",
-        "addon.list", "addon.hooked", "addon.offers", Leftovers.LeftoverRpcHandler.ListMethod, Shutdown.SavedScreensRpcHandler.GetMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
+        "addon.list", "service.list", "addon.hooked", "addon.offers", Leftovers.LeftoverRpcHandler.ListMethod, Shutdown.SavedScreensRpcHandler.GetMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
         HubGuard.HubStepGuard.Method,
         HttpCapabilityMethods.History, HttpCapabilityMethods.Parse, HttpCapabilityMethods.Format,
         HttpCapabilityMethods.CollectionsList, HttpCapabilityMethods.EnvironmentsList,

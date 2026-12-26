@@ -317,6 +317,8 @@ public sealed class FleetAllocationRpcTests : IDisposable
         var flags = w.Args.TakeWhile(a => a != "--").ToArray();
         Assert.Equal(["--service", "--cores", "0.1", "--mem", "256", "--name",
             $"beagleterm-{BeagleTerm.Utilities.BeagleTermPaths.InstanceName}-addon-ai-usage", "--replace"], flags.SkipWhile(f => f != "--service"));
+        // tman's own limits (30 quiet minutes, or what the folder's .tman.kdl sets for builds) are not a service's.
+        Assert.Equal(["--max-time", "3650d", "--stall", "3650d"], flags.SkipWhile(f => f != "--max-time").Take(4));
 
         // A name that could reach outside its own runs, or a floor out of bounds, is not taken.
         Assert.Null(LaunchBooking.Service.From(System.Text.Json.JsonSerializer.SerializeToElement(new { name = "../x" })));
