@@ -24,10 +24,9 @@
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { processSuspension } from '$lib/stores/process-suspension.svelte';
   import { interruptions } from '$lib/stores/interruptions.svelte';
-  import { interviewPopup } from '$lib/stores/interview-popup.svelte';
   import { processMessages } from '$lib/stores/process-messages.svelte';
   import { asksWaiting, openMessages, terminalIdsOf, usageOf } from '$lib/stores/terminal-marks';
-  import { openPostInColumn } from '$lib/utils/post-open';
+  import { openSurfaceInPanel, openPostInColumn } from '$lib/utils/post-open';
   import { unreadWords } from '$lib/utils/unread-messages';
   import CountMark from './marks/CountMark.svelte';
   import { humanClock } from '$lib/stores/human-clock.svelte';
@@ -102,11 +101,11 @@
   const mailIds = $derived(terminalIdsOf(process));
   const unread = $derived(processMessages.unread(mailIds));
 
-  /** The oldest question waiting, where its kind is answered: the post column, or (an old host) its popup. */
+  /** The oldest question waiting, where its kind is answered: the panel. */
   function openAsk(from: HTMLElement) {
     hover.cancel();
-    if (waiting.posts[0]) void openPostInColumn(waiting.posts[0]);
-    else if (waiting.surfaces[0]) interviewPopup.open(waiting.surfaces[0], from);
+    if (waiting.posts[0]) openPostInColumn(waiting.posts[0], { from });
+    else if (waiting.surfaces[0]) openSurfaceInPanel(waiting.surfaces[0], { from });
   }
 
   const ringAlert = $derived(dockRingAlert({ asks, fresh: waiting.fresh, status: status?.key }));

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
-/** The questions queue over the REAL posts and questions stores: a press meant for one question never answers another. */
+/** The panel's round of questions over the REAL posts and questions stores: a press meant for one question never answers another. */
 
 // Force Svelte's client build (the server build's flushSync never runs its callback, and nothing re-renders).
 vi.mock('svelte', async () => {
@@ -47,9 +47,10 @@ vi.mock('$lib/stores/overlay-manager.svelte', async (orig) => ({
 
 import { mount, unmount, tick, flushSync } from 'svelte';
 Element.prototype.scrollIntoView ??= function scrollIntoView() {};
-import QuestionQueueDialog from './QuestionQueueDialog.svelte';
+import NoticeColumn from './NoticeColumn.svelte';
 import { posts } from '$lib/stores/posts.svelte';
 import { questionsStore } from '$lib/stores/questions.svelte';
+import { noticeColumn } from '$lib/stores/notice-column.svelte';
 
 const ask = (id: string, minute: number, extra: Record<string, unknown> = {}) => ({
   id, projectKey: 'origin:github.com/acme/app', projectName: 'app', kind: 'action', severity: 'info', title: `Pick ${id}`, body: null, actions: [],
@@ -62,7 +63,7 @@ const closed = { state: 'answered', answerable: false, answer: { choices: ['b'],
 
 let host: HTMLElement;
 let mounted: Record<string, unknown> | null = null;
-const queue = () => host.querySelector<HTMLElement>('[data-testid="question-queue"]')!;
+const queue = () => host.querySelector<HTMLElement>('[data-testid="notice-column"]')!;
 const shownPost = () => queue().querySelector<HTMLElement>('[data-testid="post-card"]')?.dataset.postId;
 const send = () => queue().querySelector<HTMLButtonElement>('[data-testid="post-send"]')!;
 const key = (k: string, over: KeyboardEventInit = {}) =>
@@ -79,6 +80,7 @@ async function settle() {
 
 beforeEach(async () => {
   posts.reset();
+  noticeColumn.reset();
   mockTryRequest.mockReset();
   mockTryRequest.mockResolvedValueOnce({ ok: true, value: { posts: [ask('q1', 0), ask('q2', 1), ask('q3', 2)] } });
   await posts.refresh('sm1', null);
@@ -86,7 +88,7 @@ beforeEach(async () => {
     /:answer$/.test(m) ? { ok: true, value: { post: ask(p.id!, 0, closed) } } : { ok: true, value: {} });
   questionsStore().show('post:local:q1');
   host = document.body.appendChild(document.createElement('div'));
-  mounted = mount(QuestionQueueDialog as never, { target: host, props: {} } as never) as Record<string, unknown>;
+  mounted = mount(NoticeColumn as never, { target: host, props: {} } as never) as Record<string, unknown>;
   await settle();
   expect(shownPost()).toBe('q1');
   vi.useFakeTimers();
@@ -100,7 +102,7 @@ afterEach(() => {
   questionsStore().reset();
 });
 
-describe('the questions queue, when the question on screen changes by itself', () => {
+describe('the round of questions, when the question on screen changes by itself', () => {
   it('Enter, a number and a click meant for the question before answer nothing, and it says so', async () => {
     change(ask('q1', 0, closed));
     await settle();

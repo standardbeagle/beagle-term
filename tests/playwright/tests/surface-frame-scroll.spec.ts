@@ -13,7 +13,7 @@
  * Two programs: one named `claude` (an agent, its terminal stretched) and one that is not. Either way the panel is
  * its pane's tab (model `pane-tabs`): it takes the pane, the terminal kept laid out behind it. For each:
  *
- *   1. the panel fills the pane and has no scroller of its own besides the page; the page scrolls;
+ *   1. the panel fills the pane and has one scroller, the box around the page; the page is as high as its content and never scrolls itself;
  *   2. a wheel that runs past the end of the page moves neither the transcript nor the terminal;
  *   3. a plain re-post keeps the page (no reload) and its scroll position, and the frame's height;
  *   4. a re-post with a script reloads it, back at the same scroll position;
@@ -74,11 +74,17 @@ async function layout(page: Page, id: string) {
     const scroller = document.querySelector<HTMLElement>(`${sel} .output-container`);
     // Every box in the panel (the panel included) that scrolls: overflow auto/scroll AND more content than room.
     const scrollers: string[] = [];
+    let top = 0;
+    let seen = 0;
     if (panel) {
       for (const el of [panel, ...panel.querySelectorAll<HTMLElement>('*')]) {
         const oy = getComputedStyle(el).overflowY;
         if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1)
-          scrollers.push(`${el.className || el.tagName} ${el.clientHeight}/${el.scrollHeight}`);
+          scrollers.push(el.dataset.testid ?? String(el.className || el.tagName));
+        if (iframe && (oy === 'auto' || oy === 'scroll') && el.contains(iframe)) {
+          seen = el.clientHeight;
+          top = Math.round(el.scrollTop - (iframe.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop));
+        }
       }
     }
     const xterm = document.querySelector<HTMLElement & { __beagleXterm?: { rows: number; buffer: { active: { viewportY: number; baseY: number } } } }>(
@@ -87,6 +93,8 @@ async function layout(page: Page, id: string) {
       found: !!(card && panel && iframe && scroller),
       kind: panel?.dataset.testid ?? '',
       scrollers,
+      /** How far down the page the reader is, and how much of it shows. */
+      top, seen,
       panelHeight: panel?.getBoundingClientRect().height ?? 0,
       frameHeight: iframe?.getBoundingClientRect().height ?? 0,
       overflow: scroller ? scroller.scrollHeight - scroller.clientHeight : -1,
@@ -97,6 +105,13 @@ async function layout(page: Page, id: string) {
     };
   }, [active, id] as const);
 }
+
+/** Scrolls the box around the page to `down` in the page. */
+const goTo = (page: Page, id: string, down: number) => page.locator(`${active} [data-testid="surface-${id}"] iframe`).evaluate((el, to) => {
+  let box = el.parentElement!;
+  while (!/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement!;
+  box.scrollTop = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop + to;
+}, down);
 
 /** The page's state; read again when a reload (step 4's, by design) lands between the read and its answer. */
 const pageState = async (frame: Frame): Promise<Awaited<ReturnType<typeof readPage>>> => {
@@ -111,7 +126,6 @@ const pageState = async (frame: Frame): Promise<Awaited<ReturnType<typeof readPa
 };
 
 const readPage = (frame: Frame) => frame.evaluate(() => ({
-  top: Math.round(scrollY),
   scrollable: document.documentElement.scrollHeight > innerHeight + 1,
   version: document.getElementById('v')?.textContent ?? '',
   mark: (window as unknown as { __mark?: number }).__mark ?? null,
@@ -178,16 +192,17 @@ for (const program of [
 
         // ---- 1. one scroller: the page --------------------------------------------------------------
         expect(before.kind).toBe('pane-panel-view');
-        expect(before.scrollers, 'the panel scrolls around its page').toEqual([]);
-        expect((await pageState(frame)).scrollable, 'the tall page does not scroll').toBe(true);
+        expect(before.scrollers.length, `one scrollbar: ${before.scrollers}`).toBe(1);
+        expect((await pageState(frame)).scrollable, 'the page has a scrollbar of its own').toBe(false);
         expect(before.panelHeight, 'the panel did not get the pane').toBeGreaterThan(before.viewport * 0.5);
-        expect(before.frameHeight, 'the page does not fill its panel').toBeGreaterThan(before.panelHeight - 4);
+        expect(before.frameHeight, 'the page does not fill its panel').toBeGreaterThan(before.panelHeight);
+        expect(before.seen, 'the page does not fill its panel').toBeGreaterThan(before.panelHeight * 0.7);
 
         // ---- 2. wheel inside the page, then past its end --------------------------------------------
         const box = (await card.locator('iframe').boundingBox())!;
         await page.mouse.move(box.x + box.width / 2, box.y + Math.min(40, box.height / 2));
         await page.mouse.wheel(0, 300);
-        await expect.poll(async () => (await pageState(frame)).top, { timeout: 5_000 }).toBeGreaterThan(0);
+        await expect.poll(async () => (await layout(page, id)).top, { timeout: 5_000 }).toBeGreaterThan(0);
         for (let i = 0; i < 12; i++) {
           await page.mouse.wheel(0, 800);
           await page.waitForTimeout(60);
@@ -196,12 +211,12 @@ for (const program of [
         const afterWheel = await layout(page, id);
         const trail = [`settled ${before.rows}`, `wheel ${afterWheel.rows}`];
         expect(afterWheel.scrollTop, 'a wheel past the end of the page scrolled the transcript').toBe(before.scrollTop);
-        expect(afterWheel.scrollers, 'a wheel past the end of the page made the panel scroll').toEqual([]);
+        expect(afterWheel.scrollers, 'a wheel past the end of the page made another box scroll').toEqual(before.scrollers);
         if (before.xtermAtBottom !== null) expect(afterWheel.xtermAtBottom).toBe(before.xtermAtBottom);
 
         // Somewhere in the middle, where a reset to the top or a jump to the end would both show.
-        await frame.evaluate(() => scrollTo(0, 400));
-        await expect.poll(async () => (await pageState(frame)).top).toBe(400);
+        await goTo(page, id, 400);
+        await expect.poll(async () => (await layout(page, id)).top).toBe(400);
         await frame.evaluate(() => { (window as unknown as { __mark: number }).__mark = 1; });
         await page.mouse.move(5, 5);
 
@@ -211,8 +226,8 @@ for (const program of [
         await page.waitForTimeout(500);
         const v2 = await pageState(frame);
         expect(v2.mark, 'a plain re-post reloaded the page').toBe(1);
-        expect(v2.top, 'a plain re-post moved the page').toBe(400);
         const afterV2 = await layout(page, id);
+        expect(afterV2.top, 'a plain re-post moved the page').toBe(400);
         trail.push(`v2 ${afterV2.rows}`);
         expect(afterV2.frameHeight, 'a re-post changed the frame height').toBe(before.frameHeight);
         await shoot('reposted');
@@ -222,14 +237,14 @@ for (const program of [
         // A page that is loaded anew has a new frame.
         await expect.poll(async () => { const f = await frameNow().catch(() => null); return f ? (await pageState(f).catch(() => null))?.version : ''; }, { timeout: 30_000 }).toBe('Fleet queue v3');
         frame = (await frameNow())!;
-        await expect.poll(async () => (await pageState(frame)).top, { timeout: 5_000, message: 'the reloaded page was not put back' }).toBe(400);
+        await expect.poll(async () => (await layout(page, id)).top, { timeout: 5_000, message: 'the reloaded page was not put back' }).toBe(400);
         const v3 = await pageState(frame);
         expect(v3.scripted, 'the script page did not run').toBe(true);
         expect(v3.mark, 'a script page was swapped in place instead of loaded').toBeNull();
 
         // ---- 5. nothing around it moved -------------------------------------------------------------
         const after = await layout(page, id);
-        expect(after.scrollers, 'the panel scrolls around its page after the updates').toEqual([]);
+        expect(after.scrollers, 'the updates brought another scrollbar').toEqual(before.scrollers);
         expect(after.frameHeight).toBe(before.frameHeight);
         expect(after.panelHeight).toBe(before.panelHeight);
         expect(after.overflow, 'the transcript got more to scroll because of the panel').toBe(before.overflow);

@@ -70,6 +70,19 @@ internal sealed class PtyExitTracker
     public int? MissedExit(IPtyConnection connection) => Code is null ? UnheardExit.Of(connection) : null;
 
     /// <summary>
+    /// The code that goes with the terminal at a live upgrade, null when it still runs or nobody knows the code. With no
+    /// pidfd to hand on (<paramref name="nobodyToAsk"/>) the adopter cannot find out, so a program collected this moment,
+    /// whose end this daemon has not heard yet, is waited for. A placeholder is not handed on as a code.
+    /// Model: tests/Statewalk/models/checked/exit-after-upgrade.kdl.
+    /// </summary>
+    public int? CodeToHand(IPtyConnection connection, bool nobodyToAsk)
+    {
+        var code = Code;
+        if (code is null && nobodyToAsk && connection.WaitForExit(1000)) code = UnheardExit.Of(connection);
+        return connection is IExitStatusKnowledge { ExitCodeKnown: false } ? null : code;
+    }
+
+    /// <summary>
     /// Called once the read loop has ended. Unless <paramref name="waitForEvent"/> is false (the
     /// holder is being disposed), waits up to <paramref name="polls"/> x 100ms for the exit,
     /// consulting the connection itself each time; then takes the connection's code if the child

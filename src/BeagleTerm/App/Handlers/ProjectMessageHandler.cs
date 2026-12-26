@@ -53,7 +53,7 @@ internal sealed class ProjectMessageHandler : IMessageHandler
         register("notice:list", p => RelayAsync("notice:list", "notice.list", p,
             _ => Window.Into(new Dictionary<string, object?> { ["subscribe"] = true })));
         register("notice:get", p => RelayAsync("notice:get", "notice.get", p,
-            q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id } : null));
+            q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id, ["pages"] = true } : null));
         register("notice:read", p => RelayAsync("notice:read", "notice.read", p, ReadArgs));
         register("notice:dismiss", p => RelayAsync("notice:dismiss", "notice.dismiss", p, NoticeSetArgs));
         register("notice:action", p => RelayAsync("notice:action", "notice.action", p,
@@ -64,8 +64,9 @@ internal sealed class ProjectMessageHandler : IMessageHandler
         // falls back to notice:list (stores/posts.svelte.ts).
         register("post:list", p => RelayAsync("post:list", "post.list", p,
             _ => Window.Into(new Dictionary<string, object?> { ["subscribe"] = true })));
+        // pages: the page itself is fetched in parts (page:read); a daemon from before that sends it whole.
         register("post:get", p => RelayAsync("post:get", "post.get", p,
-            q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id } : null));
+            q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id, ["pages"] = true } : null));
         register("post:read", p => RelayAsync("post:read", "post.read", p, ReadArgs));
         register("post:dismiss", p => RelayAsync("post:dismiss", "post.dismiss", p, q => SetArgs(q, "closed")));
         register("post:action", p => RelayAsync("post:action", "post.action", p,

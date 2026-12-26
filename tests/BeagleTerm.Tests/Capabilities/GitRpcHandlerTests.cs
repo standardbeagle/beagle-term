@@ -18,7 +18,7 @@ public sealed class GitRpcHandlerTests
     {
         // 45 migrated legacy operations, the version probe, the 7 worktree/branch methods, the
         // task review inventory (changesSinceBase), and the rebase preview with its draft (history.*).
-        Assert.Equal(60, GitRpcHandler.AllMethods.Count);
+        Assert.Equal(62, GitRpcHandler.AllMethods.Count);
         Assert.Contains(GitCapabilityMethods.Dag, GitRpcHandler.AllMethods);
         Assert.Equal(GitRpcHandler.AllMethods.Count, GitRpcHandler.AllMethods.Distinct().Count());
         Assert.Contains(GitCapabilityMethods.Status, GitRpcHandler.AllMethods);
@@ -1405,6 +1405,7 @@ public sealed class GitRpcHandlerTests
             var stale = await InvokeAsync(handler, GitCapabilityMethods.HistoryApply, apply with { Version = version - 1 });
             var applied = await InvokeAsync(handler, GitCapabilityMethods.HistoryApply, apply);
             var after = await Look();
+            var list = await InvokeAsync(handler, GitCapabilityMethods.HistoryRestorePoints, new GitCwdRequest(root));
             var back = await InvokeAsync(handler, GitCapabilityMethods.HistoryGoBack,
                 new GitHistoryGoBackRequest(root, applied.GetProperty("restorePoint").GetString()!, applied.GetProperty("after").GetString()!));
 
@@ -1413,6 +1414,15 @@ public sealed class GitRpcHandlerTests
             Assert.Equal(["two", "one"], after.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("subject").GetString()));
             Assert.Empty(after.GetProperty("draft").GetProperty("versions").EnumerateArray());
             Assert.True(after.GetProperty("draft").GetProperty("version").GetInt64() > version);
+            var point = Assert.Single(list.GetProperty("points").EnumerateArray());
+            Assert.Equal((true, true, applied.GetProperty("restorePoint").GetString(), head),
+                (list.GetProperty("canGoBack").GetBoolean(), point.GetProperty("sameFiles").GetBoolean(),
+                    point.GetProperty("name").GetString(), point.GetProperty("hash").GetString()));
+            var forget = new GitHistoryForgetRequest(root, point.GetProperty("name").GetString()!, head);
+            // After going back every commit of it is on the branch again, so a number too low is none.
+            Assert.False((await InvokeAsync(handler, GitCapabilityMethods.HistoryForget, forget with { OnlyHere = -1 })).GetProperty("success").GetBoolean());
+            Assert.True((await InvokeAsync(handler, GitCapabilityMethods.HistoryForget, forget with { OnlyHere = 0 })).GetProperty("success").GetBoolean());
+            Assert.False((await InvokeAsync(handler, GitCapabilityMethods.HistoryForget, forget)).GetProperty("success").GetBoolean());
             Assert.Equal(head, back.GetProperty("after").GetString());
             Assert.Equal(head, (await Look()).GetProperty("head").GetString());
             foreach (var bad in new[] { "HEAD", "--output=x" })

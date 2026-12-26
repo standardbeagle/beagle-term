@@ -65,7 +65,7 @@ test('two windows answer one question at once: the program hears one, and both w
   await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`);
   await textarea(page).press('Enter');
 
-  const column = (p: Page) => p.locator(`${active} [data-testid="notice-column"]`);
+  const column = (p: Page) => p.locator(`[data-testid="notice-column"]`);
   const card = (p: Page) => column(p).locator(`[data-testid="surface-${id}"]`);
   const openQuestion = async (p: Page) => {
     const inbox = desktopSidebar(p).locator('[data-testid="rail-lenses"] [data-lens="inbox"]');
@@ -83,9 +83,9 @@ test('two windows answer one question at once: the program hears one, and both w
   await other.goto('/');
   await openQuestion(other);
 
-  await card(page).getByRole('button', { name: 'Ship it' }).click();
+  await column(page).getByRole('button', { name: 'Ship it' }).click();
   await expect.poll(() => pressed.length, { message: 'the first window sent no answer' }).toBe(1);
-  await card(other).getByRole('button', { name: 'Hold it' }).click();
+  await column(other).getByRole('button', { name: 'Hold it' }).click();
   await expect.poll(() => pressed.length, { message: 'the second window sent no answer' }).toBe(2);
   // An answered question with none after it closes its panel within seconds, so both are watched from the start.
   const shown = Promise.all([page, other].map((p) => column(p).getByTestId('post-answered').textContent({ timeout: 60_000 })));
@@ -96,7 +96,7 @@ test('two windows answer one question at once: the program hears one, and both w
   const said = readText(answer) === 'ship' ? 'Ship it' : 'Hold it';
   for (const line of await shown) expect(line, 'a window shows another answer than the program heard').toContain(said);
   for (const p of [page, other]) {
-    await expect(card(p).getByRole('button', { name: /Ship it|Hold it/ })).toHaveCount(0);
+    await expect(column(p).getByRole('button', { name: /Ship it|Hold it/ })).toHaveCount(0);
     await expect(column(p).getByRole('alert')).toHaveCount(0);
   }
   await expect.poll(() => readText(done), { timeout: 60_000, message: 'the program did not finish' }).toBe('done');

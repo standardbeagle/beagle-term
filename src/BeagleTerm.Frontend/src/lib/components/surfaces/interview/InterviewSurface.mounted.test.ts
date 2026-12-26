@@ -21,8 +21,9 @@ vi.mock('./sketch-render', () => ({
   paint: () => {}
 }));
 
-import { flushSync, mount, unmount, tick } from 'svelte';
+import { flushSync, mount, unmount, tick, type Snippet } from 'svelte';
 import InterviewSurface from './InterviewSurface.svelte';
+import PanelActs from '$lib/components/posts/PanelActs.svelte';
 import { interviewState } from './interview-state.svelte';
 import type { Surface } from '$lib/stores/surfaces.svelte';
 
@@ -233,7 +234,8 @@ describe('InterviewSurface', () => {
     await render(round1);
     await click($('button[data-option="pg"]'));
     await click(button('End interview'));
-    expect($('[role="alert"]')!.textContent).toBe('The surface is gone');
+    expect($$('[role="alert"]').map((e) => e.textContent)).toEqual(['The surface is gone']);
+    expect($('footer [role="alert"]'), 'beside the buttons, which stay in view').not.toBeNull();
     expect(button('End interview')!.disabled).toBe(false);
   });
 
@@ -448,5 +450,52 @@ describe('InterviewSurface: a new interview under the same surface id', () => {
     await remount(round1);
     expect($('.banner')!.textContent).toContain('Waiting for the agent');
     expect(button('Send answers')!.disabled).toBe(true);
+  });
+});
+
+describe('InterviewSurface: its buttons in the row of the panel that holds it', () => {
+  const asking = {
+    round: 1, status: 'asking',
+    questions: [{ id: 'look', title: 'Which look?', kind: 'choice', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], recommended: 'a' }]
+  };
+
+  it('draws them there and not under the questions, and they do what they say', async () => {
+    const given: (Snippet | null)[] = [];
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    const target = host.appendChild(document.createElement('div'));
+    const row = host.appendChild(document.createElement('div'));
+    mounted = mount(InterviewSurface, { target, props: { surface: surfaceWith(asking), act, bare: true, onacts: (acts: Snippet | null) => given.push(acts) } });
+    flushSync();
+    const none = { offered: () => [], press: async () => {}, pressing: () => false, marked: () => null, isSettled: () => false, change: () => null };
+    const panel = mount(PanelActs, { target: row, props: { card: { ...none, appActs: () => given.at(-1) ?? null } } });
+    await tick();
+    flushSync();
+    expect($$('footer')).toHaveLength(0);
+    const inRow = [...row.querySelectorAll('button')].map((b) => b.textContent?.trim());
+    expect(inRow).toEqual(['Send answers', 'Accept all recommendations', 'End interview']);
+    act.mockClear();
+    const accept = button('Accept all recommendations')!;
+    await click(accept);
+    expect(act).not.toHaveBeenCalled();
+    const ctrlEnter = () => new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true });
+    accept.parentElement!.appendChild(document.createElement('button')).dispatchEvent(ctrlEnter());
+    await tick();
+    expect(act, 'Ctrl+Enter on a button that is the holder\'s').not.toHaveBeenCalled();
+    act.mockResolvedValueOnce('The host is not there.');
+    await click(button('Send answers'));
+    await tick();
+    flushSync();
+    expect(row.querySelector('[role="alert"]')?.textContent, 'a refusal is said beside the button').toBe('The host is not there.');
+    expect(target.querySelector('[role="alert"]')).toBeNull();
+    act.mockClear();
+    accept.dispatchEvent(ctrlEnter());
+    await tick();
+    expect(act, 'Ctrl+Enter on a button of the row').toHaveBeenCalledTimes(1);
+    expect((act.mock.calls as unknown[][])[0][1]).toBe('answer');
+    await unmount(panel);
+    await unmount(mounted!);
+    mounted = null;
+    expect(given.at(-1), 'the row keeps no buttons of an interview that is gone').toBeNull();
   });
 });
