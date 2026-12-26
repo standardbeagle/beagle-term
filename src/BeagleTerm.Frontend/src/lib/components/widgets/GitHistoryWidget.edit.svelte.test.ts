@@ -45,6 +45,9 @@ async function waitFor(cond: () => boolean, what: string, ms = HANG_MS) {
 }
 
 const [A, B, C] = ['a', 'b', 'c'].map((x) => x.repeat(40));
+const applyButton = () => host!.querySelector<HTMLButtonElement>('.apply button')!;
+const text = () => host!.textContent!.replace(/\s+/g, ' ');
+
 interface Version { name: string; steps: string[][]; dropped: string[]; messages?: { hash: string; text: string }[]; answers?: Record<string, unknown>[] }
 
 /** A host that keeps drafts as the real one does: an edit on an older state is refused. */
@@ -65,6 +68,9 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     earlier: commits,
     /** A conflict in the second commit, until the draft has an answer to it. */
     question: null as Record<string, unknown> | null,
+    canRemember: false,
+    /** The answer the host remembers to it. */
+    kept: null as Record<string, unknown> | null,
     failNext: false,
     /** Hold every answer until `go`. */
     hold() { const gate = new Promise<void>((r) => { release = r; }); h.gate = gate; },
@@ -74,15 +80,16 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     draft: () => ({ version: state.version, at: state.at, versions: state.versions.map((v) => v.name), gone: 0 }),
     preview() {
       const now: Omit<Version, 'name'> = state.at ? state.versions[state.at - 1] : { steps: commits.map(([hash]) => [hash]), dropped: [] };
-      const given = now.answers?.find((a) => a.path === h.question?.path);
+      const own = now.answers?.find((a) => a.path === h.question?.path);
+      const given = own?.take === 'ask' ? undefined : own ?? h.kept;
       return {
-        answers: now.answers,
+        answers: now.answers, canRemember: h.canRemember, remembered: given && given === h.kept ? 'r1' : null,
         branch: 'feature', onto: 'main', mergeBase: '0'.repeat(40), newOnBase: 1, commitCount: commits.length, files: [], fileCount: h.files,
         head: h.head, ontoHash: 'base', canApply: h.canApply, unfinished: h.unfinished,
         rows: commits.map(([hash, subject], i) => ({
           hash, subject, message: `${subject}\n\nWhy.`, author: 'A', outcome: now.dropped.includes(hash) ? 'dropped' : 'replayed', conflictFiles: [], branches: [], onRemote: false,
           ...(i !== 1 || !h.question ? {} : given ? { answered: [given] }
-            : { outcome: 'conflict', conflictFiles: [h.question.path], questions: [h.question] }),
+            : { outcome: 'conflict', conflictFiles: [h.question.path], questions: [{ ...h.question, remembered: !!h.kept }] }),
         })),
         steps: now.steps, messages: now.messages, draft: h.draft(),
       };
@@ -482,8 +489,6 @@ describe('editing in GitHistoryWidget', () => {
 });
 
 describe('Apply in GitHistoryWidget', () => {
-  const applyButton = () => host!.querySelector<HTMLButtonElement>('.apply button')!;
-  const text = () => host!.textContent!.replace(/\s+/g, ' ');
   async function fold(h: ReturnType<typeof fakeHost>) {
     render(h);
     after()[0].focus();
@@ -631,6 +636,51 @@ describe('answering a conflict', () => {
     button('Ask again').click();
     await settled();
     expect(host!.querySelector('.question')).not.toBeNull();
+  });
+
+  it('remembers only what was ticked, and a remembered answer can be changed', async () => {
+    const h = fakeHost();
+    Object.assign(h, { question, canRemember: true });
+    render(h);
+    after()[1].click();
+    await waitFor(() => !!host!.querySelector('.question'), 'the question');
+    const box = () => host!.querySelector<HTMLInputElement>('.remember input')!;
+    expect(box().checked).toBe(false);
+    button('Whole file from your commit').click();
+    await settled();
+    expect(h.state.versions.at(-1)!.answers).toMatchObject([{ take: 'commit', remember: null }]);
+    button('Ask again').click();
+    await settled();
+    expect(h.state.versions.at(-1)!.answers).toMatchObject([{ take: 'ask' }]);
+    box().click();
+    button('Whole file from your commit').click();
+    await settled();
+    expect(h.state.versions.at(-1)!.answers).toMatchObject([{ take: 'commit', remember: true }]);
+    expect(text()).toContain('Apply remembers the answer.');
+  });
+
+  it('says that an answer was remembered, and Apply names it', async () => {
+    const h = fakeHost();
+    const { merged: _merged, canAnswer: _canAnswer, ...about } = question;
+    h.refuse = 'branch-moved';
+    Object.assign(h, { question, canRemember: true, kept: { ...about, take: 'commit', rememberedAt: '2026-12-12T12:00:00Z' } });
+    render(h);
+    after()[1].click();
+    await waitFor(() => text().includes('is answered as on'), 'the remembered answer');
+    expect(after()[1].textContent).toContain('answered as before');
+    button('Change').click();
+    await settled();
+    expect(host!.querySelector<HTMLInputElement>('.remember input')!.checked).toBe(true);
+    host!.querySelector<HTMLInputElement>('.remember input')!.click();
+    button('Whole file from your commit').click();
+    await settled();
+    expect(h.state.versions.at(-1)!.answers).toMatchObject([{ take: 'commit', remember: false }]);
+    button('Undo').click();
+    button('Undo').click();
+    await settled();
+    applyButton().click();
+    await waitFor(() => h.sent.some(([m]) => m === 'git:historyApply'), 'Apply');
+    expect(h.sent.find(([m]) => m === 'git:historyApply')![1]).toMatchObject({ remembered: 'r1' });
   });
 
   it('keeps the answers through another edit', async () => {

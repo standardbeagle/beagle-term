@@ -55,6 +55,7 @@
     void send('git:historyApply', {
       head: preview.head, ontoHash: preview.ontoHash, version: preview.draft?.version ?? 0,
       ...(preview.onto === null ? {} : { onto: preview.onto }),
+      ...(preview.remembered === null ? {} : { remembered: preview.remembered }),
     }, false);
   }
 

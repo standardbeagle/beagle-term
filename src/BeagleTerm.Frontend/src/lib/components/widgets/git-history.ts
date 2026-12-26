@@ -42,6 +42,9 @@ export interface HistoryPreview {
   head: string | null;
   ontoHash: string | null;
   canApply: boolean;
+  /** The host can remember answers; `remembered` names the ones this result uses. */
+  canRemember: boolean;
+  remembered: string | null;
   unfinished: Unfinished | null;
   onto: string | null;
   newOnBase: number;
@@ -101,6 +104,8 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
     head: str(data.head) || null,
     ontoHash: str(data.ontoHash) || null,
     canApply: data.canApply === true,
+    canRemember: data.canRemember === true,
+    remembered: str(data.remembered) || null,
     unfinished: extractUnfinished(data.unfinished),
     onto: str(data.onto) || null,
     newOnBase: num(data.newOnBase),
@@ -331,7 +336,11 @@ export const rowMiddle = (index: number): number => index * (ROW + GAP) + ROW / 
 export function outcomeText(r: { outcome: ResultOutcome; conflictFiles: string[]; sources?: HistoryRow[]; answered?: Answer[] }, base: string): string {
   switch (r.outcome) {
     case 'same': return 'not changed';
-    case 'replayed': return (r.sources ?? [r]).some((s) => s.answered?.length) ? 'with your answer' : 'no conflict';
+    case 'replayed': {
+      const used = (r.sources ?? [r]).flatMap((s) => s.answered ?? []);
+      if (!used.length) return 'no conflict';
+      return used.every((a) => a.rememberedAt) ? 'answered as before' : 'with your answer';
+    }
     case 'known': return 'no question: files as in your history now';
     case 'already-there': return `already in ${base}, left out`;
     case 'dropped': return 'dropped';

@@ -15,9 +15,14 @@
     typed: string | undefined;
     /** Null when it is back at the start. */
     onType: (text: string | null) => void;
-    onAnswer: (take: Take, text?: string) => void;
+    canRemember: boolean;
+    /** `remember`: null leaves what the host remembers as it is. */
+    onAnswer: (take: Take, text?: string, remember?: boolean | null) => void;
   }
-  let { question, subject, disabled, typed, onType, onAnswer }: Props = $props();
+  let { question, subject, disabled, typed, onType, canRemember, onAnswer }: Props = $props();
+
+  let remember = $state(untrack(() => question.remembered === true));
+  const give = (take: Take, written?: string): void => onAnswer(take, written, remember || (question.remembered ? false : null));
 
   const start = untrack(() => editable(question));
   // What was typed belongs to a file that can be edited here.
@@ -83,16 +88,22 @@
     {:else}
       <p>This file cannot be edited here: it is not plain text, is very long, mixes two kinds of line ends, or has lines that look like conflict marks. You can take one side whole.</p>
     {/if}
+    {#if canRemember}
+      <label class="remember">
+        <input type="checkbox" bind:checked={remember} {disabled} />
+        Remember my answer. From Apply on, this same conflict in this file is answered that way.
+      </label>
+    {/if}
     <div class="actions">
       {#if text !== null}
-        <button type="button" disabled={disabled || marked} onclick={() => onAnswer('text', written(question, text!))}>Save answer</button>
+        <button type="button" disabled={disabled || marked} onclick={() => give('text', written(question, text!))}>Save answer</button>
         {#if text !== start}<button type="button" {disabled} onclick={() => use(start!)}>Start again</button>{/if}
         {#if marked}<span>{open.length ? `${open.length} ${open.length === 1 ? 'place' : 'places'} left to settle` : 'Part of a conflict mark is still in the text, such as ======='}</span>{/if}
       {/if}
-      <button type="button" {disabled} onclick={() => onAnswer('below')}>
+      <button type="button" {disabled} onclick={() => give('below')}>
         {question.belowHash ? 'Whole file as already in the result' : 'Leave the file deleted'}
       </button>
-      <button type="button" {disabled} onclick={() => onAnswer('commit')}>
+      <button type="button" {disabled} onclick={() => give('commit')}>
         {question.commitHash ? 'Whole file from your commit' : 'Delete the file, as your commit does'}
       </button>
     </div>

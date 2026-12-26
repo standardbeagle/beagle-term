@@ -16,6 +16,7 @@
   import HistoryUnfinished from './HistoryUnfinished.svelte';
   import HistoryFind from './HistoryFind.svelte';
   import HistoryQuestion from './HistoryQuestion.svelte';
+  import { dateText } from '$lib/utils/formats.svelte';
   import { answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
   import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import {
@@ -157,9 +158,10 @@
 
   const canEdit = $derived(connected && draft.editable && !peeking);
 
-  function answerQuestion(question: QuestionKey, take?: Take, text?: string): void {
+  /** Without `take` the question is open again, also when the host remembers an answer. */
+  function answerQuestion(question: QuestionKey, take?: Take, text?: string, remember: boolean | null = null): void {
     const used = preview?.rows.flatMap((r) => r.answered);
-    draft.edit({ name: `${take ? 'Answered' : 'Asked again'}: ${fileName(question.path)}`, plan: answer(plan, question, take, text ?? null, used) });
+    draft.edit({ name: `${take ? 'Answered' : 'Asked again'}: ${fileName(question.path)}`, plan: answer(plan, question, take ?? (preview?.canRemember ? 'ask' : undefined), text ?? null, used, remember) });
     // Kept with a whole side: after Undo the text is there again.
     if (take === 'text') typing.delete(keyOf(question));
     // The button that was used goes, and the keys act on the focused commit.
@@ -705,13 +707,20 @@
                 <HistoryQuestion
                   {question} subject={source.subject} disabled={!canEdit} typed={typing.get(keyOf(question))}
                   onType={(text) => (text === null ? typing.delete(keyOf(question)) : typing.set(keyOf(question), text))}
-                  onAnswer={(take, text) => answerQuestion(question, take, text)}
+                  canRemember={preview.canRemember}
+                  onAnswer={(take, text, remember) => answerQuestion(question, take, text, remember)}
                 />
               {/each}
               {#each source.answered as given (keyOf(given))}
                 <div class="actions">
-                  <span>You answered the conflict in <code>{given.path}</code>.</span>
-                  <button type="button" disabled={!canEdit} onclick={() => answerQuestion(given)}>Ask again</button>
+                  <span>
+                    {#if given.rememberedAt}
+                      The conflict in <code>{given.path}</code> is answered as on {dateText(Date.parse(given.rememberedAt))}.
+                    {:else}
+                      You answered the conflict in <code>{given.path}</code>.{given.remember ? ' Apply remembers the answer.' : ''}
+                    {/if}
+                  </span>
+                  <button type="button" disabled={!canEdit} onclick={() => answerQuestion(given)}>{given.rememberedAt ? 'Change' : 'Ask again'}</button>
                 </div>
               {/each}
             {/each}

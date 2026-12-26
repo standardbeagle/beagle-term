@@ -38,7 +38,7 @@ public static class HistoryApplyRefusal
 }
 
 /// <summary>The result on screen. Apply does this one or nothing.</summary>
-public sealed record HistorySeen(string Head, string OntoHash, long Version);
+public sealed record HistorySeen(string Head, string OntoHash, long Version, string? Remembered = null);
 
 /// <summary>
 /// The branch went from <see cref="Before"/> to <see cref="After"/>, or <see cref="Refusal"/> says why it did not.
@@ -117,7 +117,8 @@ public sealed class GitHistoryApplyService : GitServiceBase
 
     /// <param name="ct">Stops the work before the first ref is written; after that Apply runs to its end.</param>
     public async Task<HistoryApplied> ApplyAsync(
-        string cwd, string? onto, HistorySeen seen, Func<string?, HistoryDraft>? draftOf = null, CancellationToken ct = default)
+        string cwd, string? onto, HistorySeen seen, Func<string?, HistoryDraft>? draftOf = null, CancellationToken ct = default,
+        HistoryRemembered? remembered = null)
     {
         if (!WorksHere) return Refused(HistoryApplyRefusal.NotOnThisHostYet);
         cwd = await TopOf(cwd, ct).ConfigureAwait(false);
@@ -126,7 +127,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
         {
             if (Changed(p, seen) is null)
                 applied = await ApplyResult(cwd, p, result, ct).ConfigureAwait(false);
-        }, ct).ConfigureAwait(false);
+        }, ct, remembered).ConfigureAwait(false);
 
         return applied ?? Refused(
             Changed(preview, seen) ?? preview.Refusal
@@ -138,6 +139,8 @@ public sealed class GitHistoryApplyService : GitServiceBase
         now.Head is not null && now.Head != seen.Head ? HistoryApplyRefusal.BranchMoved
         : now.OntoHash is not null && now.OntoHash != seen.OntoHash ? HistoryApplyRefusal.BaseMoved
         : now.Draft is not null && now.Draft.Version != seen.Version ? HistoryApplyRefusal.DraftChanged
+        // Another draft that was applied meanwhile can have changed what is remembered.
+        : now.Refusal is null && now.Remembered != seen.Remembered ? HistoryApplyRefusal.DraftChanged
         : null;
 
     private async Task<HistoryApplied> ApplyResult(string cwd, HistoryPreview p, HistoryResult result, CancellationToken ct)
