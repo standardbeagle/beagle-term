@@ -563,13 +563,13 @@ describe('answering a conflict', () => {
     path: 'src/list.ts', base: A, belowHash: B, commitHash: C, canAnswer: true, canWrite: true,
     merged: `top\n<<<<<<< ${A}\nmain\n=======\nmine\n>>>>>>> ${B}\nend\n`,
   };
-  const area = () => host!.querySelector<HTMLTextAreaElement>('section textarea')!;
+  const area = () => host!.querySelector<HTMLTextAreaElement>('.question textarea')!;
   const open = async (q: Record<string, unknown> = question) => {
     const h = fakeHost();
     h.question = q;
     render(h);
     after()[1].click();
-    await waitFor(() => !!host!.querySelector('section'), 'the question');
+    await waitFor(() => !!host!.querySelector('.question'), 'the question');
     return h;
   };
   const uses = () => [...host!.querySelectorAll<HTMLButtonElement>('.place button')];
@@ -589,10 +589,10 @@ describe('answering a conflict', () => {
       name: 'Answered: list.ts', answers: [{ path: 'src/list.ts', base: A, belowHash: B, commitHash: C, take: 'text', text: 'top\nmine\nend\n' }],
     });
     expect(after()[1].textContent).toContain('with your answer');
-    expect(host!.querySelector('section')).toBeNull();
+    expect(host!.querySelector('.question')).toBeNull();
     button('Ask again').click();
     await settled();
-    expect(host!.querySelector('section')).not.toBeNull();
+    expect(host!.querySelector('.question')).not.toBeNull();
   });
 
   it('keeps the answers through another edit', async () => {
@@ -610,9 +610,9 @@ describe('answering a conflict', () => {
     area().value = 'half done';
     area().dispatchEvent(new Event('input', { bubbles: true }));
     after()[0].click();
-    await waitFor(() => !host!.querySelector('section'), 'the other commit');
+    await waitFor(() => !host!.querySelector('.question'), 'the other commit');
     after()[1].click();
-    await waitFor(() => !!host!.querySelector('section'), 'the question');
+    await waitFor(() => !!host!.querySelector('.question'), 'the question');
     expect(area().value).toBe('half done');
   });
 
@@ -624,7 +624,7 @@ describe('answering a conflict', () => {
     mounted = null;
     host!.remove();
     await open({ ...question, canAnswer: false });
-    expect(host!.querySelectorAll('section button')).toHaveLength(0);
+    expect(host!.querySelectorAll('.question button')).toHaveLength(0);
     expect(host!.textContent).toContain('cannot be answered here yet');
   });
 });

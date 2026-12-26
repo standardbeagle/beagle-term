@@ -29,7 +29,7 @@
   }
 </script>
 
-<section aria-labelledby="{id}-file">
+<section class="question" aria-labelledby="{id}-file">
   <h4 id="{id}-file">Conflict in <code>{question.path}</code></h4>
   {#if !question.canAnswer}
     <p>This conflict is about more than the text of one file, for example a file renamed in two ways. It cannot be answered here yet.</p>

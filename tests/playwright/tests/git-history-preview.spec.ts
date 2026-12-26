@@ -203,3 +203,51 @@ test('Apply moves the branch to the result, leaves uncommitted work alone, and g
   expect(files()).toBe(before);
   expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe('not committed\n');
 });
+
+test('A conflict is answered in the preview, and Apply uses the answer', async ({ localPage: page, tempDir }) => {
+  const repo = tempDir.path;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+  const commit = (text: string, message: string) => {
+    writeFileSync(join(repo, 'list.txt'), text);
+    git('add', 'list.txt');
+    git('commit', '-qm', message);
+  };
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  commit('one\ntwo\nthree\n', 'Start');
+  git('checkout', '-qb', 'feature');
+  commit('one\ntwo, sorted\nthree\n', 'Sort the list');
+  git('checkout', '-q', 'main');
+  commit('one\ntwo, paged\nthree\n', 'Page the list');
+  git('checkout', '-q', 'feature');
+
+  await runCommand(page, `cd '${repo}'`);
+  await runCommand(page, 'Get-GitStatus');
+  const status = page.getByTestId('widget-panel-view').filter({ hasText: 'Branches' });
+  await status.getByRole('button', { name: /Branches/ }).first().click();
+  await status.getByRole('button', { name: 'Preview rebase' }).press('Enter');
+
+  const view = page.getByRole('region', { name: 'Rebase preview' });
+  const after = view.getByRole('region', { name: 'After the rebase' });
+  await after.getByRole('button', { name: /Sort the list.*Conflict in list\.txt/s }).click();
+  const question = view.getByRole('region', { name: 'Conflict in list.txt' });
+  await expect(question.getByRole('button', { name: 'Save answer' })).toBeDisabled();
+  const shot = test.info().outputPath('rebase-question.png');
+  await view.screenshot({ path: shot });
+  await test.info().attach('rebase-question', { path: shot, contentType: 'image/png' });
+
+  await question.getByRole('button', { name: 'Use this' }).last().click();
+  const box = question.getByRole('textbox');
+  await expect(box).toHaveValue('one\ntwo, sorted\nthree\n');
+  await box.fill('one\ntwo, sorted and paged\nthree\n');
+  await question.getByRole('button', { name: 'Save answer' }).click();
+  await expect(view.locator('[data-cell=conflicts]')).toContainText('None');
+  await expect(after.getByRole('button', { name: /Sort the list.*with your answer/s })).toBeVisible();
+  expect(readFileSync(join(repo, 'list.txt'), 'utf8')).toBe('one\ntwo, sorted\nthree\n');
+
+  await view.getByRole('button', { name: /^Apply/ }).click();
+  await expect.poll(() => git('log', '--format=%s', 'feature')).toBe('Sort the list\nPage the list\nStart\n');
+  expect(readFileSync(join(repo, 'list.txt'), 'utf8')).toBe('one\ntwo, sorted and paged\nthree\n');
+  expect(git('status', '--porcelain')).toBe('');
+});
