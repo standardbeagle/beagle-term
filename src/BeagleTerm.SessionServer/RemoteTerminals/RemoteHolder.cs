@@ -46,7 +46,7 @@ internal static class RemoteHolderMain
 
     internal static readonly string[] Features =
         [PtyHostProtocol.Features.List, PtyHostProtocol.Features.KillTree, PtyHostProtocol.Features.Detach, PtyHostProtocol.Features.Note,
-            PtyHostProtocol.Features.Ack, PtyHostProtocol.Features.Claim, RemoteTerminalSource.Feature];
+            PtyHostProtocol.Features.Ack, RemoteTerminalSource.Feature];
 
     public static async Task<int> RunAsync(string[] args)
     {

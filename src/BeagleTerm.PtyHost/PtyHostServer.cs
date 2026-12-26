@@ -163,9 +163,7 @@ internal sealed class PtyHostServer
             foreach (var session in _sessions.Values)
             {
                 session.DetachIf(client);
-                if (!session.IsUnclaimedOf(client)) continue;
-                _log.Write($"session {session.Id}: {client.Name} left before it knew of it; ending it");
-                session.Close();
+                if (session.CloseIfOnlyKnownTo(client)) _log.Write($"session {session.Id}: {client.Name} left before it wrote a note; ended it");
             }
             client.Dispose();
             _log.Write($"client {client.Name} gone");
@@ -259,11 +257,6 @@ internal sealed class PtyHostServer
                     _log.Write($"session {session.Id} attached by {client.Name} from {from} (sending from {offset}{(gap ? ", gap" : "")})");
                     break;
                 }
-
-                case "claim":
-                    if (msg["session"]?.GetValue<uint>() is { } claimedId && _sessions.TryGetValue(claimedId, out var claimed)) claimed.Claim(client);
-                    Reply(client, req, "claimed", new JsonObject());
-                    break;
 
                 case "ack":
                     // One that crosses the session's close is nothing.
@@ -366,19 +359,18 @@ internal sealed class PtyHostServer
             var options = OptionsOf(msg, "");
             var pty = await source.OpenAsync(options, _stop.Token).ConfigureAwait(false);
             var id = (uint)Interlocked.Increment(ref _nextSession);
-            var session = new HostSession(id, pty, options.Cols, options.Rows, _log, s => _sessions.TryRemove(s.Id, out _), _longestWait,
-                opener: _features.Contains(PtyHostProtocol.Features.Claim) ? client : null);
+            var session = new HostSession(id, pty, options.Cols, options.Rows, _log, s => _sessions.TryRemove(s.Id, out _), _longestWait, opener: client);
             _sessions[id] = session;
             session.Attach(client, 0, Acks(msg));
             session.Start();
-            // Opening may take minutes. Whoever asked and left meanwhile never hears its number, and no other session server knows of
-            // it: it would run on, found by nobody. Looked at after the session is listed: a client is taken off the list before its
-            // sessions are looked through, so one that leaves from here on ends it there, until it has claimed it.
-            // tests/Statewalk/models/checked/remote-terminal-claim.kdl
+            // Opening may take minutes. Whoever asked and left meanwhile never hears its number, and without a note no other session
+            // server finds it: it would run on unseen. Looked at after the session is listed: a client is taken off the list before
+            // its sessions are looked through, so one that leaves from here on ends it there, until it has written a note.
+            // tests/Statewalk/models/checked/remote-terminal-unnoted.kdl
             if (!_clients.ContainsKey(client))
             {
-                _log.Write($"session {id} opened after {client.Name} had left; ending it");
-                session.Close();
+                if (!session.CloseIfOnlyKnownTo(client)) return;
+                _log.Write($"session {id} opened after {client.Name} had left; ended it");
                 return;
             }
             Reply(client, req, "spawned", new JsonObject { ["session"] = id, ["pid"] = pty.Pid });
@@ -549,8 +541,8 @@ internal sealed class HostSession
     private long _end;
     private long _lastOutputAt;
     private HostClient? _attached;
-    // Who opened it and has not said yet that it knows of it (PtyHostProtocol.Features.Claim).
-    private HostClient? _unclaimedOf;
+    // Of a terminal on another computer: who opened it, until there is a note or another client has it. It ends with that one.
+    private HostClient? _onlyKnownTo;
     // False from an attach until its reply has been sent: output must not reach a client before the reply
     // that makes it the holder, or the client drops it as output for a session it does not hold.
     private bool _ready;
@@ -581,7 +573,7 @@ internal sealed class HostSession
     public HostSession(uint id, IPtyConnection pty, int cols, int rows, BoundedLineLog log, Action<HostSession> forget, TimeSpan longestWait, bool stdio = false,
         HostClient? opener = null)
     {
-        _unclaimedOf = opener;
+        _onlyKnownTo = opener;
         _room = new RingRoom(_clock, RingBytes, longestWait);
         _lastOutputAt = _clock.GetTimestamp();
         Id = id;
@@ -628,7 +620,7 @@ internal sealed class HostSession
             gap = from < start;
             offset = Math.Clamp(from, start, _end);
             _attached = client;
-            if (_unclaimedOf != client) _unclaimedOf = null; // another one found it
+            if (_onlyKnownTo != client) _onlyKnownTo = null;
             _ready = false;
             _sentTo = offset;
             _takenTo = offset;
@@ -695,15 +687,13 @@ internal sealed class HostSession
         if (wrong is not null) _log.Write(wrong);
     }
 
-    public void Claim(HostClient client)
+    /// <summary>Ends the terminal when <paramref name="client"/>, which has gone, opened it and nobody else can find it. False when it stays.</summary>
+    public bool CloseIfOnlyKnownTo(HostClient client)
     {
         lock (_lock)
-            if (_unclaimedOf == client) _unclaimedOf = null;
-    }
-
-    public bool IsUnclaimedOf(HostClient client)
-    {
-        lock (_lock) return _unclaimedOf == client;
+            if (_onlyKnownTo != client) return false;
+        Close();
+        return true;
     }
 
     public void DetachIf(HostClient client)
@@ -726,6 +716,7 @@ internal sealed class HostSession
         {
             if (_attached != client) return false;
             _note = note;
+            if (note is { Length: > 0 }) _onlyKnownTo = null;
             return true;
         }
     }

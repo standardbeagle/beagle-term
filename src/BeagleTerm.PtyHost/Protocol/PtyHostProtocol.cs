@@ -81,12 +81,6 @@ public static class PtyHostProtocol
         /// </summary>
         public const string Ack = "ack";
 
-        /// <summary>
-        /// <c>claim {session}</c>: the client that opened a session has read its number. Until then the session ends with that
-        /// client, since nobody else knows of it. Listed only by a holder of remote terminals, where opening may take minutes.
-        /// </summary>
-        public const string Claim = "claim";
-
         public static readonly string[] All = [List, KillTree, Detach, Stdio, Note, Ack];
     }
 

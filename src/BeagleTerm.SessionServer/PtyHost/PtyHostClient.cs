@@ -277,9 +277,6 @@ internal sealed class PtyHostClient : IAsyncDisposable
                     EndSession(session);
                 },
                 giveUp: () => Interlocked.CompareExchange(ref state, givenUp, waiting) == waiting).ConfigureAwait(false);
-            // Waited for: once it is handed out, it outlives this server.
-            if (Has(PtyHostProtocol.Features.Claim))
-                await RequestAsync(new JsonObject { ["op"] = "claim", ["session"] = started!.Session }, TimeSpan.FromSeconds(10), ct, expectOp: "claimed").ConfigureAwait(false);
             return HandOut(started!);
         }
         catch (Exception ex) when (ex is not PtyHostRequestException and not PtyHostNotAskedException)
