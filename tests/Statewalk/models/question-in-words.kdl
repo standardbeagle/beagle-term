@@ -11,9 +11,9 @@
 // with once it was seen: the second update here.
 //
 // Safety: while it asks it is listed (`asking-is-listed`), and once it was answered or put away it is not (`settled-is-gone`).
-// The unprotected variants: read is done with, as it was (unprotected/question-in-words.kdl), statewalk check finds opens; and
-// typing answers only what was not opened yet (unprotected/question-in-words-typed-later.kdl), it finds opens, typesLater; and
-// an answer to the terminal's other question takes this one with it (unprotected/question-in-words-another.kdl), it finds
+// The unprotected variants: read is done with, as it was (variant `unprotected`), statewalk check finds opens; and
+// typing answers only what was not opened yet (variant `typed-later`), it finds opens, typesLater; and
+// an answer to the terminal's other question takes this one with it (variant `another`), it finds
 // answersAnother.
 //
 // Not here: what becomes of it when its terminal ends (reply-has-a-hearer.kdl: one that was read is closed, for nobody hears an
@@ -117,3 +117,19 @@ machine "NeedsYou" {
 
 invariant "asking-is-listed" "not (q is Asking and l is Gone)"
 invariant "settled-is-gone" "not (q in (Answered, PutAway, Dismissed) and l is Listed)"
+
+variant "unprotected" expect="asking-is-listed" description="opening it takes it off the lists, as reading an update did" {
+    add "Seen.opens" {
+        effect instance="l" from="Listed" to="Gone"
+    }
+}
+
+variant "another" expect="asking-is-listed" description="an answer to the other question counts as typing in the terminal" {
+    add "Another.answersAnother" {
+        effect instance="l" from="Listed" to="Gone"
+    }
+}
+
+variant "typed-later" expect="settled-is-gone" description="typing in its terminal does nothing to one that was opened before" {
+    remove "Question.typesLater" "effect" instance="l" from="Listed"
+}
