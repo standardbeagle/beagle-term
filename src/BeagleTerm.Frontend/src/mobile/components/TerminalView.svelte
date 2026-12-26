@@ -555,7 +555,8 @@
 {/if}
 
 {#if browseOpen}
-  <FileBrowser {browser} initialPath={browsePath} onclose={() => (browseOpen = false)} />
+  <FileBrowser {browser} initialPath={browsePath} onclose={() => (browseOpen = false)}
+    onsave={(p) => { browseOpen = false; openFiles(p); }} />
 {/if}
 
 <style>
@@ -609,6 +610,8 @@
   }
 
   .files {
+    /* The touch minimum for buttons (--tap in global.css) would let a long title squeeze the word out of its padding. */
+    flex: none;
     margin-left: auto;
     min-height: 44px;
     padding: 0 12px;
