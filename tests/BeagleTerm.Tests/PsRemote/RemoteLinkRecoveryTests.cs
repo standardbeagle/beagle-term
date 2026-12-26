@@ -259,6 +259,42 @@ public sealed class RemoteLinkRecoveryTests
         await UntilAsync(RemoteLinkPhase.Waiting);
     }
 
+    /// <summary>The user cancelled, and then a stop of the session let go of the try and was given up itself. The connect goes on.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATryLetGoOf_ThatBringsTheLinkBack_IsConnected(bool tryEndsWithIt)
+    {
+        var asked = new TaskCompletionSource();
+        var answer = new TaskCompletionSource<RemoteLinkAnswer>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var said = new List<string>();
+        var recovery = new RemoteLinkRecovery("srv01", ct =>
+        {
+            asked.TrySetResult();
+            return tryEndsWithIt ? answer.Task : answer.Task.WaitAsync(ct);
+        }, () => _down, link => { lock (said) said.Add(link.State); }, _clock);
+        _down = true;
+        recovery.Dropped(TimeSpan.FromHours(24));
+        await asked.Task.WaitAsync(TestTimeouts.Hang);
+        recovery.Stop();
+        recovery.Cancel();
+        recovery.CameUp(); // still down: no news
+        Assert.Equal(RemoteLinkPhase.Stopped, recovery.Phase);
+
+        _down = false;
+        if (tryEndsWithIt) answer.SetResult(new(RemoteLinkResult.Up));
+        else recovery.CameUp(); // the runspace says it; the try no longer listens
+
+        using var bound = TestTimeouts.HangToken();
+        while (recovery.Phase != RemoteLinkPhase.Idle) await Task.Delay(1, bound.Token);
+        lock (said) Assert.Equal(["reconnecting", "failed", "connected"], said);
+
+        _down = true;
+        recovery.Dropped(TimeSpan.FromHours(24));
+        lock (said) Assert.Equal("reconnecting", said[3]);
+        recovery.Cancel();
+    }
+
     /// <summary>Reconnect pressed while the last try is still out: that one counts, and others follow it again.</summary>
     [Fact]
     public async Task AskedAgainDuringTheLastTry_ItGoesOn()

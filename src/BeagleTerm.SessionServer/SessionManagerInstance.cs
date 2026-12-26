@@ -437,11 +437,14 @@ internal sealed partial class SessionManagerInstance : IDisposable
             _cwd = _host.GetCurrentDirectory();
             _psVersion = remote.Endpoint.PsVersion;
             _console = new ConsoleProcess(sessionId);
-            _recovery = new PsRemote.RemoteLinkRecovery(remote.Config.HostLabel, ct => RecoverRemoteAsync(remote, ct),
+            var recovery = _recovery = new PsRemote.RemoteLinkRecovery(remote.Config.HostLabel, ct => RecoverRemoteAsync(remote, ct),
                 () => remote.LinkDown, link => ReportRemoteLink(remote, link));
             _remoteEvents.Track(
                 () => remote.Dropped += OnRemoteDropped,
                 () => remote.Dropped -= OnRemoteDropped);
+            _remoteEvents.Track(
+                () => remote.CameUp += recovery.CameUp,
+                () => remote.CameUp -= recovery.CameUp);
             ServerLog.Log($"session-manager {sessionId[..Math.Min(8, sessionId.Length)]} opened " +
                 $"psremote {remote.Config.ConnectionKey}{(remote.Reattached ? " (reattached)" : "")}");
         }

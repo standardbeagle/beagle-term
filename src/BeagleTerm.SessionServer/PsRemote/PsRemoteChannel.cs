@@ -84,6 +84,9 @@ internal sealed class PsRemoteChannel : IDisposable
     /// <summary>Raised (off any lock) when the link dropped without this process asking: the owner starts recovery.</summary>
     public event Action<PsRemoteChannel, RunspaceState>? Dropped;
 
+    /// <summary>Raised when a runspace that was down is open again, also by a connect that nobody waits for any more.</summary>
+    public event Action? CameUp;
+
     /// <summary>
     /// Taken over from another server, which kept its sign-in to itself, and not connected since: the address is known, nothing
     /// can run, and nothing is tried before somebody has signed in (<see cref="ConnectAsync"/>). The states of
@@ -339,6 +342,11 @@ internal sealed class PsRemoteChannel : IDisposable
                         ? $" ({why.GetType().Name}: {PsRemoteConnector.Redact(why.Message, _credential)})" : ""),
                     "psremote");
                 ReportDropped(state);
+            }
+            else if (state is RunspaceState.Opened)
+            {
+                try { CameUp?.Invoke(); }
+                catch (Exception ex) { ServerLog.Log($"psremote: link-up handler failed: {ex.GetType().Name}", "psremote"); }
             }
         };
         _stateSubscription = _tracker.Track(

@@ -154,6 +154,18 @@ internal sealed class RemoteLinkRecovery(string host, Func<CancellationToken, Ta
         run.Cancel(); // outside the lock: what waits on the token may continue on this thread
     }
 
+    /// <summary>
+    /// The link is up. That is news only where the user stopped the tries and <see cref="Cancel"/> then let go of the one on
+    /// its way: the connect went on, and nobody else says what came of it or lets the next drop count.
+    /// </summary>
+    public void CameUp()
+    {
+        lock (_gate)
+        {
+            if (_run is null && _phase == RemoteLinkPhase.Stopped && !isDown()) End(RemoteLinkPhase.Idle, new("connected"));
+        }
+    }
+
     private void Start()
     {
         var run = _run = new CancellationTokenSource();
@@ -180,7 +192,11 @@ internal sealed class RemoteLinkRecovery(string host, Func<CancellationToken, Ta
             Task due, woken;
             lock (_gate)
             {
-                if (_run != run) return;
+                if (_run != run)
+                {
+                    CameUp();
+                    return;
+                }
                 switch (answer.Result)
                 {
                     case RemoteLinkResult.Up when !isDown():
