@@ -155,7 +155,7 @@ public sealed class RemoteTerminalStartTests : IAsyncLifetime
     [InlineData("\"host.example\"")]
     public async Task AWishForTheOtherComputerSaidWrongly_StartsNothingHere(string remote)
     {
-        var here = LiveUpgradeTests.Result(await _client.RequestAsync("sm.connect", new { sessionKey = "here" }), "sm.connect").GetProperty("sessionManagerId").GetString();
+        var here = LiveUpgradeTests.Result(await _client.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey = "here" }), "sm.connect").GetProperty("sessionManagerId").GetString();
         var ask = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>($$"""{"sessionManagerId":"{{here}}","command":"cmd.exe","remote":{{remote}}}""")!;
         Assert.Equal("BadRequest", (await RefusedAsync(ask)).Refusal);
         Assert.Empty(_server.ProcessHandlerForTests.LiveProcesses());
@@ -164,7 +164,7 @@ public sealed class RemoteTerminalStartTests : IAsyncLifetime
     [Fact]
     public async Task ASessionOfThisComputer_StartsNoneOverThere()
     {
-        var here = LiveUpgradeTests.Result(await _client.RequestAsync("sm.connect", new { sessionKey = "here" }), "sm.connect").GetProperty("sessionManagerId").GetString();
+        var here = LiveUpgradeTests.Result(await _client.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey = "here" }), "sm.connect").GetProperty("sessionManagerId").GetString();
         Assert.Equal("NotRemote", (await RefusedAsync(new { sessionManagerId = here, command = "cmd.exe", remote = new { mayCompile = true } })).Refusal);
         Assert.Empty(_server.ProcessHandlerForTests.LiveProcesses());
     }
