@@ -307,9 +307,7 @@ internal sealed class FormatRecordRenderer : IDisposable
         iss.Commands.Add(new SessionStateCmdletEntry(
             "Out-String", typeof(Microsoft.PowerShell.Commands.OutStringCommand), null));
 
-        var runspace = RunspaceFactory.CreateRunspace(iss);
-        runspace.Open();
-        return runspace;
+        return PolicyRunspace.Open(iss);
     }
 
     public void Dispose()

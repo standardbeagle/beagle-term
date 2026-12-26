@@ -111,6 +111,21 @@ public sealed class PowerShellHost : IDisposable
     public string? PsBashLoadError => _psBashLoadError;
 
     /// <summary>
+    /// Why this session runs in PowerShell's limited mode, in words for the user; null when it doesn't
+    /// (<see cref="PolicyRunspace"/>). Such a session is plain PowerShell: what BeagleTerm adds needs full language.
+    /// </summary>
+    public string? LanguageLimit { get; }
+
+    private int _limitSaid;
+
+    /// <summary>Hands <paramref name="onOutput"/> <see cref="LanguageLimit"/>, if any, once: with the user's first command, as pwsh says it at its start.</summary>
+    public void SayLimitOnce(Action<OutputBlock> onOutput)
+    {
+        if (LanguageLimit is { } limit && Interlocked.Exchange(ref _limitSaid, 1) == 0)
+            onOutput(new OutputBlock { Content = limit, Stream = OutputStream.Warning });
+    }
+
+    /// <summary>
     /// Optional sink for construction stage timings, as "stage=milliseconds" pairs.
     ///
     /// <para>
@@ -201,8 +216,8 @@ public sealed class PowerShellHost : IDisposable
         {
             // A host with a user interface, so commands that ask (Read-Host, Get-Credential, -Confirm) are
             // answered by whoever ran them instead of failing outright (BeagleHost).
-            _runspace = RunspaceFactory.CreateRunspace(_beagleHost, iss);
-            _runspace.Open();
+            _runspace = PolicyRunspace.Open(iss, _beagleHost, out var limit);
+            LanguageLimit = limit;
         }
         catch
         {
@@ -287,22 +302,29 @@ public sealed class PowerShellHost : IDisposable
         // Inject job manager and define job functions if provided
         if (jobManager != null)
         {
-            InjectFunctions("__BeagleJobManager", jobManager, "JobFunctions.ps1", "job");
+            // In limited mode PowerShell's own job commands, which these stand in for, stay.
+            if (LanguageLimit is null) InjectFunctions("__BeagleJobManager", jobManager, "JobFunctions.ps1", "job");
         }
 
         // Inject caller-provided services and their PS functions
         if (services != null)
         {
-            foreach (var svc in services)
-                InjectFunctions(svc.VariableName, svc.Service, svc.ScriptFile, svc.Category);
+            if (LanguageLimit is null)
+                foreach (var svc in services)
+                    InjectFunctions(svc.VariableName, svc.Service, svc.ScriptFile, svc.Category);
+            else RefuseFunctions(services.Select(s => s.ScriptFile));
         }
 
         // Import the PsBash runtime module so transpiled commands can call
         // Invoke-BashGrep, Invoke-BashHead, etc. Silently skipped if extraction fails.
         var injectMs = Split();
 
-        ImportPsBashModule(modulePath, unpackError);
-        InstallSmartCd();
+        if (LanguageLimit is null)
+        {
+            ImportPsBashModule(modulePath, unpackError);
+            InstallSmartCd();
+        }
+        else _psBashLoadError = LanguageLimit;
         var psbashMs = Split();
 
         // Source ~/.psbashrc (bash, transpiled) into the runspace so the user's
@@ -340,7 +362,7 @@ public sealed class PowerShellHost : IDisposable
         // After the binder, which it wraps: a program that would write straight to the screen runs on the host's
         // terminal when the session gave the runspace one (PsBash.Core.HostTerminal; the daemon's SessionHostTerminal).
         // Inert until a terminal is registered, so a GUI-side or test host is unchanged.
-        var shellSecretsType = InstallHostTerminalLookup();
+        var shellSecretsType = LanguageLimit is null ? InstallHostTerminalLookup() : null;
         InstallSessionSecrets(shellSecretsType, sessionEnvironment is not null);
 
         // Last, so it answers only a name every other lookup left unresolved: a Windows script's curl.exe on a
@@ -1359,6 +1381,34 @@ public sealed class PowerShellHost : IDisposable
             }
         }
     }
+
+    // The smart cd only stands in front of PowerShell's own cd, which stays as it is.
+    private const string SmartCdScript = "SmartCdFunctions.ps1";
+
+    /// <summary>
+    /// In limited mode BeagleTerm's functions are not defined, and neither are the objects they work with. Their names answer
+    /// with the reason, instead of "not recognized".
+    /// </summary>
+    private void RefuseFunctions(IEnumerable<string> scriptFiles)
+    {
+        var why = "'" + LanguageLimit!.Replace("'", "''") + "'";
+        var script = new System.Text.StringBuilder();
+        foreach (var file in scriptFiles.Where(f => f != SmartCdScript))
+            foreach (var name in FunctionNames(LoadEmbeddedScript(file)))
+                script.Append("function global:").Append(name).Append(" { throw ").Append(why).Append(" }\n");
+        if (script.Length == 0) return;
+
+        using var ps = System.Management.Automation.PowerShell.Create();
+        ps.Runspace = _runspace;
+        ps.AddScript(script.ToString());
+        ps.Invoke();
+        foreach (var error in ps.Streams.Error) Console.Error.WriteLine($"[limited mode] {error}");
+    }
+
+    internal static IEnumerable<string> FunctionNames(string script) =>
+        System.Management.Automation.Language.Parser.ParseInput(script, out _, out _)
+            .FindAll(static a => a is System.Management.Automation.Language.FunctionDefinitionAst, searchNestedScriptBlocks: false)
+            .Select(static a => ((System.Management.Automation.Language.FunctionDefinitionAst)a).Name);
 
     private static string LoadEmbeddedScript(string scriptFileName)
     {

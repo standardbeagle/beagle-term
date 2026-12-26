@@ -171,6 +171,7 @@ public sealed class Session : IDisposable
 
         try
         {
+            _host.SayLimitOnce(onOutput);
             await _host.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken);
         }
         finally

@@ -807,6 +807,7 @@ internal sealed class SessionManagerInstance : IDisposable
             // A grid selection made while the runspace was busy becomes $sel now, inside this command's turn.
             ApplyPendingSelection();
             BindHistoryList();
+            _host.SayLimitOnce(onOutput);
             // Cleared before every run, or a command that ends before the suffix (exit, return,
             // break at the top level) reports the PREVIOUS command's code. See ReadCapturedExitCode.
             if (CapturesExitCode)

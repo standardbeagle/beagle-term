@@ -34,35 +34,37 @@ internal static class ScriptRunner
 
         try
         {
+            void OnOutput(OutputBlock output)
+            {
+                if (jsonOutput)
+                {
+                    var streamName = output.Stream switch
+                    {
+                        OutputStream.Stdout => "output",
+                        OutputStream.Warning => "warning",
+                        OutputStream.Verbose => "verbose",
+                        OutputStream.Debug => "debug",
+                        OutputStream.Information => "information",
+                        _ => "output"
+                    };
+                    WriteJsonLine(new { type = "output", content = output.Content, stream = streamName });
+                }
+                else
+                {
+                    var prefix = output.Stream switch
+                    {
+                        OutputStream.Warning => "WARNING: ",
+                        OutputStream.Verbose => "VERBOSE: ",
+                        OutputStream.Debug => "DEBUG: ",
+                        _ => ""
+                    };
+                    Console.WriteLine($"{prefix}{output.Content}");
+                }
+            }
+            host.SayLimitOnce(OnOutput);
             await host.ExecuteAsync(
                 scriptContent,
-                output =>
-                {
-                    if (jsonOutput)
-                    {
-                        var streamName = output.Stream switch
-                        {
-                            OutputStream.Stdout => "output",
-                            OutputStream.Warning => "warning",
-                            OutputStream.Verbose => "verbose",
-                            OutputStream.Debug => "debug",
-                            OutputStream.Information => "information",
-                            _ => "output"
-                        };
-                        WriteJsonLine(new { type = "output", content = output.Content, stream = streamName });
-                    }
-                    else
-                    {
-                        var prefix = output.Stream switch
-                        {
-                            OutputStream.Warning => "WARNING: ",
-                            OutputStream.Verbose => "VERBOSE: ",
-                            OutputStream.Debug => "DEBUG: ",
-                            _ => ""
-                        };
-                        Console.WriteLine($"{prefix}{output.Content}");
-                    }
-                },
+                OnOutput,
                 obj =>
                 {
                     if (jsonOutput)
