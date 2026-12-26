@@ -403,9 +403,12 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
         Assert.Equal(dialog, managed.TypingPlace("block-1"));
     }
 
-    /// <summary>A card's question is open, and the program draws a dialog without a word about it.</summary>
-    [SkippableFact]
-    public async Task AKeyMeantForTheCardsPlace_DoesNotAnswerADialogThatOnlyTheScreenShows()
+    /// <summary>A card's question is open, and the program draws a dialog without a word about it. The card may be over by the time the key comes.</summary>
+    [SkippableTheory]
+    [InlineData("open")]
+    [InlineData("answered")]
+    [InlineData("ran out")]
+    public async Task AKeyMeantForTheCardsPlace_DoesNotAnswerADialogThatOnlyTheScreenShows(string card)
     {
         SkipUnlessLinux();
         using var temp = TestTempDir.Create("card");
@@ -418,14 +421,23 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
         Assert.True(server.ProcessHandlerForTests.TryGetLiveProcess(id, out var managed));
         managed.MatchPrompt = (_, tail, _) => tail?.Contains("a dialog", StringComparison.Ordinal) == true
             ? new ActivityClassifier.Verdict(ActivityClassifier.NeedsInput, "Do you want to proceed?") : ActivityClassifier.Verdict.UnknownVerdict;
-        managed.BeginUserWait("card-1", "Which one?");
-        var card = managed.TypingPlace("block-1")!;
+        var wait = managed.BeginUserWait("card-1", "Which one?");
+        var place = managed.TypingPlace("block-1")!;
 
         // The card alone keeps nothing back.
-        Assert.Equal(1, TypedOf(await TypeAsync(window, id, "1", 1, place: card)).GetProperty("through").GetInt64());
+        Assert.Equal(1, TypedOf(await TypeAsync(window, id, "1", 1, place: place)).GetProperty("through").GetInt64());
         await File.WriteAllTextAsync(shown, "");
         await UntilPrintedAsync(window, id, "a dialog");
-        Assert.Equal("typed-elsewhere", CodeOf(await TypeAsync(window, id, "1", 2, place: card)));
+        // Read once the dialog has stood for a moment.
+        managed.CurrentActivity(DateTime.UtcNow.AddSeconds(5));
+        if (card == "answered") managed.SettleUserWait("card-1");
+        if (card == "ran out") managed.EndUserWait(wait, answered: false, DateTime.UtcNow.AddSeconds(-10));
+        Assert.Equal(ActivityClassifier.NeedsInput, managed.HandedState);
+        Assert.Equal("typed-elsewhere", CodeOf(await TypeAsync(window, id, "1", 2, place: place)));
+
+        managed.CurrentActivity(DateTime.UtcNow.AddSeconds(5));
+        Assert.Equal(ActivityClassifier.NeedsInput, managed.HandedState);
+        if (card != "open") Assert.NotEqual(place, managed.TypingPlace("block-1"));
     }
 
     /// <summary>The dialog is known before its hook arrives: that hook says nothing new.</summary>
