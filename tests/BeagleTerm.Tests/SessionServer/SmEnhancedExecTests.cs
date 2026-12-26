@@ -228,7 +228,7 @@ public sealed class SmEnhancedExecTests : IAsyncLifetime
         foreach (var manager in _managers.Values) manager.Dispose();
         await _client.DisposeAsync();
         foreach (var file in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
-        Directory.Delete(_root, recursive: true);
+        TestTemp.TryDelete(_root); // Windows: a program the test ran can hold its folder a moment longer
     }
 
     /// <summary>The wire, readable while an execution still writes to it.</summary>
