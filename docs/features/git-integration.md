@@ -210,7 +210,7 @@ puts back a file of yours itself.
   git's own message. Your changes in other files stay as they are.
 - git would bring back a file you deleted without committing that, so Apply stops there too. It also stops when a submodule
   would go, because git can delete that folder with your work in it. A submodule's own folder is never changed: when the new version has another commit of it, Apply names
-  it, and `git submodule update` brings it there.
+  it and leaves its folder on the earlier one. Before you update it, look there for commits and ignored files of your own.
 - If git moves the branch but cannot write a file, for example without permission, the file is named, with git's message.
 - If git is killed halfway, for example by a power cut, your branch and your commits are safe, but the folder can hold
   files of both versions. The preview then names those files and the restore point, and shows the git commands that help.

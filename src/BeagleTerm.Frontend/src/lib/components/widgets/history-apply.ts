@@ -84,7 +84,7 @@ export function applyRefusalText(refusal: string): string {
 /** What became of the user's own work. */
 export function yoursText(done: Applied): string {
   const lost = done.leftOut === null ? '' : `Something was committed at that very moment, and it is not on ${done.branch} now. To get it back: git cherry-pick ${done.before.slice(0, 10)}..${done.leftOut.slice(0, 10)}`;
-  const wrong = done.notWritten.length === 0 ? '' : `But these files are not as the new version has them: ${done.notWritten.join(', ')}. Look at them before you commit; for a submodule, git submodule update helps.${done.message ? ` git said: ${done.message}` : ''}`;
+  const wrong = done.notWritten.length === 0 ? '' : `But these files are not as the new version has them: ${done.notWritten.join(', ')}. Look at them before you commit. The folder of a submodule still has its earlier commit.${done.message ? ` git said: ${done.message}` : ''}`;
   return [wrong, lost].filter(Boolean).join(' ') || 'Your uncommitted changes are as you left them.';
 }
 

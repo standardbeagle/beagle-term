@@ -325,6 +325,9 @@ public sealed class GitHistoryApplyService : GitServiceBase
 
     private static string? FileAt(string top, string path)
     {
+        // Through a folder that is a link it is another file.
+        for (var slash = path.IndexOf('/'); slash > 0; slash = path.IndexOf('/', slash + 1))
+            if (new DirectoryInfo(Path.Combine(top, path[..slash])).LinkTarget is not null) return null;
         var file = new FileInfo(Path.Combine(top, path));
         return file.LinkTarget is { } target ? "-> " + target : file.Exists ? $"{file.Length} {file.LastWriteTimeUtc.Ticks}" : null;
     }
@@ -340,47 +343,59 @@ public sealed class GitHistoryApplyService : GitServiceBase
     }
 
     /// <summary>
-    /// One that was cut off on the branch this folder is on, for as long as its files are not as the branch has them, or the
-    /// stash that the user was told to make is there.
+    /// One that was cut off on the branch this folder is on, for as long as its files are not as the branch has them; after
+    /// that the stash the user was told to make, for as long as it is there.
     /// </summary>
-    /// <remarks>After that the same files edited later are the user's own work.</remarks>
+    /// <remarks>Once the files are in order the first part is over: the same files edited later are the user's own work.</remarks>
     public async Task<HistoryUnfinished?> UnfinishedAsync(string cwd, CancellationToken ct = default)
     {
-        if (!WorksHere) return null;
+        if (!WorksHere || await _preview.BranchHere(cwd, ct).ConfigureAwait(false) is not { } name) return null;
         cwd = await TopOf(cwd, ct).ConfigureAwait(false);
+        var stashes = await Stashes(cwd, ct).ConfigureAwait(false);
         var refs = await RunGitAsync(["for-each-ref", "--format=%(objectname) %(refname)", ApplyingRefs], cwd, ct).ConfigureAwait(false);
         foreach (var left in refs.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Reverse())
         {
             if (left.Split(' ', 2) is not [var to, var applying]) continue;
             var id = applying[ApplyingRefs.Length..];
-            if (Running.ContainsKey(id) || await _preview.BranchHere(cwd, ct).ConfigureAwait(false) is not { } name) continue;
             var restore = $"{RestoreRefs}{id}/heads/{name}";
-            if (await RefAt(cwd, restore, ct).ConfigureAwait(false) is not { } from
+            if (Running.ContainsKey(id)
+                || await RefAt(cwd, restore, ct).ConfigureAwait(false) is not { } from
                 || await RefAt(cwd, "refs/heads/" + name, ct).ConfigureAwait(false) is not { } now) continue;
-
-            var stashName = "beagle-" + id;
-            var stash = await StashCalled(cwd, stashName, ct).ConfigureAwait(false);
-            string[] files = [];
-            var moved = !await Contains(cwd, now, from, ct).ConfigureAwait(false) || await Moved(cwd, now, from, to, ct).ConfigureAwait(false);
-            if (!moved)
+            if (await Contains(cwd, now, from, ct).ConfigureAwait(false) && !await Moved(cwd, now, from, to, ct).ConfigureAwait(false))
             {
                 // From where the branch is now: what the user has committed since is in order.
                 if (await Differ(cwd, now, to, ct).ConfigureAwait(false) is not { Count: > 0 } differ
                     || await Uncommitted(cwd, differ, ct).ConfigureAwait(false) is not { } changed) continue;
                 // A file that only the new version has is no tracked one here, and can be ignored.
-                files = [.. changed.Select(c => c[3..]).Union(differ.Where(d => d.Old == Nothing && FileAt(cwd, d.Path) is not null).Select(d => d.Path))];
+                string[] files = [.. changed.Select(c => c[3..]).Union(differ.Where(d => d.Old == Nothing && FileAt(cwd, d.Path) is not null).Select(d => d.Path))];
+                if (files.Length > 0)
+                    return new HistoryUnfinished(name, restore, files.Length, [.. files.Take(MaxNamed)], StashPrefix + id, stashes.GetValueOrDefault(id));
             }
-            if (files.Length > 0 || stash is not null)
-                return new HistoryUnfinished(name, restore, files.Length, [.. files.Take(MaxNamed)], stashName, stash);
             // Not the restore point: another session server can be at work on this one.
-            if (!moved) await Refs(cwd, ct, $"delete {applying} {to}").ConfigureAwait(false);
+            await Refs(cwd, ct, $"delete {applying} {to}").ConfigureAwait(false);
+        }
+        foreach (var (id, stash) in stashes)
+        {
+            var restore = $"{RestoreRefs}{id}/heads/{name}";
+            if (await RefAt(cwd, restore, ct).ConfigureAwait(false) is not null)
+                return new HistoryUnfinished(name, restore, 0, [], StashPrefix + id, stash);
         }
         return null;
     }
 
-    private async Task<string?> StashCalled(string cwd, string name, CancellationToken ct) =>
-        (await RunGitAsync(["stash", "list", "--format=%H %gs"], cwd, ct).ConfigureAwait(false)).Stdout
-            .Split('\n').FirstOrDefault(l => l.EndsWith(": " + name, StringComparison.Ordinal))?.Split(' ')[0];
+    private const string StashPrefix = "beagle-";
+
+    /// <summary>The stashes named after a restore point: its id, and the commit of the newest one.</summary>
+    private async Task<Dictionary<string, string>> Stashes(string cwd, CancellationToken ct)
+    {
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        var list = await RunGitAsync(["stash", "list", "--format=%H %gs"], cwd, ct).ConfigureAwait(false);
+        foreach (var line in list.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            if (line[(line.LastIndexOf(' ') + 1)..] is var called && called.StartsWith(StashPrefix, StringComparison.Ordinal)
+                && MadeAt(called[StashPrefix.Length..]) is not null)
+                found.TryAdd(called[StashPrefix.Length..], line.Split(' ')[0]);
+        return found;
+    }
 
     /// <summary>The top folder of the worktree. A folder further down can be one that the new version does not have.</summary>
     private async Task<string> TopOf(string cwd, CancellationToken ct) =>

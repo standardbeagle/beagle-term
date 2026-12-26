@@ -283,6 +283,33 @@ public sealed class GitHistoryApplyServiceTests
 
         Assert.Equal(HistoryApplyRefusal.StoppedHalfway, applied.Refusal);
         Assert.Equal(["sub"], (await Service().UnfinishedAsync(repo.Path))!.Files);
+        repo.Git("restore", "--staged", "sub");
+        Assert.Null(await Service().UnfinishedAsync(repo.Path));
+    }
+
+    [SkippableFact]
+    public async Task AFolderThatBecomesALink_IsNoFileLeftBehind()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a link there needs a privilege");
+        using var repo = Feature();
+        var (d, e) = (Path.Combine(repo.Path, "d"), Path.Combine(repo.Path, "e"));
+        Directory.CreateDirectory(e);
+        repo.Commit("d", ("e/f.txt", "f\n"));
+        File.CreateSymbolicLink(d, "e");
+        repo.Git("add", "d");
+        repo.Git("commit", "-q", "-m", "e");
+        // The branch as it is now has a folder; the restore point to go back to has the link.
+        const string linked = "refs/beagle/restore/20260101T000000000Z-0a0a0a0a/heads/feature";
+        repo.Git("update-ref", linked, "HEAD");
+        repo.Git("rm", "-q", "d");
+        Directory.CreateDirectory(d);
+        repo.Commit("f", ("d/f.txt", "f\n"));
+
+        var back = await Service().GoBackAsync(repo.Path, linked, repo.Git("rev-parse", "HEAD"));
+
+        Assert.Null(back.Refusal);
+        Assert.Equal("e", new FileInfo(d).LinkTarget);
+        Assert.Empty(back.NotWritten);
     }
 
     [SkippableFact]
@@ -387,6 +414,9 @@ public sealed class GitHistoryApplyServiceTests
         Assert.Equal("", repo.Git("status", "--porcelain"));
         var aside = await Service().UnfinishedAsync(repo.Path);
         Assert.Equal((0, repo.Git("rev-parse", "stash")), (aside!.FileCount, aside.Stash));
+        repo.Write("shared.txt", "edited since\n");
+        Assert.Equal(0, (await Service().UnfinishedAsync(repo.Path))!.FileCount);
+        repo.Git("restore", "shared.txt");
         Assert.Null((await Apply(repo, "a b c")).Refusal);
 
         // Still shown after that, when it is needed, and with another stash on top.
