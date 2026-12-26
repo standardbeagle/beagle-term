@@ -147,7 +147,7 @@ public sealed class WebHostHttpTests : IAsyncLifetime
     [Fact]
     public async Task TheEmptyPageOfAProgramsPage_HasAPolicyOfItsOwn_AndNothingElseHas()
     {
-        const string App = "Content-Security-Policy: default-src 'self'\r\n", Own = "Content-Security-Policy: sandbox allow-scripts; default-src 'none';";
+        const string App = "Content-Security-Policy: default-src 'self'; img-src 'self' data:\r\n", Own = "Content-Security-Policy: sandbox allow-scripts; default-src 'none';";
         Assert.Contains(App, (await SendAsync("GET", "/frame.html", Name)).Head + "\r\n"); // not in this package
         File.WriteAllText(Path.Combine(_dir, "wwwroot", "frame.html"), "<html>empty</html>");
 
