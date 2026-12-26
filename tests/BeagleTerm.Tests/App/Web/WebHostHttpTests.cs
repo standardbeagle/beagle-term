@@ -205,6 +205,37 @@ public sealed class WebHostHttpTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task TheEmptyPageOfAProgramsPage_HasAPolicyOfItsOwn_AndNothingElseHas()
+    {
+        const string App = "Content-Security-Policy: default-src 'self'; img-src 'self' data:\r\n", Own = "Content-Security-Policy: sandbox allow-scripts; default-src 'none';";
+        Assert.Contains(App, (await SendAsync("GET", "/frame.html", Name)).Head + "\r\n"); // not in this package
+        File.WriteAllText(Path.Combine(_dir, "wwwroot", "frame.html"), "<html>empty</html>");
+
+        var page = await SendAsync("GET", "/frame.html", Name);
+        Assert.Equal(200, page.Status);
+        Assert.Contains(Own, page.Head);
+        Assert.Contains("frame-ancestors 'self'", page.Head);
+        Assert.Contains("X-Frame-Options: SAMEORIGIN", page.Head);
+        Assert.DoesNotContain("allow-same-origin", page.Head);
+        Assert.DoesNotContain("Set-Cookie", page.Head);
+        Assert.Single(page.Head.Split("\r\n"), l => l.StartsWith("Content-Security-Policy:", StringComparison.OrdinalIgnoreCase));
+
+        foreach (var (path, host) in new[] { ("/index.html", Name), ("/frame.html/", Name), ("/frame.html", "evil.example"), ("/FRAME.html", Name) })
+        {
+            var other = await SendAsync("GET", path, host);
+            Assert.DoesNotContain("allow-scripts", other.Head);
+            Assert.Contains("X-Frame-Options: DENY", other.Head);
+        }
+
+        foreach (var spelling in new[] { "//frame.html", "/x/..%2fframe.html", "/%2fframe.html", "/FRAME.html" })
+        {
+            var other = await SendAsync("GET", spelling, Name);
+            Assert.NotEqual(200, other.Status);
+            Assert.DoesNotContain("empty", other.Body);
+        }
+    }
+
+    [Fact]
     public async Task AWebSocketWithoutASession_GetsA401_AndAForeignOrigin_A403()
     {
         string[] upgrade = ["Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="];

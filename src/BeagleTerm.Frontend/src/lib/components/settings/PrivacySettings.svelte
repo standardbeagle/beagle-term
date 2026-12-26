@@ -10,6 +10,7 @@
   import SettingRow from './kit/SettingRow.svelte';
   import Segmented from './kit/Segmented.svelte';
   import Switch from './kit/Switch.svelte';
+  import SavedScreensSetting from './SavedScreensSetting.svelte';
 
   const choices: { value: ClipboardPolicy; label: string; description: string }[] = [
     { value: 'allow', label: 'Allow', description: 'Answer without asking' },
@@ -98,6 +99,8 @@
     {/snippet}
   </SettingRow>
 </SettingGroup>
+
+<SavedScreensSetting />
 
 {#snippet statsDesc()}
   A small summary once a day: counts and ranges, never what you type or see. See

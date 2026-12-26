@@ -1,8 +1,8 @@
 /**
  * One swipe gesture for panels that page: left for the next one, right for the previous, up for the
  * panel's own "away" (a notice: dismiss; a question: skip — never an answer). The phone's Needs you
- * list uses it (`mobile/components/InboxSection.svelte`), and so does the agent detail carousel
- * (`AgentCarousel.svelte`: left / right between cards, up dismisses a notice).
+ * list uses it (`mobile/components/InboxSection.svelte`), and so do an agent's pinned notes
+ * (`AgentCarousel.svelte`: left / right between cards).
  *
  * Pointer Events, touch and pen only (a mouse drag is text selection). Intent is read once the finger
  * has moved past a slop: mostly sideways is ours, mostly vertical is the page's scroll — the node
@@ -70,8 +70,8 @@ export function classifySwipe(r: SwipeRelease): SwipeDirection | null {
   return null;
 }
 
-/** Where a swipe must never start: a control keeps its own tap, a text field its own drag. */
-export const SWIPE_IGNORE = 'button, a, input, textarea, select, label, [role="radio"], [role="checkbox"], [contenteditable="true"]';
+/** Where a swipe must never start: a control keeps its own tap, a text field its own drag, and what is open over the screen (a page being read) scrolls by itself. */
+export const SWIPE_IGNORE = 'button, a, input, textarea, select, label, [role="radio"], [role="checkbox"], [contenteditable="true"], [popover]';
 
 export interface SwipePanelOptions {
   enabled: boolean;

@@ -2,7 +2,7 @@
  * The questions waiting on the user, from every source, in one list: the highest-priority class of
  * everything the window tells the user. A question outranks any status or notice, stays until it is
  * answered (never auto-dismissed, never only in a list), and the window says how many there are
- * across every terminal and host (`QuestionsPill`, `QuestionQueueDialog`).
+ * across every terminal and host (`QuestionsPill`, `NoticeColumn`).
  *
  * Pure: the store (`questions.svelte.ts`) hands it what the posts, surfaces and Inbox stores hold.
  * This is what the WINDOW sees asking; which of it counts is its daemon's list (`needs-you-list.ts`).
@@ -160,9 +160,4 @@ export function questionsFrom(src: QuestionSources): QuestionItem[] {
   }
 
   return out.sort((a, b) => a.since - b.since || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-}
-
-/** "3 questions" — the pill's words. */
-export function questionCountText(n: number): string {
-  return `${n} ${n === 1 ? 'question' : 'questions'}`;
 }

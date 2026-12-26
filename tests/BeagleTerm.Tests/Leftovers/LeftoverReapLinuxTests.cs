@@ -34,7 +34,20 @@ public class LeftoverReapLinuxTests
         using var agent = Process.Start(psi)!;
         var line = await agent.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
         await agent.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
-        return int.Parse(line!.Trim());
+        var pid = int.Parse(line!.Trim());
+        await UntilItIsTheTailAsync(pid);
+        return pid;
+    }
+
+    /// <summary>
+    /// Bash names the pid when it forks. Until that child has become <c>tail</c>, <c>/proc</c> still shows bash's own first
+    /// environment, without the exports: a look at that moment rightly finds nothing of ours, and the next one finds it.
+    /// </summary>
+    private static async Task UntilItIsTheTailAsync(int pid)
+    {
+        using var bound = TestTimeouts.HangToken();
+        while (await File.ReadAllTextAsync($"/proc/{pid}/cmdline", bound.Token) != "tail\0-f\0/dev/null\0")
+            await Task.Delay(10, bound.Token);
     }
 
     /// <summary>

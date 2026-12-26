@@ -85,6 +85,7 @@ public sealed class AgentStartGateTests
     [InlineData("goal:take")]
     [InlineData("goal:refuse")]
     [InlineData("goal:merge")]
+    [InlineData("piece:correct")]
     public void NoDeviceChangesAGoal(string type)
     {
         Assert.NotNull(DeviceGate.Refuse([.. DeviceGate.Scopes.Keys], type, P(new { hostKey = "local", id = "g1", revision = 1 })));

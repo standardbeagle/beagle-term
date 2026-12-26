@@ -105,7 +105,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
     ];
 
     /// <summary>
@@ -532,6 +532,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         // One answer path: the surface handler and the post handler share one delivery over one post store.
         _noticeHandler.UseDelivery(_surfaceHandler.UsePosts(_noticeHandler.Store));
+        _noticeHandler.Pages = _surfaceHandler.Pages;
         // A terminal, or an /acp chat while it runs (AgentChatCallers): a question either posted is still waiting on it.
         _noticeHandler.Delivery.IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _) || AgentChatCallers.IsLive(pid);
         _noticeHandler.SurfacePostsRemoved = _surfaceHandler.ArchiveRemoved;
@@ -1116,7 +1117,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             // Not terminals, cut off all the same: PowerShell commands still running, and agent chats.
             () => [.. _smHandler.RunningWork(), .. _acpHandler.LiveChats()],
             // What a live upgrade would hand over: the plan waits for nothing that keeps running (LiveUpgradeReadiness).
-            ReadinessForLiveUpgrade, _hostNotices.Shutdown), ledger: ledger);
+            ReadinessForLiveUpgrade, _hostNotices.Shutdown, () => KeepWhatIsCutOff()), ledger: ledger);
         // A plan lives only in its daemon's memory: a shutdown notice an earlier daemon left behind is about one that is over.
         _hostNotices.ClearStale();
         _shutdownHandler = new Shutdown.ShutdownRpcHandler(_shutdown);
@@ -1831,6 +1832,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             catch (Exception ex) { ServerLog.Log($"signal: ledger not recorded: {ex.GetType().Name}"); }
         }
         SaveState();
+        // Last: it is the largest, and the sender may not wait.
+        KeepWhatIsCutOff();
     }
 
     /// <summary>
@@ -2196,6 +2199,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         SaveState();
         // Whatever is still running is cut off by this stop: recorded so the next daemon brings it back.
         _shutdown.RecordAtFinalStop();
+        // After what a stop must save, and after the answer: the caller waits only so long for that.
+        KeepWhatIsCutOff();
 
         var notification = JsonRpcProtocol.SerializeNotification("server.shuttingDown", new
         {
@@ -3026,6 +3031,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         // Save state for crash recovery before tearing down
         RunDisposeStep("save-state", SaveState);
+        RunDisposeStep("screens", () => KeepWhatIsCutOff());
 
         // Dispose all sessions (kills PTY processes)
         RunDisposeStep("sessions", _sessionHandler.DisposeAll);

@@ -62,6 +62,8 @@ type fleetMachineView struct {
 	FromPeer *fleetCost `json:"fromPeer"`
 	// The filesystem holding its home, with the daemon's level; absent when it could not be read (unknown).
 	Volumes []fleetVolumeView `json:"volumes"`
+	// The inventory says its disk is not to be read.
+	DiskNotMeasured bool `json:"diskNotMeasured"`
 	// The daemon's verdicts on it (a "disk" alert under the floor); absent when none.
 	Alerts []fleetAlertView `json:"alerts"`
 }
@@ -208,11 +210,14 @@ func worstVolume(m fleetMachineView) (fleetVolumeView, bool) {
 	return v, true
 }
 
-// diskCell is a machine's free disk for a table, with the daemon's level when it is not ok, or "unknown" when the
-// daemon could not read it - never a blank that reads as fine.
+// diskCell is a machine's free disk for a table, with the daemon's level when it is not ok, "not measured" when the
+// inventory says not to read it, or "unknown" when the daemon could not - never a blank that reads as fine.
 func diskCell(m fleetMachineView) string {
 	v, ok := worstVolume(m)
 	if !ok {
+		if m.DiskNotMeasured {
+			return "not measured"
+		}
 		return "unknown"
 	}
 	cell := mbText(v.FreeMb) + " free"

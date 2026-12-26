@@ -25,7 +25,7 @@ const shot = (page: Page, name: string) => page.screenshot({ path: path.join(sho
 const fileTree = (page: Page) => page.locator(`${active}.filetree`);
 const rowByName = (page: Page, name: string) =>
   page.locator(`${active}.filetree .node`, { has: page.locator('.name', { hasText: new RegExp(`^${escapeRe(name)}$`) }) });
-const queue = (page: Page) => page.getByTestId('question-queue');
+const queue = (page: Page) => page.getByTestId('notice-column');
 const newAgentItem = (page: Page) => page.locator('[data-testid="ui-action-item"]', { hasText: /^\s*New agent here/ });
 
 function escapeRe(s: string): string {

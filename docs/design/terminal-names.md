@@ -60,7 +60,8 @@ facts the daemon already holds; output is `{name, nameSource, commandLine}`:
 3. **agent** — `<agent> · <project>` (`Claude Code · beagle-term`); the folder label when it is in no
    project; the agent alone when neither is known.
 4. **command** — a shortened command: the program's name and its arguments, cut at 48 characters.
-5. **shell** — the shell's name (`bash`, `PowerShell`).
+5. **shell** — the shell's name (`bash`, `PowerShell`), also for a PowerShell that ran a command and stays open (`-NoExit`) or runs an
+   encoded one.
 
 `commandLine` (the raw command and arguments) travels beside it as secondary detail; no surface leads
 with it when `nameSource` is anything but `command`.

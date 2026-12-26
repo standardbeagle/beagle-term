@@ -389,6 +389,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     // The add-ons this host's addons.kdl declares (docs/features/addons.md): after a live upgrade's terminals are taken,
     // so one still running is taken back rather than started a second time.
     server.StartAddons();
+    server.SayWhenTerminalsWontSurvive();
     server.ReportReplacedDesktops(recovered);
     server.KeepDesktopCopies(DesktopStoreStart.DefaultPath);
 
@@ -693,10 +694,12 @@ static async Task<int> RunLocalAsync(string[] args)
     // The add-ons this host's addons.kdl declares (docs/features/addons.md): after a live upgrade's terminals are taken,
     // so one still running is taken back rather than started a second time.
     server.StartAddons();
+    server.SayWhenTerminalsWontSurvive();
     if (port == 0)
     {
         server.ReportReplacedDesktops(recovered);
         server.KeepDesktopCopies(DesktopStoreStart.DefaultPath);
+        server.ReportDataFolderPlace(DesktopStoreStart.DefaultPath);
     }
 
     Console.Error.WriteLine(
@@ -1002,6 +1005,7 @@ static void WarmPowerShellInBackground(bool runspaceHosts = false)
             // probe keeps running past this and applies its answer whenever it lands.
             shellEnvironment.Wait(TimeSpan.FromSeconds(15));
 
+            BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher.PruneFormerCopies();
             if (runspaceHosts && BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher.Current is { } launcher)
             {
                 // Sessions run in host processes: what is worth paying ahead here is the copy they

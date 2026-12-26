@@ -12,10 +12,11 @@ import { processActivity } from './process-activity.svelte';
 import { processMessages } from './process-messages.svelte';
 import { projectSummaryStore } from './project-summary.svelte';
 import { surfaces, type Surface } from './surfaces.svelte';
-import { interviewPopup, surfaceWaits } from './interview-popup.svelte';
-import { noticeColumn } from './notice-column.svelte';
+import { surfaceWaits } from './interview-popup.svelte';
+import { noticeColumn, surfaceItemKey } from './notice-column.svelte';
+import { isTakenOut } from './pane-tab-peel';
 import { anyNew, askingPostsOf } from '$lib/utils/post-placement';
-import { openPostInColumn, surfaceRoute } from '$lib/utils/post-open';
+import { openSurfaceInPanel, openPostInColumn, surfaceRoute } from '$lib/utils/post-open';
 import { unreadWords } from '$lib/utils/unread-messages';
 
 /** The daemon process ids one desktop process stands for: its own terminal, and the live ones inside its transcript. */
@@ -47,18 +48,19 @@ export function asksWaiting(process: Pick<DesktopProcess, 'id' | 'daemonProcessI
  * looked like the way to it changed nothing.
  *
  * The oldest question of these terminals (daemon process ids) opens; one of theirs that is open already stays. The
- * keyboard goes where the press sent it, so nothing typed for the terminal lands in the question.
+ * keyboard goes where the press sent it, so nothing typed for the terminal lands in the question. One the user has in a pane of its
+ * own stays there: going to it would lead away from the terminal that was pressed.
  */
 export function revealAskOf(owners: readonly string[]): void {
   const asking = askingPostsOf(posts.all, owners);
   if (asking.length > 0) {
-    const desktopId = desktopStore.activeDesktopId;
-    if (!asking.some((p) => noticeColumn.isShown(desktopId, p))) void openPostInColumn(asking[0], { focus: false });
+    const next = asking.find((p) => !isTakenOut(p));
+    if (next && !asking.some((p) => noticeColumn.isShown(p))) openPostInColumn(next, { focus: false });
     return;
   }
-  // A host from before posts: its question is a surface, answered in its popup.
-  const old = surfaces.all.find((s) => owners.includes(s.ownerProcessId) && surfaceWaits(s) && surfaceRoute(s) !== 'post');
-  if (old) interviewPopup.open(old);
+  // A host from before posts: its question is a surface.
+  const old = surfaces.all.find((s) => owners.includes(s.ownerProcessId) && surfaceWaits(s) && surfaceRoute(s) !== 'post' && !isTakenOut(surfaceItemKey(s)));
+  if (old) openSurfaceInPanel(old, { focus: false });
 }
 
 /** A terminal's own CPU and memory from its project's summary (the daemon measured its process tree). */

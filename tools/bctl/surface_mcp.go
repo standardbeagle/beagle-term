@@ -53,12 +53,25 @@ func surfaceCall(s *mcpServer, a map[string]any, method string, params map[strin
 	return s.withClient(a, func(c *Client) (string, error) {
 		f := followReplace(c, func() (*Client, error) { return s.dial(strArg(a, "host")) })
 		defer f.Close()
-		r, err := f.Call(method, params)
+		r, err := callWithPage(f, method, params)
 		if err != nil {
 			return "", errors.New(msgRefusalText(err))
 		}
 		return withTerminalNote(params, r), nil
 	})
+}
+
+// surfacePage puts the page html_file names into params, which are then a frame's.
+func surfacePage(a, params map[string]any) (note string, err error) {
+	file := strArg(a, "html_file")
+	if file == "" {
+		return "", nil
+	}
+	if k, _ := params["kind"].(string); k != "" && k != "frame" && k != "markdown" {
+		return "", fmt.Errorf("html_file is a page: kind frame, not %s", k)
+	}
+	params["kind"] = "frame"
+	return pageFromFile(params, file)
 }
 
 // defaultAskActions are the buttons surface_ask shows when the agent names none.
@@ -78,11 +91,11 @@ const (
 )
 
 // withOwnWords ends a question with an open text field: a text to read becomes a form of that one field, a form gets it
-// after its own unless its last one is open already. The other kinds have no fields to add it to.
+// after its own unless its last one is open already, and a page gets it under it. The other kinds have no fields to add it to.
 func withOwnWords(params map[string]any) {
 	data, _ := params["data"].(map[string]any)
 	kind, _ := params["kind"].(string)
-	if data == nil || (kind != "markdown" && kind != "form") {
+	if data == nil || (kind != "markdown" && kind != "form" && kind != "frame") {
 		return
 	}
 	actions, _ := params["actions"].([]any)
@@ -109,7 +122,10 @@ func withOwnWords(params map[string]any) {
 		}
 		form["fields"] = append(append([]any{}, old...),
 			map[string]any{"name": ownWords, "label": "In your own words (optional)", "type": "textarea"})
-		params["kind"], params["data"] = "form", form
+		if kind != "frame" { // a page keeps its kind; the window draws the field under it
+			params["kind"] = "form"
+		}
+		params["data"] = form
 	}
 	if len(actions) >= maxSurfaceActions {
 		return // the field still goes with whichever of them is pressed
@@ -139,10 +155,13 @@ func postedSurfaceMCPTools() []mcpTool {
 			"chart: {type: line|area|bar|scatter|pie, x?:{label}, y?:{label}, series:[{name, points:[[x,y],…]}]}. " +
 			"form: {fields:[{name, label, type: text|textarea|select|checkbox|number, options?, value?}], markdown?}. " +
 			"list: {items:[{id, label, detail?, badge?}]}. progress: {value, max?, label?}. " +
-			"frame: {html} — a full HTML page in a sandboxed iframe (no network; inline script and style only). " +
+			"frame: {html} — a full HTML page in a sandboxed iframe (no network; inline script and style only); give a page you have " +
+			"as a file with html_file instead. " +
 			"From the page, window.beagle.action(id, values) raises an event back to you and " +
 			"window.beagle.onData(fn) receives the latest data on every surface_update.",
 	}
+	htmlFileProp := str("A path to an HTML file on this host, shown as the page (kind frame): a report or design with its pictures, up to " +
+		"16 MB. Relative <img> files are put into it; scripts and styles must be inline. Never open such a page in the viewer or a browser.")
 	keepProp := str("Why this page must stay after its answer (shown to the user). Leave it out: an answered page closes itself.")
 	return []mcpTool{
 		{
@@ -151,7 +170,8 @@ func postedSurfaceMCPTools() []mcpTool {
 				"test results, a report or a dashboard: a plan or summary (markdown), a " +
 				"table, a chart, a form, a list, a progress bar, or a full HTML page (frame). Posting the same id again " +
 				"replaces it in place. placement: panel (beside the terminal, the default), pinned (a strip at the top " +
-				"that never scrolls away), overlay, inline. Add actions to ask the user something, then call " +
+				"that never scrolls away), inline; overlay is the panel too. A report or design page you wrote as an HTML file goes here with html_file, " +
+				"never to ui viewer or browser. Add actions to ask the user something, then call " +
 				"surface_wait_event — or use surface_ask to do both at once. Once answered it closes itself; the answer stays in the history. Kinds: " + surfaceKinds + ".",
 			InputSchema: schema(map[string]map[string]any{
 				"id":        str("Your stable id for this surface (letters, digits, - _ . :; up to 64)."),
@@ -160,10 +180,11 @@ func postedSurfaceMCPTools() []mcpTool {
 				"placement": {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
 				"terminal":  str(aboutTerminal),
 				"data":      dataProp,
+				"html_file": htmlFileProp,
 				"actions":   actionsProp,
 				"keep":      keepProp,
 				"as":        asProp,
-			}, "id", "kind", "data"),
+			}, "id"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				self := strArg(a, "as")
 				id, err := requireStr(a, "id")
@@ -174,7 +195,15 @@ func postedSurfaceMCPTools() []mcpTool {
 				if err := surfaceParams(a, params); err != nil {
 					return "", err
 				}
-				return surfaceCall(s, a, "surface.post", params)
+				note, err := surfacePage(a, params)
+				if err != nil {
+					return "", err
+				}
+				if params["kind"] == nil || params["data"] == nil {
+					return "", errors.New("pass kind and data, or html_file for a page")
+				}
+				reply, err := surfaceCall(s, a, "surface.post", params)
+				return withNote(reply, note, err)
 			},
 		},
 		{
@@ -188,6 +217,7 @@ func postedSurfaceMCPTools() []mcpTool {
 				"placement": {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
 				"terminal":  str(aboutTerminal),
 				"state":     {"type": "string", "enum": []string{"fresh", "stale"}},
+				"html_file": str("A frame's new page, from a file (as for surface_post). New data without a page keeps the page, and a new page without data keeps the data."),
 				"data":      dataProp,
 				"actions":   actionsProp,
 				"keep":      keepProp,
@@ -203,8 +233,17 @@ func postedSurfaceMCPTools() []mcpTool {
 				if err := surfaceParams(a, params); err != nil {
 					return "", err
 				}
+				if params["data"] == nil && strArg(a, "html_file") != "" {
+					// A new page alone: the values the page was given stay.
+					params["keepData"] = true
+				}
+				note, err := surfacePage(a, params)
+				if err != nil {
+					return "", err
+				}
 				delete(params, "kind")
-				return surfaceCall(s, a, "surface.update", params)
+				reply, err := surfaceCall(s, a, "surface.update", params)
+				return withNote(reply, note, err)
 			},
 		},
 		{
@@ -294,7 +333,7 @@ func postedSurfaceMCPTools() []mcpTool {
 				"with actions — Approve / Request changes when you name none — and waits for the answer. Returns " +
 				"{answer: actionId | \"own-words\" | \"dismissed\" | \"timeout\", values}. It ends with a field for the user's own words: " +
 				"read values.comment with every answer; answer \"own-words\" means they wrote and pressed none of your actions. `earlier` lists answers to a previous question under this " +
-				"id that nobody had read. For a plan or document to approve, or a form " +
+				"id that nobody had read. For a plan or document to approve (a page: html_file), or a form " +
 				"to fill (kind form; the values come back by field name). One decision between options is notice_post with " +
 				"question.options; several decisions are interview_ask, one card each. " +
 				"Up to 600 seconds; on timeout the surface stays up and surface_wait_event can keep waiting.",
@@ -304,6 +343,7 @@ func postedSurfaceMCPTools() []mcpTool {
 				"markdown":     str("The body, for kind markdown (the default)."),
 				"kind":         str("markdown (default), form, table, chart, list or frame."),
 				"data":         dataProp,
+				"html_file":    htmlFileProp,
 				"actions":      actionsProp,
 				"keep":         keepProp,
 				"placement":    {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
@@ -322,10 +362,14 @@ func postedSurfaceMCPTools() []mcpTool {
 				if err := surfaceParams(a, params); err != nil {
 					return "", err
 				}
+				note, err := surfacePage(a, params)
+				if err != nil {
+					return "", err
+				}
 				if _, has := params["data"]; !has {
 					md := strArg(a, "markdown")
 					if md == "" {
-						return "", errors.New("pass markdown, or data for the kind")
+						return "", errors.New("pass markdown, html_file, or data for the kind")
 					}
 					params["data"] = map[string]any{"markdown": md}
 				}
@@ -343,10 +387,7 @@ func postedSurfaceMCPTools() []mcpTool {
 					f := followReplace(c, func() (*Client, error) { return s.dial(strArg(a, "host")) })
 					defer f.Close()
 					r, err := askSurface(f, self, id, params, wait)
-					if err != nil {
-						return "", err
-					}
-					return r, nil
+					return withNote(r, note, err)
 				})
 			},
 		},
@@ -361,7 +402,7 @@ func askSurface(c caller, self, id string, params map[string]any, waitSeconds fl
 	if err != nil {
 		return "", err
 	}
-	posted, err := c.Call("surface.post", params)
+	posted, err := callWithPage(c, "surface.post", params)
 	if err != nil {
 		return "", errors.New(msgRefusalText(err))
 	}

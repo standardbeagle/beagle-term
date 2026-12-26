@@ -253,7 +253,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         {
             try
             {
-                await bridge.SendRequestAsync(method, _window.Into(new Dictionary<string, object?> { ["subscribe"] = true }))
+                await bridge.SendRequestAsync(method, _window.Into(new Dictionary<string, object?> { ["subscribe"] = true, ["pages"] = true }))
                     .WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -312,7 +312,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         {
             _smHandler.WireHost(bridge, hostId);
             if (hostId is not null) _processHandler.WireIfNeeded(bridge);
-        });
+        }) { SavedScreens = _savedScreensOnHosts = new SavedScreensOnHosts() };
         // Desktops live on the daemon that owns them; this window relays to it. The default owner
         // is this computer's daemon, reached the way every local session is.
         if (_options.RemoteWindow)
@@ -459,6 +459,11 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
                     nameof(AddonMessageHandler)),
                 () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
+            // Settings > Privacy: whether the last lines of the terminals are saved, here and on every connected host.
+            new SavedScreensMessageHandler(_dispatcher.Sender,
+                new BridgeRequestPipeline(runtimeResolver,
+                    (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
+                    nameof(SavedScreensMessageHandler)), _savedScreensOnHosts),
             new BacklogMessageHandler(_dispatcher.Sender,
                 new BridgeRequestPipeline(runtimeResolver,
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
@@ -771,6 +776,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
 
         _remoteHosts?.Dispose();
         _phoneCourier?.Dispose();
+        _savedScreensOnHosts?.Dispose();
         _goalCarrier?.Dispose();
         _retirement.Dispose();
         _secretBroker?.Dispose();
@@ -865,6 +871,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
     private ProcessHandler _processHandler = null!;
     private ScreenHandler? _screenHandler;
     private GivenMessageHandler? _givenHandler;
+    private SavedScreensOnHosts? _savedScreensOnHosts;
 
     /// <summary>The user removed a paired device: takes back what it gave for hosts that are away. False: to be asked again.</summary>
     internal Task<bool> CancelGivenByAsync(string device, CancellationToken ct) => _givenHandler?.CancelDeviceAsync(device, ct) ?? Task.FromResult(false);

@@ -7,7 +7,7 @@ import { tick } from 'svelte';
 import { contributeLeaderGroup, type LeaderLeafSpec } from '$lib/leader/tree';
 import { askNavView, type NavView } from '$lib/stores/view-nav';
 import { notificationStore } from '$lib/stores/notifications.svelte';
-import { projectPanel, projectSummaryStore, projectWithTerminal } from '$lib/stores/project-summary.svelte';
+import { projectSummaryStore, projectWithTerminal } from '$lib/stores/project-summary.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { addWork } from '$lib/stores/add-work.svelte';
 import { planView } from '$lib/stores/plan-view.svelte';
@@ -31,7 +31,6 @@ async function inLens(view: NavView, command: string, fromSearch: boolean): Prom
   const overlay = !!from?.closest('[role="dialog"]') || from === document.body;
   // Not over a place still remembered: from Go to, over a list, the return is where that list was entered from.
   if (!inSidebar(from) && !overlay) railStore.rememberReturn(from);
-  projectPanel.close();
   if (railStore.filterOpen) railStore.closeFilter();
   railStore.showLens(view);
   await tick();
@@ -61,7 +60,6 @@ async function inProject(step: -1 | 0 | 1, command: string | null, fromSearch: b
     tell(projectSummaryStore.error ? 'The hosts could not say which projects they have' : 'No project has anything running now');
     return;
   }
-  projectPanel.close();
   // The first press opens the project the user is on; the ones after it step.
   let ask = command;
   if (shown) ask ??= step === 0 ? null : step === 1 ? 'nextProject' : 'prevProject';
@@ -81,7 +79,6 @@ const inbox = (command: string) => (s: boolean) => inLens('inbox', command, s);
 
 /** Ask the planning page that is open for one of the backlog's commands; Next days where none with the backlog is. */
 async function inBacklog(command: string, fromSearch: boolean): Promise<void> {
-  projectPanel.close();
   if (planView.page !== 'days' && planView.page !== 'project') planView.open('days');
   await tick();
   const said = await askNavView('backlog', command, { fromSearch });

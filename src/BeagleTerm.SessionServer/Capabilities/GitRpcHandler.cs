@@ -31,6 +31,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private readonly GitWorktreeOps _worktrees;
     private readonly GitHistoryPreviewService _history = new();
     private readonly GitHistoryApplyService _apply;
+    private readonly GitRestorePointService _restorePoints;
     private readonly TaskWorktreeRegistry _taskWorktrees;
     private readonly HistoryDraftStore _drafts;
     private readonly Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> _writeFile;
@@ -67,6 +68,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     {
         _drafts = drafts ?? new HistoryDraftStore(null);
         _apply = new GitHistoryApplyService(_history);
+        _restorePoints = new GitRestorePointService(_history);
         _taskWorktrees = taskWorktrees ?? new TaskWorktreeRegistry();
         _git = git;
         _worktrees = new GitWorktreeOps(git);
@@ -130,7 +132,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
         GitCapabilityMethods.WorktreeAdd, GitCapabilityMethods.WorktreeRemove,
         GitCapabilityMethods.BranchCreate, GitCapabilityMethods.BranchDelete, GitCapabilityMethods.Dag,
         GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryEdit, GitCapabilityMethods.HistoryGoTo,
-        GitCapabilityMethods.HistoryApply, GitCapabilityMethods.HistoryGoBack
+        GitCapabilityMethods.HistoryApply, GitCapabilityMethods.HistoryGoBack,
+        GitCapabilityMethods.HistoryRestorePoints, GitCapabilityMethods.HistoryForget
     ];
 
     internal static IReadOnlyList<string> ValidatedMethods { get; } = AllMethods;
@@ -218,6 +221,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.HistoryGoTo => HistoryGoTo(P<GitHistoryGoToRequest>(parameters)),
             var m when m == GitCapabilityMethods.HistoryApply => await HistoryApply(P<GitHistoryApplyRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryGoBack => await HistoryGoBack(P<GitHistoryGoBackRequest>(parameters), ct).ConfigureAwait(false),
+            var m when m == GitCapabilityMethods.HistoryRestorePoints => await RestorePoints(P<GitCwdRequest>(parameters), ct).ConfigureAwait(false),
+            var m when m == GitCapabilityMethods.HistoryForget => await ForgetRestorePoint(P<GitHistoryForgetRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.ConflictFile => await Conflict(parameters, ct),
             var m when m == GitCapabilityMethods.Merge => await Merge(parameters, ct),
             var m when m == GitCapabilityMethods.MergeAbort => await CwdBasic(parameters, _git.MergeAbort, ct),
@@ -391,6 +396,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.HistoryGoTo => P<GitHistoryGoToRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryApply => P<GitHistoryApplyRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryGoBack => P<GitHistoryGoBackRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryRestorePoints => P<GitCwdRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryForget => P<GitHistoryForgetRequest>(parameters),
             var m when m is GitCapabilityMethods.StashShow or GitCapabilityMethods.StashPop
                 or GitCapabilityMethods.StashDrop or GitCapabilityMethods.StashApply => P<GitIndexRequest>(parameters),
             var m when m == GitCapabilityMethods.StashPush => P<GitStashPushRequest>(parameters),
@@ -772,6 +779,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             case GitBranchDeleteRequest p: Required(p.Cwd, "cwd"); Required(p.Name, "name"); break;
             case GitHistoryApplyRequest p: Required(p.Cwd, "cwd"); FullHash(p.Head, "head"); FullHash(p.OntoHash, "ontoHash"); break;
             case GitHistoryGoBackRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Head, "head"); break;
+            case GitHistoryForgetRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Hash, "hash"); break;
             case GitHistoryEditRequest p: Required(p.Cwd, "cwd"); HistoryEditIsValid(p); break;
             case GitCwdRequest p: Required(p.Cwd, "cwd"); break;
         }
@@ -968,6 +976,14 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private async Task<object> HistoryGoBack(GitHistoryGoBackRequest p, CancellationToken ct) =>
         await _apply.GoBackAsync(p.Cwd, p.RestorePoint, p.Head, ct).ConfigureAwait(false);
 
+    private async Task<object> RestorePoints(GitCwdRequest p, CancellationToken ct) =>
+        await _restorePoints.ListAsync(p.Cwd, ct).ConfigureAwait(false) with { CanGoBack = _apply.WorksHere };
+
+    private async Task<object> ForgetRestorePoint(GitHistoryForgetRequest p, CancellationToken ct) =>
+        await _restorePoints.DeleteAsync(p.Cwd, p.RestorePoint, p.Hash, p.OnlyHere, ct).ConfigureAwait(false)
+            ? new { success = true }
+            : new { success = false, error = "Nothing was deleted: the restore point is gone or something about it has changed. Look at the list again." };
+
     private static object DraftReply((bool Accepted, HistoryDraft Draft) r) => new { accepted = r.Accepted, draft = r.Draft.State };
 
     private async Task<object> RebaseState(JsonElement? x,CancellationToken ct){var p=P<GitCwdRequest>(x);var s=await _git.GetRebaseState(p.Cwd,ct);return s is null?new{active=false}: (object)new{active=true,s.IsInteractive,s.CurrentStep,s.TotalSteps,s.CurrentCommit,s.OntoCommit,s.HeadName,s.CurrentSubject,s.OntoSubject,s.OntoName,done=s.Done.Select(e=>new{e.Action,e.Hash,e.Subject}).ToArray(),todo=s.Todo.Select(e=>new{e.Action,e.Hash,e.Subject}).ToArray()};}
@@ -1154,7 +1170,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
             throw new GitRequestValidationException("Child path escapes the trusted session cwd");
     }
 
-    private static string GetFinalPath(SafeFileHandle handle)
+    /// <summary>Where an open file really is, through links and drive letters; a network path as <c>\\server\share\…</c>.</summary>
+    internal static string GetFinalPath(SafeFileHandle handle)
     {
         if (OperatingSystem.IsWindows())
         {

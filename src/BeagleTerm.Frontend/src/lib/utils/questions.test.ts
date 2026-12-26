@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { questionsFrom, questionCountText, isQuestionEntry } from './questions';
+import { questionsFrom, isQuestionEntry } from './questions';
 import type { Post } from '$lib/stores/post-model';
 import type { Surface } from '$lib/stores/surfaces.svelte';
 import type { InboxEntry } from './inbox-items';
@@ -123,10 +123,5 @@ describe('questionsFrom', () => {
     expect(isQuestionEntry(entry({ key: 'n', item: { kind: 'notice', key: 'n', notice: 'older-server', hostKey: 'x' } }))).toBe(false);
     expect(isQuestionEntry(thread('t', 'dp', 'working'))).toBe(false);
     expect(isQuestionEntry(thread('t', 'dp'))).toBe(true);
-  });
-
-  it('says the count', () => {
-    expect(questionCountText(1)).toBe('1 question');
-    expect(questionCountText(3)).toBe('3 questions');
   });
 });

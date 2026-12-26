@@ -6,6 +6,7 @@
 import { windowKeyOf } from '$lib/utils/rail-projects';
 import { parseRound, type PostRound } from '$lib/utils/post-round';
 import { withLocalTimes } from '$lib/utils/time-link';
+import { parsePageRef, type PageRef } from './pages';
 
 /** The kind of client the user settled a post on, as the daemon recorded it (`ClientKinds`). */
 export type ClientKind = 'desktop' | 'web';
@@ -73,6 +74,8 @@ export interface PostSurface {
   /** Absent in a list for a closed post (`post:get` fetches it). */
   data: Record<string, unknown> | null;
   hasPage: boolean;
+  /** Its page, to fetch (`pages.ts`). */
+  page: PageRef | null;
   actions: Array<{ id: string; label: string; style: string | null; effect: { type: string; target: string | null; command: string | null } }>;
 }
 
@@ -98,7 +101,10 @@ function waitOfOldDaemon(r: Record<string, unknown>): PostWait {
  * that does not work.
  */
 export const asRead = <P extends Post>(p: P, at: string, clear = false): P =>
-  ({ ...p, readAt: p.readAt ?? at, cleared: p.cleared || clear || !(needsUser(p) || stillBroken(p)), waits: p.waits === 'new' ? 'seen' : p.waits });
+  ({
+    ...p, readAt: p.readAt ?? at, cleared: p.cleared || clear || !(needsUser(p) || stillBroken(p)), waits: p.waits === 'new' ? 'seen' : p.waits,
+    ...(clear ? { needsYou: false } : {})
+  });
 
 export interface Post {
   id: string;
@@ -120,6 +126,8 @@ export interface Post {
   summary: string | null;
   body: string | null;
   hasHtml: boolean;
+  /** Its page, to fetch (`pages.ts`); null from a host that sends it whole. */
+  page: PageRef | null;
   /** Where the host wrote the HTML page, for the viewer. */
   htmlPath: string | null;
   actions: NoticeAction[];
@@ -137,6 +145,8 @@ export interface Post {
    * question that still takes an answer.
    */
   cleared: boolean;
+  /** Counted and listed as "Needs you", the daemon's word (`PostStore.NeedsYou`); absent from a daemon from before it said so. Read {@link needsYou}. */
+  needsYou?: boolean;
   /** `said`: what came of the press, in the daemon's words, where it asked the question itself. */
   pressed: { actionId: string; at: string; said?: string } | null;
   /**
@@ -227,6 +237,7 @@ function parseSurface(v: unknown): PostSurface | null {
     placement: str(s.placement) ?? 'panel',
     data: objOf(s.data),
     hasPage: s.hasPage === true,
+    page: parsePageRef(s.page),
     actions: Array.isArray(s.actions)
       ? (s.actions as unknown[]).flatMap((a) => {
           const x = objOf(a);
@@ -262,6 +273,7 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     summary: str(r.summary),
     body: str(r.body),
     hasHtml: r.hasHtml === true,
+    page: parsePageRef(r.page),
     htmlPath: str(r.htmlPath),
     actions: Array.isArray(r.actions)
       ? (r.actions as unknown[]).flatMap((a): NoticeAction[] => {
@@ -280,6 +292,7 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     readAt: str(r.readAt),
     // A daemon from before it said so: a question that was only opened still waits, as in `waitOfOldDaemon`.
     cleared: typeof r.cleared === 'boolean' ? r.cleared : typeof r.readAt === 'string' && r.answerable !== true,
+    ...(typeof r.needsYou === 'boolean' ? { needsYou: r.needsYou } : {}),
     pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '', ...(str(pressed.said) ? { said: str(pressed.said)! } : {}) } : null,
     resolved: resolved && typeof resolved.reason === 'string'
       ? { reason: resolved.reason, at: str(resolved.at) ?? '', ...(clientKindOf(resolved.on) ? { on: clientKindOf(resolved.on)! } : {}) }
@@ -375,6 +388,21 @@ export function asksUser(p: Post): boolean {
 }
 
 /**
+ * Whether a post asks the user and can still be answered, opened or not. A message that only wants something done takes a reply
+ * too (`answerable`), and is one to read: it opens nothing by itself and is no question to skip.
+ */
+export const putsQuestion = (p: Post): boolean => p.answerable && asksUser({ ...p, readAt: null });
+
+/**
+ * Whether a post is one of the user's "Needs you" where no host's list is read (the phone). Its daemon says it, by the rule that
+ * list is made with; for one from before it did, `asksUser`.
+ */
+export const needsYou = (p: Post): boolean => !p.answerWaits && (p.needsYou ?? (asksUser(p) && !p.cleared));
+
+/** What a post's terminal says it waits for while its agent waits for the answer (`waitsForAnswerTo`): the post, by its daemon's name for it. */
+export const waitedForAs = (p: Post): string => p.title ?? p.surface?.id ?? p.summary ?? 'a notice';
+
+/**
  * Whether a post is on the default lists of notices — the rail's, the column's walk, the phone's: unread, or read and
  * still needing the user. Reading one takes it off them and deletes nothing: the rest are "Earlier".
  */
@@ -384,9 +412,8 @@ export const isCurrent = (p: Post): boolean => inQueue(p) && (p.readAt === null 
 export const asks = (p: Post): boolean => p.question !== null || p.surface !== null || p.round !== null || p.replyable;
 
 /**
- * Where the Inbox lists an unread post, from what it asks of the user: `ambient` nowhere (its queue and the
- * history only), `outcome` To review, `decide` / `blocked` Needs you. With no demand, its kind decides, as before:
- * `action` is Needs you, anything else To review.
+ * What an unread post is by its demand, else by its kind: `needs` wants something done (`decide`, `blocked`, kind `action`),
+ * `review` informs, null is ambient. Whether it is counted under "Needs you" is {@link needsYou}: only what asks the user is.
  */
 export function postSection(p: { kind: NoticeKind; demand: PostDemand | null }): 'needs' | 'review' | null {
   switch (p.demand) {

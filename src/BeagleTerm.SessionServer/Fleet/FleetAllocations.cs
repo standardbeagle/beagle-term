@@ -112,6 +112,12 @@ internal sealed partial class FleetAllocations : IDisposable
     /// </summary>
     internal static string DefaultRunHistoryPath => Path.Combine(BeagleTerm.Utilities.BeagleTermPaths.DataDirectory, "fleet-run-history.json");
 
+    /// <summary>
+    /// The user's <see cref="FleetFixer"/>, in this instance's data directory, so that no dev or E2E instance starts it; null in a test that
+    /// drives its own polls.
+    /// </summary>
+    internal string? FixerPath { get; }
+
     /// <summary>The name of this daemon's own machine in the snapshot (its inventory name once the inventory is read).</summary>
     public string LocalMachine => _localMachine;
     private volatile string _localMachine;
@@ -253,6 +259,7 @@ internal sealed partial class FleetAllocations : IDisposable
         _time = time ?? TimeProvider.System;
         Aggregates = aggregates;
         // The run history is kept on disk only by a real daemon: a test that drives its own polls passes a path or keeps it in memory.
+        FixerPath = startPolling ? Path.Combine(BeagleTerm.Utilities.BeagleTermPaths.DataDirectory, FleetFixer.FileName) : null;
         var historyPath = runHistoryPath ?? (startPolling ? DefaultRunHistoryPath : null);
         if (aggregates) Runs = new FleetRunCollector(historyPath is null ? null : new FleetRunHistoryFile(historyPath), _time) 
         {
@@ -327,7 +334,7 @@ internal sealed partial class FleetAllocations : IDisposable
             ? new FleetHostReader(uri, (u, what, pids, ct) => AskWindow is { } ask ? ask(u, what, pids, ct) : Task.FromResult<WindowRequests.Answer?>(null), _time)
             : null;
         var windowsOverSsh = spec.Reach != "local" && FleetDisk.IsWindows(spec);
-        var readDisk = _startPolling ? FleetDisk.ReaderFor(transport, spec) : null;
+        var readDisk = _startPolling && spec.ReadsDisk ? FleetDisk.ReaderFor(transport, spec) : null;
         poller = new FleetMachinePoller(transport, interval, _time)
         {
             // Free disk is read by a real daemon only: a test that drives its own polls sets its own reader.

@@ -257,6 +257,12 @@ internal sealed class WebHost : IAsyncDisposable
         var served = decision.Serves
             ? PackagedResourceServer.ResolveStaticFile(wwwroot, PageFor(path) ?? path)
             : ServedContent.Error(decision.Status, decision.Reason!);
+        // Decided by the file found, not by how it was asked for: that page is served with its own headers or not at all.
+        if (served.Status == 200 && WebRequestPolicy.IsFramePage(wwwroot, path) && path != WebRequestPolicy.FramePagePath)
+            served = ServedContent.Error(404, "Not found");
+        if (path == WebRequestPolicy.FramePagePath && served.Status == 200)
+            foreach (var (name, value) in WebRequestPolicy.FramePageHeaders)
+                response.Headers[name] = value;
         await WriteAsync(context, served, upgrade).ConfigureAwait(false);
     }
 

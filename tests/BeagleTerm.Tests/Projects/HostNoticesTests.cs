@@ -43,6 +43,130 @@ public sealed class HostNoticesTests
         => new(action, "a newer build", TimeSpan.FromSeconds(30), false, false, null, "window", untilIdle);
 
     [Fact]
+    public void TerminalsThatWontSurvive_AreSaidOnce_AndTakenBackWhenTheyDoAgain()
+    {
+        var (store, notices, _, _) = Make();
+        notices.TerminalHost("why");
+        var post = Assert.Single(Open(store, HostNotices.TerminalHostKey));
+        store.Dismiss([post.Id], null);
+        notices.TerminalHost("why"); // the next terminal
+        Assert.Empty(Open(store, HostNotices.TerminalHostKey));
+
+        notices.TerminalHost(null);
+        notices.TerminalHost("again");
+        Assert.Single(Open(store, HostNotices.TerminalHostKey));
+        // The next server starts with this one's notice still there.
+        new HostNotices(store, _time, "box").TerminalHost(null);
+        Assert.Empty(Open(store, HostNotices.TerminalHostKey));
+    }
+
+    /// <summary>
+    /// Dismissed, the same cause is not brought up by the next server, which first says that it has not looked. Another cause is,
+    /// and so is the same one after terminals did outlive the server again.
+    /// </summary>
+    [Fact]
+    public void TerminalsThatWontSurvive_Dismissed_AreNotSaidAgainByTheNextServer()
+    {
+        using var dir = TestTempDir.Create("posts");
+        (PostStore, HostNotices) Start()
+        {
+            var store = new PostStore(dir.File("posts.db"), _time);
+            return (store, new HostNotices(store, _time, "box"));
+        }
+        void Dismiss(PostStore store) => store.Dismiss([Assert.Single(Open(store, HostNotices.TerminalHostKey)).Id], null);
+
+        var (before, first) = Start();
+        first.TerminalHost("blocked");
+        Dismiss(before);
+
+        var (after, next) = Start();
+        next.TerminalHostNotLooked();
+        next.TerminalHost("blocked");
+        Assert.Empty(Open(after, HostNotices.TerminalHostKey));
+
+        next.TerminalHost("does not start");
+        Assert.Equal("does not start", Assert.Single(Open(after, HostNotices.TerminalHostKey)).Body);
+        Dismiss(after);
+        next.TerminalHost(null);
+        next.TerminalHost("does not start");
+        Assert.Single(Open(after, HostNotices.TerminalHostKey));
+
+        // Not dismissed: a server that has not looked takes it back.
+        var (last, third) = Start();
+        third.TerminalHostNotLooked();
+        Assert.Empty(Open(last, HostNotices.TerminalHostKey));
+    }
+
+    /// <summary>Another cause needs another step, so its words replace the first ones.</summary>
+    [Fact]
+    public void TerminalsThatWontSurvive_ForAnotherReason_AreSaidWithThatOne()
+    {
+        var (store, notices, _, _) = Make();
+        notices.TerminalHost("does not start");
+        notices.TerminalHost("blocked");
+        Assert.Equal("blocked", Assert.Single(Open(store, HostNotices.TerminalHostKey)).Body);
+    }
+
+    [Fact]
+    public void ANoticeThatCouldNotBeWritten_IsWrittenWithTheNextReport()
+    {
+        var (store, notices, _, _) = Make();
+        var (full, written) = (true, 0);
+        store.Changed += _ => { if (full) throw new IOException("disk full"); written++; };
+        notices.TerminalHost("why");
+        full = false;
+        notices.TerminalHost("why");
+        notices.TerminalHost("why");
+        Assert.Equal(1, written);
+    }
+
+    [Fact]
+    public void DataOnAShare_IsSaidOncePerFolder_AndTakenBackWhenItMoves()
+    {
+        var (store, notices, _, _) = Make();
+        void Say(string? share, string folder) => notices.DataOnShare(share, folder, @"C:\local\data", "set it so");
+
+        Say(@"\\files\home", @"H:\bt");
+        var post = Assert.Single(Open(store, HostNotices.DataOnShareKey));
+        Assert.Contains(@"H:\bt, on the network share \\files\home", post.Body);
+        Assert.Contains(@"copy the folder to C:\local\data. Then set it so", post.Body);
+
+        // Dismissed: the same folder is not brought up again, another one is.
+        store.Dismiss([post.Id], null, reason: "user");
+        Say(@"\\files\home", @"H:\bt");
+        Assert.Empty(Open(store, HostNotices.DataOnShareKey));
+        Say(@"\\files\other", @"O:\bt");
+        Assert.Single(Open(store, HostNotices.DataOnShareKey));
+
+        Say(null, @"C:\local\data");
+        Assert.Empty(Open(store, HostNotices.DataOnShareKey));
+
+        // Taken back by the server, not by the user: back on the share it is said again.
+        Say(@"\\files\other", @"O:\bt");
+        Assert.Single(Open(store, HostNotices.DataOnShareKey));
+    }
+
+    [Fact]
+    public void DataOnAShare_Dismissed_IsNotSaidAgainByTheNextServer()
+    {
+        using var dir = TestTempDir.Create("posts");
+        void Say(PostStore store) => new HostNotices(store, _time, "box").DataOnShare(@"\\files\home", @"H:\bt", @"C:\local\data", "set it so");
+
+        var before = new PostStore(dir.File("posts.db"), _time);
+        Say(before);
+        before.Dismiss([Assert.Single(Open(before, HostNotices.DataOnShareKey)).Id], null);
+
+        var after = new PostStore(dir.File("posts.db"), _time);
+        Say(after);
+        Assert.Empty(Open(after, HostNotices.DataOnShareKey));
+
+        // It was moved to this computer and back: that is news.
+        new HostNotices(after, _time, "box").DataOnShare(null, @"C:\local\data", @"C:\local\data", "set it so");
+        Say(after);
+        Assert.Single(Open(after, HostNotices.DataOnShareKey));
+    }
+
+    [Fact]
     public async Task APendingStop_IsAHostPostAskingTheUserToDecide_AndCancellingTakesItBack()
     {
         var (store, _, planner, _) = Make();

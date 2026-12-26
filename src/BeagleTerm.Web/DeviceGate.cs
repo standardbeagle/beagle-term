@@ -263,7 +263,7 @@ internal static partial class DeviceGate
             "process:listActivity",
             // What waits unread in a terminal's mailbox, to look at; it cannot take one (the daemon's msg.waiting).
             "process:messages",
-            "surface:list", "surface:listArchive", "surface:getArchived",
+            "surface:list", "surface:listArchive", "surface:getArchived", "page:read",
             "notice:list", "notice:get", "post:list", "post:get", "project:list",
             // The project view's data (each host's project.summary), for the mobile project screen.
             "project:summary",

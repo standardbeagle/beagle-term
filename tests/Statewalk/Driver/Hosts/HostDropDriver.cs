@@ -72,7 +72,7 @@ sealed class HostDropDriver : IScenarioDriver
                 if (_press is not null) return Reply.Unsupported("the user presses once");
                 var loop = _manager.Loop(Key);
                 _press = SeamControl.Start(User, () => { _manager.Disconnect(Key); return Task.CompletedTask; });
-                await _seams.SettleAsync(User, _press);
+                await _seams.ParkedOrEndedAsync(User, _press);
                 if (r.Action == "disconnectLoop") await loop.WaitAsync(Bound);
                 return Reply.Done();
             case "tell":
