@@ -35,6 +35,8 @@ public sealed record HistoryRestorePoints
     public string? Head { get; init; }
     /// <summary>This host can put a branch back (<see cref="GitHistoryApplyService.GoBackAsync"/>).</summary>
     public bool CanGoBack { get; init; }
+    /// <summary>Also to one whose files differ (<see cref="HistoryRestorePoint.SameFiles"/>).</summary>
+    public bool CanChangeFiles { get; init; }
     /// <summary>A merge, rebase, cherry-pick or revert is under way, which going back would get in the way of.</summary>
     public bool InProgress { get; init; }
     public int Total { get; init; }
@@ -96,6 +98,28 @@ public sealed class GitRestorePointService(GitHistoryPreviewService preview) : G
             || (await RunGitAsync(["check-ref-format", name], cwd, ct).ConfigureAwait(false)).ExitCode != 0) return false;
         if (onlyHere is { } told && (await OnlyHere(cwd, hash, ct).ConfigureAwait(false) is not { } now || now > told)) return false;
         return (await RunGitAsync(["update-ref", "--no-deref", "-d", name, hash], cwd, ct).ConfigureAwait(false)).ExitCode == 0;
+    }
+
+    /// <summary>
+    /// Deletes the copies of files that were kept with a restore point, once that is gone (<see cref="DeleteAsync"/>). They can
+    /// hold text that is nowhere else, so only for a user who was told.
+    /// </summary>
+    /// <returns>The folder, when something is still in it.</returns>
+    public async Task<string?> DeleteCopiesAsync(string cwd, string name)
+    {
+        var common = await RunGitAsync(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd, CancellationToken.None).ConfigureAwait(false);
+        var id = name[GitHistoryApplyService.RestoreRefs.Length..].Split('/')[0];
+        if (common.ExitCode != 0 || !GitHistoryFileMove.HasKept(common.Stdout.TrimEnd('\n'), id)) return null;
+        var kept = GitHistoryFileMove.KeptIn(common.Stdout.TrimEnd('\n'), id);
+        try
+        {
+            Directory.Delete(kept, recursive: true);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Directory.Exists(kept) ? kept : null;
+        }
     }
 
     /// <summary>

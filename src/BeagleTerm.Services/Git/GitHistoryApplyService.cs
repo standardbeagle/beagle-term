@@ -108,10 +108,12 @@ public sealed class GitHistoryApplyService : GitServiceBase
     internal bool WorksHere { get; init; } = OperatingSystem.IsLinux();
 
     /// <summary>
-    /// Off: Apply refuses a draft that changes files (<see cref="GitHistoryFileMove"/>). Before it is turned on anywhere, the
+    /// Off: Apply and going back refuse to change files (<see cref="GitHistoryFileMove"/>). Before it is turned on anywhere, the
     /// view has to say what stopped it, and somebody has to call <see cref="GitHistoryFileMove.RecoverAsync"/>.
     /// </summary>
     internal bool ChangesFilesHere { get; init; }
+
+    public bool CanChangeFiles => WorksHere && ChangesFilesHere;
 
     /// <summary>Test seam: called after each step with the name the model gives it and the new tip.</summary>
     internal Func<string, string, Task>? After { get; init; }
@@ -169,9 +171,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
         if (p.Branch is null) return Refused(HistoryApplyRefusal.NoBranch);
         HistoryApplied No(string reason) => Refused(reason) with { Branch = p.Branch };
         var branch = "refs/heads/" + p.Branch;
-        // The new history may not have the folder we were asked from.
-        var top = (await RunGitAsync(["rev-parse", "--show-toplevel"], cwd, ct).ConfigureAwait(false)).Stdout.TrimEnd('\n');
-        if (top.Length == 0) return No(HistoryPreviewRefusal.Failed);
+        if (await TopOf(cwd, ct).ConfigureAwait(false) is not { } top) return No(HistoryPreviewRefusal.Failed);
         if (await OpenElsewhere(cwd, branch, ct).ConfigureAwait(false)) return No(HistoryApplyRefusal.OtherWorktree);
         // What commit-tree checks, asked first, so the reason is known.
         if ((await RunGitAsync(["var", "GIT_COMMITTER_IDENT"], cwd, ct).ConfigureAwait(false)).ExitCode != 0)
@@ -214,9 +214,11 @@ public sealed class GitHistoryApplyService : GitServiceBase
         if (to == head) return No(HistoryApplyRefusal.NothingToApply);
         if (await _preview.OperationInProgress(cwd, ct).ConfigureAwait(false)) return No(HistoryPreviewRefusal.InProgress);
         if (await OpenElsewhere(cwd, "refs/heads/" + name, ct).ConfigureAwait(false)) return No(HistoryApplyRefusal.OtherWorktree);
-        if (!await SameFiles(cwd, head, to, objects: null, ct).ConfigureAwait(false)) return No(HistoryApplyRefusal.ChangesFiles);
+        var changesFiles = !await SameFiles(cwd, head, to, objects: null, ct).ConfigureAwait(false);
+        if (changesFiles && !ChangesFilesHere) return No(HistoryApplyRefusal.ChangesFiles);
+        if (await TopOf(cwd, ct).ConfigureAwait(false) is not { } top) return No(HistoryPreviewRefusal.Failed);
         await RemoveLeftBehind(cwd, ct).ConfigureAwait(false);
-        return await Move(cwd, name, head, to).ConfigureAwait(false);
+        return await Move(top, name, head, to, changesFiles: changesFiles).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -340,6 +342,10 @@ public sealed class GitHistoryApplyService : GitServiceBase
         return log.ExitCode == 0 && log.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Trim('\n'))
             .SequenceEqual(result.Commits.Select(c => string.Join(FieldSep, c.Author, c.Email, c.Date)), StringComparer.Ordinal);
     }
+
+    /// <summary>Where to work from: the other history may not have the folder we were asked from.</summary>
+    private async Task<string?> TopOf(string cwd, CancellationToken ct) =>
+        (await RunGitAsync(["rev-parse", "--show-toplevel"], cwd, ct).ConfigureAwait(false)).Stdout.TrimEnd('\n') is { Length: > 0 } top ? top : null;
 
     private async Task<bool> SameFiles(string cwd, string head, string tip, string? objects, CancellationToken ct)
     {

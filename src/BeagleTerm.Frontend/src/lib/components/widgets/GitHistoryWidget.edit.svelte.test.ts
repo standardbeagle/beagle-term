@@ -58,10 +58,12 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     head: 'h1',
     files: 0,
     canApply: true,
+    canChangeFiles: false,
     /** Told once, as the real host does. */
     recovered: null as Record<string, unknown> | null,
     /** What Apply and going back answer instead of doing it. */
     refuse: null as string | null,
+    refuseFile: undefined as string | undefined,
     earlier: commits,
     failNext: false,
     /** Hold every answer until `go`. */
@@ -74,7 +76,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
       const now: Omit<Version, 'name'> = state.at ? state.versions[state.at - 1] : { steps: commits.map(([hash]) => [hash]), dropped: [] };
       return {
         branch: 'feature', onto: 'main', mergeBase: '0'.repeat(40), newOnBase: 1, commitCount: commits.length, files: [], fileCount: h.files,
-        head: h.head, ontoHash: 'base', canApply: h.canApply,
+        head: h.head, ontoHash: 'base', canApply: h.canApply, canChangeFiles: h.canChangeFiles,
         rows: commits.map(([hash, subject]) => ({
           hash, subject, message: `${subject}\n\nWhy.`, author: 'A', outcome: now.dropped.includes(hash) ? 'dropped' : 'replayed', conflictFiles: [], branches: [], onRemote: false,
         })),
@@ -92,7 +94,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
         return { ok: true, value: { ...h.preview(), recovered } };
       }
       if (method === 'git:historyApply' || method === 'git:historyGoBack') {
-        if (h.refuse) return { ok: true, value: { refusal: h.refuse, branch: 'feature' } };
+        if (h.refuse) return { ok: true, value: { refusal: h.refuse, file: h.refuseFile, branch: 'feature' } };
         const before = h.head;
         h.head = method === 'git:historyApply' ? 'h2' : 'h1';
         const commitsBefore = commits.length;
@@ -544,6 +546,16 @@ describe('Apply in GitHistoryWidget', () => {
     await fold(h);
     expect(applyButton().disabled).toBe(true);
     expect(text()).toContain(why);
+  });
+
+  it('says how many files change, and names the one that stops it', async () => {
+    const h = fakeHost();
+    Object.assign(h, { files: 2, canChangeFiles: true, refuse: 'file-in-the-way', refuseFile: 'src/a.txt' });
+    await fold(h);
+    expect(text()).toContain('Apply moves your branch and changes 2 files on disk.');
+    expect(applyButton().disabled).toBe(false);
+    applyButton().click();
+    await waitFor(() => text().includes('The file: src/a.txt'), 'the file in the way');
   });
 
   it('says what became of an Apply that stopped halfway, until it is closed', async () => {

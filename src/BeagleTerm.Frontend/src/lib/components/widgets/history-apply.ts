@@ -9,15 +9,18 @@ export interface Applied {
   restorePoint: string;
   commitsBefore: number;
   commitsAfter: number;
+  /** What is staged was changed meanwhile, so it was left alone and still belongs to the earlier commits. */
+  indexLeft: boolean;
 }
 
-export function extractApplied(value: Record<string, unknown>): Applied | { refusal: string } {
+export function extractApplied(value: Record<string, unknown>): Applied | { refusal: string; file: string | null } {
   const text = (key: string): string => (typeof value[key] === 'string' ? value[key] : '');
   const number = (key: string): number => (typeof value[key] === 'number' ? value[key] : 0);
-  if (value.refusal || !text('restorePoint')) return { refusal: text('refusal') || 'failed' };
+  if (value.refusal || !text('restorePoint')) return { refusal: text('refusal') || 'failed', file: text('file') || null };
   return {
     branch: text('branch'), before: text('before'), after: text('after'), restorePoint: text('restorePoint'),
     commitsBefore: number('commitsBefore'), commitsAfter: number('commitsAfter'),
+    indexLeft: value.indexLeft === true,
   };
 }
 
@@ -33,13 +36,25 @@ export function blockedText(p: HistoryPreview): string | null {
   if (!p.canApply) return applyRefusalText('not-on-this-host-yet');
   if (!p.branch) return applyRefusalText('no-branch');
   if (p.files === null) return applyRefusalText('open-question');
-  if (p.fileCount > 0) {
+  if (p.fileCount > 0 && !p.canChangeFiles) {
     const why = `This would change ${count(p.fileCount, 'file')} on disk, which Apply cannot do yet.`;
     return p.newOnBase > 0 && !inPlace(p)
       ? `${why} To only tidy up your commits, choose “Where it started”.`
       : why;
   }
   return nothingNew(p) ? applyRefusalText('nothing-to-apply') : null;
+}
+
+/** What a click would do. */
+export function applyHint(p: HistoryPreview): string {
+  return p.fileCount === 0
+    ? 'Nothing has been changed yet. Apply moves your branch and changes no file.'
+    : `Nothing has been changed yet. Apply moves your branch and changes ${count(p.fileCount, 'file')} on disk. If one of them has uncommitted changes, it stops first.`;
+}
+
+/** Why it was refused, with the file that stopped it when the host named one. */
+export function refusedText(reply: { refusal: string; file: string | null }, words = applyRefusalText): string {
+  return words(reply.refusal) + (reply.file ? ` The file: ${reply.file}` : '');
 }
 
 export function applyRefusalText(refusal: string): string {
@@ -62,8 +77,8 @@ export function applyRefusalText(refusal: string): string {
     case 'apply-running': return 'Another Apply is running in this repository. Try again when it is done.';
     case 'unfinished-apply': return 'An earlier Apply stopped halfway and has to be finished first. Refresh the rebase preview to do that.';
     case 'git-busy': return 'git is working in this folder, or left its index.lock behind. Nothing was changed.';
-    case 'file-in-the-way': return 'A file on disk has changes that are not committed, and Apply would have to replace it. Commit or stash them first.';
-    case 'staged-in-the-way': return 'A file that Apply would change has staged changes. Commit or unstage them first.';
+    case 'file-in-the-way': return 'A file on disk has changes that are not committed, and it would have to be replaced. Commit or stash them first.';
+    case 'staged-in-the-way': return 'A file that would change has staged changes. Commit or unstage them first.';
     case 'files-left': return 'Something else was checked out while Apply ran, so it stopped. Your branch was not moved, but some new files can still be on disk. See git status. The earlier files are kept with the restore point.';
     case 'lock-taken': return 'Another program changed git’s index while Apply ran, so Apply stopped. Your branch was not moved.';
     case 'cannot-do-files': return 'Apply cannot change the files of this repository, for example because of submodules or a sparse checkout. Use git rebase for this branch.';
@@ -99,5 +114,12 @@ export function appliedText(done: Applied, wentBack: boolean): string {
   return wentBack
     ? `${done.branch} is back on its earlier commits.`
     : `Applied to ${done.branch}: ${count(done.commitsBefore, 'commit')}${done.commitsBefore === done.commitsAfter ? '' : ` became ${done.commitsAfter}`}.`;
+}
+
+/** What became of the user's own work. */
+export function filesText(done: Applied): string {
+  return done.indexLeft
+    ? 'What is staged was changed meanwhile, so it was left alone and can still show the earlier files. Look at git status before you commit.'
+    : 'Your uncommitted changes are as you left them.';
 }
 

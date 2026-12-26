@@ -39,6 +39,8 @@ export interface HistoryPreview {
   ontoHash: string | null;
   /** The host can apply a result that changes no file. */
   canApply: boolean;
+  /** Also one that changes files on disk. */
+  canChangeFiles: boolean;
   /** What became of an Apply that had died halfway. */
   recovered: Recovered | null;
   onto: string | null;
@@ -95,7 +97,7 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
     branch: str(data.branch) || null,
     head: str(data.head) || null,
     ontoHash: str(data.ontoHash) || null,
-    canApply: data.canApply === true,
+    canApply: data.canApply === true, canChangeFiles: data.canChangeFiles === true,
     recovered: extractRecovered(data.recovered),
     onto: str(data.onto) || null,
     newOnBase: num(data.newOnBase),

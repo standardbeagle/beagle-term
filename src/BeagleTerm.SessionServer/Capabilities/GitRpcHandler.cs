@@ -954,7 +954,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         var p = P<GitHistoryPreviewRequest>(x);
         var repository = await Recover(p.Cwd, ct).ConfigureAwait(false);
         var preview = await _history.PreviewAsync(p.Cwd, p.Onto, ct, branch => _drafts.Get(p.Cwd, branch)).ConfigureAwait(false);
-        return preview with { CanApply = _apply.WorksHere, Recovered = Told(repository) };
+        return preview with { CanApply = _apply.WorksHere, CanChangeFiles = _apply.CanChangeFiles, Recovered = Told(repository) };
     }
 
     /// <summary>A dead Apply also leaves git's index.lock, so the first look at the repository ends it, before anybody commits.</summary>
@@ -1013,12 +1013,16 @@ internal sealed class GitRpcHandler : CapabilityHandler
         await _apply.GoBackAsync(p.Cwd, p.RestorePoint, p.Head, ct).ConfigureAwait(false);
 
     private async Task<object> RestorePoints(GitCwdRequest p, CancellationToken ct) =>
-        await _restorePoints.ListAsync(p.Cwd, ct).ConfigureAwait(false) with { CanGoBack = _apply.WorksHere };
+        await _restorePoints.ListAsync(p.Cwd, ct).ConfigureAwait(false) with { CanGoBack = _apply.WorksHere, CanChangeFiles = _apply.CanChangeFiles };
 
-    private async Task<object> ForgetRestorePoint(GitHistoryForgetRequest p, CancellationToken ct) =>
-        await _restorePoints.DeleteAsync(p.Cwd, p.RestorePoint, p.Hash, p.OnlyHere, ct).ConfigureAwait(false)
-            ? new { success = true }
-            : new { success = false, error = "Nothing was deleted: the restore point is gone or something about it has changed. Look at the list again." };
+    private async Task<object> ForgetRestorePoint(GitHistoryForgetRequest p, CancellationToken ct)
+    {
+        if (!await _restorePoints.DeleteAsync(p.Cwd, p.RestorePoint, p.Hash, p.OnlyHere, ct).ConfigureAwait(false))
+            return new { success = false, error = "Nothing was deleted: the restore point is gone or something about it has changed. Look at the list again." };
+        return p.Copies && await _restorePoints.DeleteCopiesAsync(p.Cwd, p.RestorePoint).ConfigureAwait(false) is { } left
+            ? new { success = false, error = $"The restore point is deleted, but not all copies of files. The rest is in {left}." }
+            : new { success = true };
+    }
 
     private static object DraftReply((bool Accepted, HistoryDraft Draft) r) => new { accepted = r.Accepted, draft = r.Draft.State };
 

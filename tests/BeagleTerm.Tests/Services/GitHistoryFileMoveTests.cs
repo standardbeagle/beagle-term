@@ -901,6 +901,86 @@ public sealed class GitHistoryFileMoveTests
     }
 
     /// <summary>A file becomes a folder and a folder a file, besides what <see cref="Repo"/> changes.</summary>
+    [SkippableFact]
+    public async Task TheCopies_GoWithTheirRestorePoint_AndNoOthersDo()
+    {
+        using var repo = Repo();
+        var first = await Apply(repo);
+        var second = await GoBack(repo, first);
+        var points = new GitRestorePointService(new GitHistoryPreviewService());
+        async Task<string?> Kept(HistoryApplied a) => (await points.ListAsync(repo.Path)).Points.Single(p => p.Name == a.RestorePoint).Kept;
+        var (firsts, seconds) = (await Kept(first), await Kept(second));
+        Assert.True(Directory.Exists(firsts) && Directory.Exists(seconds));
+
+        Assert.True(await points.DeleteAsync(repo.Path, first.RestorePoint!, first.Before!, onlyHere: null));
+        Assert.Null(await points.DeleteCopiesAsync(repo.Path, first.RestorePoint!));
+
+        Assert.Equal((false, true), (Directory.Exists(firsts), Directory.Exists(seconds)));
+        Assert.Equal(seconds, await Kept(second));
+    }
+
+    private static async Task<HistoryApplied> GoBack(ScratchRepo repo, HistoryApplied to, string? folder = null, Action<string>? at = null)
+    {
+        using var hang = TestTimeouts.HangToken();
+        var preview = new GitHistoryPreviewService();
+        var files = new GitHistoryFileMove(preview) { After = s => { at?.Invoke(s); return Task.CompletedTask; } };
+        return await new GitHistoryApplyService(preview, files: files) { WorksHere = true, ChangesFilesHere = true }
+            .GoBackAsync(folder ?? repo.Path, to.RestorePoint!, to.After!, hang.Token);
+    }
+
+    [SkippableFact]
+    public async Task GoingBack_BringsTheOldFilesBack_AndCanBeUndoneItself()
+    {
+        using var repo = FoldersRepo();
+        var before = State(repo);
+        var applied = await Apply(repo);
+        var after = State(repo);
+        repo.Write("mine.txt", "not committed\n");
+
+        // This folder is not in the old history.
+        var back = await GoBack(repo, applied, Path.Combine(repo.Path, "becomes-folder", "deep"));
+
+        Assert.Null(back.Refusal);
+        Assert.Equal("not committed\n", Read(repo, "mine.txt"));
+        File.Delete(Path.Combine(repo.Path, "mine.txt"));
+        Assert.Equal(before, State(repo));
+        Assert.Null((await GoBack(repo, back)).Refusal);
+        Assert.Equal(after, State(repo));
+        AssertNothingLeft(repo);
+    }
+
+    [SkippableFact]
+    public async Task GoingBack_StopsAtTheUsersText_AndNamesTheFile()
+    {
+        using var repo = Repo();
+        var applied = await Apply(repo);
+        repo.Write("edit.txt", "mine\n");
+        var before = State(repo);
+
+        var back = await GoBack(repo, applied);
+
+        Assert.Equal((HistoryApplyRefusal.FileInTheWay, "edit.txt"), (back.Refusal, back.File));
+        Assert.Equal(before, State(repo));
+        AssertNothingLeft(repo);
+    }
+
+    [SkippableTheory]
+    [InlineData("stepped", HistoryRecovery.WentBack)]
+    [InlineData("moved", HistoryRecovery.Finished)]
+    public async Task GoingBack_KilledHalfway_IsRecoveredLikeAnApply(string step, HistoryRecovery expected)
+    {
+        using var repo = Repo();
+        var before = State(repo);
+        var applied = await Apply(repo);
+        var after = State(repo);
+
+        await Assert.ThrowsAsync<Killed>(() => GoBack(repo, applied, at: s => { if (s == step) throw new Killed(); }));
+
+        Assert.Equal(expected, await Recover(repo));
+        Assert.Equal(expected == HistoryRecovery.WentBack ? after : before, State(repo));
+        AssertNothingLeft(repo);
+    }
+
     private static ScratchRepo FoldersRepo() => Repo(
         start: r =>
         {

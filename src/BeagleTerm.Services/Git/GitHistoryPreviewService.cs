@@ -72,6 +72,8 @@ public sealed record HistoryPreview
     public int UntrackedFiles { get; init; }
     /// <summary>This host can apply a result that changes no file (<see cref="GitHistoryApplyService"/>).</summary>
     public bool CanApply { get; init; }
+    /// <summary>Also one that changes files on disk.</summary>
+    public bool CanChangeFiles { get; init; }
     /// <summary>What became of an Apply that had died halfway, when there was one.</summary>
     public HistoryRecoveryNote? Recovered { get; init; }
 }

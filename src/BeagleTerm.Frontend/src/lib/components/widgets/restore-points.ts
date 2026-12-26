@@ -23,6 +23,8 @@ export interface RestorePoints {
   branch: string | null;
   head: string | null;
   canGoBack: boolean;
+  /** Also when the files differ. */
+  canChangeFiles: boolean;
   inProgress: boolean;
   total: number;
   points: RestorePoint[];
@@ -42,7 +44,7 @@ export function parseRestorePoints(reply: unknown): RestorePoints | null {
       leaving: typeof p.leaving === 'number' ? p.leaving : null, broken: p.broken === true, kept: text(p.kept),
     }));
   return {
-    branch: text(r.branch), head: text(r.head), canGoBack: r.canGoBack === true, inProgress: r.inProgress === true,
+    branch: text(r.branch), head: text(r.head), canGoBack: r.canGoBack === true, canChangeFiles: r.canChangeFiles === true, inProgress: r.inProgress === true,
     total: typeof r.total === 'number' ? r.total : points.length, points,
   };
 }
@@ -54,7 +56,7 @@ export function goBackBlocked(list: RestorePoints, point: RestorePoint): string 
   if (list.inProgress) return applyRefusalText('in-progress');
   if (list.branch !== point.branch || !list.head) return `You are not on ${point.branch} now.`;
   if (list.head === point.hash) return `${point.branch} is on these commits now.`;
-  return point.sameFiles ? null : CHANGES_FILES;
+  return point.sameFiles || list.canChangeFiles ? null : CHANGES_FILES;
 }
 
 const CHANGES_FILES = 'Going back would change files on disk, which BeagleTerm cannot do yet.';
@@ -62,7 +64,8 @@ const CHANGES_FILES = 'Going back would change files on disk, which BeagleTerm c
 /** What to confirm before going back. */
 export function goBackHint(point: RestorePoint): string {
   const leaving = point.leaving === null ? 'The commits it has now' : count(point.leaving, 'commit');
-  return `${leaving} will leave ${point.branch}. A new restore point keeps ${point.leaving === 1 ? 'it' : 'them'}.`;
+  const files = point.sameFiles ? '' : ' Files on disk change to that version. If one of them has uncommitted changes, it stops first.';
+  return `${leaving} will leave ${point.branch}. A new restore point keeps ${point.leaving === 1 ? 'it' : 'them'}.${files}`;
 }
 
 export function goBackRefusalText(refusal: string): string {
@@ -73,6 +76,11 @@ export function goBackRefusalText(refusal: string): string {
     case 'no-restore-point': return 'Nothing was changed: this restore point is gone.';
     case 'outcome-unknown':
       return 'git did not say whether it moved the branch. See in the Log tab where the branch is before you try again. Where it was is kept as a restore point.';
+    case 'cannot-do-files':
+      return 'BeagleTerm cannot change the files of this repository, for example because of submodules or a sparse checkout. Nothing was changed.';
+    case 'lock-taken': return 'Another program changed git’s index meanwhile, so this stopped. The branch was not moved.';
+    case 'files-left':
+      return 'Something else was checked out meanwhile, so this stopped. The branch was not moved, but some files of the earlier commits can still be on disk. See git status. Copies of the files that were there are kept with the restore point.';
     default: return applyRefusalText(refusal);
   }
 }
@@ -89,6 +97,11 @@ function commitsText(point: RestorePoint): string {
 
 /** What to confirm before deleting. */
 export function deleteHint(point: RestorePoint): string {
+  const copies = point.kept ? ` The copies of files in ${point.kept} are deleted too. They can hold changes that are nowhere else.` : '';
+  return commitsHint(point) + copies;
+}
+
+function commitsHint(point: RestorePoint): string {
   if (point.onlyHere === null) return 'Once deleted, git can remove commits that are on no branch or tag here for good.';
   return point.onlyHere > 0
     ? `${count(point.onlyHere, 'commit is', 'commits are')} on no branch or tag here. Once deleted, git can remove ${point.onlyHere === 1 ? 'it' : 'them'} from this repository for good.`

@@ -12,7 +12,7 @@
     parseStashList, parseTags, parseReflog, refNameProblem, ConfirmGate,
     type GitStashEntry, type GitTagEntry, type GitReflogEntry
   } from './git-ops';
-  import { extractApplied } from './history-apply';
+  import { extractApplied, filesText, refusedText } from './history-apply';
   import {
     parseRestorePoints, goBackBlocked, goBackHint, goBackRefusalText, keptText, deleteHint,
     type RestorePoint, type RestorePoints
@@ -159,8 +159,8 @@
       restoreProblem = `${outcome.error.message} See in the Log tab where the branch is before you try again.`;
     } else {
       const reply = extractApplied(outcome.value);
-      if ('refusal' in reply) restoreProblem = goBackRefusalText(reply.refusal);
-      else onFeedback(`${reply.branch} is back on ${reply.after.slice(0, 7)}. Where it was is a restore point too.`, 'success');
+      if ('refusal' in reply) restoreProblem = refusedText(reply, goBackRefusalText);
+      else onFeedback(`${reply.branch} is back on ${reply.after.slice(0, 7)}. Where it was is a restore point too.${reply.indexLeft ? ` ${filesText(reply)}` : ''}`, 'success');
     }
     // Also after a refusal or a lost answer: the branch may have moved.
     await Promise.all([reload(), onChanged()]);
@@ -169,7 +169,7 @@
   function restoreDelete(p: RestorePoint) {
     if (!confirmed(`restore:${p.name}`)) return;
     restoreProblem = null;
-    void run('git:historyForget', { restorePoint: p.name, hash: p.hash, ...(p.onlyHere === null ? {} : { onlyHere: p.onlyHere }) }, 'Restore point deleted', 'Delete failed');
+    void run('git:historyForget', { restorePoint: p.name, hash: p.hash, ...(p.onlyHere === null ? {} : { onlyHere: p.onlyHere }), ...(p.kept ? { copies: true } : {}) }, 'Restore point deleted', 'Delete failed');
   }
 </script>
 
