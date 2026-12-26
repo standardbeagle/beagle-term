@@ -3,6 +3,7 @@ using System.Text;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
 using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
 using Porta.Pty;
 using Xunit;
 
@@ -83,6 +84,7 @@ public sealed class AnsweredQuestionsTests
     {
         var pty = new Pty();
         using var process = Terminal(pty);
+        process.Pump.StallClock = new FakeTimeProvider(); // the window replies in time, however slow the test
         // A window has the question; with none there the daemon replies (TerminalQuestionsTests).
         await using var window = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(Stream.Null));
         process.AttachAndStartReading(window);

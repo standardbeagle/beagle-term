@@ -138,7 +138,10 @@ internal sealed class PtyOutputPump
     /// <summary>How long a held reader waits with no ack before flow control is turned off.</summary>
     internal TimeSpan OutputAckStallLimit { get; set; } = TimeSpan.FromSeconds(5);
 
-    /// <summary>The clock <see cref="OutputAckStallLimit"/> and <see cref="WindowReturnLimit"/> are measured on. Settable for tests.</summary>
+    /// <summary>
+    /// The clock <see cref="OutputAckStallLimit"/>, <see cref="WindowReturnLimit"/> and <see cref="TerminalQuestions.WindowReplies"/>
+    /// are measured on. Settable for tests, before output flows.
+    /// </summary>
     internal TimeProvider StallClock { get; set; } = TimeProvider.System;
 
     /// <summary>
@@ -215,6 +218,33 @@ internal sealed class PtyOutputPump
         foreach (var reply in _questions.Settle(seq)) write(reply);
     }
 
+    private ITimer? _overdue; // guarded by _lock, as is _overdueSet
+    private bool _overdueSet;
+
+    /// <summary>Under the lock: a window has been given a question. It is looked at again when the window's time is over.</summary>
+    private void WatchQuestionsLocked()
+    {
+        if (_overdueSet || _answer is null || _questions.UntilOverdue() is not { } left) return;
+        _overdueSet = true;
+        _overdue ??= StallClock.CreateTimer(CallbackGuard.ForTimer("terminal questions", m => ServerLog.Log(m), AnswerOverdue), null,
+            Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _overdue.Change(left, Timeout.InfiniteTimeSpan);
+    }
+
+    /// <summary>
+    /// The window holds the terminal and does not reply (<see cref="TerminalQuestions.WindowReplies"/>). Every open question is
+    /// answered, also a newer one: a frame can hold both, and a reply names its question by the frame alone.
+    /// </summary>
+    private void AnswerOverdue()
+    {
+        lock (_lock)
+        {
+            _overdueSet = false;
+            if (_questions.UntilOverdue() == TimeSpan.Zero) AnswerThroughLocked(_ring.NewestSeq);
+            else WatchQuestionsLocked();
+        }
+    }
+
     /// <summary>
     /// A window's automatic reply is about to be written: what the program is told (<see cref="TerminalQuestions.Replied"/>).
     /// Null: its question is settled, and the reply would be typed.
@@ -229,7 +259,7 @@ internal sealed class PtyOutputPump
     /// <summary>Input that names no question is about to be written (<see cref="TerminalQuestions.Typed"/>).</summary>
     internal void NoteTyped(ReadOnlySpan<byte> input)
     {
-        if (_answer is null || input.Length > AnswerName.MaxTextLength || input.IsEmpty || input[0] != 0x1b) return;
+        if (_answer is null || !input.Contains((byte)0x1b)) return;
         lock (_lock) if (_questions.AnyOpen) _questions.Typed(System.Text.Encoding.Latin1.GetString(input));
     }
 
@@ -995,10 +1025,15 @@ internal sealed class PtyOutputPump
             if (_hasScreen)
             {
                 var restores = _screen.AltScreenRestores;
+                _questions.Printed(_ring.NewestSeq);
                 _live = true;
                 try { _screen.Feed(bytes); }
                 finally { _live = false; }
-                if (_questions.AnyOpen && !WindowHearsLocked) AnswerThroughLocked(_ring.NewestSeq);
+                if (_questions.AnyOpen)
+                {
+                    if (WindowHearsLocked) WatchQuestionsLocked();
+                    else AnswerThroughLocked(_ring.NewestSeq);
+                }
                 // A nested alternate screen's exit brought the outer one back here, while the
                 // holder's xterm (which cannot stack) drops to its main screen: the holder is owed
                 // a repaint of this screen, sent in place of the chunks through this one.
@@ -1437,10 +1472,11 @@ internal sealed class PtyOutputPump
                 return new PendingSend(client, marker, markerLength, -1, droppedBytes, _claimEpoch, 0, markerText.Length);
             }
 
+            // What a reply can no longer be for goes in a frame of its own: a frame is named by its last chunk.
             // Screen mode consumes the ring (everything in it is undelivered, so read from the
             // head); pipes mode reads past a watermark and keeps it.
             if (!_ring.TryPeekRun(_hasScreen ? -1 : _deliveredThroughSeq, MaxCoalescedBytes,
-                    out var run, out var seq, apartAt: _questions.SettledThrough))
+                    out var run, out var seq, apartAt: Math.Max(_questions.SettledThrough, _questions.TooLateThrough)))
                 return new PendingSend(null, null, 0, -1, 0, 0, unannouncedPipeBytes);
 
             // The frame names the sequence of its last chunk: B11's output watermark on a pipe, and on a screen what a

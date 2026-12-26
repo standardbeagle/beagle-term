@@ -4,17 +4,18 @@
 // and a screen holds no question. PowerShell 7.7 waited ten seconds for the reply and then showed characters nobody had typed.
 //
 // The protection: the session server's own screen has the reply at the point of the question. It is written when no window is given the
-// question, and when the window that was given it leaves, is lost or attaches anew before it replied. The question is settled then, and the
+// question, when the window that was given it leaves, is lost or attaches anew before it replied, and when that window has not replied
+// in time (TerminalQuestions.WindowReplies): a hidden one that was sent too much throws output away unread. The question is settled then, and the
 // window's own reply, when it still comes, is dropped: it names the output frame it answers.
 //
-// Safety: a question that no window will reply to has its reply (`nobody-there-means-answered`), and no question has two
-// (`no-reply-is-typed`).
+// Safety: a question that no window will reply to has its reply (`nobody-there-means-answered`), so has one whose window
+// stays silent (`silence-means-answered`), and no question has two (`no-reply-is-typed`).
 // Unprotected variants: variant `unprotected` leaves every question to a window (askNobody);
+// variant `patient` waits for a silent window for good (attaches, painted, askWindow, staysSilent);
 // variant `twice` writes the late reply of the window too (attaches, painted, askWindow, leaves, replyDropped).
 //
-// Not modelled: a window that shows the terminal and never replies (the question waits for it, as before); a question more than two
-// seconds old when its window leaves, which gets no reply, as its program has stopped waiting (TerminalQuestionsTests); several windows
-// at once (one-reply); a live upgrade between a question and its reply.
+// Not modelled: a second question while the first one waits (TerminalQuestionsTests); several windows at once (one-reply); a live
+// upgrade between a question and its reply.
 //
 // Driven without a pause point: the scenario is the window and the program, and says when the paint goes out. Nothing here is a
 // request the session server could refuse, so there are no refusals to try.
@@ -83,8 +84,15 @@ machine "Question" {
 machine "Reply" {
     state "None" initial=#true terminal=#true observe="no window was given the question"
     state "Owes" terminal=#true observe="a window was given the question, and its reply has not come"
+    state "Overdue" terminal=#true observe="a window was given the question, and its time for a reply is over"
     state "Handled" terminal=#true observe="its reply was written, or dropped"
     instance "r"
+    action "staysSilent" environment=#true description="the window has not replied in time: the session server does" {
+        move from="Owes" to="Overdue"
+        roles "daemon"
+        requires "q is Open" bound=#true
+        effect instance="q" from="Open" to="Answered"
+    }
     action "replyWritten" environment=#true description="the window's reply comes while the question is open: written" {
         move from="Owes" to="Handled"
         roles "window"
@@ -93,12 +101,14 @@ machine "Reply" {
     }
     action "replyDropped" environment=#true description="the window's reply comes after the session server's: dropped" {
         move from="Owes" to="Handled"
+        move from="Overdue" to="Handled"
         roles "window"
         requires "q is Answered" bound=#true
     }
 }
 
 invariant "nobody-there-means-answered" "w in (Away, Painting) => not (q is Open)"
+invariant "silence-means-answered" "r is Overdue => not (q is Open)"
 invariant "no-reply-is-typed" "not (q is TypedInto)"
 
 variant "unprotected" expect="nobody-there-means-answered" description="the session server never replies, as before" {
@@ -113,6 +123,13 @@ variant "unprotected" expect="nobody-there-means-answered" description="the sess
         description "the program asks before the window has the screen"
     }
     change "Question.askPainting" "move" from="Unasked" to="Open"
+}
+
+variant "patient" expect="silence-means-answered" description="a window that holds the terminal is waited for, however long it is silent" {
+    remove "Reply.staysSilent" "effect" instance="q" from="Open"
+    change "Reply.staysSilent" {
+        description "the window has not replied in time, and nobody does"
+    }
 }
 
 variant "twice" expect="no-reply-is-typed" description="the late reply of a window is written although the session server has replied" {
