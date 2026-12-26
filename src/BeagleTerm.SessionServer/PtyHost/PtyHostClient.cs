@@ -75,6 +75,16 @@ internal sealed class PtyHostClient : IAsyncDisposable
         if (IsUnused) await DisposeAsync().ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// From now on as <see cref="LeavesWithLast"/>. When nothing is held it goes as soon as everything asked is answered: a program
+    /// whose start was given up is ended when its number comes.
+    /// </summary>
+    internal void LeaveWhenAnswered()
+    {
+        LeavesWithLast = true;
+        if (IsUnused) _ = LeaveAsync();
+    }
+
     private bool IsUnused => Volatile.Read(ref _inUse) == 0 && !IsClosed;
 
     /// <summary>How long after a try to leave that came to nothing the next one is made, at first; doubled each time.</summary>

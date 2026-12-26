@@ -337,4 +337,19 @@ public sealed class RemoteTerminalUpgradeTests : IAsyncLifetime
         await other.Running.WaitAsync(TestTimeouts.Hang);
         Assert.False(_holder.Running.IsCompleted);
     }
+
+    /// <summary>That the holders can't be looked up says nothing of what runs in them: it is no answer, and they are looked for again.</summary>
+    [Fact]
+    public async Task HoldersThatCanNotBeLookedUp_MayRun_AndAreLookedForAgain()
+    {
+        var fails = true;
+        _successor.HostScanDelay = TimeSpan.FromMilliseconds(100);
+        await CrashAsync(alsoRuns: () => Volatile.Read(ref fails) ? throw new IOException("busy") : []);
+        Assert.True(_successor.LeftRunning.UnnamedRemote);
+        Assert.DoesNotContain(_successor.ProcessHandlerForTests.LiveProcesses(), p => p.Id == _processId);
+
+        Volatile.Write(ref fails, false);
+        await Until(() => _successor.ProcessHandlerForTests.LiveProcesses().Any(p => p.Id == _processId));
+        await Until(() => !_successor.LeftRunning.UnnamedRemote);
+    }
 }

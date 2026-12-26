@@ -2,6 +2,7 @@ using System.Text.Json;
 using BeagleTerm.PowerShell.Remoting;
 using BeagleTerm.SessionServer.RemoteTerminals;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -13,9 +14,11 @@ namespace BeagleTerm.SessionServer;
 internal sealed partial class ProcessRpcHandler
 {
     /// <summary>What a start may ask for on this computer only. Refused rather than left out: the program would run without it.</summary>
-    private static readonly string[] OnlyHere = ["env", "secrets", "template", "endWithParent", "launch", "rerun", "adoptQueueOf"];
+    private static readonly string[] OnlyHere = ["env", "secrets", "template", "endWithParent", "launch", "rerun", "adoptQueueOf", "threadOf", "threadItem", "cwdOf"];
 
-    internal static bool AsksForRemoteTerminal(JsonRpcRequest request) => request.GetParam("remote") is { ValueKind: JsonValueKind.Object };
+    /// <summary>Also when it is said wrongly: such a request is refused, and never taken for a start on this computer.</summary>
+    internal static bool AsksForRemoteTerminal(JsonRpcRequest request) =>
+        request.GetParam("remote") is { ValueKind: not (JsonValueKind.Null or JsonValueKind.False or JsonValueKind.Undefined) };
 
     private async Task StartRemoteTerminalAsync(ServerClient client, JsonRpcRequest request, string? continueOf, SessionManagerInstance sm,
         TileStarts.Start? start, int cols, int rows, Action<ManagedProcess>? begun, CancellationToken ct)
@@ -27,6 +30,11 @@ internal sealed partial class ProcessRpcHandler
             return client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, message, new { reason, refusal }, ct);
         }
 
+        if (request.GetParam("remote") is not { ValueKind: JsonValueKind.Object } how)
+        {
+            await RefuseAsync("'remote' must be an object", "BadRequest");
+            return;
+        }
         if (sm.Remote is not { } remote)
         {
             await RefuseAsync("This session is not connected to another computer", "NotRemote");
@@ -68,7 +76,7 @@ internal sealed partial class ProcessRpcHandler
 
         try
         {
-            var mayCompile = request.GetParam("remote") is { } r && r.TryGetProperty("mayCompile", out var yes) && yes.ValueKind == JsonValueKind.True;
+            var mayCompile = how.TryGetProperty("mayCompile", out var yes) && yes.ValueKind == JsonValueKind.True;
             var managed = await sm.StartRemoteTerminalAsync(command, args, folder, cols, rows, mayCompile, processId, OnProcessExited, ct);
 
             // Before it can be found: whoever takes it from then on is its owner.

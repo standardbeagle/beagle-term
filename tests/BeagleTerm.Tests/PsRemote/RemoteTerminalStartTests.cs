@@ -150,6 +150,17 @@ public sealed class RemoteTerminalStartTests : IAsyncLifetime
         Assert.Empty(_holder.Dialled);
     }
 
+    [Theory]
+    [InlineData("true")]
+    [InlineData("\"host.example\"")]
+    public async Task AWishForTheOtherComputerSaidWrongly_StartsNothingHere(string remote)
+    {
+        var here = LiveUpgradeTests.Result(await _client.RequestAsync("sm.connect", new { sessionKey = "here" }), "sm.connect").GetProperty("sessionManagerId").GetString();
+        var ask = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>($$"""{"sessionManagerId":"{{here}}","command":"cmd.exe","remote":{{remote}}}""")!;
+        Assert.Equal("BadRequest", (await RefusedAsync(ask)).Refusal);
+        Assert.Empty(_server.ProcessHandlerForTests.LiveProcesses());
+    }
+
     [Fact]
     public async Task ASessionOfThisComputer_StartsNoneOverThere()
     {
@@ -189,12 +200,14 @@ public sealed class RemoteTerminalStartTests : IAsyncLifetime
     }
 
     [Fact]
-    public void TheWorkingPasswordGivenAgain_ForgetsTheOtherOne()
+    public void ATabWithTheOldPassword_DoesNotDropTheNewOne()
     {
-        var works = Password("works");
-        var signIn = new RemoteSignIn(works);
-        signIn.Give(Password("mistyped"));
-        Assert.False(signIn.Give(Password("works")));
-        Assert.False(signIn.Refused(works));
+        var old = Password("old");
+        var signIn = new RemoteSignIn(old);
+        var changed = Password("changed");
+        signIn.Give(changed);
+        Assert.False(signIn.Give(Password("old")));
+        Assert.True(signIn.Refused(old));
+        Assert.Same(changed, signIn.Current);
     }
 }

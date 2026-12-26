@@ -135,6 +135,36 @@ public sealed class RemoteHolderTests : IAsyncLifetime
         Assert.Equal((2, 2), (_target.Starts, _target.Ended.Count)); // the late one was ended first
     }
 
+    /// <summary>
+    /// The server goes while the other computer still starts the program (a live upgrade cuts such a request off): nobody knows of the
+    /// terminal, and no note names it. It ran on there unseen, and kept the holder.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATerminalThatOpensAfterItsServerGaveUp_IsEnded(bool serverGoes)
+    {
+        await using var server = await ServerAsync();
+        await RemoteHolderLauncher.OpenConnectionAsync(server, Config, Credential(), mayCompile: false, CancellationToken.None);
+        var answer = new TaskCompletionSource();
+        _target.Hold = ("start", answer.Task);
+        using var givenUp = new CancellationTokenSource();
+        var opening = server.SpawnAsync(Options, givenUp.Token, ownEnvironment: false);
+        await server.ListAsync(CancellationToken.None); // answered after the start was read
+        if (serverGoes) await server.DisposeAsync();
+        else
+        {
+            givenUp.Cancel();
+            server.LeaveWhenAnswered();
+        }
+        await Assert.ThrowsAnyAsync<Exception>(() => opening);
+
+        _target.Hold = null;
+        answer.SetResult();
+        await _running.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal((1, 1), (_target.Starts, _target.Ended.Count));
+    }
+
     [Fact]
     public async Task ALostTerminal_SaysWhy()
     {

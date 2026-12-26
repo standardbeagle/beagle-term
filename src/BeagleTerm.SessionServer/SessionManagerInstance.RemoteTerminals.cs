@@ -46,8 +46,8 @@ internal sealed partial class SessionManagerInstance
         }
         finally
         {
-            // Closed with its last terminal; at once when none came of it, after the end of one that starts too late.
-            if (holder is not null) _ = holder.LeaveWhenUnusedAsync();
+            // Closed with its last terminal; when none came of it, after the end of one that starts too late.
+            holder?.LeaveWhenAnswered();
             lock (_processAdmission) _spawnsInFlight--;
         }
     }
@@ -90,8 +90,7 @@ internal sealed partial class SessionManagerInstance
         }
         catch
         {
-            // What can't be ended now stays in _unpublishedProcesses, and is ended by the next start or the stop.
-            await managed.StopAsync(CancellationToken.None).ConfigureAwait(false);
+            // Closing it is enough: its holder goes on asking the other computer to end it, also when that is silent now.
             managed.Dispose();
             _unpublishedProcesses.Remove(managed);
             throw;

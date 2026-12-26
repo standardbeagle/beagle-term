@@ -357,9 +357,16 @@ internal sealed class PtyHostServer
             var id = (uint)Interlocked.Increment(ref _nextSession);
             var session = new HostSession(id, pty, options.Cols, options.Rows, _log, s => _sessions.TryRemove(s.Id, out _), _longestWait);
             _sessions[id] = session;
-            // A session server that left meanwhile is found gone by the first send; the terminal then waits for the next one.
             session.Attach(client, 0, Acks(msg));
             session.Start();
+            // Opening may take minutes. Whoever asked and left meanwhile never hears its number, and no other session server knows of
+            // it: it would run on, found by nobody. Looked at after the attach: a client is taken off the list before its terminals are let go.
+            if (!_clients.ContainsKey(client))
+            {
+                _log.Write($"session {id} opened after {client.Name} had left; ending it");
+                session.Close();
+                return;
+            }
             Reply(client, req, "spawned", new JsonObject { ["session"] = id, ["pid"] = pty.Pid });
             session.Ready(client);
             _log.Write($"opened session {id} for {client.Name}");

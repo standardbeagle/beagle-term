@@ -309,13 +309,14 @@ public sealed partial class SessionServer
     /// </summary>
     internal Func<IReadOnlyList<string>>? RemoteHolders { get; set; }
 
-    private IReadOnlyList<string> HoldersNow()
+    /// <summary>Null when they can't be looked up: some may run then.</summary>
+    private IReadOnlyList<string>? HoldersNow()
     {
         try { return RemoteHolders?.Invoke() ?? []; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             ServerLog.Log($"crash-recovery: the holders of remote terminals could not be looked up: {ex.GetType().Name}");
-            return [];
+            return null;
         }
     }
 
@@ -367,7 +368,9 @@ public sealed partial class SessionServer
     /// </summary>
     private async Task<bool> TryRecoverAsync(List<Recovered> taken, bool holders)
     {
-        string[] places = [PtyHostPlace, .. (holders ? HoldersNow() : [])];
+        var running = holders ? HoldersNow() : [];
+        if (running is null) ScheduleHostScan(); // looked for again while it serves, and until then some may still run
+        string[] places = [PtyHostPlace, .. running ?? []];
         foreach (var recovered in await Task.WhenAll(places.Select(TryRecoverAsync)).ConfigureAwait(false)) taken.AddRange(recovered);
         return _unread.ContainsKey(PtyHostPlace) || (_left.Keys.Any(l => l.Place == PtyHostPlace) && Runs(PtyHostPlace));
     }
@@ -520,8 +523,9 @@ public sealed partial class SessionServer
         async Task HoldersAsync()
         {
             var scan = _scanHolders;
+            var running = scan ? HoldersNow() : [];
             var places = _unread.Keys.Concat(_left.Keys.Select(l => l.Place)).Concat(_heldElsewhere.Keys.Select(h => h.Place))
-                .Concat(scan ? HoldersNow() : []).Where(p => p != PtyHostPlace).Distinct(StringComparer.Ordinal).ToList();
+                .Concat(running ?? []).Where(p => p != PtyHostPlace).Distinct(StringComparer.Ordinal).ToList();
             if (places.Count == 0 && !scan) return;
             await Task.WhenAll(places.Select(async place =>
             {
@@ -529,7 +533,7 @@ public sealed partial class SessionServer
                 if (!await PassOverAsync(place, scan).ConfigureAwait(false) && scan && Runs(place)) NoteUnread(place, true);
             })).ConfigureAwait(false);
             // After every holder was looked at: until then a terminal nobody named may run in one of them.
-            if (scan && !PassMayNotGoOn) Scanned(host: false);
+            if (scan && running is not null && !PassMayNotGoOn) Scanned(host: false);
             NoteLeft([], []);
         }
 

@@ -20,11 +20,8 @@ internal sealed class RemoteSignIn(PSCredential? first)
     {
         lock (_lock)
         {
-            if (Same(credential, _current))
-            {
-                _next = null;
-                return false;
-            }
+            // One kept aside stays: a second tab may still have the present one, after the password was changed there.
+            if (Same(credential, _current)) return false;
             if (_refused) (_current, _next, _refused) = (credential, null, false);
             else _next = credential;
             return true;

@@ -1015,9 +1015,9 @@ public sealed partial class SessionServer : IAsyncDisposable
             if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
             HoldBacklogUntilAdopted();
             var cutOperations = SayWhatWasCutOff();
+            StartCrashNotes(); // first: it says what may still run elsewhere, and a window asks at once
             StartAccepting();
             StartAbandonedSweep();
-            StartCrashNotes();
             StartRestartRecord();
             BringBackCutOperations(cutOperations);
             // No runspace prewarm here. The daemon's Program warms a COMPLETE PowerShellHost in
@@ -1079,9 +1079,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
         HoldBacklogUntilAdopted();
         var cutOperations = SayWhatWasCutOff();
+        StartCrashNotes(); // first: it says what may still run elsewhere, and a window asks at once
         StartAccepting();
         StartAbandonedSweep();
-        StartCrashNotes();
         StartRestartRecord();
         BringBackCutOperations(cutOperations);
 
