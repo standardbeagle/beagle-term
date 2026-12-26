@@ -32,7 +32,16 @@ public static class WindowsBlock
     public static int? CodeOf(Exception? ex)
     {
         for (; ex is not null; ex = ex.InnerException)
-            if (ex is Win32Exception { NativeErrorCode: var code } && Known(code) is not null) return code;
+        {
+            var code = ex switch
+            {
+                Win32Exception win32 => win32.NativeErrorCode,
+                // A program's files can be refused while they are copied. .NET keeps Windows' code in the HResult then (0x8007xxxx).
+                IOException io when (io.HResult & 0xFFFF0000) == 0x80070000 => io.HResult & 0xFFFF,
+                _ => 0,
+            };
+            if (Known(code) is not null) return code;
+        }
         return null;
     }
 

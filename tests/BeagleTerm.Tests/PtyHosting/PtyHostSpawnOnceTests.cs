@@ -51,6 +51,14 @@ public sealed class PtyHostSpawnOnceTests : IAsyncLifetime
         _temp.Dispose();
     }
 
+    [Fact]
+    public void AConnectedHost_TakesBackWhatAnEarlierServerSaid()
+    {
+        var said = new List<string?>();
+        PtyHostRouting.ReportTo(said.Add);
+        Assert.Null(Assert.Single(said));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
