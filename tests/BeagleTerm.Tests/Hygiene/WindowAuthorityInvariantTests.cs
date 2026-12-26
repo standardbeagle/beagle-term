@@ -90,12 +90,26 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "a consent card answered by a remote window: only a UserConsent question, and only with the web host's " +
                           "verified device (approvedBy, a WebAuthn assertion) — recorded with it; the local window answers as itself"),
 
+        [Ss + "Surfaces/SurfaceRpcHandler.Picks.cs::Store.WindowConnected = () => _subscribers.Values.Any(c => c.IsLocalWindow);"] =
+            (Needs.Local, "whether a table can wait for ticked rows: a phone shows no table beside a prompt"),
+        [Ss + "Surfaces/SurfaceRpcHandler.Picks.cs::if (!client.IsLocalWindow) { await WindowOnlyAsync(client, request, ct); return; }"] =
+            (Needs.Local, "surface.usePick: the rows feed the command that waits at the user's own prompt, so they are chosen at the computer"),
+        [Ss + "Surfaces/SurfaceRpcHandler.cs::if (_subscribers.TryRemove(clientId, out var left) && left.IsLocalWindow) Store.PicksMoved();"] =
+            (Needs.Local, "a table's wait is told that the window left; a phone never showed it"),
+        [Ss + "Surfaces/SurfaceRpcHandler.cs::if (client.IsLocalWindow) Store.WindowSettled();"] =
+            (Needs.Local, "a table's wait is told that a window came; a phone does not show it"),
+
         [Ss + "Capabilities/UiActions/UiActionRpcHandler.cs::var userApproved = client.IsLocalWindow;"] =
             (Needs.Local, "action.remove of an installed or bundled action as the user: the local window is the user; a terminal asks them (UserConsent), a phone may not"),
         [Ss + "SessionServer.cs::LocalWindows = () => _clients.Values.Where(c => c.IsLocalWindow),"] =
             (Needs.Local, "action.resulted for a terminal's run with no window showing that terminal: the desktop window opens its terminal"),
         [Ss + "Capabilities/ClaudeAccounts/ClaudeAccountsRpcHandler.cs::if (client.IsLocalWindow) return true;"] =
             (Needs.Local, "claudeacct.login/loginCancel/resume/announce: a sign-in replaces a folder's account and its page opens in a browser at the computer"),
+
+        [Ss + "FirstTask/FirstTaskRpcHandler.cs::if (!client.IsLocalWindow || !ProcessRpcHandler.StartedByThePerson(client, request)) return null;"] =
+            (Needs.Local, "firstTask.happened: the first task is what the person did at this computer, where the question it opens is asked"),
+        [Ss + "FirstTask/FirstTaskRpcHandler.cs::if (client.TryDeclareWindow(request) && client.IsLocalWindow) return true;"] =
+            (Needs.Local, "firstTask.get/note: the usage-statistics question is this computer's; a phone neither asks it nor says it may be asked"),
 
         [Ss + "StatusItems/StatusRpcHandler.cs::if (!client.IsLocalWindow)"] =
             (Needs.Local, "status.configure: choosing commands a host runs on its own, on a timer, is the desktop window's (docs/features/status-items.md)"),

@@ -22,6 +22,7 @@ export type LinkActionId =
   | 'open'
   | 'open-panel'
   | 'open-system'
+  | 'open-on-phone'
   | 'open-on-computer'
   | 'copy-link'
   | 'open-viewer'
@@ -55,6 +56,8 @@ export interface LinkSurface {
   hasPanels?: boolean;
   /** The computer the link is from can be told to open it (a phone: the link's terminal is known). */
   hasComputer?: boolean;
+  /** The computer's web host opens its localhost pages on this phone. */
+  hasPages?: boolean;
   /** A file can be saved to this device. */
   canSave?: boolean;
   /** The file tree can show it (desktop). */
@@ -73,12 +76,19 @@ export function onComputerOnly(link: MenuLink): boolean {
   return link.kind === 'url' && loopbackPort(link.url) !== null;
 }
 
+/** A localhost page the web host can bring to a phone: it speaks plain HTTP to the page's server. */
+export function canOpenOnPhone(link: MenuLink): boolean {
+  return link.kind === 'url' && onComputerOnly(link) && new URL(link.url).protocol === 'http:';
+}
+
 /** The actions a link offers on a surface, the one a plain click does first. */
 export function linkActions(link: MenuLink, s: LinkSurface): LinkAction[] {
   if (link.kind === 'url') {
     if (s.surface === 'phone' && onComputerOnly(link)) {
-      const copy: LinkAction = { id: 'copy-link', label: 'Copy link' };
-      return s.hasComputer ? [{ id: 'open-on-computer', label: 'Open on the computer', primary: true }, copy] : [copy];
+      const here = !!s.hasPages && canOpenOnPhone(link);
+      const out: LinkAction[] = here ? [{ id: 'open-on-phone', label: 'Open on this phone', primary: true }] : [];
+      if (s.hasComputer) out.push({ id: 'open-on-computer', label: 'Open on the computer', ...(here ? {} : { primary: true }) });
+      return [...out, { id: 'copy-link', label: 'Copy link' }];
     }
     if (s.surface === 'phone' || !s.hasPanel) {
       return [

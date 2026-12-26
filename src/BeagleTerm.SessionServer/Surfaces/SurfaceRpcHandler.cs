@@ -55,7 +55,13 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
     private static readonly HashSet<string> States = new(StringComparer.Ordinal) { "fresh", "stale" };
 
     /// <summary>The carriers a caller of the RPC may claim. <c>osc</c> is the daemon's own.</summary>
-    private static readonly HashSet<string> RpcCarriers = new(StringComparer.Ordinal) { "mcp", "socket", "rpc" };
+    private static readonly HashSet<string> RpcCarriers = new(StringComparer.Ordinal) { "mcp", "socket", "rpc", PromptCarrier };
+
+    /// <summary>
+    /// A command at the person's own prompt (<c>tbl</c>), which is gone when the user acts on its table: a dismissal is not
+    /// queued for its terminal, where nobody would read it and it would take the room of an agent's answers.
+    /// </summary>
+    internal const string PromptCarrier = "prompt";
 
     private readonly Func<string, MessageRpcHandler.Peer?> _resolve;
     private readonly ConcurrentDictionary<string, ServerClient> _subscribers = new();
@@ -165,6 +171,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
                 await HandleAction(client, request, ct);
         });
         Register("surface.waitEvent", RpcWork.Plumbing, HandleWaitEvent);
+        RegisterPicks();
         Register("surface.ack", RpcWork.Plumbing, HandleAck);
         RegisterPages();
         Register("surface.archiveList", RpcWork.Plumbing, HandleArchiveList);
@@ -183,7 +190,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
 
     /// <summary>
     /// The user answered a surface (pressed one of its event actions): its owner terminal's id. What
-    /// <see cref="InboxFollow.Acted"/> hears — answering an agent's question here is answering the agent.
+    /// <see cref="InboxFollow.Answered"/> hears — answering an agent's question here is answering the agent.
     /// A consent question is not the asker's: it is not reported.
     /// </summary>
     internal Action<string>? Answered
@@ -326,7 +333,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
 
     internal void CleanupClient(string clientId)
     {
-        _subscribers.TryRemove(clientId, out _);
+        if (_subscribers.TryRemove(clientId, out var left) && left.IsLocalWindow) Store.PicksMoved();
         _pageReaders.TryRemove(clientId, out _);
         Pages.ClientGone(clientId);
         Consent.ForgetClient(clientId);
@@ -365,6 +372,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
             ? new { state = v.State, since = v.Since.ToString("O"), cwd = v.Cwd, repo = v.Repo }
             : null,
         published = r.Published,
+        pick = r.Pick is { } p ? new { id = p.Id, state = p.State, rows = p.Rows } : null,
         chosen = r.Chosen is { } c ? new { actionId = c.ActionId, at = c.At.ToString("O") } : null,
         keep = r.Keep,
     };
@@ -533,7 +541,8 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
     {
         if (await OwnerAsync(client, request, ct) is not { } owner) return;
         var carrier = request.GetStringParam("carrier") ?? "rpc";
-        if (!RpcCarriers.Contains(carrier))
+        // A table made at the prompt is only ever published: its dismissal tells nobody, and a post's asker would wait on.
+        if (carrier == PromptCarrier || !RpcCarriers.Contains(carrier))
         {
             await RefuseAsync(client, request, new("Unknown carrier", new { reason = "bad-carrier" }), ct);
             return;
@@ -585,7 +594,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// <c>surface.publish {as?, name, document, carrier?}</c>: a published widget (<see cref="PublishedWidget"/>).
+    /// <c>surface.publish {as?, name, document, carrier?, pick?}</c>: a published widget (<see cref="PublishedWidget"/>).
     /// The owner is the process the caller's token proves, exactly as for <c>surface.post</c>; the name is
     /// the surface id, so publishing the same name again replaces it in place (its <c>seq</c> rises and the
     /// window redraws the same card). The document is validated and rebuilt here; the window only renders
@@ -631,14 +640,20 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, bad, ct);
             return;
         }
-        var (put, stored) = Store.PutAndGet(outcome.Record! with { Published = true });
+        var picks = request.GetParam("pick") is { ValueKind: JsonValueKind.True };
+        if (picks && PickRefusal(outcome.Record!) is { } noPick)
+        {
+            await RefuseAsync(client, request, noPick, ct);
+            return;
+        }
+        var (put, stored) = Store.PutAndGet(outcome.Record! with { Published = true, Pick = picks ? SurfaceStore.NewPick() : null });
         if (PutRefusal(put, stored) is { } refusal)
         {
             await RefuseAsync(client, request, refusal, ct);
             return;
         }
         ServerLog.Log($"surface.publish: {owner.Id}/{stored.Id} kind={stored.Kind} bytes={stored.Bytes}");
-        await client.ReplyAsync(request, new { surface = Wire(stored, light: true) }, ct);
+        await client.ReplyAsync(request, new { surface = Wire(stored, light: true), window = Store.HasWindow }, ct);
     }
 
     /// <summary>
@@ -794,7 +809,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
         if (closing is not null) Delivery.FileAnswers(ownerId, closing.Id);
         // The user's dismissal goes the one answer path (the surface leaves, the emitter hears it, its post closes);
         // the emitter closing its own surface withdraws its question.
-        if (closing is null || !(byUser ? Delivery.Dismiss(ownerId, id!) : Store.Remove(ownerId, id!, reason)))
+        if (closing is null || !(byUser && closing.Carrier != PromptCarrier ? Delivery.Dismiss(ownerId, id!) : Store.Remove(ownerId, id!, reason)))
         {
             await NoSurfaceAsync(client, request, ct);
             return;
@@ -817,6 +832,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
             if (light) _pageReaders[client.Id] = true;
             _subscribers[client.Id] = client;
             if (LateRegistration.UndoIfClientGone(client, () => _subscribers.TryRemove(client.Id, out _))) return;
+            if (client.IsLocalWindow) Store.WindowSettled();
         }
         await client.ReplyAsync(request, new
         {

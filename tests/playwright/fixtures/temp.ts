@@ -28,6 +28,16 @@ export function tempRoots(): string[] {
 }
 
 /**
+ * The folder the start page's sources read in place of the computer (BEAGLE_E2E_START_FOLDER). A fixed name in the shared
+ * temp directory, not the run's root: the backend is told of it when it starts, which may be before this run, and
+ * scripts/start-backend-e2e.ps1 spells the same path. Under a temp root, so the agent guard lets fake CLIs in it be found.
+ * Whoever writes it takes it through {@link ensureOwnedPrivateDir}.
+ */
+export function startPageFolder(): string {
+  return join(tmpdir(), `beagleterm-${process.env.BEAGLE_E2E_INSTANCE || 'e2e'}-start`);
+}
+
+/**
  * The parent's name. Outside the runner it sits in the shared temp directory, so it is the user's own
  * (`beagle-e2e-tmp-<uid>`) and checked before use (see {@link ensureOwnedPrivateDir}).
  */

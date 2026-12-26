@@ -2107,6 +2107,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         if (p.sessionId !== sessionManagerId || !p.executionId) return;
         completedMeanwhile.set(p.executionId, p.exitCode ?? 0);
       }));
+    restoreResults.begin(processId);
 
     listRequest<{
       sessionManagerId?: string | null;

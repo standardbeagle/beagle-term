@@ -14,6 +14,10 @@ export interface ComputerLink {
   sessionManagerId: string | null;
 }
 
+/** Svelte context: shows the link sheet, for a link that is not in this document (a page's frame). */
+export const ASK_COMPUTER_LINK = Symbol('ask-computer-link');
+export type AskComputerLink = (link: ComputerLink) => void;
+
 /** The route to the computer a card's terminal is on (`data-link-route`): the first of `ids` that names another one. */
 export const linkRouteOf = (...ids: unknown[]): string | undefined => ids.find(isRemoteRoute);
 

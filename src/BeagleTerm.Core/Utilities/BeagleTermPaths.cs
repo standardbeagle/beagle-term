@@ -118,6 +118,12 @@ public static class BeagleTermPaths
     /// </summary>
     public static string SecretsDirectory => Path.Combine(DataDirectory, "secrets");
 
+    /// <summary>
+    /// The copies of the <c>tbl</c> PowerShell module this instance's terminals load (docs/features/tbl.md), and which notices
+    /// about it were given. Per instance: each sweeps the copies of its own older builds.
+    /// </summary>
+    public static string PromptTableDirectory => Path.Combine(ProgramCopiesDirectoryFor(InstanceName, PathSettings.Current), PromptTableFolderName);
+
     /// <summary>Module packages on their way from the gallery to a host. Not the temp folder: that can be memory.</summary>
     public static string ModuleDownloadsDirectory => Path.Combine(DataDirectory, "module-downloads");
 
@@ -215,9 +221,10 @@ public static class BeagleTermPaths
     private const string ServerImagesFolderName = "server-images";
 
     /// <summary>The folders of program copies under each instance's <see cref="ProgramCopiesDirectoryFor(string?, PathSettings)"/>.</summary>
-    internal static readonly string[] ProgramCopyFolderNames = [ServerImagesFolderName, PtyHostFolderName, RunspaceHostFolderName];
+    internal static readonly string[] ProgramCopyFolderNames = [ServerImagesFolderName, PtyHostFolderName, RunspaceHostFolderName, PromptTableFolderName];
     public const string PtyHostFolderName = "ptyhost";
     public const string RunspaceHostFolderName = "pshost";
+    private const string PromptTableFolderName = "tbl";
 
     /// <summary>
     /// Where this computer's copies of the program run from: the session server's, the PTY host's, the runspace host's. On

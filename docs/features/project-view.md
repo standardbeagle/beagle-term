@@ -198,6 +198,10 @@ terminal that has it in hand. Without one, nobody on this host has.
 - **Empty is an answer.** Drafts, running checks and pull requests in the merge queue are in neither list.
 - **An agent's notice is the user's only when it asks**: a question, a title, summary or last line that ends on a question
   mark, or `--demand decide`. Kind `action` alone, or calling itself blocked, makes it an agent's.
+- **It stays until it is answered or put away**, never because it was seen: opening it or looking at its terminal takes it off
+  nowhere. A reply to it ends it, and so does typing in its terminal, read before or not, for an update that asks in words
+  ([its states](../states/question-in-words.md)). A message of kind `action` with nothing to press ends only with a reply: its
+  agent may have asked several things at once.
 - For one project GitHub is read as for `project.work`. For the whole host the answer holds what was read before.
   `readAt` on a pull request is how old the statement is, and `projectsNotRead` counts the projects that were never read
   or whose last read failed.

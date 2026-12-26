@@ -55,6 +55,12 @@ src/BeagleTerm/App/Telemetry/TelemetryStore.cs::&& DateOnly.TryParseExact(d.GetS
 src/BeagleTerm/App/Telemetry/TelemetryStore.cs::&& DateOnly.TryParseExact(name, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)  # wire: the day a count belongs to
 src/BeagleTerm/App/Telemetry/TelemetryStore.cs::public static string Day(DateOnly d) => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);  # wire: the day a count belongs to
 src/BeagleTerm/Services/Diagnostics/BeagleTrace.cs::var date = utcNow.ToString("yyyyMMdd");  # a log file's name
+src/BeagleTerm.Tbl/CellText.cs::case IFormattable formattable: return formattable.ToString(null, CultureInfo.CurrentCulture);  # a cell of the user's own table, in their PowerShell session's culture, as PowerShell itself prints it
+src/BeagleTerm.Tbl/CellText.cs::case decimal m: return m.ToString("F", CultureInfo.CurrentCulture);  # a cell of the user's own table, in their PowerShell session's culture, as PowerShell itself prints it
+src/BeagleTerm.Tbl/CellText.cs::case double d: return d.ToString("F", CultureInfo.CurrentCulture);  # a cell of the user's own table, in their PowerShell session's culture, as PowerShell itself prints it
+src/BeagleTerm.Tbl/CellText.cs::case float f: return f.ToString("F", CultureInfo.CurrentCulture);  # a cell of the user's own table, in their PowerShell session's culture, as PowerShell itself prints it
+src/BeagleTerm.Tbl/CellText.cs::double.TryParse(text, NumberStyles.Number, CultureInfo.CurrentCulture, out var n) && !double.IsNaN(n) && !double.IsInfinity(n) ? n : (double?)null;  # reads back a number the session's own format view printed, in the same culture
+src/BeagleTerm.Tbl/TableDocument.cs::private static string N(long n) => n.ToString("N0", CultureInfo.CurrentCulture);  # the line above the user's own table, in their PowerShell session's culture like its cells
 tools/bctl/agent_here.go::stamp := h.now().Format("20060102-1504")  # a file name
 tools/bctl/agent_plugin.go::backup := file + ".beagle-bak-" + a.now.Format("20060102-150405")  # a file name
 tools/bctl/cliname.go::backup := file + ".beagle-bak-" + now.Format("20060102-150405")  # a file name

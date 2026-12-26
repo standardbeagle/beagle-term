@@ -81,7 +81,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         catch (Exception ex) { ServerLog.Log($"answer delivery: the act for {ownerId} was not mailed ({ex.GetType().Name}); a wait still has it"); }
     }
 
-    /// <summary>The user answered something a terminal asked: its id (<see cref="InboxFollow.Acted"/>).</summary>
+    /// <summary>The user answered something a terminal asked: its id (<see cref="InboxFollow.Answered"/>).</summary>
     internal Action<string>? Answered { get; set; }
 
     /// <summary>A terminal has ended, said before what it asked is closed: what is to be kept is taken note of here.</summary>

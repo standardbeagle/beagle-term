@@ -38,7 +38,14 @@ internal sealed class WebApi
         }
         if (path.StartsWith(WebDownloads.FilePath, StringComparison.Ordinal))
         {
-            await SendDownloadAsync(context, get, path[WebDownloads.FilePath.Length..], origin);
+            await SendFileAsync(context, get, origin, _auth.Downloads is { } downloads
+                ? session => downloads.SendAsync(context, session, path[WebDownloads.FilePath.Length..]) : null);
+            return;
+        }
+        if (path.StartsWith(WebViews.FilePath, StringComparison.Ordinal))
+        {
+            await SendFileAsync(context, get, origin, _auth.Views is { } views
+                ? session => views.SendAsync(context, session, path[WebViews.FilePath.Length..]) : null);
             return;
         }
         // A POST must say where it came from, exactly; a GET may come without an Origin (same-origin fetch).
@@ -58,6 +65,7 @@ internal sealed class WebApi
             if (path == "/api/session") await GetSessionAsync(context);
             else if (path == "/api/push") await PushAsync(context, path, default);
             else if (path == "/api/webauthn") await ApprovalsAsync(context, path, default, origin);
+            else if (path == PagesPath) await PageAsync(context, path, default);
             else await ErrorAsync(context, 404, "not-found");
             return;
         }
@@ -114,16 +122,31 @@ internal sealed class WebApi
             case WebDownloads.CancelPath:
                 await DownloadAsync(context, path, root);
                 break;
+            case WebViews.BeginPath:
+            case WebViews.ClosePath:
+                await ViewAsync(context, path, root);
+                break;
+            case PagesPath + "/open":
+            case PagesPath + "/close":
+                await PageAsync(context, path, root);
+                break;
             case "/api/session/end":
-                var ending = request.Cookies[DeviceSessions.CookieName];
+                var ending = _auth.Sessions.TokenIn(request.Headers.Cookie);
                 var leaving = _auth.Sessions.Validate(ending);
                 _auth.Sessions.End(ending);
                 // After the end: a download begun meanwhile is either cut here or finds its session gone (DownloadAsync).
-                if (leaving is not null) _auth.Downloads?.Cut(leaving.DeviceId);
-                else if (!string.IsNullOrEmpty(ending) && ending.Length <= 128) _auth.Downloads?.CutSession(DeviceSessions.SessionIdOf(ending));
-                // Signing out ends what the session allowed: its "Type anyway" grants go with it.
+                if (leaving is not null) _auth.CutFiles(leaving.DeviceId);
+                else if (!string.IsNullOrEmpty(ending) && ending.Length <= 128)
+                {
+                    _auth.Downloads?.CutSession(DeviceSessions.SessionIdOf(ending));
+                    _auth.Views?.CutSession(DeviceSessions.SessionIdOf(ending));
+                }
+                // Signing out ends what the session allowed: its "Type anyway" grants and its open page go with it.
                 if (!string.IsNullOrEmpty(ending) && ending.Length <= 128)
+                {
                     _auth.Hub.Grants.ForgetSession(DeviceSessions.SessionIdOf(ending));
+                    _auth.Pages?.CutSession(DeviceSessions.SessionIdOf(ending));
+                }
                 context.Response.Headers.Append("Set-Cookie", ClearedCookie);
                 context.Response.StatusCode = 204;
                 break;
@@ -133,25 +156,83 @@ internal sealed class WebApi
         }
     }
 
+    private const string PagesPath = "/api/pages";
+
+    /// <summary>
+    /// A dev server's page (<see cref="WebPages"/>): <c>GET</c> says whether this host opens them and which one the device has;
+    /// <c>open</c> answers with a link that works once; <c>close</c> ends it. Full terminal, which reaches the same ports by typing.
+    /// </summary>
+    private async Task PageAsync(HttpContext context, string path, JsonElement root)
+    {
+        if (_auth.Sessions.Validate(_auth.Sessions.TokenIn(context.Request.Headers.Cookie)) is not { } session)
+        {
+            await ErrorAsync(context, 401, "no-session");
+            return;
+        }
+        var pages = _auth.Pages is { Address: not null } listening ? listening : null;
+        if (path == PagesPath)
+        {
+            var mine = pages?.Of(session.DeviceId);
+            await JsonAsync(context, 200, new
+            {
+                available = pages is not null && session.Scopes.Contains(DeviceGate.Terminal),
+                page = mine is { } m ? new { id = m.Id, computer = m.Target.Computer, port = m.Target.Port } : null,
+            });
+            return;
+        }
+        if (pages is null)
+        {
+            await ErrorAsync(context, 404, "not-found");
+            return;
+        }
+        if (path == PagesPath + "/close")
+        {
+            pages.Close(session.DeviceId, Str(root, "id"));
+            context.Response.StatusCode = 204;
+            return;
+        }
+        if (!session.Scopes.Contains(DeviceGate.Terminal))
+        {
+            await ErrorAsync(context, 403, "scope");
+            return;
+        }
+        // An id that is there but no text is not "no id", which would mean this computer.
+        if (!root.TryGetProperty("port", out var p) || p.ValueKind != JsonValueKind.Number || !p.TryGetInt32(out var port)
+            || Str(root, "path") is not { } start
+            || (root.TryGetProperty("sessionManagerId", out var sm) && sm.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+            || Str(root, "sessionManagerId") is { Length: 0 or > WebDownloads.MaxIdChars })
+        {
+            await ErrorAsync(context, 400, "bad-request");
+            return;
+        }
+        var opened = pages.Open(session, Str(root, "sessionManagerId"), port, start);
+        if (opened.Error is { } error) await ErrorAsync(context, error switch { "bad-request" => 400, "scope" => 403, _ => 409 }, error);
+        else await JsonAsync(context, 200, new
+        {
+            id = opened.Id,
+            link = pages.Address + WebPageRelay.TicketPath + opened.Ticket,
+            computer = opened.Computer,
+            port,
+            closed = opened.Closed is { } c ? new { computer = c.Computer, port = c.Port } : null,
+        });
+    }
+
     /// <summary>Asks for a file, how far it is, or its end. The bytes themselves come from <see cref="StartDownloadAsync"/>.</summary>
     private async Task DownloadAsync(HttpContext context, string path, JsonElement root)
     {
-        if (await DownloaderAsync(context) is not { } asked) return;
-        var (downloads, session) = asked;
+        if (_auth.Downloads is not { } downloads)
+        {
+            await ErrorAsync(context, 404, "not-found");
+            return;
+        }
+        if (await FilesSessionAsync(context) is not { } session) return;
         switch (path)
         {
             case WebDownloads.BeginPath:
-                if (Str(root, "path") is not { Length: > 0 and <= WebDownloads.MaxPathChars } file
-                    || Str(root, "processId") is { Length: > WebDownloads.MaxIdChars }
-                    || Str(root, "sessionManagerId") is { Length: > WebDownloads.MaxIdChars })
-                {
-                    await ErrorAsync(context, 400, "bad-request");
-                    return;
-                }
-                var begun = await downloads.BeginAsync(session, new DownloadTarget(file, Str(root, "processId"), Str(root, "sessionManagerId")),
-                    context.RequestAborted);
+                if (await TargetAsync(context, root) is not { } target) return;
+                var begun = await downloads.BeginAsync(session, target, context.RequestAborted);
                 // Signed out while the host opened the file: the cut may have come before the download was there to be cut.
-                if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is null)
+                if (_auth.Sessions.Validate(_auth.Sessions.TokenIn(context.Request.Headers.Cookie)) is null)
                 {
                     downloads.Cancel(session.DeviceId, begun.Id);
                     await ErrorAsync(context, 401, "no-session");
@@ -172,13 +253,52 @@ internal sealed class WebApi
         }
     }
 
+    /// <summary>Opens a file for the page to show, or closes it. The bytes themselves come from <see cref="SendFileAsync"/>.</summary>
+    private async Task ViewAsync(HttpContext context, string path, JsonElement root)
+    {
+        if (_auth.Views is not { } views)
+        {
+            await ErrorAsync(context, 404, "not-found");
+            return;
+        }
+        if (await FilesSessionAsync(context) is not { } session) return;
+        if (path == WebViews.ClosePath)
+        {
+            views.Close(session.DeviceId, Str(root, "id"));
+            context.Response.StatusCode = 204;
+            return;
+        }
+        if (await TargetAsync(context, root) is not { } target) return;
+        var begun = await views.BeginAsync(session, target, context.RequestAborted);
+        // Signed out while the host opened the file: the cut may have come before the view was there to be cut.
+        if (_auth.Sessions.Validate(_auth.Sessions.TokenIn(context.Request.Headers.Cookie)) is null)
+        {
+            views.Close(session.DeviceId, begun.Id);
+            await ErrorAsync(context, 401, "no-session");
+            return;
+        }
+        if (begun.Error is { } error) await JsonAsync(context, error == "busy" ? 429 : 409, new { error, message = begun.Message });
+        else await JsonAsync(context, 200, new { id = begun.Id, link = begun.Link, name = begun.Name, size = begun.Size, type = begun.Type });
+    }
+
+    /// <summary>The file a request names; else answers the refusal and is null.</summary>
+    private static async Task<DownloadTarget?> TargetAsync(HttpContext context, JsonElement root)
+    {
+        if (Str(root, "path") is { Length: > 0 and <= WebDownloads.MaxPathChars } file
+            && Str(root, "processId") is not { Length: > WebDownloads.MaxIdChars }
+            && Str(root, "sessionManagerId") is not { Length: > WebDownloads.MaxIdChars })
+            return new DownloadTarget(file, Str(root, "processId"), Str(root, "sessionManagerId"));
+        await ErrorAsync(context, 400, "bad-request");
+        return null;
+    }
+
     /// <summary>
-    /// The file, to the browser's own download manager: a GET, the only request a browser repeats by itself to go on after a lost
-    /// connection. Its link alone opens nothing: the SameSite=Strict cookie of the device that asked for the download is looked at
+    /// The bytes of a file, to the browser's own download manager or to an element that shows it: a GET, the only request a browser
+    /// repeats by itself, to go on after a lost connection or for another part. Its link alone opens nothing: the SameSite=Strict cookie of the device that asked for the file is looked at
     /// every time, and a request another site caused is refused (<c>Sec-Fetch-Site</c>, where the browser sends it; "none" is the
     /// user's own act, such as Resume in the browser's list). Nothing here allows another origin to read the answer.
     /// </summary>
-    private async Task SendDownloadAsync(HttpContext context, bool get, string link, string? origin)
+    private async Task SendFileAsync(HttpContext context, bool get, string? origin, Func<DeviceSession, Task<(int Status, string Error)?>>? send)
     {
         var request = context.Request;
         if (!get)
@@ -197,19 +317,18 @@ internal sealed class WebApi
             await ErrorAsync(context, 400, "bad-request");
             return;
         }
-        if (await DownloaderAsync(context) is { } asked
-            && await asked.Downloads.SendAsync(context, asked.Session, link) is { } refused)
+        if (send is null) await ErrorAsync(context, 404, "not-found");
+        else if (await FilesSessionAsync(context) is { } session && await send(session) is { } refused)
             await ErrorAsync(context, refused.Status, refused.Error);
     }
 
     /// <summary>The device asking, when it is signed in and may transfer files; else answers the refusal and is null.</summary>
-    private async Task<(WebDownloads Downloads, DeviceSession Session)?> DownloaderAsync(HttpContext context)
+    private async Task<DeviceSession?> FilesSessionAsync(HttpContext context)
     {
-        if (_auth.Downloads is not { } downloads) await ErrorAsync(context, 404, "not-found");
-        else if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is not { } session)
+        if (_auth.Sessions.Validate(_auth.Sessions.TokenIn(context.Request.Headers.Cookie)) is not { } session)
             await ErrorAsync(context, 401, "no-session");
         else if (!session.Scopes.Contains(DeviceGate.Files)) await ErrorAsync(context, 403, "scope");
-        else return (downloads, session);
+        else return session;
         return null;
     }
 
@@ -263,7 +382,7 @@ internal sealed class WebApi
 
     private async Task GetSessionAsync(HttpContext context)
     {
-        if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is not { } s)
+        if (_auth.Sessions.Validate(_auth.Sessions.TokenIn(context.Request.Headers.Cookie)) is not { } s)
         {
             await ErrorAsync(context, 401, "no-session");
             return;
@@ -284,7 +403,7 @@ internal sealed class WebApi
             await ErrorAsync(context, 404, "not-found");
             return;
         }
-        if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is not { } session)
+        if (_auth.Sessions.Validate(_auth.Sessions.TokenIn(context.Request.Headers.Cookie)) is not { } session)
         {
             await ErrorAsync(context, 401, "no-session");
             return;
@@ -336,7 +455,7 @@ internal sealed class WebApi
     /// </summary>
     private async Task ApprovalsAsync(HttpContext context, string path, JsonElement root, string? origin)
     {
-        if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is not { } session)
+        if (_auth.Sessions.Validate(_auth.Sessions.TokenIn(context.Request.Headers.Cookie)) is not { } session)
         {
             await ErrorAsync(context, 401, "no-session");
             return;

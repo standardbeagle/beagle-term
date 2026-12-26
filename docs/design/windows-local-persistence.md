@@ -245,6 +245,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | `dotnet.exe` running `BeagleTerm.SessionServer.dll` | a copy per build in `%LOCALAPPDATA%\beagle-term\programs\server-images\<hash>\` | `dotnet.exe` by Microsoft; the DLLs as above |
 | `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\programs\ptyhost\<hash>\` | checked file by file (`scripts/check-signatures.ps1`): a signed release with an unsigned program or script in it fails |
 | `dotnet.exe` as a runspace host | `…\programs\pshost\<hash>\` | as above |
+| The `tbl` module (`BeagleTerm.Tbl.dll`), loaded by PowerShell terminals | `…\programs\tbl\<hash>\` | as above |
 | The ps-bash module (`.psd1`, `.psm1`, `.ps1xml`) | the install's `psbash` folder (a build without it unpacks to `%TEMP%\ps-bash`) | yes, with the package |
 | BeagleTerm's own PowerShell functions | from inside the DLLs, as text | as their DLL |
 | WebView2 | Microsoft's install | Microsoft |
@@ -256,8 +257,9 @@ Each of these is a requirement. "Today" was read from the code and, where marked
   published with a ready-made publisher rule (PR J, PR K).
 - A blocked start is recognised (AppLocker, App Control and antivirus, by Windows' error number) and said where a
   missing program is said: the program, the kind of rule, what still works, whom to ask and where Windows recorded it
-  (`WindowsBlock`, `ProgramBlockedException`). It is never retried from another place. **Done.** Still open: a PTY host
-  that is blocked falls back to terminals inside the server, and only the log says that they no longer survive a crash.
+  (`WindowsBlock`, `ProgramBlockedException`). It is never retried from another place. **Done.** A PTY host
+  that is blocked or does not start leaves new terminals inside the server, where an update or a crash ends them: a notice says so,
+  with the cause, until a host is there again (`PtyHostTrouble`).
 
 ### 7.2 PowerShell under policy
 

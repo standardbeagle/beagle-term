@@ -18,9 +18,11 @@ using Microsoft.Extensions.Logging;
 namespace BeagleTerm.Web;
 
 /// <summary>What <c>beagle-web</c> was asked for.</summary>
-internal sealed record WebHostOptions(int Port, IReadOnlyList<string> AllowedHosts, string Wwwroot)
+/// <param name="PagesHost">The address of dev servers' pages, <c>name:port</c> as the browser sends it (<see cref="WebPageRelay"/>); null for none.</param>
+internal sealed record WebHostOptions(int Port, IReadOnlyList<string> AllowedHosts, string Wwwroot, string? PagesHost = null, int PagesPort = WebHostOptions.DefaultPagesPort)
 {
     public const int DefaultPort = 5290;
+    public const int DefaultPagesPort = PhonePagesSwitch.DefaultPort;
 }
 
 /// <summary>
@@ -158,7 +160,14 @@ internal sealed class WebHost : IAsyncDisposable
             // Loopback only, and this explicit endpoint overrides ASPNETCORE_URLS / URLS from the environment.
             kestrel.Listen(IPAddress.Loopback, _options.Port);
             kestrel.Limits.MaxRequestBodySize = 64 * 1024;
-            kestrel.Limits.MaxRequestHeadersTotalSize = 32 * 1024;
+            // So that too many cookies reach CookieJar and not Kestrel's own refusal, which no phone gets out of.
+            kestrel.Limits.MaxRequestHeadersTotalSize = CookieJar.MaxHeaderBytes;
+            // A page on another port sets cookies this host is sent. Any byte in one is read, or Kestrel answers 400 for good.
+            kestrel.RequestHeaderEncodingSelector = name => name.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ? System.Text.Encoding.Latin1 : null;
+            kestrel.ResponseHeaderEncodingSelector = name => name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase) ? System.Text.Encoding.Latin1 : null;
+            // Beyond what 20 devices need: 3 sockets each (DeviceSocketHub), and a few downloads and requests.
+            kestrel.Limits.MaxConcurrentConnections = 256;
+            kestrel.Limits.MaxConcurrentUpgradedConnections = 128;
         });
         var app = builder.Build();
         var wwwroot = Path.GetFullPath(_options.Wwwroot);
@@ -210,6 +219,11 @@ internal sealed class WebHost : IAsyncDisposable
             request.Headers["Sec-Fetch-Mode"], request.Headers["Sec-Fetch-Dest"]))
         {
             await WriteAsync(context, ServedContent.Error(403, "Bad origin"), upgrade).ConfigureAwait(false);
+            return;
+        }
+        if (CookieJar.IsTooFull(request.Headers.Cookie))
+        {
+            await CookieJar.EmptyAsync(context).ConfigureAwait(false);
             return;
         }
         if (path.StartsWith("/api/", StringComparison.Ordinal) && !upgrade)
@@ -276,7 +290,7 @@ internal sealed class WebHost : IAsyncDisposable
             await WriteAsync(context, ServedContent.Error(400, "Bad request"), upgrade: true).ConfigureAwait(false);
             return;
         }
-        if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is not { } session)
+        if (_auth.Sessions.Validate(_auth.Sessions.TokenIn(context.Request.Headers.Cookie)) is not { } session)
         {
             await WriteAsync(context, ServedContent.Error(401, "No session"), upgrade: true).ConfigureAwait(false);
             return;
@@ -309,12 +323,54 @@ internal sealed class WebHost : IAsyncDisposable
         _sweep?.Dispose();
         // Before the server stops: it waits for the requests that are still answering.
         _auth.Downloads?.Dispose();
+        _auth.Views?.Dispose();
         _auth.Hub.Dispose();
         if (_app is { } app)
         {
             _app = null;
             try { await app.StopAsync(CancellationToken.None).ConfigureAwait(false); }
             finally { await app.DisposeAsync().ConfigureAwait(false); }
+        }
+    }
+
+    /// <summary>
+    /// The pages as the user chose them in Settings, unless the command line names an address. A choice that is no address of its own
+    /// costs the pages and nothing else.
+    /// </summary>
+    internal static WebHostOptions WithChosenPages(WebHostOptions options, PhonePagesChoice? choice)
+    {
+        if (options.PagesHost is not null || choice is null or { Closed: true }) return options;
+        try { WebPageRelay.CheckHost(choice.Host, options.AllowedHosts); }
+        catch (ArgumentException)
+        {
+            DiagnosticLog.Log("[WebHost] the address chosen for dev servers' pages is not one of its own; none are served");
+            return options;
+        }
+        return options with { PagesHost = choice.Host, PagesPort = choice.Port };
+    }
+
+    /// <summary>
+    /// The address of dev servers' pages, where the options name one. A port that is taken costs the pages and nothing else: the app
+    /// is served all the same, and answers that it has none.
+    /// </summary>
+    internal static async Task<WebPageRelay?> StartPagesAsync(WebHostOptions options, WebAuth auth, HostPorts ports, int appPort, CancellationToken ct)
+    {
+        if (options.PagesHost is not { } name) return null;
+        WebPageRelay? relay = null;
+        relay = new WebPageRelay(new WebPages(auth, ports.Find,
+            (host, port) => WebPages.IsDebugging(port) || (host is null && (port == appPort || port == relay!.Port))), options.PagesPort, name);
+        try
+        {
+            await relay.StartAsync(ct).ConfigureAwait(false);
+            DiagnosticLog.Log($"[WebHost] serving dev servers' pages on 127.0.0.1:{relay.Port}");
+            return relay;
+        }
+        catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or InvalidOperationException)
+        {
+            DiagnosticLog.Log($"[WebHost] could not bind 127.0.0.1:{options.PagesPort} for dev servers' pages: {ex.GetType().Name}");
+            Console.Error.WriteLine($"Could not listen on 127.0.0.1:{options.PagesPort}: localhost pages do not open on a phone.");
+            await relay.DisposeAsync().ConfigureAwait(false);
+            return null;
         }
     }
 
@@ -334,6 +390,9 @@ internal sealed class WebHost : IAsyncDisposable
             return 2;
         }
         WebHostEnd.Lock = hostLock;
+        var choicePath = PhonePagesChoice.PathFor(settings);
+        var chosen = PhonePagesChoice.Read(choicePath);
+        options = WithChosenPages(options, chosen);
 
         RestrictRemoteConnects();
         using var sessionManager = new SessionManager();
@@ -343,7 +402,7 @@ internal sealed class WebHost : IAsyncDisposable
         HomeDaemon? home = null;
         WebHostRegistration? registration = null;
         using var homeStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        Task? homeLoop = null;
+        Task? homeLoop = null, takeBack = null;
         MessageRouter? router = null;
         try
         {
@@ -371,6 +430,7 @@ internal sealed class WebHost : IAsyncDisposable
             }
             auth.Push = push;
             using var downloads = new WebDownloads(auth, router.HostFiles.OpenAsync);
+            using var views = new WebViews(auth, router.HostFiles.OpenAsync);
             await using var host = new WebHost(options, auth, push);
             try
             {
@@ -382,6 +442,12 @@ internal sealed class WebHost : IAsyncDisposable
                 Console.Error.WriteLine($"Could not listen on 127.0.0.1:{options.Port}.");
                 return 1;
             }
+
+            await using var pages = await StartPagesAsync(options, auth, router.HostPorts, host.Port, ct).ConfigureAwait(false);
+            // Nobody waits for it: tailscale may answer much later, and the app is served meanwhile.
+            // A choice that could not be read is read again there.
+            if (chosen?.IsSharedWithout(pages?.Port) ?? (pages is null && File.Exists(choicePath)))
+                takeBack = PhonePagesSwitch.TakeBackAsync(new TailscaleCli(), choicePath, hubTime, homeStop.Token);
 
             await using var control = new WebControlSocket(WebControlClient.PathFor(settings), auth.HandleControlAsync);
             try { control.Start(); }
@@ -397,7 +463,8 @@ internal sealed class WebHost : IAsyncDisposable
             WireHome(home, router, registration);
             homeLoop = home.RunAsync(homeStop.Token);
 
-            hostLock.PublishInfo(BeagleTermPaths.WebInfoPathFor(instance, settings), host.Port, launchArgs);
+            hostLock.PublishInfo(BeagleTermPaths.WebInfoPathFor(instance, settings), host.Port, launchArgs,
+                pages is null ? null : (options.PagesHost!, pages.Port));
             DiagnosticLog.Log($"[WebHost] serving on 127.0.0.1:{host.Port} for {options.AllowedHosts.Count} configured host name(s)");
             Console.WriteLine($"Serving http://127.0.0.1:{host.Port}/");
 
@@ -408,6 +475,12 @@ internal sealed class WebHost : IAsyncDisposable
         finally
         {
             homeStop.Cancel();
+            if (takeBack is not null)
+            {
+                try { await takeBack.ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+                catch (Exception ex) when (ex is not OutOfMemoryException) { DiagnosticLog.Log($"[WebHost] taking the share of the pages back: {ex.GetType().Name}"); }
+            }
             if (homeLoop is not null) { try { await homeLoop.ConfigureAwait(false); } catch (Exception ex) when (ex is not OutOfMemoryException) { } }
             if (home is not null) await home.DisposeAsync().ConfigureAwait(false);
             registration?.Dispose();

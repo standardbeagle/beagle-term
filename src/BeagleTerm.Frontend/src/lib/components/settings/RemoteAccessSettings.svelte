@@ -26,6 +26,8 @@
       note?: string | null;
       noteAt?: string | null;
     };
+    /** Localhost pages on paired phones: `closed` is off because the web host could not use the port, `broken` is shared but not served, `taken` is a port something else uses. Null while the web host is not published. */
+    pages?: { state: 'on' | 'off' | 'closed' | 'broken' | 'taken' | 'unknown'; serving: boolean; port: number } | null;
   }
   interface Device {
     id: string;
@@ -176,6 +178,17 @@
     run('serve', async () => {
       status = await request<Status>('remote:serve', {}, { timeoutMs: 30_000 });
     });
+  // Both start the web host again, which can take two stops and two starts.
+  const switchPages = (on: boolean) =>
+    run('pages', async () => {
+      try {
+        status = await request<Status>(on ? 'remote:pagesOn' : 'remote:pagesOff', {}, { timeoutMs: 150_000 });
+      } catch (err) {
+        // What is on now may differ from what was shown before.
+        status = await request<Status>('remote:status').catch(() => status);
+        throw err;
+      }
+    });
   const makeCode = () =>
     run('pair', async () => {
       pair = await request<PairCode>('remote:pairCode');
@@ -316,6 +329,44 @@
     <p class="ra-problem" role="alert" data-testid="remote-problem">{problem}</p>
   {/if}
 </SettingGroup>
+
+{#if status?.pages}
+  {@const pages = status.pages}
+  {@const canTurnOn = pages.state === 'off' || pages.state === 'closed' || pages.state === 'broken'}
+  <SettingGroup title="Pages from this computer"
+    description="Open a page that runs on this computer, such as http://localhost:5173, on a paired phone that has Full terminal: press its link on the phone.">
+    <p class="ra-pages-state" data-testid="remote-pages-state" data-state={pages.state}>
+      {#if pages.state === 'on'}
+        On. A page closes after 15 minutes without use.
+      {:else if pages.state === 'closed'}
+        Off. The web host could not use port {pages.port} when it started, so BeagleTerm stopped sharing it. Another program may have that port.
+      {:else if pages.state === 'broken'}
+        Not working: the port is shared, but the web host does not serve pages on it. Turn it on again, or turn it off.
+      {:else if pages.state === 'taken'}
+        Not available: port 8444 of your tailnet address is already used for something else.
+      {:else if pages.state === 'unknown'}
+        Tailscale did not say what it shares. Press Check again.
+      {:else}
+        Off
+      {/if}
+    </p>
+    <div class="ra-actions">
+      {#if canTurnOn}
+        <button class="sk-btn sk-btn-primary" disabled={busy !== null} onclick={() => switchPages(true)} data-testid="remote-pages-on">
+          Let paired phones open pages from this computer
+        </button>
+      {/if}
+      {#if pages.state === 'on' || pages.state === 'broken' || (pages.serving && pages.state !== 'unknown')}
+        <button class="sk-btn" disabled={busy !== null} onclick={() => switchPages(false)} data-testid="remote-pages-off">Turn off</button>
+      {/if}
+    </div>
+    {#if busy === 'pages'}
+      <p class="ra-note" role="status">The web host is starting again. Phones reconnect by themselves.</p>
+    {:else if canTurnOn}
+      <p class="ra-note">This starts the web host again and runs <code>tailscale serve --bg --https=8444 http://127.0.0.1:{pages.port}</code>. Only devices on your tailnet can reach it. If another program has the port when the web host starts, BeagleTerm stops sharing it by itself, and you turn it on again here.</p>
+    {/if}
+  </SettingGroup>
+{/if}
 
 {#if webHost?.running}
   <SettingGroup title="Pair a device" description="Scan the code with your phone's camera. This computer then asks you to allow it.">
@@ -487,6 +538,10 @@
   }
   .ra-status dt {
     color: var(--text-muted);
+  }
+  /* The same distance to the buttons below as .ra-status keeps. */
+  .ra-pages-state {
+    margin: 0 0 12px;
   }
   .ra-note {
     margin: 2px 0 0;

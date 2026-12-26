@@ -382,7 +382,7 @@ internal static class DispatchOrdering
         // A page's parts come in order from the one program that sends it: a chain per upload. A read owns no stream.
         Add((r, _) => Scoped("page-upload", r.GetStringParam("page")), "page.part");
         Add(Unordered, "page.begin", "page.read");
-        Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.ack", "surface.archiveList", "surface.archiveGet");
+        Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.waitPick", "surface.usePick", "surface.cancelPick", "surface.ack", "surface.archiveList", "surface.archiveGet");
         // project.*: the registry locks for itself; an identify reads files through the shared cache. No stream.
         Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");
         // backlog.*: the service locks for itself and a start runs on its own loop, never on the request. No stream.
@@ -517,7 +517,11 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.AgentCommandCapabilityMethods.List,
             // A few named config reads in one folder, and a bounded wait on a terminal's ports: no stream.
             BeagleTerm.Capabilities.ServeCapabilityMethods.Detect,
-            BeagleTerm.Capabilities.ServeCapabilityMethods.WaitListening);
+            BeagleTerm.Capabilities.ServeCapabilityMethods.WaitListening,
+            // A look at this computer's files and registry, and a bounded wait for its next change: no stream.
+            BeagleTerm.Capabilities.StartCapabilityMethods.Found,
+            // One fact that only ever becomes true.
+            FirstTask.FirstTaskRpcHandler.Get, FirstTask.FirstTaskRpcHandler.NoteMethod);
 
         // Claude accounts: one login per folder is ClaudeLogins' own rule, under its lock; a wait lasts as long as the user
         // takes, so nothing may queue behind it.

@@ -39,7 +39,11 @@ const noticeUsage = `bctl notice — post status updates, answers and "action ne
                                     A question is kind action. Read the answer with "notice wait".
                                     --scope host files it under the host (its server, its disk), not a
                                     project. --demand says what it asks of the user: ambient (only in
-                                    the queue), outcome (To review), decide or blocked (Needs you).
+                                    the queue), outcome (To review), decide (the choice is theirs: Needs
+                                    you, until they answer it or put it away), blocked (something is
+                                    stuck, an agent's to pick up: To review, unless it also asks a
+                                    question). Without it, one that asks a question is under Needs you,
+                                    and anything else under To review.
                                     --terminal names the terminal it is about when that is not this one:
                                     "Go to terminal" goes there. One that does not run is an error.
                                     --owner is for a program that runs again as a new process (a timer): a
@@ -153,7 +157,7 @@ type noticeQuestion struct {
 type noticePost struct {
 	Project, Kind, Severity, Category, Key, Title, Summary, Body, HTML string
 	// Scope: "host" files the notice in the host's own queue (a server, a disk), not a project's.
-	// Demand: what it asks of the user - ambient | outcome | decide | blocked (default: from kind).
+	// Demand: what it asks of the user - ambient | outcome | decide | blocked (default: from what it says).
 	Scope, Demand string
 	// Terminal: the terminal it is about, when that is not the poster's (%N, process id or name). The daemon checks it.
 	Terminal string

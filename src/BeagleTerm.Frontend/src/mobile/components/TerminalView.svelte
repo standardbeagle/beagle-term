@@ -22,6 +22,8 @@
   import { typingWords } from '$lib/terminal/typing-queue-words';
   import PathSheet from './PathSheet.svelte';
   import { computerOffer } from '../computer-link';
+  import PhonePageLine from './PhonePageLine.svelte';
+  import { phoneOffer, phonePage } from '../phone-page.svelte';
   import type { ScreenLink } from '../screen-layout';
   import { fitVisualViewport } from '../visual-viewport';
   import { quickReplies } from '../quick-replies.svelte';
@@ -358,6 +360,7 @@
       <button type="button" class="files" onclick={() => openFiles()} data-testid="terminal-files" aria-label="Files">Files</button>
     {/if}
   </header>
+  <PhonePageLine />
 
   <span class="heard" role="status" aria-live="polite">{lateHeard}</span>
   {#if late && lateWords}
@@ -529,7 +532,7 @@
   {#if path || links}
     <PathSheet link={path} links={links ?? []} oninsert={view.canType && !view.screen?.exited ? insert : undefined}
       ondownload={(p) => { closeLinks(); openFiles(p); }} onview={files.allowed ? (p) => { closeLinks(); openBrowser(p); } : undefined}
-      {...computerOffer(transport, view.target, scopes)} onclose={closeLinks} />
+      {...computerOffer(transport, view.target, scopes)} {...phoneOffer(phonePage, view.target)} onclose={closeLinks} />
   {/if}
 
   {#if files.status && !filesOpen}
@@ -552,7 +555,8 @@
 {/if}
 
 {#if browseOpen}
-  <FileBrowser {browser} initialPath={browsePath} onclose={() => (browseOpen = false)} />
+  <FileBrowser {browser} initialPath={browsePath} onclose={() => (browseOpen = false)}
+    onsave={(p) => { browseOpen = false; openFiles(p); }} />
 {/if}
 
 <style>
@@ -606,6 +610,8 @@
   }
 
   .files {
+    /* The touch minimum for buttons (--tap in global.css) would let a long title squeeze the word out of its padding. */
+    flex: none;
     margin-left: auto;
     min-height: 44px;
     padding: 0 12px;

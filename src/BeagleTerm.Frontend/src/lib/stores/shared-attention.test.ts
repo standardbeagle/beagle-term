@@ -140,6 +140,7 @@ describe('posts: the shared model in a window', () => {
     ['a question, read or not', true, { readAt: '2026-12-01T09:01:00Z' }],
     ['an agent that wants something done', false, { question: null, title: 'The nightly crashed' }],
     ['one that asks in plain words', true, { question: null, title: 'Deploy it now?' }],
+    ['an update that asks in plain words, read or not', true, { question: null, kind: 'update', title: 'Deploy it now?', readAt: '2026-12-01T09:01:00Z' }],
     ['one whose text ends on a question', true, { question: null, title: 'Deploy', body: 'All green.\nShall I go on?' }],
     ['a poster that says the choice is the user\'s, with buttons alone', true, { question: null, title: 'Deploy', demand: 'decide', answerable: false }],
     ['BeagleTerm\'s own call to act', true, { question: null, title: 'This folder wants to run commands', category: 'beagleterm.trust', answerable: false }],

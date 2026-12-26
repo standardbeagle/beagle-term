@@ -40,6 +40,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
 
     /// <summary>Files on the hosts this backend reaches, for the web host's downloads.</summary>
     internal Transfers.HostFileSource HostFiles { get; private set; }
+    /// <summary>Localhost ports on those hosts, for the web host's pages of dev servers.</summary>
+    internal HostPorts HostPorts { get; private set; }
 
     private bool _disposed;
 
@@ -303,6 +305,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         var runtimeResolver = new SessionManagerBridgeResolver(
             _services.LocalBridgeManager, transportResolver, _sessionTransportRegistry);
         HostFiles = new Transfers.HostFileSource(runtimeResolver);
+        HostPorts = new HostPorts(runtimeResolver, _sessionTransportRegistry, WorkspaceConnectionManager.Default);
         // What is a host's own reaches the page by a link to that host, which lives as long as the connection. The web host's
         // phones ask for themselves.
         var hostLinks = _options.RemoteWindow ? null : new HostLinks(_sessionTransportRegistry, _dispatcher.Sender, (bridge, hostId) =>
@@ -518,6 +521,9 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             // "Serve" in the file explorers: what the session's host can serve a file or folder with (serve.detect).
             new ServeMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
+            // The start page: what is on this computer to start with (start.found on the local session server).
+            new StartMessageHandler(_dispatcher.Sender, VaultBridgeAsync),
+
             _acpHandler = new AcpMessageHandler(
                 _dispatcher.Sender, _services.AcpService,
                 _services.SessionContextManager) { Window = _window },
@@ -581,7 +587,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             // service is created on the page's first telemetry message, never by building a router.
             _telemetryHandler = _options.Telemetry && !_options.RemoteWindow
                 ? new Telemetry.TelemetryMessageHandler(_dispatcher.Sender, () => Telemetry.AppTelemetry.Service,
-                    _services.SessionStore, LocalDaemonTelemetryAsync)
+                    _services.SessionStore, LocalDaemonTelemetryAsync, MayAskAfterFirstTaskAsync)
                 : null,
 
             _portForwardHandler = new PortForwardMessageHandler(
@@ -624,6 +630,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         _remoteHosts?.Start();
         // A remote window (the web host) is never handed a window.call, so it holds no ports for one.
         if (!_options.RemoteWindow) desktopBackend.Ports = _portLeases = new PortLeases(_portForwardHandler);
+        desktopBackend.FirstTaskHappened = () => _ = AskFirstTaskAsync("firstTask.note", WindowDeclaration.Local.Params(), CancellationToken.None);
+        desktopBackend.FirstTaskNoted = () => _ = _telemetryHandler?.AnnounceAsync();
         desktopBackend.ClaudeSwitchRequested = () => _claudeAccounts?.SwitchRequested();
         if (_claudeAccounts is { } accounts)
         {
@@ -764,6 +772,31 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidOperationException or JsonException)
         {
+            return null;
+        }
+    }
+
+    /// <summary>Whether the usage-statistics question may show now, as the local session server says; false while it cannot say.</summary>
+    private async Task<bool> MayAskAfterFirstTaskAsync(Telemetry.FirstTaskQuestion question, CancellationToken ct) =>
+        await AskFirstTaskAsync("firstTask.get", WindowDeclaration.Local.Into(new(StringComparer.Ordinal)
+        {
+            ["open"] = question.Open,
+            ["forget"] = question.StartOver,
+        }), ct).ConfigureAwait(false)
+            is { } answer && answer.TryGetProperty("mayAsk", out var may) && may.ValueKind == JsonValueKind.True;
+
+    /// <summary>Asks this computer's session server, which keeps the record for a task on any host.</summary>
+    private async Task<JsonElement?> AskFirstTaskAsync(string method, object request, CancellationToken ct)
+    {
+        if (_disposed || _services.LocalBridgeManager.CurrentBridge is not { } bridge) return null;
+        try
+        {
+            var response = await bridge.SendRequestAsync(method, request, ct).ConfigureAwait(false);
+            return response.IsError ? null : response.Result;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or IOException or InvalidOperationException or JsonException)
+        {
+            DiagnosticLog.Log($"[MessageRouter] {method}: the local session server did not answer: {ex.GetType().Name}");
             return null;
         }
     }
