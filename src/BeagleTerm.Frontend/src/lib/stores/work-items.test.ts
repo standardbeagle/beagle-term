@@ -7,7 +7,7 @@ vi.mock('./unplaced.svelte', async (importOriginal) => ({
 }));
 
 import { gatherWork } from './work-items.svelte';
-import type { Desktop } from './desktop.svelte';
+import type { Desktop } from '$lib/types/desktop';
 
 describe('gatherWork', () => {
   it('leaves a service to its own line until it waits for the user', () => {
