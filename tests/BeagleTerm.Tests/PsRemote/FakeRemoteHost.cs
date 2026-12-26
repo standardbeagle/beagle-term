@@ -7,7 +7,7 @@ namespace BeagleTerm.Tests.PsRemote;
 
 /// <summary>
 /// A WinRM host as <see cref="PsRemoteDialer"/> sees one: a session it opens is a runspace of this process, and a session it
-/// is asked for again is gone. What was asked, and how a dial ends, is the test's to read and set.
+/// is asked for again is gone, unless <see cref="StillRuns"/> is set. What was asked, and how a dial ends, is the test's to read and set.
 /// </summary>
 internal sealed class FakeRemoteHost
 {
@@ -18,6 +18,9 @@ internal sealed class FakeRemoteHost
 
     /// <summary>What a dial fails with; null lets it through.</summary>
     public volatile PsRemoteException? Failure;
+
+    /// <summary>What still runs in the session it is asked for, which it then has; null: that session is gone.</summary>
+    public volatile System.Management.Automation.PowerShell? StillRuns;
 
     /// <summary>Every dial waits for this first.</summary>
     public volatile Task Answers = Task.CompletedTask;
@@ -39,6 +42,12 @@ internal sealed class FakeRemoteHost
         {
             lock (_gate) _askedFor.Add(id);
             await DialAsync(ct);
+            if (StillRuns is { } running)
+            {
+                var kept = RunspaceFactory.CreateRunspace(InitialSessionState.CreateDefault2());
+                kept.Open();
+                return (kept, running);
+            }
             throw new PsRemoteException(PsRemoteFailure.SessionNotFound, "That session is no longer on the host");
         });
 

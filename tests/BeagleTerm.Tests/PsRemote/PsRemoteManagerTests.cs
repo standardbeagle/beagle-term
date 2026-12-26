@@ -124,6 +124,27 @@ public sealed class PsRemoteManagerTests : IAsyncLifetime
         Assert.Equal(_host.Opened[1], Remembered);
     }
 
+    /// <summary>
+    /// The link came back by finding the session again, with a command still running in it. Nobody took that command, so its
+    /// output was never read. The stand-in's command is a local one, which cannot be connected to: that it was taken up
+    /// shows as an execution of its own, which ends with an error.
+    /// </summary>
+    [Fact]
+    public async Task ACommandStillRunningInASessionFoundAgain_IsTakenUp()
+    {
+        await ConnectAsync(new Window());
+        using var running = System.Management.Automation.PowerShell.Create();
+        _host.StillRuns = running;
+        var sm = Manager;
+
+        FakeRemoteHost.Drop(sm.Remote!);
+        await UntilAsync(() => sm.Console.GetHistory().Any(e => e.Kind == HistoryEntryKind.Complete), "the command is taken up");
+
+        Assert.Contains(sm.Console.GetHistory(), e => e is { Kind: HistoryEntryKind.Command, Data: string line } && line.Contains("(resumed)"));
+        Assert.Null(sm.Remote!.TakeResumedCommand());
+        Assert.Single(_host.Opened);
+    }
+
     /// <summary>The user ended the session: nothing is left on the host to look for.</summary>
     [Fact]
     public async Task ASessionTheUserEnded_IsForgotten()
