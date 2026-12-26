@@ -782,6 +782,10 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   silent. Once an upgrade has begun no terminal is adopted: it would end with the old daemon. The session
   waits for the user to sign in again. A daemon older than this asks no holder: those terminals run on
   until a newer one starts. Model: `tests/Statewalk/models/checked/remote-terminal-recovery.kdl`.
+- **A terminal on another computer whose daemon goes while it is started** has no note, and nobody knows its
+  number. The daemon says that it has the number (`claim {session}`, listed by a holder only) before it hands
+  the terminal out; until then the holder ends it with that daemon. Model:
+  `tests/Statewalk/models/checked/remote-terminal-claim.kdl`.
 - **When it is written.** Once a second, for a terminal whose description changed. The screen is
   serialized again only after 256 KB of output: the host keeps 1 MB, so screen plus replay is
   the terminal. While the daemon holds secrets, any new output makes it due, because the replay is
