@@ -34,6 +34,9 @@ internal sealed class BacklogStore
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
+    /// <summary>For a merge patch, in which a field left out would stay as it was.</summary>
+    private static readonly JsonSerializerOptions WithNulls = new(Json) { DefaultIgnoreCondition = JsonIgnoreCondition.Never };
+
     private readonly string? _path;
     private readonly object _lock = new();
     private Dictionary<string, BacklogItem> _items = new(StringComparer.Ordinal);
@@ -47,6 +50,12 @@ internal sealed class BacklogStore
     /// <summary>The file is, or may already be, another daemon's: what is recorded stays in memory until <see cref="Reload"/>.</summary>
     private bool _writesHeld;
     private bool _letGo;
+    /// <summary>Another daemon serves this one's path, and the file is its (<see cref="GiveUp"/>).</summary>
+    private bool _anothers;
+    /// <summary>Each item's run as the file last had it, as far as is known here: another daemon may have written since.</summary>
+    private Dictionary<string, RunMark> _known = new(StringComparer.Ordinal);
+    /// <summary>After <see cref="GiveUp"/>: what became of this daemon's own runs and is not in the file yet, with the start each is of.</summary>
+    private readonly Dictionary<string, (DateTime? StartedAt, BacklogItem Item)> _ownRuns = new(StringComparer.Ordinal);
     /// <summary>What the file does not have yet: ids put or removed since the last write that worked.</summary>
     private readonly HashSet<string> _unsavedItems = new(StringComparer.Ordinal);
     private readonly HashSet<string> _unsavedSources = new(StringComparer.Ordinal);
@@ -54,6 +63,19 @@ internal sealed class BacklogStore
     private bool _unsavedPause;
     private PlanSettings _plans = PlanSettings.Default;
     private bool _unsavedPlans;
+
+    /// <summary>This daemon, as its items name it (<see cref="BacklogItem.DaemonInstanceId"/>).</summary>
+    public string InstanceId { get; set; } = SessionServer.InstanceId;
+
+    /// <summary>What tells one run of an item, and how far it is, from another.</summary>
+    private readonly record struct RunMark(string State, string? Daemon, string? ProcessId, DateTime? StartedAt)
+    {
+        public static RunMark Of(BacklogItem i) => new(i.State, i.DaemonInstanceId, i.ProcessId, i.StartedAt);
+        public bool IsActive => State is BacklogStates.Starting or BacklogStates.Running;
+    }
+
+    private static Dictionary<string, RunMark> MarksOf(Dictionary<string, BacklogItem> items) =>
+        items.ToDictionary(i => i.Key, i => RunMark.Of(i.Value), StringComparer.Ordinal);
 
     /// <param name="path">The database; null keeps the backlog in memory (tests).</param>
     public BacklogStore(string? path)
@@ -66,6 +88,7 @@ internal sealed class BacklogStore
             Prepare();
             using var db = Open();
             (_items, _sources, _runs, _pause) = ReadAll(db);
+            _known = MarksOf(_items);
             _plans = ReadPlans(db);
             _persistent = true;
         }
@@ -190,6 +213,7 @@ internal sealed class BacklogStore
     {
         lock (_lock)
         {
+            if (_anothers) return ([], []);
             _writesHeld = false;
             if (_path is null || _letGo) return ([], []);
             if (!keepUnsaved)
@@ -209,6 +233,7 @@ internal sealed class BacklogStore
                 EnsureReadable(db);
                 var (before, sources, runs, pause) = (_items, _sources, _runs, _pause);
                 (_items, _sources, _runs, _pause) = ReadAll(db);
+                _known = MarksOf(_items);
                 if (!_unsavedPlans) _plans = ReadPlans(db);
                 _persistent = true;
                 Saved();
@@ -247,6 +272,7 @@ internal sealed class BacklogStore
         lock (_lock)
         {
             if (_path is null) return true;
+            if (_anothers) return SaveOwnRuns();
             if (!_persistent) return NothingToLose;
             MarkAllUnsaved();
             return Save();
@@ -272,7 +298,169 @@ internal sealed class BacklogStore
     /// </summary>
     public bool HoldWrites()
     {
-        lock (_lock) return _writesHeld = SaveAll();
+        lock (_lock) return _anothers ? SaveAll() : _writesHeld = SaveAll();
+    }
+
+    /// <summary>
+    /// Another daemon serves this one's path: the file is its from now on, and what this one holds of the queue is old. All that
+    /// still reaches the file from here is what becomes of the runs this daemon began (<see cref="SaveOwnRuns"/>). Writes nothing
+    /// itself: whoever calls may have terminals waiting.
+    /// </summary>
+    public void GiveUp()
+    {
+        lock (_lock)
+        {
+            if (_anothers) return;
+            _anothers = true;
+            foreach (var id in _unsavedItems)
+                if (_items.TryGetValue(id, out var item)) NoteOwnRun(item);
+            _unsavedItems.Clear();
+            _unsavedSources.Clear();
+            _unsavedRuns.Clear();
+            _unsavedPause = _unsavedPlans = false;
+        }
+    }
+
+    private void NoteOwnRun(BacklogItem item)
+    {
+        if (!_known.TryGetValue(item.Id, out var run) || run.Daemon != InstanceId || !run.IsActive || run == RunMark.Of(item)) return;
+        _ownRuns[item.Id] = (run.StartedAt, item);
+    }
+
+    /// <summary>
+    /// Writes what became of this daemon's own runs into the other daemon's file: only what a run changes, and only where the row
+    /// still names this daemon and that start. A row that was changed meanwhile, or is gone, is left alone.
+    /// </summary>
+    private bool SaveOwnRuns()
+    {
+        if (_ownRuns.Count == 0 || _letGo || _path is null) return true;
+        try
+        {
+            var gone = new List<string>();
+            using (var db = Open())
+                InTransaction(db, () =>
+                {
+                    EnsureReadable(db);
+                    foreach (var (id, (startedAt, item)) in _ownRuns)
+                        if (!SaveOwnRun(db, id, startedAt, item)) gone.Add(id);
+                });
+            foreach (var id in gone) ServerLog.Log($"backlog: {id} was changed by the other session server; how its run here went on is not written");
+            foreach (var (id, (_, item)) in _ownRuns) _known[id] = RunMark.Of(item) with { Daemon = InstanceId };
+            _ownRuns.Clear();
+            Saved();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            NotSaved(ex, "was not written");
+            return false;
+        }
+    }
+
+    private bool SaveOwnRun(SqliteConnection db, string id, DateTime? startedAt, BacklogItem item)
+    {
+        // A merge patch: null takes a field out. The row goes on naming this daemon, which nobody asks of one that waits or is over.
+        var run = new Dictionary<string, object?>
+        {
+            ["state"] = item.State, ["reason"] = item.Reason, ["processId"] = item.ProcessId, ["attempts"] = item.Attempts,
+            ["notBefore"] = item.NotBefore, ["startedAt"] = item.StartedAt, ["endedAt"] = item.EndedAt, ["exitCode"] = item.ExitCode,
+            ["ranIn"] = item.RanIn, ["mayBeRunning"] = item.MayBeRunning, ["worktreeState"] = item.WorktreeState,
+        };
+        // Claimed for a start that had no terminal on record yet: whoever serves the path renews it, or gives it back.
+        if (startedAt is null && item.Lease is { } lease) run["lease"] = JsonSerializer.SerializeToNode(lease, WithNulls);
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "UPDATE items SET item_json = json_patch(item_json, $run) WHERE id = $id AND item_json ->> '$.daemonInstanceId' = $daemon"
+            + $" AND item_json ->> '$.state' IN ('{BacklogStates.Starting}', '{BacklogStates.Running}') AND item_json ->> '$.startedAt' IS $at";
+        cmd.Parameters.AddWithValue("$run", JsonSerializer.Serialize(run));
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$daemon", InstanceId);
+        cmd.Parameters.AddWithValue("$at", startedAt is { } at ? JsonSerializer.SerializeToElement(at).GetString() : DBNull.Value);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    /// <summary>
+    /// Reads again how the runs of these items are, which another daemon writes, and takes that over: each that differs, before and
+    /// after; null after when that daemon has taken it out. Null when the file could not be asked.
+    /// </summary>
+    public IReadOnlyList<(BacklogItem Was, BacklogItem? Now)>? TakeRuns(IEnumerable<string> ids)
+    {
+        lock (_lock)
+        {
+            if (_path is null) return [];
+            if (!_persistent || _writesHeld || _anothers || !File.Exists(_path)) return null;
+            var news = new List<(BacklogItem, BacklogItem?)>();
+            try
+            {
+                using var db = Open();
+                foreach (var id in ids)
+                {
+                    if (!_items.TryGetValue(id, out var mine)) continue;
+                    var known = _known.TryGetValue(id, out var k) ? k : (RunMark?)null;
+                    if (!TryReadItem(db, id, out var there))
+                    {
+                        if (known is not { IsActive: true } run || run.Daemon == InstanceId) continue;
+                        _items.Remove(id);
+                        _known.Remove(id);
+                        _unsavedItems.Remove(id);
+                        news.Add((mine, null));
+                        continue;
+                    }
+                    if (there?.DaemonInstanceId is not { } daemon || daemon == InstanceId) continue;
+                    // As it was: a change made here since, which could not be saved yet, stands.
+                    if (known == RunMark.Of(there)) continue;
+                    var now = WithRunOf(mine, there);
+                    _items[id] = now;
+                    _known[id] = RunMark.Of(there);
+                    news.Add((mine, now));
+                }
+                return news;
+            }
+            catch (SqliteException ex)
+            {
+                ServerLog.Log($"backlog: what another session server runs could not be read ({ex.Message})");
+                return null;
+            }
+        }
+    }
+
+    private static BacklogItem? StoredItem(SqliteConnection db, string id) => TryReadItem(db, id, out var item) ? item : null;
+
+    /// <summary>False when the file has no such row; a null item is one that cannot be read.</summary>
+    private static bool TryReadItem(SqliteConnection db, string id, out BacklogItem? item)
+    {
+        item = null;
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT item_json FROM items WHERE id = $id";
+        cmd.Parameters.AddWithValue("$id", id);
+        if (cmd.ExecuteScalar() is not string json) return false;
+        try { item = JsonSerializer.Deserialize<BacklogItem>(json, Json); }
+        catch (JsonException) { }
+        return true;
+    }
+
+    /// <summary>An item as it is here, with the run another daemon has written.</summary>
+    private static BacklogItem WithRunOf(BacklogItem mine, BacklogItem there) => mine with
+    {
+        State = there.State, Reason = there.Reason, ProcessId = there.ProcessId, DaemonInstanceId = there.DaemonInstanceId, Owner = there.Owner,
+        Attempts = there.Attempts, NotBefore = there.NotBefore, StartAskedAt = there.StartAskedAt, StartedAt = there.StartedAt,
+        EndedAt = there.EndedAt, ExitCode = there.ExitCode, MayBeRunning = there.MayBeRunning, Checkout = there.Checkout, RanIn = there.RanIn,
+        Worktree = there.Worktree, WorktreeState = there.WorktreeState, KeptWorktrees = there.KeptWorktrees,
+        // Taken by the daemon that started it; from then on the one that serves the path renews it.
+        Lease = mine is { State: BacklogStates.Running, Lease: { } renewed } ? renewed : there.Lease,
+    };
+
+    /// <summary>The item is in a run of another daemon that is not known here.</summary>
+    private sealed class RunTakenException(BacklogItem there) : Exception
+    {
+        public BacklogItem There { get; } = there;
+    }
+
+    private void TakeOver(BacklogItem there)
+    {
+        ServerLog.Log($"backlog: {there.Id} is {there.State} in another session server; what this one had of it is dropped");
+        _items[there.Id] = there;
+        _known[there.Id] = RunMark.Of(there);
+        _unsavedItems.Remove(there.Id);
     }
 
     /// <summary>
@@ -284,6 +472,7 @@ internal sealed class BacklogStore
         lock (_lock)
         {
             if (_path is null) return true;
+            if (_anothers) return SaveOwnRuns();
             if (!_persistent) return NothingToLose;
             if (!_writesHeld && !File.Exists(_path)) MarkAllUnsaved();
             return !HasUnsaved || Save();
@@ -312,7 +501,7 @@ internal sealed class BacklogStore
         lock (_lock)
         {
             // Not even tried: the file has never been read (its rows are not known here), or it is another daemon's.
-            if (_path is not null && (!_persistent || _writesHeld)) return false;
+            if (_anothers || _path is not null && (!_persistent || _writesHeld)) return false;
             var before = (Items: new Dictionary<string, BacklogItem>(_items, StringComparer.Ordinal),
                 Sources: new Dictionary<string, BacklogSourceConfig>(_sources, StringComparer.Ordinal), Pause: _pause, Plans: _plans);
             foreach (var i in put ?? [])
@@ -330,9 +519,12 @@ internal sealed class BacklogStore
             if (removeSource is not null && _sources.Remove(removeSource)) _unsavedSources.Add(removeSource);
             if (pause is not null) (_pause, _unsavedPause) = (pause, true);
             if (plans is not null) (_plans, _unsavedPlans) = (plans, true);
-            if (_path is null || Save()) return true;
+            BacklogItem? taken = null;
+            try { if (_path is null || Save(commit: true)) return true; }
+            catch (RunTakenException ex) { taken = ex.There; }
             // The marks stay: a commit that failed may still have reached the file, and the next write puts there what is true.
             (_items, _sources, _pause, _plans) = before;
+            if (taken is not null) TakeOver(taken);
             return false;
         }
     }
@@ -353,7 +545,8 @@ internal sealed class BacklogStore
             foreach (var i in items)
             {
                 _items[i.Id] = i;
-                _unsavedItems.Add(i.Id);
+                if (_anothers) NoteOwnRun(i);
+                else _unsavedItems.Add(i.Id);
             }
             SaveUnlessFailing();
         }
@@ -365,7 +558,9 @@ internal sealed class BacklogStore
     /// </summary>
     private void SaveUnlessFailing()
     {
-        if (_saveError is null) Save();
+        if (_saveError is not null) return;
+        if (_anothers) SaveOwnRuns();
+        else Save();
     }
 
     /// <summary>As <see cref="Put"/>, for an item that is gone whether or not the file takes it.</summary>
@@ -374,6 +569,7 @@ internal sealed class BacklogStore
         lock (_lock)
         {
             if (!_items.Remove(id)) return false;
+            if (_anothers) return true;
             _unsavedItems.Add(id);
             SaveUnlessFailing();
             return true;
@@ -387,7 +583,7 @@ internal sealed class BacklogStore
     {
         lock (_lock)
         {
-            if (!KeepRun(run)) return;
+            if (!KeepRun(run) || _anothers) return;
             _unsavedRuns.Add(KeyOf(run));
             SaveUnlessFailing();
         }
@@ -498,9 +694,10 @@ internal sealed class BacklogStore
     /// Writes what the file does not have yet, in one transaction. False when it does not take it: <see cref="SaveError"/> says
     /// why, and the next write carries it too. A file that is gone, or was put there empty, is made again with everything.
     /// </summary>
-    private bool Save()
+    /// <param name="commit">Refused as a whole, by <see cref="RunTakenException"/>, when another daemon runs one of the items; else that item is left out.</param>
+    private bool Save(bool commit = false)
     {
-        if (!_persistent || _writesHeld) return false;
+        if (!_persistent || _writesHeld || _anothers) return false;
         try
         {
             try { WriteUnsaved(); }
@@ -517,19 +714,51 @@ internal sealed class BacklogStore
             Saved();
             return true;
         }
-        catch (Exception ex)
+        catch (RunTakenException ex) when (!commit)
+        {
+            TakeOver(ex.There);
+            return Save();
+        }
+        catch (Exception ex) when (ex is not RunTakenException)
         {
             NotSaved(ex, "was not written");
             return false;
         }
     }
 
+    /// <summary>
+    /// One item, beside another daemon that may be writing too: this one's path can have been taken a few seconds before it notices, and
+    /// the daemon that took it reads items that one still runs. A run is written by whoever runs it. When the file has a run of
+    /// another daemon that is not the one known here, a change of anything else goes beside it, and a change of the run, or a removal, is refused.
+    /// </summary>
+    /// <returns>The run the file has now, when that is what is known here.</returns>
+    private RunMark? SaveItem(SqliteConnection db, string id, BacklogItem? mine)
+    {
+        if (StoredItem(db, id) is { DaemonInstanceId: { } daemon } there && daemon != InstanceId)
+        {
+            var (run, known) = (RunMark.Of(there), _known.TryGetValue(id, out var k) ? k : (RunMark?)null);
+            if (mine is null)
+            {
+                if (run.IsActive && run != known) throw new RunTakenException(there);
+            }
+            else if (run != known && run != RunMark.Of(mine))
+            {
+                if (RunMark.Of(mine) != known) throw new RunTakenException(there);
+                SaveRow(db, "items", "item_json", id, WithRunOf(mine, there));
+                return null; // TakeRuns tells of it
+            }
+        }
+        SaveRow(db, "items", "item_json", id, mine);
+        return mine is null ? null : RunMark.Of(mine);
+    }
+
     private void WriteUnsaved()
     {
         using var db = Open();
+        var written = new Dictionary<string, RunMark?>(StringComparer.Ordinal);
         InTransaction(db, () =>
         {
-            foreach (var id in _unsavedItems) SaveRow(db, "items", "item_json", id, _items.GetValueOrDefault(id));
+            foreach (var id in _unsavedItems) written[id] = SaveItem(db, id, _items.GetValueOrDefault(id));
             foreach (var id in _unsavedSources) SaveRow(db, "sources", "source_json", id, _sources.GetValueOrDefault(id));
             SaveRuns(db);
             if (_unsavedPause)
@@ -539,6 +768,9 @@ internal sealed class BacklogStore
             }
             if (_unsavedPlans) SetMeta(db, PlansKey, JsonSerializer.Serialize(_plans, Json));
         });
+        foreach (var (id, run) in written)
+            if (run is { } now) _known[id] = now;
+            else if (!_items.ContainsKey(id)) _known.Remove(id);
     }
 
     /// <summary>Notes why, and logs it once for as long as it stays the same: it is tried again on every tick.</summary>

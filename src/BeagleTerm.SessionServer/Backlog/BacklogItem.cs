@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Backlog;
 
@@ -29,6 +30,19 @@ internal sealed record BacklogLease(string Holder, string? Grant, DateTime? Expi
     public bool IsHeld => State == Held;
 }
 
+/// <summary>
+/// The process of the session server that runs an item, with its start time, since a pid is used again. Another server that reads the
+/// item asks by it whether that one still lives.
+/// </summary>
+internal sealed record BacklogOwner(int Pid, long? Started)
+{
+    public static BacklogOwner ThisProcess() => new(Environment.ProcessId, LocalServerDiscovery.ProcessStartTicks(Environment.ProcessId));
+
+    /// <summary>One that cannot be told counts as living. A record of another server with this one's pid is of one that has gone.</summary>
+    public static bool Lives(BacklogOwner owner) =>
+        owner.Pid != Environment.ProcessId && LocalServerDiscovery.IsProcessAlive(owner.Pid, owner.Started);
+}
+
 /// <summary>What the item expects to cost while it runs; a capacity provider may read it, the core never does.</summary>
 internal sealed record BacklogEstimate(double? Cores, long? MemMb);
 
@@ -57,8 +71,13 @@ internal sealed record BacklogItem
     /// after a kill knows which terminal to look for, and that its agent may have worked.
     /// </summary>
     public string? ProcessId { get; init; }
-    /// <summary>The daemon that started it: a different one finding it "running" knows the terminal went with that daemon.</summary>
+    /// <summary>
+    /// The daemon that starts or runs it: a different one finding it "running" knows the terminal went with that daemon, unless that
+    /// one still lives (<see cref="Owner"/>). On an item that waits or is over: the daemon that last ran it, or tried to.
+    /// </summary>
     public string? DaemonInstanceId { get; init; }
+    /// <summary>The process of <see cref="DaemonInstanceId"/>; null in a record of an older build, whose daemon counts as gone.</summary>
+    public BacklogOwner? Owner { get; init; }
     public int Attempts { get; init; }
     /// <summary>A re-queued failed start is not tried again before this.</summary>
     public DateTime? NotBefore { get; init; }
