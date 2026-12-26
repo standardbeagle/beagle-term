@@ -1,13 +1,16 @@
 // How a run that a live upgrade found under way is reported to have ended (AdoptedPtyConnection, UnixHandles.PidfdExitStatus).
 // The new daemon is not the program's parent, so the ordinary way to learn its exit code is closed to it. It holds a pidfd, and
 // that says how the program ended to any holder, but only once the parent has collected it: the old daemon while it is there,
-// init after it. So the new daemon waits for that and does not report at the first word that the program is over.
+// init after it. So the new daemon waits for that and does not report at the first word that the program is over. A program the old
+// daemon has collected already has no pidfd to open: its code goes over instead, and the old daemon waits until it has heard it.
 //
 // Safety: `a-run-keeps-its-result`: a run is never reported without its own code, whether it ends before the hand-over, between the
 // two daemons, after it, or after a hand-over that was called off. Unprotected variants: variant `unprotected` asks
-// only as a parent can; variant `too-soon` asks the pidfd once, as soon as the program is over.
+// only as a parent can; variant `too-soon` asks the pidfd once, as soon as the program is over;
+// variant `unheard` hands over a collected program without waiting for its code.
 //
-// Checked only: LiveUpgradeExitCodeTests forces each moment over real processes, LiveUpgradeTwoProcessTests does it with two daemons.
+// Checked only: LiveUpgradeExitCodeTests forces each moment over real processes, LiveUpgradeTwoProcessTests does it with two daemons,
+// ManagedSessionExitTests and ProcessExitStatusTests pack a terminal whose end has not been heard yet.
 // Not in the model, and still unknown: a Linux before 6.15, where the kernel tells only the parent; a program that ends and that
 // nobody collects in time.
 model "exit-after-upgrade"
@@ -38,16 +41,28 @@ machine "Run" {
     }
 }
 
+machine "Word" {
+    state "Unheard" initial=#true terminal=#true observe="the old daemon has not been told that the program is over"
+    state "Heard" terminal=#true observe="the old daemon knows the program's code"
+    instance "w"
+
+    action "hear" description="the exit event, or the question whether one was missed (UnheardExit)" {
+        move from="Unheard" to="Heard"
+        roles "daemon"
+        requires "not (u is Gone) and r is Collected" bound=#true
+    }
+}
+
 machine "Upgrade" {
     state "Old" initial=#true terminal=#true observe="the old daemon owns the run"
     state "HandedOver" observe="the new daemon holds the terminal and the pidfd; the old one has not left"
     state "Gone" terminal=#true observe="the old daemon has exited"
     instance "u"
 
-    action "handOver" description="the terminal goes over with its pidfd, or with the code the old daemon has" {
+    action "handOver" description="the terminal goes over with its pidfd, or with the code the old daemon has: a program already collected has no pidfd to open, so its code is waited for (PtyExitTracker.CodeToHand)" {
         move from="Old" to="HandedOver"
         roles "daemon"
-        requires "o is Open" bound=#true
+        requires "o is Open and (not (r is Collected) or w is Heard)" bound=#true
     }
     action "callOff" description="the hand-over fails or is stopped: the old daemon goes on and still owns the run" {
         move from="HandedOver" to="Old"
@@ -69,7 +84,7 @@ machine "Outcome" {
     action "reportByOld" description="the parent reads the status it collected" {
         move from="Open" to="Own"
         roles "daemon"
-        requires "u is Old and r is Collected" bound=#true
+        requires "u is Old and w is Heard" bound=#true
     }
     action "reportByNew" description="AdoptedPtyConnection asks the pidfd once the program is collected" {
         move from="Open" to="Own"
@@ -94,6 +109,30 @@ variant "too-soon" expect="a-run-keeps-its-result" description="the new daemon a
             move from="Open" to="Unknown"
             roles "daemon"
             requires "not (u is Old) and r is Ended" bound=#true
+        }
+    }
+}
+
+variant "unheard" expect="a-run-keeps-its-result" description="a program that is collected but not heard of is handed over with neither a pidfd nor a code" {
+    add "Upgrade" {
+        state "HandedBare" observe="the new daemon holds the terminal, no pidfd and no code"
+        action "handOverBare" description="no pidfd can be opened, and the code is not waited for" {
+            move from="Old" to="HandedBare"
+            roles "daemon"
+            requires "o is Open and r is Collected and w is Unheard" bound=#true
+        }
+        action "leaveBare" {
+            move from="HandedBare" to="Gone"
+            roles "daemon"
+            requires "o is Unknown" bound=#true
+        }
+    }
+    change "Outcome.reportByNew" "requires" from="not (u is Old) and r is Collected" to="(u is HandedOver or u is Gone) and r is Collected"
+    add "Outcome" {
+        action "reportBare" description="no pidfd, no code: it is said to have ended, and nobody knows how" {
+            move from="Open" to="Unknown"
+            roles "daemon"
+            requires "u is HandedBare" bound=#true
         }
     }
 }
