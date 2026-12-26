@@ -605,6 +605,8 @@
   }
 
   .files {
+    /* The touch minimum for buttons (--tap in global.css) would let a long title squeeze the word out of its padding. */
+    flex: none;
     margin-left: auto;
     min-height: 44px;
     padding: 0 12px;
