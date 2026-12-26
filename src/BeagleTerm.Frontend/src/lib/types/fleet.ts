@@ -129,6 +129,8 @@ export interface FleetMachine {
    * absent when the daemon could not read it — unknown, which is neither fine nor an alarm.
    */
   volumes?: HostVolume[] | null;
+  /** True when the machine inventory says its disk is not to be read; `volumes` is then absent. */
+  diskNotMeasured?: boolean | null;
   /** The daemon's verdict on it: a `disk` alert when that volume is under the floor; absent when none. */
   alerts?: HostAlert[] | null;
   /** Its tman's "trust real use" switch (on | observe | off), as its queues report it; absent from an older tman. */

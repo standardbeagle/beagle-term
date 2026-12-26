@@ -525,7 +525,12 @@ public sealed class PtyHostTests : IAsyncLifetime
         Assert.NotNull(refused);
         Assert.Equal(99, refused!.Protocol);
 
+        // Crash recovery asks for it before anyone listens, and nobody asks again: what it found is told to who listens later.
         PtyHostRouting.Configure(options);
+        Assert.Null(await PtyHostRouting.ExistingAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang));
+        var said = new List<string?>();
+        PtyHostRouting.ReportTo(said.Add);
+        Assert.Contains("Another version of BeagleTerm", Assert.Single(said));
         using var connection = await PortaPtySpawn.SpawnAsync(EchoThenExit("direct-ok", 0), CancellationToken.None);
         Assert.IsNotType<HostPtyConnection>(connection);
         await ReadUntilAsync(connection, new StringBuilder(), s => s.Contains("direct-ok"), "the directly spawned child's output");

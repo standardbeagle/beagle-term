@@ -94,6 +94,8 @@ public sealed class PsRemoteWsmanIntegrationTests
         using var sm = new SessionManagerInstance(Guid.NewGuid().ToString("N"), "client-1", channel, Config().Uri!);
 
         Assert.True(channel.CanReattach);
+        Assert.Null(channel.TerminalBlock);
+        Assert.True(channel.Endpoint.WindowsBuild >= PsRemoteTerminalBlock.FirstBuildWithConPty, $"build {channel.Endpoint.WindowsBuild}");
         var objects = new List<ObjectData>();
         var errors = new List<string>();
         await sm.ExecuteAsync("Get-Process | Select-Object -First 3", _ => { }, objects.Add, errors.Add, cts.Token);
@@ -115,6 +117,9 @@ public sealed class PsRemoteWsmanIntegrationTests
 
         Assert.True(channel.Endpoint.IsRestricted, $"language mode {channel.Endpoint.LanguageMode}");
         Assert.True(channel.Endpoint.CommandsOnly, $"language mode {channel.Endpoint.LanguageMode}");
+
+        var terminal = await Assert.ThrowsAsync<PsRemoteException>(() => sm.SpawnProcessAsync("vim", null, 80, 24, null, cts.Token));
+        Assert.Contains($"endpoint {JeaEndpoint} runs only the commands", terminal.Message);
 
         // What the endpoint exposes runs. NoLanguage refuses ANY script — AddScript("Get-Date") too —
         // so the line must go over as a plain invocation (PsRemoteCommandLine), parameters included.
