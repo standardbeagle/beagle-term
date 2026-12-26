@@ -579,8 +579,8 @@ internal sealed partial class PostStore
             if (at >= 0)
             {
                 var old = _posts[at];
-                // An errand to another place is another thing to do: the user did not put that off.
-                var putOff = draft.Errand is null || draft.Errand.Url == old.Errand?.Url ? SnoozedUntil(old) : null;
+                // An errand to another place, or one asked again after it ended, is another thing to do: the user did not put that off.
+                var putOff = draft.Errand is null || (draft.Errand.Url == old.Errand?.Url && ErrandWaits(old)) ? SnoozedUntil(old) : null;
                 stored = draft with { Id = old.Id, CreatedAt = old.CreatedAt, UpdatedAt = now, PostedAt = now, ReadAt = putOff is null ? null : old.ReadAt, ClearedAt = null, SnoozedUntil = putOff, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null, AskedBefore = AskersBefore(old, draft) };
                 _posts.RemoveAt(at);
                 before = old;

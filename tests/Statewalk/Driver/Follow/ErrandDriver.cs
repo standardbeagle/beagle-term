@@ -28,6 +28,7 @@ sealed class ErrandDriver(string directory) : IScenarioDriver
             // One look is one answer, however many requests it takes.
             var waits = _waits ??= asks();
             var said = args[^1].EndsWith("/pending_deployments", StringComparison.Ordinal) ? """[{"reviewers":[{"type":"User"}]}]"""
+                : args[^1].EndsWith("/approvals", StringComparison.Ordinal) ? "[]"
                 : waits ? """{"status":"waiting","conclusion":null}""" : """{"status":"completed","conclusion":"success"}""";
             Asked.TrySetResult();
             await _release.Task.WaitAsync(ct);

@@ -25,6 +25,7 @@ public sealed partial class PostTests
     [InlineData("in_progress", null, 0, true, false, "unsure")] // Rejected or cancelled, while other jobs still run.
     [InlineData("completed", "success", 0, false, false, "done")]
     [InlineData("completed", "failure", 0, true, false, "failed")]
+    [InlineData("completed", "failure", 0, true, true, "done")] // Approved, and then the run failed.
     [InlineData("completed", "cancelled", 0, false, false, "failed")]
     public void A_run_says_itself_how_its_approval_stands(string status, string? conclusion, int approvals, bool asked, bool approved, string expected)
     {
@@ -38,6 +39,8 @@ public sealed partial class PostTests
     {
         var asked = ErrandWatch.Judge(new PostErrand(RunUrl), "completed", "action_required", 0, false)!;
         Assert.Null(ErrandWatch.Judge(asked, "in_progress", null, 0, false));
+        Assert.Null(ErrandWatch.Judge(asked, "completed", "failure", 0, false));
+        Assert.Equal("failed", ErrandWatch.Judge(asked, "completed", "cancelled", 0, false)!.State);
     }
 
     [Fact]
@@ -46,8 +49,8 @@ public sealed partial class PostTests
         var store = new PostStore(null, _time) { IsLive = _ => false };
         var status = "waiting";
         var attempt = 1;
-        var review = "rejected";
-        var gh = new GitHubReposTests.Gh { Instead = args => new CliAnswer(args[^1].EndsWith("/approvals", StringComparison.Ordinal) ? $$"""[{"state":"{{review}}"}]""" : !args[^1].EndsWith("/pending_deployments", StringComparison.Ordinal)
+        var reviews = "[]";
+        var gh = new GitHubReposTests.Gh { Instead = args => new CliAnswer(args[^1].EndsWith("/approvals", StringComparison.Ordinal) ? reviews : !args[^1].EndsWith("/pending_deployments", StringComparison.Ordinal)
             ? $$"""{"status":"{{status}}","run_attempt":{{attempt}}}""" : status == "waiting" ? """[{"reviewers":[{"type":"User"}]}]""" : "[]", "", 0) };
         using var watch = new ErrandWatch(store, gh, _time);
         var id = Errand(store).Id;
@@ -75,12 +78,38 @@ public sealed partial class PostTests
         status = "in_progress";
         await watch.LookAsync(default);
         Assert.True(Now().InQueue && Now().Errand is { Watched: false, State: "waiting" }); // Not approved: how it ended comes with the run's end.
-        review = "approved";
+        reviews = """[{"state":"rejected"}]""";
+        await watch.LookAsync(default);
+        Assert.True(Now().InQueue);
+        reviews = """[{"state":"approved"}]""";
         await watch.LookAsync(default);
         Assert.False(Now().InQueue);
         Assert.True(PostStore.ErrandWasDone(Now()));
         // It only ever reads.
         Assert.Equal(["api", "--hostname", "github.com", "--method", "GET"], gh.Last.Take(5));
+    }
+
+    [Fact]
+    public async Task An_approval_counts_after_the_run_failed_but_not_one_given_before_it_was_asked()
+    {
+        var store = new PostStore(null, _time);
+        var reviews = """[{"state":"approved"}]""";
+        var run = """{"status":"waiting","run_attempt":2}""";
+        var gh = new GitHubReposTests.Gh { Instead = args => new CliAnswer(args[^1].EndsWith("/approvals", StringComparison.Ordinal) ? reviews
+            : args[^1].EndsWith("/pending_deployments", StringComparison.Ordinal) ? """[{"reviewers":[{"type":"User"}]}]""" : run, "", 0) };
+        using var watch = new ErrandWatch(store, gh, _time);
+        var (cancelled, approved) = (Errand(store).Id, "");
+        await watch.LookAsync(default);
+        run = """{"status":"completed","conclusion":"cancelled","run_attempt":2}""";
+        await watch.LookAsync(default);
+        Assert.Equal(PostErrand.Failed, store.Get(cancelled)!.Errand!.State);
+
+        run = """{"status":"waiting","run_attempt":2}""";
+        approved = Errand(store).Id;
+        await watch.LookAsync(default);
+        (run, reviews) = ("""{"status":"completed","conclusion":"failure","run_attempt":2}""", """[{"state":"approved"},{"state":"approved"}]""");
+        await watch.LookAsync(default);
+        Assert.True(PostStore.ErrandWasDone(store.Get(approved)!));
     }
 
     [Fact]
@@ -184,14 +213,21 @@ public sealed partial class PostTests
     }
 
     [Fact]
-    public async Task Another_process_cannot_put_its_own_errand_in_the_place_of_one_that_waits()
+    public async Task Another_process_cannot_take_the_place_of_an_errand_whose_poster_still_hears()
     {
         var rig = NewRig();
+        var described = rig.Handler.DescribeProcess!;
+        rig.Handler.DescribeProcess = pid => pid == Other ? ("other", "claude", null) : described(pid);
+        var other = NewPeer(token: ProcessTokens.Issue(Other));
         var id = await PostErrandAsync(rig, key: "release");
-        Task<JsonElement> Other(string url) => CallAsync(rig, rig.Stranger, "post.post", new { project = Repo("app"), title = "Mine", key = "release", errand = new { url } });
-        Assert.Equal("errand-waits", Reason(await Other("https://example.com/other")));
+        Task<JsonElement> Take(string url) => CallAsync(rig, other, "post.post", new { project = Repo("app"), title = "Mine", key = "release", errand = new { url } });
+        Assert.Equal("errand-waits", Reason(await Take("https://example.com/other")));
+        Assert.Equal("errand-waits", Reason(await Take("https://example.com/sign-in")));
         Assert.Equal("Sign in", rig.Handler.Store.Get(id)!.Title);
-        Result(await Other("https://example.com/sign-in"));
+        // Its poster has ended: whoever goes on with the same thing may ask for it, and for no other.
+        rig.Handler.Store.IsLive = pid => pid != Agent;
+        Assert.Equal("errand-waits", Reason(await Take("https://example.com/other")));
+        Result(await Take("https://example.com/sign-in"));
     }
 
     [Fact]
@@ -205,6 +241,12 @@ public sealed partial class PostTests
         var next = Keyed(RunUrl + "1");
         Assert.Equal(id, next.Id);
         Assert.True(!store.Snoozed(next) && next.ReadAt is null && store.NeedsYou(next));
+
+        // Failed while it was put off, and asked again at the same place.
+        store.Snooze([id], In(1));
+        Assert.True(store.ErrandSeen(id, next.Errand!, next.Errand! with { State = PostErrand.Failed }));
+        Assert.True(store.Snoozed(store.Get(id)!));
+        Assert.False(store.Snoozed(Keyed(RunUrl + "1")));
     }
 
     [Fact]

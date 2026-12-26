@@ -409,9 +409,10 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             return;
         }
 
-        // What waits for the user is not taken away by a message of somebody else's.
-        if (key is not null && Store.List(project.Key, filter: n => n.Key == key && PostStore.ErrandWaits(n)) is [var standing] && standing.Errand!.Url != errand?.Url
-            && !NoticeOwner.Owns(standing, pid, owner))
+        // What waits for the user is not taken away by a message of somebody else's, who would then hear its end instead. The same errand
+        // may be posted again once nobody hears it any more.
+        if (key is not null && Store.List(project.Key, filter: n => n.Key == key && PostStore.ErrandWaits(n)) is [var standing]
+            && (standing.Errand!.Url != errand?.Url || Store.Hears(standing)) && !NoticeOwner.Owns(standing, pid, owner))
         {
             await RefuseAsync(client, request, "Something that waits for the user stands under this key, posted by another process. Use a key of your own, "
                 + "or the owner it was posted with", new { reason = "errand-waits" }, ct);
