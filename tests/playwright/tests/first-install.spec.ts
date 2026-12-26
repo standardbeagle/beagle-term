@@ -5,8 +5,8 @@
  * does on the host with each answer is covered by FirstInstallTests and RemoteBootstrapSequenceTests.
  */
 import type { Page, WebSocketRoute } from '@playwright/test';
-import * as path from 'node:path';
 import { test, expect } from '../fixtures/shared';
+import { shoot } from '../fixtures/pictures';
 import { resetAppState, runCommand, waitForSession, xtermContainer } from '../fixtures';
 
 const HOST = 'first@install.invalid';
@@ -14,12 +14,6 @@ const SETUP = {
   kind: 'firstinstall', reason: 'the BeagleTerm helper is not installed', command: null, advice: null,
   terminal: ['ssh', HOST], sizeMb: 71
 };
-
-/** For a PR's pictures: `BEAGLE_E2E_SCREENS_DIR` names where to put them; unset, they go with the test's results. */
-async function shoot(page: Page, name: string): Promise<void> {
-  const dir = process.env.BEAGLE_E2E_SCREENS_DIR ?? test.info().outputDir;
-  await page.screenshot({ path: path.join(dir, `${name}.png`) });
-}
 
 /** Answers for the host: each connect is refused with the question, until a yes; then it is held, "sending". */
 async function hostWithoutHelper(page: Page) {
