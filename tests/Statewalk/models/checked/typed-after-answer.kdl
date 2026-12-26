@@ -17,6 +17,8 @@
 // `one-place` (two questions with nothing between them have the same place) and `looked-before` (the session server looks at the
 // place when it lets the line through, and not again when it types).
 //
+// Not covered: two questions the session server knows only from the screen, the second drawn before it has read the screen again.
+//
 // What becomes of keys while a link is away, and another program in front, are typing-queue.kdl.
 // Check and TLC only: typing-queues.test.ts drives the window's own code through these steps.
 model "typed-after-answer"
@@ -213,10 +215,16 @@ variant "looked-before" expect="no-other-question-answered" description="the pla
             roles "host"
             requires "question is Asked" bound=#true
         }
+        state "WentOn" terminal=#true observe="the program that goes on has it, though it was meant for the question"
         action "isTyped" environment=#true description="typed, and nothing has changed since" {
             move from="LetThrough" to="Arrived"
             roles "host"
-            requires "question is Asked or question is Over" bound=#true
+            requires "question is Asked" bound=#true
+        }
+        action "isTypedAfterIt" environment=#true description="the question is over since, and the line is typed at the program that goes on" {
+            move from="LetThrough" to="WentOn"
+            roles "host"
+            requires "question is Over" bound=#true
         }
         action "isTypedTooLate" environment=#true description="another question came up since, and the line is typed at it" {
             move from="LetThrough" to="AnsweredAnother"

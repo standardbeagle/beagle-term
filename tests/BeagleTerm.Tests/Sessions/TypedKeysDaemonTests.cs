@@ -258,7 +258,7 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
         await UntilPrintedAsync(window, id, "got<2>");
     }
 
-    /// <summary>Claude's reminder repeats the question its dialog asked; the next dialog is another one.</summary>
+    /// <summary>A reading of the screen may be first to see the dialog, Claude's reminder repeats it; the next dialog is another one.</summary>
     [SkippableFact]
     public async Task AReminderOfAQuestion_IsTheSameQuestion_AndTheNextDialogIsNot()
     {
@@ -274,10 +274,53 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
         Says("hook:PermissionRequest", "Permission: Bash");
         var first = managed.TypingPlace("block-1");
         Assert.Contains(".asks", first);
+        Says("hook:PermissionRequest", "Permission: Bash");
+        Says(ManagedProcess.NotificationHookSource, "Claude needs your permission to use Bash");
         Says(ManagedProcess.NotificationHookSource, "Claude needs your permission to use Bash");
         Assert.Equal(first, managed.TypingPlace("block-1"));
         Says("hook:PermissionRequest", "Permission: Write");
         Assert.NotEqual(first, managed.TypingPlace("block-1"));
+    }
+
+    /// <summary>The dialog is known before its hook arrives: that hook says nothing new.</summary>
+    [SkippableFact]
+    public async Task AHookThatArrivesAfterItsQuestionIsKnown_IsTheSameQuestion()
+    {
+        SkipUnlessLinux();
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-c", "read -r -p 'Run the tests? [y/N] ' a; sleep 30");
+        await using var _ = window;
+        var question = await UntilAsksAsync(window, id, "Run the tests?");
+        Assert.True(server.ProcessHandlerForTests.TryGetLiveProcess(id, out var managed));
+        managed.ReportLifecycle(ActivityClassifier.NeedsInput, "hook:PermissionRequest", "Permission: Bash", DateTime.UtcNow);
+        Assert.Equal(question, managed.TypingPlace("block-1"));
+    }
+
+    /// <summary>Another input has been written, and what it did is still being noted: the key waits for that, and its user is not asked.</summary>
+    [SkippableFact]
+    public async Task AKeyThatWaited_WaitsForAnotherInputThatIsUnderWay()
+    {
+        SkipUnlessLinux();
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-c", "echo ready; read -r a; echo \"got<$a>\"; sleep 30");
+        await using var _ = window;
+        await UntilPrintedAsync(window, id, "ready");
+        Assert.True(server.ProcessHandlerForTests.TryGetLiveProcess(id, out var managed));
+        await Ok(window, "process.listActivity", new { });
+        var place = managed.TypingPlace("block-1")!;
+        using var written = new ManualResetEventSlim();
+        using var noted = new ManualResetEventSlim();
+        var first = 1;
+        managed.UserTyped = typed => { if (Interlocked.Exchange(ref first, 0) == 1) { written.Set(); noted.Wait(TestTimeouts.Hang); } };
+        var other = Task.Run(() => managed.WriteInput(Convert.ToBase64String("x"u8), fromUser: true));
+        Assert.True(written.Wait(TestTimeouts.Hang));
+
+        var key = TypeAsync(window, id, "y\r", 1, place: place);
+        await Task.Delay(100);
+        noted.Set();
+        Assert.Equal(1, TypedOf(await key).GetProperty("through").GetInt64());
+        Assert.Null(await other);
+        await UntilPrintedAsync(window, id, "got<xy>");
     }
 
     /// <summary>Another program comes to the front after the key was let through, and before it is written.</summary>

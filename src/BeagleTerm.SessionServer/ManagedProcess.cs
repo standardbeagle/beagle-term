@@ -510,14 +510,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     /// <param name="questionOver">A question the daemon held open has just ended. That state is over whatever the unread screen shows:
     /// it is unknown until the next reading, so that another question before it is a change.</param>
-    /// <param name="asks">The program has just stated a question. Stated while another one was in force, it changes no state and is
-    /// another question all the same: a key that waited for the first is not for this one (<see cref="TypingPlace"/>).</param>
+    /// <param name="asks">The program has just stated another question than the one it stated last. It changes no state where that one
+    /// was still in force, and a key that waited for it is not for this one all the same (<see cref="TypingPlace"/>).</param>
     private void CountStatementLocked(DateTime utcNow, bool questionOver = false, bool asks = false)
     {
         var before = _asks;
         RecordStatementLocked(utcNow, questionOver);
         if (!asks || _asks != before || _handedState != ActivityClassifier.NeedsInput) return;
         lock (_answeredBy) AnotherQuestionLocked();
+        // No change of state tells the window.
+        _typedEcho?.PlaceMayHaveMoved();
     }
 
     /// <summary>Under <c>_activityLock</c> and <c>_answeredBy</c>.</summary>
@@ -892,8 +894,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         lock (_activityLock)
         {
+            // The first one may only say what the screen has shown already; the same words with nothing printed since are the same question.
+            var asks = state == ActivityClassifier.NeedsInput && _reported is { State: ActivityClassifier.NeedsInput } had
+                && (had.Evidence != evidence || _pump.LastOutputAt > had.At);
             _reported = (state, evidence, now);
-            CountStatementLocked(now, asks: state == ActivityClassifier.NeedsInput);
+            CountStatementLocked(now, asks: asks);
         }
         SignalActivityChange();
     }
@@ -917,13 +922,23 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         lock (_activityLock)
         {
-            // Claude's reminder repeats the question its dialog asked a moment ago, unless a key has answered that one since.
-            var reminds = source == NotificationHookSource && _lifecycle is { State: ActivityClassifier.NeedsInput } had
-                && had.Source != NotificationHookSource && had.AnswerMark == Draft.AnswerSeq;
-            if (ReportLifecycleLocked(state, source, evidence, now, fired, wakeUps, asked))
-                CountStatementLocked(now, asks: state == ActivityClassifier.NeedsInput && !reminds);
+            var asks = state == ActivityClassifier.NeedsInput && _lifecycle is { State: ActivityClassifier.NeedsInput } had
+                && !RepeatsLocked(had, source, evidence);
+            if (ReportLifecycleLocked(state, source, evidence, now, fired, wakeUps, asked)) CountStatementLocked(now, asks: asks);
         }
         SignalActivityChange();
+    }
+
+    /// <summary>
+    /// Whether a hook that asks speaks of the question in force, <paramref name="had"/>: Claude's reminder of the dialog it showed a
+    /// moment ago, or the same words with nothing printed since. Not once a key has answered it. (The first hook to ask is not asked
+    /// about: the screen may have shown its dialog before the hook arrived.) Under <c>_activityLock</c>.
+    /// </summary>
+    private bool RepeatsLocked(LifecycleReport had, string source, string? evidence)
+    {
+        if (had.AnswerMark != Draft.AnswerSeq) return false;
+        var sameWords = had.Source == source && had.Evidence == evidence;
+        return source == NotificationHookSource ? had.Source != source || sameWords : sameWords && !(_pump.LastOutputAt > had.At);
     }
 
     /// <summary>
@@ -1979,9 +1994,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     // lifecycle statement, held until the next one rather than until the program next prints.
                     if (AgentLifecycle.StateOf(s.Value) is { } lifecycleState)
                     {
+                        asks = lifecycleState == ActivityClassifier.NeedsInput && _lifecycle is { State: ActivityClassifier.NeedsInput };
                         ReportLifecycleLocked(lifecycleState, "hook:beagle-state", s.Evidence, DateTime.UtcNow);
                         statusChanged = true;
-                        asks = lifecycleState == ActivityClassifier.NeedsInput;
                     }
                     break;
                 case OscSignals.Status st:
@@ -1992,8 +2007,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     ReplyToStatusQuery();
                     return;
                 case OscSignals.ProgramStatus { Parsed: ProgramStatusProtocol.Report report }:
+                    // In doubt it is another one: what was printed between the two is not known here.
+                    asks = report.State == ProgramStatusProtocol.Blocked
+                        && _programStatus.Snapshot.Any(known => known.Record.State == ProgramStatusProtocol.Blocked);
                     statusChanged = _programStatus.Apply(report, StatusClock.GetUtcNow().UtcDateTime);
-                    asks = report.State == ProgramStatusProtocol.Blocked;
                     break;
                 case OscSignals.PromptStart:
                     statusChanged = _programStatus.DropTransient();
@@ -2566,9 +2583,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (answers is not { } name)
         {
             if (meant is null || typist is null) return WriteInputUnless(null, base64Data, fromUser, typist);
-            var outcome = WriteInputUnless(() => IsStillAt(meant, typist) ? null : InputOutcome.Refused(InputRefusalCodes.TypedElsewhere), base64Data, fromUser, typist);
-            // Another input is under way: what it leaves the program asking is not known yet.
-            return outcome is { Reason: InputOutcome.DraftPresent } ? InputOutcome.Refused(InputRefusalCodes.TypedElsewhere) : outcome;
+            var began = System.Diagnostics.Stopwatch.GetTimestamp();
+            while (true)
+            {
+                var outcome = WriteInputUnless(() => IsStillAt(meant, typist) ? null : InputOutcome.Refused(InputRefusalCodes.TypedElsewhere), base64Data, fromUser, typist);
+                if (outcome is not { Reason: InputOutcome.DraftPresent }) return outcome;
+                // Another input is under way, and what it leaves the program asking is known in a moment.
+                var left = OtherInputWait - System.Diagnostics.Stopwatch.GetElapsedTime(began);
+                if (left <= TimeSpan.Zero || !SpinWait.SpinUntil(() => Volatile.Read(ref _inputsUnderWay) == 0, left))
+                    return InputOutcome.Refused(InputRefusalCodes.TypedElsewhere);
+            }
         }
         lock (_answeredQuestions)
         {
@@ -2588,6 +2612,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (!written) lock (_answeredQuestions) _answeredQuestions.GiveBack(name);
         }
     }
+
+    /// <summary>How long a key that waited lets another input finish before its user is asked where it goes.</summary>
+    private static readonly TimeSpan OtherInputWait = TimeSpan.FromSeconds(1);
 
     private readonly AnsweredQuestions _answeredQuestions = new();
 
