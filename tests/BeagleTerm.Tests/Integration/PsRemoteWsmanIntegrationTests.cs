@@ -11,6 +11,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.PsRemote;
 using BeagleTerm.SessionServer.PtyHost;
 using BeagleTerm.SessionServer.RemoteTerminals;
+using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.App;
 using BeagleTerm.Tests.Helpers;
@@ -396,6 +397,55 @@ public sealed class PsRemoteWsmanIntegrationTests
         var said = new List<string>();
         await after.ExecuteAsync("$global:kept", o => said.Add(o.Content), o => said.Add(o.DisplayName), _ => { }, cts.Token);
         Assert.Contains("still here", string.Join("\n", said));
+    }
+
+    /// <summary>
+    /// A session found again while a command still runs in it: its output goes on at once, not only when the command has
+    /// ended, and the session is not taken for a restricted one because it was busy when it was asked what it is.
+    /// </summary>
+    [SkippableFact]
+    public async Task ASessionFoundAgain_WithACommandRunning_ReadsItOnAtOnce()
+    {
+        RequireWsman();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(180));
+        var config = Config();
+        const int last = 45;
+
+        var channel = await PsRemoteChannel.OpenAsync(config, Cred, "wsman-busy-a", null, cts.Token);
+        var id = channel.InstanceId;
+        var began = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Kept to the end: only the link goes, and nothing here stops the command.
+        using var before = new SessionManagerInstance(Guid.NewGuid().ToString("N"), "client-1", channel, config.Uri!);
+        var cutOff = before.ExecuteAsync($"1..{last} | ForEach-Object {{ \"tick $_\"; Start-Sleep -Seconds 1 }}",
+            _ => began.TrySetResult(), _ => began.TrySetResult(), _ => { }, cts.Token);
+        await began.Task.WaitAsync(cts.Token);
+        Assert.True(channel.ReleaseForReattach());
+        _ = cutOff.ContinueWith(t => t.Exception, TaskScheduler.Default); // how it ends here is not the point
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var again = await PsRemoteChannel.OpenAsync(config, Cred, "wsman-busy-b", id, cts.Token);
+        _output.WriteLine($"found again after {clock.Elapsed.TotalSeconds:0.0} s, language {again.Endpoint.LanguageMode}, " +
+            $"PowerShell {again.Endpoint.PsVersion}, folder {again.Host.GetCurrentDirectory()}");
+        using var after = new SessionManagerInstance(Guid.NewGuid().ToString("N"), "client-2", again, config.Uri!);
+        Assert.True(again.Reattached);
+        var running = again.TakeResumedCommand();
+        Assert.NotNull(running);
+        var reading = after.DrainResumedCommandAsync(running);
+        while (!reading.IsCompleted && !after.Console.GetHistory().Any(e => e.Kind is HistoryEntryKind.Output or HistoryEntryKind.Object))
+            await Task.Delay(100, cts.Token);
+        var firstOutput = clock.Elapsed;
+        var ended = reading.IsCompleted;
+        await reading.WaitAsync(cts.Token);
+        var shown = JsonSerializer.Serialize(after.Console.GetHistory());
+        _output.WriteLine($"first output after {firstOutput.TotalSeconds:0.0} s, the command's end after {clock.Elapsed.TotalSeconds:0.0} s");
+
+        Assert.Contains($"tick {last}", shown);
+        Assert.False(ended, "the output came only when the command had ended");
+        Assert.False(again.Endpoint.IsRestricted, $"language mode {again.Endpoint.LanguageMode}");
+        Assert.True(firstOutput < TimeSpan.FromSeconds(last / 2), $"first output after {firstOutput.TotalSeconds:0.0} s");
+        var said = new List<string>();
+        await after.ExecuteAsync("$x = 'usable'; $x", o => said.Add(o.Content), o => said.Add(o.DisplayName), _ => { }, cts.Token);
+        Assert.Contains("usable", string.Join("\n", said));
     }
 
     /// <summary>What the host granted is what a connection reports, and what the listing shows after a disconnect.</summary>
