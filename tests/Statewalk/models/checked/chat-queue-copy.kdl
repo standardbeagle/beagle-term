@@ -7,11 +7,14 @@
 // deletes the old file before it sends anything. The name alone proves nothing, as it stays in the file after the old one is gone, and
 // another chat can get the id. So the old file is a copy only when both list the same prompt, which takes reading both.
 //
-// Left out: how a file that cannot be read holds a chat back and is tried again (chat-queue-late-read), a delete that fails and a prompt
-// sent without its record (chat-queue-save), two files that name each other, of which the later counts, and a new file that is read only
-// after the old one's prompts were sent: then the user is asked.
+// A prompt can leave the new chat while the old file cannot be read: the user sends it anyway, or removes it. The old file is then marked as
+// behind, so that a later server asks before it sends what that file lists (chat-queue-restart).
+//
+// Left out: how a file that cannot be read holds a chat back and is tried again (chat-queue-late-read), a delete that fails (chat-queue-save),
+// two files that name each other, of which the later counts, a second restart of the chat before its file was read (ACopy_IsStillKnown), and
+// a new file that is read only after the old one's prompts were sent: then the user is asked.
 // The unprotected variants: `unprotected` lists what each file says; `name-only` deletes the file without a look at its prompts; `send`
-// sends while the copy is there.
+// sends while the copy is there; `no-mark` leaves the old file as it is when the prompt goes all the same.
 model "chat-queue-copy"
 fixture "a-chat-with-queued-prompts-is-restarted"
 
@@ -131,6 +134,7 @@ machine "Listed" {
 machine "Prompt" {
     state "Waiting" initial=#true terminal=#true observe="the prompt waits"
     state "Sent" terminal=#true observe="an agent has the prompt"
+    state "Left" terminal=#true observe="the user sent the prompt anyway, or removed it, before the old file was read"
     instance "prompt"
 
     action "send" description="the next server sends the prompt" {
@@ -139,10 +143,26 @@ machine "Prompt" {
         requires "server is Next" bound=#true
         requires "not (files is Both) or name is Missing" bound=#true
     }
+    action "leave" description="the user sends the prompt anyway, or removes it, while the old file cannot be read" {
+        move from="Waiting" to="Left"
+        roles "user"
+        requires "server is Next" bound=#true
+        requires "files is Both" bound=#true
+        requires "name is Named" bound=#true
+        requires "compared is NotYet" bound=#true
+        effect instance="mark" from="None" to="Behind"
+    }
+}
+
+machine "Mark" {
+    state "None" initial=#true terminal=#true observe="nothing is said about the old file"
+    state "Behind" terminal=#true observe="an empty file beside the old one says that it is behind"
+    instance "mark"
 }
 
 invariant "a-prompt-is-in-one-chat" "listed is BothChats => name is Missing"
 invariant "a-sent-prompt-has-no-copy" "(prompt is Sent and name is Named) => not (files is Both)"
+invariant "a-copy-left-behind-is-marked" "(prompt is Left and files is Both) => mark is Behind"
 invariant "another-chats-prompts-stay" "not (files is OthersLost)"
 
 variant "unprotected" expect="a-prompt-is-in-one-chat" description="each file's prompts are listed in the chat it is under" {
@@ -155,4 +175,8 @@ variant "name-only" expect="another-chats-prompts-stay" description="the file is
 
 variant "send" expect="a-sent-prompt-has-no-copy" description="a prompt is sent while the copy is still there" {
     remove "Prompt.send" "requires" from="not (files is Both) or name is Missing"
+}
+
+variant "no-mark" expect="a-copy-left-behind-is-marked" description="the prompt goes and the unread file is left as it is" {
+    remove "Prompt.leave" "effect" instance="mark" from="None"
 }

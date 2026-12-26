@@ -82,7 +82,9 @@ internal sealed partial class ChatQueueService
                         Publish(st);
                         continue; // another chat's, which got that id since
                     }
-                    items.Clear(); // the copy a crash left: it only has to go
+                    // The copy a crash left. What only it lists was removed from the new file, or typed under an id the chat got back: the user knows.
+                    items.RemoveAll(i => _readInto.TryGetValue(i.Id, out var into) && into == st);
+                    foreach (var item in items) item.State = ChatQueueStates.Uncertain;
                 }
 
                 // Listed in another chat too: a crash left it in a chat and in its thread's queue. It waits there.
@@ -111,11 +113,8 @@ internal sealed partial class ChatQueueService
                         st.SendWhenSaved = false;
                     }
                 }
-                if (st.ChatId == fileId)
-                {
-                    st.Persisted = true;
-                    TakeFormerIds(st, copies: []);
-                }
+                if (st.ChatId == fileId) st.Persisted = true;
+                TakeFormerIds(st, fileId, copies: []);
                 _store.MarkRead(fileId);
                 await PersistAsync(st);
                 Publish(st);

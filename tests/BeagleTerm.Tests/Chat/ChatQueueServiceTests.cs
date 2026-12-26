@@ -973,6 +973,91 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
         Assert.Equal(["old-chat:other"], OnDisk());
     }
 
+    /// <summary>A store that cannot read the queue files of <paramref name="held"/>.</summary>
+    private ChatQueueStore FilesHeld(HashSet<string> held)
+    {
+        _store = new TranscriptStore(_dir, openRead: path =>
+        {
+            lock (held) if (held.Any(id => _store!.PathFor(ChatQueueStore.Kind, id) == path)) throw new IOException("held by a scanner");
+            return SharedFile.OpenRead(path);
+        });
+        return new ChatQueueStore(_store);
+    }
+
+    private static void Release(HashSet<string> held, string id) { lock (held) held.Remove(id); }
+
+    /// <summary>The prompt leaves the new chat while the copy is unread, and the server ends: the next one must not send the copy by itself.</summary>
+    [Fact]
+    public async Task APromptThatLeftTheQueue_WhileItsCopyWasUnread_IsAskedAboutAfterTheNextRestart()
+    {
+        HashSet<string> held = ["old-chat"];
+        var files = FilesHeld(held);
+        await files.SaveAsync("old-chat", [Item("next")]);
+        await files.SaveAsync("new-chat", [Item("next")], formerIds: ["old-chat"]);
+        using (var svc = NewService(persistent: true))
+        {
+            Assert.Equal(1, svc.LoadRecovered());
+            await svc.ApplyAsync("new-chat", "remove", null, "next");
+        }
+
+        Release(held, "old-chat");
+        using var next = NewService(persistent: true);
+        next.LoadRecovered();
+        Assert.Equal(ChatQueuePauses.MaybeSent, next.Snapshot("old-chat").Paused);
+        await next.AdoptAsync("newest-chat", "old-chat", contextRestored: true);
+        Assert.Empty(_agent.Sent);
+    }
+
+    /// <summary>Neither file can be read at start, and the chat is restarted once more before the new one can.</summary>
+    [Fact]
+    public async Task ACopy_IsStillKnown_AfterTheChatWasRestartedBeforeItsFileWasRead()
+    {
+        HashSet<string> held = ["old-chat", "new-chat"];
+        var files = FilesHeld(held);
+        await files.SaveAsync("old-chat", [Item("next")]);
+        await files.SaveAsync("new-chat", [Item("next")], formerIds: ["old-chat"]);
+        using var svc = NewService(persistent: true);
+        Assert.Equal(0, svc.LoadRecovered());
+        await svc.AdoptAsync("newest-chat", "new-chat", contextRestored: true);
+
+        Release(held, "new-chat");
+        await WaitFor(() =>
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            return Texts(svc.Snapshot("newest-chat")).SequenceEqual(["next"]);
+        });
+        await svc.ApplyAsync("newest-chat", "resume", null, null);
+        Assert.Empty(_agent.Sent); // the copy is still there
+
+        Release(held, "old-chat");
+        await SavedLater(svc, "newest-chat");
+        await WaitFor(() =>
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            return _agent.Sent.Count > 0;
+        });
+        Assert.Equal(["next"], _agent.Sent);
+        Assert.Empty(svc.Snapshot("old-chat").Items);
+        Assert.Empty(OnDisk());
+    }
+
+    /// <summary>A chat that got its first id back: the later file holds more than the one read first.</summary>
+    [Fact]
+    public async Task WhatOnlyTheCopyLists_IsKept_AndAskedAbout()
+    {
+        HashSet<string> held = ["b"];
+        var files = FilesHeld(held);
+        await files.SaveAsync("a", [Item("next")], formerIds: ["b"]);
+        await files.SaveAsync("b", [Item("next"), Item("later")], formerIds: ["a"]);
+        using var svc = NewService(persistent: true);
+        Assert.Equal(1, svc.LoadRecovered());
+
+        Release(held, "b");
+        await ShownLater(svc, "a", "later", "next");
+        Assert.Equal(ChatQueuePauses.MaybeSent, svc.Snapshot("a").Paused);
+        Assert.Equal(["a:later", "a:next"], OnDisk());
+    }
+
     /// <summary>The other way round: the old file was read and its prompt sent before the new one could be read.</summary>
     [Fact]
     public async Task AQueueReadLate_WhosePromptAnotherChatHadAndSent_AsksBeforeSendingItAgain()

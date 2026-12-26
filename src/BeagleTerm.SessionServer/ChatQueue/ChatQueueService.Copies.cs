@@ -30,12 +30,12 @@ internal sealed partial class ChatQueueService
     }
 
     /// <summary>
-    /// Makes the ids that <paramref name="st"/>'s file replaces its own again: those of <paramref name="copies"/>, and those whose file could
+    /// Makes the ids that the file of <paramref name="fileId"/>, read into <paramref name="st"/>, replaces that queue's own again: those of <paramref name="copies"/>, and those whose file could
     /// not be read yet, which is looked at when it can be. Until such a file is deleted or let go, nothing is sent.
     /// </summary>
-    private void TakeFormerIds(ChatState st, HashSet<string> copies)
+    private void TakeFormerIds(ChatState st, string fileId, HashSet<string> copies)
     {
-        foreach (var id in _store!.FormerIdsOf(st.ChatId))
+        foreach (var id in _store!.FormerIdsOf(fileId))
         {
             var unread = _store.IsUnread(id);
             if (id == st.ChatId || st.OldQueueIds.Contains(id) || !(unread || copies.Contains(id))) continue;

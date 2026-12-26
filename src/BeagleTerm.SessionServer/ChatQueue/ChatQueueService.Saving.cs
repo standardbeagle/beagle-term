@@ -107,6 +107,12 @@ internal sealed partial class ChatQueueService
             foreach (var id in st.OldQueueIds)
             {
                 if (_store.IsUnread(id)) throw new QueueUnreadException();
+                if (st.UnprovenIds.Contains(id)) // settled without a look at its prompts: no queue, or another chat has taken it in
+                {
+                    st.UnprovenIds = st.UnprovenIds.Remove(id);
+                    st.OldQueueIds = st.OldQueueIds.Remove(id);
+                    continue;
+                }
                 await _store.DeleteAsync(id).ConfigureAwait(false);
                 st.OldQueueIds = st.OldQueueIds.Remove(id);
             }
@@ -121,9 +127,10 @@ internal sealed partial class ChatQueueService
             _log?.Invoke($"[queue] not saved for {st.ChatId}: {ex.GetType().Name}: {ex.Message}");
             st.SaveProblem = ProblemOf(ex);
             st.Unsaved = true;
-            // Whatever is still there is behind: if this daemon ends before a save works, the next one must ask.
+            // Whatever is still there is behind: if this daemon ends before a save works, the next one must ask. So may be an unread copy of
+            // this queue, and a prompt can leave the queue before that is read.
             foreach (var id in !wrote && st.Persisted ? st.OldQueueIds.Add(st.ChatId) : st.OldQueueIds)
-                if (!_store.IsUnread(id) && !_store.MarkUnsure(id)) _log?.Invoke($"[queue] nor could it be marked as behind: {id}");
+                if ((!_store.IsUnread(id) || st.UnprovenIds.Contains(id)) && !_store.MarkUnsure(id)) _log?.Invoke($"[queue] nor could it be marked as behind: {id}");
             ArmSaveRetry(st);
             if (ex is QueueUnreadException) ArmLateRead();
             return false;

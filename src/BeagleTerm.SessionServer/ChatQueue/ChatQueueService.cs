@@ -187,7 +187,7 @@ internal sealed partial class ChatQueueService : IDisposable
             }
             if (!_chats.TryAdd(chatId, st)) continue;
             count++;
-            TakeFormerIds(st, copies);
+            TakeFormerIds(st, chatId, copies);
         }
         SettleRecoveredMoves();
         ArmLateRead();
