@@ -105,6 +105,20 @@ internal sealed class TransportResolver : ITransportResolver
         return cancelled;
     }
 
+    public bool SetInstallAllowed(string connectionKey, bool allowed)
+    {
+        var known = false;
+        foreach (var manager in _managers) known |= manager.SetInstallAllowed(connectionKey, allowed);
+        return known;
+    }
+
+    public IReadOnlyList<string>? PlainTerminal(string connectionKey)
+    {
+        foreach (var manager in _managers)
+            if (manager.PlainTerminal(connectionKey) is { } terminal) return terminal;
+        return null;
+    }
+
     public void CancelReconnect(string connectionKey)
     {
         foreach (var manager in _managers)

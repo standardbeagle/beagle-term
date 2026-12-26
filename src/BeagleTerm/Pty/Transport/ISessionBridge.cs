@@ -126,6 +126,20 @@ public interface ISessionBridgeManager
     /// </summary>
     Utilities.IServerReplacementConfirmer? ReplacementConfirmer { get => null; set { } }
 
+    /// <summary>
+    /// Records whether the session server may be sent to the key's host, which has none
+    /// (<see cref="HostSetupKind.FirstInstall"/>). A yes holds until a connect to the host succeeds, the user
+    /// disconnects it, or it is taken back; afterwards the installed server is what answers the question.
+    /// False when this manager has no such host.
+    /// </summary>
+    bool SetInstallAllowed(string connectionKey, bool allowed) => false;
+
+    /// <summary>The command line of the key's host in a plain <c>ssh</c>, or null when this manager has none for it.</summary>
+    IReadOnlyList<string>? PlainTerminal(string connectionKey) => null;
+
+    /// <summary>Lets every connect of this manager install without asking: for a backend nobody sits at (tests).</summary>
+    bool InstallWithoutAsking { get => false; set { } }
+
     /// <summary>Cancels an in-progress connect for the key. True when one was in flight.</summary>
     bool CancelConnect(string connectionKey) => false;
 
