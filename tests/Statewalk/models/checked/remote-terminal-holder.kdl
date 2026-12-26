@@ -13,7 +13,8 @@
 // tried again before the user gives one (`no-account-is-locked`).
 //
 // Not modelled: how long the other computer keeps the session while the connection is silent; several terminals in one
-// holder; the window's own connection to its server; the password, which the holder has in memory only.
+// holder; the window's own connection to its server; where the password is kept (in the holder's memory only); a second wrong
+// password, which is refused like the first.
 // Checked only.
 model "remote-terminal-holder"
 fixture "a-connection-without-a-terminal"
