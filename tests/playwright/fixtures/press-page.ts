@@ -89,6 +89,28 @@ export async function openPinnedPage(page: Page, id: string): Promise<{ card: Lo
   return { card, frame };
 }
 
+/**
+ * A place in the terminal that a press reaches. A block shows only the rows in use, and the rest of its screen is cut off below them: the
+ * middle, where Playwright's own click goes, is mostly in that part.
+ */
+export async function placeInTerminal(screen: Locator): Promise<{ x: number; y: number }> {
+  let place: { x: number; y: number } | null = null;
+  await expect.poll(async () => (place = await screen.evaluate((el) => {
+    const b = el.getBoundingClientRect();
+    for (let y = b.top + 4; y < b.bottom; y += 8)
+      for (let x = b.left + 4; x < b.right; x += 40)
+        if (el.contains(document.elementFromPoint(x, y))) return { x, y };
+    return null;
+  })), 'no part of the terminal can be pressed').not.toBeNull();
+  return place!;
+}
+
+/** A press in the terminal, with the mouse. */
+export async function pressTerminal(page: Page, screen: Locator): Promise<void> {
+  const { x, y } = await placeInTerminal(screen);
+  await page.mouse.click(x, y);
+}
+
 /** The card of the page the program posted, open, and the program's terminal. */
 async function shown(page: Page, poster: ReturnType<typeof pressPoster>): Promise<{ card: Locator; frame: Locator; pty: Locator }> {
   await runCommand(page, poster.command);
@@ -108,7 +130,7 @@ export async function ordinaryPageCostsNoKey(page: Page, poster: ReturnType<type
   await expect(inPage.locator('#field')).toHaveValue('i');
 
   const took = await number('#took');
-  await pty.locator('.xterm-screen').click();
+  await pressTerminal(page, pty.locator('.xterm-screen'));
   await expect(pty.locator('.xterm-helper-textarea')).toBeFocused();
   // Past the time after a press in which it may still ask.
   await page.waitForTimeout(EVERY_MS * 3);
@@ -162,7 +184,7 @@ export async function firstPressLands(page: Page, poster: ReturnType<typeof pres
     await expect.poll(() => poster.inTerminal().length - already, 'the terminal lost what was typed').toBeGreaterThanOrEqual(text.length - 3 - tries);
   };
   const backToTerminal = async () => {
-    await pty.locator('.xterm-screen').click();
+    await pressTerminal(page, pty.locator('.xterm-screen'));
     await expect(terminal).toBeFocused();
     await type('z'.repeat(30));
   };

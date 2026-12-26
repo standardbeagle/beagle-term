@@ -12,7 +12,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, runCommand, textarea } from '../fixtures';
-import { firstPressLands, openPinnedPage, ordinaryPageCostsNoKey, ordinaryPoster, pressPoster, TAKE_FOCUS } from '../fixtures/press-page';
+import { firstPressLands, openPinnedPage, ordinaryPageCostsNoKey, ordinaryPoster, placeInTerminal, pressPoster, pressTerminal, TAKE_FOCUS } from '../fixtures/press-page';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -168,7 +168,7 @@ test.describe('a page and the keyboard', () => {
         const took = Number(await inPage.locator('#took').textContent());
         const heardBefore = await heard.textContent();
         const already = inTerminal().length;
-        await page.locator(`${active} .exec-slot:not(.parked) .inline-pty:not(.exited) .xterm-screen`).last().click();
+        await pressTerminal(page, page.locator(`${active} .exec-slot:not(.parked) .inline-pty:not(.exited) .xterm-screen`).last());
         await expect(terminal).toBeFocused();
         await page.keyboard.type('z'.repeat(60), { delay: 50 });
         await page.waitForTimeout(500);
@@ -184,16 +184,8 @@ test.describe('a page and the keyboard', () => {
         if (asks) expect(await isShut(frame), 'the page was not shut').toBe(true);
         const box = (await frame.boundingBox())!;
         if (asks) {
-          // Where the terminal can be pressed: the card can lie over a part of it.
-          const from = await page.locator(`${active} .exec-slot:not(.parked) .inline-pty:not(.exited) .xterm-screen`).last().evaluate((screen) => {
-            const b = screen.getBoundingClientRect();
-            for (let y = b.top + 4; y < b.bottom; y += 8)
-              for (let x = b.left + 4; x < b.right; x += 40)
-                if (screen.contains(document.elementFromPoint(x, y))) return { x, y };
-            return null;
-          });
-          expect(from, 'no part of the terminal can be pressed').not.toBeNull();
-          await page.mouse.move(from!.x, from!.y);
+          const from = await placeInTerminal(page.locator(`${active} .exec-slot:not(.parked) .inline-pty:not(.exited) .xterm-screen`).last());
+          await page.mouse.move(from.x, from.y);
           await page.mouse.down();
           await page.mouse.move(box.x + box.width / 2, box.y + 12, { steps: 6 });
           await page.mouse.up();
@@ -285,7 +277,7 @@ test.describe('a page and the keyboard', () => {
       const took = Number(await inner.locator('#took').textContent());
       const heard = (await inner.locator('#heard').textContent())!.length;
       const already = inTerminal().length;
-      await terminal.locator('.xterm-screen').click();
+      await pressTerminal(page, terminal.locator('.xterm-screen'));
       await page.keyboard.type('z'.repeat(60), { delay: 50 });
       await page.waitForTimeout(500);
       const got = inTerminal().length - already;
