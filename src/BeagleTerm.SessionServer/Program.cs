@@ -412,6 +412,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     // so one still running is taken back rather than started a second time.
     server.StartAddons();
     server.SayWhenTerminalsWontSurvive();
+    server.SayWhichChoicesMayBeLost();
     server.ReportReplacedDesktops(recovered);
     server.KeepDesktopCopies(DesktopStoreStart.DefaultPath);
 
@@ -719,6 +720,7 @@ static async Task<int> RunLocalAsync(string[] args)
     // so one still running is taken back rather than started a second time.
     server.StartAddons();
     server.SayWhenTerminalsWontSurvive();
+    server.SayWhichChoicesMayBeLost();
     if (port == 0)
     {
         server.ReportReplacedDesktops(recovered);

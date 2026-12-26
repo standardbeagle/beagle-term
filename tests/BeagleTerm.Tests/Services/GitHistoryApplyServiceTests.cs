@@ -441,6 +441,24 @@ public sealed class GitHistoryApplyServiceTests
         Assert.Equal(HistoryApplyRefusal.OpenQuestion, (await Apply(repo, "b a")).Refusal);
     }
 
+    /// <summary>git itself stops here with a conflict, though the files afterwards are the ones the branch has.</summary>
+    [SkippableFact]
+    public async Task FoldingTwoCommitsOnOneLineTheOtherWayRound_NeedsNoAnswer_AndChangesNoFile()
+    {
+        using var repo = new ScratchRepo("history-apply");
+        repo.Commit("a", ("a.txt", "1\n"));
+        repo.Commit("b", ("a.txt", "2\n"));
+        var files = Files(repo);
+        var tree = repo.Git("rev-parse", "feature^{tree}");
+
+        var applied = await Apply(repo, "b+a");
+
+        Assert.Null(applied.Refusal);
+        Assert.Equal(["b"], Log(repo));
+        Assert.Equal(tree, repo.Git("rev-parse", "feature^{tree}"));
+        Assert.Equal(files, Files(repo));
+    }
+
     [SkippableFact]
     public async Task ABranchOpenInAnotherWorktree_IsRefused()
     {

@@ -3,7 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
-	"os"
+	"strings"
 )
 
 // The service MCP tools: the long-running programs a host's session server keeps running, as `bctl service` (service.go).
@@ -23,28 +23,35 @@ func serviceMCPTools() []mcpTool {
 		{
 			Name: "service_add",
 			Description: "Declare a long-running program (an agent that loops, a dev server, a feed) a service: it starts now, and again after a crash, " +
-				"a server restart or a reboot, never twice at once. The user is asked first. Not for builds or tests (run_command).",
+				"a server restart or a reboot, never twice at once. The user is asked first. On this host only. Not for builds or tests (run_command).",
 			InputSchema: schema(map[string]map[string]any{
 				"name": str("1-40 letters, digits, '.', '_' or '-'."),
 				"command": {"type": "array", "items": map[string]any{"type": "string"},
 					"description": "Program and arguments. Not a shell line, and never a credential in it."},
-				"cwd": str("Its folder: a full path on that host, or one under ~. Default: yours (on another host, the home directory)."),
+				"cwd": str("Its folder: a full path, or one under ~. Default: yours."),
 				"restart": {"type": "string", "enum": restartRules,
 					"description": "always (default) | on-failure (not after exit code 0) | never (one run each time it is started; for what must not run twice)."},
 				"secrets": {"type": "array", "items": map[string]any{"type": "string"},
 					"description": "Names of keys from Settings > Secrets to set in its environment (secret_list)."},
 				"about":   str("What it does, in a few words, for the user."),
 				"outside": flag("Something else restarts it: it is only shown, nothing is started, and the user is not asked. Then service_control attach."),
-				"replace": flag("Replace the service of that name."),
+				"replace": flag("Replace the service of that name. A copy that runs goes on as it was until service_control restart."),
 			}, "name", "command"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				name, err := requireStr(a, "name")
 				if err != nil {
 					return "", err
 				}
-				command := strListArg(a, "command")
+				command, err := allStrings(a, "command")
+				if err != nil {
+					return "", err
+				}
 				if len(command) == 0 {
 					return "", errors.New("command is required")
+				}
+				secrets, err := allStrings(a, "secrets")
+				if err != nil {
+					return "", err
 				}
 				params := map[string]any{"name": name, "command": command[0], "args": append([]string{}, command[1:]...)}
 				for _, k := range []string{"cwd", "restart", "about"} {
@@ -55,7 +62,7 @@ func serviceMCPTools() []mcpTool {
 				if rule := strArg(a, "restart"); rule != "" && !isRestartRule(rule) {
 					return "", fmt.Errorf("restart is always, on-failure or never")
 				}
-				if secrets := strListArg(a, "secrets"); len(secrets) > 0 {
+				if len(secrets) > 0 {
 					params["secrets"] = secrets
 				}
 				if boolArg(a, "outside") {
@@ -64,7 +71,7 @@ func serviceMCPTools() []mcpTool {
 				if boolArg(a, "replace") {
 					params["replace"] = true
 				}
-				if err := placeService(params, serviceHost(a)); err != nil {
+				if err := placeService(params); err != nil {
 					return "", err
 				}
 				return serviceTool(s, a, "add", params)
@@ -73,7 +80,7 @@ func serviceMCPTools() []mcpTool {
 		{
 			Name: "service_control",
 			Description: "Stop, start, restart or remove a service, or attach the terminal it runs in when something else restarts it. A stop stays a stop " +
-				"until it is started again, also after a server restart. The user is asked, except for a restart and an attach.",
+				"until it is started again, also after a server restart. The user is asked, except for a restart and an attach. On this host only.",
 			InputSchema: schema(map[string]map[string]any{
 				"name":     str("The service's name (service_list)."),
 				"action":   {"type": "string", "enum": serviceActions, "description": "stop | start (also after a crash loop) | restart | remove | attach."},
@@ -94,7 +101,11 @@ func serviceMCPTools() []mcpTool {
 					return "", errors.New("action is stop, start, restart, remove or attach")
 				}
 				params := map[string]any{"name": name}
-				if t := strArg(a, "terminal"); t != "" {
+				if v, given := a["terminal"]; given && v != nil {
+					t, _ := v.(string)
+					if strings.TrimSpace(t) == "" { // left out it means the caller's own, which this is not
+						return "", errors.New("terminal must name a terminal")
+					}
 					if action != "attach" {
 						return "", errors.New("terminal goes with attach only")
 					}
@@ -106,17 +117,24 @@ func serviceMCPTools() []mcpTool {
 	}
 }
 
-// serviceHost is the host a call goes to: "" is this machine, whose folders are ours to resolve.
-func serviceHost(a map[string]any) string {
-	if h := strArg(a, "host"); h != "" {
-		return h
+// allStrings is a list argument whose every element must be a string: a service is saved and started again for good, so
+// nothing of what was asked for may be left out of it.
+func allStrings(a map[string]any, k string) ([]string, error) {
+	list := strListArg(a, k)
+	if v, given := a[k]; given && v != nil {
+		if all, ok := v.([]any); !ok || len(all) != len(list) {
+			return nil, fmt.Errorf("%s must be a list of strings", k)
+		}
 	}
-	return os.Getenv("BEAGLE_HOST")
+	return list, nil
 }
 
 var serviceActions = []string{"stop", "start", "restart", "remove", "attach"}
 
 func serviceTool(s *mcpServer, a map[string]any, sub string, params map[string]any) (string, error) {
+	if err := checkServiceHost(sub, strArg(a, "host")); err != nil {
+		return "", err
+	}
 	return s.withClient(a, func(c *Client) (string, error) {
 		r, err := c.Call("service."+sub, params)
 		if err != nil {
