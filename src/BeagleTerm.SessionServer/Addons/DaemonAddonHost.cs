@@ -32,10 +32,23 @@ internal sealed class DaemonAddonHost(
     public IServiceRunner? Runner => processes.ServiceRuns;
     public bool IsRun(string processId) => processes.IsTmanRun(processId);
 
-    /// <summary>The record of the program as a whole, else the newest of its parts'.</summary>
+    /// <summary>A part that waits for the user, else one in error, else the program as a whole, else its newest part.</summary>
     public ProgramStatusRecord? WordOf(string processId) =>
         processes.TryGetLiveProcess(processId, out var managed) && managed.ProgramStatus is { Count: > 0 } records
-            ? (records.FirstOrDefault(r => r.Record.Id is null) ?? records.MaxBy(r => r.Record.UpdatedAt))!.Record : null;
+            ? records.OrderBy(r => r.Record switch
+                {
+                    { State: ProgramStatusProtocol.Blocked } => 0,
+                    { State: ProgramStatusProtocol.Error } => 1,
+                    { Id: null } => 2,
+                    _ => 3,
+                }).ThenByDescending(r => r.Record.UpdatedAt).First().Record : null;
+
+    public void ForgetWords(string processId, DateTimeOffset until)
+    {
+        if (processes.TryGetLiveProcess(processId, out var managed)) managed.ForgetSaidUntil(until.UtcDateTime);
+    }
+
+    public void KeepOutside(IReadOnlySet<string> tags) => processes.UntagOutsideServices(t => !tags.Contains(t));
 
     public string MachineName => Posts.PostRpcHandler.HostName();
     public string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -147,7 +160,7 @@ internal sealed class DaemonAddonHost(
         return !processes.TryGetLiveProcess(processId, out _);
     }
 
-    public void Notice(string name, string? title, string body) => notices.Addon(name, title, body, prefix: NoticePrefix);
+    public void Notice(string name, string? title, string body, bool amend = false) => notices.Addon(name, title, body, prefix: NoticePrefix, amend: amend);
 
     private string NoticePrefix => kind.HasRules ? Posts.HostNotices.ServiceKeyPrefix : Posts.HostNotices.AddonKeyPrefix;
 

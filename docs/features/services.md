@@ -99,7 +99,10 @@ that is shown. It can say more with [program status](program-status.md) (OSC 750
 |---|---|
 | nothing, `idle`, `working` or `done` | its state and its words in the list; never a notice, a ring or a sound |
 | `blocked` | it waits for you: it is under Needs you, with its message |
-| `error` | one notice with its message, taken back when it reports something else |
+| `error` | one notice with its newest message, taken back when it has reported something else for a minute |
+
+When parts of a program report (`id=`), one that is `blocked` counts first, then one in `error`, then the program as a whole. A
+`working` that is not repeated is dropped after 12 hours. What a program said goes when it is restarted.
 
 ## For program authors
 

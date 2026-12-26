@@ -299,7 +299,7 @@ internal sealed class ActivityPublisher : IDisposable
                     turn.SinceUnknown = false;
                     break;
                 case ActivityClassifier.Idle:
-                    if (!service && turn.WorkingSince is { } began && now - began >= MinTurn)
+                    if (turn.WorkingSince is { } began && now - began >= MinTurn)
                     {
                         var said = verdict.Evidence?.Trim();
                         turn.Outcome = new TurnOutcome(now, string.IsNullOrEmpty(said) ? null : said);
@@ -308,6 +308,7 @@ internal sealed class ActivityPublisher : IDisposable
                     turn.SinceUnknown = false;
                     break;
             }
+            if (service) turn.Outcome = null; // also one from before it was a service
             return turn.Outcome;
         }
     }
