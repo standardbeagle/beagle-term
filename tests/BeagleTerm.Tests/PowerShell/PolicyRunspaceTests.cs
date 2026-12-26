@@ -2,6 +2,7 @@ using System.Management.Automation;
 using System.Management.Automation.Runspaces;
 using System.Management.Automation.Security;
 using BeagleTerm.PowerShell;
+using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
 
