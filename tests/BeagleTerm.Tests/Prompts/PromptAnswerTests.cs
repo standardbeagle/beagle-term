@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.Sessions;
@@ -306,14 +307,7 @@ public sealed class PromptAnswerTests : IDisposable
         _program.DrawAgain(); // printed after the arrow, which it still has not read
         await PassAsync();
 
-        Assert.True(await _term.FreezeAsync(Bound));
-        var handed = JsonSerializer.Deserialize<HandedProcess>(JsonSerializer.Serialize(
-            _processes.DescribeForHandover(_term, 0, -1, screen: null), HandoverManifest.Json), HandoverManifest.Json)!;
-        var (donor, was) = (_processes, _term);
-        (_processes, _term) = Daemon(was.Id, command);
-        _term.RestoreActivity(handed.Activity, _clock.GetUtcNow().UtcDateTime);
-        _processes.AdoptHandedOver(_term, handed);
-        donor.ForgetHandedOver(was);
+        await UpgradeAsync(command);
 
         _program.DrawAgain();
         await PassAsync();
@@ -327,6 +321,121 @@ public sealed class PromptAnswerTests : IDisposable
         await RunUntilAsync(() => _term.UnseenArrow is null);
         Assert.Null(await PressAsync(Shown()!, "Yes"));
         Assert.Equal([("make release", "Yes")], _program.Heard);
+    }
+
+    /// <summary>A live upgrade: the next daemon takes the terminal over from what the manifest says, its screen still empty.</summary>
+    /// <param name="edit">Changes the manifest on its way.</param>
+    private async Task UpgradeAsync(string command = "claude", Action<JsonNode>? edit = null)
+    {
+        Assert.True(await _term.FreezeAsync(Bound));
+        var wire = JsonSerializer.SerializeToNode(_processes.DescribeForHandover(_term, 0, -1, screen: null), HandoverManifest.Json)!;
+        edit?.Invoke(wire);
+        var handed = wire.Deserialize<HandedProcess>(HandoverManifest.Json)!;
+        var (donor, was) = (_processes, _term);
+        (_processes, _term) = Daemon(was.Id, command);
+        _term.RestoreActivity(handed.Activity, _clock.GetUtcNow().UtcDateTime);
+        _processes.AdoptHandedOver(_term, handed);
+        donor.ForgetHandedOver(was);
+    }
+
+    /// <summary>The daemon reads the terminal as waiting on the user, knows its agent, and offers no buttons all the while.</summary>
+    private Task StaysWithoutButtonsAsync() => RunUntilAsync(() =>
+    {
+        Assert.Null(Shown());
+        return OnScreen() && _term.DetectedAgent is not null
+            && _term.CurrentActivity(_clock.GetUtcNow().UtcDateTime)?.State == ActivityClassifier.NeedsInput;
+    });
+
+    /// <summary>
+    /// The program has not read the Enter yet, so its question still stands when the next daemon takes over. A second Enter could
+    /// land on its next question. Once the program went on, the same words are a new question here too, with an id of its own.
+    /// </summary>
+    [Theory]
+    [InlineData("claude")]
+    [InlineData("bash")]
+    public async Task ALiveUpgrade_HandsAnAnswerOver_ThatTheProgramHasNotRead(string command)
+    {
+        var first = await AskAsync();
+        _program.Busy = true;
+        Assert.Null(await PressAsync(first, "Yes"));
+        _program.DrawAgain(); // printed after the Enter, which it still has not read
+        await PassAsync();
+
+        await UpgradeAsync(command);
+        await PassAsync();
+        Assert.False(_term.AnsweredPrompt?.Left ?? true, "the next daemon does not hold the answer");
+        _program.DrawAgain();
+        await StaysWithoutButtonsAsync();
+        Assert.Equal("answered", await PressAsync(first, "Yes"));
+
+        _program.ReadsItsKeys();
+        Assert.Equal([("make release", "Yes")], _program.Heard);
+        await RunUntilAsync(() => _term.AnsweredPrompt!.Left);
+        var again = await AskAsync();
+        Assert.NotEqual(first.Id, again.Id);
+        Assert.Null(await PressAsync(again, "Yes"));
+        Assert.Equal("\r\r", _program.Typed);
+    }
+
+    /// <summary>The upgrade failed after the terminal was described: the old daemon goes on with the answer it held.</summary>
+    [Fact]
+    public async Task ALiveUpgradeThatIsCalledOff_KeepsTheAnswer()
+    {
+        var first = await AskAsync();
+        _program.Busy = true;
+        Assert.Null(await PressAsync(first, "Yes"));
+        Assert.True(await _term.FreezeAsync(Bound));
+        _ = _processes.DescribeForHandover(_term, 0, -1, screen: null);
+        await _term.ThawAsync();
+
+        _program.DrawAgain();
+        await PassAsync();
+        await StaysWithoutButtonsAsync();
+        Assert.Equal("answered", await PressAsync(first, "Yes"));
+        _program.ReadsItsKeys();
+        Assert.Equal("\r", _program.Typed);
+        await RunUntilAsync(() => _term.AnsweredPrompt!.Left);
+    }
+
+    /// <summary>An older server does not say that a question was answered: its question is offered, as it always was.</summary>
+    [Fact]
+    public async Task ALiveUpgradeFromAnOlderServer_HandsNoAnswer()
+    {
+        var first = await AskAsync();
+        _program.Busy = true;
+        Assert.Null(await PressAsync(first, "Yes"));
+        await UpgradeAsync(edit: wire => wire["activity"]!.AsObject().Remove("answer"));
+        Assert.Null(_term.AnsweredPrompt);
+        _program.DrawAgain();
+        await RunUntilAsync(() => Shown() is not null);
+    }
+
+    /// <summary>
+    /// A resize takes the question off the screen, but the program has not read the Enter: the question comes back with the next
+    /// drawing, and is still the answered one.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AResize_DoesNotMakeAnAnsweredQuestionNew(bool printedBefore)
+    {
+        var first = await AskAsync();
+        _program.Busy = true;
+        Assert.Null(await PressAsync(first, "Yes"));
+        if (printedBefore)
+        {
+            _program.DrawAgain();
+            await PassAsync();
+        }
+        _term.Resize(100, 4);
+        Assert.False(OnScreen());
+        await PassAsync();
+        Assert.False(_term.AnsweredPrompt!.Left);
+
+        _term.Resize(100, 30);
+        _program.DrawAgain();
+        await StaysWithoutButtonsAsync();
+        Assert.Equal("answered", await PressAsync(first, "Yes"));
     }
 
     /// <summary>The user answered in the terminal after a refused press; later the program asks in the same words.</summary>
