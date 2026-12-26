@@ -144,7 +144,8 @@ export function gatherWork(desktop: Desktop, desktops: readonly Desktop[]): { en
   ];
   return {
     entries: [
-      ...unplacedStore.hosts.flatMap((h) => h.processes.map((p) => terminalEntry(p, h))),
+      // A service is one line of its own (services.svelte.ts) until it waits for the user: then it is an entry like any other.
+      ...unplacedStore.hosts.flatMap((h) => h.processes.filter((p) => !p.service || p.state === 'needs-input').map((p) => terminalEntry(p, h))),
       ...described.map((d) => d.entry)
     ],
     asks: described.map((d) => d.ask),

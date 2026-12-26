@@ -79,7 +79,7 @@ internal interface IAddonHost
 internal sealed record AddonView(
     string Name, string Command, string Host, bool Enabled, bool Service, string State, string? ProcessId,
     DateTimeOffset? StartedAt, DateTimeOffset? RetryAt, string? LastError, DateTimeOffset? LastErrorAt, string? LastOutput,
-    int RecentCrashes, AddonEntry? Entry = null, ProgramStatusRecord? Says = null)
+    int RecentCrashes, AddonEntry? Entry = null, ProgramStatusRecord? Says = null, bool Restarted = false)
 {
     public object Wire() => new
     {
@@ -141,6 +141,8 @@ internal sealed partial class AddonSupervisor : IDisposable
         public AddonExit? EndedUnseen;
         /// <summary>The crashes a runner counts; null: the supervisor's own (<see cref="Crashes"/>).</summary>
         public int? RunCrashes;
+        /// <summary>The copy that runs was started because the one before it had ended by itself.</summary>
+        public bool Restarted;
         public string? ShownProcessId => Entry.Outside ? OutsideProcessId : ProcessId;
     }
 
@@ -435,6 +437,7 @@ internal sealed partial class AddonSupervisor : IDisposable
         rt.OutsideProcessId = null;
         rt.EndedUnseen = null;
         rt.RunCrashes = null;
+        rt.Restarted = false;
         if (rt.Record.RunsSince is not null) rt.Record.RunsSince = _time.GetUtcNow(); // one may live still; how an older one ended is past
         rt.Record.StoppedFingerprint = null;
         rt.Record.RanFingerprint = null;
@@ -641,6 +644,7 @@ internal sealed partial class AddonSupervisor : IDisposable
             rt.StartUnderWay = false;
             rt.ProcessId = pid;
             rt.StartedAt = _time.GetUtcNow();
+            rt.Restarted = rt.Consecutive > 0;
             rt.State = AddonStates.Running;
             rt.RetryAt = null;
             rt.Adopted = false;
@@ -904,7 +908,7 @@ internal sealed partial class AddonSupervisor : IDisposable
                 views = _addons.Values.OrderBy(r => r.Entry.Name, StringComparer.OrdinalIgnoreCase).Select(rt => new AddonView(
                     rt.Entry.Name, rt.Entry.CommandLine, rt.Entry.Host, rt.Entry.Enabled, rt.Entry.Service, rt.State, rt.ShownProcessId,
                     rt.StartedAt, rt.RetryAt, rt.Record.LastError, rt.Record.LastErrorAt, rt.Record.LastOutput,
-                    rt.RunCrashes ?? AddonRules.InWindow(rt.Crashes, now).Count, rt.Entry, WordOf(rt))).ToList();
+                    rt.RunCrashes ?? AddonRules.InWindow(rt.Crashes, now).Count, rt.Entry, WordOf(rt), rt.Restarted)).ToList();
             return (views, _problems);
         }
         finally { _gate.Release(); }
@@ -1078,7 +1082,7 @@ internal sealed partial class AddonSupervisor : IDisposable
             if (!_addons.TryGetValue(name, out var rt)) return null;
             return new AddonView(rt.Entry.Name, rt.Entry.CommandLine, rt.Entry.Host, rt.Entry.Enabled, rt.Entry.Service, rt.State,
                 rt.ShownProcessId, rt.StartedAt, rt.RetryAt, rt.Record.LastError, rt.Record.LastErrorAt, rt.Record.LastOutput,
-                rt.RunCrashes ?? AddonRules.InWindow(rt.Crashes, _time.GetUtcNow()).Count, rt.Entry, WordOf(rt));
+                rt.RunCrashes ?? AddonRules.InWindow(rt.Crashes, _time.GetUtcNow()).Count, rt.Entry, WordOf(rt), rt.Restarted);
         }
     }
 }

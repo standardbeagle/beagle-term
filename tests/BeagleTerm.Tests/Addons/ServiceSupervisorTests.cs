@@ -57,7 +57,9 @@ public sealed class ServiceSupervisorTests : IDisposable
         await s.ReconcileAsync();
         await s.ReconcileAsync();
         Assert.Equal(AddonStates.Running, (await ViewAsync(s)).State);
-        Assert.Equal(2, _host.Spawns.Count);
+        Assert.True((await ViewAsync(s)).Restarted);
+        Assert.False((await s.RestartAsync("lane")).Restarted); // the user's own
+        Assert.Equal(3, _host.Spawns.Count);
         Assert.Single(_host.AllTagged());
         Assert.Equal("service:lane", _host.Spawns[1].Tag);
         Assert.Equal(0, Raised);

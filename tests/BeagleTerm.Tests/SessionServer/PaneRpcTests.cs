@@ -1194,6 +1194,23 @@ public class PaneRpcTests
         Assert.Equal(("server", "icon", "pnpm dev"), Work(rows["s1"]));
     }
 
+    [Fact]
+    public async Task Unplaced_SaysWhichTerminalIsAServices()
+    {
+        var rig = NewRig();
+        rig.Handler.UnplacedGrace = TimeSpan.Zero;
+        rig.Handler.RecordedOnDesktops = () => new HashSet<string> { "p1" };
+        var feed = NewProcess("s1", "feed", new KillablePty());
+        feed.IsService = true;
+        rig.Handler.SeedProcessForTest(feed);
+        rig.Handler.SeedProcessForTest(NewProcess("t1", "htop", new KillablePty()));
+
+        var rows = (await CallAsync(rig, "process.unplaced", new { })).GetProperty("result").GetProperty("processes")
+            .EnumerateArray().ToDictionary(p => p.GetProperty("processId").GetString()!, p => p.GetProperty("service").GetBoolean());
+        Assert.True(rows["s1"]);
+        Assert.False(rows["t1"]);
+    }
+
     private static (string?, string?, string?) Work(JsonElement row) =>
         (row.GetProperty("kind").GetString(), row.GetProperty("view").GetString(), row.GetProperty("commandKey").GetString());
 

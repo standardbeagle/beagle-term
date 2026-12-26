@@ -52,6 +52,7 @@
   import TaskPanel from './TaskPanel.svelte';
   import DockWorkItem from './DockWorkItem.svelte';
   import WorkOutputPanel from './WorkOutputPanel.svelte';
+  import ServicesLine from './ServicesLine.svelte';
   import { taskStore } from '$lib/stores/tasks.svelte';
   import { clearActionFor } from '$lib/stores/process-clear';
   import { endProcess } from '$lib/stores/process-close';
@@ -633,6 +634,10 @@
   const narrow = $derived(dockStore.collapsed || dropOnly);
   /** Nothing of the dock is drawn: put away, or every column closed with no tasks to show. */
   const away = $derived((!dockStore.visible || (noneDrawn && (dockStore.collapsed || !tasksDrawn))) && !drop);
+  $effect(() => {
+    dockStore.setDrawn(!away);
+    return () => dockStore.setDrawn(false);
+  });
   /**
    * One column on screen: its head and the dock's bar would say the same thing twice, one above the other. The bar then
    * speaks for both — the column's name and count, one menu with both sets of lines — and the head is not drawn.
@@ -892,6 +897,10 @@
       </section>
     {/if}
   </div>
+  {#if !dropOnly && !away}
+    <!-- Programs meant to stay on: one line, under everything and never counted with it. With no dock, the status bar has it. -->
+    <ServicesLine tight={narrow || sole?.column.type === 'compact'} dock={() => asideEl?.getBoundingClientRect()} />
+  {/if}
 </aside>
 
 {#snippet workList(entries: WorkEntry[], label: string, column: DockColumn, collapsedCol: boolean)}
