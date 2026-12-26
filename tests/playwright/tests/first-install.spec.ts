@@ -10,6 +10,8 @@ import { shoot } from '../fixtures/pictures';
 import { resetAppState, runCommand, waitForSession, xtermContainer } from '../fixtures';
 
 const HOST = 'first@install.invalid';
+/** As the backend names it: the answers must go to this host, not to the address as typed. */
+const KEY = `${HOST}:22`;
 const SETUP = {
   kind: 'firstinstall', reason: 'the BeagleTerm helper is not installed', command: null, advice: null,
   terminal: ['ssh', HOST], sizeMb: 71
@@ -28,12 +30,15 @@ async function hostWithoutHelper(page: Page) {
       const correlationId = payload?.correlationId;
       if (type === 'sm:connect' && String(m).includes('install.invalid')) {
         sent.push(allowed ? 'connect-after-yes' : 'connect');
-        if (!allowed) reply(ws, 'sm:connect:error', { correlationId, error: `${HOST} needs setup`, setup: SETUP });
+        if (!allowed) {
+          reply(ws, 'sm:error', { correlationId, error: `${HOST} needs setup`, setup: SETUP,
+            connectionUri: payload!.connectionUri, connectionKey: KEY });
+        }
       } else if (type === 'connection:allowInstall') {
-        allowed = true;
+        allowed = payload!.connectionKey === KEY;
         sent.push(type);
         const connectionKey = payload!.connectionKey;
-        reply(ws, `${type}:result`, { correlationId, connectionKey, allowed: true });
+        reply(ws, `${type}:result`, { correlationId, connectionKey, allowed });
         reply(ws, 'connection:stateChanged', {
           connectionKey, state: 'connecting', stage: 'upload', stageMessage: 'Sending 71 MB to the host…'
         });
@@ -63,6 +68,7 @@ test('a host without the helper is asked about, and both answers do what they sa
     const card = page.locator('.desktop-content:not(.hidden)').getByTestId('first-install-card');
     await expect(card).toBeVisible({ timeout: 30_000 });
     await expect(card).toContainText('71 MB');
+    await expect(page.getByText('Connection failed')).toHaveCount(0);
     const send = card.getByTestId('first-install-send');
     const plain = card.getByTestId('first-install-plain');
     for (const width of [390, 1440]) {
@@ -89,6 +95,7 @@ test('a host without the helper is asked about, and both answers do what they sa
     await expect(xtermContainer(page).last()).toContainText('plain-shell-here', { timeout: 30_000 });
     expect(sent.at(-1)).toBe('connection:plainSsh');
     await shoot(page, 'first-install-plain');
+    await expect(page.getByText('Connection failed')).toHaveCount(0);
   } finally {
     await context.close();
   }
