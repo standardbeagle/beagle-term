@@ -40,7 +40,7 @@ export type {
 } from './post-model';
 export { parsePost, inQueue, asks, isCurrent, needsUser, needsYou, putsQuestion } from './post-model';
 import { resetPostDrafts } from './post-drafts';
-import { noticeHeadline, parseOver, parsePost, asRead, asks, inQueue, isCurrent, objOf, putsQuestion, type Post, type Notice, type PostAnswerInput } from './post-model';
+import { noticeHeadline, parseOver, parsePost, asRead, asSnoozed, snoozedOf, asks, inQueue, isCurrent, objOf, putsQuestion, type Post, type Notice, type PostAnswerInput } from './post-model';
 
 /** Bounds what one window holds from one host (the daemon keeps 2000). */
 export const MAX_NOTICES_PER_HOST = 2000;
@@ -298,6 +298,25 @@ export function createPostsStore() {
     return refused;
   }
 
+  async function snooze(todo: readonly Notice[], until: string | null): Promise<string | null> {
+    if (todo.length === 0) return null;
+    const now = new Date().toISOString();
+    const held = (n: Notice) => byHost[n.hostKey]?.[n.id];
+    for (const n of todo) put(asSnoozed(n, until, now));
+    const shown = new Map(todo.map((n) => [n, held(n)]));
+    syncAttention();
+    let refused: string | null = null;
+    for (const [sessionManagerId, group] of byManager(todo)) {
+      const outcome = await tryRequest('post:snooze', { sessionManagerId, ids: group.map((n) => n.id), until });
+      if (outcome.ok) continue;
+      refused ??= outcome.error.message;
+      // Refused: it stands where it did, unless its host has said more meanwhile (a reply can be lost after the change was made).
+      for (const n of group) if (held(n) !== undefined && held(n) === shown.get(n)) put(n);
+      syncAttention();
+    }
+    return refused;
+  }
+
   /** Groups notices by the route to address each host's daemon through. */
   function byManager(list: readonly Notice[]): Map<string, Notice[]> {
     const out = new Map<string, Notice[]>();
@@ -456,7 +475,15 @@ export function createPostsStore() {
     },
     /** The user's own "Mark read" or "Clear": off their lists, unanswered. Resolves to the first refusal text, or null. */
     clear(list: readonly Notice[]): Promise<string | null> {
-      return read(list.filter((n) => !n.cleared), true);
+      return read(list.filter((n) => !n.cleared || n.snoozedUntil !== null), true);
+    },
+    /** Puts notices off until a moment, or brings them back now (null). Resolves to the first refusal text, or null. */
+    snooze(list: readonly Notice[], until: number | null): Promise<string | null> {
+      return snooze(list.filter((n) => (until === null ? n.snoozedUntil !== null : n.snoozable)), until === null ? null : new Date(until).toISOString());
+    },
+    /** What the user put off, the one that comes back first on top. */
+    get snoozed(): Notice[] {
+      return snoozedOf(allNotices());
     },
     /** Dismisses notices: gone from the host. */
     async dismiss(list: readonly Notice[]): Promise<string | null> {

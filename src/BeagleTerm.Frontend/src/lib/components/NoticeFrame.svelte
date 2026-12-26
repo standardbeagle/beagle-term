@@ -12,17 +12,16 @@
    *
    * A question that arrives opens the panel by itself, and that is all it does: the keyboard stays where the user has it, and an
    * item that is open stays on screen (the new one is in the list). As a sheet it would lie over the terminal being typed in, so
-   * there it does not open by itself. While the panel is closed and something waits, a tab on the edge says how many. Model: `one-panel`.
+   * there it does not open by itself. While the panel is closed, the count in the status bar (QuestionsPill) says how many wait and
+   * opens it. Model: `one-panel`.
    */
   import { onMount, untrack, type Snippet } from 'svelte';
   import IsolatedRegion from './IsolatedRegion.svelte';
   import NoticeColumn from './NoticeColumn.svelte';
   import { noticeColumn } from '$lib/stores/notice-column.svelte';
   import { notices } from '$lib/stores/posts.svelte';
-  import { questionsStore } from '$lib/stores/questions.svelte';
   import { createArrivals } from '$lib/utils/panel-items';
   import { isTakenOut, showTakenOut } from '$lib/stores/pane-tab-peel';
-  import { needsYouCountText } from '$lib/utils/needs-you';
   import { INITIAL_PLACEMENT, areaMeasured, draggingChanged, panelOpened, type PlacementState } from '$lib/utils/notice-placement';
 
   interface Props {
@@ -36,7 +35,6 @@
 
   let { children, onFocusWork, taken = 0 }: Props = $props();
 
-  const questions = questionsStore();
   let frameEl: HTMLElement;
   let at = $state.raw<PlacementState>(INITIAL_PLACEMENT);
   /** In the area, beside or above the desktops; popped out it takes none of it. */
@@ -53,7 +51,7 @@
     if (fresh.length) untrack(() => { if (!noticeColumn.isOpen && (at.placement === 'side' || noticeColumn.popped)) noticeColumn.open(fresh[0]); });
   });
 
-  // What was open the last time is not laid over the terminal either: the tab on the edge has it.
+  // What was open the last time is not laid over the terminal either: the count in the status bar has it.
   $effect(() => {
     if (!noticeColumn.isOpen || !noticeColumn.restored || !at.area) return;
     const covers = open && at.placement === 'sheet';
@@ -102,9 +100,6 @@
     <IsolatedRegion name="question panel">
       <NoticeColumn placement={at.placement} area={at.area} {onFocusWork} onResizing={resizing} />
     </IsolatedRegion>
-  {:else if questions.count > 0}
-    <button type="button" class="edge-tab" data-testid="notice-edge-tab" data-focus-key="notice-edge-tab"
-      title="Open the questions" onclick={(e) => questions.show(undefined, e.currentTarget)}>{needsYouCountText(questions.total)}</button>
   {/if}
 </div>
 
@@ -118,29 +113,6 @@
     display: flex;
     flex-direction: row;
     position: relative;
-  }
-  /* On the right edge at mid height: clear of the command bar below and the window's own buttons above. */
-  .edge-tab {
-    position: absolute;
-    right: 0;
-    top: 38%;
-    z-index: 30;
-    writing-mode: vertical-rl;
-    padding: 10px 5px;
-    border: 1px solid var(--accent-yellow);
-    border-right: none;
-    border-radius: 6px 0 0 6px;
-    background: var(--surface-base);
-    color: var(--accent-yellow);
-    font: inherit;
-    font-size: var(--fs-meta);
-    font-weight: 600;
-    cursor: pointer;
-  }
-  @media (pointer: coarse) {
-    .edge-tab {
-      padding: 14px 10px;
-    }
   }
   .notice-frame[data-held] > :global(.desktop-content) {
     flex: none;

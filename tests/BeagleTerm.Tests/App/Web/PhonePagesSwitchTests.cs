@@ -26,6 +26,7 @@ public sealed class PhonePagesSwitchTests : IDisposable
     private WebHostInfo? _host = new(1, 5290, "http://127.0.0.1:5290/");
     private bool _serveFails, _offFails, _statusFails, _notConnected, _portIsTaken, _ruleAtRest = true;
     private int _failedStarts;
+    private string _complaint = "";
     private Action? _onRestart;
     private string _name = Dns;
 
@@ -65,7 +66,7 @@ public sealed class PhonePagesSwitchTests : IDisposable
                 Assert.True(PhonePagesChoice.Read(Choice)?.Shared, "shared before it is on record");
                 if (!_serveFails) _serve = Share($"http://127.0.0.1:{Port}");
                 Changed("share");
-                if (_serveFails) answer = (1, "");
+                if (_serveFails) answer = (1, _complaint);
                 break;
             case "serve --https=8444 off":
                 if (!_offFails) _serve = null;
@@ -157,6 +158,14 @@ public sealed class PhonePagesSwitchTests : IDisposable
         Assert.Equal(["failed start", "start"], _changes);
         Assert.NotNull(_host);
         Assert.False(File.Exists(Choice));
+    }
+
+    [Fact]
+    public async Task AUserWhoMayNotShare_IsToldSo()
+    {
+        (_serveFails, _complaint) = (true, "sending serve config: Access denied: serve config denied");
+        Assert.StartsWith(TailscaleCli.NotAllowed, await _switch.TurnOnAsync(Dns, default));
+        Assert.Equal("off", await StateAsync());
     }
 
     [Fact]

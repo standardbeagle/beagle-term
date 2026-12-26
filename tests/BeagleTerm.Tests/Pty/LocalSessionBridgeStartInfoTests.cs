@@ -96,6 +96,20 @@ public class LocalSessionBridgeStartInfoTests
         Assert.False(LocalSessionBridge.IsSelfContained(AppContext.BaseDirectory));
     }
 
+    /// <summary>An apphost carries no version outside Windows; without one the window never offers to replace an older server.</summary>
+    [Fact]
+    public void VersionedFile_IsTheDllBesideAnApphost()
+    {
+        using var dir = TestTempDir.Create("versioned-server");
+        var apphost = Path.Combine(dir.Path, "BeagleTerm.SessionServer.exe");
+        Assert.Equal(apphost, LocalSessionBridge.VersionedFile(apphost));
+
+        var dll = Path.Combine(dir.Path, "BeagleTerm.SessionServer.dll");
+        File.WriteAllText(dll, "");
+        Assert.Equal(dll, LocalSessionBridge.VersionedFile(apphost));
+        Assert.Equal(dll, LocalSessionBridge.VersionedFile(dll));
+    }
+
     [Fact]
     public void BuildServerStartInfo_RunsAnApphostDirectly_WithoutDotnet()
     {

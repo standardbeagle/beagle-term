@@ -129,8 +129,12 @@ internal static class LiveUpgradeClient
         var entry = typeof(LiveUpgradeClient).Assembly.Location;
         // The successor of an installed daemon runs from the install's server image, as the window starts it: run
         // from the install directory, it would pin that directory against the next install's swap (ServerImage).
-        if (viaDotnet && entry.Length > 0 && Path.GetDirectoryName(entry) is { } dir && ServerImage.IsInstall(dir))
-            entry = ServerImage.DaemonPathFor(dir, m => ServerLog.Log(m));
+        if (entry.Length > 0 && Path.GetDirectoryName(entry) is { } dir && ServerImage.IsInstall(dir))
+        {
+            var daemon = ServerImage.DaemonPathFor(dir, m => ServerLog.Log(m));
+            if (!daemon.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) return [daemon]; // it carries its own runtime
+            entry = daemon;
+        }
         return viaDotnet && entry.Length > 0 ? [host, entry] : [host];
     }
 

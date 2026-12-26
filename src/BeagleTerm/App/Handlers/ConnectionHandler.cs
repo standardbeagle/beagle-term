@@ -140,6 +140,8 @@ internal sealed class ConnectionHandler : IMessageHandler
         // DESIGN-2: Cancel an in-progress initial bootstrap. Tries both workspace
         // and WSL managers; at most one will have a live in-progress CTS for the key.
         register("workspace:cancel", p => { HandleWorkspaceCancel(p); return Task.CompletedTask; });
+        register("connection:allowInstall", p => { HandleAllowInstall(p); return Task.CompletedTask; });
+        register("connection:plainSsh", p => { HandlePlainSsh(p); return Task.CompletedTask; });
         register("connection:listSessions", HandleConnectionListSessions);
         register("connection:attach", HandleConnectionAttachAsync);
         // pty:reattach lives HERE rather than in PtyMessageHandler because what it drives is
@@ -380,6 +382,50 @@ internal sealed class ConnectionHandler : IMessageHandler
             new Dictionary<string, object?> { ["connectionKey"] = connectionKey });
     }
 
+    /// <summary>
+    /// The user's yes to putting the session server on a host that has none (<c>HostSetupKind.FirstInstall</c>). It
+    /// connects nothing: the window's own retry does, so every tab waiting for the host comes back the usual way.
+    /// </summary>
+    private void HandleAllowInstall(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var connectionKey = payload.TryGetProperty("connectionKey", out var ck) ? ck.GetString() : null;
+        if (string.IsNullOrEmpty(connectionKey))
+        {
+            _sender.ReplyError("connection:allowInstall", ids, "connection:allowInstall requires connectionKey");
+            return;
+        }
+        var allowed = _transportResolver?.SetInstallAllowed(connectionKey, true) ?? false;
+        DiagnosticLog.Log($"[ConnectionHandler] connection:allowInstall for '{connectionKey}': {(allowed ? "allowed" : "no such host")}");
+        _sender.Reply("connection:allowInstall", ids,
+            new Dictionary<string, object?> { ["connectionKey"] = connectionKey, ["allowed"] = allowed });
+    }
+
+    /// <summary>
+    /// Plain SSH instead: takes a yes back, ends a connect in flight (an upload stops there), and answers with the
+    /// command line of the user's own <c>ssh</c> to that host, for the window to open.
+    /// </summary>
+    private void HandlePlainSsh(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var connectionKey = payload.TryGetProperty("connectionKey", out var ck) ? ck.GetString() : null;
+        if (string.IsNullOrEmpty(connectionKey))
+        {
+            _sender.ReplyError("connection:plainSsh", ids, "connection:plainSsh requires connectionKey");
+            return;
+        }
+        _transportResolver?.SetInstallAllowed(connectionKey, false);
+        var cancelled = _transportResolver?.CancelConnect(connectionKey) ?? false;
+        // A host that was connected before is brought back by its reconnect loop, which CancelConnect does not reach.
+        _transportResolver?.CancelReconnect(connectionKey);
+        _sender.Reply("connection:plainSsh", ids, new Dictionary<string, object?>
+        {
+            ["connectionKey"] = connectionKey,
+            ["cancelled"] = cancelled,
+            ["terminal"] = _transportResolver?.PlainTerminal(connectionKey),
+        });
+    }
+
     private void HandleWorkspaceCancel(JsonElement payload)
     {
         var connectionKey = payload.TryGetProperty("connectionKey", out var ck) ? ck.GetString() : null;
@@ -389,6 +435,8 @@ internal sealed class ConnectionHandler : IMessageHandler
             return;
         }
 
+        // A yes to the first install ends with the connect it was given for: the next one asks again.
+        _transportResolver?.SetInstallAllowed(connectionKey, false);
         var cancelled = _transportResolver?.CancelConnect(connectionKey) ?? false;
 
         DiagnosticLog.Log($"[ConnectionHandler] workspace:cancel key={connectionKey} cancelled={cancelled}");

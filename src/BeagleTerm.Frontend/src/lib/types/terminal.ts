@@ -1,5 +1,6 @@
 import type { RunOutcome } from '../utils/run-outcome';
 import type { OtherMachine } from '../stores/console.svelte';
+import type { HostSetup } from '$lib/stores/connection.svelte';
 // Core terminal types: output, objects, execution, widgets, history, environment
 
 // Message protocol types
@@ -363,6 +364,8 @@ export interface ConnectFailed {
   cliId: string;
   hostKey: string;
   other: OtherMachine;
+  /** The host has no session server and the user is asked first (utils/first-install-text.ts). */
+  setup?: HostSetup;
 }
 
 /** What a terminal whose program never ran was to run (`process:exited`). */

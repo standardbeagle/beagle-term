@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Posts;
+using BeagleTerm.SessionServer.ProgramQuestion;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.SessionServer.Surfaces;
 using BeagleTerm.Terminal;
@@ -20,7 +21,7 @@ namespace BeagleTerm.Tests.Projects;
 /// stores it replaced are imported once, copy-never-move, with a failed import leaving them live.
 /// Every store lives in a temp directory, never the developer's real files.
 /// </summary>
-public sealed class PostTests : IDisposable
+public sealed partial class PostTests : IDisposable
 {
     private readonly TestTempDir _rootTemp = TestTempDir.Create("posts");
     private string _root => _rootTemp.Path;
@@ -574,6 +575,7 @@ public sealed class PostTests : IDisposable
         alive = false;
         rig.Handler.Store.AwaitsResume = _ => resumable;
         rig.Handler.Store.Settled = () => resumable;
+        rig.Handler.Hold.Limit = TimeSpan.Zero;
 
         Result(await CallAsync(rig, rig.Window, "post.read", new { ids = new[] { id } }));
         Assert.True((await ListedAsync(rig, id)).GetProperty("replyable").GetBoolean());
@@ -604,6 +606,7 @@ public sealed class PostTests : IDisposable
 
         alive = false;
         rig.Handler.Store.Settled = () => false;
+        rig.Handler.Hold.Limit = TimeSpan.Zero;
         Assert.Equal(["again", "show"], await OfferedAsync());
         Assert.Equal(PostRpcHandler.StillStarting, Reason(await CallAsync(rig, rig.Window, "post.action", new { id, actionId = "again" })));
 
@@ -616,6 +619,154 @@ public sealed class PostTests : IDisposable
         Assert.Equal("poster-gone", Reason(await CallAsync(rig, rig.Window, "post.action", new { id, actionId = "again" })));
         Assert.Null(rig.Handler.Store.Get(id)!.Pressed);
         Result(await CallAsync(rig, rig.Window, "post.action", new { id, actionId = "show" }));
+    }
+
+    // ---- a daemon that is still taking its terminals over (TakeOverHold) ----------------------------------------
+
+    /// <summary>A notice whose terminal a new daemon does not have yet, and a hold that only this test's clock moves.</summary>
+    private async Task<(Rig Rig, string Id, FakeTimeProvider Clock, Action<bool> Settle)> StillToTakeOverAsync(object? notice = null)
+    {
+        var (alive, settled) = (true, true);
+        var rig = NewRig(alive: () => alive);
+        var clock = new FakeTimeProvider();
+        rig.Handler.Hold.Time = clock;
+        rig.Handler.Store.Settled = () => settled;
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", notice ?? FileAlert(Repo("app")))).GetProperty("notice").GetProperty("id").GetString()!;
+        (alive, settled) = (false, false);
+        return (rig, id, clock, here => (alive, settled) = (here, true));
+    }
+
+    private static async Task<JsonElement> OnceAnsweredAsync(Task<JsonElement> held, FakeTimeProvider clock)
+    {
+        using var bound = TestTimeouts.HangToken();
+        while (!held.IsCompleted)
+        {
+            bound.Token.ThrowIfCancellationRequested();
+            clock.Advance(TimeSpan.FromMilliseconds(200));
+            await Task.Yield();
+        }
+        return await held;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_reply_waits_for_a_terminal_that_is_still_taken_over_and_is_given_once(bool here)
+    {
+        var (rig, id, clock, settle) = await StillToTakeOverAsync();
+        var reply = CallAsync(rig, rig.Window, "post.answer", new { id, text = "run it again" });
+        clock.Advance(TimeSpan.FromSeconds(5));
+        Assert.False(reply.IsCompleted);
+        Assert.Empty(rig.Mail);
+
+        settle(here);
+        var frame = await OnceAnsweredAsync(reply, clock);
+        if (here)
+        {
+            Assert.True(Result(frame).GetProperty("delivered").GetBoolean());
+            Assert.Contains("run it again", Assert.Single(rig.Mail).Item2);
+        }
+        else
+        {
+            Assert.Equal(InboxRule.PosterGoneReason, Reason(frame));
+            Assert.Empty(rig.Mail);
+        }
+    }
+
+    [Fact]
+    public async Task Two_replies_that_wait_are_one_answer()
+    {
+        var (rig, id, clock, settle) = await StillToTakeOverAsync();
+        var second = NewPeer(window: true);
+        var one = CallAsync(rig, rig.Window, "post.answer", new { id, text = "run it again" });
+        var two = CallAsync(rig, second, "post.answer", new { id, text = "leave it" });
+        settle(true);
+        JsonElement[] frames = [await OnceAnsweredAsync(one, clock), await OnceAnsweredAsync(two, clock)];
+        Assert.Single(rig.Mail);
+        Assert.Equal(InboxRule.Answered, Reason(Assert.Single(frames, f => f.TryGetProperty("error", out _))));
+    }
+
+    [Fact]
+    public async Task A_reply_that_waits_is_not_given_to_what_was_posted_in_its_place()
+    {
+        object Alert(string title) => new { cwd = Repo("app"), kind = "action", key = "nightly", title };
+        var (rig, id, clock, settle) = await StillToTakeOverAsync(Alert("The nightly check failed"));
+        // No `seen`: what the request found is what the user answers.
+        var reply = CallAsync(rig, rig.Window, "post.answer", new { id, text = "run it again" });
+        Assert.False(reply.IsCompleted);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        settle(true);
+        Assert.Equal(id, Result(await CallAsync(rig, rig.Agent, "notice.post", Alert("Delete the old backups?"))).GetProperty("notice").GetProperty("id").GetString());
+        Assert.Equal(PostRpcHandler.Superseded, Reason(await OnceAnsweredAsync(reply, clock)));
+        Assert.Empty(rig.Mail);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_answer_that_waits_is_not_given_to_another_round_asked_in_its_place(bool another)
+    {
+        var (rig, _, clock, settle) = await StillToTakeOverAsync();
+        var id = rig.Handler.Store.Add(new Post("", "elsewhere", "elsewhere", "action", "info", null, null, "Ship it?", null, null, [],
+            new PostFrom(Agent, null, null), default, default, null, null,
+            Round: new PostRound(PostRound.EditKind, "e_1", PostRound.BindProcess, "ship"))).Post.Id;
+        var given = 0;
+        rig.Handler.AnswerRound = (p, _) => { given++; return (p, null, null); };
+        var answer = CallAsync(rig, rig.Window, "post.answer", new { id });
+        Assert.False(answer.IsCompleted);
+        if (another) Assert.NotNull(rig.Handler.Store.Update(id, old => old with { Title = "Delete it?" }));
+        settle(true);
+        var frame = await OnceAnsweredAsync(answer, clock);
+        if (another) Assert.Equal(PostRpcHandler.Superseded, Reason(frame));
+        else Assert.True(Result(frame).GetProperty("delivered").GetBoolean());
+        Assert.Equal(another ? 0 : 1, given);
+    }
+
+    [Fact]
+    public async Task A_reply_waits_for_so_long_only_and_not_for_a_daemon_that_leaves()
+    {
+        var (rig, id, clock, _) = await StillToTakeOverAsync();
+        var began = clock.GetUtcNow();
+        Assert.Equal(PostRpcHandler.StillStarting, Reason(await OnceAnsweredAsync(CallAsync(rig, rig.Window, "post.answer", new { id, text = "x" }), clock)));
+        Assert.True(clock.GetUtcNow() - began >= rig.Handler.Hold.Limit);
+
+        rig.Handler.Hold.Leaving = () => true;
+        var atOnce = CallAsync(rig, rig.Window, "post.answer", new { id, text = "x" });
+        Assert.Equal(PostRpcHandler.StillStarting, Reason(await atOnce.WaitAsync(TestTimeouts.Hang)));
+        Assert.True(InboxRule.IsOpen(rig.Handler.Store.Get(id)!));
+        Assert.Empty(rig.Mail);
+    }
+
+    [Fact]
+    public async Task A_reply_that_waits_is_not_given_once_its_window_is_gone()
+    {
+        var (rig, id, clock, settle) = await StillToTakeOverAsync();
+        var reply = CallAsync(rig, rig.Window, "post.answer", new { id, text = "run it again" });
+        rig.Window.Client.MarkReadLoopEnded();
+        settle(true);
+        Assert.Equal(PostRpcHandler.StillStarting, Reason(await OnceAnsweredAsync(reply, clock)));
+        Assert.Empty(rig.Mail);
+    }
+
+    [Fact]
+    public async Task A_press_waits_for_a_terminal_that_is_still_taken_over_and_is_told_once()
+    {
+        var (rig, id, clock, settle) = await StillToTakeOverAsync(new
+        {
+            cwd = Repo("app"), kind = "update", title = "The nightly check is done", actions = new object[] { new { id = "again", label = "Run it again" } },
+        });
+        var told = 0;
+        rig.Handler.Pressed = _ => { told++; return false; };
+        var press = CallAsync(rig, rig.Window, "post.action", new { id, actionId = "again" });
+        clock.Advance(TimeSpan.FromSeconds(5));
+        Assert.False(press.IsCompleted);
+        Assert.Equal(0, told);
+        // Pressed again, by a phone that cannot tell what became of the first.
+        var again = CallAsync(rig, NewPeer(window: true), "post.action", new { id, actionId = "again" });
+        settle(true);
+        Assert.Equal(PostRpcHandler.StillStarting, Reason(await OnceAnsweredAsync(press, clock)));
+        Assert.True(Result(await OnceAnsweredAsync(again, clock)).GetProperty("delivered").GetBoolean());
+        Assert.Equal(1, told);
     }
 
     [Fact]

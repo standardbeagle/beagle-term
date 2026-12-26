@@ -223,7 +223,7 @@ alias "state-docs" {
 // The daemon's state models (testwalk.kdl, tests/Statewalk/README.md). Linux or WSL only; CI runs them in models.yml.
 alias "models" {
     command "testwalk"
-    args "--tier" "models,models-tlc"
+    args "--tier" "models,models-domain,models-tlc"
     max-time "60m"
 }
 

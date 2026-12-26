@@ -49,6 +49,12 @@ internal interface ITransportResolver
     /// </summary>
     bool CancelConnect(string connectionKey);
 
+    /// <summary><see cref="ISessionBridgeManager.SetInstallAllowed"/>, on whichever manager has the host.</summary>
+    bool SetInstallAllowed(string connectionKey, bool allowed) => false;
+
+    /// <summary><see cref="ISessionBridgeManager.PlainTerminal"/>, from whichever manager has the host.</summary>
+    IReadOnlyList<string>? PlainTerminal(string connectionKey) => null;
+
     /// <summary>Gives up on a reconnect loop for the key, on whichever manager runs one.</summary>
     void CancelReconnect(string connectionKey) { }
 

@@ -39,6 +39,10 @@ public sealed class RemoteBootstrapSequenceTests
         public string? EmbeddedDir = "/embedded";
         public Exception? DeployFailure;
         public bool HostUp = true;
+        /// <summary>Whether this transport asks before a first install (SSH does).</summary>
+        public bool Asks;
+        private protected override bool AsksBeforeFirstInstall => Asks;
+        private protected override long? InstallSizeMb(SelectedServer server) => 71;
         public int ProbeCount;
 
         public Task RunAsync() => RunBootstrapSequenceAsync(null, CancellationToken.None);
@@ -147,6 +151,49 @@ public sealed class RemoteBootstrapSequenceTests
         Assert.Contains("sudo apt-get install -y openssl", ex.Message);
         Assert.Empty(host.Deploys);
         Assert.Contains(host.Cleanups, s => s.Contains("rm -rf \"$_LOCK\"", StringComparison.Ordinal));
+    }
+
+    /// <summary>Nobody agreed to put the server on this host: the connect ends before the lock, the first thing it would write.</summary>
+    [Fact]
+    public async Task AFirstInstallNobodyAgreedTo_WritesNothing_AndSaysWhatItWouldSend()
+    {
+        var host = new ScriptedHost { Asks = true, MayInstall = () => false, HostReport = HostPreflightTests.Report() };
+        host.Probes.Enqueue(Probe(remoteHash: null, socket: false, binary: false));
+
+        var ex = await Assert.ThrowsAsync<ConnectionFailedException>(() => host.RunAsync().WaitAsync(Bound));
+
+        Assert.Equal(HostSetupKind.FirstInstall, ex.Setup!.Kind);
+        Assert.Equal(71, ex.Setup.SizeMb);
+        Assert.Empty(host.LockScripts);
+        Assert.Empty(host.Cleanups);
+        Assert.Empty(host.Deploys);
+        Assert.DoesNotContain("chmod +x", Assert.Single(host.Preflights)); // the check that writes nothing
+    }
+
+    [Fact]
+    public async Task AFirstInstallOnAHostThatCannotRunTheServer_SaysThatInsteadOfAsking()
+    {
+        var host = new ScriptedHost { Asks = true, MayInstall = () => false, HostReport = HostPreflightTests.Report(noLibs: "libssl") };
+        host.Probes.Enqueue(Probe(remoteHash: null, socket: false, binary: false));
+
+        var ex = await Assert.ThrowsAsync<ConnectionFailedException>(() => host.RunAsync().WaitAsync(Bound));
+
+        Assert.Equal(HostSetupKind.MissingLibrary, ex.Setup!.Kind);
+        Assert.Empty(host.LockScripts);
+    }
+
+    /// <summary>The question is about a host that has nothing: an agreed install, an installed server and an upgrade go on as before.</summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task AnAgreedInstall_OrAHostThatHasTheServer_IsNotAsked(bool agreed, bool installed)
+    {
+        var host = new ScriptedHost { Asks = true, MayInstall = () => agreed };
+        host.Probes.Enqueue(Probe(remoteHash: installed ? "older" : null, socket: false, binary: installed));
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.True(Assert.Single(host.Deploys).Decision.NeedsDeploy);
     }
 
     /// <summary>An install from before a library was removed: the start fails, and the host is asked why.</summary>

@@ -3,8 +3,8 @@
  * the terminal's component, which is unmounted when another pane comes to the front.
  *
  * It sends through the terminal's own route, hears the answers, and asks the session server how the terminal stands
- * (`process:typing`) when a terminal is bound, when a link comes back, and while keys stay unshown: a notice sent to a link that
- * was away is never sent again.
+ * (`process:typing`) when a terminal is bound, when a link comes back, when its program begins or stops asking, and while keys
+ * stay unshown: a notice sent to a link that was away is never sent again.
  */
 import { flushSync } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
@@ -12,6 +12,7 @@ import { getConnectionStatus, on, onConnectionChange } from '$lib/stores/message
 import { tryRequest } from '$lib/stores/rpc';
 import { processStore } from '$lib/stores/process.svelte';
 import { TYPIST, unreadTyping } from '$lib/stores/unread-typing.svelte';
+import { readAttention } from '$lib/utils/ask-attention';
 import {
   createTypingQueue, type LeftOver, type TypedAnswer, type TypedNumber, type TypedShown, type TypingQueue, type TypingQueueView, type TypingStand
 } from '$lib/terminal/typing-queue';
@@ -58,6 +59,10 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
     /** Correlation id to the number it was sent under. */
     sends: Map<string, TypedNumber>;
     asking: boolean;
+    /** Something changed while it was asked: the answer may be from before that. */
+    askAgain: boolean;
+    /** The question its program asks, as this window was told last; null: none. Undefined: it was not told, or may have missed a word since. */
+    question?: string | null;
     askedAt: number;
     /** The link to the terminal is away, as far as this page knows. */
     away: boolean;
@@ -73,7 +78,7 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
     let entry = entries.get(processId);
     if (!entry) {
       const made: Entry = {
-        processId, block: null, sends: new Map(), asking: false, askedAt: -Infinity, away: false, said: '',
+        processId, block: null, sends: new Map(), asking: false, askAgain: false, askedAt: -Infinity, away: false, said: '',
         queue: createTypingQueue({
           now: deps.now,
           send(data, typed) {
@@ -138,16 +143,25 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
       if (!answer.code || AWAY.has(answer.code)) {
         // No answer in time is a slow host, not a lost link.
         if (answer.code !== 'timeout') away(entry);
+        else entry.question = undefined; // Its place is not known: the next word asks again.
       } else back(entry); // An older session server does not know the question, but it answered.
     } else {
       back(entry);
       entry.queue.standsAt(answer.stand);
     }
     publish(entry);
+    if (entry.askAgain) askAnew(entry);
+  }
+
+  /** Asks after a change, also while the answer to an earlier ask is still out. */
+  function askAnew(entry: Entry): void {
+    entry.askAgain = entry.asking;
+    void ask(entry);
   }
 
   function away(entry: Entry): void {
     entry.away = true;
+    entry.question = undefined;
     entry.queue.linkDown();
   }
 
@@ -207,6 +221,7 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
 
     /** The stream is attached again, after a reconnect or a takeover: the screen is painted anew. */
     reattached: (processId: string) => on(processId, (e) => {
+      e.question = undefined;
       e.queue.repainted();
       void ask(e);
     }),
@@ -249,6 +264,16 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
         e.queue.answered(typed);
       });
     },
+    /**
+     * Its program asks something, asks something else, or asks no more. A question may be answered elsewhere, on its card for one:
+     * no key of this page tells it so, and what is typed next would wait for a question that is over.
+     */
+    asks(processId: string, question: string | null): void {
+      const entry = entries.get(processId);
+      if (!entry || entry.question === question) return;
+      entry.question = question;
+      askAnew(entry);
+    },
     /** `typist`: whose keys it names. What typing shows now holds for this page too, whoever they are. */
     shown: (processId: string, shown: TypedShown, typist: string = TYPIST) =>
       on(processId, (e) => e.queue.shown(typist === TYPIST ? shown : { ...shown, run: 0, through: 0 })),
@@ -277,7 +302,8 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
     pageLink(up: boolean): void {
       for (const entry of [...entries.values()]) {
         if (up) {
-          // A word on what typing shows may have been lost with the link.
+          // A word on what typing shows, or on a question, may have been lost with the link.
+          entry.question = undefined;
           entry.queue.repainted();
           void ask(entry);
         } else {
@@ -325,6 +351,9 @@ export function listenForTyping(): void {
   hear<{ processId: string; correlationId?: string; typed: TypedAnswer | null }>('process:input-ack',
     (p) => typingQueues.answered(p.processId, p.correlationId, p.typed ?? null));
   hear<TypedShown & { processId: string; typist: string }>('process:typed', (p) => typingQueues.shown(p.processId, p, p.typist));
+  hear<{ processId?: string; state?: string; attention?: unknown }>('process:activity', (p) => {
+    if (p.processId && p.state) typingQueues.asks(p.processId, p.state === 'needs-input' ? `${readAttention(p.attention)?.ask ?? ''}` : null);
+  });
   hear<{ processId: string }>('process:attached', (p) => typingQueues.attached(p.processId));
   hear<{ processId: string }>('process:displaced', (p) => typingQueues.lost(p.processId));
   hear<InputRefusal & { processId?: string }>('process:error', (p) => {

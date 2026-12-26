@@ -26,6 +26,7 @@ const post = (id: string, over: Partial<Post> = {}): Post => ({
   id, hostKey: 'local', projectKey: 'repo:/w/web', windowKey: 'local:local|/w/web', projectName: 'web', title: `post ${id}`, body: null, updatedAt: iso(AT),
   from: { processId: null, name: 'claude', agent: 'claude' }, surface: null, state: 'open', dismissedAt: null, resolved: null, pressed: null,
   readAt: null, cleared: false, answerable: true, kind: 'action', demand: null, key: null, category: null, summary: null, answer: null, round: null,
+  snoozedUntil: null, snoozable: true,
   question: { options: [], recommended: [], multiple: false, freeText: true }, ...over
 }) as unknown as Post;
 

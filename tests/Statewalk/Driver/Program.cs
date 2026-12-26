@@ -11,14 +11,15 @@ namespace BeagleTerm.Statewalk;
 /// JSON-RPC requests <c>bctl</c> and the MCP tools send, each reset on a fresh test clock and a fresh temp directory.
 /// Nothing here opens a socket (LiveUpgradeRollbackDriver binds its own), reads the user's configuration or reaches a
 /// running daemon, so the user's own terminals and fleet are never touched. The model's fixture picks the driver, which
-/// names it (<see cref="Fixtures"/>); what a driver hosts, sends and observes is in its own summary.
+/// names it (<see cref="Fixtures"/>); what a driver hosts, sends and observes is in its own summary. With an argument
+/// (<c>domain</c>) the drivers are those of that layer, which call the type that holds the rule and send no request.
 /// </summary>
 static class Program
 {
     /// <summary>The exit code when a driver names no fixture, shares one or cannot be made: a mistake in this assembly, said in one line.</summary>
     private const int BadDriver = 3;
 
-    static async Task<int> Main()
+    static async Task<int> Main(string[] args)
     {
         // Before any daemon type loads: its log, its instance and its path settings are this run's own, so
         // nothing reads or writes the user's ~/.beagle-term or ~/.config/beagleterm.
@@ -34,7 +35,7 @@ static class Program
         try
         {
             // Only this call: anything else that goes wrong here is a crash, and aborts.
-            try { Fixtures.Find(); }
+            try { Fixtures.Find(args.FirstOrDefault()); }
             catch (InvalidOperationException e)
             {
                 Console.Error.WriteLine($"driver: {e.Message}");

@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { test, expect } from '../fixtures/shared';
 import { ensureOwnedPrivateDir, startPageFolder } from '../fixtures/temp';
 import { shoot } from '../fixtures/pictures';
+import { buildBctl } from '../fixtures/bctl';
 import { addDesktop, isWindows, resetAppState, textarea } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
@@ -275,4 +276,55 @@ test('fits 390, 820 and 1440 pixels, light and dark', async ({ localPage: page }
     await page.emulateMedia({ colorScheme: null });
     if (size) await page.setViewportSize(size);
   }
+});
+
+/**
+ * "Start an agent" (docs/features/ui-actions.md, Bundled actions) from the palette: `bctl agent-here start` asks the same
+ * session server what is installed. The bundled entry needs a bctl beside the daemon, which only a Windows Debug build puts
+ * there, so a terminal registers the same command as an action of its own.
+ */
+test('"Start an agent" lists the agents that are installed and asks again for a folder that is not there', async ({ localPage: page }) => {
+  test.setTimeout(180_000);
+  computer();
+  const bctl = buildBctl();
+  const size = page.viewportSize();
+  await addDesktop(page);
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+  const script = Buffer.from(`& '${bctl}' action register start-here --title 'Start one from here' --target palette -- '${bctl}' agent-here start; "registered=$LASTEXITCODE"`, 'utf16le').toString('base64');
+  await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${script}`);
+  await textarea(page).press('Enter');
+  await expect(page.locator(`${active} .inline-pty .xterm`).last()).toContainText('registered=0', { timeout: 60_000 });
+
+  // Inside a terminal the keys are its program's: Go to is opened from a bar.
+  await addDesktop(page);
+  await textarea(page).focus();
+  await page.keyboard.press('Control+Alt+G');
+  const goto = page.getByRole('dialog', { name: 'Go to terminal' });
+  await goto.getByRole('textbox', { name: 'Search terminals' }).fill('Start one from here');
+  await goto.locator('.row.hit', { hasText: 'Start one from here' }).click();
+
+  const panel = page.getByTestId('notice-column');
+  const form = panel.getByRole('region', { name: 'Start an agent' });
+  const folder = form.getByRole('textbox', { name: 'Folder' });
+  await expect(folder).toHaveValue(/./, { timeout: 30_000 });
+  const listed = form.getByRole('listitem');
+  await expect(listed).toHaveCount(2);
+  await expect(listed.nth(0)).toContainText('Claude Code');
+  await expect(listed.nth(1)).toContainText('Codex');
+  await expect(form.getByRole('combobox', { name: 'Agent' }).locator('option')).toHaveText(['claude', 'codex']);
+  try {
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await shoot(page, `start-an-agent-${width}`);
+    }
+  } finally { if (size) await page.setViewportSize(size); }
+
+  await folder.fill('/not/a/folder');
+  await form.getByRole('textbox', { name: /First prompt/ }).fill('tidy up');
+  await panel.getByRole('button', { name: 'Start', exact: true }).click();
+  await expect(form).toContainText('/not/a/folder is not a folder on this computer.', { timeout: 15_000 });
+  await expect(form.getByRole('textbox', { name: /First prompt/ })).toHaveValue('tidy up');
+  await shoot(page, 'start-an-agent-again');
+  await panel.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(form).toHaveCount(0);
 });

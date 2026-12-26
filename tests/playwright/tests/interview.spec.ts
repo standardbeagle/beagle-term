@@ -26,7 +26,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, tabs, addDesktop, isWindows, claudeChat, chatHeader, desktopSidebar } from '../fixtures';
 import { E2E_INSTANCE } from '../fixtures/remote-layout';
-import { goneFromPanel, openFromMarker, pressesCount } from '../fixtures/questions';
+import { goneFromPanel, openFromMarker, pressesCount, putAllAway } from '../fixtures/questions';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -115,6 +115,12 @@ async function askInTile(page: Page, token: string, questions: unknown[]): Promi
 async function answered(out: string): Promise<{ answers: Record<string, unknown>[] }> {
   await expect.poll(() => readJson(out)?.status, { timeout: 60_000, message: 'the answers never reached bctl' }).toBe('answered');
   return readJson(out)! as { answers: Record<string, unknown>[] };
+}
+
+/** Leaves nothing for the next spec's window. A test that failed keeps its own error: what could not be put away is only logged. */
+async function cleanUp(page: Page): Promise<void> {
+  await putAllAway(page).catch((e) => console.log(`[interview] not put away: ${e}`));
+  await closeAllSessions().catch(() => {});
 }
 
 test.describe('interview', () => {
@@ -311,8 +317,8 @@ test.describe('interview', () => {
       console.log(`[interview] page state: ${JSON.stringify(state, null, 1)}`);
       throw error;
     } finally {
+      await cleanUp(page);
       await context.close();
-      await closeAllSessions().catch(() => {});
     }
   });
   test('a /claude chat asks: a button on the chat opens the questions', async ({ page }) => {
@@ -375,7 +381,7 @@ test.describe('interview', () => {
       console.log(`[interview chat] messages:\n${msgs.slice(-2000)}`);
       throw error;
     } finally {
-      await closeAllSessions().catch(() => {});
+      await cleanUp(page);
     }
   });
 
@@ -447,7 +453,7 @@ test.describe('interview', () => {
       expect(result.nextRoundHint).toBeGreaterThanOrEqual(2);
       expect(typeof result.answers[0].seconds).toBe('number');
     } finally {
-      await closeAllSessions().catch(() => {});
+      await cleanUp(page);
     }
   });
 
@@ -470,7 +476,7 @@ test.describe('interview', () => {
       expect(result.answers[0]).toMatchObject({ id: 'life', confirmed: false,
         corrections: [{ op: 'rename', target: 'state', id: 'r', to: 'Working' }, { op: 'add', from: 'd', to: 'q' }] });
     } finally {
-      await closeAllSessions().catch(() => {});
+      await cleanUp(page);
     }
   });
 
@@ -491,7 +497,7 @@ test.describe('interview', () => {
       const result = await answered(out);
       expect(result.answers[0]).toMatchObject({ id: 'store', path: ['yes', 'text'], complete: true, outcome: 'FTS' });
     } finally {
-      await closeAllSessions().catch(() => {});
+      await cleanUp(page);
     }
   });
 
@@ -511,7 +517,7 @@ test.describe('interview', () => {
       expect(result.answers[0]).toMatchObject({ id: 'load', verdict: 'off',
         annotations: [{ series: 'cpu', seriesLabel: 'CPU', from: 1, at: 'Tue', tag: 'wrong', note: 'the backup ran' }] });
     } finally {
-      await closeAllSessions().catch(() => {});
+      await cleanUp(page);
     }
   });
 
@@ -543,7 +549,7 @@ test.describe('interview', () => {
       expect(existsSync(a.sketch!)).toBe(true);
       expect(readFileSync(a.sketch!).subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     } finally {
-      await closeAllSessions().catch(() => {});
+      await cleanUp(page);
     }
   });
 });

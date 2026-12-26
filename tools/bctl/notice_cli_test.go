@@ -340,6 +340,21 @@ func TestNoticeWaitPrintsThePressedActionOrTimesOut(t *testing.T) {
 	}
 }
 
+// The user put the question off: the wait says until when, on the user's clock, and is still a wait that ran out.
+func TestNoticeWait_SaysUntilWhenTheUserSnoozedIt(t *testing.T) {
+	until := time.Now().Add(3 * time.Hour).UTC().Truncate(time.Second)
+	c := &fakeCaller{answers: map[string][]string{"notice.waitAction": {`{"timedOut":true,"snoozedUntil":"` + until.Format(time.RFC3339) + `"}`}}}
+	code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "wait", "n-1")
+	if want := "the user snoozed it until " + clockText(until, time.Now()); code != exitTimedOut || out != "" || !strings.Contains(errOut, want) {
+		t.Fatalf("exit %d %q %q, want %q", code, out, errOut, want)
+	}
+	for _, none := range []string{"", "soon"} {
+		if got := snoozedWords(none, time.Now()); got != "" {
+			t.Errorf("%q: %q", none, got)
+		}
+	}
+}
+
 func TestNoticeWaitExits3WhenTheNoticeEndedWithoutAnAnswer(t *testing.T) {
 	for reason, want := range map[string]int{"dismissed": 3, "withdrawn": 3, "replaced": 3, "over-cap": 3, "poster-gone": 3, "expired": 3, "answered": 3, "pressed": 3, "not-found": 1, "not-yours": 1} {
 		c := &fakeCaller{answers: map[string][]string{"notice.waitAction": {`ERR:It ended|{"reason":"` + reason + `"}`}}}

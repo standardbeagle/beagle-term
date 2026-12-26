@@ -243,6 +243,7 @@ public sealed class HandoverGateTests
     [InlineData("process.kill", """{"force":"client-1"}""", (int)HandoverRule.PassOn)]
     [InlineData("process.kill", """{"force":"user"}""", (int)HandoverRule.AskAgain)]
     [InlineData("msg.send", """{"mode":"typed","force":["client-1","user"]}""", (int)HandoverRule.AskAgain)]
+    [InlineData("server.replaceWithoutText", "{}", (int)HandoverRule.Here)]
     [InlineData("nobody.saidWhat", "{}", (int)HandoverRule.PassOn)]
     public void TheRuleOfARequest(string method, string parameters, int rule)
     {

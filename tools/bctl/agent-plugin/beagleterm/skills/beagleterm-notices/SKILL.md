@@ -220,6 +220,9 @@ hear the press.
          --action done=Done --action 'logs=Show log:open-file:build/push.log:120')
     bctl notice wait "$id" --timeout 10m   # prints the pressed action's id; exit 124 on timeout
 
+Exit 3: it ended without an answer to you (dismissed, withdrawn, replaced under its key, or answered to
+another terminal). Stop waiting; why is on stderr.
+
 **A notice about another terminal names it.** "Go to terminal" leads to yours unless you say otherwise, so
 "press a key in the other window" sends the user to the wrong one. Give `terminal` (`--terminal`): `%N`, a
 process id or a name from `bctl term list`. The button then reads "Go to <its name>". One that does not
@@ -273,7 +276,7 @@ example under "Formatting" above).
 A question with previews is always posted as a notice (the protocol round has no previews).
 
 The answer is `{choices, labels, text, via}`. A wait that runs out returns `timedOut`: wait again;
-the answer is kept for you. If the user dismisses the question, the wait says `dismissed`.
+the answer is kept for you. With `snoozedUntil` the user put it off until then: go on with other work, don't ask again. If the user dismisses the question, the wait says `dismissed`.
 If you do not wait, the answer comes to your mailbox, from `user (answer)`, saying what you asked
 and when it was answered - also hours later, and also when the card changed meanwhile: read what it
 says before acting on it.
@@ -304,6 +307,7 @@ A notice is a promise like a status record: the user acts on what it says. Keep 
 
     bctl notice list                      # this project: when, kind, title, from, read/unread
     bctl notice list --all --unread --json
+    bctl notice list --closed             # the questions that have ended instead, and how
     bctl notice withdraw --key build      # or --id; only your own notices
                                                # --key finds it in this project or the host's queue
                                                # exit 3: nothing was withdrawn (why is on stderr;

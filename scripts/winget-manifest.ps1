@@ -18,7 +18,7 @@
 #   - Silent install is `--silent` (Velopack's Setup.exe: hide dialogs, answer yes).
 #   - Its Apps & Features entry is HKCU\...\Uninstall\BeagleTerm (the pack id), DisplayName the pack
 #     title, Publisher the pack authors: that is the ProductCode winget matches an install by.
-#   - It brings the .NET 10 runtime itself (--framework net10.0-x64-runtime), so no dependency is listed.
+#   - The package carries the .NET runtime (scripts/publish-windows.ps1), so no dependency is listed.
 #   - The app updates itself from the signed feed; a winget upgrade simply installs the newer Setup.exe.
 param(
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,

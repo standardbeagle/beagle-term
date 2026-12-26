@@ -184,8 +184,9 @@ Usage:
   bctl status set|clear|list   This terminal's status-bar items (bctl status help)
   bctl action register|list|run|remove|get|result   Commands in the window's menus and palette, run on
                                this host when the user chooses one (bctl action help)
-  bctl agent-here new|remove   Start an agent in a fresh worktree / remove a worktree, asking first
-                               (what the bundled New agent here and Remove this worktree actions run)
+  bctl agent-here start|new|remove   Start an installed agent in a folder / in a fresh worktree, or remove a
+                               worktree, asking first (what the bundled Start an agent, New agent here and
+                               Remove this worktree actions run)
   bctl widget <id>             Get widget data by ID
   bctl widget publish <name> --json <doc|-> | --file <path>   Publish a live table, list or chart into the
                                 window (replaced in place on each publish); widget pick <name>, remove <name>, list

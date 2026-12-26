@@ -1,4 +1,5 @@
 using BeagleTerm.Notifications;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace BeagleTerm.Tests.Notifications;
@@ -340,8 +341,21 @@ public class WatchRuleEngineTests
     [Fact]
     public void PruneDeduplicationMap_RemovesStaleEntries()
     {
-        // Verifies the method does not throw and can be called directly
-        _engine.PruneDeduplicationMap();
+        var time = new FakeTimeProvider();
+        var engine = new WatchRuleEngine(time);
+        engine.AddRule(SimpleRule());
+        var produced = 0;
+        engine.NotificationProduced += _ => produced++;
+        void Fails(string source) => engine.ProcessLine(source, NotificationSource.BackgroundProcess, "build", "ERROR: x");
+
+        Fails("old");
+        time.Advance(TimeSpan.FromSeconds(11));
+        Fails("fresh");
+        engine.PruneDeduplicationMap();
+
+        Assert.Equal(1, engine.Remembered);
+        Fails("fresh"); // still remembered, so a repeat stays quiet
+        Assert.Equal(2, produced);
     }
 
     [Fact]

@@ -19,7 +19,7 @@
  */
 import { readAttention, shownState, shownWhy, type AskAttention } from '$lib/utils/ask-attention';
 import { promptIdOf } from './console-prompt';
-import { asks, asksUser, isCurrent, needsYou, postSection, waitedForAs, type Post } from '$lib/stores/post-model';
+import { asks, asksUser, isCurrent, needsYou, postSection, snoozedOf, waitedForAs, type Post } from '$lib/stores/post-model';
 import { unreadOf } from '$lib/utils/unread-messages';
 import type { Quiet } from '$lib/utils/activity-state';
 import { noStatusWord, readWhy, type ActivityWhy } from '$lib/utils/activity-why';
@@ -124,8 +124,9 @@ export interface InboxHost {
 /**
  * `notice` is a message that asks the user nothing — a status update, a direct answer, something to be done. It is on
  * its project's sheet (Messages), read or not; the inbox lists one only under To review ({@link postIsToReview}).
+ * `snoozed` is what the user put off, wherever it was listed.
  */
-export type InboxSection = 'needs' | 'done' | 'working' | 'no-status' | 'idle' | 'notice';
+export type InboxSection = 'needs' | 'done' | 'working' | 'no-status' | 'idle' | 'notice' | 'snoozed';
 
 /** The session server's consent questions (`UserConsent`): `beagle-consent-<n>` surfaces it posts on a held terminal. */
 export const CONSENT_PREFIX = 'beagle-consent-';
@@ -184,6 +185,8 @@ export interface MobileInbox {
   /** Agents whose state the daemon does not know. */
   noStatus: InboxRow[];
   idle: InboxRow[];
+  /** What the user put off, the one that comes back first on top. */
+  snoozed: InboxRow[];
   /** Hosts the page cannot reach: their rows above are what was last heard. */
   unreachable: InboxHost[];
 }
@@ -322,6 +325,8 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
     held.add(c.ownerProcessId);
   }
   for (const p of input.posts) {
+    // Put off, its terminal's question is put off with it (the daemon's `NeedsYou.Decide`).
+    if (p.snoozedUntil && p.from.processId && asksUser(p)) asking.add(p.from.processId);
     if (postNeedsYou(p)) {
       if (p.from.processId) asking.add(p.from.processId);
       needs.push({ kind: 'post', key: `post:${p.id}`, section: 'needs', at: postAt(p, 'needs'), post: p });
@@ -370,6 +375,7 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
     working,
     noStatus,
     idle,
+    snoozed: snoozedOf(input.posts).map((p) => ({ kind: 'post', key: `post:${p.id}`, section: 'snoozed', at: time(p.updatedAt), post: p })),
     unreachable: input.hosts.filter((h) => !h.reachable)
   };
 }

@@ -53,7 +53,7 @@ dotnet vpk pack `
     --packVersion $Version --packDir $packDir --mainExe BeagleTerm.exe `
     --icon (Join-Path $repo 'src\BeagleTerm\beagle-term.ico') `
     --channel $Channel --delta None --outputDir $out `
-    --framework net10.0-x64-runtime @signArgs
+    @signArgs
 if ($LASTEXITCODE -ne 0) { throw "vpk pack failed ($LASTEXITCODE)" }
 
 if ($signing) {

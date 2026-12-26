@@ -105,6 +105,9 @@ internal static class InboxRule
     internal static bool IsOpen(Post n) =>
         n.InQueue && n.State == Post.Open && (AsksToAct(n) || AsksInWords(n) ? n.Resolved is null : n.ReadAt is null);
 
+    /// <summary>Whether the user is still to look at it: nobody has read it, or they put it off, which marks it read until it is back.</summary>
+    private static bool Unseen(Post n) => n.ReadAt is null || n.SnoozedUntil is not null;
+
     /// <summary>What <paramref name="fact"/> does to a notice. Timing (before the act, a whole dwell) is the caller's.</summary>
     internal static Verdict ForPost(Post n, Fact fact)
     {
@@ -113,7 +116,7 @@ internal static class InboxRule
         if (!IsOpen(n)) return Verdict.None;
         var toAnswer = IsToAnswer(n);
         // Its page is not on that terminal: only opening it in the panel has read it, and nobody answers what they have not read.
-        if (fact is not Fact.PosterGone && HasPage(n) && !AsksToAct(n) && !(toAnswer && n.ReadAt is not null)) return Verdict.None;
+        if (fact is not Fact.PosterGone && HasPage(n) && !AsksToAct(n) && !(toAnswer && !Unseen(n))) return Verdict.None;
         return fact switch
         {
             // A notice that takes an answer is resolved by its answer (PostAsks): typing into the terminal is
@@ -125,9 +128,9 @@ internal static class InboxRule
                 : !IsQuestion(n) ? Verdict.Resolved
                 : n.ReadAt is null ? Verdict.Read : Verdict.None,
             Fact.Looked => AsksToAct(n) || toAnswer ? Verdict.None : Verdict.Read,
-            Fact.PosterGone when toAnswer => n.ReadAt is null ? Verdict.None : Verdict.Resolved,
+            Fact.PosterGone when toAnswer => Unseen(n) ? Verdict.None : Verdict.Resolved,
             // A question's answer goes only to its poster, as an event-action's press does.
-            Fact.PosterGone => AsksToAct(n) && (n.Asks || n.ReadAt is not null || n.Actions.All(ReportsToPoster))
+            Fact.PosterGone => AsksToAct(n) && (n.Asks || !Unseen(n) || n.Actions.All(ReportsToPoster))
                 ? Verdict.Resolved : Verdict.None,
             _ => Verdict.None,
         };

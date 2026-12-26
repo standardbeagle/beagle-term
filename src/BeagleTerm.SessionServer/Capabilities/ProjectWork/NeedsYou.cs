@@ -53,7 +53,7 @@ internal static class NeedsYou
         var user = new List<AttentionItem>();
         var agents = new List<AttentionItem>();
         var terminals = facts.Terminals.ToDictionary(t => t.Live.ProcessId, StringComparer.Ordinal);
-        // Terminals whose own card is up: their waiting is that card's.
+        // Terminals whose own card is up, or put off for now: their waiting is that card's.
         var asking = new HashSet<string>(StringComparer.Ordinal);
         // Terminals whose question the user put away, and when: what they waited for by then is that question's.
         var quieted = new Dictionary<string, DateTime>(StringComparer.Ordinal);
@@ -67,6 +67,13 @@ internal static class NeedsYou
             {
                 if (kind != AttentionKinds.Notice && n.From.ProcessId is { } quiet && (!quieted.TryGetValue(quiet, out var at) || at < clearedAt))
                     quieted[quiet] = clearedAt;
+                continue;
+            }
+            // Put off (PostStore.Snoozed): neither it nor its terminal's wait for the answer is raised until it is back. The user
+            // putting off a notice that asks them nothing does not take it from the agents.
+            if (n.SnoozedUntil is not null && kind != AttentionKinds.Notice)
+            {
+                if (n.From.ProcessId is { } putOff) asking.Add(putOff);
                 continue;
             }
             var poster = n.From.ProcessId is { } id ? terminals.GetValueOrDefault(id) : null;

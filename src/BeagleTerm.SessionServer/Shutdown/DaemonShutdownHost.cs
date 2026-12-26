@@ -18,8 +18,12 @@ internal sealed class DaemonShutdownHost(
     Func<IReadOnlyList<LedgerTerminal>>? otherWork = null,
     Func<LiveUpgradeReadiness>? liveUpgrade = null,
     Action<ShutdownNotice>? planNotice = null,
-    Func<IReadOnlySet<string>?, Task<IReadOnlySet<string>>>? saveScreens = null) : IShutdownHost
+    Func<IReadOnlySet<string>?, Task<IReadOnlySet<string>>>? saveScreens = null,
+    Func<bool>? savesScreens = null,
+    Func<ManagedProcess, bool>? savesTextOf = null) : IShutdownHost
 {
+    public bool SavesScreens => savesScreens?.Invoke() ?? false;
+
     public Task<IReadOnlySet<string>> SaveScreensAsync(IReadOnlySet<string>? moved) =>
         saveScreens?.Invoke(moved) ?? Task.FromResult<IReadOnlySet<string>>(new HashSet<string>());
 
@@ -64,6 +68,7 @@ internal sealed class DaemonShutdownHost(
             {
                 Record = LedgerRecord(managed, state, agent, line, now) with { Cwd = cwd },
                 Chat = chat,
+                SavesText = savesTextOf?.Invoke(managed) == true,
                 Resumable = chat && managed.CurrentResume is not null,
             });
         }

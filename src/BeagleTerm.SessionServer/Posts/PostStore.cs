@@ -35,7 +35,7 @@ namespace BeagleTerm.SessionServer.Posts;
 /// A database that cannot be opened is left alone and the store runs in memory.
 /// </para>
 /// </summary>
-internal sealed class PostStore
+internal sealed partial class PostStore
 {
     /// <summary>What <see cref="Add(Post)"/> throws when only questions that still wait are left and there is no room for more.</summary>
     internal sealed class PostStoreFull() : InvalidOperationException("Too many questions wait for the user on this host")
@@ -113,7 +113,7 @@ internal sealed class PostStore
     /// Being read only takes the alarm off (<see cref="WaitNew"/> to <see cref="WaitSeen"/>): a question that was opened
     /// and closed again is still a question.
     /// </summary>
-    internal string Waits(Post n) => !AwaitsAnswer(n) ? WaitNone : n.ReadAt is null ? WaitNew : WaitSeen;
+    internal string Waits(Post n) => !AwaitsAnswer(n) ? WaitNone : n.ReadAt is null && !Snoozed(n) ? WaitNew : WaitSeen;
 
     private bool AwaitsAnswer(Post n) =>
         n.InQueue && TakesAnswer(n) && !(n.Surface is { } s && Surfaces.SurfaceRecord.IsFinished(s.Kind, s.Data));
@@ -122,8 +122,12 @@ internal sealed class PostStore
     /// Whether the user is done with a post on their lists (the Inbox's Needs you and To review, on every client): the ONE rule for
     /// what takes one off. One that only informs goes when it is read. One that asks for an answer or an act stays, opened or not,
     /// until it is answered, pressed or dismissed, or the user says so (<see cref="Post.ClearedAt"/>); its terminal stays marked even then.
+    /// Either kind is off them while it is snoozed (<see cref="Snoozed"/>).
     /// </summary>
-    internal bool Cleared(Post n) => AwaitsAnswer(n) || AwaitsAct(n) || StillBroken(n) || (InboxRule.AsksInWords(n) && InboxRule.IsOpen(n)) ? n.ClearedAt is not null : n.ReadAt is not null;
+    internal bool Cleared(Post n) => Snoozed(n) || (StaysWhenRead(n) ? n.ClearedAt is not null : n.ReadAt is not null);
+
+    /// <summary>Whether reading it leaves it on the user's lists.</summary>
+    private bool StaysWhenRead(Post n) => AwaitsAnswer(n) || AwaitsAct(n) || StillBroken(n) || (InboxRule.AsksInWords(n) && InboxRule.IsOpen(n));
 
     /// <summary>An add-on that does not work: reading that mends nothing.</summary>
     private static bool StillBroken(Post n) => n.InQueue && n.State == Post.Open && n.Resolved is null && HostNotices.IsAddonFault(n);
@@ -258,7 +262,7 @@ internal sealed class PostStore
                 return;
             }
             foreach (var p in _posts)
-                if (!before.TryGetValue(p.Id, out var was) || was.State != p.State || was.UpdatedAt != p.UpdatedAt || was.ReadAt != p.ReadAt || was.ClearedAt != p.ClearedAt || was.DismissedAt != p.DismissedAt || was.From != p.From)
+                if (!before.TryGetValue(p.Id, out var was) || was.State != p.State || was.UpdatedAt != p.UpdatedAt || was.ReadAt != p.ReadAt || was.ClearedAt != p.ClearedAt || was.SnoozedUntil != p.SnoozedUntil || was.DismissedAt != p.DismissedAt || was.From != p.From)
                     changed.Add(p);
             var now = _posts.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
             _posts.AddRange(before.Values.Where(p => !now.Contains(p.Id) && !_fromDisk.Contains(p.Id)));
@@ -575,13 +579,13 @@ internal sealed class PostStore
             if (at >= 0)
             {
                 var old = _posts[at];
-                stored = draft with { Id = old.Id, CreatedAt = old.CreatedAt, UpdatedAt = now, PostedAt = now, ReadAt = null, ClearedAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null, AskedBefore = AskersBefore(old, draft) };
+                stored = draft with { Id = old.Id, CreatedAt = old.CreatedAt, UpdatedAt = now, PostedAt = now, ReadAt = Snoozed(old) ? old.ReadAt : null, ClearedAt = null, SnoozedUntil = SnoozedUntil(old), Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null, AskedBefore = AskersBefore(old, draft) };
                 _posts.RemoveAt(at);
                 before = old;
             }
             else
             {
-                stored = draft with { Id = string.IsNullOrEmpty(draft.Id) ? NewId() : draft.Id, CreatedAt = now, UpdatedAt = now, PostedAt = now, ReadAt = null, ClearedAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null };
+                stored = draft with { Id = string.IsNullOrEmpty(draft.Id) ? NewId() : draft.Id, CreatedAt = now, UpdatedAt = now, PostedAt = now, ReadAt = null, ClearedAt = null, SnoozedUntil = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null };
             }
             if (answer is not null)
                 stored = stored with { Answer = answer, State = Post.Answered, ReadAt = now, Resolved = new PostResolved(InboxRule.Answered, answer.At) };
@@ -656,8 +660,8 @@ internal sealed class PostStore
             ServerLog.Log($"post store: {why}; removed {n.Id} ({n.ProjectKey}, {n.State}, {(n.ReadAt is null ? "unread" : "read")}, {n.CreatedAt:o})");
         }
         // Closed and read first, then read, then the rest; the oldest of each first.
-        // A question in words that was read and still waits goes no sooner than what nobody has read.
-        static int Rank(Post n) => n.ReadAt is null || (n.ClearedAt is null && InboxRule.IsToAnswer(n) && InboxRule.IsOpen(n)) ? 2 : n.State != Post.Open || n.Resolved is not null || !n.InQueue ? 0 : 1;
+        // A question in words that was read and still waits goes no sooner than what nobody has read, and neither does what is put off.
+        int Rank(Post n) => n.ReadAt is null || Snoozed(n) || (n.ClearedAt is null && InboxRule.IsToAnswer(n) && InboxRule.IsOpen(n)) ? 2 : n.State != Post.Open || n.Resolved is not null || !n.InQueue ? 0 : 1;
         Post? Oldest(Func<Post, bool> scope) =>
             _posts.Where(n => n.Id != adding.Id && !StillWaits(n) && !ConversationFollow.IsUndecided(n) && scope(n)).OrderBy(Rank).ThenBy(n => n.UpdatedAt).FirstOrDefault();
 
@@ -711,7 +715,7 @@ internal sealed class PostStore
             {
                 var n = _posts[i];
                 if ((n.ReadAt is not null && (!clear || n.ClearedAt is not null)) || !Matches(n, ids, projectKey)) continue;
-                _posts[i] = n with { ReadAt = n.ReadAt ?? now, ClearedAt = clear ? n.ClearedAt ?? now : n.ClearedAt };
+                _posts[i] = n with { ReadAt = n.ReadAt ?? now, ClearedAt = clear ? n.ClearedAt ?? now : n.ClearedAt, SnoozedUntil = clear ? null : n.SnoozedUntil };
                 changed.Add(_posts[i]);
             }
         }
@@ -1081,15 +1085,16 @@ internal sealed class PostStore
         lock (_lock) return _posts.FirstOrDefault(n => n.Id == id);
     }
 
+    /// <summary>Whether a project has a post the user has not read, or one that comes back to them.</summary>
     public bool HasUnread(string projectKey)
     {
-        lock (_lock) return _posts.Any(n => n.ProjectKey == projectKey && n.ReadAt is null);
+        lock (_lock) return _posts.Any(n => n.ProjectKey == projectKey && (n.ReadAt is null || Snoozed(n)));
     }
 
     /// <summary>The projects <see cref="HasUnread"/> is true of.</summary>
     public IReadOnlyList<string> UnreadProjects()
     {
-        lock (_lock) return _posts.Where(n => n.ReadAt is null).Select(n => n.ProjectKey).Distinct(StringComparer.Ordinal).ToList();
+        lock (_lock) return _posts.Where(n => n.ReadAt is null || Snoozed(n)).Select(n => n.ProjectKey).Distinct(StringComparer.Ordinal).ToList();
     }
 
     // ---- persistence ------------------------------------------------------------------------------
@@ -1293,6 +1298,9 @@ internal sealed class PostStore
         cleared = Cleared(n),
         // Whether it is counted and listed as "Needs you", on every client.
         needsYou = NeedsYou(n),
+        // Until when the user put it off, while they have; and whether they may.
+        snoozedUntil = SnoozedUntil(n),
+        snoozable = Snoozable(n),
         // Its agent has ended and can be resumed: an answer is kept for it, and nobody hears it until then.
         awaitsResume = n.From.ProcessId is { } poster && TakesAnswer(n) && AwaitsResume(poster) ? true : (bool?)null,
         cwd = n.Cwd,
