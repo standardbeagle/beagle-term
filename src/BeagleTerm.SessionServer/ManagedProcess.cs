@@ -487,13 +487,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The one place the state in force changes. Under <c>_activityLock</c>.</summary>
     private void RecordLocked(string state, bool stated = false)
     {
-        if (_handedState == state) return;
+        var had = _handedState;
+        if (had == state) return;
         lock (_answeredBy)
         {
             if (state == ActivityClassifier.NeedsInput) AnotherQuestionLocked();
             Volatile.Write(ref _handedState, state);
         }
-        (_askedBefore, _reportAsked) = (null, false);
+        // What a daemon before this one handed over is of the state it handed over, which is recorded here first.
+        if (had is not null) (_lastAsk, _reportAsked) = (null, false);
         _activityChanges = new(_activityChanges.All + 1, _activityChanges.Stated + (stated ? 1 : 0));
         SignalActivityChange();
     }
@@ -899,7 +901,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             // The first one may only say what the screen has shown already; the same words with nothing printed since are the same question.
             var asks = state == ActivityClassifier.NeedsInput && (_reported is { State: ActivityClassifier.NeedsInput } had
-                ? had.Evidence != evidence || _pump.LastOutputAt > had.At : _reportAsked);
+                ? had.Evidence != evidence || _pump.LastOutputAt > had.At : _reportAsked || UserWaitLocked(now).Open);
             _reported = (state, evidence, now);
             CountStatementLocked(now, asks: asks);
             _reportAsked |= state == ActivityClassifier.NeedsInput && _handedState == state;
@@ -911,12 +913,25 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // expired by output or input. Null until the agent reports one; then it is the authority on this terminal.
     private LifecycleReport? _lifecycle;
 
-    // The report that asked, once one that does not ask has replaced it while the state in force is needs-input still: the
-    // screen shows a dialog, or was not read since. Claude reports "working" between any two of its permission questions.
-    private LifecycleReport? _askedBefore;
+    // The hook's report that stated the question in force, not a repeat of it. It outlives a "working" that changes no state (the
+    // screen shows a dialog, or was not read since: Claude reports one between any two of its permission questions), and ends
+    // with the state: what a hook asked before that says nothing about the question that is in force now.
+    private LifecycleReport? _lastAsk;
 
-    /// <summary>The last report that asked of the question in force. Under <c>_activityLock</c>.</summary>
-    private LifecycleReport? LastAskLocked => _lifecycle is { State: ActivityClassifier.NeedsInput } ? _lifecycle : _askedBefore;
+    /// <summary>
+    /// Whether a hook that asks states another question than the one in force. With none stated by a hook yet, the screen may have
+    /// shown its dialog before the hook arrived; but where a card's open question is what the terminal waits for, this one is the
+    /// program's own. Under <c>_activityLock</c>.
+    /// </summary>
+    private bool AsksAnotherLocked(string source, string? evidence, DateTime now) =>
+        _lastAsk is { } had ? !RepeatsLocked(had, source, evidence) : UserWaitLocked(now).Open;
+
+    /// <summary>After a hook's report was counted: remembers the one that stated the question in force. Under <c>_activityLock</c>.</summary>
+    private void RememberAskLocked(bool another)
+    {
+        if (_lifecycle is { State: ActivityClassifier.NeedsInput } && _handedState == ActivityClassifier.NeedsInput && (another || _lastAsk is null))
+            _lastAsk = _lifecycle;
+    }
 
     /// <summary>
     /// The agent's lifecycle hook says where its turn is (<c>hook:Stop</c> → idle, <c>hook:UserPromptSubmit</c> →
@@ -933,16 +948,19 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         lock (_activityLock)
         {
-            var asks = state == ActivityClassifier.NeedsInput && LastAskLocked is { } had && !RepeatsLocked(had, source, evidence);
-            if (ReportLifecycleLocked(state, source, evidence, now, fired, wakeUps, asked)) CountStatementLocked(now, asks: asks);
+            var asks = state == ActivityClassifier.NeedsInput && AsksAnotherLocked(source, evidence, now);
+            if (ReportLifecycleLocked(state, source, evidence, now, fired, wakeUps, asked))
+            {
+                CountStatementLocked(now, asks: asks);
+                RememberAskLocked(asks);
+            }
         }
         SignalActivityChange();
     }
 
     /// <summary>
     /// Whether a hook that asks speaks of the question in force, <paramref name="had"/>: Claude's reminder of the dialog it showed a
-    /// moment ago, or the same words with nothing printed since. Not once a key has answered it. (The first hook to ask is not asked
-    /// about: the screen may have shown its dialog before the hook arrived.) Under <c>_activityLock</c>.
+    /// moment ago, or the same words with nothing printed since. Not once a key has answered it. Under <c>_activityLock</c>.
     /// </summary>
     private bool RepeatsLocked(LifecycleReport had, string source, string? evidence)
     {
@@ -1012,8 +1030,6 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _lifecycle = had is not null && fired is { } f && f < had.Fired
             ? had with { Source = source, Evidence = evidence, Fired = f }
             : new LifecycleReport(state, source, evidence, now, InputCount, fired, Draft.AnswerSeq);
-        if (_lifecycle.State == ActivityClassifier.NeedsInput) _askedBefore = null;
-        else if (had is { State: ActivityClassifier.NeedsInput } && _handedState == had.State) _askedBefore = had;
         if (fired is { } at && (_turnFloor is not { } floor || at > floor)
             && !(state == ActivityClassifier.Idle && source == NotificationHookSource)) _turnFloor = at;
         // A Stop's account speaks for the rest it began, and only a Stop gives one: every Stop replaces it, with "did not
@@ -2006,7 +2022,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     // lifecycle statement, held until the next one rather than until the program next prints.
                     if (AgentLifecycle.StateOf(s.Value) is { } lifecycleState)
                     {
-                        asks = lifecycleState == ActivityClassifier.NeedsInput && LastAskLocked is not null;
+                        asks = lifecycleState == ActivityClassifier.NeedsInput && (_lastAsk is not null || UserWaitLocked(StatusClock.GetUtcNow().UtcDateTime).Open);
                         ReportLifecycleLocked(lifecycleState, "hook:beagle-state", s.Evidence, DateTime.UtcNow);
                         statusChanged = true;
                     }
@@ -2021,7 +2037,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 case OscSignals.ProgramStatus { Parsed: ProgramStatusProtocol.Report report }:
                     // In doubt it is another one: what was printed between the two is not known here.
                     asks = report.State == ProgramStatusProtocol.Blocked
-                        && _programStatus.Snapshot.Any(known => known.Record.State == ProgramStatusProtocol.Blocked);
+                        && (_programStatus.Snapshot.Any(known => known.Record.State == ProgramStatusProtocol.Blocked)
+                            || UserWaitLocked(StatusClock.GetUtcNow().UtcDateTime).Open);
                     statusChanged = _programStatus.Apply(report, StatusClock.GetUtcNow().UtcDateTime);
                     break;
                 case OscSignals.PromptStart:
@@ -2030,6 +2047,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     break;
             }
             if (statusChanged) CountStatementLocked(StatusClock.GetUtcNow().UtcDateTime, asks: asks);
+            if (signal is OscSignals.State) RememberAskLocked(asks);
         }
         // A changed record is pushed on an early tick (bounded by ActivityPublisher.MinNudgeSpacing, which is
         // also what rate-limits anything a record causes outside the terminal).
@@ -4014,6 +4032,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (state.Lifecycle is { } lc && !string.IsNullOrEmpty(lc.State))
                 _lifecycle = new LifecycleReport(lc.State, lc.Source ?? "handover", Clip(lc.Evidence), lc.At, InputCount - Math.Max(0, lc.InputSinceMark), lc.Fired,
                     Draft.AnswerSeq - Math.Max(0, lc.AnswersSinceMark ?? lc.InputSinceMark));
+            if (_lifecycle is { State: ActivityClassifier.NeedsInput }) _lastAsk = _lifecycle;
             _work.Restore(state.Tools?.Select(t => (t.Id, t.What, t.Since)), state.Subagents?.Select(t => (t.Id, t.What, t.Since)),
                 state.LastHookAt, state.TurnEndedAt, state.Announced, state.EndedSubagents?.Select(e => (e.Id, e.At)));
             if (state.SessionEndedAt is { } ended) _sessionEndedAt = ended;
