@@ -32,6 +32,7 @@ export function applyLabel(p: HistoryPreview, after: number): string {
 export function blockedText(p: HistoryPreview): string | null {
   if (!p.canApply) return applyRefusalText('not-on-this-host-yet');
   if (!p.branch) return applyRefusalText('no-branch');
+  if (p.rows.some((r) => r.questions.some((q) => q.canAnswer))) return 'A commit has a conflict. Choose the commit to answer it, then this can be applied.';
   if (p.files === null || p.rows.some((r) => r.outcome === 'conflict')) return applyRefusalText('open-question');
   if (p.fileCount > 0) {
     const why = `This would change ${count(p.fileCount, 'file')} on disk, which Apply cannot do yet.`;

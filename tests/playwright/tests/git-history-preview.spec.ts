@@ -49,7 +49,7 @@ test('Preview rebase shows the result beside the branch as it is, can be edited,
     /Sort the list.*Conflict in list\.txt/s,
     /Add a filter.*no conflict/s,
   ]);
-  await expect(view).toContainText('A commit has a conflict, so this cannot be applied.');
+  await expect(view).toContainText('A commit has a conflict. Choose the commit to answer it, then this can be applied.');
   const shot = test.info().outputPath('rebase-preview.png');
   await view.screenshot({ path: shot });
   await test.info().attach('rebase-preview', { path: shot, contentType: 'image/png' });

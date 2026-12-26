@@ -577,6 +577,7 @@ describe('answering a conflict', () => {
   it('chooses nothing by itself, and saves once every place is settled', async () => {
     const h = await open();
     expect(host!.textContent).toContain('From your commit “Sort list”');
+    expect(host!.textContent).toContain('Choose the commit to answer it');
     expect(button('Save answer').disabled).toBe(true);
     expect(h.calls).toEqual([]);
     uses()[1].click();
