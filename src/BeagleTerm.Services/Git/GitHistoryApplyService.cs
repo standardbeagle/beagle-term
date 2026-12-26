@@ -148,7 +148,8 @@ public sealed class GitHistoryApplyService : GitServiceBase
         HistoryApplied No(string reason) => Refused(reason) with { Branch = p.Branch };
         var branch = "refs/heads/" + p.Branch;
         // The new history may not have the folder we were asked from.
-        var top = (await RunGitAsync(["rev-parse", "--show-toplevel"], cwd, ct).ConfigureAwait(false)).Stdout.Trim();
+        var top = (await RunGitAsync(["rev-parse", "--show-toplevel"], cwd, ct).ConfigureAwait(false)).Stdout.TrimEnd('\n');
+        if (top.Length == 0) return No(HistoryPreviewRefusal.Failed);
         if (await OpenElsewhere(cwd, branch, ct).ConfigureAwait(false)) return No(HistoryApplyRefusal.OtherWorktree);
         // What commit-tree checks, asked first, so the reason is known.
         if ((await RunGitAsync(["var", "GIT_COMMITTER_IDENT"], cwd, ct).ConfigureAwait(false)).ExitCode != 0)

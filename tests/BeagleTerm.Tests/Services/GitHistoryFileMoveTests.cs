@@ -434,7 +434,7 @@ public sealed class GitHistoryFileMoveTests
         using var hang = TestTimeouts.HangToken();
         while (!File.Exists(reached)) await Task.Delay(20, hang.Token);
 
-        Assert.Equal(HistoryRecovery.RefLocked, await Recover(repo));
+        Assert.Equal(HistoryRecovery.RefsRefused, await Recover(repo));
         Assert.Equal("new\n", Read(repo, "edit.txt"));
         File.WriteAllText(go, "");
         Assert.Equal(0, (await orphan.WaitAsync(TestTimeouts.Hang)).Code);
@@ -463,6 +463,24 @@ public sealed class GitHistoryFileMoveTests
         Assert.Equal(before, State(repo));
     }
 
+    /// <summary>The same when recovery asks, because somebody went to another branch.</summary>
+    [SkippableFact]
+    public async Task AMoveThatStartsLate_IsShutOutAlsoWhenAsked()
+    {
+        using var repo = Repo();
+        await Assert.ThrowsAsync<Killed>(() => Apply(repo, at: s => { if (s == "checked") throw new Killed(); }));
+        var id = repo.Git("for-each-ref", "--format=%(refname:lstrip=3)", GitHistoryApplyService.ApplyingRefs);
+        var (to, from) = (repo.Git("rev-parse", GitHistoryApplyService.ApplyingRefs + id), repo.Git("rev-parse", "feature"));
+        File.Delete(Path.Combine(repo.Path, ".git", "index.lock"));
+        File.Delete(Path.Combine(repo.Path, "new.env"));
+        repo.Git("checkout", "-q", "-f", "main");
+        await Assert.ThrowsAsync<Killed>(() => Recover(repo, changed: s => { if (s == "shut-out") throw new Killed(); }));
+        File.WriteAllText(repo.Beside("move"), $"start\ndelete {GitHistoryApplyService.ApplyingRefs}{id} {to}\nupdate refs/heads/feature {to} {from}\ncommit\n");
+        Assert.NotEqual(0, repo.Run("-c", $"alias.late=!git update-ref --stdin < '{repo.Beside("move")}'", "late").Code);
+        Assert.Equal(HistoryRecovery.Asks, await Recover(repo));
+        Assert.Equal(from, repo.Git("rev-parse", "feature"));
+    }
+
     /// <summary>git was killed with us and left its lock. Only the user can know that, so it is said.</summary>
     [SkippableFact]
     public async Task ALockGitLeftOnTheBranch_IsNamed()
@@ -472,9 +490,8 @@ public sealed class GitHistoryFileMoveTests
         await Assert.ThrowsAsync<Killed>(() => Apply(repo, at: s => { if (s == "stepped") throw new Killed(); }));
         var left = Path.Combine(repo.Path, ".git", "refs", "heads", "feature.lock");
         File.WriteAllText(left, "");
-        using var hang = TestTimeouts.HangToken();
-        var recovered = await new GitHistoryFileMove(new GitHistoryPreviewService()).RecoverAsync(repo.Path, hang.Token);
-        Assert.Equal(HistoryRecovery.RefLocked, recovered.Outcome);
+        var recovered = await RecoverAll(repo);
+        Assert.Equal(HistoryRecovery.RefsRefused, recovered.Outcome);
         Assert.Contains("feature.lock", recovered.Detail);
         File.Delete(left);
         Assert.Equal(HistoryRecovery.WentBack, await Recover(repo));
@@ -487,9 +504,12 @@ public sealed class GitHistoryFileMoveTests
     [InlineData("planned", "reset")]
     [InlineData("stepped", "checkout")]
     [InlineData("stepped", "reset")]
+    [InlineData("stepped", "forward")]
     public async Task SomebodyGoesElsewhereMeanwhile_TheirFilesAreLeftAlone(string step, string how)
     {
         using var repo = Repo();
+        // main then has all of feature, and still other files.
+        if (how == "forward") repo.Git("reset", "-q", "--hard", "HEAD~1");
         string? theirs = null;
         var applied = await Apply(repo, at: s =>
         {
@@ -505,6 +525,130 @@ public sealed class GitHistoryFileMoveTests
         Assert.Equal(theirs, State(repo));
         Assert.Empty(Status(repo));
         AssertNothingLeft(repo);
+    }
+
+    /// <summary>Another name for the same commit: the files are the same, so they go back.</summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ANewBranchFromTheSameCommit_GetsTheOldFilesBack(bool killed)
+    {
+        using var repo = Repo();
+        void Leave(string s)
+        {
+            if (s != "stepped") return;
+            File.Delete(Path.Combine(repo.Path, ".git", "index.lock"));
+            repo.Git("checkout", "-q", "-b", "elsewhere");
+            if (killed) throw new Killed();
+        }
+        if (killed)
+        {
+            await Assert.ThrowsAsync<Killed>(() => Apply(repo, at: Leave));
+            Assert.Equal(HistoryRecovery.WentBack, await Recover(repo));
+        }
+        else Assert.Equal(HistoryApplyRefusal.LockTaken, (await Apply(repo, at: Leave)).Refusal);
+        Assert.Equal(("old\n", "old\n", (string?)null), (Read(repo, "edit.txt"), Read(repo, "gone.txt"), Read(repo, "new.env")));
+        Assert.Empty(Status(repo));
+        AssertNothingLeft(repo);
+    }
+
+    /// <summary>Our lock is gone and nobody touched the index: it still has to follow, or the next commit undoes the rebase.</summary>
+    [SkippableFact]
+    public async Task TheLockTakenAwayAfterTheMove_TheIndexFollows()
+    {
+        using var repo = Repo();
+        var applied = await Apply(repo, at: s => { if (s == "moved") File.Delete(Path.Combine(repo.Path, ".git", "index.lock")); });
+        Assert.Equal((null, false), (applied.Refusal, applied.IndexLeft));
+        AssertNew(repo);
+        Assert.Empty(Status(repo));
+        AssertNothingLeft(repo);
+    }
+
+    [SkippableFact]
+    public async Task AnEmptyFolderOfTheUsers_Stays()
+    {
+        using var repo = Repo(extra: r => { Directory.CreateDirectory(Path.Combine(r.Path, "logs", "today")); r.Write("logs/today/l", "l\n"); });
+        Directory.CreateDirectory(Path.Combine(repo.Path, "logs", "today"));
+        var before = State(repo);
+        var applied = await Apply(repo, at: s => { if (s == "stepped") File.Delete(Path.Combine(repo.Path, ".git", "index.lock")); });
+        Assert.Equal(HistoryApplyRefusal.LockTaken, applied.Refusal);
+        Assert.Equal(before, State(repo));
+    }
+
+    /// <summary>The user cleans up by hand half of what a dead Apply left where a file was.</summary>
+    [SkippableFact]
+    public async Task AFolderHalfRemovedByHand_TheFileStillGoesBack()
+    {
+        using var repo = FoldersRepo();
+        var before = State(repo);
+        await Assert.ThrowsAsync<Killed>(() => Apply(repo, at: s => { if (s == "stepped") throw new Killed(); }));
+        Directory.Delete(Path.Combine(repo.Path, "becomes-folder", "deep"), recursive: true);
+        Assert.Equal(HistoryRecovery.WentBack, await Recover(repo));
+        Assert.Equal(before, State(repo));
+    }
+
+    /// <summary>Two texts of the user's for one file: one is on disk, the other among the copies, and its restore point stays.</summary>
+    [SkippableFact]
+    public async Task ATextThatHasNoPlace_KeepsItsRestorePoint()
+    {
+        using var repo = Repo();
+        var applied = await Apply(repo,
+            at: s => { if (s == "planned") repo.Write("edit.txt", Mine); },
+            changed: s => { if (s == "aside" && Read(repo, "edit.txt") is null) repo.Write("edit.txt", "SECOND\n"); });
+        Assert.Equal((HistoryApplyRefusal.FileInTheWay, "edit.txt"), (applied.Refusal, applied.File));
+        Assert.Equal("SECOND\n", Read(repo, "edit.txt"));
+        Assert.Contains(Mine, AllText(repo));
+        Assert.Equal(repo.Git("rev-parse", "feature"), repo.Git("rev-parse", applied.RestorePoint!));
+        AssertNothingLeft(repo);
+    }
+
+    /// <summary>The old commits and their restore point were deleted on purpose. That must not stop every other Apply.</summary>
+    [SkippableFact]
+    public async Task TheOldHistoryIsGone_ItStillEnds()
+    {
+        using var repo = Repo();
+        await Assert.ThrowsAsync<Killed>(() => Apply(repo, at: s => { if (s == "planned") throw new Killed(); }));
+        var old = repo.Git("rev-parse", "feature");
+        File.Delete(Path.Combine(repo.Path, ".git", "index.lock"));
+        repo.Git("checkout", "-q", "-f", "main");
+        repo.Git("branch", "-q", "-D", "feature");
+        repo.Git("update-ref", "-d", repo.Git("for-each-ref", "--format=%(refname)", GitHistoryApplyService.RestoreRefs));
+        repo.Git("reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all");
+        repo.Git("prune", "--expire=now");
+        Assert.NotEqual(0, repo.Run("cat-file", "-e", old).Code);
+        Assert.Equal(HistoryRecovery.Asks, await Recover(repo));
+        AssertNothingLeft(repo);
+    }
+
+    /// <summary>Its repository was moved, so git no longer knows the worktree. The folder is named, and nothing is given up.</summary>
+    [SkippableFact]
+    public async Task AWorktreeGitDoesNotKnow_IsNamed()
+    {
+        using var repo = Repo();
+        var other = repo.Beside("other");
+        repo.Git("worktree", "add", "-q", "-b", "second", other, "feature");
+        await Assert.ThrowsAsync<Killed>(() => Apply(repo, folder: other, at: s => { if (s == "stepped") throw new Killed(); }));
+        var link = File.ReadAllText(Path.Combine(other, ".git"));
+        File.WriteAllText(Path.Combine(other, ".git"), "gitdir: /nowhere/at/all\n");
+        Assert.Equal(new HistoryRecovered(HistoryRecovery.WorktreeBroken, other), await RecoverAll(repo));
+        File.WriteAllText(Path.Combine(other, ".git"), link);
+        Assert.Equal(HistoryRecovery.WentBack, await Recover(repo));
+        Assert.Equal("old\n", File.ReadAllText(Path.Combine(other, "edit.txt")));
+    }
+
+    /// <summary>Also on a disk that does not record when a file was made: only the number is asked for.</summary>
+    [SkippableFact]
+    public void TwoNamesOfOneFile_AreTold()
+    {
+        using var repo = Repo();
+        string At(string name) => Path.Combine(repo.Path, name);
+        Shell(repo, "/bin/ln", At("edit.txt"), At("second"));
+        File.Copy(At("edit.txt"), At("copy"));
+        File.CreateSymbolicLink(At("link"), "edit.txt");
+        Assert.True(GitHistoryFileMove.Native.AreSame(At("edit.txt"), At("second")));
+        Assert.False(GitHistoryFileMove.Native.AreSame(At("edit.txt"), At("copy")));
+        Assert.False(GitHistoryFileMove.Native.AreSame(At("edit.txt"), At("link")));
+        Assert.Null(GitHistoryFileMove.Native.AreSame(At("edit.txt"), At("nothing")));
     }
 
     [SkippableFact]
@@ -530,8 +674,11 @@ public sealed class GitHistoryFileMoveTests
         var plan = new HistoryPlan([[repo.Git("rev-parse", "HEAD~1")]], [repo.Git("rev-parse", "HEAD")]);
         await Assert.ThrowsAsync<Killed>(() => Apply(repo, plan: plan, at: s => { if (s == "stepping") throw new Killed(); }));
         repo.Git("reset", "-q", "--soft", "HEAD~1");
+        var died = await KilledAt(1, on => Recover(repo, changed: s => { if (s == "shut-out") on(s); }));
+        Assert.True(died);
         Assert.Equal(HistoryRecovery.Asks, await Recover(repo));
         AssertNothingLeft(repo);
+        Assert.Empty(repo.Git("for-each-ref", GitHistoryApplyService.ApplyingRefs));
     }
 
     [SkippableFact]
@@ -708,8 +855,8 @@ public sealed class GitHistoryFileMoveTests
         extra: r =>
         {
             File.Delete(Path.Combine(r.Path, "becomes-folder"));
-            Directory.CreateDirectory(Path.Combine(r.Path, "becomes-folder"));
-            r.Write("becomes-folder/y", "y\n");
+            Directory.CreateDirectory(Path.Combine(r.Path, "becomes-folder", "deep"));
+            r.Write("becomes-folder/deep/y", "y\n");
             Directory.Delete(Path.Combine(r.Path, "becomes-file"), recursive: true);
             r.Write("becomes-file", "file\n");
         });
@@ -760,10 +907,13 @@ public sealed class GitHistoryFileMoveTests
             .ApplyAsync(folder, "main", new HistorySeen(shown.Head!, shown.OntoHash!, draft.Version), _ => draft, hang.Token);
     }
 
-    private static async Task<HistoryRecovery> Recover(ScratchRepo repo, string? folder = null, Action<string>? changed = null)
+    private static async Task<HistoryRecovery> Recover(ScratchRepo repo, string? folder = null, Action<string>? changed = null) =>
+        (await RecoverAll(repo, folder, changed)).Outcome;
+
+    private static async Task<HistoryRecovered> RecoverAll(ScratchRepo repo, string? folder = null, Action<string>? changed = null)
     {
         using var hang = TestTimeouts.HangToken();
-        return (await new GitHistoryFileMove(new GitHistoryPreviewService()) { Changed = changed }.RecoverAsync(folder ?? repo.Path, hang.Token)).Outcome;
+        return await new GitHistoryFileMove(new GitHistoryPreviewService()) { Changed = changed }.RecoverAsync(folder ?? repo.Path, hang.Token);
     }
 
     /// <summary>Whether there was an <paramref name="n"/>th change to be killed after.</summary>
