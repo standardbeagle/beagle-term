@@ -265,6 +265,23 @@ public sealed class RemoteHolderTests : IAsyncLifetime
         Clear(nested);
         Assert.Single(nested.GetFiles());
 
+        // As a newer .NET Framework leaves them: one folder deeper.
+        var deeper = Folder("deeper", "RES1A2B.tmp");
+        Folder(Path.Combine("deeper", "mt0vki3h"), "mt0vki3h.0.cs", "mt0vki3h.dll", "CSC1A2B.TMP");
+        Folder(Path.Combine("deeper", "abcd1234"));
+        Clear(deeper);
+        Assert.False(Directory.Exists(deeper.FullName));
+
+        foreach (var (name, file) in new[] { ("mt0vki3h", "letter.docx"), (Path.Combine("mt0vki3h", "mt0vki3h"), "mt0vki3h.dll"), ("notes", "mt0vki3h.dll") })
+        {
+            var other = Folder("other", "abcd1234.dll");
+            var kept = Folder(Path.Combine("other", name), file);
+            Clear(other);
+            Assert.Single(other.GetFiles());
+            Assert.Single(kept.GetFiles());
+            other.Delete(recursive: true);
+        }
+
         if (OperatingSystem.IsWindows()) return; // a link needs a right there
         var place = Folder("place", "abcd1234.dll");
         // Looked at while it was a folder of its own, and a link by the time it is cleared.
@@ -273,6 +290,12 @@ public sealed class RemoteHolderTests : IAsyncLifetime
         Directory.Delete(swapped.FullName);
         Directory.CreateSymbolicLink(swapped.FullName, place.FullName);
         Clear(swapped);
+        Assert.Single(place.GetFiles());
+
+        var linked = Folder("linked", "abcd1234.dll");
+        Directory.CreateSymbolicLink(Path.Combine(linked.FullName, "mt0vki3h"), place.FullName);
+        Clear(linked);
+        Assert.Single(linked.GetFiles());
         Assert.Single(place.GetFiles());
     }
 

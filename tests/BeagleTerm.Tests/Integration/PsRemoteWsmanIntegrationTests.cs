@@ -190,6 +190,7 @@ public sealed class PsRemoteWsmanIntegrationTests
         var foreign = Directory.CreateDirectory(Path.Combine(temp, WsmanTarget.FolderPrefix + "3-2"));
         var named = Directory.CreateDirectory(Path.Combine(temp, WsmanTarget.FolderPrefix + "notes"));
         await File.WriteAllTextAsync(Path.Combine(left.FullName, "abcd1234.dll"), "", cts.Token);
+        await File.WriteAllTextAsync(Path.Combine(left.CreateSubdirectory("abcd1234").FullName, "abcd1234.0.cs"), "", cts.Token);
         await File.WriteAllTextAsync(Path.Combine(foreign.FullName, "letter.docx"), "", cts.Token);
         await File.WriteAllTextAsync(Path.Combine(foreign.FullName, "abcd1234.dll"), "", cts.Token);
         var made = new System.Collections.Concurrent.ConcurrentQueue<string>();

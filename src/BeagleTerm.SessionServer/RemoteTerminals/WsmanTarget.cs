@@ -38,19 +38,25 @@ internal sealed class WsmanTarget : IRemoteTarget
 
     // The event sink is its own small type: it alone needs PowerShell's assembly, and naming references changes the defaults in PowerShell 7.
     // The compiler of 5.1 names its files itself: eight characters and a known ending, and the linker's CSC*.TMP and RES*.tmp.
-    // A folder with anything else in it is not touched at all, nor one of a running process, nor a link to another place: it is looked
+    // A newer .NET Framework puts them one folder deeper, in one with a name of eight characters. A folder with anything else in it is not touched at all, nor one of a running process, nor a link to another place: it is looked
     // at again right before, so that nothing put in its place meanwhile is emptied.
     internal const string ClearScript = """
             param($folder)
             try {
                 $folder.Refresh()
                 if ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
-                $files = $folder.GetFileSystemInfos()
+                $deeper = @(); $files = @()
+                foreach ($item in $folder.GetFileSystemInfos()) {
+                    if ($item -is [IO.FileInfo]) { $files += $item; continue }
+                    if ($item.Name -notmatch '^[a-z0-9_-]{8}$' -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+                    $deeper += $item; $files += $item.GetFileSystemInfos()
+                }
                 foreach ($file in $files) {
                     if ($file -isnot [IO.FileInfo] -or $file.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
                     if ($file.Name -notmatch '^([a-z0-9_-]{8}\.(0\.cs|cmdline|out|err|dll|pdb|tmp)|(CSC|RES)[0-9A-F]+\.tmp)$') { return }
                 }
                 foreach ($file in $files) { $file.Delete() }
+                foreach ($empty in $deeper) { $empty.Delete() }
                 $folder.Delete()
             } catch { }
         """;
