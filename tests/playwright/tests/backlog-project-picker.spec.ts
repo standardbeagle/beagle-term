@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { devices, type Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { closeAllSessions, desktopSidebar, textarea, waitForSession } from '../fixtures';
+import { closeAllSessions, textarea, waitForSession } from '../fixtures';
 import { runLeader } from '../fixtures/leader';
 
 async function request(page: Page, method: string, payload: Record<string, unknown> = {}): Promise<any> {
@@ -20,18 +20,18 @@ async function request(page: Page, method: string, payload: Record<string, unkno
   }, { method, payload });
 }
 
-const T = (page: Page, id: string) => desktopSidebar(page).getByTestId(id);
+const T = (page: Page, id: string) => page.getByTestId('add-work').getByTestId(id);
 
 async function openForm(page: Page) {
   await textarea(page).focus();
   await runLeader(page, 'backlog', 'backlog:add');
-  await expect(T(page, 'backlog-add-prompt')).toBeVisible({ timeout: 20_000 });
+  await expect(T(page, 'add-work-prompt')).toBeVisible({ timeout: 20_000 });
 }
 
 async function expectChosen(page: Page, project: string, agent: string, priority: string) {
   await expect(T(page, 'project-picker-button')).toContainText(project);
-  await expect(T(page, 'backlog-add-agent')).toHaveValue(agent);
-  await expect(T(page, 'backlog-add-priority')).toHaveValue(priority);
+  await expect(T(page, 'add-work-agent')).toHaveValue(agent);
+  await expect(T(page, 'add-work-priority')).toHaveValue(priority);
 }
 
 test('the picker offers real projects and the form opens as last chosen', async ({ page, tempDir, context, browser, baseURL }) => {
@@ -93,13 +93,13 @@ test('the picker offers real projects and the form opens as last chosen', async 
     await T(page, 'project-picker-filter').fill(`temp-${run}-1`);
     await expect(T(page, 'project-picker-option').first()).toContainText(`temp-${run}-1`);
     await page.keyboard.press('Escape');
-    await expect(T(page, 'backlog-add-form')).toBeVisible();
+    await expect(page.getByTestId('add-work')).toBeVisible();
 
-    await T(page, 'backlog-add-agent').selectOption('agy');
-    await T(page, 'backlog-add-priority').selectOption('high');
-    await T(page, 'backlog-add-prompt').fill(`Picker item ${run}`);
-    await T(page, 'backlog-add-submit').click();
-    await expect(T(page, 'backlog-add-form')).toHaveCount(0);
+    await T(page, 'add-work-agent').selectOption('agy');
+    await T(page, 'add-work-priority').selectOption('high');
+    await T(page, 'add-work-prompt').fill(`Picker item ${run}`);
+    await T(page, 'add-work-submit').click();
+    await expect(page.getByTestId('add-work')).toHaveCount(0);
 
     await openForm(page);
     await expectChosen(page, `meadow-${run}`, 'agy', 'high');

@@ -185,7 +185,7 @@ internal sealed class BacklogSources : IDisposable
             const string why = "its source was removed from the backlog";
             // A queued one is out of the backlog already: the lease it went with is the one to give back.
             foreach (var i in all.Where(i => i.Lease is { IsHeld: true }))
-                EndLease(i, false, why, ifNothingRuns: i.State != BacklogStates.Queued, source, leaves: i.State == BacklogStates.Queued);
+                EndLease(i, false, why, ifNothingRuns: !i.IsWaiting, source, leaves: i.IsWaiting);
         });
         if (outcome != BacklogService.Outcome.Done)
             return new(false, outcome switch
@@ -194,7 +194,7 @@ internal sealed class BacklogSources : IDisposable
                 BacklogService.Outcome.NotSaved => "not-saved",
                 _ => "not-found",
             }, 0);
-        var dropped = items.Count(i => i.State == BacklogStates.Queued);
+        var dropped = items.Count(i => i.IsWaiting);
         lock (_lock) _status.Remove(id);
         ServerLog.Log($"backlog: source {id} removed ({dropped} queued item(s) dropped)");
         Changed?.Invoke();
@@ -282,7 +282,7 @@ internal sealed class BacklogSources : IDisposable
         }
         // What the answer can speak about: an item queued, or put back in the queue, after the question was asked may have been
         // taken in its source when the answer was made.
-        var asked = _service.List().Where(i => i.SourceId == source.Id && i.State == BacklogStates.Queued).ToDictionary(i => i.Id, StringComparer.Ordinal);
+        var asked = _service.List().Where(i => i.SourceId == source.Id && i.IsWaiting).ToDictionary(i => i.Id, StringComparer.Ordinal);
         SourcePull pull;
         try
         {
@@ -323,7 +323,7 @@ internal sealed class BacklogSources : IDisposable
         var gone = 0;
         if (notSaved is null && pull.Complete && pull.Items.Count <= MaxImportPerPull)
         {
-            foreach (var i in _service.List().Where(i => i.SourceId == source.Id && i.State == BacklogStates.Queued
+            foreach (var i in _service.List().Where(i => i.SourceId == source.Id && i.IsWaiting
                          && i.Source?.Ref is { } r && !seen.Contains(r) && asked.GetValueOrDefault(i.Id) == i))
                 if (_service.RemoveQueued(i.Id, $"no longer ready in {source.Kind}")) gone++;
                 else notSaved ??= _service.Store.SaveError;

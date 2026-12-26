@@ -14,14 +14,13 @@ const ASK = 2;
 const iso = (ms: number) => new Date(ms).toISOString();
 
 const item = (over: Partial<AttentionItem>): AttentionItem => ({
-  kind: 'question', title: 'Which one?', since: AT - 500, key: null, project: null, guess: false, noticeId: null, surfaceId: null,
+  kind: 'question', title: 'Which one?', since: AT - 500, key: null, project: null, guess: false, noticeId: null, surfaceId: null, itemId: null,
   number: null, url: null, readAt: null, owner: null, ...over
 });
 const at = (hostKey: string, needsYou: AttentionItem[], o: { total?: number; error?: string } = {}): PlanHost<AskedAttention> => ({
   hostKey, label: hostKey, kind: 'ssh', error: o.error ?? null, unsupported: false,
   result: { ask: ASK, at: AT, daemonInstanceId: `daemon-${hostKey}`, needsYou, needsYouTotal: o.total ?? needsYou.length, forAgents: [], forAgentsTotal: 0, forAgentsAtLeast: false, terminalsNotPlaced: 0, projectsNotRead: 0 }
 });
-const owner = { processId: 't7', name: 'x', agent: null };
 const tooOld = (hostKey: string): PlanHost<AskedAttention> => ({ hostKey, label: hostKey, kind: 'ssh', result: null, error: 'too old', unsupported: true });
 
 const post = (id: string, over: Partial<Post> = {}): Post => ({
@@ -53,11 +52,11 @@ const cameUp = (key: string, asks: number): Seen => ({ since: new Map([[key, ask
 const keys = (o: Partial<NeedsYouSources>) => from(o).waits.map((w) => w.question.key);
 
 describe('needsYouFrom: the daemon decides', () => {
-  it('counts what a daemon lists and the window does not see: a prompt, an outage', () => {
-    const list = from({ hosts: [at('local', [item({ key: 'repo:/w/web', project: 'web', owner }), item({ kind: 'outage', noticeId: 'n9' })])] });
+  it('counts what a daemon lists and the window does not see: a question in a plan, an outage', () => {
+    const list = from({ hosts: [at('local', [item({ itemId: 'b1', key: 'repo:/w/web', project: 'web' }), item({ kind: 'outage', noticeId: 'n9' })])] });
     expect(list.total).toBe(2);
     expect(list.waits.map((w) => w.question.kind)).toEqual(['listed', 'listed']);
-    expect(list.waits.find((w) => w.item.owner !== null)!.item.projectKey).toBe('local:local|/w/web');
+    expect(list.waits.find((w) => w.item.itemId === 'b1')!.item.projectKey).toBe('local:local|/w/web');
   });
 
   it('does not count what its daemon was asked about and leaves out', () => {
@@ -82,11 +81,11 @@ describe('needsYouFrom: the daemon decides', () => {
   });
 
   it('adds those a host counts and does not list', () => {
-    expect(from({ hosts: [at('local', [item({ owner })], { total: 5 })] }).total).toBe(5);
+    expect(from({ hosts: [at('local', [item({ itemId: 'b1' })], { total: 5 })] }).total).toBe(5);
   });
 
   it('keeps the last word of a host that is silent now, marked as old', () => {
-    const [w] = from({ hosts: [at('cellar', [item({ owner })], { error: 'no answer' })] }).waits;
+    const [w] = from({ hosts: [at('cellar', [item({ itemId: 'b1' })], { error: 'no answer' })] }).waits;
     expect(w.item.old).toBe(true);
   });
 });
@@ -131,6 +130,20 @@ describe('needsYouFrom: what the window adds', () => {
     expect(keys({ hosts, held })).toEqual(['thread:t1']);
   });
 
+  it('counts it once too when no desktop here shows it', () => {
+    const entry = { key: 'return:i1', since: AT, item: { kind: 'return', key: 'return:i1', interruptionId: 'i1', reason: 'held-elsewhere', daemonProcessId: 't1' } } as unknown as InboxEntry;
+    const held: QuestionItem[] = [{ kind: 'thread', key: 'return:i1', since: AT, title: 'x', asker: null, where: null, group: null, entry }];
+    const hosts = [at('local', [item({ kind: 'permission', owner: { processId: 't1', name: 'x', agent: null } })])];
+    expect(keys({ hosts, held })).toEqual(['return:i1']);
+    // Nor twice when its host lists it among the terminals on no desktop as well.
+    // The one that stands is the one that offers to take it over, also when it waited before that.
+    expect(keys({ hosts, held: [thread('t1', { since: AT - 1 }), ...held] })).toEqual(['return:i1']);
+    expect(keys({ hosts: [tooOld('local')], held: [thread('t1', { since: AT - 1 }), ...held], hostOf: () => 'local' })).toEqual(['return:i1']);
+    expect(keys({ hosts: [tooOld('local')], held: [...held, thread('t1', { since: AT + 1 })], hostOf: () => 'local' })).toEqual(['return:i1']);
+    // Another window holds it whatever its daemon lists.
+    expect(keys({ hosts: [at('local', [])], held })).toEqual(['return:i1']);
+  });
+
   it('everything of a host without a list, and before any host has answered', () => {
     const p = post('a', { hostKey: 'cellar' });
     const held = [heldPost(p), thread('t1', { since: AT - 1 })];
@@ -150,6 +163,7 @@ describe('needsYouFrom: a question that is over', () => {
   it.each<[string, Partial<Post>]>([
     ['answered', { state: 'answered', answerable: false }],
     ['dismissed', { dismissedAt: iso(AT) }],
+    ['put away with its X', { cleared: true }],
     ['resolved', { resolved: { reason: 'answered', at: iso(AT) } }],
     ['answered for a host that is away', { answerWaits: true }]
   ])('%s: it goes at once, before its daemon is asked again', (_, over) => {
@@ -260,6 +274,8 @@ describe('heldSignature', () => {
     expect(sign([b, a])).toBe(before);
     expect(sign([post('a', { answerable: false, state: 'answered' }), b])).not.toBe(before);
     expect(sign([post('a', { readAt: iso(AT) }), b])).not.toBe(before);
+    // Put away after it was read: nothing else about it changes.
+    expect(sign([post('a', { readAt: iso(AT), cleared: true }), b])).not.toBe(sign([post('a', { readAt: iso(AT) }), b]));
     expect(sign([a, b], [thread('t1')])).not.toBe(before);
   });
 

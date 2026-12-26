@@ -56,6 +56,24 @@ public sealed class SurfaceMessageHandlerTests
     }
 
     [Fact]
+    public async Task PageRead_ForwardsOnePart_AndTheWindowSaysItReadsPages()
+    {
+        var hash = new string('a', 64);
+        var rig = new Rig();
+        rig.Bridge.On("page.read", "{\"hash\":\"" + hash + "\",\"offset\":3,\"bytes\":5,\"data\":\"aGk=\"}");
+        var (type, payload) = await rig.SendAsync("page:read", "{\"correlationId\":\"c9\",\"hash\":\"" + hash + "\",\"offset\":3}");
+        Assert.Equal("page:read:result", type);
+        Assert.Equal(5, payload.GetProperty("bytes").GetInt32());
+        Assert.Equal("aGk=", payload.GetProperty("data").GetString());
+        Assert.Contains("\"offset\":3", Assert.Single(rig.Bridge.Requests).Item2);
+
+        var list = new Rig();
+        list.Bridge.On("surface.list", """{"surfaces":[]}""");
+        await list.SendAsync("surface:list", "{}");
+        Assert.Contains("\"pages\":true", Assert.Single(list.Bridge.Requests).Item2);
+    }
+
+    [Fact]
     public async Task Action_ForwardsTheValues()
     {
         var rig = new Rig();

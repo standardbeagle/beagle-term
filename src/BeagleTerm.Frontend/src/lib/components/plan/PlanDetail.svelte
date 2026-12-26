@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * A detail beside a planning page (PlanFrame's `detail`): beside it where there is room, over it where there is not. The
-   * keyboard moves to its title, and back to what opened it when it is closed.
+   * keyboard moves to its title, and back to what opened it when it goes, by whichever way.
    */
   import { onMount, tick, untrack, type Snippet } from 'svelte';
 
@@ -12,20 +12,27 @@
   let panel: HTMLElement;
   const cameFrom = document.activeElement as HTMLElement | null;
 
-  async function close() {
-    onClose();
+  async function giveBack(frame: HTMLElement | null | undefined) {
+    const lost = () => document.activeElement === document.body && frame?.isConnected !== false;
     await tick();
-    if (cameFrom?.isConnected) cameFrom.focus();
+    if (lost() && cameFrom?.isConnected) cameFrom.focus();
+    // What opened it is gone as well: a list goes on with the row beside it (list-focus), else the page starts at its title.
+    await tick();
+    if (lost()) frame?.querySelector<HTMLElement>('h2')?.focus();
   }
 
   function onKeydown(e: KeyboardEvent) {
     if (e.key !== 'Escape' || e.defaultPrevented) return;
     if (e.target !== document.body && !panel.closest('.plan, body')?.contains(e.target as Node)) return;
     e.preventDefault();
-    void close();
+    onClose();
   }
 
-  onMount(() => untrack(() => heading.focus({ preventScroll: true })));
+  onMount(() => {
+    const frame = panel.closest<HTMLElement>('[data-testid="plan-frame"]');
+    untrack(() => heading.focus({ preventScroll: true }));
+    return () => void giveBack(frame);
+  });
 </script>
 
 <svelte:window onkeydown={onKeydown} />
@@ -33,7 +40,7 @@
 <aside class="detail" aria-label={title} data-testid="plan-detail" bind:this={panel}>
   <header>
     <h3 tabindex="-1" bind:this={heading}>{title}</h3>
-    <button type="button" class="plan-x" aria-label="Close the detail" title="Close (Esc)" data-panel-close onclick={close}>×</button>
+    <button type="button" class="plan-x" aria-label="Close the detail" title="Close (Esc)" data-panel-close onclick={onClose}>×</button>
   </header>
   <div class="inside">{@render children()}</div>
 </aside>

@@ -43,6 +43,52 @@ public sealed class HostNoticesTests
         => new(action, "a newer build", TimeSpan.FromSeconds(30), false, false, null, "window", untilIdle);
 
     [Fact]
+    public void DataOnAShare_IsSaidOncePerFolder_AndTakenBackWhenItMoves()
+    {
+        var (store, notices, _, _) = Make();
+        void Say(string? share, string folder) => notices.DataOnShare(share, folder, @"C:\local\data", "set it so");
+
+        Say(@"\\files\home", @"H:\bt");
+        var post = Assert.Single(Open(store, HostNotices.DataOnShareKey));
+        Assert.Contains(@"H:\bt, on the network share \\files\home", post.Body);
+        Assert.Contains(@"copy the folder to C:\local\data. Then set it so", post.Body);
+
+        // Dismissed: the same folder is not brought up again, another one is.
+        store.Dismiss([post.Id], null, reason: "user");
+        Say(@"\\files\home", @"H:\bt");
+        Assert.Empty(Open(store, HostNotices.DataOnShareKey));
+        Say(@"\\files\other", @"O:\bt");
+        Assert.Single(Open(store, HostNotices.DataOnShareKey));
+
+        Say(null, @"C:\local\data");
+        Assert.Empty(Open(store, HostNotices.DataOnShareKey));
+
+        // Taken back by the server, not by the user: back on the share it is said again.
+        Say(@"\\files\other", @"O:\bt");
+        Assert.Single(Open(store, HostNotices.DataOnShareKey));
+    }
+
+    [Fact]
+    public void DataOnAShare_Dismissed_IsNotSaidAgainByTheNextServer()
+    {
+        using var dir = TestTempDir.Create("posts");
+        void Say(PostStore store) => new HostNotices(store, _time, "box").DataOnShare(@"\\files\home", @"H:\bt", @"C:\local\data", "set it so");
+
+        var before = new PostStore(dir.File("posts.db"), _time);
+        Say(before);
+        before.Dismiss([Assert.Single(Open(before, HostNotices.DataOnShareKey)).Id], null);
+
+        var after = new PostStore(dir.File("posts.db"), _time);
+        Say(after);
+        Assert.Empty(Open(after, HostNotices.DataOnShareKey));
+
+        // It was moved to this computer and back: that is news.
+        new HostNotices(after, _time, "box").DataOnShare(null, @"C:\local\data", @"C:\local\data", "set it so");
+        Say(after);
+        Assert.Single(Open(after, HostNotices.DataOnShareKey));
+    }
+
+    [Fact]
     public async Task APendingStop_IsAHostPostAskingTheUserToDecide_AndCancellingTakesItBack()
     {
         var (store, _, planner, _) = Make();

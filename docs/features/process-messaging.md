@@ -373,6 +373,12 @@ A note is sent once per wait: on the transition into `needs-input` as the activi
 `MinAttentionNoteSpacing` (15s) apart. A wait that starts inside that window is held, not dropped:
 it is noted once the spacing has passed, if the child is still waiting.
 
+### Started by an agent (`BEAGLE_STARTED_BY`)
+
+An operation does not get its caller's environment. When an agent runs `bctl op start` (a variable of its
+tool, such as `CLAUDECODE`, says so) or calls MCP `run_command`, the child gets `BEAGLE_STARTED_BY=agent`,
+so that a tool in it can tell an agent's work from the user's. Without it the child counts as the user's.
+
 ### End with parent (`process.spawn {endWithParent: true}`)
 
 By default a child outlives its parent: `op start` exists to run work that outlives you. When it
@@ -471,7 +477,7 @@ not heard, and questions still open (`ConversationFollow`, table `agent_conversa
 - **Proof.** The daemon links two processes only by its own record of the conversation each one runs: the session id in the
   command it started the agent with (`--resume`, `--session-id`), the id the agent reported over its terminal's secret
   (OSC 7577, the init line of a `/claude` chat), or an ACP agent's own session id. A process that says it continues another one
-  (`continueOf`) proves nothing and gets nothing.
+  (`continueOf`) proves nothing and gets nothing, unless the user says so (below).
 - **Once, in order.** Rows are given the new process id; they are never copied. Mail moves in one transaction, questions and
   answers in another. A message that a reader is being handed stays until that reader acknowledges it or is gone.
 - **One holder.** Of the live processes that run one conversation, the first that took it up holds it. A second one gets
@@ -483,16 +489,34 @@ not heard, and questions still open (`ConversationFollow`, table `agent_conversa
 - **Nobody has resumed it.** Everything stays on disk for 90 days. The Inbox says what waits and shows the command that
   resumes the conversation. An open question can still be answered (`awaitsResume` on the post), and a reply to a notice is
   kept. A message from another process to the ended one is refused (`exited`), as before.
-- **An agent whose conversation is not known** (it reported no id) leaves its open questions open too, for the same 90 days. The
-  user can answer them; the answer stands on the card, and no other terminal is given it. Mail from others is not kept for it:
-  they are told that it was not read. The process is the terminal: while its shell still runs, the next agent started there reads
-  what the one before it asked and was answered, as it reads its mail.
+- **An agent whose conversation is not known** (it reported no id) leaves its open questions open too, for the same 90 days.
+  The user can answer them, and the answer stands on the card. While a question of its is open, what the user sent it is kept
+  too. Mail from others is not: they are told that it was not read. Nor are BeagleTerm's own notes to it. Another agent gets
+  what is kept in two ways only: the user gives it (below), or an agent was started in the same shell afterwards and its
+  conversation is known. Then what the terminal still had open counts as that conversation's, and whoever resumes it gets the
+  earlier agent's questions and answers too. The process is the terminal: while its shell still runs, the next agent started
+  there reads what the one before it asked and was answered, as it reads its mail.
+- **Another agent goes on with the work.** An agent in a new conversation says so with `bctl notice takeover <question-id>`
+  (MCP `notice_takeover`, `notice.takeOver` on the wire). Saying it gives it nothing. The user gets one card that names both
+  agents, where each runs or ran, and the questions. Only a press on it gives what waits to the other agent, all of it, as if it had
+  resumed the conversation; the agent that asked can never press it. It is told in its mailbox how it ended.
+  - Only what an **ended** agent left can be asked for (`still-runs`, `resumed`, `nothing-waits` otherwise). The user is asked once per
+    pair of agents (`asked-before`), and an agent has one card open at a time (`one-at-a-time`). A card put aside with "Mark read"
+    is not decided: it can still be pressed, and the agent is told to go on without it (`put-aside` when it asks again).
+  - What still arrives for the ended agent until the press goes with the rest. No bound on the number of notices takes a card that waits.
+  - The card goes by itself when the first agent is resumed, when nothing waits for it any more, or when the other one ends. When
+    that happens after "Give them" and before the hand-over, the card says that they were not given. Once the hand-over has begun the
+    card has no buttons, and it is only finished: also after a restart, and also when mail was just being read. If either agent goes
+    before all of it has moved, the card and the other agent say that not everything was given.
+  - The card is the record: a daemon that takes over in between finishes what was decided. That a pair was asked about and
+    the card cleared is only known until the session server restarts.
 - **Who asked decides, not how.** A question with a summary is a notice, and one with only a title and options is a round of the
   open question protocol. Either way it is the agent's when the agent asked it, also through a shell it ran `bctl` in, and it
   waits for the conversation (`Post.OfAgent`).
 - **Dismiss gets rid of one you no longer care about,** on the card in the window and on the phone. The agent that resumes
   the conversation is told that it was dismissed, and `bctl notice wait` says so at once. The Inbox does not ask you to
-  resume an agent for a dismissal.
+  resume an agent for a dismissal. One whose question another terminal asked again under its key is told `replaced`, for up to
+  90 days after it ended.
 - **A question never goes without a word.** No bound on the number of notices takes one that still waits; when a host is full
   of them, the next post is refused (`full`). It ends answered, dismissed, withdrawn, replaced under its key, or `poster-gone`
   (its terminal ended and it was no agent's, or nobody took it up in 90 days). `bctl notice wait` then exits 3 and says which, also in a terminal that did
@@ -508,9 +532,10 @@ Limits:
   only a Claude started with `--resume` or `--session-id` is followed there.
 - **A session server that runs elevated, or as root, follows no agent.** It keeps no resume records unless
   `BEAGLE_RESUME_ALLOW_ELEVATED=1` ([AI CLI hooks](../guides/ai-cli-hooks.md)), so it knows no conversation.
-- When an agent that is not followed ends, no other agent is given its open questions: only the user sees the answer, on the
-  card. Its unread mail is dropped, and its senders are told ([Exit](#mail-on-disk)). An answer it had not heard stays on disk
-  under its old id, where nobody reads it; the Inbox still shows the question as answered.
+- When an agent that is not followed ends, no other agent is given its open questions unless the user says so: the user sees
+  the answer on the card. Unread mail from others is dropped, and its senders are told ([Exit](#mail-on-disk)); so is mail
+  from the user when no question of its is open. An answer it had not heard stays on disk under its old id, where nobody reads
+  it; the Inbox still shows the question as answered.
 - What a program that is no agent asked is closed when its terminal ends ("Its terminal ended, so nobody is left to hear an
   answer").
 - An `action` notice with buttons is no question here: over the bounds, an old one that nobody pressed can make room for a

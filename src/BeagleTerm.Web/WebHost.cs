@@ -184,7 +184,7 @@ internal sealed class WebHost : IAsyncDisposable
         _ => null,
     };
 
-    /// <summary>One request: the Host first, then the API, the socket, or (only) a static file.</summary>
+    /// <summary>One request: the Host and the caller first, then the API, the socket, or (only) a static file.</summary>
     private async Task HandleAsync(HttpContext context, string wwwroot)
     {
         var request = context.Request;
@@ -203,6 +203,13 @@ internal sealed class WebHost : IAsyncDisposable
         if (!_policy.HostAllowed(host))
         {
             await WriteAsync(context, ServedContent.Error(400, "Bad host"), upgrade).ConfigureAwait(false);
+            return;
+        }
+        // Before the API, the socket and the files: no address answers a page of another origin.
+        if (!WebRequestPolicy.CallerAllowed(request.Method, path, upgrade, request.Headers["Sec-Fetch-Site"],
+            request.Headers["Sec-Fetch-Mode"], request.Headers["Sec-Fetch-Dest"]))
+        {
+            await WriteAsync(context, ServedContent.Error(403, "Bad origin"), upgrade).ConfigureAwait(false);
             return;
         }
         if (path.StartsWith("/api/", StringComparison.Ordinal) && !upgrade)
@@ -233,6 +240,12 @@ internal sealed class WebHost : IAsyncDisposable
         var served = decision.Serves
             ? PackagedResourceServer.ResolveStaticFile(wwwroot, PageFor(path) ?? path)
             : ServedContent.Error(decision.Status, decision.Reason!);
+        // Decided by the file found, not by how it was asked for: that page is served with its own headers or not at all.
+        if (served.Status == 200 && WebRequestPolicy.IsFramePage(wwwroot, path) && path != WebRequestPolicy.FramePagePath)
+            served = ServedContent.Error(404, "Not found");
+        if (path == WebRequestPolicy.FramePagePath && served.Status == 200)
+            foreach (var (name, value) in WebRequestPolicy.FramePageHeaders)
+                response.Headers[name] = value;
         await WriteAsync(context, served, upgrade).ConfigureAwait(false);
     }
 

@@ -12,6 +12,7 @@
  */
 import { findPaths } from './agent-path-links';
 import { urlsIn } from './link-scan';
+import { loopbackPort } from '$lib/stores/browser-open';
 
 export type MenuLink =
   | { kind: 'url'; url: string }
@@ -21,6 +22,7 @@ export type LinkActionId =
   | 'open'
   | 'open-panel'
   | 'open-system'
+  | 'open-on-computer'
   | 'copy-link'
   | 'open-viewer'
   | 'open-viewer-panel'
@@ -51,6 +53,8 @@ export interface LinkSurface {
   hasOverlays?: boolean;
   /** A file or its folder can be shown as a panel beside the terminal (a desktop terminal on a desktop). */
   hasPanels?: boolean;
+  /** The computer the link is from can be told to open it (a phone: the link's terminal is known). */
+  hasComputer?: boolean;
   /** A file can be saved to this device. */
   canSave?: boolean;
   /** The file tree can show it (desktop). */
@@ -64,9 +68,18 @@ export function linkText(link: MenuLink): string {
   return link.column === undefined ? `${link.path}:${link.line}` : `${link.path}:${link.line}:${link.column}`;
 }
 
+/** A page on the computer the link is from (`localhost`), which another device cannot open: there it would be that device's own. */
+export function onComputerOnly(link: MenuLink): boolean {
+  return link.kind === 'url' && loopbackPort(link.url) !== null;
+}
+
 /** The actions a link offers on a surface, the one a plain click does first. */
 export function linkActions(link: MenuLink, s: LinkSurface): LinkAction[] {
   if (link.kind === 'url') {
+    if (s.surface === 'phone' && onComputerOnly(link)) {
+      const copy: LinkAction = { id: 'copy-link', label: 'Copy link' };
+      return s.hasComputer ? [{ id: 'open-on-computer', label: 'Open on the computer', primary: true }, copy] : [copy];
+    }
     if (s.surface === 'phone' || !s.hasPanel) {
       return [
         { id: 'open', label: s.surface === 'phone' ? 'Open in browser' : 'Open', primary: true },

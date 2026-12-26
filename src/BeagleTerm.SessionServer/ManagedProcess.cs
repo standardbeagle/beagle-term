@@ -33,6 +33,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// used to be parseable lines. For a pipe the ring is the transcript, replayed on attach.
     /// </summary>
     private readonly PtyOutputPump _pump;
+    private readonly TerminalAnswerWriter? _answers;
+
+    /// <summary>See <see cref="TerminalAnswerWriter.UnderWay"/>.</summary>
+    internal int AnswersUnderWay => _answers?.UnderWay ?? 0;
 
     /// <summary>Id of the client currently holding this process, or null when detached.</summary>
     public string? AttachedClientId => _pump.AttachedClientId;
@@ -822,19 +826,21 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>
     /// The question in <paramref name="thread"/> is no longer the user's to answer — answered or submitted, pressed,
     /// dismissed, withdrawn or closed (<see cref="Posts.AnswerDelivery"/>, at the moment it records that): every wait
-    /// on it stops counting now, whether or not its long-poll has returned yet.
+    /// on it stops counting now, whether or not its long-poll has returned yet. The windows and the phone hear it with the
+    /// answer, not at the next tick: until then they would list the terminal as still waiting, beside the answered question.
     /// </summary>
     internal void SettleUserWait(string thread)
     {
+        bool settled;
         lock (_activityLock)
         {
             var now = StatusClock.GetUtcNow().UtcDateTime;
             var open = UserWaitLocked(now).Open;
-            _userWaits.RemoveAll(w => w.Thread == thread);
-            _handedWaits.RemoveAll(h => h.Wait.Thread == thread);
-            if (_userWaitLapsed?.Wait.Thread == thread) _userWaitLapsed = null;
+            settled = _userWaits.RemoveAll(w => w.Thread == thread) + _handedWaits.RemoveAll(h => h.Wait.Thread == thread) > 0;
+            if (_userWaitLapsed?.Wait.Thread == thread) (_userWaitLapsed, settled) = (null, true);
             CountStatementLocked(now, questionOver: open);
         }
+        if (settled) NudgeActivity();
     }
 
     /// <summary>The activity evidence of a read-only terminal whose feeder has ended.</summary>
@@ -1673,6 +1679,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             _pump.OscObserver = OnOsc;
             _pump.ResetObserver = OnFullReset;
+            // A read-only terminal has no program that reads.
+            if (connection is not FeedConnection)
+                _pump.Answer = (_answers = new TerminalAnswerWriter($"Process {id}", bytes =>
+                {
+                    if (Model.State == ProcessModelState.Exited) return;
+                    lock (_inputWriteLock) WriteLocked(bytes, typist: null);
+                })).Write;
             // Nested alternate screens stack only for genuine nesting, which needs to know who is
             // drawing (Terminal.AltScreenStack.cs); null where that cannot be known.
             _pump.ScreenOwners = _foreground = PtyScreenOwners.For(connection);
@@ -2514,10 +2527,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             if (!_answeredQuestions.Take(name)) return null;
         }
+        if (_pump.ReplyTo(name) is not { } reply) return null; // the daemon has answered it (TerminalQuestions)
+        if (reply != name.Text) base64Data = Convert.ToBase64String(Encoding.ASCII.GetBytes(reply));
         var written = false;
         try
         {
-            var outcome = WriteInputUnless(null, base64Data, fromUser, typist);
+            var outcome = WriteInputUnless(null, base64Data, fromUser, typist, named: true);
             written = outcome is null;
             return outcome;
         }
@@ -2574,14 +2589,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     internal InputOutcome? WriteInputUnless(Func<InputOutcome?> refuse, string base64Data) => WriteInputUnless(refuse, base64Data, false, null);
 
-    private InputOutcome? WriteInputUnless(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist)
+    private InputOutcome? WriteInputUnless(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist, bool named = false)
     {
         Interlocked.Increment(ref _inputsUnderWay);
-        try { return WriteCounted(refuse, base64Data, fromUser, typist); }
+        try { return WriteCounted(refuse, base64Data, fromUser, typist, named); }
         finally { Interlocked.Decrement(ref _inputsUnderWay); }
     }
 
-    private InputOutcome? WriteCounted(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist)
+    private InputOutcome? WriteCounted(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist, bool named)
     {
         byte[] bytes;
         try { bytes = DecodeInput(base64Data); }
@@ -2590,6 +2605,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             RefuseTyping(typist, base64Data);
             throw;
         }
+        if (!named) _pump.NoteTyped(bytes);
         // What was in force before the key: a question the program asks in reply to it is a new one, and stays.
         var (reported, records) = ReportedNow();
         var at = StatusClock.GetUtcNow().UtcDateTime;
@@ -3693,8 +3709,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The last cell size a window reported, for the manifest.</summary>
     internal CellPixelSize? CellSize => _cell;
 
-    /// <summary>The exit code already collected, for the manifest (null while it runs).</summary>
-    internal int? CollectedExitCode => PendingExitCode;
+    /// <summary>The exit code for the manifest (<see cref="PtyExitTracker.CodeToHand"/>).</summary>
+    internal int? ExitCodeToHand(bool nobodyToAsk) => NeverRan ? null : _exit.CodeToHand(_connection, nobodyToAsk);
 
     /// <summary>Whether its read loop is frozen for a handover.</summary>
     internal bool IsFrozen => Volatile.Read(ref _frozen) == 1;

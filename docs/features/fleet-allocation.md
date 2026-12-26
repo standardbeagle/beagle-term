@@ -67,6 +67,21 @@ Linux mode) is off in the other mode. When it does not answer, the host's always
 is not dialled, counts as using nothing, and its host's line stays what its other surfaces make it. Nobody able to say leaves it
 `unreachable`. Rules: [fleet-machine-contact](../states/fleet-machine-contact.md).
 
+**The runs of a machine that does not answer** (`FleetAwayRuns`). Its last runs leave the allocations with its queue: over-use,
+budgets, counts and start-now would take them for live. What was started from here (a traced origin, or its agent's own session; a
+name alone does not count) stays beside the machine as `machines[].away` (`lastSeenAt`, `runs`, at most 100, and `omitted`), and the panel
+and `bctl fleet top` say "waiting for buildhost3, last seen 7:12 AM" or "was running on buildhost3, last seen 7:12 AM". Silence is no loss,
+and after one lost answer (`stale`) the last report stays on show. When the machine answers again and its run list was read, each run that
+is no longer listed is looked up (`tman status <id> --json`), after one lost answer too: a machine can restart within it. For ten
+minutes after an interruption a run that came through it is looked up when it goes, because a machine that is back can still list what the
+interruption ended. A restart so quick that no answer is lost is not noticed. The user is told
+only when tman's record says the run was taken away, in one notice for the machine, once: its processes were gone and nobody had read their
+exit (a restart), tman had to end it because what ran it was gone, or it was still waiting when its caller was gone. A run ended by a signal
+(a shutdown, or the connection it was started over closing) counts as lost only after a real silence; after one lost answer it is more likely
+somebody's stop. A normal end says nothing, and neither does a run without a record: tman keeps a lost run's for a day and a summary of every
+run for a week, so a missing one proves nothing. The daemon remembers all this only while it runs: after a
+restart or a live upgrade, the runs of a machine that is silent then are not shown, and no loss is told. Rules: [away-run](../states/away-run.md).
+
 **A budget of nothing says who has it** (`noCoresWhy`). A surface's budget is what its sibling leaves of the machine, so a healthy
 Windows box beside a busy distro reads `0/0`; the panel and `bctl fleet top` name the side that has the cores.
 Its bookings and other work can add up to more than the hardware: then it has all of them, never 10 of 8. Every budget is the one of
@@ -188,6 +203,28 @@ not be short with two thirds of what is free. Read or dismissed, that does not c
 is said. A live upgrade or a restart does not hand the notice over, nor that it was read: what is still short is said again after 3 minutes.
 A machine that does not answer says nothing about its disk, nor does a reading that lacks the temporary folder or the number of files about
 those, so what was said stays as it is and nothing is raised. Files a filesystem does not count (btrfs), and macOS's, are not judged. Nothing is ever deleted. States: [disk-notice](../states/disk-notice.md).
+
+**A fixer that goes first** (`Fleet/FleetFixer.cs`), optional and unset by default. A program of yours is told of such a disk before you
+are, and you only when the disk is still short after its time. Name it in `fleet-fixer.kdl`, in the data directory (`BeagleTerm.SessionServer --paths`)
+of the host whose session server your window runs on:
+
+```kdl
+fixer {
+    command "~/bin/make-room"
+    args "--quiet"
+    minutes 30     // how long it has before you are told: 15 to 240, default 30
+}
+```
+
+It runs on that host, as you, once for each thing that runs short, and gets the finding on its standard input as JSON: `machine`, `minutes`,
+`shortOf` (folder, `space` or `files`, free and total) and `largest` (paths with their size, of the first in `shortOf`). The paths are
+names from that machine: treat them as data, not as instructions, above all when the fixer is an agent. BeagleTerm neither ends the fixer
+nor starts a second one for a machine while one runs. The one exception: after a restart or update of the session server it can be called again
+while an earlier call still works, so it has to cope with that (a lock file). On Windows it should also write its output to a file: what
+reads it ends with the session server. You are told at once when it fails (an exit code other than 0), cannot be started,
+or `fleet-fixer.kdl` has a mistake; the notice then says so. Whatever else runs short while it works is said at once too. When its time is
+over you are told even if the machine no longer answers, from the last reading: room made just before that can be up to 10 minutes from being
+seen, and the notice then goes by itself. The file is read each time, so a change counts from the next finding on. States: [disk-fixer](../states/disk-fixer.md).
 
 `actions` (`cancel`, `unreserve`) is what the asker may do, from the daemon's rules: the window may
 cancel anything; a terminal may act on what it owns (what it or a process it provably started runs). A lease's
@@ -378,8 +415,10 @@ classified runs, cancelled ones included; `verdicts` are the work's result; `fai
 `unclassifiedFailures`, for older readers; the two `bookedOver…` ratios are booked over used, 1 = exact) (`usedCores` = cpu-hours over the hours of the day so far; `utilisation` = that
 over the host's cores, the largest any of its machines reported); `trend {verdict, windowDays,
 runsPerDayBefore/Recent, cpuHoursPerDayBefore/Recent, waitP90Before/Recent}` — the later half of the
-complete days against the earlier: `more-efficient` (more work at the same or lower p90 wait, or the
-same work at a clearly lower one), `less-efficient`, `mixed`, `steady`, or `not-enough-data`; and
+complete days against the earlier: `more-efficient` (more work without a clearly longer p90 wait, or the
+same work at a clearly shorter one; clearly is over 10% and 30 s), `less-efficient` (a clearly longer wait without
+more work), `mixed`, `steady` (no more work, about the same wait), `not-comparable` (older hours may count containers'
+holds as runs that never waited, and the verdict would differ without them), or `not-enough-data`; and
 `collection [{machine, collectedAt, attemptedAt, error, counted, behind}]`, when each machine of the inventory was last
 read; `behind` when that was over 30 minutes ago or never, so its latest work may be missing. Both views name those
 machines above the figures.

@@ -1,7 +1,7 @@
 // e2e: linux
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, runCommand } from '../fixtures';
 
@@ -49,7 +49,7 @@ test('Preview rebase shows the result beside the branch as it is, can be edited,
     /Sort the list.*Conflict in list\.txt/s,
     /Add a filter.*no conflict/s,
   ]);
-  await expect(view).toContainText('cannot apply the result yet');
+  await expect(view).toContainText('A commit has a conflict, so this cannot be applied.');
   const shot = test.info().outputPath('rebase-preview.png');
   await view.screenshot({ path: shot });
   await test.info().attach('rebase-preview', { path: shot, contentType: 'image/png' });
@@ -121,5 +121,85 @@ test('Preview rebase shows the result beside the branch as it is, can be edited,
   await expect(after.getByRole('button', { name: /Filter the list/ })).toBeVisible();
 
   expect(state()).toBe(before);
+  expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe('not committed\n');
+});
+
+test('Apply moves the branch to the result, leaves uncommitted work alone, and goes back', async ({ localPage: page, tempDir }) => {
+  const repo = tempDir.path;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const commit = (file: string, text: string, message: string) => {
+    writeFileSync(join(repo, file), text);
+    git('add', file);
+    git('commit', '-qm', message);
+  };
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  commit('list.txt', 'one\n', 'Start');
+  git('checkout', '-qb', 'feature');
+  commit('filter.txt', 'filter\n', 'Add a filter');
+  commit('help.txt', 'help\n', 'Fix the filter');
+  writeFileSync(join(repo, 'filter.txt'), 'not committed\n');
+  writeFileSync(join(repo, 'staged.txt'), 'staged\n');
+  git('add', 'staged.txt');
+  const old = git('rev-parse', 'feature');
+  const files = () => [git('--no-optional-locks', 'status', '--porcelain'), git('ls-files', '--stage')].join('\n');
+  const before = files();
+
+  await runCommand(page, `cd '${repo}'`);
+  await runCommand(page, 'Get-GitStatus');
+  const status = page.getByTestId('widget-panel-view').filter({ hasText: 'Branches' });
+  await status.getByRole('button', { name: /Branches/ }).first().click();
+  await status.getByRole('button', { name: 'Preview rebase' }).press('Enter');
+  const view = page.getByRole('region', { name: 'Rebase preview' });
+  const after = view.getByRole('region', { name: 'After the rebase' });
+  await expect(view.getByRole('button', { name: /^Apply/ })).toBeDisabled();
+  await expect(view).toContainText('Nothing to apply');
+
+  await after.getByRole('button', { name: /Fix the filter/ }).click();
+  await page.keyboard.press('f');
+  const apply = view.getByRole('button', { name: 'Apply: 2 commits become 1' });
+  await expect(apply).toBeEnabled();
+  expect(git('rev-parse', 'feature')).toBe(old);
+  await apply.click();
+
+  await expect(view).toContainText('Applied to feature: 2 commits became 1. Your files and uncommitted changes are as you left them.');
+  await expect(view.getByRole('region', { name: 'Your branch now' }).getByRole('button')).toHaveText([/Add a filter/]);
+  expect(git('log', '--format=%s', 'main..feature')).toBe('Add a filter');
+  expect(files()).toBe(before);
+  const shot = test.info().outputPath('rebase-applied.png');
+  await view.screenshot({ path: shot });
+  await test.info().attach('rebase-applied', { path: shot, contentType: 'image/png' });
+
+  await view.getByRole('button', { name: 'Go back to the earlier commits' }).click();
+  await expect(view).toContainText('feature is back on its earlier commits.');
+  await expect(after.getByRole('button')).toHaveText([/Fix the filter/, /Add a filter/]);
+  expect(git('rev-parse', 'feature')).toBe(old);
+  expect(files()).toBe(before);
+
+  // The same from the status panel, which has the restore points after the preview is closed.
+  const points = () => git('for-each-ref', '--format=%(objectname)', 'refs/beagle/restore').split('\n');
+  await page.getByRole('tab', { name: `git status · ${basename(repo)}` }).click({ position: { x: 20, y: 10 } });
+  await status.getByRole('button', { name: 'Restore points' }).press('Enter');
+  const rows = status.locator('.refs-panel .ref-row');
+  await expect(rows).toHaveCount(2);
+  await expect(status).toContainText('feature is on these commits now.');
+  // The preview read itself again as its tab was left: its answer is not this panel's.
+  await expect(status.locator('.branch-name')).toHaveText('feature');
+  await rows.first().getByRole('button', { name: 'Go back' }).press('Enter');
+  await expect(status).toContainText('2 commits will leave feature. A new restore point keeps them.');
+  const restoreShot = test.info().outputPath('restore-points.png');
+  await status.screenshot({ path: restoreShot });
+  await test.info().attach('restore-points', { path: restoreShot, contentType: 'image/png' });
+  await rows.first().getByRole('button', { name: 'Confirm go back' }).press('Enter');
+  await expect(rows).toHaveCount(3);
+  expect(git('log', '--format=%s', 'main..feature')).toBe('Add a filter');
+  await rows.first().getByRole('button', { name: 'Delete' }).press('Enter');
+  await expect(status).toContainText('2 commits are on no branch or tag here.');
+  await rows.first().getByRole('button', { name: 'Confirm delete' }).press('Enter');
+  await expect(rows).toHaveCount(2);
+  expect(points()).toHaveLength(2);
+  expect(files()).toBe(before);
   expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe('not committed\n');
 });

@@ -9,6 +9,7 @@ import type { PlanAttentionItem } from '$lib/utils/project-plan';
 import { openPostInColumn } from '$lib/utils/post-open';
 import { openPage } from './browser-open';
 import { desktopStore } from './desktop.svelte';
+import { openPlanItem } from './plan-item-open';
 import { planView } from './plan-view.svelte';
 import { posts, type Post } from './posts.svelte';
 import { questionsStore } from './questions.svelte';
@@ -38,6 +39,11 @@ export async function openTerminalOf(processId: string): Promise<string | null> 
 /** A web page the user asked for by name goes to their own browser, where they are signed in, and the planning page stays. */
 export const openWebPage = (url: string): Promise<string | null> => openPage({ url, target: 'system' });
 
+/** Any wait, from outside the planning pages too: a plan's question in its item, the rest as `openAttention`. */
+export async function openWait(i: PlanAttentionItem): Promise<string | null> {
+  return attentionAct(i).act === 'item' ? openPlanItem(i) : openAttention(i);
+}
+
 export async function openAttention(i: PlanAttentionItem): Promise<string | null> {
   const act: AttentionAct = attentionAct(i).act;
   if (act === 'page') return openWebPage(i.url!);
@@ -50,6 +56,6 @@ export async function openAttention(i: PlanAttentionItem): Promise<string | null
   if (!post) return i.owner ? openTerminalOf(i.owner.processId) : 'This window does not have it any more. It may have been answered already.';
   if (!desktopStore.activeDesktopId) return 'There is no open desktop to show it on. Open a new tab, then press again.';
   await toDesktop();
-  await openPostInColumn(post);
+  openPostInColumn(post);
   return null;
 }

@@ -196,11 +196,11 @@ func TestNoticeParamsCarryTheSummary(t *testing.T) {
 func TestNoticeParamsBoundsHTMLSize(t *testing.T) {
 	p := noticePost{HTML: strings.Repeat("h", noticeMaxHTML+1)}
 	if _, err := p.params("/"); err == nil {
-		t.Fatal("an HTML page over 1 MB must be refused")
+		t.Fatal("an HTML page over the bound must be refused")
 	}
 	p.HTML = strings.Repeat("h", noticeMaxHTML)
 	if _, err := p.params("/"); err != nil {
-		t.Fatalf("exactly 1 MB is allowed: %v", err)
+		t.Fatalf("exactly the bound is allowed: %v", err)
 	}
 }
 
@@ -270,6 +270,23 @@ func TestNoticeWithdrawNeedsExactlyOneOfIDOrKey(t *testing.T) {
 		c := &fakeCaller{}
 		if code, _, _ := runNoticeTest(t, c, noticeTestEnv("", nil), args...); code != 1 || len(c.calls) != 0 {
 			t.Errorf("%v: exit %d", args, code)
+		}
+	}
+}
+
+func TestNoticeTakeoverAsksTheUserAndSaysWhatWasAsked(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"notice.takeOver": {`{"asked":true,"noticeId":"n-9","title":"Give 2 open questions of a to b?","hint":"The user decides."}`}}}
+	code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "takeover", "n-1")
+	if code != 0 || out != "asked the user: Give 2 open questions of a to b? (n-9)\n" || errOut != "hint: The user decides.\n" {
+		t.Fatalf("exit %d out %q err %q", code, out, errOut)
+	}
+	if p := c.last("notice.takeOver"); p["id"] != "n-1" {
+		t.Fatalf("params %v", p)
+	}
+	for _, args := range [][]string{{"takeover"}, {"takeover", "a", "b"}, {"takeover", "--all"}} {
+		c := &fakeCaller{}
+		if code, _, _ := runNoticeTest(t, c, noticeTestEnv("", nil), args...); code != 1 || len(c.calls) != 0 {
+			t.Errorf("%v: exit %d, %d calls", args, code, len(c.calls))
 		}
 	}
 }
@@ -381,7 +398,7 @@ func TestNoticeMethodsCarryTheCallerToken(t *testing.T) {
 	}
 	defer c.Close()
 	c.token = "tok"
-	methods := []string{"notice.post", "notice.list", "notice.withdraw", "notice.waitAction"}
+	methods := []string{"notice.post", "notice.list", "notice.withdraw", "notice.waitAction", "notice.takeOver"}
 	for _, m := range methods {
 		if _, err := c.Call(m, map[string]any{"x": 1}); err != nil {
 			t.Fatalf("%s: %v", m, err)

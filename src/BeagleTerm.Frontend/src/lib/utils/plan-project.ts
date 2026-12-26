@@ -12,7 +12,7 @@ import {
 } from './project-plan';
 import { windowKeyOf } from './rail-projects';
 import type { GitHubWork, Issue, LinkProof, MachineRun, MergedPullRequest, PlanHost, PlannedItem, PullRequest, TrackedTask, TrackedTasks, WorkResult } from '$lib/types/project-plan';
-import type { ProjectCheckTrend, ProjectView } from '$lib/types/project-summary';
+import type { ProjectCheckTrend, ProjectCounts, ProjectTerminal, ProjectView } from '$lib/types/project-summary';
 
 // ---- several hosts, one project ---------------------------------------------------------------------------------------------
 
@@ -231,6 +231,44 @@ export function terminalsHere(view: Pick<ProjectView, 'terminals'> | null, piece
   }).sort((a, b) => a.rank - b.rank).map(({ rank: _rank, ...t }) => t);
 }
 
+/** How long an agent has worked and waited, and when it asked last. */
+export function agentTimes(t: Pick<ProjectTerminal, 'workingMs' | 'needsInputMs' | 'idleMs' | 'lastNeedsInputAtMs'>, now: number): string {
+  if (t.workingMs + t.needsInputMs + t.idleMs <= 0) return 'Its times are not measured yet';
+  const span = (ms: number) => (ms < 60_000 ? 'less than a minute' : spanText(ms));
+  return [
+    t.workingMs > 0 ? `Worked ${span(t.workingMs)}` : 'Has not worked yet',
+    t.needsInputMs > 0 ? `waited for you ${span(t.needsInputMs)}` : 'has not waited for you',
+    ...(t.lastNeedsInputAtMs !== null ? [`last asked ${ageText(t.lastNeedsInputAtMs, now)}`] : [])
+  ].join(', ');
+}
+
+/** The agents by what they do. Those that wait for the user are under "Needs you"; null when there are no others. */
+export function agentCounts(c: ProjectCounts): string | null {
+  const parts = [
+    ...(c.agentsWorking > 0 ? [`${count(c.agentsWorking)} working`] : []),
+    ...(c.agentsIdle > 0 ? [`${count(c.agentsIdle)} idle`] : []),
+    ...(c.agentsUnknown > 0 ? [`${count(c.agentsUnknown)} in a state that is not known`] : [])
+  ];
+  return parts.length > 0 ? `Agents: ${parts.join(', ')}` : null;
+}
+
+export interface CountLine extends Say { id: 'notices' | 'checks' | 'operations' | 'failed' | 'findings' }
+
+/** What else goes on in the project, as the daemon counts it. What is 0 is left out. */
+export function countLines(c: ProjectCounts): CountLine[] {
+  const line = (id: CountLine['id'], n: number, one: string, many: string, tone: PlanTone = 'plain'): CountLine[] => (n > 0 ? [{ id, text: plural(n, one, many), tone }] : []);
+  return [
+    ...line('notices', c.unreadNotices, 'unread notice', 'unread notices', 'need'),
+    ...line('checks', c.checksRunning, 'check running', 'checks running'),
+    ...line('operations', c.operationsRunning, 'operation running', 'operations running'),
+    ...line('failed', c.operationsFailed, 'operation failed', 'operations failed', 'trouble'),
+    ...line('findings', c.operationsWithFindings, 'operation with findings', 'operations with findings')
+  ];
+}
+
+/** Checks whose last run failed. */
+export const failingChecks = (view: Pick<ProjectView, 'checks'>): number => view.checks.trends.filter((t) => t.outcomes.at(-1) === 'failed').length;
+
 // ---- finished lately ---------------------------------------------------------------------------------------------------------------------------------
 
 export const mergedWords = (m: MergedPullRequest, now: number): string =>
@@ -244,7 +282,7 @@ export const usualWords = (u: WorkResult['usual']): string | null =>
 
 const PROOF: Record<string, string> = {
   itself: 'the piece is about this', branch: 'it is on this branch', terminal: 'the backlog started this terminal for it',
-  'pull-request': 'its pull request closes it', backlog: 'its backlog item came from it', seen: 'seen at work on this branch'
+  'pull-request': 'its pull request closes it', backlog: 'its backlog item came from it', seen: 'seen at work on this branch', user: 'you put it here'
 };
 export const proofWords = (by: LinkProof): string => PROOF[by] ?? 'how this is known is not said';
 

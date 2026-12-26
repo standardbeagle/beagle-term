@@ -117,7 +117,7 @@ describe('SurfaceCard: a markdown report', () => {
     expect(cells).toMatch(/white-space:\s*normal/);
     expect(cells).toMatch(/border:/);
     expect(cells).toMatch(/padding:/);
-    expect(block('.md :global(.md-table)')).toMatch(/overflow-x:\s*auto/);
+    expect(block('.md :global(.md-table)'), 'a second scroller').not.toMatch(/overflow/);
     expect(block('.md :global(ul)')).toMatch(/list-style:\s*disc/);
     expect(block('.md :global(code)')).toMatch(/font-family:\s*var\(--font-mono\)/);
   });

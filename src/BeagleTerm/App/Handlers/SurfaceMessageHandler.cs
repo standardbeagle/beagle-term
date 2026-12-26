@@ -15,6 +15,7 @@ namespace BeagleTerm.App.Handlers;
 /// then on every change. A subscription lasts as long as this window's connection to that host.</item>
 /// <item><c>surface:action</c> → <c>surface.action</c>: the user pressed an <c>event</c> action or
 /// submitted a form. <c>open</c> and <c>command</c> effects are the frontend's own and never come here.</item>
+/// <item><c>page:read</c> → <c>page.read</c>: one part of a large page a surface or notice shows, by its hash.</item>
 /// <item><c>surface:dismiss</c> → <c>surface.close {by:"user"}</c>: the user closed it; the emitter is told.</item>
 /// <item><c>surface:usePick</c> → <c>surface.usePick</c>: the user pressed "Use ticked rows" in a table a program waits for.</item>
 /// </list>
@@ -53,6 +54,7 @@ internal sealed class SurfaceMessageHandler : IMessageHandler
         register("surface:usePick", HandleUsePickAsync);
         register("surface:listArchive", HandleListArchiveAsync);
         register("surface:getArchived", HandleGetArchivedAsync);
+        register("page:read", HandlePageReadAsync);
     }
 
     /// <summary><c>surface:listArchive</c> → <c>surface.archiveList</c>: the host's closed reviews, newest first.</summary>
@@ -105,13 +107,33 @@ internal sealed class SurfaceMessageHandler : IMessageHandler
         var (_, sessionManagerId, scope) = Begin("surface:list", payload);
         var reply = await _pipeline.SendAsync(sessionManagerId, "surface.list",
             // window: only a window may answer for the user (surface.action, dismiss, a consent question).
-            Window.Into(new Dictionary<string, object?> { ["subscribe"] = true }), scope);
+            Window.Into(new Dictionary<string, object?> { ["subscribe"] = true, ["pages"] = true }), scope);
         if (Finish(reply, scope, "surface.list") is not { } result) return;
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["sessionManagerId"] = sessionManagerId,
             ["surfaces"] = result.TryGetProperty("surfaces", out var s) ? s.Clone() : null,
             ["daemonInstanceId"] = result.TryGetProperty("daemonInstanceId", out var d) ? d.Clone() : null,
+        });
+    }
+
+    private async Task HandlePageReadAsync(JsonElement payload)
+    {
+        var (_, sessionManagerId, scope) = Begin("page:read", payload);
+        if (IdOf(payload, "hash") is not { Length: 64 } hash)
+        {
+            scope.Error("Missing 'hash'", "bad-request");
+            return;
+        }
+        var offset = payload.TryGetProperty("offset", out var o) && o.TryGetInt64(out var at) && at >= 0 ? at : 0;
+        var reply = await _pipeline.SendAsync(sessionManagerId, "page.read",
+            new Dictionary<string, object?> { ["hash"] = hash, ["offset"] = offset }, scope);
+        if (Finish(reply, scope, "page.read") is not { } result) return;
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId, ["hash"] = hash, ["offset"] = offset,
+            ["bytes"] = result.TryGetProperty("bytes", out var b) ? b.Clone() : null,
+            ["data"] = result.TryGetProperty("data", out var d) ? d.Clone() : null,
         });
     }
 

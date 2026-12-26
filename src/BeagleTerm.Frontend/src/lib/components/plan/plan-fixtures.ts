@@ -11,6 +11,8 @@ import type {
   OverviewCounts, OverviewResult, PlanHost, PlannedItem, ProjectOverview, PullRequest, SourceRead, StepId, TrackedTask, TrackedTasks,
   WorkFinish, WorkLate, WorkPiece, WorkResult, WorkStage
 } from '$lib/types/project-plan';
+import { answerCorrection, type KeptByHost } from './correct-fixtures';
+import { answerGoals } from './goal-fixtures';
 import type { Goal, GoalLink, GoalsResult, GoalSuggestion } from '$lib/types/project-goals';
 
 export const NOW = Date.UTC(2026, 2, 11, 15, 20);
@@ -37,11 +39,11 @@ export const late = (o: Partial<WorkLate> = {}): WorkLate =>
 export const piece = (id: string, title: string, o: Partial<WorkPiece> = {}): WorkPiece => ({
   id, title, titleFrom: 'pull-request', branch: id.startsWith('branch:') ? id.slice(7) : null, mergedBefore: null, folders: [], pullRequests: [],
   terminals: [], earlier: [], earlierTotal: 0, backlog: [], issues: [], issuesMore: false, tasks: [], finish: null, stage: stage('branch', 'working'), late: null,
-  goal: null, goalChoice: null, suggestions: [], ...o
+  goal: null, goalChoice: null, corrections: [], suggestions: [], ...o
 });
 
 export const waiting = (kind: string, title: string, o: Partial<AttentionItem> = {}): AttentionItem => ({
-  kind, title, since: NOW - 52 * MIN, key: null, project: null, guess: false, noticeId: null, surfaceId: null, number: null, url: null, readAt: null,
+  kind, title, since: NOW - 52 * MIN, key: null, project: null, guess: false, noticeId: null, surfaceId: null, itemId: null, number: null, url: null, readAt: null,
   owner: null, ...o
 });
 
@@ -149,6 +151,10 @@ export const SIGN_IN: Goal = {
   version: 'v-1c', past: 'v-1b v-1a'
 };
 export const FAST_START: Goal = { id: 'g-2', title: 'The first page in under a second', state: 'done', revision: 2, changedAt: NOW - 5 * DAY, createdAt: NOW - 30 * DAY, version: 'v-5b', past: 'v-5a' };
+export const SPRING: Goal = { id: 'g-4', title: 'Spring release', state: 'open', revision: 1, changedAt: NOW - DAY, createdAt: NOW - DAY, dueOn: '2026-03-11', version: 'v-4a' };
+export const UNPLUGGED: Goal = { id: 'g-5', title: 'Work without a connection', state: 'open', revision: 1, changedAt: NOW - DAY, createdAt: NOW - DAY, version: 'v-5a' };
+/** What a merge replaced of SIGN_IN. */
+export const REPLACED: Goal = { ...SIGN_IN, title: 'Sign-in with passkeys only', revision: 2, changedAt: NOW - 3 * DAY, dueOn: '2026-03-27', version: 'v-1x', past: 'v-1a' };
 export const DROPPED: Goal = { id: 'g-3', title: 'A desktop widget', state: 'open', deleted: true, revision: 4, changedAt: NOW - 9 * DAY, createdAt: NOW - 40 * DAY, version: 'v-6d', past: 'v-6c v-6b v-6a' };
 export const PASSKEYS_GOAL: GoalLink = {
   project: ORCHARD, piece: 'branch:feat/passkeys', goalId: SIGN_IN.id, revision: 1, changedAt: NOW - 2 * DAY, version: 'v-2'
@@ -159,7 +165,7 @@ export const SUGGESTS: GoalSuggestion = {
 
 export const PASSKEYS = piece('branch:feat/passkeys', 'Move sign-in to passkeys', {
   titleFrom: 'backlog', terminals: [agent('t-auth', 'auth', 'needs-input')], folders: ['/home/mira/orchard-api'],
-  backlog: [{ id: 'b-passkeys', title: 'Passkey sign-in', state: 'running', priority: 'high', by: 'terminal' }],
+  backlog: [{ id: 'b-passkeys', title: 'Passkey sign-in', state: 'running', priority: 'high', by: 'terminal', processId: 't-auth' }],
   stage: stage('branch', 'waits-for-user', { since: NOW - 52 * MIN }),
   goal: { id: SIGN_IN.id, title: SIGN_IN.title, state: 'open', dueOn: '2026-03-20' }, goalChoice: 'v-2'
 });
@@ -173,7 +179,7 @@ const STALE = piece('branch:fix/slow-login', 'Faster first sign-in', {
   earlier: [{ processId: 't-old', name: 'login', agent: 'claude', now: 'ended', firstSeenAt: NOW - 3 * DAY, lastSeenAt: NOW - 26 * HOUR, by: 'seen' }], earlierTotal: 1
 });
 export const LOADTEST = piece('item:b-load', 'Load test the new sign-in', {
-  titleFrom: 'backlog', stage: stage('task', 'queued', { done: [] }), backlog: [{ id: 'b-load', title: 'Load test the new sign-in', state: 'queued', priority: 'normal', by: 'itself' }],
+  titleFrom: 'backlog', stage: stage('task', 'queued', { done: [] }), backlog: [{ id: 'b-load', title: 'Load test the new sign-in', state: 'queued', priority: 'normal', by: 'itself', processId: null }],
   suggestions: [SUGGESTS]
 });
 const OFFLINE = piece('branch:feat/offline', 'Offline sync for the phone app', { terminals: [agent('t-sync', 'sync', 'needs-input')], pullRequests: [{ number: 88, by: 'branch' }], stage: stage('pull-request', 'draft') });
@@ -238,6 +244,17 @@ export interface PlanScene {
   backlog: PlanHost<BacklogPlan>[];
   /** By `<hostKey> <the host's project key>`. */
   work: Record<string, WorkResult>;
+  /** What this computer's `backlog:list` answers, where a scene needs more of the items than their plan says. */
+  listed?: Record<string, unknown>;
+  /** What `goal:list` answers, and what the page changed of it (goal-fixtures.ts); made with the first question. */
+  goals?: PlanHost<GoalsResult>[];
+  /** Hosts that have not got the last change of the goals. */
+  behind?: Array<{ hostKey: string; label: string; connected: boolean }>;
+  /** What a merge replaced, by the goal's id. */
+  replaced?: Record<string, Goal[]>;
+  /** What the user corrected, and the pieces as they are proven (correct-fixtures.ts). */
+  corrected?: { said: KeptByHost[]; overview: PlanHost<OverviewResult>[]; work: Record<string, WorkResult> };
+  deleted?: Record<string, { goal: Goal; pieces: Array<{ project: string; piece: string; choice: string }> }>;
 }
 
 export const workAt = (hostKey: string, key: string) => `${hostKey} ${key}`;
@@ -461,6 +478,59 @@ function busyLine(): PlanScene {
   return s;
 }
 
+/** Work with plans: two that run, four ready ones, and entered ones for each reason a person meets. */
+function readyWork(): PlanScene {
+  const s = busyLine();
+  const tide = { project: TIDEPOOL, projectName: 'tidepool' };
+  const relay = { project: RELAYS, projectName: 'paper-relay' };
+  const plan = (summary: string, touches: string[], o: Record<string, unknown> = {}) => ({
+    summary, touches, touchesTotal: touches.length, commit: '4f0c2ab91d', checkedAt: NOW - 25 * MIN, testedBy: 'npm test', needs: { cores: 4, memMb: 4096 },
+    questions: [], writtenBy: 'claude', writtenAt: NOW - 2 * HOUR, ...o
+  });
+  const used = { tries: 1, seconds: 214, inputTokens: 61_000, cachedTokens: 412_000, outputTokens: 5_200, listCostUsd: 0.84 };
+  const line: PlannedItem[] = s.backlog[0].result!.items.filter((i) => i.id !== 'b-relay').map((i) => (i.state === 'queued' ? { ...i, state: 'ready' } : i));
+  s.backlog[0].result = { ...s.backlog[0].result!, items: line, paused: { global: false, projects: [] } };
+  const plans: Record<string, unknown> = {
+    'b-load': plan('Runs 200 sign-ins a second against a test copy and writes down where it slows.', ['tests/load/', 'docs/load.md']),
+    'b-digest': plan('Collects the week per person and sends one e-mail on Monday morning.', ['src/digest/', 'templates/digest.html'], { needs: { cores: 2, memMb: 2048 } }),
+    'b-guide': plan('A page that takes a new user from the download to the first orchard.', ['docs/start/']),
+    'b-tiles': plan('Draws only the tiles in view and keeps the last 200.', ['src/map/tiles/'], { needs: { cores: 6, memMb: 8192 } }),
+    'b-dutch': plan('Adds the Dutch strings and a check that none is missing.', ['src/i18n/nl.json', 'tests/i18n/']),
+    'b-storms': plan('Shows a band over the coast while a warning holds.', ['src/map/warnings/'])
+  };
+  const wire = (o: Record<string, unknown>, i: number) => ({
+    project: ORCHARD, projectName: 'orchard-api', agent: 'claude', priority: 'normal', rank: (i + 1) * 1000, attempts: 0, createdAt: new Date(NOW - (30 - i) * HOUR).toISOString(), prompt: String(o.title), ...o
+  });
+  const why = (code: string, text: string, itemId?: string) => ({ code, text, itemId });
+  s.listed = {
+    items: [
+      ...line.map((p) => ({ id: p.id, project: p.project, projectName: p.projectName, title: p.title, agent: p.agent, priority: p.priority, state: p.state,
+        ...(p.state === 'running' ? { startedAt: new Date(p.startedAt!).toISOString(), activity: 'working', processId: 'p-auth', attempts: 1 } : { planning: { revision: 3, plan: plans[p.id], used } }) })),
+      { id: 'e-colour', ...tide, title: 'Colours for people who mix up red and green', state: 'entered', planning: { revision: 4, used,
+        plan: plan('Two palettes; the person picks one in the settings.', ['src/map/colours.ts'], { questions: ['Should the new palette be the one everybody gets at first?'] }),
+        why: why('question', 'A question about it is open') } },
+      { id: 'e-mail', title: 'Reset a password by e-mail', state: 'entered', planning: { revision: 1, now: true, since: NOW - 4 * MIN, why: why('no-plan', 'It has no plan yet') } },
+      { id: 'e-limit', title: 'Limit sign-in attempts per address', state: 'entered', planning: { revision: 5, used, plan: plan('Counts failed attempts per address.', ['src/auth/']),
+        why: why('overlaps', 'Changes the same files as Passkey sign-in, which runs', 'b-passkeys') } },
+      { id: 'e-tides', ...tide, title: 'Tide tables for next year', state: 'entered', planning: { revision: 3, used, plan: plan('Imports the new tables.', ['data/tides/']),
+        why: why('code-changed', 'main changed src/map/ since its plan was checked. Being checked again') } },
+      { id: 'e-relay', ...relay, title: 'Send the relay log somewhere safe', state: 'entered', planning: { revision: 1, why: why('no-plan', 'It has no plan yet') } },
+      { id: 'd-export', title: 'Export the harvest as a table', state: 'finished', attempts: 1, startedAt: new Date(NOW - 9 * HOUR).toISOString(), endedAt: new Date(NOW - 7 * HOUR).toISOString() },
+      { id: 'd-flaky', ...tide, title: 'Find why the map test fails at night', state: 'failed', reason: 'The agent ended before it was done', attempts: 1, startedAt: new Date(NOW - 6 * HOUR).toISOString(), endedAt: new Date(NOW - 5 * HOUR).toISOString() }
+    ].map(wire),
+    paused: { global: false, projects: [] }, maxRunning: 2, running: 1, capacity: { provider: 'local', state: 'ok', text: '6 cores free' },
+    plans: { onItsOwn: true, writer: true, accountShort: false, used, usedItems: 9 }, daemonInstanceId: 'daemon-1', persistent: true
+  };
+  // The daemon lists the question of a plan with what else waits for the user, and counts it for its project.
+  const o = s.overview[0].result!;
+  const asks = waiting('question', 'Should the new palette be the one everybody gets at first?', { since: NOW - 2 * HOUR, key: TIDEPOOL, project: 'tidepool', itemId: 'e-colour' });
+  s.overview[0].result = {
+    ...o, attention: { ...o.attention, needsYou: [asks, ...o.attention.needsYou], needsYouTotal: o.attention.needsYouTotal + 1 },
+    projects: o.projects.map((p) => (p.key === TIDEPOOL ? { ...p, counts: { ...p.counts, needsYou: p.counts.needsYou + 1 } } : p))
+  };
+  return s;
+}
+
 /** What can be said of late before everything is read: a first commit still to come, more issues than were read, a branch name used again. */
 function lateUnread(): PlanScene {
   const s = lateWork();
@@ -522,7 +592,7 @@ function heldBack(): PlanScene {
 }
 
 /** Every world a screen has to look right in. */
-export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, hostGone, olderHost, firstRead, longTitles, many, lateWork, lateUnread, cutShort, standsStill, heldBack, busyLine } as const;
+export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, hostGone, olderHost, firstRead, longTitles, many, lateWork, lateUnread, cutShort, standsStill, heldBack, busyLine, readyWork } as const;
 export type SceneName = keyof typeof scenes;
 
 // ---- goals ----------------------------------------------------------------------------------------------------------
@@ -643,9 +713,15 @@ export function answerPlan(scene: PlanScene, type: string, payload: Record<strin
       const result = scene.work[workAt(String(payload.hostKey), String(payload.project))] ?? null;
       return asSent({ hosts: [host(result, { hostKey: String(payload.hostKey), label: at?.label, kind: at?.kind, error: result ? null : 'The project is not on this host' })] });
     }
+    case 'backlog:list':
+      if (!scene.listed) throw new Error(`No such question: ${type}`);
+      return asSent(scene.listed);
+    case 'piece:correct': return answerCorrection(scene, payload);
     case 'plan:move':
       makeMove(scene, payload);
       return asSent({ hostKey: payload.hostKey, undo: UNDO });
-    default: throw new Error(`No such question: ${type}`);
+    default:
+      if (type.startsWith('goal:')) return answerGoals(scene, type, payload);
+      throw new Error(`No such question: ${type}`);
   }
 }

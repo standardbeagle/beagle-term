@@ -445,7 +445,7 @@ agent?}`, `backlog.removeSource {id}`; subscribers hear `backlog.sources {source
 status changes. The GUI relays them as `backlog:listSources` / `backlog:addSource` /
 `backlog:removeSource` / `backlog:sources`.
 
-**Surfaces.** The Backlog tab shows each host's Sources (list with last-pull status, add form built from
+**Surfaces.** A project's page shows its trackers under "Imported from" (list with last-pull status, add form built from
 the kind's settings, remove) and badges an imported item with its kind and ref, linking back to it; the
 row's meta line says the lease. `bctl backlog source add KIND [--project P] [--agent A] NAME=VALUE…`
 / `list` / `remove ID`; MCP `backlog_source_add` / `backlog_source_list` / `backlog_source_remove`. Pause,
@@ -578,9 +578,9 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 
 | Method | Params |
 |---|---|
-| `backlog.add` | `{project?, cwd?, agent?, prompt, title?, priority?, estimate?, desktop?, source?}` |
+| `backlog.add` | `{project?, cwd?, agent?, prompt, title?, priority?, estimate?, desktop?, source?, held?, answers?}`: `held` keeps it from starting until it is let go; `answers` are the user's to a plan's questions on another host, from the window only; `moved` with `heldByUser` says that it comes from another host, and whose hold it is; `move` names that move, and for 75 seconds nobody else removes the item |
 | `backlog.list` | `{project?, subscribe?, window?}` |
-| `backlog.remove` | `{id}` |
+| `backlog.remove` | `{id, ifHeld?, move?}`: `ifHeld` only one that is still held back, `move` only while it is held for that move and for 60 seconds after the hold (`late`), or the copy that move brought |
 | `backlog.reorder` | `{id, beforeId? \| position?, priority?}`, or `{id, priority, rank, from}` from an `undo`; `order?` |
 | `backlog.plan` | `{project?, move?: {id, beforeId? \| position?, priority?}}` (§9.1) |
 | `backlog.update` | `{id, priority?, title?, prompt?}` |

@@ -4,11 +4,12 @@
  * one (docs/features/surfaces.md): what is written reaches the program with the option chosen, or alone. In a narrow
  * window and on the phone, for each of the three ways a program asks: a notice, a document to approve, an interview.
  */
-import { test, expect, devices, type Page } from '@playwright/test';
+import { test, expect, devices, type Locator, type Page } from '@playwright/test';
 import { existsSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea } from '../fixtures';
 import { buildBctl } from '../fixtures/bctl';
+import { openFromMarker } from '../fixtures/questions';
 import { testTempDir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -52,12 +53,21 @@ test('a question ends with a field for the user\'s own words, in the window and 
       return read(out).trim().split(/\r?\n/);
     };
   };
-  const column = page.locator(`${active} [data-testid="notice-column"]`);
+  const column = page.locator(`[data-testid="notice-column"]`);
   const openInWindow = async (title: string) => {
-    await page.locator(`${active} [data-testid="post-marker"]:visible`).last().click({ timeout: 45_000 });
+    await openFromMarker(page, page.locator(`${active} [data-testid="post-marker"]:visible`).last(), title);
     await expect(column).toContainText(title, { timeout: 15_000 });
   };
   const onPhone = (title: string) => phone.getByTestId('mobile-section-needs').getByTestId('mobile-row').filter({ hasText: title });
+  /**
+   * The phone lists the question, and nothing else: the one before went with its answer, its terminal's wait too. A tap
+   * within HOLD_MS (question-hold) of a list that changed by itself is dropped on purpose, so the tap comes after that.
+   */
+  const settled = async (row: Locator) => {
+    await expect(row).toBeVisible({ timeout: 45_000 });
+    await expect(phone.getByTestId('mobile-section-needs').getByTestId('mobile-row')).toHaveCount(1);
+    await phone.waitForTimeout(800);
+  };
   const notice = (title: string) => `$id = & $bc notice post --title ${psQuote(title)} --option 'ship=Ship it' --option 'hold=Hold it' --recommend ship; & $bc notice wait $id --free-text --timeout 200s`;
   const review = (id: string, title: string) => `& $bc surface ask ${id} 'The plan has three steps.' --title ${psQuote(title)} --comment --wait 200`;
 
@@ -80,7 +90,7 @@ test('a question ends with a field for the user\'s own words, in the window and 
     // And a notice on the phone: the same options and words, sized for a thumb.
     heard = await ask('phone', notice(`Deploy ${token}?`));
     const asked = onPhone(`Deploy ${token}?`);
-    await expect(asked).toBeVisible({ timeout: 45_000 });
+    await settled(asked);
     await expect(asked.locator('[aria-checked="true"]')).toHaveCount(0);
     await asked.getByTestId('post-round-text').fill('not on a Friday');
     await asked.getByRole('radio', { name: /Hold it/ }).tap();
@@ -94,7 +104,7 @@ test('a question ends with a field for the user\'s own words, in the window and 
     // The same from the phone's side: a document to approve, with words beside the button, then words alone.
     heard = await ask('review', review(`rev-${token}`, `Review ${token}`));
     const row = onPhone(`Review ${token}`);
-    await expect(row).toBeVisible({ timeout: 45_000 });
+    await settled(row);
     await expect(row.getByRole('button', { name: 'Send only my words' })).toHaveCount(0);
     await row.getByTestId('mobile-own-words').fill('drop step two');
     await expect(row.getByRole('button', { name: 'Send only my words' })).toBeVisible();
@@ -137,7 +147,8 @@ test('a question ends with a field for the user\'s own words, in the window and 
 
     heard = await ask('optional-phone', `${psQuote(more)} | & $bc interview ask oq-${token} --title 'Phoned ${token}' --questions - --wait 200`);
     const optional = onPhone(`Phoned ${token}`);
-    await expect(optional.getByTestId('interview')).toBeVisible({ timeout: 45_000 });
+    await settled(optional);
+    await expect(optional.getByTestId('interview')).toBeVisible();
     await expect(optional.locator('.own-words').getByTestId('optional-mark')).toBeVisible();
     // An option of one line is no taller than a thumb needs, and the note's hint is not cut off.
     expect((await optional.locator('.opt').first().boundingBox())!.height).toBeLessThanOrEqual(48);
@@ -158,7 +169,8 @@ test('a question ends with a field for the user\'s own words, in the window and 
     // The same round on the phone, chosen with a thumb.
     heard = await ask('interview-phone', `${psQuote(round)} | & $bc interview ask ip-${token} --title 'Exporter ${token}' --questions - --wait 200`);
     const onIt = onPhone(`Exporter ${token}`);
-    await expect(onIt.getByTestId('interview')).toBeVisible({ timeout: 45_000 });
+    await settled(onIt);
+    await expect(onIt.getByTestId('interview')).toBeVisible();
     await onIt.getByText('Files', { exact: true }).tap();
     await onIt.getByTestId('interview-own-words').fill('one file a day');
     for (const b of await onIt.locator('button:visible, textarea:visible').all()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);

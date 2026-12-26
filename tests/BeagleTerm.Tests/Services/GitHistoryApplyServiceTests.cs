@@ -1,0 +1,543 @@
+using System.Security.Cryptography;
+using BeagleTerm.PowerShell.Git;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+
+namespace BeagleTerm.Tests.Services;
+
+/// <summary>
+/// Apply against real repositories: the branch gets the history on screen, the old one keeps a name, and everything
+/// else is the same bytes. When anything is not as the user saw it, nothing moves.
+/// </summary>
+public sealed class GitHistoryApplyServiceTests
+{
+    private static readonly string[] Subjects = ["a", "b", "c"];
+
+    [SkippableFact]
+    public async Task Fold_MovesTheBranch_AndTouchesNothingElse()
+    {
+        using var repo = Feature();
+        var old = repo.Git("rev-parse", "feature");
+        // Every kind of work git could lose: staged, edited, untracked.
+        repo.Write("staged.txt", "staged\n");
+        repo.Git("add", "staged.txt");
+        repo.Write("a.txt", "edited\n");
+        repo.Write("new.txt", "untracked\n");
+        var before = Files(repo);
+
+        var applied = await Apply(repo, "a+c b");
+
+        Assert.Null(applied.Refusal);
+        Assert.Equal(("feature", old, 3, 2), (applied.Branch, applied.Before, applied.CommitsBefore, applied.CommitsAfter));
+        Assert.Equal(applied.After, repo.Git("rev-parse", "HEAD"));
+        Assert.Equal("refs/heads/feature", repo.Git("symbolic-ref", "HEAD"));
+        Assert.Equal(["b", "a"], Log(repo));
+        Assert.Equal(before, Files(repo));
+        Assert.Equal(old, repo.Git("rev-parse", applied.RestorePoint!));
+        Assert.Empty(Refs(repo, GitHistoryApplyService.ApplyingRefs));
+        repo.Git("fsck", "--strict");
+    }
+
+    [SkippableFact]
+    public async Task EachCommitKeepsItsAuthorAndDate_AndTheNewMessageIsUsed()
+    {
+        using var repo = Feature();
+        repo.Git("commit", "-q", "--amend", "--author", "Zoë <zoe@example.com>", "--date", "2001-02-03T04:05:06+0700", "-m", "c\n\nbody");
+        var plan = Plan(repo, "b a c");
+        plan = plan with { Messages = [new(plan.Steps[0][0], "b, said better\n\nWith a reason: 🦴")] };
+
+        var applied = await Apply(repo, plan);
+
+        Assert.Null(applied.Refusal);
+        Assert.Equal("Zoë <zoe@example.com> 2001-02-03T04:05:06+07:00|c\n\nbody", repo.Git("log", "-1", "--format=%an <%ae> %aI|%B"));
+        Assert.Equal("b, said better\n\nWith a reason: 🦴", repo.Git("log", "-1", "--format=%B", "feature~2"));
+    }
+
+    [SkippableFact]
+    public async Task CommitsBelowTheFirstEdit_AreTheSameCommits()
+    {
+        using var repo = Feature();
+        var kept = repo.Git("rev-parse", "feature~2");
+
+        Assert.Null((await Apply(repo, "a c b")).Refusal);
+
+        Assert.Equal(kept, repo.Git("rev-parse", "feature~2"));
+    }
+
+    [SkippableFact]
+    public async Task TheRestorePoint_KeepsTheOldCommitsThroughGc()
+    {
+        using var repo = Feature();
+        var old = repo.Git("rev-parse", "feature");
+        var applied = await Apply(repo, "a+b+c");
+
+        repo.Git("reflog", "expire", "--expire=now", "--all");
+        repo.Git("gc", "-q", "--prune=now");
+
+        Assert.Equal(old, repo.Git("rev-parse", applied.RestorePoint!));
+        Assert.Equal(["c", "b", "a"], repo.Git("log", "--format=%s", "main.." + applied.RestorePoint).Split('\n'));
+        repo.Git("fsck", "--strict");
+    }
+
+    [SkippableTheory]
+    [InlineData("stored")]
+    [InlineData("held")]
+    [InlineData("saved")]
+    public async Task ACommitFromAnotherTerminal_IsNeverLost(string step)
+    {
+        using var repo = Feature();
+        var theirs = "";
+
+        var applied = await Apply(repo, "a+b c", after: at => { if (at == step) theirs = repo.Commit("Theirs", ("t.txt", "t\n")); });
+
+        Assert.Equal(HistoryApplyRefusal.BranchMoved, applied.Refusal);
+        Assert.Equal(theirs, repo.Git("rev-parse", "feature"));
+        Assert.Empty(Refs(repo, "refs/beagle/"));
+    }
+
+    [SkippableFact]
+    public async Task ARestorePointThatIsGone_StopsTheMove()
+    {
+        using var repo = Feature();
+        var old = repo.Git("rev-parse", "feature");
+
+        var applied = await Apply(repo, "a+b c", after: at =>
+        {
+            if (at == "saved") repo.Git("update-ref", "-d", Refs(repo, GitHistoryApplyService.RestoreRefs).Single());
+        });
+
+        Assert.NotNull(applied.Refusal);
+        Assert.Equal(old, repo.Git("rev-parse", "feature"));
+        Assert.Empty(Refs(repo, "refs/beagle/"));
+    }
+
+    [SkippableFact]
+    public async Task GcBeforeOurRefHoldsTheNewCommits_MovesNothing()
+    {
+        using var repo = Feature();
+        var old = repo.Git("rev-parse", "feature");
+
+        var applied = await Apply(repo, "a+b c", after: at => { if (at == "stored") repo.Git("gc", "-q", "--prune=now"); });
+
+        Assert.Equal(HistoryPreviewRefusal.Failed, applied.Refusal);
+        Assert.Equal(old, repo.Git("rev-parse", "feature"));
+        Assert.Empty(Refs(repo, "refs/beagle/"));
+    }
+
+    [SkippableFact]
+    public async Task ARebaseStartedMeanwhile_StopsTheMove()
+    {
+        using var repo = Feature();
+        var old = repo.Git("rev-parse", "feature");
+
+        var applied = await Apply(repo, "a+b c", after: at =>
+        {
+            if (at == "saved") Directory.CreateDirectory(Path.Combine(repo.Path, ".git", "rebase-merge"));
+        });
+
+        Assert.Equal(HistoryPreviewRefusal.InProgress, applied.Refusal);
+        Assert.Equal(old, repo.Git("rev-parse", "feature"));
+        Assert.Empty(Refs(repo, "refs/beagle/"));
+    }
+
+    [SkippableTheory]
+    [InlineData("head", HistoryApplyRefusal.BranchMoved)]
+    [InlineData("onto", HistoryApplyRefusal.BaseMoved)]
+    [InlineData("version", HistoryApplyRefusal.DraftChanged)]
+    public async Task AnythingOtherThanWhatTheUserSaw_IsRefused(string what, string refusal)
+    {
+        using var repo = Feature();
+        var old = repo.Git("rev-parse", "feature");
+        var other = new string('1', old.Length);
+
+        var applied = await Apply(repo, "a+b c", seen: s => what switch
+        {
+            "head" => s with { Head = other },
+            "onto" => s with { OntoHash = other },
+            _ => s with { Version = s.Version + 1 },
+        });
+
+        Assert.Equal(refusal, applied.Refusal);
+        Assert.Equal(old, repo.Git("rev-parse", "feature"));
+        Assert.Empty(Refs(repo, "refs/beagle/"));
+    }
+
+    [SkippableTheory]
+    [InlineData("a b", "c", HistoryApplyRefusal.ChangesFiles)]
+    [InlineData("a b c", "", HistoryApplyRefusal.NothingToApply)]
+    public async Task WhatApplyCannotDoYet_IsRefused(string steps, string dropped, string refusal)
+    {
+        using var repo = Feature();
+        var old = repo.Git("rev-parse", "feature");
+
+        Assert.Equal(refusal, (await Apply(repo, Plan(repo, steps, dropped))).Refusal);
+        Assert.Equal(old, repo.Git("rev-parse", "feature"));
+    }
+
+    [SkippableFact]
+    public async Task AConflictWithoutAnAnswer_IsRefused()
+    {
+        using var repo = new ScratchRepo("history-apply");
+        repo.Commit("a", ("a.txt", "1\n"));
+        repo.Commit("b", ("a.txt", "2\n"));
+
+        Assert.Equal(HistoryApplyRefusal.OpenQuestion, (await Apply(repo, "b a")).Refusal);
+    }
+
+    [SkippableFact]
+    public async Task ABranchOpenInAnotherWorktree_IsRefused()
+    {
+        using var repo = Feature();
+        repo.Git("worktree", "add", "-q", "--force", repo.Beside("second"), "feature");
+
+        Assert.Equal(HistoryApplyRefusal.OtherWorktree, (await Apply(repo, "a+b c")).Refusal);
+    }
+
+    [SkippableFact]
+    public async Task ADetachedHead_IsRefused()
+    {
+        using var repo = Feature();
+        repo.Git("checkout", "-q", "--detach");
+
+        Assert.Equal(HistoryApplyRefusal.NoBranch, (await Apply(repo, "a+b c")).Refusal);
+    }
+
+    [SkippableTheory]
+    [InlineData("pre-rebase")]
+    [InlineData("commit-msg")]
+    public async Task AHookThatSaysNo_StopsBeforeAnythingIsWritten(string hook)
+    {
+        using var repo = Feature();
+        repo.Hook(hook, "exit 1");
+        var old = repo.Git("rev-parse", "feature");
+        var plan = Plan(repo, "a b c");
+
+        var applied = await Apply(repo, plan with { Messages = [new(plan.Steps[1][0], "better")] });
+
+        Assert.Equal(HistoryApplyRefusal.HookRefused, applied.Refusal);
+        Assert.Equal(old, repo.Git("rev-parse", "feature"));
+        Assert.Empty(Refs(repo, "refs/beagle/"));
+    }
+
+    [SkippableFact]
+    public async Task Hooks_ChangeTheNewMessage_AndHearWhatWasRewritten()
+    {
+        Skip.If(InstalledGit.Version < new Version(2, 40), "git hook run --to-stdin came with 2.40");
+        using var repo = Feature();
+        var old = repo.Git("rev-parse", "feature");
+        repo.Hook("commit-msg", "echo 'Checked: yes' >> \"$1\"");
+        repo.Hook("post-rewrite", "echo \"$1\" > .git/heard; cat >> .git/heard");
+        var plan = Plan(repo, "a b c");
+
+        var applied = await Apply(repo, plan with { Messages = [new(plan.Steps[2][0], "better")] });
+
+        Assert.Equal("better\nChecked: yes", repo.Git("log", "-1", "--format=%B"));
+        Assert.Equal($"rebase\n{old} {applied.After}\n", File.ReadAllText(Path.Combine(repo.Path, ".git", "heard")));
+    }
+
+    /// <summary>git killed right after it moved the branch, with and without a commit of another terminal on top.</summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GitKilledAfterTheMove_IsStillApplied_AndTheOldCommitsKeepTheirName(bool theirs)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "the hook kills git by its process id");
+        using var repo = Feature();
+        var old = repo.Git("rev-parse", "feature");
+        var commit = theirs ? "git update-ref refs/heads/feature $(git commit-tree 'feature^{tree}' -p feature -m Theirs)" : ":";
+        repo.Hook("reference-transaction", $$"""
+            [ "$1" = committed ] && [ ! -e .git/killed ] && grep -q ' refs/heads/feature$' || exit 0
+            touch .git/killed
+            {{commit}}
+            kill -9 $PPID
+            """);
+
+        var applied = await Apply(repo, "a+b c");
+
+        Assert.True(File.Exists(Path.Combine(repo.Path, ".git", "killed")));
+        Assert.Null(applied.Refusal);
+        Assert.Equal(old, repo.Git("rev-parse", applied.RestorePoint!));
+        Assert.Equal(applied.After, repo.Git("rev-parse", theirs ? "feature~1" : "feature"));
+    }
+
+    [SkippableFact]
+    public async Task TextInAnotherEncoding_ComesOutTheSame()
+    {
+        using var repo = Feature();
+        repo.Git("config", "i18n.commitEncoding", "ISO-8859-1");
+        File.WriteAllBytes(repo.Beside("message"), [.. "na"u8, 0xEF, .. "ve"u8]);
+        repo.Git("commit", "-q", "--amend", "-F", repo.Beside("message"));
+        var plan = Plan(repo, "a b");
+        var last = repo.Git("rev-parse", "HEAD");
+
+        var applied = await Apply(repo, new HistoryPlan([plan.Steps[1], plan.Steps[0], [last]], []));
+
+        Assert.Null(applied.Refusal);
+        Assert.Equal("naïve", repo.Git("log", "-1", "--encoding=UTF-8", "--format=%s"));
+    }
+
+    [SkippableFact]
+    public async Task ATimeZoneGitWouldChange_IsRefused()
+    {
+        using var repo = Feature();
+        var raw = repo.Git("cat-file", "commit", "HEAD");
+        File.WriteAllText(repo.Beside("odd"), System.Text.RegularExpressions.Regex.Replace(raw, "(?m)^(author .*) [+-]\\d+$", "$1 +051800") + "\n");
+        var odd = repo.Git("hash-object", "-t", "commit", "-w", "--literally", repo.Beside("odd"));
+        repo.Git("reset", "-q", "--soft", odd);
+
+        var applied = await Apply(repo, "b a c");
+
+        Assert.Equal(HistoryApplyRefusal.CannotKeep, applied.Refusal);
+        Assert.Equal(odd, repo.Git("rev-parse", "feature"));
+    }
+
+    [SkippableFact]
+    public async Task ATagWithTheNameOfTheBranch_AndNotesOnTheCommits_AreNoProblem()
+    {
+        using var repo = Feature();
+        repo.Git("tag", "feature", "main");
+        repo.Git("config", "notes.rewriteRef", "refs/notes/commits");
+        repo.Git("notes", "add", "-m", "A note", "HEAD");
+
+        var applied = await Apply(repo, "b a c");
+
+        Assert.Equal((null, "feature"), (applied.Refusal, applied.Branch));
+        Assert.Equal("A note", repo.Git("notes", "show", "refs/heads/feature"));
+    }
+
+    [SkippableFact]
+    public async Task ASignatureThatFails_StopsBeforeAnythingIsWritten()
+    {
+        using var repo = Feature();
+        repo.Git("config", "commit.gpgsign", "true");
+        repo.Git("config", "gpg.program", "no-such-program");
+
+        Assert.Equal(HistoryApplyRefusal.SigningFailed, (await Apply(repo, "a+b c")).Refusal);
+        Assert.Empty(Refs(repo, "refs/beagle/"));
+    }
+
+    [SkippableFact]
+    public async Task GoingBack_PutsTheOldCommitsBack_AndCanBeUndoneItself()
+    {
+        using var repo = Feature();
+        var applied = await Apply(repo, "a+c b");
+        repo.Write("a.txt", "edited since\n");
+        var before = Files(repo);
+        var service = Service();
+
+        var back = await service.GoBackAsync(repo.Path, applied.RestorePoint!, applied.After!);
+
+        Assert.Null(back.Refusal);
+        Assert.Equal(applied.Before, repo.Git("rev-parse", "HEAD"));
+        Assert.Equal(before, Files(repo));
+        var again = await service.GoBackAsync(repo.Path, back.RestorePoint!, back.After!);
+        Assert.Equal((null, applied.After), (again.Refusal, repo.Git("rev-parse", "HEAD")));
+        Assert.Empty(Refs(repo, GitHistoryApplyService.ApplyingRefs));
+    }
+
+    [SkippableFact]
+    public async Task GoingBack_IsRefusedWhenItWouldLoseOrChangeSomething()
+    {
+        using var repo = Feature();
+        var applied = await Apply(repo, "a+c b");
+        var service = Service();
+        async Task<string?> Back(string point, string head) => (await service.GoBackAsync(repo.Path, point, head)).Refusal;
+
+        // Neither another branch's restore point nor any other ref is taken for one of this branch.
+        repo.Git("update-ref", "refs/beagle/restore/x/heads/other", applied.Before!);
+        Assert.Equal(HistoryApplyRefusal.NoRestorePoint, await Back("refs/beagle/restore/x/heads/other", applied.After!));
+        Assert.Equal(HistoryApplyRefusal.NoRestorePoint, await Back("refs/heads/main", applied.After!));
+        Assert.Equal(HistoryApplyRefusal.NoRestorePoint, await Back("refs/beagle/restore/gone/heads/feature", applied.After!));
+
+        var newer = repo.Commit("Newer", ("n.txt", "n\n"));
+        Assert.Equal(HistoryApplyRefusal.BranchMoved, await Back(applied.RestorePoint!, applied.After!));
+        Assert.Equal(HistoryApplyRefusal.ChangesFiles, await Back(applied.RestorePoint!, newer));
+        Assert.Equal(newer, repo.Git("rev-parse", "feature"));
+    }
+
+    [SkippableFact]
+    public async Task RestorePoints_AreListedNewestFirst_WithWhatOnlyTheyKeep()
+    {
+        using var repo = Feature();
+        var points = new GitRestorePointService(new GitHistoryPreviewService());
+        Assert.Equal((null, 0), ((await points.ListAsync(repo.Path)).Refusal, (await points.ListAsync(repo.Path)).Total));
+        var start = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var first = await Apply(repo, "a c b");
+        var back = await Service().GoBackAsync(repo.Path, first.RestorePoint!, first.After!);
+
+        var list = await points.ListAsync(repo.Path);
+
+        Assert.Equal(("feature", back.After, 2), (list.Branch, list.Head, list.Total));
+        // The first one's commits are the branch's again. Of the second one's, "a" was kept as it was.
+        Assert.Equal([(back.RestorePoint, back.Before, 2, 2), (first.RestorePoint, first.Before, 0, 0)],
+            list.Points.Select(p => ((string?)p.Name, (string?)p.Hash, p.OnlyHere ?? -1, p.Leaving ?? -1)));
+        Assert.All(list.Points, p => Assert.Equal(("feature", true), (p.Branch, p.SameFiles)));
+        Assert.All(list.Points, p => Assert.InRange(p.Made!.Value, start, DateTimeOffset.UtcNow.AddMinutes(1)));
+
+        repo.Commit("Newer", ("n.txt", "n\n"));
+        repo.Git("update-ref", "refs/beagle/restore/by-hand/heads/team/x", "main");
+        list = await points.ListAsync(repo.Path);
+        Assert.All(list.Points, p => Assert.False(p.SameFiles));
+        Assert.Equal(("team/x", null), list.Points.Where(p => p.Name.Contains("by-hand", StringComparison.Ordinal)).Select(p => (p.Branch, p.Made)).Single());
+    }
+
+    [SkippableFact]
+    public async Task DeletingARestorePoint_TakesOnlyTheOneTheUserSaw()
+    {
+        using var repo = Feature();
+        var applied = await Apply(repo, "a+c b");
+        var points = new GitRestorePointService(new GitHistoryPreviewService());
+        var main = repo.Git("rev-parse", "main");
+        var feature = repo.Git("rev-parse", "feature");
+
+        Task<bool> Delete(string name, string hash, int? told = null) => points.DeleteAsync(repo.Path, name, hash, told);
+
+        Assert.False(await Delete(applied.RestorePoint!, feature));
+        // For git, zeros mean any commit.
+        Assert.False(await Delete(applied.RestorePoint!, new string('0', 40)));
+        foreach (var other in new[] { "refs/heads/main", "refs/beagle/restore/../../heads/main", "refs/beagle/restore/x/heads/../../../../heads/main", "--stdin" })
+            Assert.False(await Delete(other, main));
+        Assert.Equal((applied.Before, main), (repo.Git("rev-parse", applied.RestorePoint!), repo.Git("rev-parse", "main")));
+
+        Assert.True(await Delete(applied.RestorePoint!, applied.Before!));
+
+        Assert.Empty(Refs(repo, "refs/beagle/"));
+        Assert.Equal((main, feature), (repo.Git("rev-parse", "main"), repo.Git("rev-parse", "feature")));
+        Assert.False(await Delete(applied.RestorePoint!, applied.Before!));
+    }
+
+    [SkippableFact]
+    public async Task DeletingARestorePoint_IsRefusedWhenMoreHangsOnItThanTheUserWasTold()
+    {
+        using var repo = Feature();
+        repo.Git("branch", "copy");
+        // A remote's copy is no safety: the next push can take it away.
+        repo.Git("update-ref", "refs/remotes/origin/feature", "feature");
+        var applied = await Apply(repo, "a+c b");
+        var points = new GitRestorePointService(new GitHistoryPreviewService());
+        async Task<int?> Told() => (await points.ListAsync(repo.Path)).Points.Single().OnlyHere;
+        var told = await Told();
+        repo.Git("branch", "-D", "copy");
+
+        Assert.Equal(0, told);
+        Assert.False(await points.DeleteAsync(repo.Path, applied.RestorePoint!, applied.Before!, told));
+        Assert.Equal(applied.Before, repo.Git("rev-parse", applied.RestorePoint!));
+        Assert.Equal(3, told = await Told());
+        Assert.True(await points.DeleteAsync(repo.Path, applied.RestorePoint!, applied.Before!, told));
+    }
+
+    [SkippableFact]
+    public async Task ARestorePointWhoseCommitIsGone_DoesNotHideTheOthers()
+    {
+        using var repo = Feature();
+        var applied = await Apply(repo, "a+c b");
+        var lost = repo.Git("commit-tree", "-m", "Lost", "HEAD^{tree}");
+        const string broken = "refs/beagle/restore/x/heads/feature";
+        repo.Git("update-ref", broken, lost);
+        var file = Path.Combine(repo.Path, ".git", "objects", lost[..2], lost[2..]);
+        File.SetAttributes(file, FileAttributes.Normal);
+        File.Delete(file);
+
+        var list = await new GitRestorePointService(new GitHistoryPreviewService()).ListAsync(repo.Path);
+
+        Assert.Null(list.Refusal);
+        Assert.Equal([(broken, true, null, false), (applied.RestorePoint!, false, 3, true)],
+            list.Points.Select(p => (p.Name, p.Broken, p.OnlyHere, p.SameFiles)));
+        Assert.Equal("c", list.Points[1].Subject);
+    }
+
+    [SkippableFact]
+    public async Task RestorePointsThatCannotBeRead_AreNotAnEmptyList()
+    {
+        using var folder = TestTempDir.Create("no-repository");
+        InstalledGit.SkipUnlessItPreviews();
+        Assert.Equal(HistoryPreviewRefusal.Failed, (await new GitRestorePointService(new GitHistoryPreviewService()).ListAsync(folder.Path)).Refusal);
+    }
+
+    private static GitHistoryApplyService Service() => new(new GitHistoryPreviewService()) { WorksHere = true };
+
+    [SkippableFact]
+    public async Task RefsOfAnApplyThatDied_AreRemovedADayLater_AndRestorePointsStay()
+    {
+        using var repo = Feature();
+        var tip = repo.Git("rev-parse", "feature");
+        string Id(TimeSpan ago) => (DateTime.UtcNow - ago).ToString("yyyyMMdd'T'HHmmssfff'Z'", System.Globalization.CultureInfo.InvariantCulture) + "-0a0a0a0a";
+        var (died, running, done) = (Id(TimeSpan.FromDays(2)), Id(TimeSpan.FromMinutes(1)), Id(TimeSpan.FromDays(3)));
+        string[] stay = [$"refs/beagle/applying/{running}", $"refs/beagle/restore/{running}/heads/feature", $"refs/beagle/restore/{done}/heads/feature"];
+        foreach (var name in (string[])[.. stay, $"refs/beagle/applying/{died}", $"refs/beagle/restore/{died}/heads/feature"])
+            repo.Git("update-ref", name, tip);
+
+        var applied = await Apply(repo, "a+b c");
+
+        Assert.Equal(stay.Append(applied.RestorePoint!).Order(StringComparer.Ordinal), Refs(repo, "refs/beagle/").Order(StringComparer.Ordinal));
+    }
+
+    [SkippableFact]
+    public async Task WhereItIsNotProvenYet_ItSaysSo()
+    {
+        using var repo = Feature();
+        var service = new GitHistoryApplyService(new GitHistoryPreviewService()) { WorksHere = false };
+
+        Assert.Equal(HistoryApplyRefusal.NotOnThisHostYet, (await service.ApplyAsync(repo.Path, "main", new HistorySeen("", "", 0))).Refusal);
+    }
+
+    [SkippableFact]
+    public async Task TidyingUp_KeepsTheRestorePointOfAMoveThatDidHappen()
+    {
+        using var repo = Feature();
+        var id = "20200101T000000000Z-0a0a0a0a";
+        repo.Git("update-ref", $"refs/beagle/applying/{id}", "feature");
+        repo.Git("update-ref", $"refs/beagle/restore/{id}/heads/feature", "feature~1");
+
+        await Service().RemoveLeftBehind(repo.Path, CancellationToken.None);
+
+        Assert.Equal([$"refs/beagle/restore/{id}/heads/feature"], Refs(repo, "refs/beagle/"));
+    }
+
+    private static ScratchRepo Feature()
+    {
+        var repo = new ScratchRepo("history-apply");
+        foreach (var name in Subjects) repo.Commit(name, ($"{name}.txt", name + "\n"));
+        return repo;
+    }
+
+    /// <summary>Commits by subject: a space starts a new one, <c>+</c> folds into the one before.</summary>
+    private static HistoryPlan Plan(ScratchRepo repo, string steps, string dropped = "")
+    {
+        var hashes = repo.Git("log", "--format=%s %H", "main..HEAD").Split('\n').Where(l => l.Split(' ') is [_, { Length: >= 40 }])
+            .ToDictionary(l => l.Split(' ')[0], l => l.Split(' ')[1]);
+        return new HistoryPlan(
+            [.. steps.Split(' ').Select(s => (IReadOnlyList<string>)[.. s.Split('+').Select(n => hashes[n])])],
+            [.. dropped.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(n => hashes[n])]);
+    }
+
+    private static Task<HistoryApplied> Apply(
+        ScratchRepo repo, string steps, Func<HistorySeen, HistorySeen>? seen = null, Action<string>? after = null) =>
+        Apply(repo, Plan(repo, steps), seen, after);
+
+    private static async Task<HistoryApplied> Apply(
+        ScratchRepo repo, HistoryPlan plan, Func<HistorySeen, HistorySeen>? seen = null, Action<string>? after = null)
+    {
+        using var hang = TestTimeouts.HangToken();
+        var preview = new GitHistoryPreviewService();
+        var draft = new HistoryDraft(7, 1, [new HistoryVersion("Edit", plan)]);
+        var shown = await preview.PreviewAsync(repo.Path, "main", hang.Token, _ => draft);
+        var saw = new HistorySeen(shown.Head!, shown.OntoHash!, draft.Version);
+        var service = new GitHistoryApplyService(preview)
+        {
+            WorksHere = true,
+            After = (at, _) => { after?.Invoke(at); return Task.CompletedTask; },
+        };
+        return await service.ApplyAsync(repo.Path, "main", seen?.Invoke(saw) ?? saw, _ => draft, hang.Token);
+    }
+
+    private static string[] Log(ScratchRepo repo) => repo.Git("log", "--format=%s", "main..feature").Split('\n');
+
+    private static string[] Refs(ScratchRepo repo, string under) =>
+        repo.Git("for-each-ref", "--format=%(refname)", under).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>The working folder and the index, by content.</summary>
+    private static string Files(ScratchRepo repo) => string.Join('\n', Directory.EnumerateFiles(repo.Path)
+        .Append(Path.Combine(repo.Path, ".git", "index")).Order(StringComparer.Ordinal)
+        .Select(f => $"{Path.GetFileName(f)} {Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(f)))}"));
+}

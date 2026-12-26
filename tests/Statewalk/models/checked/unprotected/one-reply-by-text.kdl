@@ -1,0 +1,194 @@
+// UNPROTECTED VARIANT of ../one-reply.kdl: a reply names its question by its own text, as before 25 Dec 2026. In windows of different
+// widths the cursor is on different rows: both replies to one question are written, and the second is typed in front of the next command.
+model "one-reply-by-text-unprotected"
+fixture "two-windows-and-two-questions"
+
+actor "daemon" role="daemon"
+actor "program" role="program"
+actor "window" role="window"
+
+machine "Window" {
+    state "Closed" initial=#true terminal=#true observe="the second window is not open"
+    state "Showing" terminal=#true observe="it shows the terminal too"
+    instance "b"
+    action "opens" environment=#true description="the user opens a second window, or its terminal comes into view" {
+        move from="Closed" to="Showing"
+        roles "window"
+    }
+}
+
+machine "Widths" {
+    state "Alike" initial=#true terminal=#true observe="the windows show the terminal in the same width"
+    state "Apart" terminal=#true observe="one is narrower: its cursor is on another row, and its replies read differently"
+    instance "s"
+    action "narrows" environment=#true description="a panel opens beside the terminal in one window" {
+        move from="Alike" to="Apart"
+        roles "window"
+    }
+}
+
+machine "FirstQuestion" {
+    state "Unasked" initial=#true terminal=#true observe="the program has not asked"
+    state "Open" terminal=#true observe="asked, and no reply was written"
+    state "Answered" terminal=#true observe="one reply was written"
+    state "TypedInto" terminal=#true observe="a second reply stands in front of the next command as text"
+    instance "q1"
+    action "askFirstOfOne" description="the frame with the question goes to the one window there is" {
+        move from="Unasked" to="Open"
+        roles "program"
+        requires "b is Closed" bound=#true
+        effect instance="a1" from="None" to="Owes"
+    }
+    action "askFirstOfBoth" description="the frame with the question goes to both windows" {
+        move from="Unasked" to="Open"
+        roles "program"
+        requires "b is Showing" bound=#true
+        effect instance="a1" from="None" to="Owes"
+        effect instance="b1" from="None" to="Owes"
+    }
+}
+
+machine "SecondQuestion" {
+    state "Unasked" initial=#true terminal=#true observe="the program has not asked"
+    state "Open" terminal=#true observe="asked, and no reply was written"
+    state "Answered" terminal=#true observe="one reply was written"
+    state "TypedInto" terminal=#true observe="a second reply stands in front of the next command as text"
+    instance "q2"
+    action "askSecondOfOne" description="the frame with the question goes to the one window there is" {
+        move from="Unasked" to="Open"
+        roles "program"
+        requires "q1 in (Open, Answered, TypedInto) and b is Closed" bound=#true
+        effect instance="a2" from="None" to="Owes"
+    }
+    action "askSecondOfBoth" description="the frame with the question goes to both windows" {
+        move from="Unasked" to="Open"
+        roles "program"
+        requires "q1 in (Open, Answered, TypedInto) and b is Showing" bound=#true
+        effect instance="a2" from="None" to="Owes"
+        effect instance="b2" from="None" to="Owes"
+    }
+}
+
+machine "ReplyA1" {
+    state "None" initial=#true terminal=#true observe="this window was not asked"
+    state "Owes" observe="its reply is on the way"
+    state "Handled" terminal=#true observe="its reply was written, or dropped"
+    state "Lost" terminal=#true observe="writing it failed"
+    instance "a1"
+    action "a1Written" description="the first reply to this question: written" {
+        move from="Owes" to="Handled"
+        roles "daemon"
+        requires "q1 is Open" bound=#true
+        effect instance="q1" from="Open" to="Answered"
+    }
+    action "a1Fails" environment=#true description="the write fails: the question stays open" {
+        move from="Owes" to="Lost"
+        roles "daemon"
+        requires "q1 is Open" bound=#true
+    }
+    action "a1Dropped" description="the question has its reply: dropped" {
+        move from="Owes" to="Handled"
+        roles "daemon"
+        requires "q1 is Answered and s is Alike" bound=#true
+    }
+    action "a1Again" description="the reply reads differently and is taken for another question's: written as well" {
+        move from="Owes" to="Handled"
+        roles "daemon"
+        requires "q1 is Answered and s is Apart" bound=#true
+        effect instance="q1" from="Answered" to="TypedInto"
+    }
+}
+
+machine "ReplyA2" {
+    state "None" initial=#true terminal=#true observe="this window was not asked"
+    state "Owes" observe="its reply is on the way"
+    state "Handled" terminal=#true observe="its reply was written, or dropped"
+    state "Lost" terminal=#true observe="writing it failed"
+    instance "a2"
+    action "a2Written" description="the first reply to this question: written" {
+        move from="Owes" to="Handled"
+        roles "daemon"
+        requires "q2 is Open" bound=#true
+        effect instance="q2" from="Open" to="Answered"
+    }
+    action "a2Fails" environment=#true description="the write fails: the question stays open" {
+        move from="Owes" to="Lost"
+        roles "daemon"
+        requires "q2 is Open" bound=#true
+    }
+    action "a2Dropped" description="the question has its reply: dropped" {
+        move from="Owes" to="Handled"
+        roles "daemon"
+        requires "q2 is Answered and s is Alike" bound=#true
+    }
+    action "a2Again" description="the reply reads differently and is taken for another question's: written as well" {
+        move from="Owes" to="Handled"
+        roles "daemon"
+        requires "q2 is Answered and s is Apart" bound=#true
+        effect instance="q2" from="Answered" to="TypedInto"
+    }
+}
+
+machine "ReplyB1" {
+    state "None" initial=#true terminal=#true observe="this window was not asked"
+    state "Owes" observe="its reply is on the way"
+    state "Handled" terminal=#true observe="its reply was written, or dropped"
+    state "Lost" terminal=#true observe="writing it failed"
+    instance "b1"
+    action "b1Written" description="the first reply to this question: written" {
+        move from="Owes" to="Handled"
+        roles "daemon"
+        requires "q1 is Open" bound=#true
+        effect instance="q1" from="Open" to="Answered"
+    }
+    action "b1Fails" environment=#true description="the write fails: the question stays open" {
+        move from="Owes" to="Lost"
+        roles "daemon"
+        requires "q1 is Open" bound=#true
+    }
+    action "b1Dropped" description="the question has its reply: dropped" {
+        move from="Owes" to="Handled"
+        roles "daemon"
+        requires "q1 is Answered and s is Alike" bound=#true
+    }
+    action "b1Again" description="the reply reads differently and is taken for another question's: written as well" {
+        move from="Owes" to="Handled"
+        roles "daemon"
+        requires "q1 is Answered and s is Apart" bound=#true
+        effect instance="q1" from="Answered" to="TypedInto"
+    }
+}
+
+machine "ReplyB2" {
+    state "None" initial=#true terminal=#true observe="this window was not asked"
+    state "Owes" observe="its reply is on the way"
+    state "Handled" terminal=#true observe="its reply was written, or dropped"
+    state "Lost" terminal=#true observe="writing it failed"
+    instance "b2"
+    action "b2Written" description="the first reply to this question: written" {
+        move from="Owes" to="Handled"
+        roles "daemon"
+        requires "q2 is Open" bound=#true
+        effect instance="q2" from="Open" to="Answered"
+    }
+    action "b2Fails" environment=#true description="the write fails: the question stays open" {
+        move from="Owes" to="Lost"
+        roles "daemon"
+        requires "q2 is Open" bound=#true
+    }
+    action "b2Dropped" description="the question has its reply: dropped" {
+        move from="Owes" to="Handled"
+        roles "daemon"
+        requires "q2 is Answered and s is Alike" bound=#true
+    }
+    action "b2Again" description="the reply reads differently and is taken for another question's: written as well" {
+        move from="Owes" to="Handled"
+        roles "daemon"
+        requires "q2 is Answered and s is Apart" bound=#true
+        effect instance="q2" from="Answered" to="TypedInto"
+    }
+}
+
+invariant "no-reply-is-typed" "not (q1 is TypedInto) and not (q2 is TypedInto)"
+invariant "first-has-its-reply" "a1 is Handled or b1 is Handled => q1 in (Answered, TypedInto)"
+invariant "second-has-its-reply" "a2 is Handled or b2 is Handled => q2 in (Answered, TypedInto)"

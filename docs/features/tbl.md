@@ -44,7 +44,7 @@ Because PowerShell omits its startup banner when given a command, these terminal
   imported is not detected.
 - If the module fails to load, a notice appears once with PowerShell's reason, and the prompt still works. Because the
   assembly is not signed yet, a machine that enforces signed code (Constrained Language Mode) refuses it.
-- The module loads from a copy under the data directory, named for its contents. A running shell holds its loaded file open,
+- The module loads from a copy in `<program copies>/tbl`, named for its contents. A running shell holds its loaded file open,
   which on Windows would block an upgrade from replacing the installation. Copies that no shell is using are removed on the
   next start.
 - **Turn it off:** Settings > Add-ons > `tbl`, per host. Terminals started afterward do not load `tbl`.

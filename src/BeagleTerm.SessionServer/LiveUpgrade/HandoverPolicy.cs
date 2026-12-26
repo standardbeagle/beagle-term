@@ -71,7 +71,7 @@ internal static class HandoverPolicy
         // one back (posts.db, in memory). The same item again is the same item.
         "delivery.give", "delivery.takeBack", "delivery.cancelDevice", "delivery.settle",
         // Posts, questions and surfaces (posts.db, in memory; a terminal's surfaces are in the manifest).
-        "notice.post", "notice.read", "notice.dismiss", "notice.action", "notice.answer", "notice.withdraw",
+        "notice.post", "notice.read", "notice.dismiss", "notice.action", "notice.answer", "notice.withdraw", "notice.takeOver",
         "post.post", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw",
         "surface.post", "surface.publish", "surface.update", "surface.close", "surface.action", "surface.ack",
         "surface.usePick", "surface.cancelPick",
@@ -96,6 +96,7 @@ internal static class HandoverPolicy
         // The other stores of a host.
         "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.retry",
         "backlog.clear", "backlog.choseHost", "backlog.addSource", "backlog.removeSource",
+        "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings",
         "project.pin", "project.forget", "check.report", "status.set", "status.clear", "turn.report", "events.emit",
         // UI actions: an installed one is a file, written before the answer; a terminal's lives in memory, like a status item.
         "action.register", "action.remove",
@@ -140,7 +141,7 @@ internal static class HandoverPolicy
     {
         // A terminal's stream belongs to the connection it was asked for on.
         "process.attach", "process.detach", "process.foreground", "process.background", "process.resume", "process.watch", "process.unwatch",
-        "process.createReadonly", "process.feed", "process.openUrl", "session.attach", "session.detach",
+        "process.createReadonly", "process.feed", "process.openUrl", "process.followUrl", "session.attach", "session.detach",
         // The successor answers for a chat this daemon cut off only once it has exited, so it can't wait for that answer.
         "process.transcript",
     };
@@ -161,6 +162,8 @@ internal static class HandoverPolicy
         "desktop.subscribe", "desktop.directory", "browser.watch", "browser.unwatch", "browser.telemetry", "filetree.watch", "filetree.unwatch",
         "net.watch", "net.unwatch", "notice.waitAction", "post.wait", "process.waitActivity", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock",
         "status.configure",
+        // A page on its way in is its connection's, and is sent again on the next one; a page read is a read.
+        "page.begin", "page.part", "page.read",
         // Read from the outbox's file on every call. Who carries mail and who watches the list is known by connection, and a window
         // says so again on the next one; a claim is its connection's, and none is granted once the mailboxes are frozen.
         "delivery.courier", "delivery.pending", "delivery.claim", "delivery.given",
@@ -172,14 +175,16 @@ internal static class HandoverPolicy
         WebDeviceRpcHandler.HostRegister, WebDeviceRpcHandler.HostList, WebDeviceRpcHandler.HostCall, WebDeviceRpcHandler.HostReply,
         // Files and repositories of the host, which are on disk once written.
         "file.write", "http.send", "http.request", "secret.backup.now", "secret.backup.hook.test",
+        "goal.create", "goal.edit", "goal.delete", "goal.restore", "goal.link", "goal.unlink", "goal.merge", "goal.suggest", "goal.take", "goal.refuse", "piece.correct",
         // Reads.
         "template.list", "shell.list",
         "acp.list", "acp.agents", "acp.reviewRules", "acp.terminalRead", "ai.list", "copilot.transcript",
         "msg.waiting", "msg.status", "events.query", "check.list", "check.get", "status.list",
         "action.list", "action.get",
         "notice.list", "notice.get", "notice.owner", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",
-        "desktop.list", "desktop.resolve", "backlog.list", "backlog.plan", "backlog.sources",
+        "desktop.list", "desktop.resolve", "backlog.list", "backlog.plan", "backlog.fit", "backlog.sources",
         "project.identify", "project.list", "project.config", "project.summary", "project.work", "project.attention", "project.overview", "machines.outlook", "accounts.outlook",
+        "project.goals", "goal.records", "goal.history",
         "provenance.of", "provenance.describe", "provenance.bySocket", "smartcd.lookup",
         "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential", "secret.leasesFor",
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",

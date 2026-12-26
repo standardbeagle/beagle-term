@@ -2,9 +2,9 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
 /**
- * The agent detail view's top carousel over the REAL posts, surfaces and agent-detail stores: hidden with
- * nothing to show, one card at a time with a count and prev / next, a question answered anywhere leaves it,
- * and the collapse is the desktop's (written as its attachment, read back on restore).
+ * What stands above an agent's terminal, over the REAL posts, surfaces and agent-detail stores: its pinned notes one at a time, only a
+ * marker for what it posted (the window's panel shows that), and the collapse is the desktop's (written as its attachment, read back on
+ * restore).
  */
 
 // Force Svelte's client build (the server build's flushSync never runs its callback, and nothing re-renders).
@@ -49,30 +49,21 @@ Element.prototype.scrollIntoView ??= function scrollIntoView() {};
 import AgentCarousel from './AgentCarousel.svelte';
 import { posts } from '$lib/stores/posts.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
+import { noticeColumn } from '$lib/stores/notice-column.svelte';
 import { agentDetail, AGENT_DETAIL_KIND } from '$lib/stores/agent-detail.svelte';
 
 const OWNER = 'p-agent';
 
-const wire = (id: string, at: string, extra: Record<string, unknown> = {}) => ({
-  id,
-  projectKey: 'origin:github.com/acme/app',
-  projectName: 'app',
-  kind: 'update',
-  severity: 'info',
-  title: `Report ${id}`,
-  body: `Body of ${id}.`,
-  actions: [],
-  from: { processId: OWNER, name: 'claude · app', agent: 'claude' },
-  createdAt: at,
-  updatedAt: at,
-  readAt: null,
-  state: 'open',
-  ...extra
-});
-const question = (id: string, at: string, extra: Record<string, unknown> = {}) => wire(id, at, {
-  kind: 'action', title: `Pick one ${id}`, answerable: true,
+const asked = (id: string, extra: Record<string, unknown> = {}) => ({
+  id, projectKey: 'origin:github.com/acme/app', projectName: 'app', kind: 'action', severity: 'info', title: `Pick one ${id}`, actions: [],
+  from: { processId: OWNER, name: 'claude \u00b7 app', agent: 'claude' }, createdAt: '2026-12-01T09:00:00Z', updatedAt: '2026-12-01T09:00:00Z',
+  readAt: null, state: 'open', answerable: true,
   question: { options: [{ id: 'pg', label: 'Postgres' }, { id: 'sq', label: 'SQLite' }], recommended: ['pg'], multiple: false, freeText: false },
   ...extra
+});
+const note = (id: string, time: string, extra: Record<string, unknown> = {}) => ({
+  id, ownerProcessId: OWNER, kind: 'markdown', placement: 'pinned', state: 'fresh', seq: 1, title: `Note ${id}`,
+  data: { markdown: `Body of ${id}` }, actions: [], updatedAt: `2026-12-01T${time}:00Z`, ...extra
 });
 
 let host: HTMLElement | null = null;
@@ -89,6 +80,11 @@ async function settle() {
 async function listed(list: unknown[]) {
   mockTryRequest.mockResolvedValueOnce({ ok: true, value: { posts: list } });
   await posts.refresh('sm1', null);
+  await settle();
+}
+
+async function pinned(...notes: unknown[]) {
+  for (const surface of notes) surfaces.changed({ sessionId: 'sm1', surface });
   await settle();
 }
 
@@ -111,6 +107,7 @@ beforeEach(() => {
   posts.reset();
   surfaces.reset();
   agentDetail.reset();
+  noticeColumn.reset();
   mockSend.mockClear();
 });
 
@@ -122,201 +119,106 @@ afterEach(() => {
 });
 
 describe('AgentCarousel', () => {
-  it('is not drawn at all when the agent has posted nothing', async () => {
-    await listed([wire('other', '2026-12-01T09:00:00Z', { from: { processId: 'p-other', name: null, agent: null } })]);
+  it('draws nothing the agent posted: a question, a page and a report are in the panel, and nothing stands above the terminal', async () => {
+    const review = { state: 'pending', since: '2026-12-01T09:00:00Z' };
+    await listed([
+      asked('q1'),
+      asked('page', { title: 'Read the plan', surface: { id: 'plan', kind: 'frame', actions: [] } }),
+      asked('news', { kind: 'update', answerable: false, question: null, title: 'It is done' })
+    ]);
+    await pinned(note('plan', '09:00', { kind: 'frame', placement: 'panel', data: { html: '<h1>Plan</h1>' }, review }));
     render({ owners: [OWNER], desktopId: 'd1' });
     await settle();
     expect(carousel()).toBeNull();
+    for (const card of ['post-card', 'surface-plan']) expect(q(`[data-testid="${card}"]`)).toBeNull();
+    expect(q('iframe')).toBeNull();
+    expect(host!.firstElementChild!.childElementCount, 'a row above the terminal').toBe(0);
   });
 
-  it('shows one card at a time, question first, with a count, prev / next, and keyboard arrows', async () => {
-    await listed([
-      wire('older', '2026-12-01T09:00:00Z'),
-      wire('newer', '2026-12-01T10:00:00Z'),
-      question('q1', '2026-12-01T08:00:00Z')
-    ]);
+  it('is empty when the agent has posted and pinned nothing', async () => {
+    await listed([asked('other', { from: { processId: 'p-other', name: null, agent: null } })]);
     render({ owners: [OWNER], desktopId: 'd1' });
     await settle();
+    expect(host!.textContent!.trim()).toBe('');
+    expect(host!.querySelector('button')).toBeNull();
+  });
 
-    const el = carousel()!;
-    expect(el.getAttribute('aria-roledescription')).toBe('carousel');
-    expect(count()).toBe('1 / 3');
+  it('shows one note at a time, newest first, with a count, prev / next, dots and the panels\' keys', async () => {
+    await listed([asked('q1')]);
+    await pinned(note('a', '09:00'), note('b', '09:10'), note('c', '09:20'));
+    render({ owners: [OWNER], desktopId: 'd1' });
+    await settle();
+    expect(carousel()!.getAttribute('aria-roledescription')).toBe('carousel');
     expect(host!.querySelectorAll('[data-testid="agent-carousel-slide"]')).toHaveLength(1);
-    expect(slideTitle()).toBe('1 of 3: Pick one q1');
-    expect(q('[data-testid="post-question"]')).not.toBeNull();
-
-    q('[data-testid="agent-carousel-next"]')!.click();
-    await settle();
-    expect(count()).toBe('2 / 3');
-    expect(slideTitle()).toBe('2 of 3: Report newer');
-
-    q('[data-testid="agent-carousel-prev"]')!.click();
-    q('[data-testid="agent-carousel-prev"]')!.click();
-    await settle();
-    expect(count()).toBe('3 / 3');
-    expect(slideTitle()).toBe('3 of 3: Report older');
-
-    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    await settle();
-    expect(count()).toBe('1 / 3');
     expect(host!.querySelectorAll('[data-testid="agent-carousel-dot"]')).toHaveLength(3);
-  });
+    expect(slideTitle()).toBe('1 of 3: Note c');
+    expect(q('[data-testid="post-marker"]')).toBeNull();
 
-  it("answers the panels' keys: J / K and Home / End between cards, D dismisses a notice, Esc only collapses (as on a question)", async () => {
-    await listed([
-      wire('older', '2026-12-01T09:00:00Z'),
-      wire('newer', '2026-12-01T10:00:00Z'),
-      question('q1', '2026-12-01T08:00:00Z')
-    ]);
-    render({ owners: [OWNER], desktopId: 'd1' });
-    await settle();
+    const click = (id: string) => q(`[data-testid="agent-carousel-${id}"]`)!.click();
     const key = (k: string) => carousel()!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
-
-    key('j');
-    await settle();
-    expect(count()).toBe('2 / 3');
-    key('k');
-    await settle();
-    expect(count()).toBe('1 / 3');
-    key('End');
-    await settle();
-    expect(count()).toBe('3 / 3');
-    key('Home');
-    await settle();
-    expect(count()).toBe('1 / 3');
-
-    // D dismisses a notice; Esc never does (panel-close.ts: closing is never dismissing).
-    key('j');
-    await settle();
-    expect(slideTitle()).toBe('2 of 3: Report newer');
+    const steps: Array<[() => unknown, string]> = [
+      [() => click('next'), '2 / 3'], [() => click('prev'), '1 / 3'], [() => click('prev'), '3 / 3'], [() => key('ArrowRight'), '1 / 3'],
+      [() => key('j'), '2 / 3'], [() => key('k'), '1 / 3'], [() => key('End'), '3 / 3'], [() => key('Home'), '1 / 3']
+    ];
+    for (const [step, expected] of steps) {
+      step();
+      await settle();
+      expect(count()).toBe(expected);
+    }
     key('d');
-    await settle();
-    expect(mockTryRequest.mock.calls.some(([m, p]) => /:dismiss$/.test(m as string) && (p as { ids: string[] }).ids.includes('newer'))).toBe(true);
-    expect(count()).toBe('2 / 2');
-
-    key('End');
-    await settle();
     key('Escape');
     await settle();
     expect(carousel()!.hasAttribute('data-collapsed')).toBe(true);
-    expect(mockTryRequest.mock.calls.filter(([m]) => /:dismiss$/.test(m as string))).toHaveLength(1);
-    carousel()!.querySelector<HTMLButtonElement>('[data-testid="agent-carousel-expand"]')!.click();
-    await settle();
-    key('Home');
-    await settle();
-    expect(slideTitle()).toContain('Pick one q1');
-    key('Escape');
-    await settle();
-    expect(carousel()!.hasAttribute('data-collapsed')).toBe(true);
-    expect(mockTryRequest.mock.calls.filter(([m]) => /:dismiss$/.test(m as string))).toHaveLength(1);
+    expect(mockTryRequest.mock.calls.some(([m]) => /dismiss|answer|read/.test(m as string))).toBe(false);
   });
 
-  it('makes a card that arrives current without taking focus', async () => {
-    await listed([wire('a', '2026-12-01T09:00:00Z'), wire('b', '2026-12-01T09:10:00Z')]);
+  it('makes a note that arrives current without taking focus', async () => {
+    await pinned(note('a', '09:00'), note('b', '09:10'));
     const outside = document.body.appendChild(document.createElement('button'));
     outside.focus();
     render({ owners: [OWNER], desktopId: 'd1' });
     await settle();
-    expect(slideTitle()).toContain('Report b');
-
-    await listed([wire('a', '2026-12-01T09:00:00Z'), wire('b', '2026-12-01T09:10:00Z'), wire('c', '2026-12-01T09:20:00Z')]);
-    expect(slideTitle()).toBe('1 of 3: Report c');
+    await pinned(note('c', '09:20'));
+    expect(slideTitle()).toBe('1 of 3: Note c');
     expect(document.activeElement).toBe(outside);
     outside.remove();
   });
 
-  it('drops a question answered elsewhere, and is hidden once nothing is left', async () => {
-    await listed([question('q1', '2026-12-01T09:00:00Z')]);
+  it('a press on its way when the note shown goes by itself never presses the one that came', async () => {
+    const button = { actions: [{ id: 'go', label: 'Merge', effect: { type: 'event' } }] };
+    await pinned(note('a', '09:00', button), note('b', '09:10', button));
     render({ owners: [OWNER], desktopId: 'd1' });
     await settle();
-    expect(count()).toBe('1 / 1');
-
-    await listed([question('q1', '2026-12-01T09:00:00Z', { state: 'answered', answerable: false })]);
-    expect(carousel()).toBeNull();
-  });
-
-  it('a press on its way when the question shown is answered elsewhere never answers the one that came', async () => {
-    const both = (state: Record<string, unknown>) => [question('q1', '2026-12-01T09:00:00Z', state), question('q2', '2026-12-01T09:10:00Z')];
-    await listed(both({}));
-    render({ owners: [OWNER], desktopId: 'd1' });
-    await settle();
-    expect(slideTitle()).toContain('q1');
+    const merge = () => [...carousel()!.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Merge')!;
     vi.useFakeTimers();
     try {
-      await listed(both({ state: 'answered', answerable: false }));
-      await settle();
-      expect(slideTitle()).toContain('q2');
+      await pinned(note('b', '09:10', { ...button, state: 'closed', seq: 2 }));
+      expect(slideTitle()).toContain('Note a');
       mockTryRequest.mockClear();
-      const press = () => {
-        carousel()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-        q('[data-testid="post-send"]')!.click();
-      };
-      press();
+      merge().click();
       await settle();
       expect(mockTryRequest).not.toHaveBeenCalled();
       expect(q('[data-testid="question-changed"]')!.textContent).toContain('just changed');
       vi.advanceTimersByTime(701);
-      press();
+      merge().click();
       await settle();
-      expect(mockTryRequest.mock.calls.map(([, p]) => (p as { id?: string }).id)).toContain('q2');
+      expect(mockTryRequest.mock.calls.map(([, p]) => (p as { id?: string }).id)).toContain('a');
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('an interview that has only just come in opens at the first press: opening it answers nothing', async () => {
-    const data = { app: 'beagle-interview/1', status: 'asking', title: 'Importer', round: 1, questions: [{ id: 'a', title: 'Which store?', kind: 'text' }] };
-    await listed([]);
-    render({ owners: [OWNER], desktopId: 'd1' });
-    await settle();
-    surfaces.changed({ sessionId: 'sm1', surface: {
-      id: 'iv-1', ownerProcessId: OWNER, kind: 'frame', placement: 'panel', state: 'fresh', seq: 1, title: 'Importer', data, actions: [], updatedAt: '2026-12-01T09:00:00Z'
-    } });
-    await listed([wire('iv', '2026-12-01T09:00:00Z', { kind: 'action', answerable: true, title: 'Importer', surface: { id: 'iv-1', kind: 'frame', data } })]);
-    const chip = q('[data-testid="interview-chip"]')!;
-    expect(chip).not.toBeNull();
-    const heard = vi.fn();
-    chip.addEventListener('click', heard);
-    chip.click();
-    await settle();
-    expect(heard).toHaveBeenCalled();
-    expect(q('[data-testid="question-changed"]')!.textContent?.trim()).toBe('');
-  });
-
-  it("a panel this page closed itself gives way at once, with nothing said", async () => {
-    await listed([question('q2', '2026-12-01T09:00:00Z')]);
-    const panel = {
-      id: 'panel', ownerProcessId: OWNER, kind: 'markdown', placement: 'pinned', state: 'fresh', seq: 1, title: 'Merge it?',
-      data: { markdown: 'All green' }, actions: [{ id: 'go', label: 'Merge', effect: { type: 'event' } }], updatedAt: '2026-12-01T08:00:00Z'
-    };
-    render({ owners: [OWNER], desktopId: 'd1' });
-    await settle();
-    surfaces.changed({ sessionId: 'sm1', surface: panel });
-    await settle();
-    expect(slideTitle()).toContain('Merge it?');
-    mockTryRequest.mockImplementation(async (type: string) => {
-      if (type === 'surface:action') surfaces.changed({ sessionId: 'sm1', surface: { ...panel, seq: 2, state: 'closed' } });
-      return { ok: true, value: {} };
-    });
-    [...carousel()!.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Merge')!.click();
-    await settle();
-    expect(slideTitle()).toContain('q2');
-    expect(q('[data-testid="question-changed"]')!.textContent).toBe('');
-    mockTryRequest.mockClear();
-    q('[data-testid="post-send"]')!.click();
-    await settle();
-    expect(mockTryRequest.mock.calls.map(([, p]) => (p as { id?: string }).id)).toContain('q2');
-  });
-
   it("collapses to a strip, kept as the desktop's attachment, and comes back collapsed on restore", async () => {
-    await listed([wire('a', '2026-12-01T09:00:00Z'), question('q', '2026-12-01T09:05:00Z'), wire('b', '2026-12-01T09:10:00Z')]);
+    await listed([asked('q')]);
+    await pinned(note('a', '09:00'), note('b', '09:10'));
     render({ owners: [OWNER], desktopId: 'd1' });
     await settle();
 
     q('[data-testid="agent-carousel-collapse"]')!.click();
     await settle();
     expect(carousel()!.hasAttribute('data-collapsed')).toBe(true);
-    expect(q('[data-testid="agent-carousel-strip-text"]')!.textContent).toBe('3 notices · 1 needs you');
+    expect(q('[data-testid="agent-carousel-strip-text"]')!.textContent).toBe('2 pinned notes');
+    expect(q('[data-testid="post-marker"]')).toBeNull();
     expect(q('[data-testid="agent-carousel-slide"]')).toBeNull();
     expect(mockSend).toHaveBeenCalledWith('desktop:recordAttachment', expect.objectContaining({
       desktopId: 'd1', kind: AGENT_DETAIL_KIND, payload: { collapsed: true, standard: [] }
@@ -332,20 +234,7 @@ describe('AgentCarousel', () => {
 
     q('[data-testid="agent-carousel-expand"]')!.click();
     await settle();
-    expect(count()).toBe('1 / 3');
-    expect(mockSend).toHaveBeenLastCalledWith('desktop:forgetAttachment', { id: 'agent-detail:d1' });
-  });
-
-  it("shows the agent's pinned notes and panels as cards beside its posts", async () => {
-    await listed([wire('a', '2026-12-01T09:00:00Z')]);
-    surfaces.changed({ sessionId: 'sm1', surface: {
-      id: 'note', ownerProcessId: OWNER, kind: 'markdown', placement: 'pinned', state: 'fresh', seq: 1,
-      title: 'Scorecard', data: { markdown: 'weighted 7.88' }, actions: [], updatedAt: '2026-12-01T10:00:00Z'
-    } });
-    render({ owners: [OWNER], desktopId: 'd1' });
-    await settle();
     expect(count()).toBe('1 / 2');
-    expect(slideTitle()).toBe('1 of 2: Scorecard');
-    expect(q('[data-testid="agent-carousel-slide"]')!.dataset.kind).toBe('surface');
+    expect(mockSend).toHaveBeenLastCalledWith('desktop:forgetAttachment', { id: 'agent-detail:d1' });
   });
 });

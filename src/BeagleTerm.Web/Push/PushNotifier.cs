@@ -236,7 +236,8 @@ internal sealed class PushNotifier : IDisposable
 
     /// <summary>
     /// A post waits on the user: open, not dismissed or resolved, it asks (a question, a surface it waits on, a round,
-    /// or a reply in words), the daemon says it takes an answer now, and nobody has opened it.
+    /// or a reply in words), the daemon says it takes an answer now, and nobody has opened it. A message that takes a reply and asks
+    /// nothing is not one: the daemon says so (<c>needsYou</c>; one from before it did leaves it out), and the inbox does not list it.
     /// The phone's inbox lists it longer, until it is dealt with (its <c>postNeedsYou</c>): opening takes the alarm off, not the question.
     /// </summary>
     internal static bool PostNeedsYou(JsonElement post)
@@ -245,6 +246,7 @@ internal sealed class PushNotifier : IDisposable
         if (post.TryGetProperty("dismissedAt", out var d) && d.ValueKind != JsonValueKind.Null) return false;
         // Read is "seen or cleared", in any window or phone: a question the user knows of buzzes nobody.
         if (post.TryGetProperty("readAt", out var read) && read.ValueKind == JsonValueKind.String) return false;
+        if (post.TryGetProperty("needsYou", out var needs) && needs.ValueKind == JsonValueKind.False) return false;
         if (post.TryGetProperty("resolved", out var r) && r.ValueKind == JsonValueKind.Object) return false;
         static bool Has(JsonElement e, string n) => e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Object;
         var asks = Has(post, "question") || Has(post, "surface") || Has(post, "round")

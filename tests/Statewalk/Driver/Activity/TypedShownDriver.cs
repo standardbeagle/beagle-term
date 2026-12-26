@@ -36,7 +36,7 @@ abstract class TypedBoxDriver : IScenarioDriver, ITypedTerminal
     private long _through;
     private int _frame;
     private readonly bool _enter;
-    private bool _asks;
+    private bool _asks, _cut;
 
     protected TypedBoxDriver(bool enter)
     {
@@ -71,7 +71,8 @@ abstract class TypedBoxDriver : IScenarioDriver, ITypedTerminal
             case "asks":
                 (_asks, _drawn) = (true, "");
                 return await DrawAsync();
-            case "turn": return await DrawAsync();
+            case "turn" or "rest": return await DrawAsync();
+            case "cut": return await DrawFirstPartAsync();
             default: return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
         }
     }
@@ -97,12 +98,26 @@ abstract class TypedBoxDriver : IScenarioDriver, ITypedTerminal
     }
 
     /// <summary>As the read loop does it: on the session server's screen, then the watch, then the output to the window.</summary>
-    private async Task<Reply> DrawAsync()
+    private Task<Reply> DrawAsync()
     {
         Paint();
+        _cut = false;
+        return ArrivedAsync(_drawn);
+    }
+
+    /// <summary>The read loop got only the beginning of a picture: the window's box is as it was until the rest comes.</summary>
+    private Task<Reply> DrawFirstPartAsync()
+    {
+        _screen.Feed("\x1b[?25l\x1b[H\x1b[2J* Working"u8);
+        _cut = true;
+        return ArrivedAsync(_onWindow);
+    }
+
+    private async Task<Reply> ArrivedAsync(string box)
+    {
         if (_through < _typed.Length) await _watch.OutputAsync();
         var told = _through;
-        _onWindow = _drawn;
+        _onWindow = box;
         // Told after the output is told too late.
         var late = await LookAsync(drew: false);
         return _through == told ? late : Reply.Fault("the window was told after it got the output");
@@ -153,7 +168,7 @@ abstract class TypedBoxDriver : IScenarioDriver, ITypedTerminal
     {
         "First" => Seen(1),
         "Second" => Seen(2),
-        "Spinner" => Reply.Ok("Turning"),
+        "Spinner" => Reply.Ok(_cut ? "Cut" : "Turning"),
         "Enter" => Reply.Ok(!_typed.EndsWith('\r') ? "NotTyped" : _unread != "" ? "Unread" : _drawn != "" ? "Read" : "Answered"),
         "Box" => Reply.Ok(_asks ? "Asks" : "Message"),
         "Key" => Reply.Ok(_typed.Length > 1 ? "Unread" : "NotTyped"),

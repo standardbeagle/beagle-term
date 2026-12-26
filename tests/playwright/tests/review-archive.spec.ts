@@ -89,8 +89,8 @@ test.describe('review panels', () => {
     // A question is a post (post-placement.ts): it never renders among the terminals. The tile that asked carries
     // only a marker; the card itself lives in the desktop's post column, opened by a click (marker, Inbox, rail).
     const marker = page.locator(`${active} [data-testid="post-marker"]`);
-    await expect(marker, 'the tile that asked shows no marker').toContainText('Asks you something', { timeout: 45_000 });
-    const card = page.locator(`${active} [data-testid="notice-column"] [data-testid="surface-${id}"]`);
+    await expect(marker, 'the tile that asked shows no marker').toHaveAccessibleName(/^Asks you something: /, { timeout: 45_000 });
+    const card = page.locator(`[data-testid="notice-column"] [data-testid="surface-${id}"]`);
     await expect(page.locator(`${active} [data-testid="surface-${id}"]`), 'the panel was drawn among the terminals').toHaveCount(0);
 
     // ---- listed: the Inbox's Needs you, and the Projects lens's Reviews ----------------------------
@@ -119,13 +119,14 @@ test.describe('review panels', () => {
     await lens(page, 'projects');
 
     // ---- answered: the command gets exactly what it always got ---------------------------------
-    await card.getByRole('button', { name: 'Approve' }).click();
+    const approve = page.getByTestId('notice-column').getByRole('button', { name: 'Approve' });
+    await approve.click();
     await expect.poll(() => readText(out), { timeout: 60_000, message: 'the answer never reached bctl' }).toBe('approve');
 
     // ---- off the active list and the strip; into the archive -----------------------------------
     await expect(pending).toHaveCount(0, { timeout: 15_000 });
     // The column keeps the answered post (it says what was answered), and its card takes no second answer.
-    await expect(card.getByRole('button', { name: 'Approve' }), 'an answered panel still takes an answer').toHaveCount(0, { timeout: 15_000 });
+    await expect(approve, 'an answered panel still takes an answer').toHaveCount(0, { timeout: 15_000 });
     const archivedRow = (p: Page) => desktopSidebar(p).locator(`[data-testid="review-archived"][data-surface-id="${id}"]`);
     // Earlier runs' reviews are archived too (the daemon keeps them), so unfold every project's.
     const openArchive = async (p: Page) => {
@@ -147,9 +148,8 @@ test.describe('review panels', () => {
     await expect(desktopSidebar(page).locator(`[data-testid="review-pending"][data-surface-id="${id}"]`)).toHaveCount(0);
     // Not back among the terminals, and nothing takes a second answer. (The post column, if it was left open,
     // still shows the answered post: "You answered … Approve".)
-    const surfaceAnywhere = page.locator(`[data-testid="surface-${id}"]`);
     await expect(page.locator(`[data-testid="surface-${id}"]:not([data-testid="notice-column"] *)`)).toHaveCount(0);
-    await expect(surfaceAnywhere.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Approve' })).toHaveCount(0);
 
     // ---- read-only: what was asked, and what was answered --------------------------------------
     await archivedRow(page).click();

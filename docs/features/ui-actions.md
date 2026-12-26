@@ -5,7 +5,7 @@ places it names:
 
 - the command palette (Go to, Ctrl+Alt+G);
 - a folder's menu, in the file tree and in the file viewer's listings;
-- a project's menu and its project screen (the Projects lens and the project panel);
+- a project's menu and its project screen (the Projects lens and the project's page);
 - a linked worktree's row on the project screen;
 - a host's menu in the sidebar.
 
