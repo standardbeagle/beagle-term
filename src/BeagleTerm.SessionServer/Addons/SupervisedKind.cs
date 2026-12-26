@@ -26,7 +26,7 @@ internal sealed record SupervisedKind(string Node, string TagPrefix, string Name
         BeagleTerm.Utilities.BeagleTermPaths.ServicesFileName, n => $"`bctl service restart {n}`",
         "with `bctl service stop` or `bctl service remove`", 64);
 
-    private static readonly Regex ServiceName = new(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$", RegexOptions.CultureInvariant);
+    private static readonly Regex ServiceName = new(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}\z", RegexOptions.CultureInvariant);
 
     /// <summary>Its entries have a folder, a restart rule and may be restarted by somebody else; an add-on's have none of these.</summary>
     public bool HasRules => this == Service;

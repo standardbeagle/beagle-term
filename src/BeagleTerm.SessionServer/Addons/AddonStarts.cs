@@ -12,10 +12,11 @@ internal sealed class AddonStarts
 
     /// <param name="start">Starts the add-on and answers its process; only asked when no earlier start is still to be settled.</param>
     /// <param name="isLive">Whether that process still runs.</param>
+    /// <param name="once">It must not run again by itself: a start that came to a process is the answer, also when that has ended.</param>
     /// <exception cref="AddonStartDeferred">No answer within <paramref name="wait"/>.</exception>
-    public async Task<string> RunAsync(string tag, Func<Task<string>> start, Func<string, bool> isLive, TimeSpan wait, CancellationToken ct)
+    public async Task<string> RunAsync(string tag, Func<Task<string>> start, Func<string, bool> isLive, TimeSpan wait, CancellationToken ct, bool once = false)
     {
-        if (_late.TryGetValue(tag, out var late) && late.IsCompleted && !Settles(late, isLive))
+        if (_late.TryGetValue(tag, out var late) && late.IsCompleted && !Settles(late, isLive, once))
         {
             _late.Remove(tag);
             late = null;
@@ -28,7 +29,7 @@ internal sealed class AddonStarts
             _ = running.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             if (ex is not TimeoutException) throw;
-            throw new AddonStartDeferred($"no answer in {wait.TotalSeconds:0} s");
+            throw new AddonStartDeferred($"no answer in {wait.TotalSeconds:0} s", underWay: true);
         }
         catch { } // its own answer, below
         _late.Remove(tag);
@@ -36,6 +37,6 @@ internal sealed class AddonStarts
     }
 
     /// <summary>Whether what became of a start nobody waited for is the answer now: its copy runs, or may be running.</summary>
-    private static bool Settles(Task<string> late, Func<string, bool> isLive) =>
-        late.IsCompletedSuccessfully ? isLive(late.Result) : late.Exception?.InnerException is Shutdown.StartUnsureException;
+    private static bool Settles(Task<string> late, Func<string, bool> isLive, bool once) =>
+        late.IsCompletedSuccessfully ? once || isLive(late.Result) : late.Exception?.InnerException is Shutdown.StartUnsureException;
 }

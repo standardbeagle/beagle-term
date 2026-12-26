@@ -707,6 +707,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private string? _foundAgent;
     private DateTime _agentLookedUpAt = DateTime.MinValue;
     private DateTime? _agentLookupOutputAt;
+    private bool _agentTableRead;
 
     /// <summary>Test hook: how the process table is read.</summary>
     internal Func<IReadOnlyList<AgentProcessDetector.ProcInfo>> ProcessTable { get; set; } = AgentProcessDetector.SharedSnapshot;
@@ -732,6 +733,19 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             var spawned = ActivityClassifier.ProgramName(Model.Command)?.ToLowerInvariant();
             if (ActivityClassifier.IsAgentProgram(spawned)) return spawned;
             lock (_activityLock) return _foundAgent;
+        }
+    }
+
+    /// <summary>
+    /// Whether <see cref="DetectedAgent"/> says something when it is null: that no agent runs here. Until the first lookup, as
+    /// right after a live upgrade, it only means that nobody has looked.
+    /// </summary>
+    internal bool AgentLookedUp
+    {
+        get
+        {
+            if (ActivityClassifier.IsAgentProgram(ActivityClassifier.ProgramName(Model.Command))) return true;
+            lock (_activityLock) return _agentTableRead;
         }
     }
 
@@ -782,6 +796,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             if (readable)
             {
+                _agentTableRead = true;
                 // The agent under the shell has gone (quit, killed, swapped for another): what it said it was doing
                 // went with it, as on the terminal's own exit — a shell with no shell integration shows no prompt
                 // mark to drop it, and a quit claude left its working records up for days.
@@ -2853,6 +2868,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>
     /// The last question on this terminal's screen that a press answered (<c>process.answerPrompt</c>). Kept so that the same
     /// press from a second device is told so, and so that a question which stays up after its answer is not offered again.
+    /// A live upgrade hands it over while its question has not left the screen.
     /// </summary>
     internal AnsweredPrompt? AnsweredPrompt { get => Volatile.Read(ref _answeredPrompt); set => Volatile.Write(ref _answeredPrompt, value); }
     private AnsweredPrompt? _answeredPrompt;
@@ -4057,7 +4073,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 Draft = Draft.ForHandover(),
                 Suspended = IsSuspended,
                 Unread = _unreadAnswers is { } unread ? new LiveUpgrade.HandedUnread(Math.Max(0, Draft.AnswerSeq - unread.ReadThrough), unread.At) : null,
-                Arrow = UnseenArrow is { } arrow ? new LiveUpgrade.HandedArrow(arrow.Fingerprint, arrow.From, arrow.OutputAt) : null,
+                Arrow = UnseenArrow is { } arrow ? new LiveUpgrade.HandedArrow(arrow.Fingerprint, arrow.From, arrow.SeenAt) : null,
+                Answer = AnsweredPrompt is { Left: false } answer ? new LiveUpgrade.HandedAnswer(answer.PromptId, answer.Fingerprint, answer.SeenAt) : null,
             };
             return activity.IsEmpty ? null : activity;
         }
@@ -4073,6 +4090,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (state is null) return;
         _pump.RestoreLastOutputAt(state.LastOutputAt);
         if (state.Arrow is { Fingerprint: not null } arrow) UnseenArrow = new UnseenArrow(arrow.Fingerprint, arrow.From, arrow.OutputAt);
+        if (state.Answer is { PromptId: not null, Fingerprint: not null } answer) AnsweredPrompt = new AnsweredPrompt(answer.PromptId, answer.Fingerprint, answer.OutputAt);
         lock (_activityLock)
         {
             if (state.Lifecycle is { } lc && !string.IsNullOrEmpty(lc.State))

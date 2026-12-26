@@ -1614,7 +1614,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         var dir = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
         // This host's own choice (backlog.kdl); without one no plans, two agents at once.
         var (plansFirst, maxRunning) = Backlog.BacklogSettings.Read(dir, Environment.GetEnvironmentVariable, m => ServerLog.Log(m, "backlog"));
-        var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), maxRunning: maxRunning, plansFirst: plansFirst)
+        var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), maxRunning: maxRunning, plansFirst: plansFirst,
+            owner: Backlog.BacklogOwner.ThisProcess())
         {
             Main = plansFirst ? new Backlog.BacklogMain() : null,
             BranchesOf = item => item.ProcessId is { } pid

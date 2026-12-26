@@ -173,6 +173,7 @@ internal sealed partial class ProcessRpcHandler
         managed.ReadStoredToReaders();
         managed.AttachAndStartReading(null);
         if (managed.UnseenArrow is { } arrow) StartArrowWatch(managed, arrow);
+        if (managed.AnsweredPrompt is { Left: false } answered) StartAnswerWatch(managed, answered);
         ServerLog.Log($"process.adopt: id={id} pid={handed.Pid} sm={managed.Model.SessionManagerId} (live upgrade)");
     }
 }

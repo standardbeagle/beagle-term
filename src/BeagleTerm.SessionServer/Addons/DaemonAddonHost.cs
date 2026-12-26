@@ -66,11 +66,11 @@ internal sealed class DaemonAddonHost(
             Environment.GetEnvironmentVariable("PATHEXT"));
 
     public Task<string> SpawnAsync(string name, string program, string[] args, string? cwd, string tag, AddonBooking? booking,
-        IReadOnlyList<string> secrets, CancellationToken ct) =>
+        IReadOnlyList<string> secrets, CancellationToken ct, bool once = false) =>
         _starts.RunAsync(tag, () => draining()
                 ? throw new AddonStartDeferred("the session server is draining for a replace")
                 : StartAsync(name, program, args, cwd, tag, booking, secrets),
-            pid => processes.TryGetLiveProcess(pid, out _), StartWait, ct);
+            pid => processes.TryGetLiveProcess(pid, out _), StartWait, ct, once);
 
     private Task<string> StartAsync(string name, string program, string[] args, string? cwd, string tag, AddonBooking? booking, IReadOnlyList<string> secrets) =>
         // One daemon client for the connect and the spawn, let go of afterwards (released, not ended).

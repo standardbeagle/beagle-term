@@ -131,7 +131,7 @@ sealed class FeedPty : IPtyConnection
 
 static class Waits
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
     /// <summary>Waits (bounded) until <paramref name="done"/> holds; false when it never did.</summary>
     public static async Task<bool> UntilAsync(Func<bool> done)

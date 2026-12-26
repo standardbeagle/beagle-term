@@ -22,7 +22,7 @@ internal sealed partial class ProcessRpcHandler
 {
     internal const int MaxTags = 16;
     internal const int MaxTagChars = 64;
-    private static readonly Regex TagPattern = new(@"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,63}$", RegexOptions.CultureInvariant);
+    private static readonly Regex TagPattern = new(@"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,63}\z", RegexOptions.CultureInvariant);
 
     private readonly ConcurrentDictionary<string, string[]> _tags = new();
 

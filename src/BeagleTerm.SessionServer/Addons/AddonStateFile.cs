@@ -42,12 +42,20 @@ internal sealed class AddonStateFile(string? path)
 
     private const int MaxBytes = 1024 * 1024;
 
+    /// <summary>There was a file, and it could not be read: what already ran once is not known.</summary>
+    public bool Unread { get; private set; }
+
     public Dictionary<string, AddonRecord> Load()
     {
         if (path is null) return New();
         try
         {
-            if (!File.Exists(path) || AddonConfigFile.ReadBounded(path, MaxBytes) is not { } text) return New();
+            if (!File.Exists(path)) return New();
+            if (AddonConfigFile.ReadBounded(path, MaxBytes) is not { } text)
+            {
+                Unread = true;
+                return New();
+            }
             var records = New();
             foreach (var (name, record) in JsonSerializer.Deserialize<Dictionary<string, AddonRecord>>(text, Json) ?? [])
                 if (record is not null) records[name] = record;
@@ -55,6 +63,7 @@ internal sealed class AddonStateFile(string? path)
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
+            Unread = true;
             ServerLog.Log($"addons: {path} not read ({ex.GetType().Name}); starting without the last states");
             return New();
         }
@@ -63,19 +72,22 @@ internal sealed class AddonStateFile(string? path)
     /// <summary>By name whatever its case, as the add-ons are.</summary>
     private static Dictionary<string, AddonRecord> New() => new(StringComparer.OrdinalIgnoreCase);
 
-    public void Save(IReadOnlyDictionary<string, AddonRecord> records)
+    /// <summary>False when the records are not on disk.</summary>
+    public bool Save(IReadOnlyDictionary<string, AddonRecord> records)
     {
-        if (path is null) return;
+        if (path is null) return true;
         try
         {
             if (Path.GetDirectoryName(path) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
             var text = JsonSerializer.Serialize(records.Take(SupervisedKind.Service.Max * 2).ToDictionary(), Json);
-            if (text.Length > MaxBytes) { ServerLog.Log("addons: state not saved: larger than its bound"); return; }
+            if (text.Length > MaxBytes) { ServerLog.Log("addons: state not saved: larger than its bound"); return false; }
             BeagleTerm.Utilities.AtomicFile.WriteAllTextAsync(path, text).GetAwaiter().GetResult();
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             ServerLog.Log($"addons: state not saved ({ex.GetType().Name})");
+            return false;
         }
     }
 }
