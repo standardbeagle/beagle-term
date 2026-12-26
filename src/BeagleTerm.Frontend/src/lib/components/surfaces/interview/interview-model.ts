@@ -776,6 +776,8 @@ export function closingField(questions: readonly InterviewQuestion[]): Interview
 export interface RoundProgress {
   /** Of the required questions, how many are answered. An optional one is never something left to do. */
   answered: number;
+  /** Of those, how many are only the asker's recommendation, chosen beforehand and not touched. They are sent as they stand. */
+  preselected: number;
   total: number;
   /** Every required one is answered: the main button sends. */
   complete: boolean;
@@ -785,6 +787,7 @@ export interface RoundProgress {
 
 export function progress(questions: readonly InterviewQuestion[], drafts: Record<string, Draft>): RoundProgress {
   let answered = 0;
+  let preselected = 0;
   let total = 0;
   let own = 0;
   let ownRequired = 0;
@@ -795,9 +798,19 @@ export function progress(questions: readonly InterviewQuestion[], drafts: Record
     if (isOptional(q)) continue;
     total++;
     if (isAnswered(q, d)) answered++;
+    if (isAnswered(q, d) && !mine && hasRecommendation(q)) preselected++;
     if (mine) ownRequired++;
   }
-  return { answered, total, complete: answered === total, partial: own > 0 && ownRequired < total };
+  return { answered, preselected, total, complete: answered === total, partial: own > 0 && ownRequired < total };
+}
+
+/** The round's count in words: what the user answered, apart from what only stands recommended. Send works either way. */
+export function progressText(p: Pick<RoundProgress, 'answered' | 'preselected' | 'total'>): string {
+  if (!p.total) return 'Nothing here is required';
+  const chosen = `${p.preselected} recommended answer${p.preselected === 1 ? '' : 's'} chosen`;
+  const own = p.answered - p.preselected;
+  if (!p.preselected) return `${own} of ${p.total} answered`;
+  return p.preselected === p.total ? chosen : `${own} of ${p.total} answered, ${chosen}`;
 }
 
 /** The summary's edits: each line the user changed, from what the agent wrote to what they wrote. */

@@ -292,14 +292,14 @@
 
   /**
    * Interviews this process asked: a docked agent's questions are answered from here too. The button
-   * opens the window's interview popup; it sits in the card's own row, never in the miniature (which
+   * opens the interview in the window's panel; it sits in the card's own row, never in the miniature (which
    * is pointer-events:none).
    */
   const interviews = $derived(
     surfaces.forProcess(process.id, undefined, process.daemonProcessId, { includeAnswered: true })
       .filter((s) => interviewIsLive(s) && surfaceRoute(s) !== 'post')
   );
-  /** What this process asks the user, as posts: a marker that opens the post column (never the post here). */
+  /** What this process asks the user, as posts: a marker that opens the panel (never the post here). */
   const asksPosts = $derived(askingPostsOf(posts.all, [process.daemonProcessId]).length > 0);
 
   function onFocusIn(e: FocusEvent) {

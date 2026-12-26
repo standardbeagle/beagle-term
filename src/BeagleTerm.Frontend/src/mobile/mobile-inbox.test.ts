@@ -677,6 +677,42 @@ describe('mobile inbox, several hosts (W3-contract.md §3.3)', () => {
     store.stop();
   });
 
+  it('does not call an answer to a program’s own question unsent when it was tried and got no reply', async () => {
+    let failure = new RpcError('timeout', 'post:answer', 'c', 'timed out');
+    let meanwhile = () => {};
+    const t = fakeTransport({
+      'hosts:list': () => ok({ hosts: [host('online')] }),
+      'post:list': (p) => ok({ posts: p.sessionManagerId === BOX ? [askPost({ id: 'n-box' })] : [] }),
+      'post:answer': () => { meanwhile(); return { ok: false, error: failure }; }
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    await settle();
+    const round = { ...store.postOf('n-box')!, round: {} as never };
+    t.sent.length = 0;
+    expect(await store.answer(round, { answers: {} })).toMatch(/has not confirmed it, so it may or may not have arrived$/);
+    expect(t.sent.map((s) => s.method)).toEqual(['post:answer']);
+    // Only a part of it was tried, an upload: the answer itself has not been sent.
+    expect(await store.answer(round, { actionId: 'media', values: {}, partial: true })).toMatch(/^Not sent: .* did not reply\. Send it again$/);
+    expect(t.sent.map((s) => s.method)).toEqual(['post:answer', 'post:answer']);
+    // One that can be kept, but was not, and one of this computer.
+    t.sent.length = 0;
+    const plain = store.postOf('n-box')!;
+    expect(await store.answer(plain, { actionId: 'approve' })).toMatch(/has not confirmed it, so it may or may not have arrived$/);
+    expect(t.sent.map((s) => s.method)).toEqual(['post:answer', 'delivery:give']);
+    expect(await store.answer({ ...plain, hostKey: 'local' }, { actionId: 'approve' })).toMatch(/has not confirmed it, so it may or may not have arrived$/);
+    // The phone's own link dropped: after the answer went, and while it was still held here.
+    failure = new RpcError('disconnected', 'post:answer', 'c', 'dropped');
+    expect(await store.answer(plain, { actionId: 'approve' })).toMatch(/has not confirmed it, so it may or may not have arrived$/);
+    failure = new RpcError('timeout', 'post:answer', 'c', 'it never went', { code: 'link-down' });
+    expect(await store.answer(plain, { actionId: 'approve' })).toBe('it never went');
+    // Its host went away in that time too: nothing was tried, so why it could not be kept is what is said.
+    meanwhile = () => t.emit('hosts:changed', { hosts: [host('offline', 'not-running')] });
+    expect(await store.answer(plain, { actionId: 'approve' })).toBe('no handler for delivery:give');
+    store.stop();
+  });
+
   it('never lists a host that is offline from the start, and words each reason', async () => {
     const t = twoHosts(host('offline', 'sign-in'));
     const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
@@ -744,7 +780,7 @@ describe('clearing the inbox from the phone', () => {
   });
 
   it('a notice that only informed is deleted locally once dismissed (post:removed confirms it)', async () => {
-    const notice = { id: 'n-act', projectKey: 'repo:demo', projectName: 'demo', kind: 'action', title: 'Sign in', state: 'open',
+    const notice = { id: 'n-act', projectKey: 'repo:demo', projectName: 'demo', kind: 'action', demand: 'decide', title: 'Sign in', state: 'open',
       createdAt: new Date(NOW - 1000).toISOString(), updatedAt: new Date(NOW - 1000).toISOString(), from: { processId: 'p-1' } };
     const t = fakeTransport({
       'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [notice] }),
@@ -897,10 +933,10 @@ describe('clearing the inbox from the phone', () => {
       t.emit('process:activity', { processId, sessionManagerId: 'sm-1', state: 'needs-input', evidence, attention: { ask, cleared: false, ignored: false } });
     report('p-a', 'Waiting for your answer: Ship it?', 5);
     report('p-b', 'Overwrite it?', 7);
-    expect(store.inbox.needs.map((r) => r.key).sort()).toEqual(['post:n-a', 'post:n-b']);
-    expect(await store.clearAll(store.inbox.needs)).toBeNull();
+    // The other terminal asks something its question did not say: a row of its own, as in the window.
+    expect(store.inbox.needs.map((r) => r.key).sort()).toEqual(['post:n-a', 'post:n-b', 'term:p-b']);
+    expect(await store.clearAll(store.inbox.needs.filter((r) => r.kind === 'post'))).toBeNull();
     expect(t.sent.filter((s) => s.method === 'process:set-attention').map((s) => s.payload)).toEqual([{ processId: 'p-a', clear: 5, sessionManagerId: 'sm-1' }]);
-    // The other terminal asks something the cleared question did not say.
     expect(store.inbox.needs.map((r) => r.key)).toContain('term:p-b');
     expect(t.sent.some((s) => s.method === 'post:dismiss')).toBe(false);
     store.stop();

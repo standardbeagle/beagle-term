@@ -376,6 +376,9 @@ internal static class DispatchOrdering
         Add(Unordered, "status.set", "status.clear", "status.list", "status.configure", "status.run");
         // UI actions (docs/features/ui-actions.md): no stream of their own; action.get waits on a run and must hold no chain.
         Add(Unordered, "action.register", "action.remove", "action.list", "action.run", "action.get", "action.result");
+        // A page's parts come in order from the one program that sends it: a chain per upload. A read owns no stream.
+        Add((r, _) => Scoped("page-upload", r.GetStringParam("page")), "page.part");
+        Add(Unordered, "page.begin", "page.read");
         Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.ack", "surface.archiveList", "surface.archiveGet");
         // project.*: the registry locks for itself; an identify reads files through the shared cache. No stream.
         Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");

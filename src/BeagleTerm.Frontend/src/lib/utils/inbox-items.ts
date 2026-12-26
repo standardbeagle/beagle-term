@@ -40,7 +40,8 @@ export type InboxItem =
   | { kind: 'return'; key: string; interruptionId: string; reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere'; /** The terminal another window holds. */ daemonProcessId?: string }
   | { kind: 'notice'; key: string; notice: InboxNoticeKind; hostKey: string | null; hostKeys?: string[]; interruptionIds?: string[] }
   | { kind: 'outcome'; key: string; daemonProcessId: string; outcome: 'finished' | 'asked'; node: RailNode }
-  | { kind: 'surface'; key: string; ownerProcessId: string; surfaceId: string }
+  /** A panel its program waits on; `notice` is the post it is, on a host that keeps posts. */
+  | { kind: 'surface'; key: string; ownerProcessId: string; surfaceId: string; notice?: { windowKey: string; noticeId: string } }
   /** A notice an agent posted, unread or still asking, to a project's queue (`posts.svelte.ts`). */
   | { kind: 'project-notice'; key: string; noticeId: string; windowKey: string; action: boolean }
   /** What only its daemon lists: a question in a plan, an outage, a terminal on a desktop that is not open here (inbox-needs.ts). */
@@ -56,7 +57,7 @@ export type InboxAct =
   | { act: 'show-terminal'; daemonProcessId: string }
   /** A review panel: bring its terminal forward (when it is on a desktop) and its card into view. */
   | { act: 'open-review'; ref: ActivateRef | null; ownerProcessId: string; surfaceId: string }
-  /** An interview's questions: open the interview popup over the window, wherever its terminal is. */
+  /** An interview's questions: open them in the window's panel, wherever its terminal is. */
   | { act: 'answer-interview'; ownerProcessId: string; surfaceId: string }
   | { act: 'answer-in-chat'; ref: ActivateRef }
   | { act: 'show-dialog'; requestId: string }
@@ -250,8 +251,10 @@ export interface InboxReview {
   /** Its terminal, to bring forward; null when no open desktop shows it. */
   ref: ActivateRef | null;
   since: number;
-  /** An interview (`beagle-interview/1`): answered in the popup, so its button is Answer. */
+  /** An interview (`beagle-interview/1`): answered in the panel, so its button is Answer. */
   interview?: boolean;
+  /** The post it is, on a host that keeps posts: what its X puts away, on every device. */
+  notice?: { windowKey: string; noticeId: string };
 }
 
 /** A notice in a project's queue that is unread or still asks something, as the Inbox lists it. */
@@ -657,7 +660,7 @@ export function buildInbox(src: InboxSources): InboxLists {
     const open: InboxAct = { act: 'open-review', ref: r.ref, ownerProcessId: r.ownerProcessId, surfaceId: r.surfaceId };
     needs.push({
       key,
-      item: { kind: 'surface', key, ownerProcessId: r.ownerProcessId, surfaceId: r.surfaceId },
+      item: { kind: 'surface', key, ownerProcessId: r.ownerProcessId, surfaceId: r.surfaceId, ...(r.notice ? { notice: r.notice } : {}) },
       // Something asks the user and nothing else moves until they answer. It was listed under To review, where
       // nothing counts it and Ctrl+Alt+J does not go.
       section: 'needs',
@@ -667,7 +670,8 @@ export function buildInbox(src: InboxSources): InboxLists {
       where: [...(r.desktopName ? [r.desktopName] : []), ...(r.project ? [r.project] : [])],
       since: r.since,
       act: r.interview ? { act: 'answer-interview', ownerProcessId: r.ownerProcessId, surfaceId: r.surfaceId } : open,
-      open
+      open,
+      ...(r.notice ? { clear: { act: 'read-notice', ...r.notice } as InboxAct } : {})
     });
   }
 

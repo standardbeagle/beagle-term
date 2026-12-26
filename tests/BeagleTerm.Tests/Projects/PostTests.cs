@@ -730,6 +730,28 @@ public sealed class PostTests : IDisposable
         Assert.True(await ClearedAsync(rig, id));
     }
 
+    /// <summary>The one word the Inbox, the status bar, the panel and the phone list and count by.</summary>
+    [Fact]
+    public void Needs_you_is_what_asks_for_an_answer_or_an_act_until_it_is_dealt_with()
+    {
+        var store = new PostStore(null, _time) { IsLive = _ => true };
+        Post Add(string kind, PostAsk? ask, string? demand = null, string from = Agent) => store.Add(new Post("", "folder:/w/app", "app", kind, "info", null, null,
+            "One", null, null, [], new PostFrom(from, "claude", "claude"), default, default, null, null, Ask: ask) { Demand = demand }).Item1;
+        bool Needs(Post p) => store.NeedsYou(store.Get(p.Id)!);
+        var choice = new PostAsk([new PostOption("a", "A", null)], [], false, false);
+
+        // By what it asks, not by the kind it was posted as. Wanting something done is not asking.
+        var question = Add("update", choice);
+        var act = Add("action", null, "decide");
+        Assert.True(Needs(question) && Needs(act));
+        Assert.False(Needs(Add("update", null)) || Needs(Add("action", null)) || Needs(Add("action", null, "outcome")));
+
+        store.MarkRead([question.Id, act.Id], null);
+        Assert.True(Needs(question) && Needs(act));
+        store.MarkRead([question.Id, act.Id], null, clear: true);
+        Assert.False(Needs(question) || Needs(act));
+    }
+
     /// <summary>What a call to act asks, and what only informs: the first stays until it is pressed, the second goes when it is read.</summary>
     [Fact]
     public async Task Reading_takes_off_what_only_informs_and_not_a_call_to_act()

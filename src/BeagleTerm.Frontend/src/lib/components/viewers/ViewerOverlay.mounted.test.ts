@@ -45,6 +45,7 @@ vi.mock('$lib/stores/viewer-host-lookup', () => ({
 
 import ViewerOverlay from './ViewerOverlay.svelte';
 import TreeViewer from './TreeViewer.svelte';
+import { shownIn } from '../../../test-setup/program-page';
 import { HANG_MS } from '../../../test-setup/test-timeouts';
 
 let host: HTMLElement;
@@ -131,7 +132,11 @@ describe('ViewerOverlay (mounted)', () => {
     await settle();
     const { correlationId } = sentRequest('view:open');
     deliver('view:info', { path: '/srv/page.html', exists: true, viewerType: 'text', mimeType: 'text/html', correlationId });
-    await settle();
+    // It needs a file beside it, and nothing here can serve that.
+    await vi.waitFor(() => expect(sentRequest('view:readFile')).toBeTruthy(), { timeout: HANG_MS });
+    const content = '<!doctype html><img src="shot.png">';
+    deliver('view:fileContent', { path: '/srv/page.html', content, truncated: false, totalSize: content.length, correlationId: sentRequest('view:readFile').correlationId });
+    await vi.waitFor(() => expect(el.querySelector('iframe')).not.toBeNull(), { timeout: HANG_MS });
 
     const frame = el.querySelector('iframe')!;
     expect(frame.getAttribute('sandbox')).toBe('');
@@ -139,7 +144,24 @@ describe('ViewerOverlay (mounted)', () => {
     expect(onCacheChange).toHaveBeenCalledTimes(1);
   });
 
-  it('opens an html page as a served page in a browser panel, and gives way to it', async () => {
+  it('draws a page with everything in it here: no server, no address', async () => {
+    const onServeHtml = vi.fn(async () => ({ ok: true as const }));
+    const el = mountIn(ViewerOverlay as never, {
+      filePath: '/srv/report.html', sessionId: 'owner-sm', cache: null, onCacheChange, onClose, onServeHtml
+    });
+    await settle();
+    deliver('view:info', { path: '/srv/report.html', exists: true, viewerType: 'text', mimeType: 'text/html', correlationId: sentRequest('view:open').correlationId });
+    await vi.waitFor(() => expect(sentRequest('view:readFile')).toBeTruthy(), { timeout: HANG_MS });
+    const content = '<!doctype html><title>Report</title><style>h1{color:teal}</style><h1>Slim</h1>';
+    deliver('view:fileContent', { path: '/srv/report.html', content, truncated: false, totalSize: content.length, correlationId: sentRequest('view:readFile').correlationId });
+
+    await vi.waitFor(() => expect(shownIn(el.querySelector('[data-testid="page-reader"] iframe'))).toContain('<h1>Slim</h1>'), { timeout: HANG_MS });
+    expect(el.querySelector('iframe')!.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(onServeHtml).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('opens an html page that loads other files as a served page in a browser panel, and gives way to it', async () => {
     const onServeHtml = vi.fn(async () => ({ ok: true as const }));
     mountIn(ViewerOverlay as never, {
       filePath: '/srv/gallery/index.html', sessionId: 'owner-sm', cache: null, onCacheChange, onClose, onServeHtml

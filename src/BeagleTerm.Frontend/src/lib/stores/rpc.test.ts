@@ -370,6 +370,21 @@ describe('transport loss', () => {
     expect(mockDiscardQueued).toHaveBeenCalledWith(id);
   });
 
+  it('says of a request that was still queued that it never went, at the drop and at the deadline', async () => {
+    const failure = async (end: () => void) => {
+      const pending = tryRequest('demo:a', {});
+      end();
+      return ((await pending) as { error: RpcError }).error;
+    };
+    const silence = () => { vi.advanceTimersByTime(DEFAULT_RPC_TIMEOUT_MS + 1); };
+    for (const [end, code] of [[drop, 'disconnected'], [silence, 'timeout']] as const) {
+      mockDiscardQueued.mockReturnValueOnce(true);
+      expect(await failure(end)).toMatchObject({ code, payload: { code: 'link-down' } });
+      mockDiscardQueued.mockReturnValueOnce(false);
+      expect((await failure(end)).payload).toBeUndefined();
+    }
+  });
+
   it('withdraws a timed-out request from the queue too, but not a successful one', async () => {
     const slow = tryRequest('demo:slow', {});
     const slowId = lastCorrelationId('demo:slow');
