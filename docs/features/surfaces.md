@@ -452,7 +452,7 @@ The window shows "not saved" for it rather than losing it silently.
   `one-panel`). Questions, interviews, cards and pages of every terminal and host are one list, the chosen one is
   below it, and there is one way to answer. A question that arrives opens the panel by itself and does nothing else:
   the keyboard stays where it is, and an item that is open stays on screen. × closes it in one press and answers
-  nothing; a tab on the window's edge then says how many wait. Pop out puts the same panel over the window, to be
+  nothing; the count in the status bar says how many wait, and a press on it (or on ≡ beside it) opens the panel. Pop out puts the same panel over the window, to be
   moved and resized by pointer, touch or arrow keys; it remembers its place and always fits inside the window
   (`utils/floating-rect.ts`). A surface posted with `placement: "overlay"` is shown in the panel too.
 
@@ -468,8 +468,8 @@ The window shows "not saved" for it rather than losing it silently.
   Inbox carry a button (`InterviewChip`: "Questions · round 2 · 3 to answer" in the needs-you accent, "Sent — waiting
   for the agent", "the agent is working", "summary to confirm"), and each opens it in the panel with the keyboard;
   closing gives the keyboard back to the button. Drafts stay. On a host from before posts the surface itself is the
-  item (`SurfaceCard bare`), with its own Dismiss (`surface:dismiss`); it opens no panel by itself, and the edge tab
-  counts it. An answer that only stands because it was recommended is counted as "recommended answer chosen", not
+  item (`SurfaceCard bare`), with its own Dismiss (`surface:dismiss`); it opens no panel by itself, and the status
+  bar counts it. An answer that only stands because it was recommended is counted as "recommended answer chosen", not
   as answered; Send works either way.
   An option `preview` is the one piece of agent HTML it draws: in a frame sandboxed without
   `allow-scripts` and a CSP allowing inline style and `data:` images only — never a shadow root in

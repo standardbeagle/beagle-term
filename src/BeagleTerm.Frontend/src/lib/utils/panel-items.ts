@@ -93,8 +93,8 @@ export function panelItems(asking: readonly QuestionItem[], posts: readonly Post
 
 /**
  * The questions that arrived since the last look, of hosts this window had already heard: they open the panel. What a host holds when
- * it is first heard was waiting before, and only counts on the edge. One that comes back by itself after a snooze arrives again; one the
- * user woke has been seen.
+ * it is first heard was waiting before, and only counts in the status bar. One that comes back by itself after a snooze arrives again;
+ * one the user woke has been seen.
  */
 export function createArrivals() {
   const seen = new Set<string>();

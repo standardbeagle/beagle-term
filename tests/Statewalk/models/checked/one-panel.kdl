@@ -3,11 +3,11 @@
 // over the window, or closed.
 //
 // Something new opens the panel by itself, except where it would be a sheet over the terminal in use, and that is all it does: the keyboard stays where the user has it, and an item the
-// user has open stays on screen; the new one is in the list. A panel the user closed leaves a tab on the window's edge with the number
-// of what waits, until nothing does. × closes in one press, side or popped out, and answers nothing: what was typed is there when the
+// user has open stays on screen; the new one is in the list. While something waits, panel open or closed, the status
+// bar says how many, and a press there opens a closed panel (QuestionsPill). × closes in one press, side or popped out, and answers nothing: what was typed is there when the
 // item is opened again. Popping out and putting back move the same panel; nothing is loaded or lost.
 //
-// `n` is an item that arrives, `o` one the user has open and may be writing in, `t` the tab on the edge, `k` the keyboard.
+// `n` is an item that arrives, `o` one the user has open and may be writing in, `t` the count in the status bar, `k` the keyboard.
 //
 // Safety: what waits is always to be seen (`waiting-is-visible`), the keyboard is in the panel only because the user went there
 // (`keyboard-is-the-users`), and neither an arrival nor closing takes away what the user is writing (`writing-stays`).
@@ -24,10 +24,9 @@ machine "Panel" {
     state "Floating" terminal=#true observe="popped out over the window"
     instance "p"
 
-    action "opens" description="the user opens the panel: its tab, the status bar, a terminal that asks, the Inbox" {
+    action "opens" description="the user opens the panel: the count in the status bar, a terminal that asks, the Inbox" {
         move from="Closed" to="Docked"
         roles "user"
-        effect instance="t" from="Number" to="Off"
         effect instance="k" from="Elsewhere" to="InPanel"
     }
     action "popsOut" description="Pop out: the same panel, over the window" {
@@ -38,12 +37,11 @@ machine "Panel" {
         move from="Floating" to="Docked"
         roles "user"
     }
-    action "closesWhileSomethingWaits" description="× or Esc in one press: nothing is answered, and the edge says how many wait" {
+    action "closesWhileSomethingWaits" description="× or Esc in one press: nothing is answered, and the status bar says how many wait" {
         move from="Docked" to="Closed"
         move from="Floating" to="Closed"
         roles "user"
         requires "n is Waiting or not (o is Settled)" bound=#true
-        effect instance="t" from="Off" to="Number"
         effect instance="k" from="InPanel" to="Elsewhere"
     }
     action "closesWithNothingLeft" description="× or Esc, or by itself after the last item" {
@@ -66,9 +64,9 @@ machine "Arriving" {
         roles "user"
         requires "p is Closed" bound=#true
         effect instance="p" from="Closed" to="Docked"
-        effect instance="t" from="Number" to="Off"
+        effect instance="t" from="Off" to="Number"
     }
-    action "arrivesUnderNoSheet" environment=#true description="something new in a narrow window, where the panel would cover the terminal: it stays closed, and the edge says how many wait" {
+    action "arrivesUnderNoSheet" environment=#true description="something new in a narrow window, where the panel would cover the terminal: it stays closed, and the status bar says how many wait" {
         move from="NotYet" to="Waiting"
         roles "user"
         requires "p is Closed" bound=#true
@@ -78,11 +76,19 @@ machine "Arriving" {
         move from="NotYet" to="Waiting"
         roles "user"
         requires "not (p is Closed)" bound=#true
+        effect instance="t" from="Off" to="Number"
     }
-    action "settledHere" description="the user chooses it in the list and deals with it" {
+    action "settledHere" description="the user chooses it in the list and deals with it, and the other one still waits" {
         move from="Waiting" to="Done"
         roles "user"
-        requires "not (p is Closed)" bound=#true
+        requires "not (p is Closed) and not (o is Settled)" bound=#true
+        effect instance="k" from="Elsewhere" to="InPanel"
+    }
+    action "settledHereLeavingNothing" description="the user chooses it in the list and deals with it: nothing else waits" {
+        move from="Waiting" to="Done"
+        roles "user"
+        requires "not (p is Closed) and o is Settled" bound=#true
+        effect instance="t" from="Number" to="Off"
         effect instance="k" from="Elsewhere" to="InPanel"
     }
     action "settledElsewhereLeavingNothing" environment=#true description="answered on the phone or withdrawn: nothing else waits" {
@@ -109,6 +115,7 @@ machine "OnScreen" {
         move from="Settled" to="Shown"
         roles "user"
         requires "not (p is Closed)" bound=#true
+        effect instance="t" from="Off" to="Number"
         effect instance="k" from="Elsewhere" to="InPanel"
     }
     action "isWrittenIn" description="the user chooses an option or types" {
@@ -117,17 +124,24 @@ machine "OnScreen" {
         requires "not (p is Closed)" bound=#true
         effect instance="k" from="Elsewhere" to="InPanel"
     }
-    action "isSent" description="the user sends the answer" {
+    action "isSent" description="the user sends the answer, and the new one still waits" {
         move from="Shown" to="Settled"
         move from="Written" to="Settled"
         roles "user"
-        requires "not (p is Closed)" bound=#true
+        requires "not (p is Closed) and n is Waiting" bound=#true
+    }
+    action "isSentLeavingNothing" description="the user sends the answer: nothing else waits" {
+        move from="Shown" to="Settled"
+        move from="Written" to="Settled"
+        roles "user"
+        requires "not (p is Closed) and not (n is Waiting)" bound=#true
+        effect instance="t" from="Number" to="Off"
     }
 }
 
-machine "EdgeTab" {
-    state "Off" initial=#true terminal=#true observe="no tab"
-    state "Number" terminal=#true observe="a tab on the window's edge with how many wait"
+machine "Count" {
+    state "Off" initial=#true terminal=#true observe="no count"
+    state "Number" terminal=#true observe="the status bar says how many wait"
     instance "t"
 }
 
@@ -143,13 +157,13 @@ machine "Keyboard" {
     }
 }
 
-invariant "waiting-is-visible" "(p is Closed and (n is Waiting or not (o is Settled))) => t is Number"
-invariant "no-tab-for-nothing" "t is Number => (p is Closed and (n is Waiting or not (o is Settled)))"
+invariant "waiting-is-visible" "(n is Waiting or not (o is Settled)) => t is Number"
+invariant "no-count-for-nothing" "t is Number => (n is Waiting or not (o is Settled))"
 invariant "keyboard-is-the-users" "not (k is Taken)"
 invariant "writing-stays" "not (o is Lost)"
 
-variant "no-tab" expect="waiting-is-visible" description="the panel without its tab: closed, nothing shows that something waits" {
-    remove "Panel.closesWhileSomethingWaits" "effect" instance="t" from="Off"
+variant "no-count" expect="waiting-is-visible" description="the panel without its count: what arrives in a narrow window shows nowhere" {
+    remove "Arriving.arrivesUnderNoSheet" "effect" instance="t" from="Off"
 }
 
 variant "swaps" expect="writing-stays" description="the panel when an arrival takes the place of what is on screen and its text with it" {
