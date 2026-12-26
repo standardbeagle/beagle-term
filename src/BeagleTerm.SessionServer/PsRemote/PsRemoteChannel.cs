@@ -1,4 +1,5 @@
 using System.Management.Automation;
+using System.Management.Automation.Remoting;
 using System.Management.Automation.Runspaces;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Remoting;
