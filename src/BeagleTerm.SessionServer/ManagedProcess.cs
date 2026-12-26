@@ -2566,7 +2566,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private readonly Dictionary<string, long> _answeredBy = new(StringComparer.Ordinal);
     private long _asks, _answered;
 
-    private void ObserveKeys(ReadOnlySpan<byte> bytes, bool fromUser, string? typist)
+    /// <param name="asked">Whether a question was in force before they were written; its program may have read them since.</param>
+    private void ObserveKeys(ReadOnlySpan<byte> bytes, bool fromUser, string? typist, bool asked)
     {
         lock (_answeredBy)
         {
@@ -2574,11 +2575,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (fromUser) Draft.ObserveUser(bytes);
             else Draft.ObserveOther(bytes);
             var answers = Draft.AnswerSeq - before;
+            var own = typist is null ? 0 : _answeredBy.GetValueOrDefault(typist);
+            // Nothing was asked, and it was not they who ended the last question: these are for the program that goes on.
+            var towards = asked || _handedState == ActivityClassifier.NeedsInput || (own > 0 && own == _answered);
             _answered += answers;
-            if (typist is null || answers == 0) return;
+            if (typist is null || answers == 0 || !towards) return;
             // Forgotten, a block's own keys count as another's: it is asked, and nothing goes astray.
             if (_answeredBy.Count >= TypedKeys.MaxTypists && !_answeredBy.ContainsKey(typist)) _answeredBy.Clear();
-            _answeredBy[typist] = _answeredBy.GetValueOrDefault(typist) + answers;
+            _answeredBy[typist] = own + answers;
         }
     }
 
@@ -2626,6 +2630,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (!named) _pump.NoteTyped(bytes);
         // What was in force before the key: a question the program asks in reply to it is a new one, and stays.
         var (reported, records) = ReportedNow();
+        var asked = HandedState == ActivityClassifier.NeedsInput;
         var at = StatusClock.GetUtcNow().UtcDateTime;
         if (WriteBytes(bytes, out var written, typist, refuse) is { } refused) return refused;
         // A key a stopped program never got answered nothing and cleared no line. Pressing it was still an act.
@@ -2644,13 +2649,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var (answers, interrupts) = (Draft.AnswerSeq, Draft.InterruptSeq);
         if (!fromUser)
         {
-            ObserveKeys(bytes, fromUser: false, typist);
+            ObserveKeys(bytes, fromUser: false, typist, asked);
             if (Draft.InterruptSeq != interrupts) _pump.StopWaitingForBacklog();
             SettleReported(reported, records, Draft.AnswerSeq != answers, waits ? at : null);
             return partly;
         }
         var before = Draft.UserInputSeq;
-        ObserveKeys(bytes, fromUser: true, typist);
+        ObserveKeys(bytes, fromUser: true, typist, asked);
         if (Draft.InterruptSeq != interrupts) _pump.StopWaitingForBacklog();
         SettleReported(reported, records, Draft.AnswerSeq != answers, waits ? at : null);
         if (Draft.UserInputSeq == before || UserTyped is not { } typed) return partly;

@@ -11,7 +11,8 @@
 // A window whose link was away when the question began was last told "nothing is asked". Told the same once more, when the
 // question is over, it must still ask: what it was told before the link went away counts no more.
 // The variants without it: `held` (the window is told and does not ask for the place, as before), `missed` (it takes that word
-// for one it knows already) and `astray` (the session server types what waited wherever the program is by then).
+// for one it knows already), `astray` (the session server types what waited wherever the program is by then) and `counted`
+// (the session server takes the line's own first key for an answer to the question that is over, and what waits behind it for lost).
 //
 // What becomes of keys while a link is away, and another program in front, are typing-queue.kdl.
 // Check and TLC only: typing-queues.test.ts drives the window's own code through these steps.
@@ -152,6 +153,17 @@ variant "missed" expect="not-held-for-nothing" description="after a link that wa
             move from="NotTyped" to="HeldForNothing"
             roles "user"
             requires "word is TakenForKnown and question is Over" bound=#true
+        }
+    }
+}
+
+variant "counted" expect="not-held-for-nothing" description="the first key of the line counts as an answer to the question that is over, and changes the place" {
+    remove "Line.arrives"
+    add "Line" {
+        action "missesItsPlace" environment=#true description="nothing is asked, but the line's own first key changed the place: the rest of it is refused" {
+            move from="ForOver" to="HeldForNothing"
+            roles "host"
+            requires "question is Over" bound=#true
         }
     }
 }
