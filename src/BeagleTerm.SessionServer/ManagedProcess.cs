@@ -549,9 +549,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (over && _asks == before && _handedState == ActivityClassifier.NeedsInput && !HasStatedAskLocked()) AnotherPlaceLocked();
     }
 
-    /// <summary>Whether the program, or its agent's hook, has stated the question in force, and nothing else since. Under <c>_activityLock</c>.</summary>
+    /// <summary>Whether the program, or its agent's hook, has stated the question in force: it said nothing else since, and no key has answered it. Under <c>_activityLock</c>.</summary>
     private bool HasStatedAskLocked() =>
-        (_lastAsk is not null && _lifecycle is { State: ActivityClassifier.NeedsInput })
+        (_lastAsk is not null && _lifecycle is { State: ActivityClassifier.NeedsInput } said && AnswersReadLocked <= said.AnswerMark)
         || SpokenLocked(_pump.LastOutputAt, settle: false).Verdict?.State == ActivityClassifier.NeedsInput;
 
     /// <summary>Under <c>_activityLock</c> and <c>_answeredBy</c>.</summary>
