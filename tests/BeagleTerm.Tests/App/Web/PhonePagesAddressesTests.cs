@@ -54,7 +54,7 @@ public sealed class PhonePagesAddressesTests : IDisposable
             answer = (0, _notConnected ? """{"BackendState":"Starting"}""" : $$$"""{"BackendState":"Running","Self":{"DNSName":"{{{_name}}}."}}""");
         else if (args is ["serve", "--bg", var share, Pages] && PortOf(share) is { } on)
         {
-            Assert.False(_shared.ContainsKey(on), $"{on} is shared already");
+            Assert.Equal(Pages, _shared.GetValueOrDefault(on, Pages));   // never replaces another one
             if (_serveFails.Contains(on)) answer = (1, "");
             else _shared[on] = Pages;
             Changed($"share {on}");
@@ -309,6 +309,20 @@ public sealed class PhonePagesAddressesTests : IDisposable
         Assert.Null(await _switch.TurnOffAsync(default));
         Assert.Equal([(8444, Another), (8446, Another)], Shares);
         Assert.Null(_host!.PagesPort);
+    }
+
+    [Fact]
+    public async Task ARecordOfAnotherName_DoesNotStandForTheShareOfThisOne()
+    {
+        await AllOnAsync();
+        new PhonePagesChoice("box.other.ts.net:8444", Port, Shared: true).Write(Choice);
+        _shared.Remove(8444);
+        // Ours from before is there under this name, and not on record.
+        await StateIsAsync("on", [8445, 8446, 8447], [8444]);
+        Assert.Null(await _switch.TurnOnAsync(Dns, default));
+        Assert.Equal(["share 8444"], _changes);
+        Assert.Equal($"{Dns}:8444", PhonePagesChoice.Read(Choice)!.Host);
+        await StateIsAsync("on", [8444, 8445, 8446, 8447], []);
     }
 
     [Fact]

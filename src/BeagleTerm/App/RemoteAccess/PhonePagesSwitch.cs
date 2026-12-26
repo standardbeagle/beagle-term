@@ -241,7 +241,7 @@ internal sealed class PhonePagesSwitch
             new PhonePagesChoice(address, port).Write(_choicePath);
             return null;
         }
-        if (share == TailscaleShare.Ours && PhonePagesChoice.Read(_choicePath) is { Shared: true }) return null;
+        if (share == TailscaleShare.Ours && IsOnRecord(address, TailscaleCli.PagesPort, port)) return null;
         // On record before it is there: a share nobody knows to be ours would stay for good. One made by hand is made again by this click.
         new PhonePagesChoice(address, port, Shared: true).Write(_choicePath);
         await _tailscale.ServeAsync(TailscaleCli.PagesPort, port, ct).ConfigureAwait(false);
@@ -262,12 +262,13 @@ internal sealed class PhonePagesSwitch
             new PhonePagesChoice(address, port).Write(_choicePath);
             return null;
         }
-        if (served && (await StateAsync(dnsName, ct).ConfigureAwait(false)).Name == "on")
+        var now = served ? (await StateAsync(dnsName, ct).ConfigureAwait(false)).Name : null;
+        if (now is "on" or "unknown")
         {
             // This press was for one address more.
             SetAside(elsewhere);
             new PhonePagesChoice(address, port).Write(_choicePath);
-            return NotAdded(TailscaleCli.PagesPort);
+            return now == "on" ? NotAdded(TailscaleCli.PagesPort) : Unsaid;
         }
         return NotServed + await EndPagesAsync(ct, elsewhere).ConfigureAwait(false);
     }
@@ -319,7 +320,7 @@ internal sealed class PhonePagesSwitch
             if (share == TailscaleShare.Taken)
             {
                 // Something else came in between, and ours may be a part of it.
-                (elsewhere ?? new PhonePagesChoice(address, port)).Write(path);
+                new PhonePagesChoice(address, port).Write(path);
                 continue;
             }
             if (elsewhere is not null) elsewhere.Write(path);
@@ -470,7 +471,8 @@ internal sealed class PhonePagesSwitch
     /// <param name="servedPort">The port the web host has for its pages; null when it has none. Shares that lead there stay.</param>
     internal static async Task TakeBackAsync(TailscaleCli tailscale, string choicePath, TimeProvider time, CancellationToken ct, int? servedPort = null)
     {
-        // A choice made later is the click's of a user who turns the pages on now, and this web host is about to end.
+        // Marked closed on the first look only: a choice made later is the click's of a user who turns the pages on now, and this web
+        // host is about to end.
         var atStart = PhonePagesChoice.Read(choicePath);
         // One after the other: two commands at once would each write all of tailscale's shares.
         var left = TailscaleCli.MorePagesPorts.Prepend(TailscaleCli.PagesPort).ToList();
@@ -490,6 +492,7 @@ internal sealed class PhonePagesSwitch
                 }
             }
             if (left.Count == 0) return;
+            atStart = null;
             await Task.Delay(LookAgain, time, ct).ConfigureAwait(false);
         }
     }
