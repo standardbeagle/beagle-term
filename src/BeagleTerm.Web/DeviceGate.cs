@@ -290,6 +290,8 @@ internal static partial class DeviceGate
             // Reading an agent's ended turn (the inbox's "Finished its turn" row): the same clear the desktop window
             // makes, so a row cleared on the phone is gone there too and after a reload. It changes no terminal.
             "process:settle-outcome",
+            // A localhost link a terminal printed: the phone cannot reach it, the window at the computer opens it (RefuseOpenUrl).
+            "process:open-url",
             // Clearing a terminal's ask, or ignoring the terminal, as the desktop window does. It answers and changes no terminal.
             "process:set-attention",
         }.Concat(AgentInput).ToFrozenSet(StringComparer.Ordinal),
@@ -321,6 +323,7 @@ internal static partial class DeviceGate
             if (id is null || id.StartsWith(DaemonQuestionNamespace, StringComparison.Ordinal)) return "approve";
         }
         if (type == "backlog:add") return RefuseAgentStart(payload);
+        if (type == "process:open-url") return RefuseOpenUrl(payload);
         if (type == "plan:move") return RefuseMove(payload);
         if (BacklogReady.Contains(type))
             return payload.ValueKind == JsonValueKind.Object && payload.EnumerateObject().All(f => BacklogReadyFields.Contains(f.Name)) ? null : "agents";
@@ -328,6 +331,20 @@ internal static partial class DeviceGate
         if (FileEdit.Contains(type) && !scopes.Contains(Terminal)) return "scope";
         if (type is "chat:start" or "chat:resume") return RefuseChatStart(scopes, type, payload);
         return null;
+    }
+
+    /// <summary>
+    /// A device's <c>process:open-url</c> names the terminal the link is from and a page on that terminal's own computer: any other
+    /// page the device opens itself.
+    /// </summary>
+    private static string? RefuseOpenUrl(JsonElement payload)
+    {
+        static string? Str(JsonElement o, string name) =>
+            o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        return Str(payload, "processId") is { Length: > 0 } && Str(payload, "url") is { Length: <= 2048 } url
+            && Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is ("http" or "https") && uri.UserInfo.Length == 0
+            && uri.Host.ToLowerInvariant() is var host
+            && (host is "localhost" or "127.0.0.1" or "[::1]" or "0.0.0.0" || host.EndsWith(".localhost", StringComparison.Ordinal)) ? null : "address";
     }
 
     /// <summary>Whether an <c>acp:setPermission</c> asks for Allow all or reviews: levels at which commands run with nobody looking.</summary>
