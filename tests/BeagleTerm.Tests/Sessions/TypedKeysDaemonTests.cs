@@ -349,6 +349,60 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
         Assert.NotEqual(first, managed.TypingPlace("block-1"));
     }
 
+    /// <summary>A hook stated the first question; the next one is known before its own hook arrives, which then says nothing new.</summary>
+    [SkippableFact]
+    public async Task ALateHook_IsAboutTheQuestionInForce_NotAnotherOneAfterAnEarlierHook()
+    {
+        SkipUnlessLinux();
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-c", "echo ready; read -r a; sleep 30");
+        await using var _ = window;
+        await UntilPrintedAsync(window, id, "ready");
+        Assert.True(server.ProcessHandlerForTests.TryGetLiveProcess(id, out var managed));
+
+        managed.ReportLifecycle(ActivityClassifier.NeedsInput, "hook:PermissionRequest", "Permission: Bash", DateTime.UtcNow);
+        var first = managed.TypingPlace("block-1");
+        managed.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow);
+        Assert.Equal(ActivityClassifier.Working, managed.HandedState);
+        managed.ReportActivity(ActivityClassifier.NeedsInput, "Write the file?", DateTime.UtcNow);
+        var second = managed.TypingPlace("block-1");
+        Assert.NotEqual(first, second);
+
+        managed.ReportLifecycle(ActivityClassifier.NeedsInput, "hook:PermissionRequest", "Permission: Write", DateTime.UtcNow);
+        Assert.Equal(second, managed.TypingPlace("block-1"));
+        managed.ReportLifecycle(ActivityClassifier.NeedsInput, "hook:PermissionRequest", "Permission: Read", DateTime.UtcNow);
+        Assert.NotEqual(second, managed.TypingPlace("block-1"));
+    }
+
+    /// <summary>A card's question is open while the agent works on, and the agent then asks something in its terminal.</summary>
+    [SkippableTheory]
+    [InlineData("hook")]
+    [InlineData("report")]
+    public async Task AQuestionInTheTerminal_IsAnotherPlace_ThanTheCardThatIsOpen(string statedBy)
+    {
+        SkipUnlessLinux();
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-c", "echo ready; read -r a; sleep 30");
+        await using var _ = window;
+        await UntilPrintedAsync(window, id, "ready");
+        Assert.True(server.ProcessHandlerForTests.TryGetLiveProcess(id, out var managed));
+        void Asks()
+        {
+            if (statedBy == "hook") managed.ReportLifecycle(ActivityClassifier.NeedsInput, "hook:PermissionRequest", "Permission: Bash", DateTime.UtcNow);
+            else managed.ReportActivity(ActivityClassifier.NeedsInput, "Go on?", DateTime.UtcNow);
+        }
+
+        managed.BeginUserWait("card-1", "Which one?");
+        var card = managed.TypingPlace("block-1");
+        Assert.Contains(".asks", card);
+        Asks();
+        var dialog = managed.TypingPlace("block-1");
+        Assert.NotEqual(card, dialog);
+        Assert.Equal("typed-elsewhere", CodeOf(await TypeAsync(window, id, "1", 1, place: card)));
+        Asks();
+        Assert.Equal(dialog, managed.TypingPlace("block-1"));
+    }
+
     /// <summary>The dialog is known before its hook arrives: that hook says nothing new.</summary>
     [SkippableFact]
     public async Task AHookThatArrivesAfterItsQuestionIsKnown_IsTheSameQuestion()
