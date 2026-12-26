@@ -60,6 +60,8 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     canApply: true,
     /** What Apply and going back answer instead of doing it. */
     refuse: null as string | null,
+    message: undefined as string | undefined,
+    unfinished: null as Record<string, unknown> | null,
     earlier: commits,
     failNext: false,
     /** Hold every answer until `go`. */
@@ -72,7 +74,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
       const now: Omit<Version, 'name'> = state.at ? state.versions[state.at - 1] : { steps: commits.map(([hash]) => [hash]), dropped: [] };
       return {
         branch: 'feature', onto: 'main', mergeBase: '0'.repeat(40), newOnBase: 1, commitCount: commits.length, files: [], fileCount: h.files,
-        head: h.head, ontoHash: 'base', canApply: h.canApply,
+        head: h.head, ontoHash: 'base', canApply: h.canApply, unfinished: h.unfinished,
         rows: commits.map(([hash, subject]) => ({
           hash, subject, message: `${subject}\n\nWhy.`, author: 'A', outcome: now.dropped.includes(hash) ? 'dropped' : 'replayed', conflictFiles: [], branches: [], onRemote: false,
         })),
@@ -86,7 +88,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
       if (h.failNext) { h.failNext = false; return { ok: false, error: { code: 'x', message: 'Git command failed' } }; }
       if (method === 'git:historyPreview') return { ok: true, value: h.preview() };
       if (method === 'git:historyApply' || method === 'git:historyGoBack') {
-        if (h.refuse) return { ok: true, value: { refusal: h.refuse, branch: 'feature' } };
+        if (h.refuse) return { ok: true, value: { refusal: h.refuse, message: h.message, branch: 'feature' } };
         const before = h.head;
         h.head = method === 'git:historyApply' ? 'h2' : 'h1';
         const commitsBefore = commits.length;
@@ -515,6 +517,35 @@ describe('Apply in GitHistoryWidget', () => {
     expect(h.calls.filter((m) => m === 'git:historyPreview').length).toBe(before + 1);
   });
 
+  it('says that git changes files, and passes on why git did not', async () => {
+    const h = fakeHost();
+    Object.assign(h, { files: 2, refuse: 'git-refused', message: 'error: would be overwritten by checkout: a.txt' });
+    await fold(h);
+    expect(text()).toContain('git changes 2 files on disk.');
+    applyButton().click();
+    await waitFor(() => !!host!.querySelector('[role=alert]'), 'the reason');
+    expect(host!.querySelector('[role=alert]')!.textContent).toContain('nothing was changed. It said:error: would be overwritten by checkout: a.txt');
+  });
+
+  it('explains an Apply that was cut off, for as long as the host says so', async () => {
+    const h = fakeHost();
+    // Every click only makes the view ask again.
+    h.refuse = 'branch-moved';
+    h.unfinished = { branch: 'feature', restorePoint: 'refs/beagle/restore/20261226T1-ab/heads/feature', fileCount: 3, files: ['a.txt', 'b.txt'], stashName: 'beagle-1', stash: null };
+    await fold(h);
+    expect(text()).toContain('git was stopped while it changed files on disk.');
+    expect(text()).toContain('3 files are not as feature has them: a.txt, b.txt and 1 more file.');
+    expect(text()).toContain('git stash push --include-untracked -m beagle-1');
+    expect(text()).not.toContain('git restore --overlay');
+    h.unfinished = { ...h.unfinished, fileCount: 0, files: [], stash: 'd'.repeat(40) };
+    applyButton().click();
+    await waitFor(() => text().includes("git restore --overlay --source='dddddddddd^3' -- FILE"), 'the way back');
+    expect(text()).not.toContain('git stash push');
+    h.unfinished = null;
+    applyButton().click();
+    await waitFor(() => !text().includes('git was stopped'), 'the note to go');
+  });
+
   it('does not go back over newer commits', async () => {
     const h = fakeHost();
     await fold(h);
@@ -530,7 +561,6 @@ describe('Apply in GitHistoryWidget', () => {
   });
 
   it.each([
-    ['files would change', (h: ReturnType<typeof fakeHost>) => { h.files = 2; }, 'This would change 2 files on disk, which Apply cannot do yet. To only tidy up your commits, choose “Where it started”.'],
     ['the host cannot', (h: ReturnType<typeof fakeHost>) => { h.canApply = false; }, 'Apply does not work on this host yet.'],
   ])('is off with the reason when %s', async (_what, change, why) => {
     const h = fakeHost();

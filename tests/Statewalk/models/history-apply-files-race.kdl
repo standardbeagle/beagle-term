@@ -1,0 +1,131 @@
+// Applying a rebase draft that changes files on disk (GitHistoryApplyService), raced by a commit in another terminal, git being
+// killed halfway, and the session server dying. git checkout alone writes the user's files; BeagleTerm only looks and tells.
+//
+// The protections: a restore point is there before git starts and stays while files of two versions are on disk, the mix is
+// told until the user has put it right, and a commit that git moved the branch away from is named.
+//
+// Safety: files of two versions never lie there without a way back (`mixed-has-way-back`), the branch never moves without one
+// (`moved-has-way-back`), and Apply never says it is done while it keeps quiet about a commit it took off the branch
+// (`left-out-is-named`).
+//
+// Driven with two pause points (`saved`, `changed`) and one inside git: a filter that waits before it hands over the second file.
+// Not modelled: git refusing because the user's work is in the way (GitHistoryApplyServiceTests), a file saved in the instant git
+// replaces it (as with git itself), and a session server that dies before it could name a commit (git's log has it).
+model "history-apply-files-race"
+fixture "a-draft-that-changes-files"
+
+actor "daemon" role="daemon"
+
+machine "Apply" {
+    state "Ready" initial=#true terminal=#true observe="the result is on screen"
+    state "Saved" observe="the new commits are stored and a restore point names the old ones"
+    state "Writing" observe="git has written the first of two files"
+    state "GitEnded" observe="git has ended, and nobody has looked how"
+    state "Applied" terminal=#true observe="the user is told that it is applied"
+    state "Refused" terminal=#true observe="the user is told that nothing changed"
+    state "Halfway" terminal=#true observe="the user is told that git stopped halfway"
+    state "Died" terminal=#true observe="the session server died before it could answer"
+    instance "apply"
+
+    action "prepare" environment=#true description="store the new commits, name the old tip" {
+        move from="Ready" to="Saved"
+        roles "daemon"
+        requires "branch is AtOld" bound=#true
+        effect instance="restore" from="None" to="Kept"
+    }
+    action "write" environment=#true description="the branch is where it was, so start git checkout" {
+        move from="Saved" to="Writing"
+        roles "daemon"
+        requires "branch is AtOld" bound=#true
+        effect instance="files" from="Old" to="Mixed"
+    }
+    action "writeRefused" environment=#true description="the branch has moved: do not start git" {
+        move from="Saved" to="Refused"
+        roles "daemon"
+        requires "branch is OtherOnTop" bound=#true
+        effect instance="restore" from="Kept" to="None"
+    }
+    action "gitFinishes" environment=#true description="git writes the rest and moves the branch" {
+        move from="Writing" to="GitEnded"
+        roles "daemon"
+        requires "branch is AtOld" bound=#true
+        effect instance="files" from="Mixed" to="New"
+        effect instance="branch" from="AtOld" to="AtNew"
+    }
+    action "gitFinishesOver" environment=#true description="git does not look where the branch is, and moves it away from the other commit" {
+        move from="Writing" to="GitEnded"
+        roles "daemon"
+        requires "branch is OtherOnTop" bound=#true
+        effect instance="files" from="Mixed" to="New"
+        effect instance="branch" from="OtherOnTop" to="OtherLost"
+    }
+    action "gitKilled" environment=#true description="git is killed" {
+        move from="Writing" to="GitEnded"
+        roles "daemon"
+    }
+    action "answer" environment=#true description="the branch has moved" {
+        move from="GitEnded" to="Applied"
+        roles "daemon"
+        requires "branch in (AtNew, OtherOnNew)" bound=#true
+    }
+    action "answerNaming" environment=#true description="the branch has moved, and its log shows another commit before that" {
+        move from="GitEnded" to="Applied"
+        roles "daemon"
+        requires "branch is OtherLost" bound=#true
+        effect instance="branch" from="OtherLost" to="OtherNamed"
+    }
+    action "answerHalfway" environment=#true description="the branch has not moved, and files are not as it has them" {
+        move from="GitEnded" to="Halfway"
+        roles "daemon"
+        requires "files is Mixed" bound=#true
+    }
+    action "dies" environment=#true description="the session server is killed" {
+        move from="Saved" to="Died"
+        move from="GitEnded" to="Died"
+        roles "daemon"
+    }
+}
+
+machine "Branch" {
+    state "AtOld" initial=#true terminal=#true observe="the branch is where the draft saw it"
+    state "OtherOnTop" terminal=#true observe="another terminal's commit is on the old history"
+    state "AtNew" terminal=#true observe="the new history"
+    state "OtherOnNew" terminal=#true observe="another terminal's commit is on the new history"
+    state "OtherLost" terminal=#true observe="another terminal's commit is on no branch"
+    state "OtherNamed" terminal=#true observe="another terminal's commit is on no branch, and the user is told its name"
+    instance "branch"
+
+    action "otherCommits" environment=#true description="a commit from another terminal" {
+        move from="AtOld" to="OtherOnTop"
+        move from="AtNew" to="OtherOnNew"
+        roles "daemon"
+    }
+}
+
+machine "Restore" {
+    state "None" initial=#true terminal=#true observe="no restore point"
+    state "Kept" terminal=#true observe="the restore point names the old tip"
+    instance "restore"
+}
+
+machine "Files" {
+    state "Old" initial=#true terminal=#true observe="both files are as the old history has them"
+    state "Mixed" terminal=#true observe="one of two files is new; once Apply is over, the preview names it"
+    state "New" terminal=#true observe="both files are as the new history has them"
+    instance "files"
+}
+
+invariant "mixed-has-way-back" "files is Mixed => restore is Kept"
+invariant "moved-has-way-back" "branch in (AtNew, OtherOnNew, OtherLost, OtherNamed) => restore is Kept"
+invariant "left-out-is-named" "apply is Applied => branch in (AtNew, OtherOnNew, OtherNamed)"
+
+variant "halfway-called-refused" expect="mixed-has-way-back" description="every git that did not move the branch counts as a refusal, so the restore point goes while files of two versions are on disk" {
+    change "Apply.answerHalfway" "move" from="GitEnded" to="Refused"
+    add "Apply.answerHalfway" {
+        effect instance="restore" from="Kept" to="None"
+    }
+}
+
+variant "no-look-at-the-log" expect="left-out-is-named" description="nobody looks what the branch was on before git moved it" {
+    remove "Apply.answerNaming" "effect" instance="branch" from="OtherLost"
+}
