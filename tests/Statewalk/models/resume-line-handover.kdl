@@ -15,8 +15,8 @@
 //
 // Not in here: a hand-over that succeeds after the line was given up or typed during it. The successor then has a copy of the
 // line that only the user can have typed (HeldShellResume), which the ledger does not decide.
-// The unprotected variants: unprotected/resume-line-handover.kdl puts a stop's record from before back (look, announce,
-// handOver, giveBackLate, failsTwice); unprotected/resume-line-handover-dropped.kdl drops the line with the record of the ended shell (look, ask,
+// The unprotected variants: variant `unprotected` puts a stop's record from before back (look, announce,
+// handOver, giveBackLate, failsTwice); variant `dropped` drops the line with the record of the ended shell (look, ask,
 // shellEnds, settle, handOver, failsLost).
 model "resume-line-handover"
 fixture "a-shell-holding-a-line"
@@ -168,3 +168,30 @@ machine "Found" {
 
 invariant "one-line-one-record" "(handover is Failed or handover is Succeeded) => (found is Once or found is Nowhere)"
 invariant "no-line-is-lost" "found is Nowhere => (line is Typed or line is TypedLate)"
+
+variant "unprotected" expect="one-line-one-record" description="a failed hand-over puts a stop's record of the terminal back as it was before, with a line that was given up meanwhile" {
+    change "Handover.failsRecorded" "requires" from="(stop is Announced or stop is Asked or stop is Final)" to="(stop is Announced or stop is Asked or stop is Final) and not (line is BackLate)"
+    add "Handover" {
+        action "failsTwice" environment=#true description="it fails, and the record from before comes back with a line given up meanwhile" {
+            move from="UnderWay" to="Failed"
+            roles "daemon"
+            requires "line is BackLate and (stop is Announced or stop is Asked or stop is Final)" bound=#true
+            effect instance="found" from="Open" to="Twice"
+        }
+    }
+    add "Found" {
+        state "Twice" terminal=#true observe="it finds the line in two records"
+    }
+}
+
+variant "dropped" expect="no-line-is-lost" description="when a stop is carried out, the record of a shell that ended goes with the line it was to carry" {
+    change "Handover.failsRecorded" "requires" from="(stop is Announced or stop is Asked or stop is Final)" to="(stop is Announced or stop is Asked or stop is Final) and not (shell is Gone and stop is Final)"
+    add "Handover" {
+        action "failsLost" environment=#true description="it fails, and the line went with the record of the ended shell" {
+            move from="UnderWay" to="Failed"
+            roles "daemon"
+            requires "shell is Gone and stop is Final" bound=#true
+            effect instance="found" from="Open" to="Nowhere"
+        }
+    }
+}

@@ -163,3 +163,41 @@ machine "Starter2" {
 
 invariant "a-living-server-keeps-its-file" "not (file is TakenFromUse)"
 invariant "a-good-file-is-never-moved" "not (file is GoodMoved)"
+
+variant "unprotected" expect="a-good-file-is-never-moved a-living-server-keeps-its-file" description="whoever finds the file damaged moves it, on what it saw when it looked" {
+    add "Successor" {
+        state "Moved" terminal=#true observe="it moved the file"
+        action "successorMoves" environment=#true description="it moves the file, which its donor uses" {
+            move from="SawDamage" to="Moved"
+            roles "daemon"
+            requires "d is HandedSocket"
+            effect instance="file" from="Damaged" to="TakenFromUse"
+        }
+    }
+    remove "Starter1.Alone"
+    remove "Starter1.starter1HoldsAlone"
+    change "Starter1.starter1Moves" {
+        description "it moves what is there now, on what it saw before"
+    }
+    remove "Starter1.starter1Moves" "move" from="Alone"
+    change "Starter1.starter1Moves" "requires" from="file is Damaged" to="d is Gone"
+    remove "Starter1.starter1Moves" "effect" instance="lock" from="Held"
+    add "Starter1.starter1Moves" {
+        move from="SawDamage" to="Opened"
+        effect instance="file" from="Replaced" to="GoodMoved"
+    }
+    remove "Starter1.starter1FindsItDone"
+    remove "Starter2.Alone"
+    remove "Starter2.starter2HoldsAlone"
+    change "Starter2.starter2Moves" {
+        description "it moves what is there now, on what it saw before"
+    }
+    remove "Starter2.starter2Moves" "move" from="Alone"
+    change "Starter2.starter2Moves" "requires" from="file is Damaged" to="d is Gone"
+    remove "Starter2.starter2Moves" "effect" instance="lock" from="Held"
+    add "Starter2.starter2Moves" {
+        move from="SawDamage" to="Opened"
+        effect instance="file" from="Replaced" to="GoodMoved"
+    }
+    remove "Starter2.starter2FindsItDone"
+}

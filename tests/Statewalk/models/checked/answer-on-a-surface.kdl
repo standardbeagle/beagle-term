@@ -9,7 +9,7 @@
 //
 // Safety: `a-dismissed-surface-is-not-answered`: a terminal told that its question was dismissed is not told an answer after it.
 // `an-answered-surface-is-not-asked-again`: once the wait has its post, none is open for a surface that has its answer or is
-// gone. Without the protection (unprotected/answer-on-a-surface.kdl) statewalk check finds press,
+// gone. Without the protection (variant `unprotected`) statewalk check finds press,
 // dismiss, deliverLate for the first, and look, dismiss, add, settleLate for the second.
 // Checked only: PostTests forces both orders.
 model "answer-on-a-surface"
@@ -97,3 +97,11 @@ machine "Post" {
 
 invariant "a-dismissed-surface-is-not-answered" "not (u is DismissedThenAnswered)"
 invariant "an-answered-surface-is-not-asked-again" "w is Waiting and p is Open => u is Up"
+
+variant "unprotected" expect="a-dismissed-surface-is-not-answered an-answered-surface-is-not-asked-again" description="a press is delivered though its surface is gone, and a wait does not look again" {
+    change "Press.deliverLate" "move" from="Checked" to="Delivered"
+    add "Press.deliverLate" {
+        effect instance="u" from="Dismissed" to="DismissedThenAnswered"
+    }
+    remove "Wait.settleLate" "effect" instance="p" from="Open"
+}

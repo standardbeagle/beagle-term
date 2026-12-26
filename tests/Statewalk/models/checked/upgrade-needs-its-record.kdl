@@ -11,7 +11,7 @@
 // hand-over that fails for another reason (live-upgrade-rollback.kdl).
 //
 // Safety: nothing ends without being on record (`what-is-ended-is-on-record`), and a refusal is said (`a-refusal-is-said`). Without the
-// protection (unprotected/upgrade-needs-its-record.kdl) statewalk check finds: fill, hand-on-unrecorded.
+// protection (variant `unprotected`) statewalk check finds: fill, hand-on-unrecorded.
 model "upgrade-needs-its-record"
 fixture "a-server-with-a-chat-that-cannot-move"
 
@@ -72,3 +72,19 @@ machine "Reason" {
 
 invariant "what-is-ended-is-on-record" "not (chat is EndedUnrecorded)"
 invariant "a-refusal-is-said" "server is Waits => reason is Said"
+
+variant "unprotected" expect="what-is-ended-is-on-record" description="the failed write is only logged" {
+    remove "Server.Waits"
+    remove "Server.refuse"
+    remove "Server.try-again"
+    add "Server" {
+        action "hand-on-unrecorded" description="the record cannot be written, and the next server takes over all the same" {
+            move from="Serving" to="HandedOn"
+            roles "server"
+            requires "disk is Full" bound=#true
+            effect instance="chat" from="Runs" to="EndedUnrecorded"
+        }
+    }
+    remove "Reason"
+    remove "a-refusal-is-said"
+}

@@ -86,3 +86,7 @@ machine "Mate" {
 
 invariant "at-most-once" "count(Mate, Two) == 0"
 invariant "delivered-is-true" "m is Delivered => mate is One"
+
+variant "unprotected" expect="at-most-once delivered-is-true" description="a claimed message can be claimed again" {
+    change "Courier.claim" "requires" from="m is Waiting" to="m in (Waiting, Sent)"
+}

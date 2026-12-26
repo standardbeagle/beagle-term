@@ -9,7 +9,7 @@
 // The undock and the dock are the same with the two places swapped.
 //
 // Safety: once everything sent has arrived, the window shows what the daemon holds (`window-agrees`). The unprotected
-// variant (unprotected/own-edits.kdl) applies the older rows, as the window did: the terminal goes back on the dock and stays.
+// variant (variant `unprotected`) applies the older rows, as the window did: the terminal goes back on the dock and stays.
 //
 // Check and TLC only: the order in which the page hears its echoes is the page's own. own-edits.test.ts and
 // desktop-sync.test.ts drive the cases, in both directions and for names, columns and moves.
@@ -74,3 +74,12 @@ machine "Older" {
 }
 
 invariant "window-agrees" "(e is Confirmed and o in (Quiet, Arrived)) => (w is ShowsPane and d is HoldsPane)"
+
+variant "unprotected" expect="window-agrees" description="the window applies rows older than its own edit" {
+    change "Older.hear" {
+        description "the older rows arrive and are applied"
+    }
+    add "Older.hear" {
+        effect instance="w" from="ShowsPane" to="ShowsDocked"
+    }
+}

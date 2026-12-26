@@ -47,3 +47,13 @@ machine "Tab" {
 
 invariant "ends-on-the-newer-session" "(older is Answered and newer is Answered) => tab is OnNewer"
 invariant "never-closes-the-newer" "newer is Answered => not (tab is OnOlder)"
+
+variant "unprotected" expect="ends-on-the-newer-session never-closes-the-newer" description="every answer is taken as the tab's session" {
+    change "Older.answersOlder" {
+        description "the answer is taken"
+    }
+    add "Older.answersOlder" {
+        effect instance="tab" from="NoSession" to="OnOlder"
+        effect instance="tab" from="OnNewer" to="OnOlder"
+    }
+}

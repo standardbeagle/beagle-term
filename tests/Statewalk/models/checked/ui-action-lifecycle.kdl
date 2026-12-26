@@ -7,7 +7,7 @@
 // The register request is checked (the token names a live terminal) and then stored: the terminal can end between the
 // two, after its ProcessGone sweep has run. Safety: an action is never offered for a terminal that has ended
 // (`no-action-of-an-ended-terminal`), so the store sweeps again after storing when its owner is gone
-// (`storeAfterOwnerEnded`). The unprotected variant (unprotected/ui-action-lifecycle.kdl) keeps it, as a plain store
+// (`storeAfterOwnerEnded`). The unprotected variant keeps it, as a plain store
 // would: statewalk check finds begin, exit, store.
 //
 // A run needs its action offered, and only the run's own command may report its result (`not-a-run` for any other
@@ -109,3 +109,10 @@ machine "Run" {
 
 invariant "no-action-of-an-ended-terminal" "not (a is Offered and o is Ended) and not (a is Stranded)"
 invariant "installed-survives-a-restart" "not (i is Missing)"
+
+variant "unprotected" expect="no-action-of-an-ended-terminal" description="the store keeps an action whose owner ended between the identity check and the store (no second sweep)" {
+    change "Action.storeAfterOwnerEnded" {
+        description "the store takes it after o's ProcessGone ran, and nothing sweeps it"
+    }
+    change "Action.storeAfterOwnerEnded" "move" from="Registering" to="Stranded"
+}

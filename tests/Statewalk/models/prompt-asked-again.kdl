@@ -84,3 +84,21 @@ machine "Press" {
 
 invariant "asked-again-is-offered" "screen is AskedAgain => answer is Forgotten"
 invariant "answered-is-not-offered" "screen is Standing => answer is Held"
+
+variant "unprotected" expect="answered-is-not-offered" description="one look that does not find the answered question forgets it, so an empty frame between two drawings gives it its buttons back and it can be answered twice" {
+    add "Screen.leaves" {
+        effect instance="answer" from="Held" to="Forgotten"
+    }
+    remove "Screen.settles" "effect" instance="answer" from="Held"
+}
+
+variant "nobody-looks" expect="asked-again-is-offered" description="the answered question is forgotten only when a window reads the terminal while the question is away, so with no window looking the same question asked again has no buttons" {
+    remove "Screen.settles" "effect" instance="answer" from="Held"
+    change "Look.looks" {
+        description "a window reads the terminal while the question is away"
+    }
+    add "Look.looks" {
+        requires "screen is Back" bound=#true
+        effect instance="answer" from="Held" to="Forgotten"
+    }
+}

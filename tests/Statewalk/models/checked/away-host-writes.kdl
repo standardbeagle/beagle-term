@@ -69,3 +69,17 @@ machine "Here" {
 
 invariant "here-does-not-wait-for-there" "not (here is Held)"
 invariant "moved-in-order" "not (here is Made and move is Waiting)"
+
+variant "unprotected" expect="here-does-not-wait-for-there" description="one queue for every host" {
+    change "Here.makeHere" "requires" from="not (move is Waiting)" to="not (there is Waiting) and not (move is Waiting)"
+    add "Here.makeHere" {
+        move from="Held" to="Made"
+    }
+    add "Here" {
+        action "waitsBehindTheOther" description="the queue is taken by the host that is asleep" {
+            move from="Asked" to="Held"
+            roles "window"
+            requires "there is Waiting" bound=#true
+        }
+    }
+}

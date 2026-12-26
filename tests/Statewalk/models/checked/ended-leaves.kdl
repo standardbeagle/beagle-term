@@ -6,7 +6,7 @@
 // away.
 //
 // Safety: only an ended terminal leaves (`only-ended-leaves`), and none leaves unseen unless it ended well
-// (`failure-is-seen`). The unprotected variant (unprotected/ended-leaves.kdl) lets every ended one go at once, which is
+// (`failure-is-seen`). The unprotected variant lets every ended one go at once, which is
 // what a terminal whose exit code is not recorded got: a failure while the user was away was never shown to them.
 //
 // Background work in the dock (a command, a job) follows the same rule through the same code (stores/dock-work.svelte.ts):
@@ -118,3 +118,12 @@ machine "Redrawn" {
 invariant "only-ended-leaves" "r is Gone => (p is EndedWell or p is EndedBadly)"
 invariant "failure-is-seen" "(r is Gone and p is EndedBadly) => f is Seen"
 invariant "seen-is-not-redrawn" "not (d is Yes)"
+
+variant "unprotected" expect="failure-is-seen" description="a failure's exit code is not recorded, so it goes at once" {
+    change "Row.leave-seen" "requires" from="f is Seen" to="p is EndedBadly"
+}
+
+variant "seen-in-the-page" expect="seen-is-not-redrawn" description="that a failure was seen is known to the page alone, so after a reload it is drawn again until it has been in front of the user once more" {
+    change "Redrawn.draw-again" "requires" from="g is Told" to="g is Asking"
+    remove "Redrawn.draw-again" "requires" from="f is Unseen"
+}
