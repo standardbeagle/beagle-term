@@ -24,7 +24,7 @@ internal sealed partial class BacklogRpcHandler
             waits = Service.WaitsForPlan(i),
             problem = i.PlanProblem,
             startAsked = i.StartAskedAt is not null,
-            why = why is { Why: { } code } ? new { code, itemId = why.ItemId, about = why.About, text = WhyText(why, i) } : null,
+            why = why is { Why: { } code } ? new { code, itemId = why.ItemId, about = why.About, text = code == NotReady.Held ? HeldText(i) : WhyText(why, i) } : null,
             plan = i.Plan is { } p ? new
             {
                 summary = p.Summary,
@@ -54,6 +54,12 @@ internal sealed partial class BacklogRpcHandler
         tries = u.Tries, seconds = Math.Round(u.Seconds), inputTokens = u.InputTokens, cachedTokens = u.CachedTokens, outputTokens = u.OutputTokens, listCostUsd = u.ListCostUsd,
     };
 
+    /// <summary>One held back by a move that was cut short may be on two hosts, and only the user can say which of them goes on.</summary>
+    private static string HeldText(BacklogItem i) =>
+        i.Move is not null ? "It is being moved to another host. If that was cut short, it may be listed there too: let only one go on, then remove the other"
+        : i.Arrival is { } came && came.At == i.HeldAt ? "It came from another host, and waits until you let it go on. If it is still listed there too, let only one go on, then remove the other"
+        : "You put it back; it waits until you let it go on";
+
     /// <summary>One sentence every client shows as it is.</summary>
     private string WhyText(ReadyVerdict why, BacklogItem item)
     {
@@ -61,7 +67,6 @@ internal sealed partial class BacklogRpcHandler
         return why.Why switch
         {
             NotReady.NoPlan => "No plan yet",
-            NotReady.Held => "You put it back; it waits until you let it go on",
             NotReady.PlannedAgain => "Its plan is written again",
             NotReady.Question => Service.WaitsForPlan(item) ? "You answered; it waits for a new plan" : "The plan has a question for you",
             NotReady.CodeChanged => $"The code it was planned for changed: {why.About}",
@@ -146,8 +151,17 @@ internal sealed partial class BacklogRpcHandler
         client.TryDeclareWindow(request);
         // Without plans nothing is held back, but one that was may still go on.
         if (request.GetParam("held") is not { ValueKind: JsonValueKind.True or JsonValueKind.False } held || (!Service.PlansFirst && held.GetBoolean()))
+        {
             await RefuseAsync(client, request, "Say whether the item is held back (held: true) or may go on (false)", "bad-request", ct);
-        else await AnswerAsync(client, request, () => With(Service.SetHeld(id, held.GetBoolean(), client.IsWindow)), ct);
+            return;
+        }
+        var move = Clean(request.GetStringParam("move"), MaxIdChars);
+        var (outcome, item) = move is null ? Service.SetHeld(id, held.GetBoolean(), client.IsWindow)
+            : held.GetBoolean() ? Service.HoldForMove(id, move) : Service.EndMove(id, move);
+        if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
+        // For a move: how it was held before.
+        else if (item!.Move is { } before) await client.ReplyAsync(request, new { item = Wire(item), wasHeld = before.HeldAt is not null, heldByUser = before.HeldByUser }, ct);
+        else await client.ReplyAsync(request, new { item = Wire(item) }, ct);
     }
 
     private async Task HandleFinish(ServerClient client, JsonRpcRequest request, CancellationToken ct)

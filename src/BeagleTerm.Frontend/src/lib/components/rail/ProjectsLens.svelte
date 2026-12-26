@@ -92,6 +92,7 @@
    * exactly as in Desktops. An empty pinned project's Enter starts "New session here".
    */
   import { onMount, tick, untrack } from 'svelte';
+  import '$lib/stores/plan-shell-window';
   import { projectsStore } from '$lib/stores/projects.svelte';
   import { railClock, railStore } from '$lib/stores/rail.svelte';
   import { registerNavView } from '$lib/stores/view-nav';
@@ -116,7 +117,7 @@
   import ProjectNotices from './ProjectNotices.svelte';
   import { notices } from '$lib/stores/posts.svelte';
   import { runLineSources } from '$lib/stores/run-line-sources.svelte';
-  import { projectPanel, projectSummaryStore } from '$lib/stores/project-summary.svelte';
+  import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
   import { planView } from '$lib/stores/plan-view.svelte';
   import ProjectDockLines from '../project/ProjectDockLines.svelte';
   import { minuteClock } from '$lib/stores/activity-clock.svelte';
@@ -348,10 +349,10 @@
     if (ni) items.push(ni);
     if (row.kind === 'project') {
       const g = row.group;
-      // Its page, and the earlier detail panel, for the same project (its row key is the window's project key).
+      // Its page, under both names (its row key is the window's project key).
       if (!isEmptyPinned(g)) {
         items.push({ label: 'Open the project', action: () => openProject(g.key) });
-        items.push({ label: 'Project summary', action: () => projectPanel.open(g.key) });
+        items.push({ label: 'Project summary', action: () => openProject(g.key) });
       }
       if (isEmptyPinned(g)) items.push({ label: 'New session here', action: () => void newSessionHere(g) });
       if (g.pinned) items.push({ label: 'Unpin', action: () => projects.unpin(g.key) });

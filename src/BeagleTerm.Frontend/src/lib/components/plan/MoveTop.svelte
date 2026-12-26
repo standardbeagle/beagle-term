@@ -20,7 +20,7 @@
 <svelte:window onkeydowncapture={onEscape} />
 
 {#if move.looking}
-  <MoveEffect title={move.title} effect={move.effect} ready={move.phase === 'previewed'} applying={move.phase === 'applying'} mayMove={planAccess.mayMove} onApply={() => move.use()} onCancel={() => move.letGo()} />
+  <MoveEffect title={move.title} effect={move.effect} goals={move.goals} ready={move.phase === 'previewed'} applying={move.phase === 'applying'} mayMove={planAccess.mayMove} onApply={() => move.use()} onCancel={() => move.letGo()} />
 {/if}
 {#if move.told}
   <p class="told" role="alert" data-testid="move-told"><span>{move.told}</span>

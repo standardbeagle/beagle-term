@@ -234,9 +234,56 @@ internal sealed partial class BacklogService
             if (_store.Get(id) is not { } item) return (Outcome.NotFound, null);
             if (item.State is not (BacklogStates.Entered or BacklogStates.Ready)) return (Outcome.NotQueued, item);
             if (!held && item.HeldByUser && !byUser) return (Outcome.UsersHold, item);
-            if (held == (item.HeldAt is not null) && (!held || !byUser || item.HeldByUser)) return (Outcome.Done, item);
-            updated = held ? item with { State = BacklogStates.Entered, HeldAt = item.HeldAt ?? Now, HeldByUser = byUser || item.HeldByUser, StartAskedAt = null }
-                : item with { HeldAt = null, HeldByUser = false, State = PlansFirst ? item.State : NewState };
+            if (item.Move is null && held == (item.HeldAt is not null) && (!held || !byUser || item.HeldByUser)) return (Outcome.Done, item);
+            updated = held ? item with { State = BacklogStates.Entered, HeldAt = item.HeldAt ?? Now, HeldByUser = byUser || (item.Move?.HeldByUser ?? item.HeldByUser), StartAskedAt = null, Move = null }
+                : item with { HeldAt = null, HeldByUser = false, Move = null, State = PlansFirst ? item.State : NewState };
+            if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
+        }
+        Changed?.Invoke(updated);
+        Settle();
+        LookSoon();
+        return (Outcome.Done, _store.Get(id) ?? updated);
+    }
+
+    /// <summary>
+    /// Holds it back for the move <paramref name="by"/>. Another move of the same item is over with that, also one that was cut
+    /// short: how the item was held before the first of them is kept, so the last one can put it back. <c>Linked</c>: it can't go alone.
+    /// <c>Moving</c>: it has only just come here, and until that is over no other move could take it out.
+    /// </summary>
+    public (Outcome Outcome, BacklogItem? Item) HoldForMove(string id, string by) => ChangeWaiting(id, item => item with
+    {
+        State = BacklogStates.Entered, HeldAt = item.HeldAt ?? Now, HeldByUser = true, StartAskedAt = null,
+        Move = item.Move is { } before ? before with { By = by, Edited = false, At = Now }
+            : new BacklogMove(by, item.HeldAt, item.HeldByUser, item.StartAskedAt, item.PlanRevision, At: Now),
+    }, item => item.Arrival is { } came && IsWithin(came.At, BacklogArrival.Stays) ? Outcome.Moving : IsLinked(item) ? Outcome.Linked : null);
+
+    /// <summary>
+    /// It waits for another item here, or one here waits for it. Another host knows neither: the one would start too early, the other never.
+    /// </summary>
+    private bool IsLinked(BacklogItem item) =>
+        item.Plan?.DependsOn.Any(d => _store.Get(d) is { } other && other.Landing != BacklogLanding.Landed) == true
+        || _store.List().Any(i => i.IsWaiting && i.Id != item.Id && i.Plan?.DependsOn.Contains(item.Id) == true);
+
+    /// <summary>A clock set back since counts as over: nothing may be kept from the user for longer than the time itself.</summary>
+    private bool IsWithin(DateTime since, TimeSpan time) => Now - since is var past && past >= TimeSpan.Zero && past < time;
+
+    /// <summary>The move came to nothing: the item is as it was before. <c>NotMoving</c>: it is not this move's any more.</summary>
+    public (Outcome Outcome, BacklogItem? Item) EndMove(string id, string by) => ChangeWaiting(id, item => item.Move is { } m && m.By == by
+        ? item with { HeldAt = m.HeldAt, HeldByUser = m.HeldByUser, Move = null, State = PlansFirst ? item.State : NewState,
+            // "Start now" was for the plan the user saw then.
+            StartAskedAt = m.PlanRevision == item.PlanRevision ? m.StartAskedAt : null }
+        : null);
+
+    private (Outcome, BacklogItem?) ChangeWaiting(string id, Func<BacklogItem, BacklogItem?> change, Func<BacklogItem, Outcome?>? refuse = null)
+    {
+        BacklogItem updated;
+        lock (_gate)
+        {
+            if (_store.Get(id) is not { } item) return (Outcome.NotFound, null);
+            if (item.State is not (BacklogStates.Entered or BacklogStates.Ready)) return (Outcome.NotQueued, item);
+            if (refuse?.Invoke(item) is { } why) return (why, item);
+            if (change(item) is not { } changed) return (Outcome.NotMoving, item);
+            updated = changed;
             if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(updated);

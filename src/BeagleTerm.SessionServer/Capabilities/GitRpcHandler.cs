@@ -30,6 +30,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private readonly GitService _git;
     private readonly GitWorktreeOps _worktrees;
     private readonly GitHistoryPreviewService _history = new();
+    private readonly GitHistoryApplyService _apply;
     private readonly TaskWorktreeRegistry _taskWorktrees;
     private readonly HistoryDraftStore _drafts;
     private readonly Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> _writeFile;
@@ -65,6 +66,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         TaskWorktreeRegistry? taskWorktrees = null, HistoryDraftStore? drafts = null)
     {
         _drafts = drafts ?? new HistoryDraftStore(null);
+        _apply = new GitHistoryApplyService(_history);
         _taskWorktrees = taskWorktrees ?? new TaskWorktreeRegistry();
         _git = git;
         _worktrees = new GitWorktreeOps(git);
@@ -127,7 +129,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
         GitCapabilityMethods.WorktreeList, GitCapabilityMethods.WorktreeStatus,
         GitCapabilityMethods.WorktreeAdd, GitCapabilityMethods.WorktreeRemove,
         GitCapabilityMethods.BranchCreate, GitCapabilityMethods.BranchDelete, GitCapabilityMethods.Dag,
-        GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryEdit, GitCapabilityMethods.HistoryGoTo
+        GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryEdit, GitCapabilityMethods.HistoryGoTo,
+        GitCapabilityMethods.HistoryApply, GitCapabilityMethods.HistoryGoBack
     ];
 
     internal static IReadOnlyList<string> ValidatedMethods { get; } = AllMethods;
@@ -213,6 +216,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.HistoryPreview => await HistoryPreview(parameters, ct),
             var m when m == GitCapabilityMethods.HistoryEdit => HistoryEdit(P<GitHistoryEditRequest>(parameters)),
             var m when m == GitCapabilityMethods.HistoryGoTo => HistoryGoTo(P<GitHistoryGoToRequest>(parameters)),
+            var m when m == GitCapabilityMethods.HistoryApply => await HistoryApply(P<GitHistoryApplyRequest>(parameters), ct).ConfigureAwait(false),
+            var m when m == GitCapabilityMethods.HistoryGoBack => await HistoryGoBack(P<GitHistoryGoBackRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.ConflictFile => await Conflict(parameters, ct),
             var m when m == GitCapabilityMethods.Merge => await Merge(parameters, ct),
             var m when m == GitCapabilityMethods.MergeAbort => await CwdBasic(parameters, _git.MergeAbort, ct),
@@ -384,6 +389,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.HistoryPreview => P<GitHistoryPreviewRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryEdit => P<GitHistoryEditRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryGoTo => P<GitHistoryGoToRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryApply => P<GitHistoryApplyRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryGoBack => P<GitHistoryGoBackRequest>(parameters),
             var m when m is GitCapabilityMethods.StashShow or GitCapabilityMethods.StashPop
                 or GitCapabilityMethods.StashDrop or GitCapabilityMethods.StashApply => P<GitIndexRequest>(parameters),
             var m when m == GitCapabilityMethods.StashPush => P<GitStashPushRequest>(parameters),
@@ -763,9 +770,18 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 break;
             case GitBranchCreateRequest p: Required(p.Cwd, "cwd"); Required(p.Name, "name"); break;
             case GitBranchDeleteRequest p: Required(p.Cwd, "cwd"); Required(p.Name, "name"); break;
+            case GitHistoryApplyRequest p: Required(p.Cwd, "cwd"); FullHash(p.Head, "head"); FullHash(p.OntoHash, "ontoHash"); break;
+            case GitHistoryGoBackRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Head, "head"); break;
             case GitHistoryEditRequest p: Required(p.Cwd, "cwd"); HistoryEditIsValid(p); break;
             case GitCwdRequest p: Required(p.Cwd, "cwd"); break;
         }
+    }
+
+    private static bool IsFullHash(string? hash) => hash is { Length: 40 or 64 } && hash.All(char.IsAsciiHexDigitLower);
+
+    private static void FullHash(string? value, string name)
+    {
+        if (!IsFullHash(value)) throw new GitRequestValidationException($"'{name}' must be a full commit hash");
     }
 
     /// <summary>Hashes only, each once: a plan never carries text that git could read as something else.</summary>
@@ -780,7 +796,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var hash in p.Steps.SelectMany(s => s).Concat(p.Dropped))
         {
-            if (hash is not { Length: 40 or 64 } || !hash.All(char.IsAsciiHexDigitLower) || !seen.Add(hash) || seen.Count > maxCommits)
+            if (!IsFullHash(hash) || !seen.Add(hash) || seen.Count > maxCommits)
                 throw new GitRequestValidationException("a commit in 'steps' or 'dropped' is not a full hash, or is there twice");
         }
         // Bounded because every version of a draft keeps its own copy.
@@ -926,7 +942,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private async Task<object> HistoryPreview(JsonElement? x, CancellationToken ct)
     {
         var p = P<GitHistoryPreviewRequest>(x);
-        return await _history.PreviewAsync(p.Cwd, p.Onto, ct, branch => _drafts.Get(p.Cwd, branch)).ConfigureAwait(false);
+        return await _history.PreviewAsync(p.Cwd, p.Onto, ct, branch => _drafts.Get(p.Cwd, branch)).ConfigureAwait(false)
+            with { CanApply = _apply.WorksHere };
     }
 
     private object HistoryEdit(GitHistoryEditRequest p) =>
@@ -934,6 +951,22 @@ internal sealed class GitRpcHandler : CapabilityHandler
             new HistoryPlan(p.Steps, p.Dropped, [.. (p.Messages ?? []).Select(m => new HistoryMessage(m.Hash, m.Text))]))));
 
     private object HistoryGoTo(GitHistoryGoToRequest p) => DraftReply(_drafts.GoTo(p.Cwd, p.Branch, p.Version, p.At));
+
+    private async Task<object> HistoryApply(GitHistoryApplyRequest p, CancellationToken ct)
+    {
+        var applied = await _apply.ApplyAsync(p.Cwd, p.Onto, new HistorySeen(p.Head, p.OntoHash, p.Version),
+            branch => _drafts.Get(p.Cwd, branch), ct).ConfigureAwait(false);
+        // The branch has moved; a draft that could not be forgotten names commits it no longer has, and says so.
+        if (applied.Refusal is null)
+        {
+            try { _drafts.Forget(p.Cwd, applied.Branch, p.Version); }
+            catch (Exception ex) { ServerLog.Log($"history drafts: an applied draft could not be forgotten ({ex.GetType().Name}: {ex.Message})"); }
+        }
+        return applied;
+    }
+
+    private async Task<object> HistoryGoBack(GitHistoryGoBackRequest p, CancellationToken ct) =>
+        await _apply.GoBackAsync(p.Cwd, p.RestorePoint, p.Head, ct).ConfigureAwait(false);
 
     private static object DraftReply((bool Accepted, HistoryDraft Draft) r) => new { accepted = r.Accepted, draft = r.Draft.State };
 

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { addDesktop, closeAllSessions, statusMenu, tabs, textarea, unfoldActiveDesktop } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
 import { DockBench, dockFromHeader, type Term } from '../fixtures/dock-acts';
+import { dockOpen } from '../fixtures/dock';
 
 /**
  * The dock with several things on it: each way to dock, undock or move, done the way a user does it, with the
@@ -108,15 +109,15 @@ test.describe('the dock with several terminals on it', () => {
     // From inside the dock, with the keyboard. Escape first: looking at the cards changes nothing.
     await bench.act('into the dock, up, and Escape', async () => {
       await page.keyboard.press('Control+Shift+F');
-      await expect(bench.card(a.id)).toBeFocused();
+      await expect(dockOpen(bench.card(a.id))).toBeFocused();
       await page.keyboard.press('Home');
-      await expect(bench.card(c.id)).toBeFocused();
+      await expect(dockOpen(bench.card(c.id))).toBeFocused();
       await page.keyboard.press('Escape');
     }, { keyboard: { prompt: true } });
     await bench.act('Space on the first card', async () => {
       await page.keyboard.press('Control+Shift+F');
       await page.keyboard.press('Home');
-      await expect(bench.card(c.id)).toBeFocused();
+      await expect(dockOpen(bench.card(c.id))).toBeFocused();
       await page.keyboard.press(' ');
     }, { moved: { [c.id]: 'pane' }, front: c.id, keyboard: { term: c.term } });
 
@@ -284,7 +285,7 @@ test.describe('the dock with several terminals on it', () => {
     const no = page.waitForEvent('dialog').then((d) => d.dismiss());
     await bench.act('Delete on a, declined', async () => {
       await page.keyboard.press('Control+Shift+F');
-      await expect(bench.card(a.id)).toBeFocused();
+      await expect(dockOpen(bench.card(a.id))).toBeFocused();
       await page.keyboard.press('Delete');
       await no;
     }, { keyboard: { card: a.id } });

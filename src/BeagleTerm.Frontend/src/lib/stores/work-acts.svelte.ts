@@ -6,7 +6,12 @@ import { hostInText, hostLabelOf } from '$lib/utils/host-name';
 import type { BacklogItem, BacklogPriority, ReorderTarget } from '$lib/utils/backlog';
 import type { WorkAct, WorkRow } from '$lib/utils/work-list';
 import { backlogStore } from './backlog.svelte';
-import { openTerminalOf } from './plan-open';
+import { planShell } from './plan-shell';
+import { tryRequest } from './rpc';
+
+/** Longer than the backend gives the whole move (BacklogHostMessageHandler.MoveBudget), so its answer always comes first. */
+const REHOST_TIMEOUT_MS = 80_000;
+const hostText = (hostKey: string) => `on ${hostInText(hostLabelOf(hostKey))}`;
 
 function createWorkActs() {
   let busy = $state<Record<string, true>>({});
@@ -61,7 +66,7 @@ function createWorkActs() {
       drafts = { ...drafts, [r.key]: { hostKey: r.hostKey, id: r.item.id, revision: revision(r.item), answers: { ...draftOf(r), [question]: answer } } };
     },
 
-    async terminal(r: WorkRow) { say(r.key, r.item.processId ? await openTerminalOf(r.item.processId) : `"${r.item.title}" has no terminal.`); },
+    async terminal(r: WorkRow) { say(r.key, r.item.processId ? await planShell.openTerminal(r.item.processId) : `"${r.item.title}" has no terminal.`); },
     start: (r: WorkRow) => run(r, 'start', () => backlogStore.startNow(r.hostKey, r.item.id, revision(r.item))),
     plan: (r: WorkRow) => run(r, 'plan', () => backlogStore.planNow(r.hostKey, r.item.id)),
     hold: (r: WorkRow, held: boolean) => run(r, held ? 'put back' : 'let go on', () => backlogStore.hold(r.hostKey, r.item.id, held)),
@@ -79,6 +84,19 @@ function createWorkActs() {
     settle: (r: WorkRow, landed: boolean) => run(r, 'change', () => backlogStore.settle(r.hostKey, r.item.id, landed)),
     retry: (r: WorkRow) => run(r, 'try again', () => backlogStore.retry(r.hostKey, r.item.id)),
     setPriority: (r: WorkRow, to: BacklogPriority) => (to === r.item.priority ? Promise.resolve(true) : run(r, 'change the priority of', () => backlogStore.setPriority(r.hostKey, r.item.id, to))),
+    /** Gives it to another host, which plans it again. True once that host has it. */
+    async rehost(r: WorkRow, to: string): Promise<boolean> {
+      let heldAs: string | null = null;
+      const moved = await run(r, 'move', async () => {
+        const a = await tryRequest<{ id?: string; heldThere?: boolean }>('plan:rehost', { hostKey: r.hostKey, id: r.item.id, to }, { timeoutMs: REHOST_TIMEOUT_MS });
+        if (!a.ok) return a.error.message;
+        if (a.value?.heldThere === true) heldAs = `${to} ${a.value.id}`;
+        return null;
+      });
+      // It is there, and waits for a word that got lost on the way. Said of the item it is there: letting that go on settles it.
+      if (moved && heldAs) say(heldAs, `"${r.item.title}" is ${hostText(to)} now, and is still held back there: open it and press "Let it go on".`);
+      return moved;
+    },
     /** True once it is gone. */
     async remove(r: WorkRow): Promise<boolean> {
       // What was asked for exists nowhere else; a started one's terminal is not touched.

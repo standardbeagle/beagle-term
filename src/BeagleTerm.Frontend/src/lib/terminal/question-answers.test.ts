@@ -10,17 +10,17 @@ describe('QuestionAnswers', () => {
     a.written(7);
     b.written(7);
     b.written(8);
-    expect(a.nameOf(CURSOR)).toEqual({ seq: 7, text: CURSOR, index: 0 });
-    expect(b.nameOf(CURSOR)).toEqual({ seq: 7, text: CURSOR, index: 0 });
+    expect(a.nameOf(CURSOR)).toEqual({ seq: 7, text: CURSOR, index: 0, asks: '\x1b[R' });
+    expect(b.nameOf(CURSOR)).toEqual({ seq: 7, text: CURSOR, index: 0, asks: '\x1b[R' });
   });
 
   it('tells questions apart that ask the same, in one frame and in the next', () => {
     const a = new QuestionAnswers();
     a.written(7);
     a.written(9);
-    expect([a.nameOf(CURSOR), a.nameOf(CURSOR)]).toEqual([{ seq: 7, text: CURSOR, index: 0 }, { seq: 7, text: CURSOR, index: 1 }]);
+    expect([a.nameOf(CURSOR), a.nameOf(CURSOR)]).toEqual([{ seq: 7, text: CURSOR, index: 0, asks: '\x1b[R' }, { seq: 7, text: CURSOR, index: 1, asks: '\x1b[R' }]);
     a.parsed();
-    expect(a.nameOf(CURSOR)).toEqual({ seq: 9, text: CURSOR, index: 0 });
+    expect(a.nameOf(CURSOR)).toEqual({ seq: 9, text: CURSOR, index: 0, asks: '\x1b[R' });
   });
 
   it('a window that saw only the second question does not take the name of the first', () => {
@@ -33,14 +33,36 @@ describe('QuestionAnswers', () => {
     expect(saw.nameOf('\x1b[0n')).toEqual(status);
   });
 
-  it('two answers to one question asked twice, with a change between, have two names', () => {
-    const [saw, opened] = [new QuestionAnswers(), new QuestionAnswers()];
-    const [black, white] = ['\x1b]11;rgb:0000/0000/0000\x07', '\x1b]11;rgb:ffff/ffff/ffff\x07'];
-    saw.written(42);
-    opened.written(42);
-    const second = opened.nameOf(white);
-    expect(saw.nameOf(black)).not.toEqual(second);
-    expect(saw.nameOf(white)).toEqual(second);
+  it('windows that answer a question differently give it the same name', () => {
+    const question = (n: ReturnType<QuestionAnswers['nameOf']>) => n && { seq: n.seq, asks: n.asks ?? n.text, index: n.index };
+    for (const [one, other] of [
+      ['\x1b[5;18R', '\x1b[7;18R'], ['\x1b[?5;18R', '\x1b[?7;18R'], ['\x1b[8;24;80t', '\x1b[8;24;60t'],
+      ['\x1b]11;rgb:0000/0000/0000\x07', '\x1b]11;rgb:ffff/ffff/ffff\x07'],
+      ['\x1b]4;1;rgb:0000/0000/0000\x1b\\', '\x1b]4;1;rgb:ffff/ffff/ffff\x1b\\'], ['\x1b[?997;1n', '\x1b[?997;2n'],
+    ]) {
+      const [a, b] = [new QuestionAnswers(), new QuestionAnswers()];
+      a.written(7);
+      b.written(7);
+      expect(question(a.nameOf(one))).toEqual(question(b.nameOf(other)));
+      // Asked again in the same frame, it is the second one in both.
+      expect(question(a.nameOf(other))).toEqual({ ...question(b.nameOf(one))!, index: 1 });
+    }
+  });
+
+  it('keeps questions apart that ask for different things', () => {
+    const a = new QuestionAnswers();
+    a.written(7);
+    const names = ['\x1b[5;18R', '\x1b[?5;18R', '\x1b[4;24;80t', '\x1b[8;24;80t', '\x1b]10;rgb:0/0/0\x07', '\x1b]11;rgb:0/0/0\x07',
+      '\x1b]4;1;rgb:0/0/0\x07', '\x1b]4;2;rgb:0/0/0\x07', '\x1b[?1;2c', '\x1b[0n', '\x1b[?2026;2$y', '\x1b[?2027;2$y'].map((r) => a.nameOf(r)!);
+    expect(new Set(names.map((n) => n.asks ?? n.text)).size).toBe(names.length);
+    expect(names.every((n) => n.index === 0)).toBe(true);
+  });
+
+  it('says how large the terminal is that says where its cursor is', () => {
+    const a = questionAnswersOf({ cols: 60, rows: 24, _core: { coreService: { onUserInput: () => ({ dispose() {} }) } } })!;
+    a.written(7);
+    expect(a.nameOf(CURSOR)).toEqual({ seq: 7, text: CURSOR, index: 0, asks: '\x1b[R', cols: 60, rows: 24 });
+    expect(a.nameOf('\x1b[0n')).toEqual({ seq: 7, text: '\x1b[0n', index: 0 });
   });
 
   it('does not name a clipboard, nor a reply too long for a name', () => {
@@ -55,7 +77,7 @@ describe('QuestionAnswers', () => {
     a.written(7);
     a.userInput();
     expect(a.nameOf('\x1b[1;2R')).toBeUndefined();
-    expect(a.nameOf(CURSOR)).toEqual({ seq: 7, text: CURSOR, index: 0 });
+    expect(a.nameOf(CURSOR)).toEqual({ seq: 7, text: CURSOR, index: 0, asks: '\x1b[R' });
   });
 
   it('does not name a focus report, nor anything outside output or in a frame without a number', () => {
@@ -67,7 +89,7 @@ describe('QuestionAnswers', () => {
     a.written(3);
     expect(a.nameOf('\x1b[I')).toBeUndefined();
     expect(a.nameOf('\x1b[O')).toBeUndefined();
-    expect(a.nameOf(CURSOR)).toEqual({ seq: 3, text: CURSOR, index: 0 });
+    expect(a.nameOf(CURSOR)).toEqual({ seq: 3, text: CURSOR, index: 0, asks: '\x1b[R' });
   });
 
   it('names nothing with a terminal that does not say whose input it is', () => {

@@ -335,9 +335,17 @@ describe('ProjectPromptsSection', () => {
     expect(detail.textContent).toContain('No desktop here shows it.');
   });
 
+  it('names the host that sent no text of its prompts, on any device, and no host that did', () => {
+    const reply = fixtureReply();
+    reply.hosts[1].summary!.promptsShown = false;
+    reply.hosts[1].summary!.projects[0].turns = [{ ...reply.hosts[0].summary!.projects[0].turns[0], id: 'turn-9', prompt: null }] as never;
+    render(ProjectPromptsSection, { project: mergeProjects(parseSummaryHosts(reply))[0], now: NOW });
+    expect(q('[data-testid="project-prompts-held"]').textContent).toBe('Ubuntu did not send the text of its prompts.');
+  });
+
   it('says a prompt was withheld rather than showing nothing', () => {
     render(ProjectPromptsSection, { project: mergeProjects(parseSummaryHosts(fixtureReply({ prompts: false })))[0], now: NOW });
-    expect(host!.textContent).toContain('Prompt text is shown only in the BeagleTerm window');
+    expect(host!.textContent).toContain('This PC did not send the text of its prompts.');
     expect(all('[data-testid="project-turn"]')[0].textContent).toContain('(prompt not shown)');
   });
 });

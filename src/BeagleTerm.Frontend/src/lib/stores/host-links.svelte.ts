@@ -15,6 +15,7 @@
  * What needs a SESSION on the host — a viewer, a port forward, a typed line — takes `managerOn`, which may find none.
  */
 import { SvelteMap } from 'svelte/reactivity';
+import { hostRoutes } from './host-routes';
 import { on, onConnectionChange } from './messages';
 import { tryRequest } from './rpc';
 import { onSessionManagerGone } from './session-manager-gone';
@@ -145,3 +146,11 @@ function createHostLinks() {
 
 /** Started by the window (App.svelte); a store may subscribe before that. */
 export const hostLinks = createHostLinks();
+
+hostRoutes.bind({
+  reaches: (hostKey) => hostLinks.routeTo(hostKey) !== undefined,
+  idOf: (hostKey) => hostLinks.routeTo(hostKey),
+  keyOf: hostKeyOfRoute,
+  onLinked: (handler) => hostLinks.onLinked(handler),
+  onGone: (handler) => hostLinks.onGone(handler)
+});

@@ -23,6 +23,7 @@ import { hostLabelOf, hostPhrases } from './connection-summary';
 import { hostTitleOf } from './host-name';
 import { inboxCardModel, terminalDescriptor, type InboxCardModel, type TerminalRecord } from './terminal-descriptor';
 import { hostWorthShowing } from './card-identity';
+import type { PlanAttentionItem } from './project-plan';
 import { waitsForAnswerTo } from './ask-text';
 
 // --- The model (§2.4) ---------------------------------------------------------------------------
@@ -36,12 +37,14 @@ export type InboxItem =
   | { kind: 'unplaced'; key: string; daemonProcessId: string; ask: string | null }
   | { kind: 'request'; key: string; request: InboxRequestKind; requestId: string; hostKey: string | null; deadline?: number }
   | { kind: 'host'; key: string; hostKey: string }
-  | { kind: 'return'; key: string; interruptionId: string; reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere' }
+  | { kind: 'return'; key: string; interruptionId: string; reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere'; /** The terminal another window holds. */ daemonProcessId?: string }
   | { kind: 'notice'; key: string; notice: InboxNoticeKind; hostKey: string | null; hostKeys?: string[]; interruptionIds?: string[] }
   | { kind: 'outcome'; key: string; daemonProcessId: string; outcome: 'finished' | 'asked'; node: RailNode }
   | { kind: 'surface'; key: string; ownerProcessId: string; surfaceId: string }
   /** A notice an agent posted, unread or still asking, to a project's queue (`posts.svelte.ts`). */
-  | { kind: 'project-notice'; key: string; noticeId: string; windowKey: string; action: boolean };
+  | { kind: 'project-notice'; key: string; noticeId: string; windowKey: string; action: boolean }
+  /** What only its daemon lists: a question in a plan, an outage, a terminal on a desktop that is not open here (inbox-needs.ts). */
+  | { kind: 'listed'; key: string; wait: PlanAttentionItem };
 
 export type InboxSection = 'needs' | 'review' | 'working' | 'no-status';
 
@@ -66,7 +69,7 @@ export type InboxAct =
   | { act: 'keep-older'; hostKey: string }
   | { act: 'retry'; interruptionId: string }
   /** A project's notice queue: the Projects lens opens it, scrolled to the notice. */
-  | { act: 'open-notices'; windowKey: string; noticeId: string }
+  | { act: 'open-notices'; windowKey: string; noticeId: string; /** It asks the user something: the button says Answer. */ asks?: boolean }
   | { act: 'restart'; interruptionId: string }
   /** A terminal another window holds: take it over here, naming the holder the daemon reported (the pane marker's act). */
   | { act: 'take-over'; interruptionId: string }
@@ -76,6 +79,8 @@ export type InboxAct =
   | { act: 'clear-ask'; daemonProcessId: string; ask: number | null }
   /** Stop (or start again) raising anything this terminal asks. */
   | { act: 'ignore'; daemonProcessId: string; ignored: boolean }
+  /** Where a wait that only its daemon lists is dealt with: its plan, its notice, its terminal. */
+  | { act: 'open-listed'; wait: PlanAttentionItem }
   /** Put away the record that another window holds this terminal or chat. */
   | { act: 'dismiss-held'; sessionId: string | null; ownerProcessId: string | null }
   /** Hide an ask only this window holds. */
@@ -113,6 +118,8 @@ export interface InboxEntry {
   open: InboxAct | null;
   /** Threads on this host that wait on you but cannot be answered while it is down. */
   foldedNeeds?: number;
+  /** Those of them that are terminals, by the daemon's id. */
+  foldedTerminals?: string[];
   /** A host or replace card: the connection line it carries. */
   hostLine?: string[];
   /** An agent's background agents, under its row: what each is about, and what it waits on. */
@@ -249,6 +256,8 @@ export interface InboxReview {
 
 /** A notice in a project's queue that is unread or still asks something, as the Inbox lists it. */
 export interface InboxProjectNotice {
+  /** It asks the user something (`asksUser`). */
+  asks?: boolean;
   id: string;
   windowKey: string;
   projectName: string;
@@ -469,7 +478,7 @@ export function buildInbox(src: InboxSources): InboxLists {
   for (const r of src.replaces) if (r.connectionKey) hostsWithQuestion.add(r.connectionKey);
 
   /** Waiting threads on a down host, counted under its card instead of listed. */
-  const folded = new Map<string, number>();
+  const folded = new Map<string, (string | null)[]>();
 
   const subagentsOf = (activityId: string | null): { subagents?: Subagent[] } => {
     const list = activityId ? src.backgroundOf?.(activityId)?.subagents : undefined;
@@ -522,7 +531,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       if (n.kind === 'panel') continue;
       if (n.status === 'needs' && !isHeldElsewhere(n) && waitsOnListed(activityIdOf(n))) continue;
       if (n.status === 'disconnected') {
-        if (isBlockedNode(n) && n.hostKey) folded.set(n.hostKey, (folded.get(n.hostKey) ?? 0) + 1);
+        if (isBlockedNode(n) && n.hostKey) folded.set(n.hostKey, [...(folded.get(n.hostKey) ?? []), activityIdOf(n)]);
         continue;
       }
       const host = n.hostKey && n.hostKey !== 'local' ? labelOf(n.hostKey, n.hostLabel) : null;
@@ -669,7 +678,7 @@ export function buildInbox(src: InboxSources): InboxLists {
     // Ambient: only in its queue and the history, never asks for the Inbox.
     if (section === null) continue;
     const key = `project-notice:${n.id}`;
-    const open: InboxAct = { act: 'open-notices', windowKey: n.windowKey, noticeId: n.id };
+    const open: InboxAct = { act: 'open-notices', windowKey: n.windowKey, noticeId: n.id, asks: n.asks };
     (section === 'needs' ? needs : review).push({
       key,
       item: { kind: 'project-notice', key, noticeId: n.id, windowKey: n.windowKey, action: section === 'needs' },
@@ -706,7 +715,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       act: null,
       open: null,
       hostLine: c.connectionKey ? hostLineOf(c.connectionKey) : undefined,
-      foldedNeeds: c.connectionKey ? takeFolded(c.connectionKey) : undefined
+      ...(c.connectionKey ? takeFolded(c.connectionKey) : {})
     });
   });
 
@@ -731,7 +740,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       act: src.replaceDialogOpen || behindCredential ? null : { act: 'show-dialog', requestId: r.requestId },
       open: src.replaceDialogOpen || behindCredential ? null : { act: 'show-dialog', requestId: r.requestId },
       hostLine: hostLineOf(r.connectionKey),
-      foldedNeeds: takeFolded(r.connectionKey)
+      ...takeFolded(r.connectionKey)
     });
   }
 
@@ -781,7 +790,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       where: [label],
       act: s === 'disconnected' || s === 'failed' || h.cell.away ? { act: 'reconnect', hostKey: h.key } : null,
       open: s === 'disconnected' || s === 'failed' || h.cell.away ? { act: 'reconnect', hostKey: h.key } : null,
-      foldedNeeds: takeFolded(h.key)
+      ...takeFolded(h.key)
     };
     if (entry.section === 'review') entry.since = src.returnedAt(entry.key, src.now);
     (entry.section === 'review' ? review : working).push(entry);
@@ -789,8 +798,9 @@ export function buildInbox(src: InboxSources): InboxLists {
 
   // Threads waiting on a host with no card of its own (it is up as far as the rail knows, but the
   // node says disconnected): they still must not vanish, so they get the host's card.
-  for (const [key, count] of folded) {
-    if (count <= 0) continue;
+  for (const key of folded.keys()) {
+    const waiting = takeFolded(key);
+    if (!waiting.foldedNeeds) continue;
     const label = labelOf(key) ?? key;
     review.push({
       key: `host:${key}`,
@@ -803,7 +813,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       since: src.returnedAt(`host:${key}`, src.now),
       act: { act: 'reconnect', hostKey: key },
       open: { act: 'reconnect', hostKey: key },
-      foldedNeeds: count
+      ...waiting
     });
   }
 
@@ -1008,7 +1018,7 @@ export function buildInbox(src: InboxSources): InboxLists {
     const act: InboxAct | null = u.holderClientId ? { act: 'take-over', interruptionId: u.id } : open;
     const base = {
       key,
-      item: { kind: 'return', key, interruptionId: u.id, reason: u.reason } as InboxItem,
+      item: { kind: 'return', key, interruptionId: u.id, reason: u.reason, ...(u.sessionId ? { daemonProcessId: u.sessionId } : {}) } as InboxItem,
       section: 'needs' as const,
       orb: 'needs' as const,
       phrases: ['held in another window'],
@@ -1061,11 +1071,11 @@ export function buildInbox(src: InboxSources): InboxLists {
     return hostPhrases(labelOf(key, h.label) ?? key, { ...h.cell });
   }
 
-  function takeFolded(key: string): number | undefined {
-    const n = folded.get(key);
-    if (!n) return undefined;
-    folded.set(key, 0);
-    return n;
+  function takeFolded(key: string): Pick<InboxEntry, 'foldedNeeds' | 'foldedTerminals'> {
+    const ids = folded.get(key);
+    if (!ids?.length) return {};
+    folded.set(key, []);
+    return { foldedNeeds: ids.length, foldedTerminals: ids.filter((id): id is string => id !== null) };
   }
 }
 
@@ -1097,8 +1107,8 @@ export function isBlocked(item: InboxItem): boolean {
 }
 
 /**
- * Counts toward the pulse, the Inbox count, Ctrl+Alt+J and attention. Snooze arrives in 2b-ii;
- * until then every blocked item is eligible.
+ * What the window by itself would count. Where it keeps the one list of what waits for the user, that list decides instead
+ * (`inbox-needs.ts`). Snooze arrives in 2b-ii; until then every blocked item is eligible.
  */
 export function isEligible(entry: InboxEntry): boolean {
   return entry.section === 'needs' && isBlocked(entry.item);
@@ -1110,12 +1120,11 @@ export function eligibleOf(lists: InboxLists): InboxEntry[] {
 }
 
 /**
- * The next eligible item after the cursor, in Inbox order, wrapping (§2.4: replaces the old
+ * The next of the items that count after the cursor, in Inbox order, wrapping (§2.4: replaces the old
  * terminal-only walk Ctrl+Alt+J used to take). A cursor no longer listed starts from the top; with one item
  * that is the cursor, it is returned again, since there is nowhere else to go and the user asked.
  */
-export function nextEligible(lists: InboxLists, cursorKey: string | null): InboxEntry | undefined {
-  const all = eligibleOf(lists);
+export function nextEligible(all: readonly InboxEntry[], cursorKey: string | null): InboxEntry | undefined {
   if (all.length === 0) return undefined;
   const at = cursorKey ? all.findIndex((e) => e.key === cursorKey) : -1;
   return all[(at + 1) % all.length];

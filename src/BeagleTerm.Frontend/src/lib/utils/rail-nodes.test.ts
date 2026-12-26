@@ -361,10 +361,10 @@ describe('close copy', () => {
 
   it('says what keeps working and what waits on the user', () => {
     expect(closeToastText('web', { live: { agent: 2 }, blocked: { agent: 1 } }))
-      .toBe('Closed "web". 2 agents keep working; 1 is waiting on you and you won\'t be told here.');
+      .toBe('Closed "web". 2 agents keep working; 1 is waiting on you.');
     expect(closeToastText('web', { live: { terminal: 1 }, blocked: {} })).toBe('Closed "web". 1 terminal keeps working.');
     expect(closeToastText('web', { live: {}, blocked: { agent: 2 } }))
-      .toBe('Closed "web". 2 agents are waiting on you and you won\'t be told here.');
+      .toBe('Closed "web". 2 agents are waiting on you.');
   });
 
   it('joins kinds in a fixed order', () => {
