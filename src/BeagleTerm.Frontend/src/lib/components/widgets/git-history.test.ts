@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  asItIs, barCells, extractHistory, fateText, findCommits, foldRuns, hasColumns, isRun, layout, refusalText, textsOf, title, type HistoryPreview,
+  asItIs, barCells, extractHistory, fateText, findCommits, foldRuns, hasColumns, isRun, layout, outcomeText, refusalText, textsOf, title, type HistoryPreview,
 } from './git-history';
+import { applyRefusalText, blockedText } from './history-apply';
 
 const row = (hash: string, outcome: string, extra: Record<string, unknown> = {}) =>
   ({ hash, subject: hash, author: 'A', outcome, conflictFiles: [], branches: [], onRemote: false, ...extra });
@@ -31,6 +32,21 @@ describe('the bar', () => {
     expect(cell(p, 'conflicts')).toBe('At least 1');
     expect(cell(p, 'files')).toBe('Known after the conflict');
     expect(cell(make({ rows: [row('a', 'conflict')] }), 'conflicts')).toBe('1');
+  });
+
+  it('knows how the branch ends although a commit in the middle has a question', () => {
+    const p = make({
+      rows: [row('b', 'conflict', { conflictFiles: ['x'] }), row('a', 'known'), row('c', 'replayed')], steps: [['b'], ['a'], ['c']], files: [],
+    });
+    expect(cell(p, 'conflicts')).toBe('1');
+    expect(cell(p, 'files')).toBe('The same as now, whatever the answer');
+    expect(blockedText({ ...p, canApply: true })).toBe(applyRefusalText('open-question'));
+    expect(outcomeText(p.rows[1], 'main')).toContain('files as in your history');
+  });
+
+  it('counts a commit with two conflicting parts once', () => {
+    const p = make({ rows: ['a', 'b', 'c'].map((h) => row(h, 'conflict', { conflictFiles: ['x'] })), steps: [['a', 'b'], ['c']], files: [] });
+    expect(cell(p, 'conflicts')).toBe('2');
   });
 
   it('names pushed commits and other branches only when they would change', () => {
