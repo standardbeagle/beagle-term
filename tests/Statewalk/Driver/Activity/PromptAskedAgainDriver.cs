@@ -12,7 +12,7 @@ namespace BeagleTerm.Statewalk;
 /// Bindings: leaves, the screen shows no question any more; returns, it shows the same one again within the second, and the
 /// clock then runs on well past it; settles, the clock runs until the question has been away long enough; asks, the program
 /// asks in the same words. looks, a window reads the terminal. refused and given press "Yes": with the id the window was
-/// drawn first, or with the one it shows now.
+/// drawn first, or with the one it shows now. upgrades, a second ProcessRpcHandler takes the terminal over.
 /// Observed: what the program heard and shows, the reply, and whether the daemon still holds the first answer against the
 /// question. That last one is read from its record, because reading the terminal as a window would be a look.
 /// </summary>
@@ -24,22 +24,27 @@ sealed class PromptAskedAgainDriver : IScenarioDriver
 
     private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow);
     private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
-    private readonly ProcessRpcHandler _processes;
+    private ProcessRpcHandler _processes;
     private readonly Peer _window;
     private readonly PlayedPrompt _program;
     private PromptView? _first;
     private AnsweredPrompt? _answer;
-    private bool _asked, _looked;
+    private bool _asked, _looked, _upgraded;
     private string _press = "Unsent";
 
     public PromptAskedAgainDriver()
     {
-        _processes = new ProcessRpcHandler(new(), _clients) { ActivityClock = _time };
+        _processes = NewDaemon();
         _window = new Peer(_clients);
         _window.Client.TryDeclareWindow();
         _program = new PlayedPrompt(_processes, _window) { StaysUp = true };
         _program.Terminal.StatusClock = _time;
     }
+
+    private ProcessRpcHandler NewDaemon() => new(new(), _clients) { ActivityClock = _time };
+
+    /// <summary>The daemon that has the terminal holds the first answer against its words.</summary>
+    private bool IsHeld => _answer is { Left: false };
 
     public void Dispose() => _program.Dispose();
 
@@ -95,6 +100,15 @@ sealed class PromptAskedAgainDriver : IScenarioDriver
                 _program.Ask(File);
                 return await Waits.UntilAsync(() => _program.OnScreen) && await RunUntilAsync(NeedsYou)
                     ? Reply.Done() : Reply.Fault("the daemon never read the question again");
+            case "upgrades":
+                var next = NewDaemon();
+                if (!await _program.MoveToAsync(next, _window, _time)) return Reply.Fault("the terminal could not be handed over");
+                _processes = next;
+                if (IsHeld) _answer = _program.Terminal.AnsweredPrompt;
+                _upgraded = true;
+                if (_program.Asking is not null && !await RunUntilAsync(NeedsYou))
+                    return Reply.Fault("the next daemon does not say that the terminal waits on the user");
+                return Reply.Done();
             case "looks":
                 _looked = true;
                 _ = _program.Shown;
@@ -114,7 +128,8 @@ sealed class PromptAskedAgainDriver : IScenarioDriver
     public Task<Reply> ObserveAsync(string machine, string instance) => Task.FromResult(Reply.Ok(machine switch
     {
         "Screen" => ScreenState(),
-        "Answer" => _answer!.Left ? "Forgotten" : "Held",
+        "Answer" => IsHeld ? "Held" : "Forgotten",
+        "Daemon" => _upgraded ? "Next" : "First",
         "Look" => _looked ? "Looked" : "Away",
         _ => _press,
     }));
@@ -123,7 +138,7 @@ sealed class PromptAskedAgainDriver : IScenarioDriver
     {
         var heard = _program.Heard.Count;
         if (heard > (_press == "Given" ? 2 : 1)) return "Other(an answer was heard twice)";
-        if (_program.Asking is null) return _answer!.Left ? "Back" : "Gone";
+        if (_program.Asking is null) return IsHeld ? "Gone" : "Back";
         // A look at a question that stands there is no evidence of anything, so it may be made here.
         var offered = _program.Shown is not null;
         if (!_asked) return offered ? "Other(an answered question is offered again)" : "Standing";
