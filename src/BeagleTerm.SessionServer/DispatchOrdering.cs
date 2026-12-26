@@ -497,13 +497,13 @@ internal static class DispatchOrdering
             G.CherryPick, G.CherryPickAbort, G.CherryPickContinue,
             G.ResolveFile, G.CheckoutConflict,
             G.WorktreeAdd, G.WorktreeRemove, G.BranchCreate, G.BranchDelete,
-            G.HistoryApply, G.HistoryGoBack);
+            G.HistoryApply, G.HistoryGoBack, G.HistoryForget);
         Add(Unordered,
             G.Version, G.Status, G.Diff, G.Blame, G.StashList, G.StashShow, G.Reflog, G.TagList,
             G.CommitDetail, G.BisectStatus, G.Branches, G.Log, G.MergeState, G.RebaseState,
             G.ConflictFile, G.DiffSinceBase, G.ChangesSinceBase, G.WorktreeList, G.WorktreeStatus, G.Dag,
             // A draft edit names the version it was made on, which decides the order.
-            G.HistoryPreview, G.HistoryEdit, G.HistoryGoTo);
+            G.HistoryPreview, G.HistoryEdit, G.HistoryGoTo, G.HistoryRestorePoints);
 
         // Stateless capability reads.
         Add(Unordered,
