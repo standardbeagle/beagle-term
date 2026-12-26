@@ -49,6 +49,15 @@ internal sealed record FleetMachineSpec(
     public string? MaintenanceProblem { get; init; }
 
     /// <summary>
+    /// The file says that no other machine reads its disk: <c>disk-read "off"</c>, or <c>inventory-copy "off"</c> on a Windows surface
+    /// (a side that is to get nothing of ours gets no PowerShell started on it either).
+    /// </summary>
+    public bool DiskReadOff { get; init; }
+
+    /// <summary>Whether this daemon reads its free disk. Its own machine's always: that is a look at its own drive, on Windows without a process.</summary>
+    public bool ReadsDisk => !DiskReadOff || Reach == "local";
+
+    /// <summary>
     /// Why this daemon cannot poll the surface (<see cref="Reach"/> is <c>none</c>): the entry is still
     /// shown, marked unreachable with this reason, never dropped.
     /// </summary>
@@ -147,6 +156,7 @@ internal static class FleetInventory
         {
             string? Str(string key) => node.Value(key) as string;
             bool Flag(string key) => node.Value(key) is true;
+            bool IsOff(string key) => node.Value(key) is false || Lower(Str(key)) == "off";
             var ssh = Str("ssh");
             var wsl = Str("wsl");
             if (ssh is not null && !IsSshTarget(ssh)) ssh = null;
@@ -186,6 +196,7 @@ internal static class FleetInventory
             {
                 HostCores = node.Value("host-cores") is double hc and > 0 and <= 4096 ? hc : null,
                 HostMemMb = MemOf(node.Value("host-mem")),
+                DiskReadOff = IsOff("disk-read") || (os == "windows" && IsOff("inventory-copy")),
                 WakesIn = node.Value("wakes-in") is string wakes && IsName(wakes) ? wakes : null,
                 Share = node.Value("share") switch
                 {
