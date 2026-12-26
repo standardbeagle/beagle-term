@@ -759,7 +759,8 @@ internal sealed class SessionManagerInstance : IDisposable
                 "Execution must be routed through the remote session bridge.");
         }
         if (_remote is not null
-            && BeagleTerm.PowerShell.Remoting.PsRemoteTerminalPolicy.RefusalFor(command, _remote.Config.HostLabel) is { } refusal)
+            && BeagleTerm.PowerShell.Remoting.PsRemoteTerminalPolicy.RefusalFor(command, _remote.Config.HostLabel,
+                block: _remote.TerminalBlock) is { } refusal)
         {
             throw new BeagleTerm.PowerShell.Remoting.PsRemoteException(
                 BeagleTerm.PowerShell.Remoting.PsRemoteFailure.Unsupported, refusal);
@@ -1765,7 +1766,8 @@ internal sealed class SessionManagerInstance : IDisposable
             throw new BeagleTerm.PowerShell.Remoting.PsRemoteException(
                 BeagleTerm.PowerShell.Remoting.PsRemoteFailure.Unsupported,
                 BeagleTerm.PowerShell.Remoting.PsRemoteTerminalPolicy.RefusalFor(
-                    string.Join(' ', [command, .. args ?? []]), _remote.Config.HostLabel, explicitTerminal: true)!);
+                    string.Join(' ', [command, .. args ?? []]), _remote.Config.HostLabel, explicitTerminal: true,
+                    _remote.TerminalBlock)!);
 
         // Counted from admission to the end, under the admission lock, so the stop rule sees it
         // (TryCloseAdmissionUnlessSpawning) for the whole time the child may come to exist.
