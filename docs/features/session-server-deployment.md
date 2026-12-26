@@ -163,6 +163,23 @@ Windows built before this mark existed do not know it and replace the build as b
 also replaced when the host's .NET can no longer run it. The rule is `ServerDeployment.Evaluate`; the state model is
 [early-build-host](../states/early-build-host.md).
 
+## Before the first install on an SSH host
+
+After SSH login, BeagleTerm shows this card only if the helper is missing. It writes nothing and disconnects while you
+choose. Rebuilding the host or deleting the helper brings the card back.
+
+**Install helper and connect** sends the helper over SSH once per version, starts it and connects. This session server
+runs from `~/.beagle-term` under your account without needing root or internet access. The helper, shells and programs
+keep running across disconnects.
+
+**Use plain SSH** sends nothing. Your `ssh` command opens the host's login shell in a tab. The shell ends on disconnect.
+The card stays so you can install later.
+
+**Switch to plain SSH** stops the transfer and does the same. For automated tests, `BEAGLE_AUTO_REPLACE_SERVER=1` sends
+the helper without asking.
+
+The rule is `RemoteConnectionBase.RequireInstallAllowedAsync`; the state model is [first-install](../states/first-install.md).
+
 ## Daemon Invocation
 
 Both paths use `nohup ... --daemon` to start the daemon and wait for the Unix socket to appear:
