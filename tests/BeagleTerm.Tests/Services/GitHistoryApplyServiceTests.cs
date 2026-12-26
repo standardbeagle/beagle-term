@@ -720,11 +720,12 @@ public sealed class GitHistoryApplyServiceTests
     {
         using var repo = Feature();
         var tip = repo.Git("rev-parse", "feature");
+        var rewritten = repo.Git("commit-tree", "-p", "main", "-m", "all in one", "feature^{tree}");
         string Id(TimeSpan ago) => (DateTime.UtcNow - ago).ToString("yyyyMMdd'T'HHmmssfff'Z'", System.Globalization.CultureInfo.InvariantCulture) + "-0a0a0a0a";
         var (died, running, done) = (Id(TimeSpan.FromDays(2)), Id(TimeSpan.FromMinutes(1)), Id(TimeSpan.FromDays(3)));
         string[] stay = [$"refs/beagle/applying/{running}", $"refs/beagle/restore/{running}/heads/feature", $"refs/beagle/restore/{done}/heads/feature"];
         foreach (var name in (string[])[.. stay, $"refs/beagle/applying/{died}", $"refs/beagle/restore/{died}/heads/feature"])
-            repo.Git("update-ref", name, tip);
+            repo.Git("update-ref", name, name.Contains("/applying/") ? rewritten : tip);
 
         var applied = await Apply(repo, "a+b c");
 

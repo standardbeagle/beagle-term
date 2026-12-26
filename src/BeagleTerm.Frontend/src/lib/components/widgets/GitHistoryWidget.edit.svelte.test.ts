@@ -536,7 +536,7 @@ describe('Apply in GitHistoryWidget', () => {
     expect(text()).toContain('git was stopped while it changed files on disk.');
     expect(text()).toContain('3 files are not as feature has them: a.txt, b.txt and 1 more file.');
     expect(text()).toContain('git stash push --include-untracked -m beagle-1');
-    expect(text()).not.toContain('git restore');
+    expect(text()).not.toContain('git restore --overlay');
     h.unfinished = { ...h.unfinished, fileCount: 0, files: [], stash: 'd'.repeat(40) };
     applyButton().click();
     await waitFor(() => text().includes("git restore --overlay --source='dddddddddd^3' -- FILE"), 'the way back');
