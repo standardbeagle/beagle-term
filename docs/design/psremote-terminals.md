@@ -10,8 +10,9 @@ echoes in one round trip plus about 5 ms, and came back with identical bytes fro
 On 25 December 2026 it also survived its server being killed twice, because a small process of its own on the user's PC held the
 connection, as the PTY host does for local terminals. Nothing more goes on the target.
 
-**A limit that stays: a link fault of 330 s loses the terminal.** Every client-side setting tried left it lost. Between 30 s
-(survived) and 330 s (lost) nothing was measured. The window has to say so; see "The gate" below. Do not repeat those runs.
+**A limit that stays: a link fault of two minutes or more loses the terminal.** Faults of up to 60 s were survived, 90 s went either
+way, and 120 s, 180 s and 330 s were lost, whatever the client-side setting. The window has to say so; see "The gate" below. Do not
+repeat those runs.
 
 **Longer sessions are on main already** (24 h requested by default). A standard user could request up to 24.8 days on the stock
 endpoints, with no administrator and no new endpoint.
@@ -37,6 +38,9 @@ was not measured.
 | 3 | Clean disconnect, 60 s away, new client process | Reattached; bytes identical; input a-c before and d-f after, each applied once | Measured |
 | 3 | Server killed, connection in a holder process | A new server attached at once, and again after 5 min 24 s with none; bytes identical, keys a-i once each, no holes | Measured, one run |
 | 3 | Client killed, no holder | Server keeps the session "in use" for 2 to 3 minutes, then it is gone, with and without the lease | Measured, **failed** |
+| 3 | 45 s and 60 s stall or cut | The same connection went on; bytes identical, input a-f applied once each | Measured, one run each |
+| 3 | 90 s | The cut was survived, the stall was lost | Measured, one run each |
+| 3 | 120 s and 180 s stall or cut | Lost | Measured, **failed** |
 | 3 | 330 s stall or cut | The runspace went Broken during the fault and the session was gone from the target afterwards, with every client setting tried | Measured, **failed** |
 | 4 | Echo latency, throughput | Tables below | Measured |
 | 4 | Does Block stall the program while disconnected? | No, when a thread of ours reads the ConPTY into a ring: programs kept writing through 60 s and 47 min away | Measured |
@@ -255,8 +259,26 @@ In each case the listing of the target's sessions, taken over 30 s after the lin
 All four settings together broke later in the stall and earlier in the cut than the defaults. With one run each, that is not evidence
 that any setting helps.
 
-**Not established:** why WinRM ends the session, when during the fault it goes, whether a fault between 30 s and 330 s can be survived, and
-whether a clean disconnect started by the client as soon as output stops would save it. A clean disconnect needs a working link, so
+**Link faults of 45 to 180 s: up to 60 s is survived.** `steps.ps1` through `gate-vm.sh` on a throwaway Server 2025 VM, default
+settings, ten cases side by side, one run each. The time is from the start of the fault to `Broken` on the client.
+
+| Fault | Stall | Cut |
+|---|---|---|
+| 45 s | The same connection went on | The same connection went on |
+| 60 s | The same connection went on | The same connection went on |
+| 90 s | **Lost**, `Broken` after 82 s | The same connection went on |
+| 120 s | **Lost**, `Broken` after 71 s | **Lost**, `Broken` after 80 s |
+| 180 s | **Lost**, `Broken` after 105 s | **Lost**, `Broken` after 76 s |
+
+In the five cases that went on, server and target hold the same bytes, keys a-f were applied once each, and there were no gaps or
+holes. In the 90 s stall the target refused every connect after the link was back ("not in the Disconnected state, or is not
+available for connection"), and about 2 min 40 s after the link was back the session was no longer listed. So a terminal is safe for
+one minute; between 70 s and two minutes it depends on when the client gives up.
+
+Both editions gave the capability check what it reads: Windows PowerShell 5.1 answers `BuildVersion` = `10.0.26100.1591` and no `OS`,
+PowerShell 7 answers no `BuildVersion` and `OS` = `Microsoft Windows 10.0.26100`.
+
+**Not established:** why WinRM ends the session, when during the fault it goes, and whether a clean disconnect started by the client as soon as output stops would save it. A clean disconnect needs a working link, so
 it cannot be assumed.
 
 ### What the window has to say
@@ -265,11 +287,11 @@ it cannot be assumed.
 
 | What happens | Terminal | What the window says |
 |---|---|---|
-| Drop of up to 30 s | Comes back, nothing lost (measured) | "Connection interrupted. Reconnecting." |
+| Drop of up to 60 s | Comes back, nothing lost (measured) | "Connection interrupted. Reconnecting." |
 | BeagleTerm restarted or upgraded | Comes back, nothing lost (measured, clean disconnect) | Nothing |
 | BeagleTerm's server killed | Comes back with the holder, nothing lost (measured) | With the holder, nothing. Without it: "The terminal on HOST ended when BeagleTerm stopped unexpectedly." |
-| Drop between 30 s and 330 s | Not measured; the client's connection broke 69 to 245 s in | Say "Reconnecting" until the target answers; then what applies |
-| Drop of 330 s | Lost (measured, stall and cut) | "The connection to HOST was away too long, and Windows ended the terminal there." Offer a new terminal in the same folder. |
+| Drop between 60 s and 120 s | May be lost: of two drops of 90 s one was (measured) | Say "Reconnecting" until the target answers; then what applies |
+| Drop of 120 s or more | Lost (measured at 120, 180 and 330 s) | "The connection to HOST was away too long, and Windows ended the terminal there." Offer a new terminal in the same folder. |
 | The holder killed, or the PC restarted | Lost (expected) | "The terminal on HOST ended when this PC restarted." Offer a new terminal in the same folder. |
 
 ## Work split
