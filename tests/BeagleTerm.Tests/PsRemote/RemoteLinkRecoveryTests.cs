@@ -233,6 +233,32 @@ public sealed class RemoteLinkRecoveryTests
         Assert.Equal("failed", Last.State);
     }
 
+    /// <summary>The connect worked and what follows it did not. The link is up, so the window hears it and the next drop counts.</summary>
+    [Fact]
+    public async Task StoppedDuringATry_ThatFailsWithTheLinkUp_IsConnected()
+    {
+        using var asked = new SemaphoreSlim(0);
+        using var answer = new SemaphoreSlim(0);
+        _host = () =>
+        {
+            asked.Release();
+            Assert.True(answer.Wait(TestTimeouts.Hang));
+            _down = false;
+            return new(RemoteLinkResult.Retry, "the command could not be taken up");
+        };
+        Drop(TimeSpan.FromHours(24));
+        Assert.True(await asked.WaitAsync(TestTimeouts.Hang));
+        _recovery.Stop();
+        answer.Release();
+
+        await UntilAsync(RemoteLinkPhase.Idle);
+        Assert.Equal("connected", Last.State);
+
+        _host = () => new(RemoteLinkResult.Retry, "no answer");
+        Drop(TimeSpan.FromHours(24));
+        await UntilAsync(RemoteLinkPhase.Waiting);
+    }
+
     /// <summary>Reconnect pressed while the last try is still out: that one counts, and others follow it again.</summary>
     [Fact]
     public async Task AskedAgainDuringTheLastTry_ItGoesOn()

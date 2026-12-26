@@ -434,6 +434,10 @@ public sealed class PsRemoteManagerTests : IAsyncLifetime
         await UntilAsync(() => window.States.Last().GetProperty("state").GetString() == "failed", "the window is told");
         Assert.True(sm.Remote!.LinkDown);
 
+        // A stop of the session that its caller gave up on brings back only what the stop itself had ended.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sm.StopAsync(new CancellationToken(true)));
+        Assert.Equal(RemoteLinkPhase.Stopped, sm.RemoteRecoveryPhase);
+
         _host.Failure = null;
         Assert.Equal("reconnecting", (await CallAsync(window, "sm.reconnect", new { sessionManagerId = sm.Id })).GetProperty("state").GetString());
         await UntilAsync(() => window.States.Last().GetProperty("state").GetString() == "connected", "the link is back");

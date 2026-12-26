@@ -459,6 +459,9 @@ internal sealed partial class SessionManagerInstance : IDisposable
     private readonly BeagleTerm.Utilities.EventSubscriptionTracker _remoteEvents = new(m => ServerLog.Log(m, "psremote"));
     private readonly PsRemote.RemoteLinkRecovery? _recovery;
 
+    /// <summary>Where bringing the remote link back stands; null for a session on this computer.</summary>
+    internal PsRemote.RemoteLinkPhase? RemoteRecoveryPhase => _recovery?.Phase;
+
     /// <summary>
     /// The remote link dropped. It is brought back in the background (<see cref="PsRemote.RemoteLinkRecovery"/>); each step
     /// reaches the window as <c>sm.connectionState</c>, the vocabulary every other transport uses, and how it ended the
@@ -2305,7 +2308,8 @@ internal sealed partial class SessionManagerInstance : IDisposable
                 // A given-up runspace is not reopened: nothing can run on it again.
                 if (!_workStopped && !_runspaceAbandoned) _stopping = false;
             }
-            RetryRemoteIfDown(); // the recovery this stop cancelled
+            // The recovery this stop cancelled; one that the user had stopped stays so.
+            if (RemoteRecoveryPhase != PsRemote.RemoteLinkPhase.Stopped) RetryRemoteIfDown();
             throw;
         }
     }

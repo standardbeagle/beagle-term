@@ -137,7 +137,10 @@ internal sealed class RemoteLinkRecovery(string host, Func<CancellationToken, Ta
         }
     }
 
-    /// <summary>Stops trying: the session is being ended. A later <see cref="TryNow"/> starts again.</summary>
+    /// <summary>
+    /// Stops trying: the session is being ended. A later <see cref="TryNow"/> starts again. What the user stopped stays
+    /// <see cref="RemoteLinkPhase.Stopped"/>, for a session that is not ended after all.
+    /// </summary>
     public void Cancel()
     {
         CancellationTokenSource? run;
@@ -146,7 +149,7 @@ internal sealed class RemoteLinkRecovery(string host, Func<CancellationToken, Ta
             run = _run;
             if (run is null) return;
             _run = null;
-            _phase = RemoteLinkPhase.Idle;
+            if (_phase != RemoteLinkPhase.Stopped) _phase = RemoteLinkPhase.Idle;
         }
         run.Cancel(); // outside the lock: what waits on the token may continue on this thread
     }
@@ -196,7 +199,9 @@ internal sealed class RemoteLinkRecovery(string host, Func<CancellationToken, Ta
                         End(RemoteLinkPhase.Ended, new("failed", answer.Error));
                         return;
                     case var _ when _phase == RemoteLinkPhase.Stopped:
-                        _run = null;
+                        // A try can fail after its connect: the link is there, and a later drop has to count again.
+                        if (!isDown()) End(RemoteLinkPhase.Idle, new("connected"));
+                        else _run = null;
                         return;
                 }
 
