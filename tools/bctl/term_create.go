@@ -107,9 +107,26 @@ func createParams(o createOptions, sm string) map[string]any {
 	return p
 }
 
+// cliSessionTries bounds how often cliSessionManager asks again: each time another command took the session first.
+const cliSessionTries = 8
+
 // cliSessionManager connects (or reconnects) the session manager every bctl-started terminal shares.
+//
+// It is shared, so a command that has it and stays connected (`op start --wait`, for as long as its command runs) must
+// not keep the others out: the daemon refuses a second client by default and names the holder, and the holder is named
+// back. The one it is taken from loses nothing, since starting in the session and waiting for an operation ask for no
+// ownership. A session the user's window holds comes without a holder's id, and is left alone.
 func cliSessionManager(c caller) (string, error) {
-	conn, err := c.Call("sm.connect", map[string]any{"connectionKind": "local", "sessionKey": cliSessionKey})
+	params := map[string]any{"connectionKind": "local", "sessionKey": cliSessionKey}
+	conn, err := c.Call("sm.connect", params)
+	for try := 1; err != nil && try < cliSessionTries; try++ {
+		holder := holderOf(err)
+		if holder == "" {
+			break
+		}
+		params["force"] = holder
+		conn, err = c.Call("sm.connect", params)
+	}
 	if err != nil {
 		return "", err
 	}

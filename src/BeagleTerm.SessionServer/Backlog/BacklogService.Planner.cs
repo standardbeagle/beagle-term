@@ -135,7 +135,7 @@ internal sealed partial class BacklogService
     /// </summary>
     private void LookSoon()
     {
-        if (Volatile.Read(ref _disposed) != 0 || !NudgeOnChange || !PlansFirst) return;
+        if (Volatile.Read(ref _disposed) != 0 || !NudgeOnChange || !PlansFirst || _displaced) return;
         _ = Task.Run(async () =>
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token, FreezeToken);
