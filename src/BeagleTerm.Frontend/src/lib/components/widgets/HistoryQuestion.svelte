@@ -45,7 +45,7 @@
 
   /** Undo here is about this answer, one step at a time, and only then about the draft. */
   function onKeydown(event: KeyboardEvent): void {
-    if (event.key.toLowerCase() !== 'z' || !(event.ctrlKey || event.metaKey) || event.shiftKey || text === start) return;
+    if (event.key.toLowerCase() !== 'z' || !(event.ctrlKey || event.metaKey) || event.shiftKey || (text === start && !past.length)) return;
     if (typing && event.target === box) return;
     event.preventDefault();
     event.stopPropagation();
