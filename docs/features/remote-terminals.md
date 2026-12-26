@@ -1,6 +1,10 @@
 # Terminals over PowerShell remoting: what happens on the other computer
 
-For administrators. The window does not offer these terminals yet; this describes the part that will carry them.
+For administrators, and for users who want to know what a remote terminal does.
+
+In a PowerShell remoting tab, a program that needs a terminal opens in one on the other computer: type `vim notes.txt`, or start any
+program with `/x`. A line with a variable, a pipeline or a redirection runs in the session, which has no terminal. A connection
+over SSH has none either: use an SSH tab there.
 
 A terminal over WinRM runs in a PowerShell remoting session of the user who signed in, with that user's rights. BeagleTerm installs
 nothing there: no service, no scheduled task, no program. Closing a terminal ends its program. The session ends when it has had no
@@ -31,6 +35,9 @@ compiled. If the session crashes in that moment, the next connection of the same
 folders with that name that hold nothing but files with the compiler's own kinds of names, and leaves any other as it is.
 
 A security program may report `wsmprovhost.exe` starting `csc.exe`. That is this step.
+
+BeagleTerm asks before it does this, with **Allow and start** under the question. The yes is kept for that computer, in
+`remote-terminals.json` in BeagleTerm's state folder on the user's own computer; delete the file to be asked again.
 
 ## When a rule forbids it
 

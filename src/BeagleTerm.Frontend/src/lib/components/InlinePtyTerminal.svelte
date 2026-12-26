@@ -1745,7 +1745,8 @@
         // error (onInlineSpawnFailed). Acting here too would race it.
         // So is a wait for an agent slot the user cancelled (`slot-cancelled`): the store ends the
         // block with a plain note, since nothing started, and tells this terminal to stop waiting.
-        if (payload.code === 'session-manager-gone' || payload.code === 'slot-cancelled') return;
+        // And a question about the other computer (`remote-compile`): the block ends with it and a button.
+        if (payload.code === 'session-manager-gone' || payload.code === 'slot-cancelled' || payload.code === 'remote-compile') return;
         spawnFailure = payload.error;
         pty?.terminal.writeln(`\x1b[31m${payload.error}\x1b[0m`);
         noteNeverSent();
