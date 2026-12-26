@@ -5,12 +5,15 @@ namespace BeagleTerm.PowerShell.Git;
 /// it its message, the others are folded into it. A commit in neither list is one the plan does not know about.
 /// <see cref="Messages"/> holds the messages the user wrote. One counts while its commit comes first in a step, and
 /// stays in the plan while that commit is folded or dropped, so taking the commit out again brings it back.
+/// <see cref="Answers"/> stay too: one whose texts do not come up now may fit again after the next edit.
 /// </summary>
 public sealed record HistoryPlan(
-    IReadOnlyList<IReadOnlyList<string>> Steps, IReadOnlyList<string> Dropped, IReadOnlyList<HistoryMessage>? Messages = null)
+    IReadOnlyList<IReadOnlyList<string>> Steps, IReadOnlyList<string> Dropped, IReadOnlyList<HistoryMessage>? Messages = null,
+    IReadOnlyList<HistoryAnswer>? Answers = null)
 {
     /// <summary>Never null: a draft saved before messages could be edited has none.</summary>
     public IReadOnlyList<HistoryMessage> Messages { get; init; } = Messages ?? [];
+    public IReadOnlyList<HistoryAnswer> Answers { get; init; } = Answers ?? [];
 
     /// <summary>Every commit the plan names.</summary>
     public IEnumerable<string> Commits => Steps.SelectMany(s => s).Concat(Dropped);
@@ -50,7 +53,7 @@ public sealed record HistoryPlan(
             steps.Insert(at, [range[i]]);
             placed.Add(range[i]);
         }
-        return new HistoryPlan(steps, dropped, [.. Messages.Where(m => inRange.Contains(m.Hash))]);
+        return new HistoryPlan(steps, dropped, [.. Messages.Where(m => inRange.Contains(m.Hash))], Answers);
     }
 
     public bool ChangesNothing(IReadOnlyList<string> range) =>
