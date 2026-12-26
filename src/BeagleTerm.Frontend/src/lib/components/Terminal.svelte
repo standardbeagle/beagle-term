@@ -52,7 +52,7 @@
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { portal } from '$lib/actions/portal';
   import { endProcess, closeActFor, type CloseAct } from '$lib/stores/process-close';
-  import { processConnectionKey } from '$lib/stores/connection.svelte';
+  import { connectionStore, processConnectionKey } from '$lib/stores/connection.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { desktopHomeHost } from '$lib/stores/desktop-home';
   import { paneHeaderFacts, type PaneHeaderFacts } from '$lib/stores/pane-header';
