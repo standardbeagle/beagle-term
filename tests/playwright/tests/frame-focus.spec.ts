@@ -105,7 +105,7 @@ test.describe('a page and the keyboard', () => {
 
       await test.step('typing into the terminal while the page tries', async () => {
         await toTerminal();
-        const before = asks ? await tries() : 0;
+        const before = await tries();
         const text = 'the quick brown fox jumps over the lazy dog 0123456789 '.repeat(2);
         await page.keyboard.type(text, { delay: 50 });
         await page.screenshot({ path: join(SHOTS, html === PAGE ? 'typing.png' : 'typing-rewritten.png') });
@@ -115,8 +115,12 @@ test.describe('a page and the keyboard', () => {
         await expect(terminal).toBeFocused();
         await page.waitForTimeout(500);
         const got = inTerminal().length;
-        console.log(`frame-focus: ${got} of ${text.length} keys reached the terminal`);
-        expect(got, 'the terminal lost what was typed').toBeGreaterThan(text.length * 0.9);
+        // The documented limit (docs/features/surfaces.md): a key pressed in the instant a page takes the focus is dropped. That is one key at
+        // most each time the page tries, and the page itself hears none.
+        const tried = (await tries()) - before;
+        console.log(`frame-focus: ${title}: ${got} of ${text.length} keys reached the terminal, the page tried ${tried} times`);
+        expect(got, `the terminal lost more than one key each of the ${tried} times the page tried`).toBeGreaterThanOrEqual(text.length - tried);
+        expect(got, 'a key arrived twice').toBeLessThanOrEqual(text.length);
       });
 
       await test.step('Tab reaches the page, and it has the keyboard', async () => {
@@ -168,15 +172,18 @@ test.describe('a page and the keyboard', () => {
         const took = Number(await inPage.locator('#took').textContent());
         const heardBefore = await heard.textContent();
         const already = inTerminal().length;
+        const triedBefore = await tries();
         await pressTerminal(page, page.locator(`${active} .exec-slot:not(.parked) .inline-pty:not(.exited) .xterm-screen`).last());
         await expect(terminal).toBeFocused();
         await page.keyboard.type('z'.repeat(60), { delay: 50 });
         await page.waitForTimeout(500);
         const got = inTerminal().length - already;
-        console.log(`frame-focus: ${title}: ${got} of 60 keys reached the terminal, the page took the focus ${Number(await inPage.locator('#took').textContent()) - took} times`);
+        const tried = (await tries()) - triedBefore;
+        console.log(`frame-focus: ${title}: ${got} of 60 keys reached the terminal, the page tried ${tried} times and took the focus ${Number(await inPage.locator('#took').textContent()) - took} times`);
         expect(Number(await inPage.locator('#took').textContent()), 'the page never had the focus: this proves nothing').toBeGreaterThan(took);
         expect(await heard.textContent(), 'the page heard keys meant for the terminal').toBe(heardBefore);
-        expect(got, 'the terminal lost what was typed').toBeGreaterThanOrEqual(57);
+        expect(got, `the terminal lost more than one key each of the ${tried} times the page tried`).toBeGreaterThanOrEqual(60 - tried);
+        expect(got, 'a key arrived twice').toBeLessThanOrEqual(60);
       });
 
       await test.step('a shut page opens with a press on it, and not with a drag that ends there', async () => {
