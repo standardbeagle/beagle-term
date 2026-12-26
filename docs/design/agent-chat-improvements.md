@@ -654,7 +654,7 @@ test with the real copilot, agy and opencode.
   prompt; one that refuses its `--resume` id answers nothing and exits. The queue drains when the CLI was
   resumed (an init that comes first must name the `--resume` id) and the queue was running (the rule above), and
   otherwise waits. The window's close of the superseded chat, which follows, does not forget a queue an adoption is about to take. A /claude chat carried across
-  a live upgrade (the PTY host) had no restart, so its queue goes on by the same rule (`ContinueAfterHandoverAsync`).
+  a live upgrade (the PTY host) had no restart, so its queue goes on by the same rule (`ContinueAfterHandoverAsync`), once the new daemon serves.
 - **Frontend**: one store for both adapters (`chat-queue-state.svelte.ts`; `sendQueueOp` takes an ACP or
   a process target). `ClaudeChat.svelte` renders the same `ChatQueue.svelte`. **The ring count** is a
   "N queued" badge beside the chat's title, given by both adapters (`AiChat` `queuedCount`). It was

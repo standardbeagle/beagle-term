@@ -81,10 +81,10 @@ internal sealed class TransportResolver : ITransportResolver
         return false;
     }
 
-    public bool CancelPendingReplace(string connectionKey)
+    public bool CancelPendingReplace(string connectionKey, string? planId = null)
     {
         var cancelled = false;
-        foreach (var manager in _managers) cancelled |= manager.CancelPendingReplace(connectionKey);
+        foreach (var manager in _managers) cancelled |= manager.CancelPendingReplace(connectionKey, planId);
         return cancelled;
     }
 

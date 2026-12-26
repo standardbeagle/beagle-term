@@ -1435,6 +1435,98 @@ public sealed class GitRpcHandlerTests
     }
 
     [SkippableFact]
+    public async Task ARememberedAnswer_IsUsedFromApplyOn_UntilItIsForgotten()
+    {
+        InstalledGit.SkipUnlessItPreviews();
+        Skip.IfNot(OperatingSystem.IsLinux(), "Apply is on for Linux only");
+        using var rootTmp = TestTempDir.Create("git-history-remember");
+        var root = rootTmp.Path;
+        try
+        {
+            InitGit(root);
+            foreach (var setting in new[] { "user.name T", "user.email t@example.com", "commit.gpgsign false", "core.autocrlf false" })
+                RunGit(root, "config " + setting);
+            void Commit(string text)
+            {
+                File.WriteAllText(Path.Combine(root, "a.txt"), text + "\n");
+                RunGit(root, "add a.txt");
+                RunGit(root, $"commit -q -m {text}");
+            }
+            Commit("start");
+            RunGit(root, "branch base");
+            Commit("mine");
+            RunGit(root, "checkout -q -b work");
+            RunGit(root, "checkout -q base");
+            Commit("theirs");
+            RunGit(root, "checkout -q work");
+            var handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
+            async Task<JsonElement> Look(bool remembers = true, string? at = null) =>
+                await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(at ?? root, "base", remembers));
+            // The wire leaves out what is null.
+            static string? Text(JsonElement of, string name) => of.TryGetProperty(name, out var value) ? value.GetString() : null;
+            JsonElement Row(JsonElement preview) => Assert.Single(preview.GetProperty("rows").EnumerateArray());
+            async Task Answer(string take, bool? remember, bool drop = false)
+            {
+                var now = await Look();
+                var row = Row(now);
+                var about = row.GetProperty("questions").EnumerateArray().Concat(row.GetProperty("answered").EnumerateArray()).Single();
+                string? Name(string side) => Text(about, side);
+                var saved = await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, new GitHistoryEditRequest(
+                    root, now.GetProperty("draft").GetProperty("version").GetInt64(), take,
+                    drop ? [] : [[row.GetProperty("hash").GetString()!]], drop ? [row.GetProperty("hash").GetString()!] : [], "work", null,
+                    [new GitHistoryAnswer("a.txt", Name("base"), Name("belowHash"), Name("commitHash"), take, take == "text" ? "both\n" : null, remember)]));
+                Assert.True(saved.GetProperty("accepted").GetBoolean());
+            }
+            async Task<JsonElement> Apply(JsonElement seen, string? remembered) => await InvokeAsync(handler, GitCapabilityMethods.HistoryApply,
+                new GitHistoryApplyRequest(root, seen.GetProperty("head").GetString()!, seen.GetProperty("ontoHash").GetString()!,
+                    seen.GetProperty("draft").GetProperty("version").GetInt64(), "base", remembered));
+            async Task ApplyAndGoBack()
+            {
+                var seen = await Look();
+                var applied = await Apply(seen, Text(seen, "remembered"));
+                Assert.Null(Text(applied, "refusal"));
+                await InvokeAsync(handler, GitCapabilityMethods.HistoryGoBack,
+                    new GitHistoryGoBackRequest(root, applied.GetProperty("restorePoint").GetString()!, applied.GetProperty("after").GetString()!));
+            }
+
+            // Ticked, but not applied: undo is enough to be asked again.
+            await Answer("text", true);
+            var draft = (await Look()).GetProperty("draft");
+            await InvokeAsync(handler, GitCapabilityMethods.HistoryGoTo, new GitHistoryGoToRequest(root, draft.GetProperty("version").GetInt64(), 0, "work"));
+            Assert.Equal("conflict", Row(await Look()).GetProperty("outcome").GetString());
+
+            // Applied, but the commit with the conflict was dropped, so nobody saw the answer do anything.
+            await Answer("text", true, drop: true);
+            await ApplyAndGoBack();
+            Assert.Equal("conflict", Row(await Look()).GetProperty("outcome").GetString());
+
+            await Answer("text", true);
+            await ApplyAndGoBack();
+            var again = await Look();
+            Assert.Equal("replayed", Row(again).GetProperty("outcome").GetString());
+            Assert.NotNull(Text(Assert.Single(Row(again).GetProperty("answered").EnumerateArray()), "rememberedAt"));
+            // Only with the remembered answers that were on screen, and an older window is asked as before.
+            Assert.Equal(HistoryApplyRefusal.OpenQuestion, (await Apply(again, null)).GetProperty("refusal").GetString());
+            Assert.Equal(HistoryApplyRefusal.DraftChanged, (await Apply(again, "others")).GetProperty("refusal").GetString());
+            Assert.Equal("conflict", Row(await Look(remembers: false)).GetProperty("outcome").GetString());
+            using var otherTmp = TestTempDir.Create("git-history-remember-worktree");
+            var other = Path.Combine(otherTmp.Path, "w");
+            RunGit(root, $"worktree add -q -b other \"{other}\" work");
+            Assert.Equal("replayed", Row(await Look(at: other)).GetProperty("outcome").GetString());
+
+            await Answer("ask", null);
+            var asked = Row(await Look());
+            Assert.Equal("conflict", asked.GetProperty("outcome").GetString());
+            Assert.True(Assert.Single(asked.GetProperty("questions").EnumerateArray()).GetProperty("remembered").GetBoolean());
+
+            await Answer("commit", false);
+            await ApplyAndGoBack();
+            Assert.Equal("conflict", Row(await Look()).GetProperty("outcome").GetString());
+        }
+        finally { DeleteTree(root); }
+    }
+
+    [SkippableFact]
     public async Task HistoryEdit_IsShownByThePreview_AndRefusedOnceTheDraftMoved()
     {
         InstalledGit.SkipUnlessItPreviews();
@@ -1498,7 +1590,7 @@ public sealed class GitRpcHandlerTests
             var good = new GitHistoryAnswer("a", null, hashes[0], hashes[1], "below");
             foreach (var bad in new GitHistoryAnswer[][]
             {
-                [good, good], [null!], [good with { Path = "" }], [good with { BelowHash = "HEAD" }], [good with { Take = "ours" }],
+                [good, good], [null!], [good with { Path = "" }], [good with { BelowHash = "HEAD" }], [good with { Take = "ours" }], [good with { Take = "ask", Text = "x" }],
                 [good with { Text = "x" }], [good with { Take = "text" }], [good with { Take = "text", Text = "a\0b" }],
                 [good with { Take = "text", Text = new string('x', 512 * 1024 + 1) }],
             })

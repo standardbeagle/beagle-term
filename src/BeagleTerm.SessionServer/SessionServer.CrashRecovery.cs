@@ -296,7 +296,7 @@ public sealed partial class SessionServer
             foreach (var r in taken) _adoptedAttempts[r.Note.Process!.Id] = r.Note.Attempts;
             using var package = PackageOf(taken);
             AdoptHandover(package);
-            StartHeldResumes();
+            GoOnWithWhatWasTakenOver();
             ServerLog.Log($"crash-recovery: session server {Short(package.Manifest.DonorInstanceId)} ended without a word; took over {taken.Count} terminal(s) it had running");
         }
         catch (Exception ex) { ServerLog.Log($"crash-recovery: failed: {ex.GetType().Name}: {ex.Message}"); }
@@ -653,7 +653,7 @@ public sealed partial class SessionServer
                 var lineage = PredecessorInstanceIds;
                 using var package = PackageOf(taken);
                 AdoptHandover(package);
-                StartHeldResumes();
+                GoOnWithWhatWasTakenOver();
                 PredecessorInstanceIds = [.. lineage.Concat(PredecessorInstanceIds).Distinct(StringComparer.Ordinal)];
             }
             await _handoverRebuild.ConfigureAwait(false);

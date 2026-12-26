@@ -16,7 +16,8 @@
   import HistoryUnfinished from './HistoryUnfinished.svelte';
   import HistoryFind from './HistoryFind.svelte';
   import HistoryQuestion from './HistoryQuestion.svelte';
-  import { answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
+  import { dateText } from '$lib/utils/formats.svelte';
+  import { type Answer, answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
   import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import {
     asItIs, barCells, baseName, count, extractHistory, fateText, fileStatus, findCommits, foldRuns, hasColumns, inPlace, isRun, layout,
@@ -53,6 +54,8 @@
 
   /** Answers being typed, by question, so that looking at another commit does not lose them. */
   const typing = new Map<string, string>();
+  /** Whether to remember an answer that is not given yet, by question. */
+  const ticked = new Map<string, boolean>();
 
   const preview = $derived(extractHistory(data));
   const draft = new DraftEditor(() => client, () => preview, () => void load(wanted), () => { run++; loading = false; });
@@ -157,14 +160,30 @@
 
   const canEdit = $derived(connected && draft.editable && !peeking);
 
-  function answerQuestion(question: QuestionKey, take?: Take, text?: string): void {
-    const used = preview?.rows.flatMap((r) => r.answered);
-    draft.edit({ name: `${take ? 'Answered' : 'Asked again'}: ${fileName(question.path)}`, plan: answer(plan, question, take, text ?? null, used) });
+  /** Without `take` the question is open again, also when the host remembers an answer. */
+  function answerQuestion(question: QuestionKey, take?: Take, text?: string, remember: boolean | null = null): void {
+    const used = preview?.rows.flatMap((r) => [...r.answered, ...r.questions]);
+    draft.edit({ name: `${take ? 'Answered' : 'Asked again'}: ${fileName(question.path)}`, plan: answer(plan, question, take ?? (preview?.canRemember ? 'ask' : undefined), text ?? null, used, remember) });
     // Kept with a whole side: after Undo the text is there again.
     if (take === 'text') typing.delete(keyOf(question));
     // The button that was used goes, and the keys act on the focused commit.
     if (selected) void focusRow(selectedResult ? 'after' : 'before', selectedResult?.hash ?? selected);
+    answeredIn = selected;
   }
+
+  function askAgain(given: Answer): void {
+    if (typeof given.remember === 'boolean') ticked.set(keyOf(given), given.remember);
+    answerQuestion(given);
+  }
+
+  /** The commit whose answer is still being worked out. When nothing is left of it, its line on the right goes with the focus. */
+  let answeredIn: string | null = null;
+  $effect(() => {
+    if (draft.updating || !answeredIn) return;
+    const hash = answeredIn;
+    answeredIn = null;
+    if (selected === hash && !selectedResult && document.activeElement === document.body) void focusRow('before', hash);
+  });
 
   /** The whole selection when the commit is part of it. */
   const targets = (hash: string): string[] => (chosen.includes(hash) ? chosen : [hash]);
@@ -617,7 +636,7 @@
           after={result.after.length}
           busy={loading || draft.updating}
           writing={writing !== null && order.includes(writing)}
-          onSettled={() => void load(wanted)}
+          onSettled={(applied) => { if (applied) ticked.clear(); void load(wanted); }}
         />
       {:else}
         <p class="note">Preview only: nothing has been changed.</p>
@@ -706,13 +725,21 @@
                 <HistoryQuestion
                   {question} subject={source.subject} disabled={!canEdit} typed={typing.get(keyOf(question))}
                   onType={(text) => (text === null ? typing.delete(keyOf(question)) : typing.set(keyOf(question), text))}
-                  onAnswer={(take, text) => answerQuestion(question, take, text)}
+                  canRemember={preview.canRemember} ticked={ticked.get(keyOf(question))}
+                  onTick={(on) => ticked.set(keyOf(question), on)}
+                  onAnswer={(take, text, remember) => answerQuestion(question, take, text, remember)}
                 />
               {/each}
               {#each source.answered as given (keyOf(given))}
                 <div class="actions">
-                  <span>You answered the conflict in <code>{given.path}</code>.</span>
-                  <button type="button" disabled={!canEdit} onclick={() => answerQuestion(given)}>Ask again</button>
+                  <span>
+                    {#if given.rememberedAt}
+                      The conflict in <code>{given.path}</code> is answered as on {dateText(Date.parse(given.rememberedAt))}.
+                    {:else}
+                      You answered the conflict in <code>{given.path}</code>.{given.remember ? ' Apply remembers the answer.' : given.remember === false ? ' Apply forgets the earlier answer.' : ''}
+                    {/if}
+                  </span>
+                  <button type="button" disabled={!canEdit} onclick={() => askAgain(given)}>{given.rememberedAt ? 'Change' : 'Ask again'}</button>
                 </div>
               {/each}
             {/each}

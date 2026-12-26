@@ -55,6 +55,8 @@ internal sealed partial class ProcessRpcHandler
         public object? Wire { get; init; }
         internal FleetHold? Slot { get; init; }
         internal string? WrapToken { get; init; }
+        /// <summary>A service: the next server starts it by its declaration, so tman must not leave a command to resume it in the terminal.</summary>
+        internal bool NoResume { get; init; }
         internal FleetAllocations? Fleet { get; init; }
 
         public void Bind(string processId)
@@ -152,6 +154,7 @@ internal sealed partial class ProcessRpcHandler
                     Args = w.Args,
                     Wrapped = true,
                     WrapToken = token,
+                    NoResume = service?.Restart is not null,
                     Fleet = fleet,
                     Wire = new { kind = w.Kind, queue = w.Queue, host = fleet.LocalMachine, wrapped = true, longLived },
                 };
