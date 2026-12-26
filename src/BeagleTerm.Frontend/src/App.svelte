@@ -365,7 +365,7 @@
     if (centerFocus.takeDeferredDialog()) return;
     const went = await sidebarRef?.goNextNeeding();
     if (went === false && inboxStore().eligible.length === 0) {
-      notificationStore.showToast('Nothing needs you', 'Nothing is waiting on you on the desktops open here.', 'info');
+      notificationStore.showToast('Nothing needs you', 'Nothing is waiting on you.', 'info');
     }
   }
   let showDesktopOverview = $state(false);
@@ -1952,6 +1952,7 @@
     border: 1px solid var(--border-color);
     border-radius: 3px;
     color: var(--fg-muted);
+    font-family: inherit;
     font-size: 0.8em;
     font-weight: 500;
     cursor: pointer;

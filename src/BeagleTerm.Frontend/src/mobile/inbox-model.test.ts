@@ -106,7 +106,7 @@ describe('buildMobileInbox', () => {
 
   it('a cleared question hides nothing its terminal asks later', () => {
     const waiting = act({ processId: 'p-claude', state: 'needs-input', evidence: 'Overwrite it?', attention: { ask: 6, cleared: false, ignored: false } });
-    expect(build([asked({ readAt: iso(1) })], [waiting]).needs.map((r) => r.key)).toEqual(['term:p-claude']);
+    expect(build([asked({ readAt: iso(1), cleared: true })], [waiting]).needs.map((r) => r.key)).toEqual(['term:p-claude']);
   });
 
   it('an opened question hides its own wait, and not what its terminal asks since', () => {
@@ -216,7 +216,7 @@ describe('postNeedsYou / postIsDone', () => {
   });
 
   it('a question cleared on any surface leaves Needs you unanswered, and stays findable and answerable', () => {
-    const cleared = asked({ readAt: iso(1) });
+    const cleared = asked({ readAt: iso(1), cleared: true });
     expect([postNeedsYou(asked()), postNeedsYou(cleared)]).toEqual([true, false]);
     expect([postIsDone(cleared), postIsNotice(cleared), questionWaits(cleared)]).toEqual([false, true, true]);
     // Its terminal stays marked until it is answered, with nothing moving (question-waits.kdl); the push follows `readAt` (PushNotifierTests).
