@@ -751,6 +751,68 @@ public sealed class LiveUpgradeRequestTests
         }
     }
 
+    /// <summary>
+    /// Only "no such process" says that a program has ended. When its handle cannot be opened for another reason, the old daemon keeps it
+    /// and the upgrade is tried again, three times in all (tests/Statewalk/models/checked/exit-after-upgrade.kdl).
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(UnixHandles.EMfile, 1, 2, true)]
+    [InlineData(UnixHandles.EMfile, int.MaxValue, Daemon.MaxRequestTries, false)]
+    [InlineData(UnixHandles.EMfile, 1, 1, true, true)] // none left at all: called off before a new daemon is started
+    [InlineData(UnixHandles.ESrch, 1, 1, true)]
+    [InlineData(UnixHandles.EInval, 1, 1, true)]
+    public async Task AProgramWhoseHandleCannotBeOpened_IsNotTakenForEnded(int error, int failures, int tries, bool upgraded, bool noneLeft = false)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        if (!OperatingSystem.IsLinux()) return;
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        var pid = 0;
+        try
+        {
+            donor.HandlesRetryWait = TimeSpan.FromMilliseconds(50);
+            (var processId, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor);
+            var opened = 0;
+            donor.OpenPidfdForTests = p => p == Environment.ProcessId == noneLeft && ++opened <= failures ? (-1, error) : (UnixHandles.PidfdOpen(p), UnixHandles.LastError);
+
+            var started = 0;
+            Task? adoption = null;
+            var calledOff = new List<Task>();
+            var outcome = await donor.UpgradeAsync(path =>
+            {
+                if (++started == tries && upgraded)
+                {
+                    successor = Daemon.CreateSuccessorForTests(donor);
+                    adoption = LiveUpgradeTests.AdoptAsync(successor, path);
+                }
+                else calledOff.Add(Assert.ThrowsAnyAsync<Exception>(() => LiveUpgradeLaunch.ReceiveIfAskedAsync(["--adopt", path])));
+                return 0;
+            }, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+
+            Assert.Equal((upgraded, tries), (outcome.Upgraded, started));
+            await Task.WhenAll(calledOff).WaitAsync(TestTimeouts.Hang);
+            if (upgraded) await adoption!.WaitAsync(TestTimeouts.Hang);
+            else Assert.Equal(("handles", "too many files are open to hand the running programs over"), (outcome.Stage, outcome.Reason));
+            Assert.True(opened >= failures || !upgraded);
+            if (error is UnixHandles.ESrch or UnixHandles.EInval) return; // this one was said to have ended
+
+            // Whoever has it now has it running, and serves it.
+            if (upgraded) await donor.DisposeAsync();
+            await using var client = await WindowAsync(successor ?? donor);
+            Result(await client.RequestAsync("process.attach", new { processId }), "process.attach");
+            var seen = await LiveUpgradeTests.WaitForOutputAsync(client, processId, now => now.Contains("tick-", StringComparison.Ordinal), "its screen");
+            await LiveUpgradeTests.WaitForOutputAsync(client, processId, now => now.Length > seen.Length, "more output");
+            await client.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+            if (pid > 0) UnixHandles.kill(pid, 9);
+        }
+    }
+
     /// <summary>The tries are counted and the wait between them is bounded: the refusal then goes to whoever asked, which the window tells the user.</summary>
     [SkippableTheory]
     [InlineData(false, 1)]
