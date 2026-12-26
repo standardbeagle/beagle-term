@@ -37,6 +37,8 @@ describe('loopback addresses', () => {
     expect(loopbackPort('http://127.0.0.1/')).toBe(80);
     expect(loopbackPort('https://[::1]/x')).toBe(443);
     expect(loopbackPort('http://0.0.0.0:8000')).toBe(8000);
+    expect(loopbackPort('http://app.localhost:8000')).toBe(8000);
+    expect(loopbackPort('http://evillocalhost:8000')).toBeNull();
     expect(loopbackPort('https://example.com:5173')).toBeNull();
     expect(loopbackPort('not a url')).toBeNull();
   });
@@ -276,6 +278,32 @@ describe('where a page opens (the setting and explicit targets)', () => {
     expect(calls.ensured).toEqual([['sm-ssh', 8085]]);
     expect(calls.panels).toEqual([['d1', auth]]);
     expect(calls.notes[0].title).toBe('Opened in a browser panel');
+  });
+});
+
+describe('a link followed on a phone (process.followUrl)', () => {
+  const follow = (d: BrowserOpenDeps, url: string, followed?: boolean) => {
+    let tell!: (p: UrlRequestedPayload) => void;
+    d.subscribe = (h) => { tell = h; return () => {}; };
+    const opener = createBrowserOpen(d);
+    opener.start();
+    tell({ url, target: 'default', processId: 'p1', sessionManagerId: 'sm-9', followed });
+    opener.stop();
+  };
+
+  it('is not opened as this computer’s own page when the host’s port cannot be brought here', async () => {
+    const { d, calls } = deps({ 5173: new Error('no route') });
+    follow(d, 'http://localhost:5173/', true);
+    await vi.waitFor(() => expect(calls.notes).toHaveLength(1));
+    expect(calls.notes[0].severity).toBe('error');
+    expect(calls.external).toEqual([]);
+  });
+
+  it('forwards the page’s port only, not what its query names', async () => {
+    const { d, calls } = deps();
+    follow(d, 'http://localhost:5173/?a=http://localhost:1/&b=http://localhost:2/', true);
+    await vi.waitFor(() => expect(calls.external).toHaveLength(1));
+    expect(calls.ensured).toEqual([['sm-9', 5173]]);
   });
 });
 

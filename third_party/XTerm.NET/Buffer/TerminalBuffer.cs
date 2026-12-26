@@ -80,6 +80,9 @@ public class TerminalBuffer
         public AttributeData Attr { get; set; }
         public CharsetMode Charset { get; set; }
 
+        /// <summary>A program saved it. Until then it is the home position, whatever lines the screen shows.</summary>
+        public bool IsSet { get; set; }
+
         public SavedCursor()
         {
             X = 0;
@@ -328,11 +331,7 @@ public class TerminalBuffer
             return;
         }
 
-        // Calculate new max length keeping the same scrollback capacity
-        var newMaxLength = newRows + (_lines.MaxLength - _rows);
-
-        // Resize max length of circular list (may drop oldest lines if shrinking)
-        _lines.Resize(newMaxLength);
+        ChangeHeight(newRows);
 
         // Resize existing lines to the new column count
         var fillCell = BufferCell.Space;
@@ -340,16 +339,6 @@ public class TerminalBuffer
         {
             _lines[i]?.Resize(newCols, fillCell);
         }
-
-        // Ensure we have at least viewport rows available
-        while (_lines.Length < newRows)
-        {
-            _lines.Push(new BufferLine(newCols, fillCell));
-        }
-
-        // If we have fewer rows, ensure ybase/ydisp stay in range
-        _yBase = Math.Min(_yBase, Math.Max(0, _lines.Length - newRows));
-        _yDisp = Math.Clamp(_yDisp, 0, _yBase);
 
         // Update scroll region and dimensions
         var oldRows = _rows;
@@ -369,6 +358,55 @@ public class TerminalBuffer
         // Clamp cursor within new bounds
         _x = Math.Clamp(_x, 0, _cols - 1);
         _y = Math.Clamp(_y, 0, _rows - 1);
+    }
+
+    /// <summary>
+    /// Moves the screen within the lines so that the cursor stays on its line, as xterm.js does (Buffer.resize).
+    /// Lower: the rows below the cursor go first, then the top rows become scrollback, and what the scrollback cannot hold is
+    /// taken from its oldest lines. Taller: lines come back from the scrollback when the cursor is on the last line, else
+    /// blank rows are added below. The columns and <see cref="Rows"/> are the caller's.
+    /// </summary>
+    private void ChangeHeight(int newRows)
+    {
+        if (newRows == _rows)
+            return;
+
+        var cursorLine = _yBase + _y;
+        var savedLine = _yBase + SavedCursorState.Y;
+        var oldBase = _yBase;
+        var newMaxLength = newRows + (_lines.MaxLength - _rows); // the same scrollback capacity
+        var trimmed = 0;
+
+        if (newRows < _rows)
+        {
+            var below = Math.Min(_rows - newRows, _lines.Length - 1 - cursorLine);
+            for (var i = 0; i < below; i++)
+                _lines.Pop();
+            _yBase = Math.Max(_yBase, cursorLine - newRows + 1);
+
+            // From the top, and before the capacity goes down: CircularList.Resize cuts from the end.
+            trimmed = Math.Clamp(_lines.Length - newMaxLength, 0, _yBase);
+            _lines.TrimStart(trimmed);
+            _yBase -= trimmed;
+            _lines.Resize(newMaxLength);
+        }
+        else
+        {
+            _lines.Resize(newMaxLength);
+            if (cursorLine >= _lines.Length - 1)
+                _yBase -= Math.Clamp(_yBase + newRows - _lines.Length, 0, _yBase);
+            while (_lines.Length < _yBase + newRows)
+                _lines.Push(new BufferLine(_cols, BufferCell.Space));
+        }
+
+        _y = cursorLine - trimmed - _yBase;
+        // May lie above or below the screen until the next height change brings its line back; restoring it clamps.
+        if (SavedCursorState.IsSet)
+            SavedCursorState.Y = Math.Max(savedLine - trimmed, 0) - _yBase;
+        _yDisp = Math.Clamp(_yDisp + _yBase - oldBase, 0, _yBase);
+
+        if (trimmed > 0)
+            Trimmed?.Invoke(trimmed);
     }
 
     /// <summary>

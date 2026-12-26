@@ -1,8 +1,9 @@
 // e2e: linux
 /**
  * What an interview gets of the question panel, at the window sizes people have: a laptop at 1280×720, tablets both ways
- * round, and a window as narrow as a phone. The panel's fixed rows and the interview's own footer leave the questions
- * most of its height, the terminal keeps rows of its own, and nothing the keyboard reaches ends up behind the footer.
+ * round, and a window as narrow as a phone. The panel's fixed rows and its one row of buttons, the interview's among
+ * them, leave the questions most of its height, the terminal keeps rows of its own, and nothing the keyboard reaches ends
+ * up behind the buttons.
  */
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
@@ -10,7 +11,7 @@ import { writeFileSync } from 'node:fs';
 import { closeAllSessions, textarea } from '../fixtures';
 import { buildBctl } from '../fixtures/bctl';
 import { testTempDir } from '../fixtures/temp';
-import { clearQuestions, dismissQuestions } from '../fixtures/questions';
+import { clearQuestions, dismissQuestions, openFromMarker } from '../fixtures/questions';
 
 const active = '.desktop-content:not(.hidden)';
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
@@ -26,26 +27,37 @@ const SIZES = [
   { name: 'phone', width: 390, height: 844 },
 ];
 
-/** What is on screen of the questions: the panel's scrolling part, less the footer that stays at its bottom. */
+/** What is on screen of the questions: the panel's scrolling part, above the row of buttons (`footer` here). */
+const ACTS = '[data-testid="panel-acts"]';
 async function roomOf(panel: Locator) {
-  return panel.evaluate((el) => {
+  return panel.evaluate((el, acts) => {
     const rect = (sel: string) => el.querySelector(sel)!.getBoundingClientRect();
     const scroll = rect('.post-card > .scroll');
-    const footer = rect('[data-testid="interview"] footer');
+    const footer = rect(acts);
     const first = rect('[data-testid="interview"] .questions');
     const whole = el.getBoundingClientRect();
     const tiles = el.parentElement!.querySelector('.desktop-main')!.getBoundingClientRect();
     const bottom = Math.min(scroll.bottom, footer.top);
+    // The hint about the keys has what the buttons leave: its words are wholly in its box, or wholly cut off.
+    const keys = el.querySelector(`${acts} .keys`)!;
+    const words = document.createRange();
+    words.selectNodeContents(keys);
+    const [box, text] = [keys.getBoundingClientRect(), words.getBoundingClientRect()];
+    const inside = text.width > 0 && text.top < box.bottom - 1;
     return {
       placement: el.getAttribute('data-placement'),
       panel: Math.round(whole.height),
+      panelWidth: Math.round(whole.width),
+      hint: !inside ? 'none' : text.left >= box.left - 1 && text.right <= box.right + 1 && text.bottom <= box.bottom + 2 ? 'whole' : 'cut',
       questions: Math.round(bottom - scroll.top),
       atFirst: Math.round(bottom - Math.max(scroll.top, first.top)),
       tiles: `${Math.round(tiles.width)}x${Math.round(tiles.height)}`,
       tilesWidth: tiles.width, tilesHeight: tiles.height,
-      sendVisible: footer.bottom <= scroll.bottom + 1 && footer.top >= scroll.top
+      sendVisible: footer.bottom <= whole.bottom + 1 && footer.top >= scroll.top,
+      rows: new Set([...el.querySelectorAll(`${acts} button`)].map((b) => Math.round(b.getBoundingClientRect().top))).size,
+      ownFooters: el.querySelectorAll('[data-testid="interview"] footer').length
     };
-  });
+  }, ACTS);
 }
 
 test.describe('the room an interview has in the question panel', () => {
@@ -76,11 +88,14 @@ test.describe('the room an interview has in the question panel', () => {
       await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`);
       await textarea(page).press('Enter');
       await expect.poll(() => processRows(page).count(), { timeout: 30_000 }).toBeGreaterThan(before);
-      await page.locator(active).getByTestId('post-marker').first().click({ timeout: 45_000 });
-      const panel = page.locator(`${active} [data-testid="notice-column"]`);
+      await openFromMarker(page, page.locator(active).getByTestId('post-marker').first());
+      const panel = page.locator(`[data-testid="notice-column"]`);
       const iv = panel.getByTestId('interview');
       await expect(iv.locator('section[data-question]')).toHaveCount(4, { timeout: 30_000 });
       await expect(iv.locator('.questions a[href]')).toHaveCount(1);
+
+      // The width it takes by itself, not one chosen earlier.
+      await panel.getByRole('separator', { name: 'Resize the panel' }).dblclick();
 
       const faults: string[] = [];
       for (const { name, width, height } of SIZES) {
@@ -92,13 +107,17 @@ test.describe('the room an interview has in the question panel', () => {
         await page.screenshot({ path: testInfo.outputPath(`${name}.png`) });
         if (room.questions < room.panel * 0.5) faults.push(`${name}: the questions have ${room.questions} of the panel's ${room.panel} px`);
         if (room.questions < 200) faults.push(`${name}: the questions have only ${room.questions} px`);
-        if (!room.sendVisible) faults.push(`${name}: the footer with Send is not in view`);
-        if (room.tilesHeight < 150) faults.push(`${name}: the terminal has only ${room.tilesHeight} px`);
+        if (!room.sendVisible) faults.push(`${name}: the row with Send is not in view`);
+        if (room.ownFooters) faults.push(`${name}: the interview has a second row of buttons of its own`);
+        // By the panel's width, not the window's: beside the terminal it is narrow in a wide window too.
+        if (room.rows > (room.panelWidth > 700 ? 1 : 2)) faults.push(`${name}: the buttons stand in ${room.rows} rows`);
+        if (room.hint === 'cut' || (room.panelWidth > 900 && room.hint !== 'whole')) faults.push(`${name}: the hint about the keys is shown: ${room.hint}`);
+        if (room.tilesHeight < 150 || (room.placement === 'side' && room.tilesWidth < 300)) faults.push(`${name}: the terminal has only ${room.tiles} px`);
 
         // Every control of the questions, as Tab reaches it: wholly above the footer.
-        const hidden = await iv.evaluate(async (el) => {
+        const hidden = await iv.evaluate(async (el, acts) => {
           const out: string[] = [];
-          const footer = el.querySelector('footer')!;
+          const footer = el.closest('[data-testid="notice-column"]')!.querySelector(acts)!;
           const scroll = el.closest('.scroll')!.getBoundingClientRect();
           for (const c of el.querySelectorAll<HTMLElement>('.questions button:not(:disabled), .questions textarea, .questions input, .questions select, .questions a[href], .questions [tabindex="0"]')) {
             if (!c.offsetParent) continue;
@@ -110,21 +129,24 @@ test.describe('the room an interview has in the question panel', () => {
             if (b.height <= f.top - scroll.top && by > 0.5) out.push(`${c.tagName} "${(c.textContent || c.getAttribute('aria-label') || '').trim().slice(0, 30)}" by ${Math.round(by)} px`);
           }
           return out;
-        });
+        }, ACTS);
         if (hidden.length) faults.push(`${name}: behind the footer when focused: ${hidden.join('; ')}`);
       }
 
-      // The last size is the narrow one. The first word typed brings "Send what I've answered", and with it a higher
-      // footer: not over the field. And a press on a field half behind the footer leaves everything where it is.
+      // So narrow that no two of the footer's buttons share a line: the one the first word brings, "Send what I've
+      // answered", takes a line of its own, the footer grows, and not over the field. (At 360 it still fits beside "Send
+      // answers".) And a press on a field half behind the footer leaves everything where it is.
+      await page.setViewportSize({ width: 320, height: 844 });
+      await page.waitForTimeout(400);
       const name = iv.locator('section[data-question="name"]').locator('textarea, input').first();
-      const overName = () => name.evaluate((el) => el.getBoundingClientRect().bottom
-        - el.closest('[data-testid="interview"]')!.querySelector('footer')!.getBoundingClientRect().top);
-      const low = await iv.locator('footer').evaluate((el) => (el as HTMLElement).offsetHeight);
+      const overName = () => name.evaluate((el, acts) => el.getBoundingClientRect().bottom
+        - el.closest('[data-testid="notice-column"]')!.querySelector(acts)!.getBoundingClientRect().top, ACTS);
+      const low = await panel.locator(ACTS).evaluate((el) => (el as HTMLElement).offsetHeight);
       await iv.locator('section[data-question="scope"] input, section[data-question="scope"] textarea').last().focus();
       while (!(await name.evaluate((el) => el === document.activeElement))) await page.keyboard.press('Tab');
       await page.keyboard.type('Importer');
-      await expect(iv.getByRole('button', { name: "Send what I've answered" })).toBeVisible();
-      expect(await iv.locator('footer').evaluate((el) => (el as HTMLElement).offsetHeight), 'the footer did not grow: this proves nothing').toBeGreaterThan(low);
+      await expect(panel.getByRole('button', { name: "Send what I've answered" })).toBeVisible();
+      expect(await panel.locator(ACTS).evaluate((el) => (el as HTMLElement).offsetHeight), 'the footer did not grow: this proves nothing').toBeGreaterThan(low);
       await expect.poll(overName, { message: `the field typed in is behind the footer (${low} px before)`, timeout: 3_000 }).toBeLessThanOrEqual(0.5);
 
       await page.locator(`${active} .command-input textarea`).focus();
@@ -135,12 +157,12 @@ test.describe('the room an interview has in the question panel', () => {
       expect(await name.evaluate((el) => el === document.activeElement), 'the press did not reach the field').toBe(true);
       expect(await scroller.evaluate((el) => el.scrollTop), 'the press moved the questions').toBe(at);
       // Out of the panel after that press, and back in with Shift+Tab from what follows the questions.
-      await iv.locator('footer button:not(:disabled)').first().evaluate((el) => (el as HTMLElement).focus());
+      await panel.locator(`${ACTS} button:not(:disabled)`).first().evaluate((el) => (el as HTMLElement).focus());
       const later = iv.locator('section[data-question="later"]').locator('textarea, input').last();
       await scroller.evaluate((el) => (el.scrollTop = 0));
       while (!(await later.evaluate((el) => el === document.activeElement))) await page.keyboard.press('Shift+Tab');
-      expect(await later.evaluate((el) => el.getBoundingClientRect().bottom
-        - el.closest('[data-testid="interview"]')!.querySelector('footer')!.getBoundingClientRect().top), 'Tab after a press stopped behind the footer').toBeLessThanOrEqual(0.5);
+      expect(await later.evaluate((el, acts) => el.getBoundingClientRect().bottom
+        - el.closest('[data-testid="notice-column"]')!.querySelector(acts)!.getBoundingClientRect().top, ACTS), 'Tab after a press stopped behind the footer').toBeLessThanOrEqual(0.5);
       expect(faults, faults.join('\n')).toEqual([]);
     } finally {
       await page.setViewportSize({ width: 1280, height: 720 }).catch(() => {});

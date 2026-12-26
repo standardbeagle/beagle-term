@@ -6,21 +6,21 @@
 import type {
   Account, AccountsResult, Attention, AttentionItem, BacklogPlan, BacklogUndo, GitHubWork, Issue, LikelyRange, Machine, MachineRun,
   MachinesResult, MergedPullRequest, OverviewResult, PlanHost, PlannedItem, ProjectOverview, PullRequest, SourceRead, TrackedTask,
-  TrackedTasks, WorkFinish, WorkLate, WorkPiece, WorkResult, WorkStage
+  TrackedTasks, WorkCorrection, WorkCorrectionChange, WorkFinish, WorkLate, WorkPiece, WorkResult, WorkStage
 } from '$lib/types/project-plan';
 import type { GoalSuggestion, WorkGoal } from '$lib/types/project-goals';
 
-type Fields = Record<string, unknown>;
+export type Fields = Record<string, unknown>;
 
-const obj = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {});
-const isObj = (v: unknown): v is Fields => !!v && typeof v === 'object' && !Array.isArray(v);
-const num = (v: unknown, d = 0): number => (typeof v === 'number' && Number.isFinite(v) ? v : d);
-const numOrNull = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : d);
-const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+export const obj = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {});
+export const isObj = (v: unknown): v is Fields => !!v && typeof v === 'object' && !Array.isArray(v);
+export const num = (v: unknown, d = 0): number => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+export const numOrNull = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+export const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : d);
+export const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []);
 /** Every entry `one` can make something of. */
-const list = <T>(v: unknown, one: (o: Fields) => T | null): T[] =>
+export const list = <T>(v: unknown, one: (o: Fields) => T | null): T[] =>
   (Array.isArray(v) ? v : []).flatMap((e) => { const t = isObj(e) ? one(e) : null; return t === null ? [] : [t]; });
 /** An address a press may open: a page's, never another scheme somebody wrote into a title's place. */
 const link = (v: unknown): string | null => (typeof v === 'string' && /^https?:\/\//i.test(v) ? v : null);
@@ -49,13 +49,24 @@ const parseGoal = (v: unknown): WorkGoal | null => (!isObj(v) || typeof v.id !==
   id: v.id, title: str(v.title) || v.id, state: str(v.state, 'open'), dueOn: strOrNull(v.dueOn)
 });
 
-function parseSuggestion(s: Fields): GoalSuggestion | null {
+export function parseSuggestion(s: Fields): GoalSuggestion | null {
   const from = obj(s.from);
   if (typeof s.id !== 'string' || typeof s.title !== 'string' || typeof from.processId !== 'string') return null;
   return {
     id: s.id, project: str(s.project), piece: str(s.piece), goalId: strOrNull(s.goalId), title: s.title,
     from: { processId: from.processId, name: strOrNull(from.name), agent: strOrNull(from.agent) }, at: num(s.at)
   };
+}
+
+/** Without its version it could not be taken back. */
+const parseCorrection = (c: Fields): WorkCorrection | null =>
+  (typeof c.part !== 'string' || typeof c.piece !== 'string' || typeof c.version !== 'string' ? null
+    : { part: c.part, piece: c.piece, belongs: c.belongs === true, at: num(c.at), version: c.version });
+
+/** What `piece:correct` did. */
+export function parseCorrectionChange(v: unknown): WorkCorrectionChange {
+  const r = obj(v);
+  return { set: isObj(r.set) ? parseCorrection(r.set) : null, removed: list(r.removed, parseCorrection) };
 }
 
 export function parsePiece(p: Fields): WorkPiece | null {
@@ -79,7 +90,7 @@ export function parsePiece(p: Fields): WorkPiece | null {
     earlier,
     earlierTotal: Math.max(num(p.earlierTotal), earlier.length),
     backlog: list(p.backlog, (b) => (typeof b.id !== 'string' ? null : {
-      id: b.id, title: str(b.title), state: str(b.state), priority: str(b.priority), by: str(b.by)
+      id: b.id, title: str(b.title), state: str(b.state), priority: str(b.priority), by: str(b.by), processId: strOrNull(b.processId)
     })),
     issues: list(p.issues, (i) => (typeof i.number !== 'number' ? null : { number: i.number, title: str(i.title), url: link(i.url), by: str(i.by) })),
     issuesMore: p.issuesMore === true,
@@ -89,6 +100,7 @@ export function parsePiece(p: Fields): WorkPiece | null {
     late: parseLate(p.late),
     goal: parseGoal(p.goal),
     goalChoice: strOrNull(p.goalChoice),
+    corrections: list(p.corrections, parseCorrection),
     suggestions: list(p.suggestions, parseSuggestion)
   };
 }

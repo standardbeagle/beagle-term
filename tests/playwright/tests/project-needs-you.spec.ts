@@ -1,11 +1,11 @@
 // e2e: linux
 /**
- * "This says it needs me but I can't figure out what to do": the project panel for an agent that stopped at its own
+ * "This says it needs me but I can't figure out what to do": the project's page for an agent that stopped at its own
  * start-up question in a terminal no desktop shows, as one started from the backlog is.
  *
  * A fake `claude` in a fresh git checkout draws Claude's trust question and reports it the way a program does
  * (OSC 7501, blocked on a permission). Everything after that is real: the daemon's why-line, the project summary, the
- * Projects view's line and the panel. The panel leads with the question, says it once, and its one button puts the
+ * Projects view's line and the page. The page leads with the question, lists it once, and its one button puts the
  * terminal on the desktop in front, with the question on screen and nothing typed into it.
  */
 import { mkdirSync, writeFileSync, chmodSync } from 'node:fs';
@@ -88,7 +88,7 @@ async function shoot(page: Page, info: TestInfo, name: string): Promise<void> {
   await info.attach(name, { path, contentType: 'image/png' });
 }
 
-test('the project panel leads with the question and opens the terminal that asks it, though no desktop shows it', async ({ localPage: page, tempDir }, info) => {
+test('the project page leads with the question and opens the terminal that asks it, though no desktop shows it', async ({ localPage: page, tempDir }, info) => {
   test.setTimeout(180_000);
   await resetAppState(page);
   const token = randomUUID().slice(0, 8);
@@ -112,27 +112,26 @@ test('the project panel leads with the question and opens the terminal that asks
   await expect(line).toHaveAttribute('data-state', 'needs-input', { timeout: 60_000 });
   await expect(line).toHaveAttribute('aria-label', /Trust this folder\?/, { timeout: 30_000 });
   await line.click();
-  await page.getByTestId('project-menu').click();
-  await page.getByTestId('open-earlier-panel').click();
 
-  // ---- the panel: the question first, once, with one filled button --------------------------------------
-  const panel = page.getByTestId('project-panel');
-  const row = panel.locator(`[data-testid="project-waiting-row"][data-process-id="${pid}"]`);
-  await expect(row.getByTestId('project-ask')).toHaveText(ASK, { timeout: 15_000 });
-  await expect(panel.locator('section h3').first()).toHaveText('Waiting on you');
-  expect((await panel.innerText()).match(/waiting on you|needs you/gi), 'the panel says it more than once').toHaveLength(1);
-  // The daemon lists a terminal as unplaced after a grace period; the panel then says where a press puts it.
-  await expect(row).toContainText(/Opens on /, { timeout: 45_000 });
-  await expect(panel.locator('.act.primary')).toHaveCount(1);
-  // The figures are one line while it waits; one press shows them.
-  const details = panel.getByTestId('project-details-line');
+  // ---- the page: the question first, once, with one filled button ----------------------------------------
+  const panel = page.getByTestId('plan-frame');
+  const row = panel.locator(`[data-testid="plan-waits"][data-process-id="${pid}"]`);
+  await expect(row.locator('.t')).toHaveText(ASK, { timeout: 30_000 });
+  await expect(panel.getByTestId('project-next')).toHaveText(`You: ${ASK}`);
+  await expect(panel.locator('section h3').first()).toHaveText('Needs you');
+  await expect(panel.getByTestId('plan-waits').filter({ hasText: ASK }), 'the page lists it more than once').toHaveCount(1);
+  // The daemon lists a terminal as unplaced after a grace period; the page then says where a press puts it.
+  await expect(row.getByTestId('asked-where')).toContainText(/Opens on /, { timeout: 45_000 });
+  await expect(row.locator('.primary')).toHaveCount(1);
+  // The figures are behind one line; one press shows them.
+  const details = panel.getByTestId('project-more');
   await expect(details).toHaveAttribute('aria-expanded', 'false');
-  await expect(panel.locator('#pp-prompts')).toBeHidden();
+  await expect(panel.locator('#more-prompts')).toBeHidden();
   await details.click();
-  await expect(panel.locator('#pp-prompts')).toBeVisible();
+  await expect(panel.locator('#more-prompts')).toBeVisible();
   await shoot(page, info, 'panel-light-details-open');
   await details.click();
-  await expect(panel.locator('#pp-prompts')).toBeHidden();
+  await expect(panel.locator('#more-prompts')).toBeHidden();
   await shoot(page, info, 'panel-light-wide');
   await page.emulateMedia({ colorScheme: 'dark' });
   await shoot(page, info, 'panel-dark-wide');
@@ -141,12 +140,12 @@ test('the project panel leads with the question and opens the terminal that asks
   await page.setViewportSize({ width: 620, height: 800 });
   await shoot(page, info, 'panel-light-narrow');
   const box = (await row.boundingBox())!;
-  const button = (await row.getByTestId('show-terminal').boundingBox())!;
+  const button = (await row.getByRole('button', { name: /^Open the terminal/ }).boundingBox())!;
   expect(button.x + button.width, 'the button runs out of its row').toBeLessThanOrEqual(box.x + box.width + 1);
   await page.setViewportSize(size);
 
   // ---- the button: the terminal on this desktop, the question on screen, nothing answered -----------------
-  await row.getByTestId('show-terminal').click();
+  await row.getByRole('button', { name: /^Open the terminal/ }).click();
   await expect(panel).toHaveCount(0, { timeout: 15_000 });
   await expect.poll(() => screens(page), { timeout: 30_000, message: 'the question never came on screen' }).toContain('Yes, I trust this folder');
   expect(await screens(page), 'the window typed into the agent').not.toContain('KEY-RECEIVED');

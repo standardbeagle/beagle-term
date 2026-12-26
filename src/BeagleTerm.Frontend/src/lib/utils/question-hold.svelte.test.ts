@@ -30,6 +30,16 @@ describe('createQuestionHold', () => {
     expect(hold.blocks(press())).toBe(false);
   });
 
+  it('one the user chose is ready at once, though it had just come by itself; the same press never answers it', () => {
+    const hold = createQuestionHold();
+    hold.replaced(false);
+    hold.chosen();
+    expect(hold.said).toBe(false);
+    expect(hold.blocks(press())).toBe(false);
+    expect(hold.blocks(Object.assign(new Event('click'), { detail: 2 }))).toBe(true);
+    expect(hold.blocks(Object.assign(new Event('keydown'), { repeat: true }))).toBe(true);
+  });
+
   it('a press on something that stayed does not count for its leaving by itself later', () => {
     const hold = createQuestionHold();
     hold.shows(q('panel'), () => false);

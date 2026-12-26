@@ -19,3 +19,5 @@ export function joined(names: string[]): string {
 }
 
 export const capitalized = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
+/** To go on after a comma. */
+export const uncapitalized = (s: string): string => s.charAt(0).toLowerCase() + s.slice(1);

@@ -58,7 +58,6 @@ import { projectRegistry } from '$lib/stores/project-registry.svelte';
 import { notices } from '$lib/stores/posts.svelte';
 import { checksStore } from '$lib/stores/checks.svelte';
 import { PREF_KEY_OTHER_TERMINALS_OPEN } from '$lib/stores/projects.svelte';
-import { projectPanel } from '$lib/stores/project-summary.svelte';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { addWork } from '$lib/stores/add-work.svelte';
 import { backlogStore } from '$lib/stores/backlog.svelte';
@@ -230,7 +229,7 @@ describe('the Projects lens (spec v11 §6)', () => {
     stop();
   });
 
-  it("a project's name opens its page, keyed as the window keys it, and its menu has the earlier panel too", async () => {
+  it("a project's name opens its page, keyed as the window keys it, and so does 'Project summary' in its menu", async () => {
     restore([{ id: 'p1', name: 'build', type: 'powershell', state: 'running', isForeground: true, sourceKind: 'local' }]);
     sessionManagerStore.adoptSessionManager({
       id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w/app/src', env: {}, shellPath: 'pwsh', state: 'connected',
@@ -239,7 +238,6 @@ describe('the Projects lens (spec v11 §6)', () => {
     desktopStore.desktops[0].processes[0].sessionManagerId = 'sm1';
     flushSync();
     await render();
-    projectPanel.close();
     const tree = host!.querySelector<HTMLElement>('[role="tree"][aria-label="Projects"]')!;
     tree.querySelector<HTMLElement>('[data-testid="project-open-summary"]')!.click();
     await settle();
@@ -253,8 +251,8 @@ describe('the Projects lens (spec v11 §6)', () => {
     const items = onMenu.mock.calls.at(-1)?.[2] as Array<{ label: string; action: () => void }> | undefined;
     expect(items?.map((i) => i.label)).toEqual(expect.arrayContaining(['Open the project', 'Project summary']));
     items!.find((i) => i.label === 'Project summary')!.action();
-    expect(projectPanel.key).toBe('origin:github.com/acme/app');
-    projectPanel.close();
+    expect([planView.page, planView.projectKey]).toEqual(['project', 'origin:github.com/acme/app']);
+    planView.close();
     sessionManagerStore.cleanup();
   });
 

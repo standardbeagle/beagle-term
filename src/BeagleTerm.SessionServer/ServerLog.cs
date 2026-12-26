@@ -14,7 +14,8 @@ namespace BeagleTerm.SessionServer;
 /// Writes to <c>server.log</c> in the instance's own server directory
 /// (<see cref="BeagleTermPaths.ServerDirNameFor"/>): <c>~/.beagle-term/server.log</c> for the
 /// default instance, <c>~/.beagle-term-&lt;instance&gt;/server.log</c> for a named one
-/// (<c>BEAGLETERM_INSTANCE</c>) — on a WSL/SSH host, the directory the instance is deployed into.
+/// (<c>BEAGLETERM_INSTANCE</c>) — on a WSL/SSH host, the directory the instance is deployed into. On Windows,
+/// beside the window's logs (<see cref="BeagleTermPaths.LogDirectoryFor(string?, PathSettings)"/>).
 /// Two instances used to share one file, so starting an <c>e2e</c> daemon truncated the log of
 /// the daemon a user was about to send us; then a named instance's file was
 /// <c>~/.beagle-term/server-&lt;instance&gt;.log</c>, inside the DEFAULT instance's directory, so a
@@ -220,6 +221,7 @@ internal static class ServerLog
     private static void WriterLoop()
     {
         try { StartFile(); } catch { /* best effort: the first batch reopens */ }
+        KeepFormerWithinLimits();
 
         var reader = Queue.Reader;
         var batch = new StringBuilder();
@@ -235,6 +237,7 @@ internal static class ServerLog
                     var left = AgeCheckEvery - sinceAgeCheck.Elapsed;
                     if (left > TimeSpan.Zero && more.Wait(left)) break;
                     lock (Lock) _writer = KeepWithinAge(LogPath!, _writer, Backoff, DateTime.UtcNow, Files, Days);
+                    KeepFormerWithinLimits();
                     sinceAgeCheck.Restart();
                 }
                 if (!more.GetAwaiter().GetResult()) return;
@@ -265,6 +268,26 @@ internal static class ServerLog
                 _processed += lines;
                 Monitor.PulseAll(FlushSignal);
             }
+        }
+    }
+
+    /// <summary>
+    /// The log an earlier build kept elsewhere (<see cref="BeagleTermPaths.FormerServerLogPathFor"/>): it gets no new lines, and
+    /// its files still end by the same bounds. A daemon of that build may still write it, so nothing is moved or deleted outright.
+    /// </summary>
+    private static void KeepFormerWithinLimits()
+    {
+        try
+        {
+            if (BeagleTermPaths.FormerServerLogPathFor(Environment.GetEnvironmentVariable(PathOverrideEnvVar), BeagleTermPaths.InstanceName,
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), PathSettings.Current) is { } former
+                && (File.Exists(former) || File.Exists(former + ".1"))
+                && LogFiles.KeepWithinLimits(former, Files, Days, DateTime.UtcNow) is { } said)
+                Log($"{Path.GetDirectoryName(former)}: {said}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log($"the check for old log files in the earlier folder could not finish ({ex.GetType().Name}); trying again later");
         }
     }
 

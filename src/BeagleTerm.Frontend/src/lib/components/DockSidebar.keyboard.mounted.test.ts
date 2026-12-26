@@ -76,7 +76,8 @@ async function settle() {
   }
 }
 
-const card = (id: string) => host!.querySelector<HTMLElement>(`.dock-card[data-process-id="${id}"]`)!;
+/** A card's own button: what holds the keyboard. */
+const card = (id: string) => host!.querySelector<HTMLElement>(`.dock-card[data-process-id="${id}"] > .dock-open`)!;
 function press(key: string) {
   (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
 }
@@ -108,6 +109,19 @@ describe('DockSidebar — the dock key context', () => {
     expect(card('b').tabIndex).toBe(-1);
     // Screen readers are told the keys.
     expect(card('c').getAttribute('aria-describedby')).toContain('dock-keys-d1');
+  });
+
+  it('a press on a card gives its button the keyboard', async () => {
+    render();
+    await settle();
+    // What the browser focuses for a press on the card's words: the nearest element that can take it.
+    card('b').closest<HTMLElement>('.dock-card')!.focus();
+    await settle();
+    expect(document.activeElement).toBe(card('b'));
+    expect(card('b').tabIndex).toBe(0);
+    press('ArrowDown');
+    await settle();
+    expect(document.activeElement).toBe(card('c'));
   });
 
   it('arrows, Home and End walk the cards', async () => {

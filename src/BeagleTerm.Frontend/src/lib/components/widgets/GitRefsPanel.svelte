@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
-   * The git status panel's Stash, Tags and Reflog tabs. Same bound client as the status above it,
+   * The git status panel's Stash, Tags, Reflog and Restore points tabs. Same bound client as the status above it,
    * so every call addresses the panel's own repository. Destructive acts (drop a stash, delete a
-   * tag) take a second press to confirm; a stash pop or apply that conflicts hands over to the
+   * tag or restore point) take a second press to confirm; a stash pop or apply that conflicts hands over to the
    * status panel's conflict view through `onChanged`.
    */
   import When from '$lib/components/When.svelte';
@@ -12,9 +12,14 @@
     parseStashList, parseTags, parseReflog, refNameProblem, ConfirmGate,
     type GitStashEntry, type GitTagEntry, type GitReflogEntry
   } from './git-ops';
+  import { extractApplied } from './history-apply';
+  import {
+    parseRestorePoints, goBackBlocked, goBackHint, goBackRefusalText, keptText, deleteHint,
+    type RestorePoint, type RestorePoints
+  } from './restore-points';
 
   interface Props {
-    kind: 'stash' | 'tags' | 'reflog';
+    kind: 'stash' | 'tags' | 'reflog' | 'restore';
     client: GitClient;
     connected: boolean;
     /** The repository changed: re-read the status (and with it, any conflicts). */
@@ -33,6 +38,11 @@
   let stashes = $state<GitStashEntry[]>([]);
   let tags = $state<GitTagEntry[]>([]);
   let reflog = $state<GitReflogEntry[]>([]);
+  let restore = $state.raw<RestorePoints | null>(null);
+  /** Stays until the next act: it can be about where the branch is. */
+  let restoreProblem = $state<string | null>(null);
+  let listProblem = $state<string | null>(null);
+  let latestReload = 0;
 
   let stashMessage = $state('');
   let includeUntracked = $state(false);
@@ -56,18 +66,32 @@
     return false;
   }
 
+  const LIST = {
+    stash: 'git:stash:list', tags: 'git:tag:list', reflog: 'git:reflog', restore: 'git:historyRestorePoints'
+  } as const;
+
   export async function reload(): Promise<void> {
     loading = true;
-    const method = kind === 'stash' ? 'git:stash:list' : kind === 'tags' ? 'git:tag:list' : 'git:reflog';
+    const mine = ++latestReload;
+    const method = LIST[kind];
     const outcome = await client.call(method, kind === 'reflog' ? { count: 50 } : {});
+    // An answer that a later one has overtaken shows the repository as it was.
+    if (mine !== latestReload) return;
     loading = false;
     if (!outcome.ok) {
-      if (outcome.error.code !== 'aborted') onFeedback(outcome.error.message, 'error');
+      if (outcome.error.code === 'aborted') return;
+      if (kind === 'restore') listProblem = `The restore points could not be read. ${outcome.error.message}`;
+      else onFeedback(outcome.error.message, 'error');
       return;
     }
     if (kind === 'stash') stashes = parseStashList(outcome.value);
     else if (kind === 'tags') tags = parseTags(outcome.value);
-    else reflog = parseReflog(outcome.value);
+    else if (kind === 'reflog') reflog = parseReflog(outcome.value);
+    else {
+      const list = parseRestorePoints(outcome.value);
+      listProblem = list ? null : 'git could not read the restore points.';
+      if (list) restore = list;
+    }
   }
 
   $effect(() => {
@@ -82,12 +106,13 @@
     busy = false;
     if (!outcome.ok) {
       if (outcome.error.code !== 'aborted') onFeedback(outcome.error.message, 'error');
+      if (kind === 'restore') await reload();
       return false;
     }
     if (outcome.value.success === false) {
       onFeedback(outcome.value.error ?? failed, 'error');
       // A pop or apply that conflicted still changed the tree: the status must show it.
-      await onChanged();
+      await Promise.all([onChanged(), kind === 'restore' ? reload() : undefined]);
       return false;
     }
     onFeedback(done, 'success');
@@ -121,6 +146,30 @@
   function tagDelete(t: GitTagEntry) {
     if (!confirmed(`tag:${t.name}`)) return;
     void run('git:tag:delete', { name: t.name }, `Deleted tag ${t.name}`, 'Delete failed');
+  }
+
+  async function goBack(p: RestorePoint) {
+    if (!restore || goBackBlocked(restore, p) || !confirmed(`back:${p.name}`)) return;
+    restoreProblem = null;
+    busy = true;
+    const outcome = await client.call<Record<string, unknown>>('git:historyGoBack', { restorePoint: p.name, head: restore.head });
+    busy = false;
+    if (!outcome.ok) {
+      // It can have been done all the same: only the answer is missing.
+      restoreProblem = `${outcome.error.message} See in the Log tab where the branch is before you try again.`;
+    } else {
+      const reply = extractApplied(outcome.value);
+      if ('refusal' in reply) restoreProblem = goBackRefusalText(reply.refusal);
+      else onFeedback(`${reply.branch} is back on ${reply.after.slice(0, 7)}. Where it was is a restore point too.`, 'success');
+    }
+    // Also after a refusal or a lost answer: the branch may have moved.
+    await Promise.all([reload(), onChanged()]);
+  }
+
+  function restoreDelete(p: RestorePoint) {
+    if (!confirmed(`restore:${p.name}`)) return;
+    restoreProblem = null;
+    void run('git:historyForget', { restorePoint: p.name, hash: p.hash, ...(p.onlyHere === null ? {} : { onlyHere: p.onlyHere }) }, 'Restore point deleted', 'Delete failed');
   }
 </script>
 
@@ -177,6 +226,42 @@
         </div>
       {/each}
     {/if}
+  {:else if kind === 'restore'}
+    {#each [restoreProblem, listProblem] as problem, i (i)}
+      {#if problem}<div class="field-problem" role="alert">{problem}</div>{/if}
+    {/each}
+    {#if restore === null}
+      {#if !listProblem}<div class="panel-loading">Loading restore points...</div>{/if}
+    {:else if restore.points.length === 0}
+      <div class="panel-empty">No restore points. Applying a rebase preview makes one.</div>
+    {:else}
+      {@const list = restore}
+      <div class="panel-note">Each one keeps the commits a branch had before a rebase was applied. They stay until you delete them.</div>
+      {#each list.points as p (p.name)}
+        {@const blocked = goBackBlocked(list, p)}
+        <div class="ref-row">
+          <span class="ref-name">{p.branch}</span>
+          <span class="ref-hash">{p.hash.slice(0, 7)}</span>
+          <span class="ref-subject" title={p.subject}>{p.subject}</span>
+          <span class="ref-action">{keptText(p)}</span>
+          {#if p.made}<span class="ref-date"><When at={p.made}>{formatRelativeTime(p.made)}</When></span>{/if}
+          <button type="button" class="row-btn" disabled={!connected || busy || blocked !== null} onclick={() => goBack(p)}
+            title={blocked ?? `Put ${p.branch} back on these commits`}>{armed === `back:${p.name}` ? 'Confirm go back' : 'Go back'}</button>
+          {#if onBranchAt}
+            <button type="button" class="row-btn" disabled={!connected || p.broken} onclick={() => onBranchAt?.(p.hash)} title="Create a branch at this commit">Branch here</button>
+          {/if}
+          <button type="button" class="row-btn danger" disabled={!connected || busy} onclick={() => restoreDelete(p)} title={deleteHint(p)}>
+            {armed === `restore:${p.name}` ? 'Confirm delete' : 'Delete'}
+          </button>
+        </div>
+        {#if armed === `restore:${p.name}`}<div class="field-problem" role="status">{deleteHint(p)}</div>
+        {:else if armed === `back:${p.name}`}<div class="field-problem" role="status">{goBackHint(p)}</div>
+        {:else if blocked}<div class="blocked">Go back: {blocked}</div>{/if}
+      {/each}
+      {#if list.total > list.points.length}
+        <div class="panel-note">Showing the newest {list.points.length} of {list.total}.</div>
+      {/if}
+    {/if}
   {:else}
     {#if loading}
       <div class="panel-loading">Loading reflog...</div>
@@ -231,6 +316,7 @@
     color: var(--fg-secondary);
   }
   .panel-loading,
+  .panel-note,
   .panel-empty {
     color: var(--fg-muted);
     font-size: calc(11 * var(--px));
@@ -264,6 +350,11 @@
   .field-problem {
     color: var(--accent-red, #d66);
     font-size: calc(11 * var(--px));
+  }
+  .blocked {
+    color: var(--fg-muted);
+    font-size: calc(10 * var(--px));
+    padding-bottom: 4px;
   }
   .ref-row {
     display: flex;

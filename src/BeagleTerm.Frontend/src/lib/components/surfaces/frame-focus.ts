@@ -7,7 +7,7 @@
  * took it is shut (`inert`, frames of its own included) and the focus goes back to where it was. It can ask again, and is sent back at
  * once. A shut page takes no press either, so it opens as soon as the pointer moves over it, and the first press lands. A press that
  * still finds it shut (a finger has no pointer to announce it) leads in and is handed to the page, at the place it was made. It also opens
- * to the button and when it is scrolled. Until the window has acted, the page's document lets no key through (the bridge in SurfaceFrame);
+ * to the button and when it is scrolled. Until the window has acted, the page's document lets no key through (the bridge in public/frame.html);
  * that alone is not enough, since a frame inside the page has a document of its own. The bridge also leaves an ordinary page's asking
  * for the focus unheard while the user is elsewhere, since a key typed in the instant until the window acts is dropped.
  */

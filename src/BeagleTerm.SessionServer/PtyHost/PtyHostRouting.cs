@@ -17,11 +17,17 @@ internal static class PtyHostRouting
 {
     internal const string EnvVar = "BEAGLE_PTY_HOST";
     internal const string PipeEnvVar = "BEAGLE_PTY_HOST_PIPE";
-    internal const string HostDirName = "ptyhost";
+    internal const string HostDirName = BeagleTermPaths.PtyHostFolderName;
     internal const string HostDll = "BeagleTerm.PtyHost.dll";
 
     internal sealed record Options(string PipeName, string SourceDir, string InstallRoot, string? LogPath, string[] ExtraArgs)
     {
+        /// <summary>
+        /// Where the copies the host runs from are kept. The lock and the log stay in <see cref="InstallRoot"/>: a host an
+        /// earlier build started is found by its lock there, and may run for months.
+        /// </summary>
+        public string CopiesRoot { get; init; } = InstallRoot;
+
         /// <summary>The plain pipe name the endpoint was made from, where a host of an earlier build listens; null when there is none.</summary>
         public string? PlainName { get; init; }
 
@@ -57,7 +63,11 @@ internal static class PtyHostRouting
         // A given name too: a plain one is resolved here, once, and not by each side under its own TMPDIR.
         var pipe = HostPipeEndpoint.For(name);
         return new Options(pipe, Path.Combine(AppContext.BaseDirectory, HostDirName), installRoot,
-            Path.Combine(installRoot, "ptyhost.log"), []) { PlainName = pipe == name ? null : name };
+            Path.Combine(installRoot, "ptyhost.log"), [])
+        {
+            PlainName = pipe == name ? null : name,
+            CopiesRoot = Path.Combine(BeagleTermPaths.ProgramCopiesDirectoryFor(BeagleTermPaths.InstanceName, PathSettings.Current), HostDirName),
+        };
     }
 
     /// <summary>Turns routing on (or off, with null). Drops a connection to a different host.</summary>
@@ -228,17 +238,27 @@ internal static class PtyHostRouting
 
     /// <summary>
     /// Starts a host from a copy of this build's host binaries OUTSIDE the install directory
-    /// (<c>&lt;data&gt;/ptyhost/&lt;content hash&gt;/</c>): an installer renames the app directory under a
+    /// (<c>&lt;program copies&gt;/ptyhost/&lt;content hash&gt;/</c>): an installer renames the app directory under a
     /// running host, and a host must never run from the directory the next install deletes.
     /// </summary>
     internal static void Start(Options options)
     {
-        var dir = Install(options);
+        // Only where a running program's folder cannot be renamed: that refusal is what keeps the sweep off a copy in use.
+        var dir = MakeReady(options, sweepFormer: OperatingSystem.IsWindows());
         var psi = StartInfo(options, dir, PathSettings.Current);
         using var process = Process.Start(psi) ?? throw new InvalidOperationException("the PTY host did not start");
         // The host writes to no console; closing our ends keeps it from holding the daemon's.
         try { process.StandardInput.Close(); process.StandardOutput.Close(); process.StandardError.Close(); } catch { }
         ServerLog.Log($"ptyhost: started pid {process.Id} from {dir}");
+    }
+
+    /// <summary>The copy to run the host from, with the folder of its lock and log there. Clears the copies earlier builds kept in that folder.</summary>
+    internal static string MakeReady(Options options, bool sweepFormer)
+    {
+        var dir = Install(options);
+        if (sweepFormer) ServerImage.SweepFormer(options.InstallRoot, options.CopiesRoot, m => ServerLog.Log(m));
+        Directory.CreateDirectory(options.InstallRoot); // after the sweep, which removes the folder when only copies were in it
+        return dir;
     }
 
     /// <summary>
@@ -304,11 +324,11 @@ internal static class PtyHostRouting
             sha.AppendData(File.ReadAllBytes(Path.Combine(source, rel)));
         }
         var hash = Convert.ToHexString(sha.GetHashAndReset())[..16].ToLowerInvariant();
-        var target = Path.Combine(options.InstallRoot, hash);
+        var target = Path.Combine(options.CopiesRoot, hash);
         if (ProgramCopy.IsWhole(target, source, files)) return target;
 
-        Directory.CreateDirectory(options.InstallRoot);
-        var staging = Path.Combine(options.InstallRoot, ".staging-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(options.CopiesRoot);
+        var staging = Path.Combine(options.CopiesRoot, $".staging-{Environment.ProcessId}-" + Guid.NewGuid().ToString("N")[..8]);
         ProgramCopy.Make(source, files, HostDll, target, staging, m => ServerLog.Log($"ptyhost: {m}"), steps: steps);
         ServerLog.Log($"ptyhost: installed host binaries to {target}");
         return target;

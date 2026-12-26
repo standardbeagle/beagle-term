@@ -202,7 +202,7 @@ describe('buildInbox', () => {
     }));
     expect(lists.needs).toEqual([]);
     expect(lists.review).toHaveLength(1);
-    expect(lists.review[0]).toMatchObject({ key: 'host:u@prod-db:22', title: 'prod-db unreachable', foldedNeeds: 1 });
+    expect(lists.review[0]).toMatchObject({ key: 'host:u@prod-db:22', title: 'prod-db unreachable', foldedNeeds: 1, foldedTerminals: [] });
     expect(lists.review[0].act).toEqual({ act: 'reconnect', hostKey: 'u@prod-db:22' });
   });
 
@@ -384,7 +384,13 @@ describe('review panels in the Inbox', () => {
       .needs.map((e) => e.item.kind)).toEqual(['surface']);
   });
 
-  it("an interview's button is Answer (the popup); its row still opens its terminal", () => {
+  it('one that is a post is put away as the post', () => {
+    const notice = { windowKey: 'w', noticeId: 'n1' };
+    expect(buildInbox(sources({ reviews: [review({ notice })] })).needs[0].clear).toEqual({ act: 'read-notice', ...notice });
+    expect(buildInbox(sources({ reviews: [review()] })).needs[0].clear).toBeUndefined();
+  });
+
+  it("an interview's button is Answer (the panel); its row still opens its terminal", () => {
     const [row] = buildInbox(sources({ reviews: [review({ interview: true, title: 'Questions' })] })).needs;
     expect(row.act).toEqual({ act: 'answer-interview', ownerProcessId: 'dp-1', surfaceId: 'plan' });
     expect(row.open).toEqual({ act: 'open-review', ref, ownerProcessId: 'dp-1', surfaceId: 'plan' });
@@ -407,7 +413,7 @@ describe('an open question in Needs you', () => {
     const lists = buildInbox(sources({ reviews: [asked('newer', NOW - 1_000), asked('older', NOW - 9_000)] }));
     expect(lists.review).toEqual([]);
     expect(eligibleOf(lists).map((e) => e.title)).toEqual(['older', 'newer']);
-    expect(nextEligible(lists, null)?.title).toBe('older');
+    expect(nextEligible(eligibleOf(lists), null)?.title).toBe('older');
   });
 });
 
@@ -437,7 +443,7 @@ describe('project notices', () => {
     const [row] = lists.needs;
     expect(row).toMatchObject({ section: 'needs', orb: 'needs', phrases: ['needs you', 'claude · app'] });
     expect(isEligible(row)).toBe(true);
-    expect(nextEligible(lists, null)?.key).toBe('project-notice:n1');
+    expect(nextEligible(eligibleOf(lists), null)?.key).toBe('project-notice:n1');
   });
 
   it("follows the poster's demand over its kind: ambient stays out, blocked asks, outcome is reviewed", () => {
@@ -615,14 +621,14 @@ describe('eligibility and the cursor', () => {
   });
 
   it('walks Needs you in order and wraps', () => {
-    expect(nextEligible(lists, null)?.key).toBe('thread:agent:a');
-    expect(nextEligible(lists, 'thread:agent:a')?.key).toBe('thread:agent:b');
-    expect(nextEligible(lists, 'thread:agent:b')?.key).toBe('thread:agent:a');
-    expect(nextEligible(lists, 'gone')?.key).toBe('thread:agent:a');
+    expect(nextEligible(eligibleOf(lists), null)?.key).toBe('thread:agent:a');
+    expect(nextEligible(eligibleOf(lists), 'thread:agent:a')?.key).toBe('thread:agent:b');
+    expect(nextEligible(eligibleOf(lists), 'thread:agent:b')?.key).toBe('thread:agent:a');
+    expect(nextEligible(eligibleOf(lists), 'gone')?.key).toBe('thread:agent:a');
   });
 
   it('has nowhere to go with nothing blocked', () => {
-    expect(nextEligible(buildInbox(sources()), null)).toBeUndefined();
+    expect(nextEligible(eligibleOf(buildInbox(sources())), null)).toBeUndefined();
   });
 });
 

@@ -4,25 +4,22 @@
  * (utils/project-summary.ts). The daemons decide what a project is doing; this store holds the latest
  * answer and nothing else.
  *
- * Asked while something shows it: the sidebar's mini view and the detail panel each `start()` a viewer
+ * Asked while something shows it: the sidebar's mini view and the planning pages each `start()` a viewer
  * (counted), and the store polls every `PROJECT_SUMMARY_POLL_MS` while the window is visible, at once on
- * becoming visible. The detail panel asks the hosts its project lives on for that project in detail
+ * becoming visible. The project's page asks the hosts its project lives on for that project in detail
  * (turns, commits) — `detail(view)` — on its own, faster, cadence.
- *
- * `projectPanel` is the one flag for the detail panel, like `fleetPanel`, so the mini view, the Projects
- * lens and the go-to overlay open the same panel.
  */
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
 import { whileInUse } from './page-use';
 import { pageVisibility } from './page-visibility.svelte';
-import { stepIndex } from './view-nav';
+import { planAccess } from './plan-access.svelte';
 import { mergeProjects, parseSummaryHosts } from '$lib/utils/project-summary';
 import { answerPrompt, type PromptAnswerResult } from '$lib/utils/prompt-answer';
 import type { ProjectSummaryHost, ProjectView, PromptChoice } from '$lib/types/project-summary';
 
 export const PROJECT_SUMMARY_POLL_MS = 10_000;
-/** The panel's detail cadence: its timeline is what someone is reading now. */
+/** The detail cadence of a project's page: its timeline is what someone is reading now. */
 export const PROJECT_DETAIL_POLL_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 25_000;
 
@@ -31,6 +28,8 @@ function createProjectSummaryStore() {
   let projects = $state<ProjectView[]>([]);
   let error = $state<string | null>(null);
   let loaded = $state(false);
+  /** When each host was last read, kept while a later read of it fails. */
+  let readAt = $state.raw<Record<string, number>>({});
   let viewers = 0;
   let stopPoll: (() => void) | undefined;
   let lastRaw = '';
@@ -53,6 +52,7 @@ function createProjectSummaryStore() {
 
   function apply(next: ProjectSummaryHost[]) {
     hosts = next;
+    readAt = { ...readAt, ...Object.fromEntries(next.flatMap((h) => (h.summary ? [[h.hostKey, h.summary.at]] : []))) };
     projects = mergeProjects(next);
     error = null;
     loaded = true;
@@ -105,8 +105,11 @@ function createProjectSummaryStore() {
   }
 
   /** The user's press on a choice of the question a terminal shows, sent to that terminal's host. */
-  function answer(at: { hostKey: string; processId: string }, promptId: string, choice: PromptChoice): Promise<PromptAnswerResult> {
-    return answerPrompt(tryRequest, at, promptId, choice);
+  async function answer(at: { hostKey: string; processId: string }, promptId: string, choice: PromptChoice): Promise<PromptAnswerResult> {
+    const result = await answerPrompt(tryRequest, at, promptId, choice);
+    // Taken away while the question stood there: the sentence takes the place of its buttons.
+    if (result.barred) planAccess.answerRefused();
+    return result;
   }
 
   return {
@@ -114,6 +117,7 @@ function createProjectSummaryStore() {
     get projects(): ProjectView[] { return projects; },
     get error(): string | null { return error; },
     get loaded(): boolean { return loaded; },
+    lastRead(hostKey: string): number | null { return readAt[hostKey] ?? null; },
     byKey(key: string): ProjectView | undefined { return projects.find((p) => p.key === key); },
     start,
     refresh,
@@ -123,6 +127,7 @@ function createProjectSummaryStore() {
     /** Test reset. */
     reset() {
       hosts = [];
+      readAt = {};
       projects = [];
       error = null;
       loaded = false;
@@ -131,27 +136,6 @@ function createProjectSummaryStore() {
 }
 
 export const projectSummaryStore = createProjectSummaryStore();
-
-let panelKey = $state<string | null>(null);
-let lastKey: string | null = null;
-
-/** Whether the project detail panel is open, and on which project (the window's key). */
-export const projectPanel = {
-  get isOpen() { return panelKey !== null; },
-  get key() { return panelKey; },
-  open(key: string) { panelKey = key; lastKey = key; },
-  close() { panelKey = null; },
-  /** The project the panel showed last, while a host still has it. */
-  get last() { return lastKey !== null && projectSummaryStore.byKey(lastKey) ? lastKey : null; },
-  /** The next or previous project, in the Projects lists' order. False at the end of the list. */
-  step(step: 1 | -1): boolean {
-    const projects = projectSummaryStore.projects;
-    const to = stepIndex(projects.findIndex((p) => p.key === panelKey), step, projects.length);
-    if (to === null) return false;
-    this.open(projects[to].key);
-    return true;
-  }
-};
 
 /** The project of the first terminal `on` picks, by the daemon's id of its process. */
 export function projectWithTerminal(on: (daemonProcessId: string) => boolean): string | null {

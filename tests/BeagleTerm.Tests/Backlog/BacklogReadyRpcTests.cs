@@ -117,6 +117,57 @@ public sealed class BacklogReadyRpcTests : IDisposable
         Assert.Equal("ready", Item(await CallAsync("backlog.setPlan", new { id, revision = 4, plan = Plan("src") })).GetProperty("state").GetString());
     }
 
+    [Fact]
+    public async Task An_item_that_moves_here_is_added_put_back_and_leaves_only_while_it_is_held()
+    {
+        var added = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First", held = true }));
+        var id = added.GetProperty("id").GetString();
+        Assert.Equal("held", added.GetProperty("planning").GetProperty("why").GetProperty("code").GetString());
+        // Whoever moves it must know whether to let it go on where it stays.
+        Assert.True((await CallAsync("backlog.hold", new { id, held = true, move = "m-1" })).GetProperty("result").GetProperty("wasHeld").GetBoolean());
+        // Put back, it is held as it was before.
+        Assert.Null(Reason(await CallAsync("backlog.hold", new { id, held = false, move = "m-1" })));
+        Assert.NotNull(_service.Store.Get(id!)!.HeldAt);
+        Assert.Null(Reason(await CallAsync("backlog.hold", new { id, held = false })));
+        Assert.False((await CallAsync("backlog.hold", new { id, held = true, move = "m-2" })).GetProperty("result").GetProperty("wasHeld").GetBoolean());
+
+        _service.Store.Put(_service.Store.Get(id!)! with { State = BacklogStates.Running, ProcessId = "p-1" });
+        Assert.NotNull(Reason(await CallAsync("backlog.remove", new { id, ifHeld = true })));
+        Assert.NotNull(_service.Store.Get(id!));
+        _service.Store.Put(_service.Store.Get(id!)! with { State = BacklogStates.Entered, ProcessId = null });
+        Assert.Equal("not-moving", Reason(await CallAsync("backlog.hold", new { id, held = false, move = "m-1" })));
+        Assert.Null(Reason(await CallAsync("backlog.hold", new { id, held = false, move = "m-2" })));
+        Assert.Equal("not-queued", Reason(await CallAsync("backlog.remove", new { id, ifHeld = true })));
+        await CallAsync("backlog.hold", new { id, held = true });
+        Assert.Null(Reason(await CallAsync("backlog.remove", new { id, ifHeld = true })));
+        Assert.Null(_service.Store.Get(id!));
+    }
+
+    [Fact]
+    public async Task A_host_says_how_much_room_it_has_or_why_it_can_not_run_the_work()
+    {
+        async Task<BacklogFit> Fit(string project = "origin:github.com/acme/app") =>
+            (await CallAsync("backlog.fit", new { project, agent = "claude" })).GetProperty("result").Deserialize<BacklogFit>()!;
+        _service.ProjectRoot = _ => "/w/app";
+        _handler.HasAgent = _ => true;
+        Assert.Equal(new BacklogFit(null, true, null, "0 of 2 agents running"), await Fit());
+
+        _handler.Measure = _ => Task.FromResult(new HostResourcesResponse("box", "linux", null, 8, 1000, 2, 700, 0, [], null));
+        var measured = await Fit();
+        Assert.Equal(0.7, measured.Load!.Value, 3);
+        Assert.Equal("0 of 2 agents running, processor 25% busy, memory 70% full", measured.Text);
+        _handler.Measure = _ => throw new IOException("no /proc");
+        Assert.Null((await Fit()).Load);
+
+        Assert.Equal(BacklogFitRefusals.NoProject, (await Fit("origin:github.com/acme/other")).Refusal);
+        _handler.HasAgent = _ => false;
+        Assert.Equal(BacklogFitRefusals.NoAgent, (await Fit()).Refusal);
+        _handler.HasAgent = _ => true;
+        await CallAsync("backlog.pause", new { });
+        Assert.Equal(BacklogFitRefusals.Paused, (await Fit()).Refusal);
+        Assert.Equal("bad-request", Reason(await CallAsync("backlog.fit", new { project = "app", agent = "nobody" })));
+    }
+
     private sealed class SlowWriter(TaskCompletionSource<PlanAnswer> answer) : IPlanWriter
     {
         public readonly TaskCompletionSource Began = new(TaskCreationOptions.RunContinuationsAsynchronously);

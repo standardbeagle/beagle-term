@@ -75,7 +75,9 @@ The session server owns each add-on (`Addons/AddonSupervisor.cs`); Settings and 
   it with its last output lines. It stays stopped until Restart, Enable, or a change to its entry.
 - **Marked on the status bar.** One that crashed, was stopped for crashing or is not installed is marked on every
   window's status bar until it runs again, is turned off or is removed; a click opens the page at it. The Inbox names a
-  stopped or missing one once.
+  stopped or missing one once. That notice stays when it is read, until you put it away, and is taken back when the add-on
+  is started again, changed, turned off or removed, also when that happened in the file while no server ran
+  ([its states](../states/addon-fault-notice.md)).
 - **Missing command.** A command that is not on the host is reported in Settings and once in the Inbox, and not tried
   again until its entry changes (or Restart). A restarted server does not report it a second time.
 - **May be running.** When the process that runs terminals does not say whether it started an add-on, it is not started

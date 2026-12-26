@@ -1,6 +1,36 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 
-export const questionQueue = (page: Page) => page.getByTestId('question-queue');
+export const questionQueue = (page: Page) => page.getByTestId('notice-column');
+
+/** Shows the question titled `text` in the panel: opens it, and chooses it in the list unless it is on screen already. */
+export async function showQuestion(page: Page, text: string): Promise<void> {
+  const panel = questionQueue(page);
+  if (!(await panel.isVisible())) await page.getByTestId('questions-queue-open').click();
+  const card = panel.locator('[data-testid="post-card"]');
+  await expect(card).toBeVisible();
+  if (!(await card.innerText()).includes(text)) {
+    const row = panel.getByTestId('notice-column-row').filter({ hasText: text });
+    const fold = panel.getByTestId('notice-column-fold');
+    if (!(await row.isVisible()) && (await fold.isVisible())) await fold.click();
+    await row.click();
+  }
+  await expect(card).toContainText(text, { timeout: 15_000 });
+}
+
+/**
+ * Shows what a terminal asks: by the button in its title bar, or as it is when the panel opened with it by itself. With `text`, a panel that shows something else is closed first.
+ */
+export async function openFromMarker(page: Page, marker: Locator, text?: string | RegExp): Promise<Locator> {
+  const panel = questionQueue(page);
+  const shown = async () => (await panel.isVisible()) && (!text || (await panel.locator('.item').filter({ hasText: text }).count()) > 0);
+  await expect(async () => {
+    if (await shown()) return;
+    if (await panel.isVisible()) await panel.getByTestId('notice-column-close').click({ timeout: 2_000 });
+    await marker.click({ timeout: 2_000 });
+    await expect(panel).toBeVisible({ timeout: 5_000 });
+  }, 'what the terminal asks is not in the panel, and no marker opens it').toPass({ timeout: 45_000 });
+  return panel;
+}
 
 /** Dismisses every question the queue can dismiss. For a spec's own cleanup, too: it never skips. */
 export async function dismissQuestions(page: Page): Promise<void> {
@@ -14,7 +44,8 @@ export async function dismissQuestions(page: Page): Promise<void> {
     await dismiss.click();
     await expect(questionQueue(page).locator(`[data-testid="post-card"][data-post-id="${id}"]`)).toHaveCount(0, { timeout: 10_000 });
   }
-  if (await questionQueue(page).isVisible()) await page.keyboard.press('Escape');
+  // Its ×, not Esc: the keyboard need not be in it. What is only to be read stays listed.
+  if (await questionQueue(page).isVisible()) await questionQueue(page).getByTestId('notice-column-close').click();
   await expect(questionQueue(page)).toBeHidden({ timeout: 10_000 });
 }
 
@@ -29,4 +60,19 @@ export async function clearQuestions(page: Page): Promise<void> {
   // The pill goes a moment after the last question does.
   await expect(pill).toBeHidden({ timeout: 3_000 }).catch(() => {});
   test.skip(await pill.isVisible(), 'a question this spec cannot dismiss is waiting (a terminal prompt or a credential question)');
+}
+
+/**
+ * Waits until a press counts again. A question that came by itself takes none for 700 ms (HOLD_MS, utils/question-hold); call it
+ * once that question is on screen, where a spec's first press is not one that `pickOption` can repeat.
+ */
+export const pressesCount = (page: Page): Promise<void> => page.waitForTimeout(800);
+
+/** Picks an option. A press on a question that just came by itself is not taken for an answer to it, so it is pressed again. */
+export async function pickOption(option: Locator): Promise<void> {
+  const picked = () => option.evaluate((el) => [el.ariaPressed, el.ariaChecked].includes('true'), null, { timeout: 5_000 });
+  await expect(async () => {
+    if (!(await picked())) await option.click({ timeout: 5_000 });
+    expect(await picked()).toBe(true);
+  }).toPass({ timeout: 15_000 });
 }

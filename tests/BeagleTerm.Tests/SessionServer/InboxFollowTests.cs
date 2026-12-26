@@ -91,6 +91,24 @@ public sealed class InboxFollowTests : IDisposable
     }
 
     [Fact]
+    public void A_page_is_not_read_by_its_terminal()
+    {
+        var page = _store.Add(new Post("", "folder:/w/app", "app", "update", "info", null, null, "The report", null, "<p>All of it</p>", [],
+            new PostFrom(Agent, "claude", "claude"), default, default, null, null)).Post;
+        var update = Post("update");
+        Advance(1);
+
+        _follow.Acted(Agent);
+        Assert.NotNull(Get(update).ReadAt);
+        Assert.Null(Get(page).ReadAt);
+        Assert.Equal(InboxRule.Verdict.None, InboxRule.ForPost(Get(page), InboxRule.Fact.Looked));
+
+        // Opening it does.
+        _store.MarkRead([page.Id], null);
+        Assert.NotNull(Get(page).ReadAt);
+    }
+
+    [Fact]
     public void A_notice_posted_after_the_key_is_untouched()
     {
         _follow.Acted(Agent);

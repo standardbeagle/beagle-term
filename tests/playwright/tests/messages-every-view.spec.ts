@@ -23,6 +23,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows, desktopSidebar, addDesktop, tabs, selectSessionsLens, sidebar as dock, unfoldActiveDesktop } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
+import { dockOpen } from '../fixtures/dock';
 
 const active = '.desktop-content:not(.hidden)';
 const cliDir = resolve(__dirname, '../../../tools/bctl');
@@ -149,11 +150,11 @@ test.describe('messages in every view', () => {
       await expect(notice(`News ${token}`), 'the read notice stayed after the reader moved on').toHaveCount(0);
       const column = page.getByTestId('notice-column');
       await expect(column).toContainText(`Which ${token}`);
-      // The column's J walks what waits and what was looked at since the column opened, so the read one is a step away.
+      // The panel's J and K walk what waits and what was looked at since it opened, so the read one is a step away.
       await column.focus();
       await page.keyboard.press('j');
       await expect(column).toContainText(`News ${token}`);
-      await page.keyboard.press('j');
+      await page.keyboard.press('k');
       await expect(column).toContainText(`Which ${token}`);
       await expect(notice(`News ${token}`), 'stepping past the read notice brought it back').toHaveCount(0);
       await column.getByTestId('notice-column-close').click();
@@ -226,7 +227,7 @@ test.describe('messages in every view', () => {
       await expect(ring).toHaveAttribute('data-alert', 'hold');
       // Its CPU, once its host has measured it, apart from what waits: in the icon's name, its details and its menu, and
       // never drawn on the icon, whose lines are the project, what it runs and its state.
-      await expect(cardOf(reader)).toHaveAttribute('aria-label', /CPU [\d.]+% of a core/, { timeout: 60_000 });
+      await expect(dockOpen(cardOf(reader))).toHaveAttribute('aria-label', /CPU [\d.]+% of a core/, { timeout: 60_000 });
       await cardOf(reader).getByTestId('dock-tile-menu').click();
       await expect(page.locator('.context-menu-item', { hasText: /CPU [\d.]+% of a core/ })).toBeVisible();
       await page.keyboard.press('Escape');

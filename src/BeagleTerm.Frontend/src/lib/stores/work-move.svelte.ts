@@ -7,6 +7,8 @@ import { untrack } from 'svelte';
 import { moveEffect, type MoveEffect } from '$lib/utils/plan-days';
 import { planAccess } from './plan-access.svelte';
 import { projectPlanStore } from './project-plan.svelte';
+import { projectGoalsStore } from './project-goals.svelte';
+import { goalProgress, goalsOfMove, type GoalMoveLine } from '$lib/utils/plan-goals';
 import type { BacklogMove } from '$lib/types/project-plan';
 
 export type WorkMove = ReturnType<typeof createWorkMove>;
@@ -17,6 +19,14 @@ export function createWorkMove(now: () => number) {
   const looking = $derived(move.phase === 'asking' || move.phase === 'previewed' || move.phase === 'applying');
   const shown = $derived(looking && move.move && move.preview ? moveEffect(move.preview, realOf(move.hostKey), move.move.id, now()) : null);
   const title = $derived(shown?.title ?? realOf(move.hostKey)?.items.find((i) => i.id === move.move?.id)?.title ?? '');
+
+  /** What it does to the days of the goals. Both answers are the daemons'; the other hosts' backlogs stay as they are. */
+  const goals = $derived.by((): GoalMoveLine[] => {
+    if (!looking || !move.preview) return [];
+    const real = projectPlanStore.hosts.backlog.flatMap((h) => (h.result ? [h] : []));
+    return goalsOfMove(projectGoalsStore.groupsOf().open, real.map((h) => h.result!), real.map((h) => (h.hostKey === move.hostKey ? move.preview! : h.result!)), now(),
+      (g) => goalProgress(g, projectGoalsStore.whole).unsure === 0);
+  });
 
   /** What the move that can be undone did, as it was shown; the store keeps only how to undo it. */
   let made = $state.raw<{ undo: unknown; effect: MoveEffect } | null>(null);
@@ -51,6 +61,7 @@ export function createWorkMove(now: () => number) {
     get looking() { return looking; },
     get phase() { return move.phase; },
     get effect() { return shown; },
+    get goals() { return goals; },
     get title() { return title; },
     get said() { return said; },
     get told() { return move.told; },

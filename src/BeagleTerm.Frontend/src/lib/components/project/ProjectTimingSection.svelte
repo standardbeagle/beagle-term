@@ -2,7 +2,7 @@
   /**
    * A project's time: how long it has had terminals, how its agents' observed time split between working,
    * waiting on the user and idle (a stacked bar, the share in words beside it), and when an agent last
-   * waited on the user (while one waits, ProjectWaitingSection says so instead). The daemon measured it (its activity tick).
+   * waited on the user (while one waits, the page's Needs you says so instead). The daemon measured it (its activity tick).
    */
   import When from '$lib/components/When.svelte';
   import type { ProjectView } from '$lib/types/project-summary';
@@ -25,7 +25,7 @@
     <dt>Active</dt>
     <dd>{t.activeSinceMs !== null ? durationText(now - t.activeSinceMs) : 'nothing open'}</dd>
   </div>
-  <!-- While one waits, the panel's first section says what for and how long: once is enough. -->
+  <!-- While one waits, the page's first section says what for and how long: once is enough. -->
   {#if t.needsInputSinceMs === null}
   <div>
     <dt>Last waited on you</dt>
@@ -44,9 +44,9 @@
       {#if observed > 0}
         <span class="bar" role="img"
           aria-label="Working {shares.working}%, waiting on you {shares.needsInput}%, idle {shares.idle}%">
-          <span class="seg working" style="flex-grow: {shares.working}"></span>
-          <span class="seg needs-input" style="flex-grow: {shares.needsInput}"></span>
-          <span class="seg idle" style="flex-grow: {shares.idle}"></span>
+          <span class="seg working" style:flex-grow={shares.working}></span>
+          <span class="seg needs-input" style:flex-grow={shares.needsInput}></span>
+          <span class="seg idle" style:flex-grow={shares.idle}></span>
         </span>
         <span class="legend">
           working {durationText(t.workingMs)} · waiting {durationText(t.needsInputMs)} · idle {durationText(t.idleMs)}

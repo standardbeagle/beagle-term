@@ -1,5 +1,5 @@
-// The project view: the rail's Projects lens, a line per project at its top, then one project's detail panel —
-// timing, counts, resources, test/build history with trends and a flaky suspect, features, and
+// The project view: the rail's Projects lens, a line per project at its top, then one project's page —
+// its terminals, and behind its fold the time, resources, test/build history with trends and a flaky suspect, folders, and
 // each prompt linked to the files it wrote and the test runs it started.
 import {installCursor, openApp, runCommand, clickOn, frontConsole, moreMenuItem} from '../../lib/beagle.mjs';
 import {stackSh} from '../../lib/stack.mjs';
@@ -44,20 +44,22 @@ export default async (d) => {
   await moreMenuItem(page, 'status-projects');
   const line = page.locator('[data-testid="dock-project-line"]').first();
   await line.waitFor({timeout: 60_000});
-  // Let the api agent get into its turn (prompt, writes, a test run) before opening the panel.
+  // Let the api agent get into its turn (prompt, writes, a test run) before opening the page.
   await page.waitForTimeout(12_000);
   d.mark('go');
   await line.scrollIntoViewIfNeeded();
   await d.sleep(3500);
   d.mark('mini');
   await clickOn(page, line);
-  const panel = page.getByTestId('project-panel');
+  const panel = page.getByTestId('plan-frame');
   await panel.waitFor({timeout: 15_000});
   d.mark('panel');
   await d.sleep(4000);
-  for (const [id, hold] of [['project-timing', 3000], ['project-agents', 3000], ['project-resources', 2500],
-    ['project-checks', 4500], ['project-features', 2500], ['project-prompts', 2500]]) {
-    const s = panel.getByTestId(id);
+  await clickOn(page, panel.getByTestId('project-more'));
+  for (const [id, part, hold] of [['project-timing', 'more-time', 3000], ['project-agents', 'project-terminals', 3000],
+    ['project-resources', 'more-resources', 2500], ['project-checks', 'more-checks', 4500], ['project-features', 'more-folders', 2500],
+    ['project-prompts', 'more-prompts', 2500]]) {
+    const s = panel.locator(`[data-plan-section="${part}"]`);
     if (!(await s.count())) { console.log(`  project: no ${id}`); continue; }
     await s.scrollIntoViewIfNeeded();
     d.mark(id);

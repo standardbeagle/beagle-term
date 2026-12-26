@@ -30,6 +30,8 @@ public sealed record ProjectOverviewResponse(
 {
     /// <summary>Those with something under way or waiting for the user first, then by name.</summary>
     [JsonPropertyName("projects")] public IReadOnlyList<ProjectOverview> Projects { get; init; } = [];
+    /// <summary>Why the pieces are shown without their goals; null when these could be read.</summary>
+    [JsonPropertyName("goalsText"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? GoalsText { get; init; }
 }
 
 /// <summary>What a source came to for a project, in its own words of state (<see cref="GitHubWorkStates"/>, <see cref="TrackedTaskStates"/>).</summary>

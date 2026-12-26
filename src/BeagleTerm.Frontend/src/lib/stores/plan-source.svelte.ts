@@ -1,6 +1,7 @@
 /**
- * One question to every host, asked while something shows its answer (project-plan.svelte.ts): the
- * last good answer of each host stays, a window nobody touches asks less often (page-use.ts), and a push of the daemons, or a host that still reads, has it asked again sooner.
+ * One question to every host, asked while something shows its answer (project-plan.svelte.ts, project-goals.svelte.ts): the
+ * last good answer of each host stays, and a push of the daemons, or a host that still reads, has it asked again sooner. In a
+ * window nobody touches it is asked less often (page-use.ts).
  */
 import { flushSync, untrack } from 'svelte';
 import { on } from './messages';
