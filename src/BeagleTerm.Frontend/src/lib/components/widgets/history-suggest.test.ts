@@ -1,12 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import type { Plan, Texts } from './history-edit';
-import { suggest, takeAll } from './history-suggest';
+import { foldAll, suggest, type Original } from './history-suggest';
 
 const hashOf = (i: number): string => String(i + 1).repeat(40);
 
 /** Commits by their whole messages, oldest first. */
 function branch(...messages: string[]) {
-  const commits = messages.map((m, i) => ({ hash: hashOf(i), subject: m.split('\n')[0] }));
+  const commits: Original[] = messages.map((m, i) => ({ hash: hashOf(i), subject: m.split('\n')[0], message: m }));
   const plan: Plan = { steps: commits.map((c) => [c.hash]), dropped: [], messages: {} };
   const textsFor = (p: Plan): Texts => {
     const message = (hash: string) => p.messages[hash] ?? messages[commits.findIndex((c) => c.hash === hash)];
@@ -43,6 +43,46 @@ describe('suggestions from titles', () => {
     expect(message('amend! Add filter\n\nAdd filter bar\n\nBetter.')).toBe('Add filter bar\n\nBetter.');
   });
 
+  it('leaves the message of another commit alone', () => {
+    const b = branch('Page list\n\nWhy.', 'Add filter', 'amend! Add filter\n\nAdd filter bar');
+    const [s] = b.all({ ...b.plan, steps: [[one, two], [three]] });
+    expect(s.edit.plan).toMatchObject({ steps: [[one, two, three]], messages: {} });
+    expect(s.reason).toContain('the new one is left out');
+  });
+
+  it('never replaces a message the user wrote, and joins to it', () => {
+    const own = { [one]: 'Mine' };
+    const amend = branch('Add filter', 'amend! Add filter\n\nAdd filter bar');
+    expect(amend.all({ ...amend.plan, messages: own })[0].edit.plan.messages).toEqual(own);
+    const squash = branch('Add filter', 'squash! Add filter\n\nDates.');
+    expect(squash.all({ ...squash.plan, messages: own })[0].edit.plan.messages[one]).toBe('Mine\n\nDates.');
+  });
+
+  it('keeps trailers in one last paragraph, each once', () => {
+    const b = branch('Add filter\n\nSigned-off-by: A', 'squash! Add filter\n\nSigned-off-by: A\nCo-authored-by: B');
+    expect(b.all()[0].edit.plan.messages[one]).toBe('Add filter\n\nSigned-off-by: A\nCo-authored-by: B');
+  });
+
+  it('passes over a commit that is already in the base', () => {
+    const b = branch('Add filter', 'Add filter', 'fixup! Add filter');
+    b.commits[0].outcome = 'already-there';
+    expect(b.all()[0].target).toBe(two);
+    b.commits[1].outcome = 'already-there';
+    expect(b.all()).toEqual([]);
+  });
+
+  it('keeps the order of the branch, whichever is taken first', () => {
+    const b = branch('Add filter', 'squash! Add filter\n\nDates.', 'squash! Add filter\n\nNames.');
+    const second = b.all()[1].edit.plan;
+    expect(b.all(second)[0].edit.plan).toMatchObject({ steps: [[one, two, three]], messages: { [one]: 'Add filter\n\nDates.\n\nNames.' } });
+  });
+
+  it('offers no text from a host that sends no messages', () => {
+    const b = branch('Add filter', 'squash! Add filter', 'fixup! Add filter');
+    const texts: Texts = { ...b.textsFor(b.plan), message: () => null };
+    expect(suggest(b.plan, b.commits.map((c) => ({ ...c, message: null })), texts).map((s) => s.hash)).toEqual([three]);
+  });
+
   it('goes by the title the draft has now, and ends when it is done', () => {
     const b = branch('Add filter', 'Sort', 'fixup! Add filter');
     expect(b.all({ ...b.plan, messages: { [three]: 'Filter by date' } })).toEqual([]);
@@ -60,6 +100,17 @@ describe('suggestions from reverts', () => {
     expect(s.edit.plan).toMatchObject({ steps: [[two]], dropped: [one, three] });
   });
 
+  it('offers nothing for a revert of several commits, or of part of one', () => {
+    expect(branch('Try cache', 'Sort', `Revert two\n\nThis reverts commit ${one}.\nThis reverts commit ${two}.`).all()).toEqual([]);
+    expect(branch('Try cache', `Revert\n\nThis reverts commit ${one} only for Windows.`).all()).toEqual([]);
+    expect(branch('Try cache', `Revert\n\nThis reverts commit ${one.slice(0, 7)} (Try cache, 2026-12-01).`).all()).toHaveLength(1);
+  });
+
+  it('keeps the first commit when its revert was reverted', () => {
+    const b = branch('Try cache\n\nWhy.', revert(one), revert(two));
+    expect(b.all().map((s) => s.edit.plan.steps)).toEqual([[[one]]]);
+  });
+
   it('offers nothing when the other one is not on the branch, or has something folded in', () => {
     expect(branch('Sort', revert('f'.repeat(40))).all()).toEqual([]);
     const b = branch('Try cache', 'Sort', revert(one));
@@ -67,19 +118,20 @@ describe('suggestions from reverts', () => {
   });
 });
 
-describe('takeAll', () => {
-  it('is one edit, and leaves out what no longer fits', () => {
-    const b = branch('Add filter', 'fixup! Add filter', 'Sort', 'fixup! Add filter');
-    expect(takeAll(b.plan, b.commits, b.textsFor)).toMatchObject({ name: 'Took 2 suggestions', plan: { steps: [[one, two, four], [three]] } });
-    // Reverted, and then reverted again: only one pair can go.
-    const again = branch('Try cache', `Revert\n\nThis reverts commit ${one}.`, `Reapply\n\nThis reverts commit ${two}.`);
-    expect(again.all()).toHaveLength(2);
-    expect(takeAll(again.plan, again.commits, again.textsFor)).toMatchObject({ name: 'Took 1 suggestion', plan: { steps: [[three]] } });
-    expect(takeAll({ ...b.plan, steps: [] }, b.commits, b.textsFor)).toBeNull();
+describe('foldAll', () => {
+  const all = (...m: string[]) => { const b = branch(...m); return foldAll(b.plan, b.commits, b.textsFor); };
+
+  it('is one edit, without the drops', () => {
+    expect(all('Add filter', 'fixup! Add filter', 'Sort', 'fixup! Add filter', `Revert\n\nThis reverts commit ${three}.`))
+      .toMatchObject({ name: 'Took 2 suggested folds', count: 2, plan: { steps: [[one, two, four], [three], [hashOf(4)]], dropped: [] } });
+    expect(all('Add filter', 'Sort')).toBeNull();
   });
 
-  it('keeps each message that is joined on the way', () => {
-    const b = branch('Add filter', 'squash! Add filter\n\nDates.', 'squash! Add filter\n\nNames.');
-    expect(takeAll(b.plan, b.commits, b.textsFor)!.plan.messages[one]).toBe('Add filter\n\nDates.\n\nNames.');
+  it('gives the message git gives', () => {
+    const message = (...m: string[]) => all('X', ...m)!.plan.messages[one];
+    expect(message('squash! X\n\nS', 'squash! X\n\nT')).toBe('X\n\nS\n\nT');
+    expect(message('squash! X\n\nS', 'amend! X\n\nN')).toBe('X\n\nS\n\nN');
+    expect(message('amend! X\n\nN', 'squash! X\n\nS')).toBe('N\n\nS');
+    expect(message('amend! X\n\nN', 'amend! X\n\nM')).toBe('M');
   });
 });

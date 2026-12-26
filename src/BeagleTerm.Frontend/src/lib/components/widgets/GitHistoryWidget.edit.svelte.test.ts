@@ -623,8 +623,27 @@ describe('suggested clean-up', () => {
     press('A', { shiftKey: true });
     await settled();
     expect(h.state.versions).toHaveLength(1);
-    expect(h.state.versions[0]).toMatchObject({ name: 'Took 2 suggestions', steps: [[A, C], [B, D]] });
+    expect(h.state.versions[0]).toMatchObject({ name: 'Took 2 suggested folds', steps: [[A, C], [B, D]] });
     expect(host!.querySelector('.suggestions')).toBeNull();
+  });
+
+  it('ends choosing a commit to fold into, and shows only the first few', async () => {
+    const many = [...messy, ...['1', '2'].map((c): [string, string] => [c.repeat(40), 'fixup! Sort list'])];
+    const h = fakeHost(many);
+    render(h);
+    await tick();
+    expect(cards()).toHaveLength(3);
+    button('Show all 4').click();
+    await tick();
+    expect(cards()).toHaveLength(4);
+    after()[0].focus();
+    press('F', { shiftKey: true });
+    await tick();
+    cards()[0].querySelector('button')!.click();
+    await settled();
+    press('Enter');
+    await settled();
+    expect(h.state.versions).toHaveLength(1);
   });
 });
 

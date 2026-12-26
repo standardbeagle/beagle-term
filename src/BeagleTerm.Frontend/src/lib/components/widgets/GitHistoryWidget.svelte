@@ -13,7 +13,7 @@
   import { DraftEditor } from './history-draft.svelte';
   import { actionForKey, editAll, foldAllInto, leads, moveAllAfter, reword, short, type Action, type Edit } from './history-edit';
   import HistoryApply from './HistoryApply.svelte';
-  import { suggest, takeAll, type Suggestion } from './history-suggest';
+  import { foldAll, suggest, type Suggestion } from './history-suggest';
   import HistoryUnfinished from './HistoryUnfinished.svelte';
   import HistoryFind from './HistoryFind.svelte';
   import HistoryQuestion from './HistoryQuestion.svelte';
@@ -177,7 +177,7 @@
     answerQuestion(given);
   }
 
-  /** The commit whose answer is still being worked out. When nothing is left of it, its line on the right goes with the focus. */
+  /** The commit whose edit is still being worked out. When nothing is left of it, its line on the right goes with the focus. */
   let answeredIn: string | null = null;
   $effect(() => {
     if (draft.updating || !answeredIn) return;
@@ -198,16 +198,20 @@
 
   const suggestions = $derived(preview?.draft && !peeking ? suggest(plan, preview.rows, texts) : []);
   let allSuggestions = $state(false);
+  const folds = $derived(suggestions.length && preview ? foldAll(plan, preview.rows, (p) => textsOf(preview, p)) : null);
 
-  /** One suggestion, or all of them. The button that was used goes, and the keys act on a commit. */
+  /** One suggestion, or every fold. The button that was used goes, and the keys act on a commit. */
   function take(one: Suggestion | null): void {
     if (!canEdit || !preview) return;
-    const made = one?.edit ?? takeAll(plan, preview.rows, (p) => textsOf(preview, p));
+    const made = one?.edit ?? folds;
     if (!made) return;
-    draft.edit(made);
-    selected = one?.target ?? made.plan.steps.at(-1)?.[0] ?? null;
+    folding = null;
+    draft.edit({ name: made.name, plan: made.plan });
+    selected = one ? one.target ?? one.hash : made.plan.steps.at(-1)?.[0] ?? null;
     anchor = null;
-    if (selected) void focusRow('after', selected);
+    // What was dropped is only on the left.
+    if (selected) void focusRow(one && !one.target ? 'before' : 'after', selected);
+    answeredIn = selected;
   }
 
   function act(action: Action, hash: string, refocus: boolean): void {
@@ -705,9 +709,11 @@
               </li>
             {/each}
           </ul>
-          {#if suggestions.length > 1}
+          {#if suggestions.length > 3 || (folds && folds.count > 1)}
             <div class="actions">
-              <button type="button" title="Put all in the draft (Shift+A)" disabled={!canEdit} onclick={() => take(null)}>Put all {suggestions.length} in the draft</button>
+              {#if folds && folds.count > 1}
+                <button type="button" title="Put all folds in the draft (Shift+A)" disabled={!canEdit} onclick={() => take(null)}>Put all {folds.count} folds in the draft</button>
+              {/if}
               {#if suggestions.length > 3}
                 <button type="button" aria-expanded={allSuggestions} onclick={() => (allSuggestions = !allSuggestions)}>{allSuggestions ? 'Show fewer' : `Show all ${suggestions.length}`}</button>
               {/if}
@@ -877,7 +883,7 @@
     padding: 4px 6px;
     resize: vertical;
   }
-  .base button, .cell button, .actions button, .versions button, .refused button {
+  .base button, .cell button, .actions button, .versions button, .refused button, .suggestions button {
     background: var(--surface-raised);
     color: var(--text-primary);
     border: 1px solid var(--border);

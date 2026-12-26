@@ -78,18 +78,18 @@ export function titleOf(message: string): string {
   return first < 0 ? '' : lines.slice(first, end < 0 ? undefined : end).join(' ');
 }
 
-/** The text and its last paragraph's `Name: value` lines, which git reads only at the very end. */
-function trailers(message: string): [string, string[]] {
+/** The text and its last paragraph's `Name: value` lines, which git reads only at the very end. A body can be nothing else. */
+function trailers(message: string, body = false): [string, string[]] {
   const text = tidy(message);
   const at = text.lastIndexOf('\n\n');
-  const lines = at < 0 ? [] : text.slice(at + 2).split('\n');
-  return lines.length && lines.every((l) => /^[A-Za-z0-9][A-Za-z0-9-]*: \S/.test(l)) ? [text.slice(0, at).trimEnd(), lines] : [text, []];
+  const lines = at < 0 ? (body ? text.split('\n') : []) : text.slice(at + 2).split('\n');
+  return lines.length && lines.every((l) => /^[A-Za-z0-9][A-Za-z0-9-]*: \S/.test(l)) ? [text.slice(0, Math.max(at, 0)).trimEnd(), lines] : [text, []];
 }
 
-/** Both messages, the older one's title first, with the trailers of both once at the end. */
-export function joinMessages(older: string, newer: string): string {
+/** Both messages, the older one's title first, with the trailers of both once at the end. `body`: the newer one has no title. */
+export function joinMessages(older: string, newer: string, body = false): string {
   const [a, endA] = trailers(older);
-  const [b, endB] = trailers(newer);
+  const [b, endB] = trailers(newer, body);
   return [a, b, [...new Set([...endA, ...endB])].join('\n')].filter(Boolean).join('\n\n');
 }
 
