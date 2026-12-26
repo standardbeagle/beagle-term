@@ -11,10 +11,11 @@ namespace BeagleTerm.SessionServer.Posts;
 /// <param name="Until">When it can no longer be done; null when nobody said.</param>
 /// <param name="Watched">The place says itself how it stands (<see cref="ErrandWatch"/>), so the user need not say that it is done.</param>
 /// <param name="Asked">The place was seen waiting for the user: when it stops doing so, they have done it.</param>
+/// <param name="ToRun">It was asked by "Approve and run", which leaves no review: the run goes on once it was given.</param>
 /// <param name="Attempt">Which attempt of the run was looked at; one that runs again asks again.</param>
 /// <param name="Said">In a few words, how it ended.</param>
 internal sealed partial record PostErrand(string Url, DateTime? Until = null, string State = PostErrand.Waiting, bool Watched = false,
-    bool Asked = false, string? Said = null, int? Attempt = null)
+    bool Asked = false, string? Said = null, int? Attempt = null, bool ToRun = false)
 {
     /// <summary>Whether the place will say that it is done. Before it was seen waiting for the user, they may say so themselves.</summary>
     internal bool Tells => Watched && Asked;

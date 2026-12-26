@@ -13,7 +13,7 @@ internal sealed class ErrandWatch(PostStore store, IGitHubCli github, TimeProvid
 {
     internal static readonly TimeSpan Every = TimeSpan.FromMinutes(1);
 
-    /// <summary>Runs looked at in one round, the ones that wait longest first; each takes at most two requests.</summary>
+    /// <summary>Runs looked at in one round, the ones that wait longest first; each takes at most three requests.</summary>
     internal const int MaxLooks = 20;
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
@@ -76,36 +76,46 @@ internal sealed class ErrandWatch(PostStore store, IGitHubCli github, TimeProvid
         if (r.TryGetProperty("run_attempt", out var a) && a.ValueKind == JsonValueKind.Number && a.TryGetInt32(out var attempt) && attempt != errand.Attempt)
             errand = errand with { Attempt = attempt, Asked = errand.Attempt is null && errand.Asked };
         var approvals = 0;
+        var approved = false;
         if (status != "completed")
         {
             if (await GetAsync($"repos/{repo}/actions/runs/{run}/pending_deployments", ct).ConfigureAwait(false) is not { ValueKind: JsonValueKind.Array } p)
                 return errand with { Watched = false };
             approvals = p.EnumerateArray().Count(HasReviewers);
+            // Waiting no longer: approved, or rejected or cancelled while other jobs still run.
+            if (approvals == 0 && errand is { Asked: true, ToRun: false })
+                approved = await GetAsync($"repos/{repo}/actions/runs/{run}/approvals", ct).ConfigureAwait(false) is { ValueKind: JsonValueKind.Array } said && OnlyApproved(said);
         }
-        return Judge(errand, status, Text(r, "conclusion"), approvals);
+        return Judge(errand, status, Text(r, "conclusion"), approvals, approved);
     }
 
     /// <summary>A deployment that waits for people; others wait for a time or for another service.</summary>
     private static bool HasReviewers(JsonElement deployment) => deployment.ValueKind == JsonValueKind.Object
         && deployment.TryGetProperty("reviewers", out var who) && who.ValueKind == JsonValueKind.Array && who.GetArrayLength() > 0;
 
+    /// <summary>Whether people have reviewed, and none of them said no. A "no" may be an earlier attempt's: the run's end then tells.</summary>
+    private static bool OnlyApproved(JsonElement reviews) =>
+        reviews.GetArrayLength() > 0 && reviews.EnumerateArray().All(v => v.ValueKind == JsonValueKind.Object && Text(v, "state") == "approved");
+
     /// <summary>
     /// What a run says of its approval; null: it was given. A run also has the status <c>waiting</c> for a time or for another service, so
-    /// the deployments that wait for people (<paramref name="approvals"/>) say it.
+    /// the deployments that wait for people (<paramref name="approvals"/>) say it. When they stop waiting, it counts as given only where its
+    /// reviews say so (<paramref name="approved"/>); else it stands until the run has ended, and the user may say that it is done.
     /// </summary>
-    internal static PostErrand? Judge(PostErrand errand, string status, string? conclusion, int approvals)
+    internal static PostErrand? Judge(PostErrand errand, string status, string? conclusion, int approvals, bool approved)
     {
         // "Approve and run": GitHub starts nothing before somebody lets it.
-        if (status == "completed" && conclusion == "action_required") return errand with { Watched = true, Asked = true };
+        if (status == "completed" && conclusion == "action_required") return errand with { Watched = true, Asked = true, ToRun = true };
         if (status == "completed")
             return conclusion is "success" or "neutral" or "skipped" ? null
                 : errand with { State = PostErrand.Failed, Watched = true, Said = conclusion switch
                 {
                     "cancelled" => "The run was cancelled", "timed_out" => "The run took too long", _ => "The run failed or was rejected",
                 } };
-        if (approvals > 0) return errand with { Watched = true, Asked = true };
+        if (approvals > 0) return errand with { Watched = true, Asked = true, ToRun = false };
         // Not seen waiting yet: the run has not come to its approval.
-        return errand.Asked ? null : errand with { Watched = true };
+        if (!errand.Asked) return errand with { Watched = true };
+        return errand.ToRun || approved ? null : errand with { Watched = false };
     }
 
     private async Task<JsonElement?> GetAsync(string path, CancellationToken ct)

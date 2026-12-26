@@ -65,7 +65,7 @@ internal static class NeedsYou
             // but what the terminal comes to wait for later is a new wait.
             if (n.ClearedAt is { } clearedAt)
             {
-                if (kind != AttentionKinds.Notice && n.From.ProcessId is { } quiet && (!quieted.TryGetValue(quiet, out var at) || at < clearedAt))
+                if (kind != AttentionKinds.Notice && n.Errand is null && n.From.ProcessId is { } quiet && (!quieted.TryGetValue(quiet, out var at) || at < clearedAt))
                     quieted[quiet] = clearedAt;
                 continue;
             }
@@ -73,7 +73,7 @@ internal static class NeedsYou
             // putting off a notice that asks them nothing does not take it from the agents.
             if (n.SnoozedUntil is not null && kind != AttentionKinds.Notice)
             {
-                if (n.From.ProcessId is { } putOff) asking.Add(putOff);
+                if (n.Errand is null && n.From.ProcessId is { } putOff) asking.Add(putOff);
                 continue;
             }
             var poster = n.From.ProcessId is { } id ? terminals.GetValueOrDefault(id) : null;
@@ -82,7 +82,8 @@ internal static class NeedsYou
                 ours ? null : n.ProjectName, NoticeId: n.Id, Url: n.Errand?.Url, Owner: poster is null ? null : OwnerOf(poster.Live));
             if (kind == AttentionKinds.Notice) { agents.Add(item); continue; }
             user.Add(item);
-            if (n.From.ProcessId is { } p) asking.Add(p);
+            // An errand is no question of its terminal's: what that waits for is a wait of its own.
+            if (n.Errand is null && n.From.ProcessId is { } p) asking.Add(p);
         }
 
         // A surface that a notice announced is that notice's, open, answered or put away.

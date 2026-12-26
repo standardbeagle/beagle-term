@@ -88,6 +88,16 @@ internal static class AnswerMail
                 if (e.Values is { ValueKind: JsonValueKind.Object } v && v.EnumerateObject().Any())
                     b.Append($" It carries values: read them with {wait}.");
                 break;
+            // Errands (PostStore.ErrandEnded).
+            case PostStore.ErrandDoneReason:
+                b.Append($"Done: {asked}{Ago(e.At, now)}. The user did what you waited for.");
+                break;
+            case PostErrand.Failed:
+                b.Append($"{asked} failed{Ago(e.At, now)}{(post?.Errand is { State: PostErrand.Failed, Said: { } said } ? $": {Short(said, 200)}" : "")}. It was not done.");
+                break;
+            case PostErrand.RanOut:
+                b.Append($"The time for {asked} ran out{Ago(e.At, now)}. It was not done.");
+                break;
             default:
                 b.Append($"The user acted on {asked}{Ago(e.At, now)} ({e.Type}): read it with {wait}.");
                 break;
@@ -96,6 +106,10 @@ internal static class AnswerMail
             b.Append($"\nMasked fields ({string.Join(", ", masked.Select(m => Short(m, 40)))}) are not in this message: read them with {wait} within an hour, while this terminal runs.");
         if (post is null) return b.ToString();
         if (post.State == Post.Withdrawn) b.Append("\nYou took that card back since: do not act on it without checking it still applies.");
+        else if (post.Errand is not null)
+        {
+            if (PostStore.ErrandWaits(post)) b.Append("\nAnother was posted under the same key since, and still waits.");
+        }
         else if (e.Type != "dismissed" && post.Round is null && post.Answer is null && post.Pressed is null)
             b.Append("\nThat card was asked again since (same key) and is open: this answers the earlier one.");
         return b.ToString();

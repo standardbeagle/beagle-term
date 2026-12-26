@@ -471,7 +471,7 @@ The window shows "not saved" for it rather than losing it silently.
   [--until TIME]`, `Post.Errand`), counted once under Needs you. Reading, "Mark all read", dismissing and the end of its
   terminal leave it (`PostStore.ErrandWaits`); only Snooze takes it off for a while. The daemon reads once a minute how a
   GitHub run stands, with the user's own `gh`, and takes the line down when its approval was given (a run with several takes one post for each); it never approves
-  anything. Where it cannot tell, the line has "It's done". One that failed or whose time is up says so until it is
+  anything. Where it cannot tell, the line has "It's done". The agent hears how it ended, by its wait or as a message. One that failed or whose time is up says so until it is
   dismissed. Model [`errand-stands`](../states/errand-stands.md).
 
   An interview is never drawn in a pane. The strip (terminal pane and /claude chat), the process's dock card and the

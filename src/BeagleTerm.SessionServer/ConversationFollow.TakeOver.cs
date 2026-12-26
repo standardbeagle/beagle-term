@@ -30,7 +30,7 @@ internal sealed partial class ConversationFollow
     /// <summary>The user said yes, and the hand-over has begun: its buttons are gone.</summary>
     private static bool IsGiving(Post p) => p is { Demand: Undecided, Pressed.ActionId: ActGive, Actions.Count: 0 };
     /// <summary>It asks the user something; an update nobody has read only informs.</summary>
-    private static bool AsksSomething(Post p) => PostStore.StillWaits(p) || InboxRule.AsksToAct(p) || PostAsks.IsReplyable(p);
+    private static bool AsksSomething(Post p) => p.Errand is null && (PostStore.StillWaits(p) || InboxRule.AsksToAct(p) || PostAsks.IsReplyable(p));
 
     /// <summary>The undecided cards as last seen, by key: one the user took off the list is no longer in the store.</summary>
     private readonly ConcurrentDictionary<string, Post> _cards = new(StringComparer.Ordinal);

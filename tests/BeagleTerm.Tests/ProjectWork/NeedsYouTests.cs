@@ -62,6 +62,9 @@ public sealed class NeedsYouTests
         var errand = Note(kind: "action", demand: "blocked") with { Errand = new PostErrand("https://example.com/sign-in") };
         Assert.Equal(("decision", ""), Decide([errand], [At()]));
         Assert.Equal("https://example.com/sign-in", NeedsYou.Decide(new([errand], [], [At()]), []).NeedsYou.Single().Url);
+        // Its terminal's own question is another one, also while the errand is put off.
+        Assert.Equal(("decision waiting", ""), Decide([errand], [At(state: "needs-input")]));
+        Assert.Equal(("waiting", ""), Decide([errand with { ReadAt = Now, SnoozedUntil = Now.AddHours(1) }], [At(state: "needs-input")]));
     }
 
     [Fact]

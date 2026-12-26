@@ -189,6 +189,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         delivery.AgentOf = pid => DescribeProcess(pid)?.Agent;
         delivery.IsLive = Store.IsLive = pid => DescribeProcess(pid) is not null;
         delivery.PostWaited = IsWaitedOn;
+        Store.ErrandEnded = delivery.ErrandEnded;
     }
 
     /// <summary>Forgetting a project takes its posts, closed ones too.</summary>
@@ -409,7 +410,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         }
 
         // What waits for the user is not taken away by a message of somebody else's.
-        if (errand is null && key is not null && Store.List(project.Key, filter: n => n.Key == key && PostStore.ErrandWaits(n)) is [var standing]
+        if (key is not null && Store.List(project.Key, filter: n => n.Key == key && PostStore.ErrandWaits(n)) is [var standing] && standing.Errand!.Url != errand?.Url
             && !NoticeOwner.Owns(standing, pid, owner))
         {
             await RefuseAsync(client, request, "Something that waits for the user stands under this key, posted by another process. Use a key of your own, "
@@ -459,7 +460,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             hint = string.Join(' ', new[] { AskedWithoutOptionsHint(stored), !anothers ? null : owner is null ? ReplacedAnothersHint : ReplacedUnownedHint }
                 .OfType<string>()) is { Length: > 0 } said ? said : null,
             // Where the answer goes when the poster does not wait for it (docs/features/process-messaging.md).
-            answerComes = stored.Asks || stored.Actions.Count > 0 ? AnswerMail.ComesHint : null,
+            answerComes = stored.Asks || stored.Actions.Count > 0 || stored.Errand is not null ? AnswerMail.ComesHint : null,
         }, ct);
     }
 
@@ -1030,10 +1031,12 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
 
     /// <summary>
     /// How a post ended without the user acting on it: <c>dismissed</c>, <c>withdrawn</c> or <c>poster-gone</c>
-    /// (a round also <c>expired</c>); null while it can still be acted on. A question only: what informs is waited on for nothing.
+    /// (a round also <c>expired</c>), or how an errand ended; null while it can still be acted on. A question only: what informs is waited on for nothing.
     /// </summary>
     private static string? EndOf(Post n) =>
-        n.Round is not null && RoundState.Of(n) is var round && round is RoundState.OwnerGone or RoundState.Expired
+        n.Errand is { State: not PostErrand.Waiting } over ? over.State
+        : PostStore.ErrandWasDone(n) ? PostStore.ErrandDoneReason
+        : n.Round is not null && RoundState.Of(n) is var round && round is RoundState.OwnerGone or RoundState.Expired
             ? round == RoundState.Expired ? round : InboxRule.PosterGoneReason
         : n.State == Post.Withdrawn ? Post.Withdrawn
         : n.State == Post.Dismissed || !n.InQueue ? Post.Dismissed
@@ -1048,6 +1051,9 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         OverCap => "The notice was removed to make room for newer ones",
         RoundState.Expired => "The question's time ran out before it was answered",
         Post.Answered => "The notice was answered",
+        PostStore.ErrandDoneReason => "The user did what it was about",
+        PostErrand.Failed => "It failed: what it was about was not done",
+        PostErrand.RanOut => "Its time ran out before it was done",
         "pressed" => "One of the notice's buttons was pressed",
         _ => "The notice was dismissed",
     };
@@ -1092,12 +1098,13 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// What a wait returns for a post the user has acted on — its answer, else the action pressed — or null while there is
+    /// What a wait returns for a post the user has acted on — its answer, else the action pressed, or that an errand was done — or null while there is
     /// neither. <see cref="GiveAsync"/> then takes what is queued for it, so a post that is not a surface's is heard once.
     /// </summary>
     private static object? Outcome(Post n) =>
         n.Answer is { } a ? new { actionId = a.ActionId ?? "answer", answer = PostAsks.AnswerWire(n, a), at = a.At }
         : n.Pressed is { } p ? new { actionId = p.ActionId, at = p.At }
+        : PostStore.ErrandWasDone(n) ? new { actionId = PostStore.ErrandDoneReason, at = n.Resolved!.At }
         : null;
 
     /// <summary>Takes back what is queued under a post's thread, unread, once its poster was told the outcome: never a surface's, which its emitter reads itself.</summary>

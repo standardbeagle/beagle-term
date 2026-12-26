@@ -36,21 +36,25 @@ machine "Errand" {
     action "marksRead" description="post.read {clear}: also the whole list's Mark all read" {
         move from="Standing" to="Standing"
         move from="PutOff" to="PutOff"
+        move from="Gone" to="Gone"
         roles "user"
     }
     action "dismisses" description="post.dismiss, as a whole list's" {
         move from="Standing" to="Standing"
         move from="PutOff" to="PutOff"
+        move from="Gone" to="Gone"
         roles "user"
     }
     action "snoozes" description="post.snooze {until: in an hour}; one that is put off gets the new time" {
         move from="Standing" to="PutOff"
         move from="PutOff" to="PutOff"
+        move from="Gone" to="Gone"
         roles "user"
     }
     action "wakes" description="post.snooze without a time; a second device may say it after the first" {
         move from="PutOff" to="Standing"
         move from="Standing" to="Standing"
+        move from="Gone" to="Gone"
         roles "user"
     }
 }

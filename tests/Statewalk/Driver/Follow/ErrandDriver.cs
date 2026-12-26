@@ -149,7 +149,7 @@ sealed class ErrandDriver(string directory) : IScenarioDriver
         "Poster" => _runs ? "Runs" : "Ended",
         "Place" => _asks ? "Asks" : "Done",
         "Look" => _look is not { } look ? "None" : look.SawAsks ? "SawAsks" : look.Url == Url ? "SawDone" : "Stale",
-        _ => Daemon.Posts.Store.Get(_post) is null ? "Gone" : Listing(Daemon.Shown(_post)),
+        _ => Daemon.Posts.Store.Get(_post) is not { InQueue: true } ? "Gone" : Listing(Daemon.Shown(_post)),
     }));
 
     /// <summary>Where the window has it: the line stands exactly while it is counted.</summary>
