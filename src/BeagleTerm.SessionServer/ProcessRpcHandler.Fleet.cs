@@ -17,7 +17,18 @@ namespace BeagleTerm.SessionServer;
 internal sealed partial class ProcessRpcHandler
 {
     /// <summary>Fleet allocation on this daemon; null when off (test daemons, <c>BEAGLE_FLEET=off</c>).</summary>
-    internal FleetAllocations? Allocations { get; set; }
+    internal FleetAllocations? Allocations
+    {
+        get;
+        set
+        {
+            field = value;
+            ServiceRuns = value is null ? null : new FleetServiceRuns(value);
+        }
+    }
+
+    /// <summary>This host's tman as what restarts its services; null when this daemon asks no tman.</summary>
+    internal Addons.IServiceRunner? ServiceRuns { get; private set; }
 
     /// <summary>Spawns refused because their slot wait ended, kept for "Start again" (<c>respawnOf</c>).</summary>
     internal RefusedSpawns RefusedSpawns { get; } = new();

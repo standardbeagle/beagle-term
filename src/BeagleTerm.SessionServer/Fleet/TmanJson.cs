@@ -147,7 +147,8 @@ internal sealed record TmanQueueReport(
     TmanPressure? Pressure = null,
     DateTimeOffset? Now = null,      // the machine's own clock when it answered
     string? HostName = null,         // what the machine calls itself: a window's grant for a run there names it
-    bool TakesWindowGrants = false)  // it holds a window's public key, and lets only that window start a run past a protected waiter
+    bool TakesWindowGrants = false,  // it holds a window's public key, and lets only that window start a run past a protected waiter
+    IReadOnlySet<string>? Features = null)  // the parts of tman a caller may build on, by name; null from a tman that has no such list
 {
     /// <summary>The report with every time in it moved by <paramref name="by"/>: a machine whose clock is wrong wrote them all by it.</summary>
     public TmanQueueReport Shifted(TimeSpan by) => this with
@@ -256,8 +257,14 @@ internal static class TmanJson
                     MeasuredOf(q)));
             }
         }
-        return new TmanQueueReport(schema, hostCores, hostMem, reserve, queues, physical, pressure, Time(root, "now"), hostName, takesGrants);
+        return new TmanQueueReport(schema, hostCores, hostMem, reserve, queues, physical, pressure, Time(root, "now"), hostName, takesGrants, Words(root, "features"));
     }
+
+    /// <summary>A list of short words; null when there is none.</summary>
+    private static IReadOnlySet<string>? Words(JsonElement o, string n) =>
+        Prop(o, n) is { ValueKind: JsonValueKind.Array } list
+            ? list.EnumerateArray().Take(64).Where(w => w.ValueKind == JsonValueKind.String).Select(w => w.GetString()!).Where(w => w.Length <= 64).ToHashSet(StringComparer.Ordinal)
+            : null;
 
     /// <summary><c>tman ls --json</c>: the live runs and holds (finished ones are dropped).</summary>
     public static IReadOnlyList<TmanEntry>? ParseLs(string json)

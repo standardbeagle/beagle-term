@@ -745,6 +745,7 @@ internal sealed partial class FleetAllocations : IDisposable
         if (FleetHolds.Word(token) is { } t) { wrapped.Add("--label"); wrapped.Add("btop=" + t); }
         if (longLived)
         {
+            var restarts = service?.Restart is not null && caps.RunService && caps.Restart;
             // What the supervisor keeps running has no end and may be silent for days. Unsaid, tman ends a run that is quiet for
             // 30 minutes, or at the time limit the .tman.kdl of its folder sets for builds; it has no word for "no limit".
             if (service is not null) wrapped.AddRange(["--max-time", NoLimit, "--stall", NoLimit]);
@@ -758,7 +759,8 @@ internal sealed partial class FleetAllocations : IDisposable
                 wrapped.Add(service?.MemoryMb is { } m ? m.ToString(System.Globalization.CultureInfo.InvariantCulture) : ServerMemMb);
             }
             // One copy under a stable name: --replace ends one an earlier server left running under tman.
-            if (service is not null) { wrapped.Add("--name"); wrapped.Add(service.RunName(BeagleTerm.Utilities.BeagleTermPaths.InstanceName)); wrapped.Add("--replace"); }
+            if (service is not null) { wrapped.Add("--name"); wrapped.Add(service.RunName(BeagleTerm.Utilities.BeagleTermPaths.InstanceName)); if (!restarts) wrapped.Add("--replace"); }
+            if (restarts) wrapped.AddRange(["--restart", service!.Restart!, "--stop-grace", FleetServiceRuns.StopGrace]);
         }
         wrapped.Add("--");
         wrapped.Add(command);

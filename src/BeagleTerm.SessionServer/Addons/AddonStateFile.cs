@@ -23,6 +23,12 @@ internal sealed class AddonRecord
     /// before the start, so a server or a computer that goes away under it cannot make it run twice.
     /// </summary>
     public string? RanFingerprint { get; set; }
+    /// <summary>When this configuration was first started under tman: an older run of its name says nothing about it.</summary>
+    public DateTimeOffset? RunsSince { get; set; }
+    /// <summary>The tman run whose end was decided on.</summary>
+    public string? SettledRun { get; set; }
+    /// <summary>The file does not name it any more; kept until tman names no live run of it.</summary>
+    public bool Removed { get; set; }
     /// <summary>The process the daemon last ran it as: the next one takes the record its shutdown left for it.</summary>
     public string? ProcessId { get; set; }
 }

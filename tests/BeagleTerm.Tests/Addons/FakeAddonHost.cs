@@ -26,6 +26,10 @@ internal sealed class FakeAddonHost(FakeTimeProvider time) : IAddonHost
     public string MachineName => "this-box";
     public string Home => "/home/u";
 
+    /// <summary>The tman of this host; null: none that restarts services.</summary>
+    public FakeServiceRunner? Tman;
+    public IServiceRunner? Runner => Tman;
+
     public string Live(string tag)
     {
         var id = "p" + ++_next;
@@ -97,6 +101,7 @@ internal sealed class FakeAddonHost(FakeTimeProvider time) : IAddonHost
         var id = Live(tag);
         SpawnedSecrets = secrets;
         Spawns.Add((name, program, args, tag, booking, id));
+        if (booking?.Restart is not null) Tman?.Started(name, id);
         return id;
     }
 

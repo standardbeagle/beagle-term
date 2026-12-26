@@ -326,6 +326,53 @@ public sealed class FleetAllocationRpcTests : IDisposable
         Assert.Equal((null, null), (unbounded.Cores, unbounded.MemoryMb));
     }
 
+    /// <summary>tman is told the restart rule only when it says that it knows it, and then keeps the run it has.</summary>
+    [Theory]
+    [InlineData("""["stop-grace","restart"]""", true)]
+    [InlineData("""["stop-grace"]""", false)]
+    [InlineData("null", false)]
+    public async Task AServicesRestartRule_GoesToATmanThatHasThePart(string features, bool told)
+    {
+        using var alloc = await NewAllocations(new FakeLauncher(), queueJson: Queue.TrimEnd()[..^1] + ",\"features\":" + features + "}",
+            help: "tman run ... --service  a run that never ends\n  --cores N  floor\n  --mem M  floor");
+        var service = LaunchBooking.Service.From(System.Text.Json.JsonSerializer.SerializeToElement(new { name = "service-lane", restart = "on-failure" }));
+        var flags = alloc.WrapForQueue("/bin/lane", ["run"], null, null, "tok1", longLived: true, service)!.Value.Args.TakeWhile(a => a != "--").ToArray();
+        Assert.Equal(told ? ["--restart", "on-failure", "--stop-grace", "10s"] : ["--replace"], flags.SkipWhile(f => f != "--name").Skip(2));
+        Assert.Equal(told ? BeagleTerm.SessionServer.Addons.RunnerMode.Ready : BeagleTerm.SessionServer.Addons.RunnerMode.None, new FleetServiceRuns(alloc).Mode);
+    }
+
+    [Fact]
+    public async Task TheRunsOfTheServices_AreReadFromTmansOwnRecord()
+    {
+        using var alloc = await NewAllocations(new FakeLauncher());
+        var runs = new FleetServiceRuns(alloc);
+        var asked = new List<string>();
+        var answer = new TmanResult(0, """
+            {"schema":1,"features":["restart"],"runs":[
+              {"id":"r1","name":"beagleterm-x-service-lane","state":"running","startedAt":"2026-12-26T10:00:00Z","supervised":
+                {"state":"waiting-to-restart","restartAt":"2026-12-26T10:05:00Z","crashes":2,"lastExit":{"at":"2026-12-26T10:04:55Z","exitCode":3,"output":"boom"}}},
+              {"id":"r0","name":"beagleterm-x-service-lane","state":"exited","startedAt":"2026-12-26T09:00:00Z","endedAt":"2026-12-26T09:10:00Z","endReason":"crash-loop","exitCode":1,"supervised":{"state":"crash-looping"}},
+              {"id":"r2","name":"old","state":"exited","startedAt":"2026-12-26T09:00:00Z","killReason":"SIGHUP"},
+              {"id":"no-name","state":"running"}, 7]}
+            """, "", false, false);
+        alloc.Poller(alloc.LocalMachine)!.Run = (_, args, _, _) => { asked.Add(string.Join(' ', args)); return Task.FromResult(answer); };
+
+        var list = (await runs.ListAsync(CancellationToken.None))!;
+        Assert.Equal(["r1", "r0", "r2"], list.Select(r => r.Id));
+        Assert.Equal((true, "waiting-to-restart", 2, 3, "boom"), (list[0].Live, list[0].Supervised!.State, list[0].Supervised!.Crashes, list[0].Supervised!.LastExitCode, list[0].Supervised!.LastOutput));
+        Assert.Equal((false, true), (list[1].Live, list[1].CrashLoop));
+        Assert.Equal((true, null), (list[2].Cut, list[2].Supervised));
+        await runs.StopAsync("r1", CancellationToken.None);
+        Assert.Equal(["list --all --json --label owner=beagleterm", "kill r1 --reason stopped in BeagleTerm"], asked);
+
+        // Whatever is not a listing is no answer: read as "nothing runs", it would start a second copy.
+        foreach (var bad in new[] { new TmanResult(1, answer.Stdout, "", false, false), new TmanResult(0, "", "", true, false), new TmanResult(0, "{}", "", false, false), new TmanResult(0, "{\"runs\":[", "", false, false) })
+        {
+            answer = bad;
+            Assert.Null(await runs.ListAsync(CancellationToken.None));
+        }
+    }
+
     [Fact]
     public async Task ATmanWithoutTheFlags_RunsTheServerUnsized()
     {
