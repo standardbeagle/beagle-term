@@ -69,9 +69,19 @@ internal sealed partial class SmRpcHandler
     /// Connects a session that waits (<see cref="SessionManagerInstance.WaitingFor"/>) with this connect's sign-in, under its
     /// key's lock. False when the client has been answered why not; the session then waits on, with its terminals.
     /// </summary>
-    private async Task<bool> ConnectWaitingAsync(ServerClient client, JsonRpcRequest request, SessionManagerInstance sm, CancellationToken ct)
+    private async Task<bool> ConnectWaitingAsync(ServerClient client, JsonRpcRequest request, SessionManagerInstance sm,
+        ConnectionKind kind, string uri, CancellationToken ct)
     {
         var config = sm.Remote!.Config;
+        // The password was typed for the address in the request. The session's own is the one an earlier server had, and
+        // a tab whose connection was changed since then must not send it there.
+        if (kind != ConnectionKind.PsRemote || !IsAddressOf(config, uri))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                $"This tab still has a session on {config.HostLabel}, and its connection was changed since. Nothing was sent. " +
+                "Close the tab to end that session, then connect again.", ct);
+            return false;
+        }
         PSCredential? credential;
         try { credential = ResolveCredential(config, request.GetParam("credential")); }
         catch (PsRemoteException ex)
@@ -89,6 +99,13 @@ internal sealed partial class SmRpcHandler
             await AnswerNotConnectedAsync(client, request, config, ex, ct);
             return false;
         }
+    }
+
+    /// <summary>Whether <paramref name="uri"/> is the same connection: host, port, user, and how the host is checked.</summary>
+    private static bool IsAddressOf(PsRemoteTransportConfig config, string uri)
+    {
+        try { return TransportConfig.Parse(uri) is PsRemoteTransportConfig asked && string.Equals(asked.Uri, config.Uri, StringComparison.Ordinal); }
+        catch (ArgumentException) { return false; }
     }
 
     // Only a prompted credential is the GUI's to supply; a missing secret is the user's to fix.

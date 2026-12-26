@@ -372,6 +372,25 @@ public sealed class PsRemoteManagerTests : IAsyncLifetime
         Assert.Same(sm, Manager);
     }
 
+    /// <summary>The tab's connection was changed after the update: its password was sent to the address from before.</summary>
+    [Theory]
+    [InlineData("psremote", "psremote://ops@srv02?credential=prompt")]
+    [InlineData("psremote", PromptUri + "&ssl=1")]
+    [InlineData("local", "local://")]
+    public async Task ASessionTakenOver_GetsNoPasswordTypedForAnotherAddress(string kind, string uri)
+    {
+        var sm = (await HandOverAsync(PromptUri))!;
+
+        var error = await ConnectErrorAsync(new Window(), new { connectionKind = kind, connectionUri = uri, sessionKey = Key,
+            credential = new { user = "ops", password = "for the other one" } });
+
+        Assert.Equal(JsonRpcProtocol.InvalidParams, error.GetProperty("code").GetInt32());
+        Assert.Contains("srv01", error.GetProperty("message").GetString());
+        Assert.Equal(0, _host.Dials);
+        Assert.NotNull(sm.WaitingFor);
+        Assert.Same(sm, Manager);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("local://")]

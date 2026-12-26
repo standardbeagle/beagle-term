@@ -290,7 +290,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 return;
 
             // One an earlier server had open is connected in place, with its terminals, or the window hears why not.
-            if (existing.WaitingFor is not null && !await ConnectWaitingAsync(client, request, existing, cancellationToken))
+            if (existing.WaitingFor is not null && !await ConnectWaitingAsync(client, request, existing, connectionKind, connectionUri, cancellationToken))
                 return;
 
             // Hand the manager over from whoever held it.
