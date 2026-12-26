@@ -62,6 +62,7 @@ internal sealed class WsmanTarget : IRemoteTarget
             } catch { }
         """;
 
+    // A file that something there still holds, as a virus scanner does right after it was written, is tried again for up to 3 s.
     private const string SetupScript = """
         param($terminal, $source, $prefix)
         $clear = {
@@ -88,7 +89,17 @@ internal sealed class WsmanTarget : IRemoteTarget
             if (-not (Get-EventSubscriber -SourceIdentifier $source -ErrorAction SilentlyContinue)) { Register-EngineEvent -SourceIdentifier $source -Forward }
             'ready'
         } catch { "$($_.FullyQualifiedErrorId)" }
-        finally { if ($own) { $env:TMP = $tmp; $env:TEMP = $temp; & $clear $own } }
+        finally {
+            if ($own) {
+                $env:TMP = $tmp; $env:TEMP = $temp
+                for ($try = 0; $try -lt 12; $try++) {
+                    & $clear $own
+                    $own.Refresh()
+                    if (-not $own.Exists) { break }
+                    Start-Sleep -Milliseconds 250
+                }
+            }
+        }
         """;
 
     // A Windows error comes back as its number: its words are then this computer's, in its user's language.

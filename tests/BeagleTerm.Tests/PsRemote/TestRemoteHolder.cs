@@ -25,8 +25,13 @@ internal sealed class TestRemoteHolder : IAsyncDisposable
     public FakeRemoteTarget Target { get; } = new();
     public List<PSCredential?> Dialled { get; } = [];
     public List<bool> Agreed { get; } = [];
-    /// <summary>Ends when the holder does: it has no terminal and no session server.</summary>
-    public Task Running { get; }
+    private readonly Lazy<Task> _running;
+
+    /// <summary>
+    /// Ends when the holder does: it has no terminal and no session server. It starts with the first session server
+    /// (<see cref="ServerAsync"/>): started earlier, it ended before a slow test had come to it.
+    /// </summary>
+    public Task Running => _running.Value;
     public string Pipe => OperatingSystem.IsWindows() ? "bprt-test-" + Path.GetFileName(Path.GetDirectoryName(Temp.Path)) : Path.Combine(Temp.Path, "p");
     public string LogFile => Path.Combine(Temp.Path, "log");
 
@@ -40,7 +45,8 @@ internal sealed class TestRemoteHolder : IAsyncDisposable
             Agreed.Add(mayCompile);
             return Target;
         });
-        Running = new PtyHostServer(Pipe, _log, TimeSpan.FromSeconds(1), PtyHostProtocol.Version, RemoteHolderMain.Features, source: _source).RunAsync();
+        _running = new Lazy<Task>(() =>
+            new PtyHostServer(Pipe, _log, TimeSpan.FromSeconds(1), PtyHostProtocol.Version, RemoteHolderMain.Features, source: _source).RunAsync());
     }
 
     public static PSCredential Credential()
@@ -50,8 +56,11 @@ internal sealed class TestRemoteHolder : IAsyncDisposable
         return new PSCredential("user", password);
     }
 
-    public async Task<PtyHostClient> ServerAsync() =>
-        await PtyHostClient.ConnectAsync(Pipe, TestTimeouts.Hang, CancellationToken.None) ?? throw new IOException("no holder");
+    public async Task<PtyHostClient> ServerAsync()
+    {
+        _ = Running;
+        return await PtyHostClient.ConnectAsync(Pipe, TestTimeouts.Hang, CancellationToken.None) ?? throw new IOException("no holder");
+    }
 
     public async Task<(PtyHostClient, HostPtyConnection)> OpenAsync()
     {
@@ -67,14 +76,14 @@ internal sealed class TestRemoteHolder : IAsyncDisposable
         // With no terminal and no session server it ends by itself.
         (Target.Hold, Target.Broken) = (null, false);
         foreach (var id in Target.Terminals.Keys.ToList()) await Target.KillAsync(id, CancellationToken.None);
-        if (!Running.IsCompleted && await PtyHostClient.ConnectAsync(Pipe, TimeSpan.FromSeconds(1), CancellationToken.None) is { } last)
+        if (_running.IsValueCreated && !Running.IsCompleted && await PtyHostClient.ConnectAsync(Pipe, TimeSpan.FromSeconds(1), CancellationToken.None) is { } last)
             await using (last)
             {
                 foreach (var s in await last.ListAsync(CancellationToken.None))
                     last.SendControl(new JsonObject { ["op"] = "close", ["session"] = s.Session });
                 await last.ListAsync(CancellationToken.None); // answered after them: leaving at once would take them back
             }
-        await Running.WaitAsync(TestTimeouts.Hang);
+        if (_running.IsValueCreated) await Running.WaitAsync(TestTimeouts.Hang);
         await _source.DisposeAsync();
         _log.Dispose();
         Temp.Dispose();
