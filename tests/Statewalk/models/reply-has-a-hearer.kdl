@@ -1,10 +1,10 @@
-// A notice in "Needs you" with a button that opens a file, and a reply box: an agent, a timer or a script says something is
-// wrong and goes on or ends (PostStore.Hears, TakesAnswer, PosterGone; PostRpcHandler.AnswerAsync; InboxRule). The user reads
-// it, and may reply.
+// A notice in the Inbox with a button that opens a file, and a reply box: an agent, a timer or a script says something is
+// wrong, asks nothing (so it is to review, not under Needs you), and goes on or ends (PostStore.Hears, TakesAnswer, PosterGone;
+// PostRpcHandler.AnswerAsync; InboxRule). The user reads it, and may reply.
 //
 // The protection: one rule says whether anybody hears a reply (the poster runs, or was an agent that can be resumed), and both
-// the box and the answer ask it. When nobody does, the box goes, in every window at once; a notice the user has read leaves
-// "Needs you", and one they have not read stays until they have, for its button still opens the file. A daemon that has only
+// the box and the answer ask it. When nobody does, the box goes, in every window at once; a notice the user has read is
+// closed, and one they have not read stays until they have, for its button still opens the file. A daemon that has only
 // just started, and may still take the terminal over, decides none of this: the box stays, and a reply is refused as too early.
 //
 // Safety:
@@ -56,9 +56,9 @@ machine "Poster" {
 }
 
 machine "Notice" {
-    state "Unread" initial=#true terminal=#true observe="open in Needs you, not read"
-    state "Read" terminal=#true observe="open in Needs you, read"
-    state "Closed" terminal=#true observe="it has left Needs you"
+    state "Unread" initial=#true terminal=#true observe="open in the Inbox, not read"
+    state "Read" terminal=#true observe="open in the Inbox, read"
+    state "Closed" terminal=#true observe="closed: it asks for nothing any more"
     instance "n"
 
     action "read" environment=#true description="post.read while somebody hears a reply, or may" {

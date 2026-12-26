@@ -53,7 +53,7 @@ func noticeMCPTools() []mcpTool {
 				"key":       str("A stable key (up to 128): posting it again replaces that notice instead of adding one."),
 				"project":   str("A project key, name or path. Default: the project of your working directory."),
 				"scope":     {"type": "string", "enum": []string{"project", "host"}, "description": "project (default) | host: about this machine as a whole (its server, its disk), filed in the host's own queue. A host notice names no project."},
-				"demand":    {"type": "string", "enum": []string{"ambient", "outcome", "decide", "blocked"}, "description": "What it asks of the user, which decides where the window shows it: ambient (only in its queue and history), outcome (To review), decide or blocked (Needs you). Default: from kind."},
+				"demand":    {"type": "string", "enum": []string{"ambient", "outcome", "decide", "blocked"}, "description": "What it asks of the user, which decides where the window shows it: ambient (only in its queue and history), outcome (To review), decide (the choice is theirs: Needs you, until they answer it or put it away), blocked (something is stuck, which is an agent's to pick up: To review, unless it also asks a question). Default: from what it says - a question, or a title, summary or last line ending in a question mark, is under Needs you, anything else, kind action too, under To review."},
 				"terminal":  str(aboutTerminal),
 				"question": map[string]any{
 					"type": "object",
