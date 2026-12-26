@@ -39,6 +39,7 @@
    */
   import { onMount, setContext, tick, untrack } from 'svelte';
   import { notices, posts, inQueue, asks, putsQuestion, type NoticeGoneReason, type Post } from '$lib/stores/posts.svelte';
+  import { errandWaits } from '$lib/stores/post-model';
   import { questionsStore } from '$lib/stores/questions.svelte';
   import { surfaces } from '$lib/stores/surfaces.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
@@ -434,7 +435,7 @@
     const p = live;
     if (!p) return;
     if (!p.cleared || p.snoozedUntil) void posts.clear([p]).then(report);
-    moveOn(p, 'Marked read');
+    moveOn(p, errandWaits(p) ? 'It still waits for you' : 'Marked read');
   }
 
   /** `p` was put away or put off: the next message opens; with none other, the column has nothing left to show and goes. */
@@ -502,7 +503,7 @@
       kind: asking ? 'question' : 'update',
       inText: isTextField(active),
       onOption,
-      dismissible: !!live
+      dismissible: !!live && !errandWaits(live)
     });
     if (!action) return;
     if (hold.blocksKey(event, action.type, onOption)) {

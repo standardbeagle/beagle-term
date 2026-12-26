@@ -165,6 +165,9 @@ internal sealed record Post(
     /// </summary>
     public DateTime? SnoozedUntil { get; init; }
 
+    /// <summary>What the user has to do somewhere else, which stands above everything until it is done (<see cref="PostStore.ErrandWaits"/>).</summary>
+    public PostErrand? Errand { get; init; }
+
     /// <summary>
     /// The client a question was dismissed on (<see cref="ClientKinds"/>). Its own field, because <see cref="Resolved"/> keeps the first
     /// reason: of a question whose terminal had ended first, nothing said that the user took it away, or where.

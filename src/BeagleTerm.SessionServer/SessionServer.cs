@@ -568,8 +568,13 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>False in a daemon that was started to take another's terminals, until it has them: "not here" is not "ended" before.</summary>
     private volatile bool _hasHandedTerminals;
 
+    /// <summary>How what the user has to do elsewhere stands (a release to approve on GitHub).</summary>
+    private Posts.ErrandWatch _errands = null!;
+
     private ConversationFollow WireConversationFollow()
     {
+        _errands = new Posts.ErrandWatch(_noticeHandler.Store, new Capabilities.ProjectWork.GitHubCli());
+        _noticeHandler.ErrandPosted = _errands.Soon;
         var follow = ConversationFollow.Over(_processHandler, _messageHandler, _surfaceHandler, _noticeHandler);
         follow.Settled = () => (!AdoptsFromDonor || _hasHandedTerminals) && (!TakesCrashLeftovers || _crashRecoveryOver)
             && NothingLeft && _heldElsewhere.IsEmpty;
@@ -585,6 +590,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             foreach (var pid in _noticeHandler.Store.GonePosters()) PosterGone(pid);
             // What the user put off until a time that passed while no daemon ran.
             _noticeHandler.Store.WakeDue();
+            _errands.Start();
         };
         void PosterGone(string pid)
         {
@@ -3035,6 +3041,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // Before anything is taken down: a hand-over under way decides whose the terminals are.
         await HandoverDecidedAsync().ConfigureAwait(false);
         _noticeHandler.Store.StopAlarm();
+        _errands.Dispose();
         _messageHandler.StopDeliveries();
 
         _acceptCts?.Cancel();

@@ -65,7 +65,7 @@ internal static class NeedsYou
             // but what the terminal comes to wait for later is a new wait.
             if (n.ClearedAt is { } clearedAt)
             {
-                if (kind != AttentionKinds.Notice && n.From.ProcessId is { } quiet && (!quieted.TryGetValue(quiet, out var at) || at < clearedAt))
+                if (kind != AttentionKinds.Notice && n.Errand is null && n.From.ProcessId is { } quiet && (!quieted.TryGetValue(quiet, out var at) || at < clearedAt))
                     quieted[quiet] = clearedAt;
                 continue;
             }
@@ -73,16 +73,17 @@ internal static class NeedsYou
             // putting off a notice that asks them nothing does not take it from the agents.
             if (n.SnoozedUntil is not null && kind != AttentionKinds.Notice)
             {
-                if (n.From.ProcessId is { } putOff) asking.Add(putOff);
+                if (n.Errand is null && n.From.ProcessId is { } putOff) asking.Add(putOff);
                 continue;
             }
             var poster = n.From.ProcessId is { } id ? terminals.GetValueOrDefault(id) : null;
             var ours = n.ProjectKey == Post.HostProjectKey;
             var item = new AttentionItem(kind, Short(n.Title ?? n.Summary) ?? "A notice", Ms(n.CreatedAt), ours ? null : n.ProjectKey,
-                ours ? null : n.ProjectName, NoticeId: n.Id, Owner: poster is null ? null : OwnerOf(poster.Live));
+                ours ? null : n.ProjectName, NoticeId: n.Id, Url: n.Errand?.Url, Owner: poster is null ? null : OwnerOf(poster.Live));
             if (kind == AttentionKinds.Notice) { agents.Add(item); continue; }
             user.Add(item);
-            if (n.From.ProcessId is { } p) asking.Add(p);
+            // An errand is no question of its terminal's: what that waits for is a wait of its own.
+            if (n.Errand is null && n.From.ProcessId is { } p) asking.Add(p);
         }
 
         // A surface that a notice announced is that notice's, open, answered or put away.
@@ -139,6 +140,8 @@ internal static class NeedsYou
         // An unanswered question stays one however often it was read.
         if (n.Asks) return PostAsks.TakesAnswer(n) ? AttentionKinds.Question : null;
         if (InboxRule.IsOurs(n)) return OfOurs(n);
+        // Only the user can do it, whoever posted it.
+        if (n.Errand is not null) return InboxRule.IsOpen(n) ? AttentionKinds.Decision : null;
         if (n.Demand is "ambient" or "outcome" || n.Answer is not null || !InboxRule.IsOpen(n)) return null;
         // Wanting something done is not asking the user: only a question, or a poster that says the choice is theirs, is. It stays
         // until it is answered or put away, read or not (InboxRule.IsOpen).

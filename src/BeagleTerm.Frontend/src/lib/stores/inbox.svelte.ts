@@ -41,7 +41,7 @@ import { notices } from './posts.svelte';
 import { needsYou } from './needs-you.svelte';
 import { inboxNeeds } from '$lib/utils/inbox-needs';
 import { processRef } from '$lib/utils/needs-you';
-import { asksUser, postSection, waitedForAs } from './post-model';
+import { asksUser, errandWaits, postSection, waitedForAs } from './post-model';
 import { surfaceRoute } from '$lib/utils/post-open';
 import { waitKey } from '$lib/utils/needs-you-list';
 import { reviewPlaceName } from '$lib/utils/review-list';
@@ -224,6 +224,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
       projectName: n.projectName,
       kind: n.kind,
       asks: asksUser(n),
+      stands: errandWaits(n),
       section: postSection(n),
       severity: n.severity,
       title: n.title ?? (n.body && withLocalTimes(n.body))?.replace(/\s+/g, ' ').trim().slice(0, 80) ?? (n.hasHtml ? 'Page' : 'Notice'),

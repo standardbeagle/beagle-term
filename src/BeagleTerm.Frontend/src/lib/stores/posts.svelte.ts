@@ -40,7 +40,7 @@ export type {
 } from './post-model';
 export { parsePost, inQueue, asks, isCurrent, needsUser, needsYou, putsQuestion } from './post-model';
 import { resetPostDrafts } from './post-drafts';
-import { noticeHeadline, parseOver, parsePost, asRead, asSnoozed, snoozedOf, asks, inQueue, isCurrent, objOf, putsQuestion, type Post, type Notice, type PostAnswerInput } from './post-model';
+import { noticeHeadline, parseOver, parsePost, asRead, asSnoozed, errandWaits, snoozedOf, asks, inQueue, isCurrent, objOf, putsQuestion, type Post, type Notice, type PostAnswerInput } from './post-model';
 
 /** Bounds what one window holds from one host (the daemon keeps 2000). */
 export const MAX_NOTICES_PER_HOST = 2000;
@@ -475,7 +475,7 @@ export function createPostsStore() {
     },
     /** The user's own "Mark read" or "Clear": off their lists, unanswered. Resolves to the first refusal text, or null. */
     clear(list: readonly Notice[]): Promise<string | null> {
-      return read(list.filter((n) => !n.cleared || n.snoozedUntil !== null), true);
+      return read(list.filter((n) => !errandWaits(n) && (!n.cleared || n.snoozedUntil !== null)), true);
     },
     /** Puts notices off until a moment, or brings them back now (null). Resolves to the first refusal text, or null. */
     snooze(list: readonly Notice[], until: number | null): Promise<string | null> {
@@ -485,8 +485,21 @@ export function createPostsStore() {
     get snoozed(): Notice[] {
       return snoozedOf(allNotices());
     },
-    /** Dismisses notices: gone from the host. */
-    async dismiss(list: readonly Notice[]): Promise<string | null> {
+    /** The user did what only they could, at a place that does not say so itself. */
+    async errandDone(n: Notice): Promise<string | null> {
+      const [sessionManagerId] = [...byManager([n]).keys()];
+      const outcome = await tryRequest<{ ids?: unknown }>('post:dismiss', { sessionManagerId, ids: [n.id], done: true, postedAt: n.postedAt });
+      if (!outcome.ok) return outcome.error.message;
+      // Not taken: it ended, or its place says how it stands. The host's frame brings which.
+      if (!Array.isArray(outcome.value.ids) || !outcome.value.ids.includes(n.id)) return null;
+      drop(n.hostKey, [n.id], 'dismissed');
+      syncAttention();
+      flushSync();
+      return null;
+    },
+    /** Dismisses notices: gone from the host. One that waits to be done elsewhere stays. */
+    async dismiss(all: readonly Notice[]): Promise<string | null> {
+      const list = all.filter((n) => !errandWaits(n));
       let refused: string | null = null;
       for (const n of list) ownActs.mark(askedAs(n));
       for (const [sessionManagerId, group] of byManager(list)) {

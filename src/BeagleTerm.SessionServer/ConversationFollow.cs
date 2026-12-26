@@ -409,7 +409,8 @@ internal sealed partial class ConversationFollow : IDisposable
         var answers = Unmailed(from.Process, waiting);
         // An update nobody has read moves too, but waits for nothing.
         var open = waiting.Open.Where(AsksSomething).ToList();
-        if (answers.Count + open.Count == 0 && why is null) return true;
+        var errands = waiting.Open.Where(PostStore.ErrandWaits).ToList();
+        if (answers.Count + open.Count + errands.Count == 0 && why is null) return true;
         var text = new StringBuilder(why?.Words ?? $"You resumed the conversation of a terminal that ended{(from.Name is { } n ? $" ({n})" : "")}. What waited for it is yours now.");
         foreach (var e in answers)
             text.Append(e.Type == Dismissed
@@ -417,6 +418,8 @@ internal sealed partial class ConversationFollow : IDisposable
                 : $"\n- the user answered: read it with {ReadWith(e.SurfaceId)}");
         foreach (var p in open)
             text.Append($"\n- still open: \"{TitleOf(p)}\" ({p.Id}). Its answer will come to you; wait for it with {ReadWith(p.AnswerThread)}. Do not ask it again.");
+        foreach (var p in errands)
+            text.Append($"\n- still to be done by the user: \"{TitleOf(p)}\" ({p.Id}). You are told here when it is done, or that it failed. Do not post it again.");
         var body = text.Length > ProcessMailboxes.MaxTextChars ? text.ToString(0, ProcessMailboxes.MaxTextChars) : text.ToString();
         var about = string.Join('\n', answers.Select(e => e.EventId).Concat(waiting.Open.Select(p => p.Id)).Prepend(from.Process));
         var id = "follow-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(about)))[..16].ToLowerInvariant();

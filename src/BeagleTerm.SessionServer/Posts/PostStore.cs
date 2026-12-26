@@ -579,7 +579,9 @@ internal sealed partial class PostStore
             if (at >= 0)
             {
                 var old = _posts[at];
-                stored = draft with { Id = old.Id, CreatedAt = old.CreatedAt, UpdatedAt = now, PostedAt = now, ReadAt = Snoozed(old) ? old.ReadAt : null, ClearedAt = null, SnoozedUntil = SnoozedUntil(old), Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null, AskedBefore = AskersBefore(old, draft) };
+                // An errand to another place, or one asked again after it ended, is another thing to do: the user did not put that off.
+                var putOff = draft.Errand is null || (draft.Errand.Url == old.Errand?.Url && ErrandWaits(old)) ? SnoozedUntil(old) : null;
+                stored = draft with { Id = old.Id, CreatedAt = old.CreatedAt, UpdatedAt = now, PostedAt = now, ReadAt = putOff is null ? null : old.ReadAt, ClearedAt = null, SnoozedUntil = putOff, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null, AskedBefore = AskersBefore(old, draft) };
                 _posts.RemoveAt(at);
                 before = old;
             }
@@ -663,7 +665,7 @@ internal sealed partial class PostStore
         // A question in words that was read and still waits goes no sooner than what nobody has read, and neither does what is put off.
         int Rank(Post n) => n.ReadAt is null || Snoozed(n) || (n.ClearedAt is null && InboxRule.IsToAnswer(n) && InboxRule.IsOpen(n)) ? 2 : n.State != Post.Open || n.Resolved is not null || !n.InQueue ? 0 : 1;
         Post? Oldest(Func<Post, bool> scope) =>
-            _posts.Where(n => n.Id != adding.Id && !StillWaits(n) && !ConversationFollow.IsUndecided(n) && scope(n)).OrderBy(Rank).ThenBy(n => n.UpdatedAt).FirstOrDefault();
+            _posts.Where(n => n.Id != adding.Id && !StillWaits(n) && !ErrandWaits(n) && !ConversationFollow.IsUndecided(n) && scope(n)).OrderBy(Rank).ThenBy(n => n.UpdatedAt).FirstOrDefault();
 
         while (_posts.Count(n => n.ProjectKey == adding.ProjectKey) > _maxPerProject
                && Oldest(n => n.ProjectKey == adding.ProjectKey) is { } v)
@@ -707,19 +709,24 @@ internal sealed partial class PostStore
     /// </summary>
     public IReadOnlyList<Post> MarkRead(IReadOnlyCollection<string>? ids, string? projectKey, bool clear = false)
     {
-        List<Post> changed = [];
+        List<Post> changed = [], kept = [];
         lock (_lock)
         {
             var now = Now;
             for (var i = 0; i < _posts.Count; i++)
             {
                 var n = _posts[i];
-                if ((n.ReadAt is not null && (!clear || n.ClearedAt is not null)) || !Matches(n, ids, projectKey)) continue;
-                _posts[i] = n with { ReadAt = n.ReadAt ?? now, ClearedAt = clear ? n.ClearedAt ?? now : n.ClearedAt, SnoozedUntil = clear ? null : n.SnoozedUntil };
+                // What only the user can do elsewhere is not put away, only done or put off.
+                var clears = clear && !ErrandWaits(n);
+                if (clear && !clears && n.ReadAt is not null && Matches(n, ids, projectKey)) kept.Add(n);
+                if ((n.ReadAt is not null && (!clears || n.ClearedAt is not null)) || !Matches(n, ids, projectKey)) continue;
+                _posts[i] = n with { ReadAt = n.ReadAt ?? now, ClearedAt = clears ? n.ClearedAt ?? now : n.ClearedAt, SnoozedUntil = clears ? null : n.SnoozedUntil };
                 changed.Add(_posts[i]);
             }
         }
         foreach (var n in changed) { Persist(n); Changed?.Invoke(n); }
+        // An older window took it off its own lists already.
+        foreach (var n in kept) Changed?.Invoke(n);
         // One whose poster has ended was kept for the user to see (InboxRule's PosterGone), and has been seen.
         foreach (var pid in changed.Where(n => (PostAsks.TakesAnswer(n) || (InboxRule.AsksInWords(n) && InboxRule.IsOpen(n))) && !MayHear(n)).Select(n => n.From.ProcessId).OfType<string>().Distinct().ToList())
             PosterGone(pid);
@@ -728,20 +735,21 @@ internal sealed partial class PostStore
 
     /// <summary>
     /// The user dismissed, or the poster withdrew, posts (by id, or every one in a project). One that only informed
-    /// is deleted, except a <see cref="Post.Standing"/> one the user dismissed, which is kept closed; one that asked is closed
+    /// is deleted, except a <see cref="Post.Standing"/> one the user dismissed, which is kept closed; one that asked, or an errand that was done, is closed
     /// (<c>dismissed</c> / <c>withdrawn</c>) and kept as the record of the question — an answered one keeps its state and
     /// only leaves the queue. Returns every post that left the queue, as it was. <see cref="Removed"/> announces the deleted ones with
     /// <paramref name="reason"/>; the closed ones are announced as changed.
     /// </summary>
     public IReadOnlyList<Post> Dismiss(IReadOnlyCollection<string>? ids, string? projectKey, Func<Post, bool>? allow = null, string reason = "dismissed")
     {
-        List<Post> removed = [], closed = [], left = [];
+        List<Post> removed = [], closed = [], left = [], kept = [];
         lock (_lock)
         {
             var now = Now;
             foreach (var n in _posts.Where(n => Matches(n, ids, projectKey) && (allow?.Invoke(n) ?? true)).ToList())
             {
-                if (InboxRule.WasQuestion(n) || (n.Standing && reason != "withdrawn"))
+                if (reason == "dismissed" && ErrandWaits(n)) { kept.Add(n); continue; }
+                if (InboxRule.WasQuestion(n) || ErrandWasDone(n) || (n.Standing && reason != "withdrawn"))
                 {
                     if (!n.InQueue) continue;
                     // An answered (or otherwise closed) one keeps its state and only leaves the queue.
@@ -768,6 +776,8 @@ internal sealed partial class PostStore
             if (removed.Count > 0) DropUnusedPagesLocked();
         }
         foreach (var c in closed) { Persist(c); Changed?.Invoke(c); }
+        // As in MarkRead: an older window has dropped it.
+        foreach (var n in kept) Changed?.Invoke(n);
         if (removed.Count > 0) Removed?.Invoke(removed, reason);
         return left;
     }
@@ -1301,6 +1311,8 @@ internal sealed partial class PostStore
         // Until when the user put it off, while they have; and whether they may.
         snoozedUntil = SnoozedUntil(n),
         snoozable = Snoozable(n),
+        // Something to do at a place outside BeagleTerm: it stands above everything until it is done. `watched`: the place says when.
+        errand = n.Errand is { } e ? new { url = e.Url, state = e.State, until = e.Until, watched = e.Tells, said = e.Said } : null,
         // Its agent has ended and can be resumed: an answer is kept for it, and nobody hears it until then.
         awaitsResume = n.From.ProcessId is { } poster && TakesAnswer(n) && AwaitsResume(poster) ? true : (bool?)null,
         cwd = n.Cwd,

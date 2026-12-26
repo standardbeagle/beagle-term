@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -27,6 +28,7 @@ const noticeUsage = `bctl notice — post status updates, answers and "action ne
                         [--body <markdown> | --file <path|-> | --html-file <page.html>]
                         [--action id=label:effect]... [--json]
                         [--option id=label[:detail]]... [--recommend id]... [--multiple] [--no-free-text] [--ask]
+                        [--errand URL [--until TIME]]
                                     Post a notice; prints its id. The same --key replaces the earlier notice
                                     in place instead of stacking. --file - reads markdown from stdin; --html-file
                                     (or --html) posts a whole HTML page with its pictures, up to 16 MB, shown
@@ -46,6 +48,11 @@ const noticeUsage = `bctl notice — post status updates, answers and "action ne
                                     and anything else under To review.
                                     --terminal names the terminal it is about when that is not this one:
                                     "Go to terminal" goes there. One that does not run is an error.
+                                    --errand is for what only the user can do at another place while you wait: a
+                                    release to approve, a sign-in, a permission. It stands above everything in
+                                    the window and on the phone, with one button to URL (https), until it is
+                                    done: a GitHub run's approval is looked up, anything else the user says is
+                                    done, or you withdraw it. --until (RFC 3339, or 90m) is when it is too late.
                                     --owner is for a program that runs again as a new process (a timer): a
                                     later run with the same --owner may replace or withdraw the notice. The
                                     name proves nothing; its secret does, kept in this user's state folder.
@@ -62,13 +69,13 @@ const noticeUsage = `bctl notice — post status updates, answers and "action ne
                                     --if-any: exit 0 either way
   bctl notice wait <id> [--timeout 10m] [--free-text]
                                     Wait for the user to answer the notice or press one of its actions. Prints
-                                    the action id for a press; for an answer, the chosen option ids (comma
+                                    the action id for a press ("done" for an errand that was done); for an answer, the chosen option ids (comma
                                     separated). Words sent alone come after an empty first line; words beside
                                     an option go to stderr, so a script can compare the ids, or with
                                     --free-text on the lines after them. --json prints the whole reply.
                                     Exit 0 answered, 124 timed out, 3 when it ended without an answer to
-                                    you (dismissed, withdrawn, replaced under its key, or answered to another
-                                    terminal): stop waiting. Why is on stderr.
+                                    you (dismissed, withdrawn, replaced under its key, answered to another
+                                    terminal, or an errand that failed or ran out): stop waiting. Why is on stderr.
   bctl notice takeover <question-id>
                                     You go on with the work of an agent that ended: the user is asked, on a
                                     card that names you both, whether you get its open questions, the answers
@@ -106,7 +113,7 @@ const (
 const noticeExitEnded = 3
 
 // noticeEndReasons are the refusals of notice.waitAction that say the notice ended without an answer to the one who waits.
-var noticeEndReasons = []string{"dismissed", "withdrawn", "replaced", "over-cap", "poster-gone", "expired", "answered", "pressed"}
+var noticeEndReasons = []string{"dismissed", "withdrawn", "replaced", "over-cap", "poster-gone", "expired", "answered", "pressed", "done", "failed", "ran-out"}
 
 var (
 	noticeKinds       = []string{"update", "answer", "action"}
@@ -165,6 +172,60 @@ type noticePost struct {
 	Owner    string
 	Actions  []noticeAction
 	Question *noticeQuestion
+	Errand   *noticeErrand
+}
+
+// noticeErrand is something only the user can do, at URL, while others wait for it.
+type noticeErrand struct {
+	URL   string `json:"url"`
+	Until string `json:"until,omitempty"`
+}
+
+const noticeMaxErrandURL = 2048
+
+const noticeErrandTooOld = "this session server is too old for an errand: it is an ordinary notice, and stays only until the user reads it"
+
+// parseErrandUntil reads an RFC 3339 time, or a duration from now.
+func parseErrandUntil(v string, now time.Time) (string, error) {
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		d, err2 := time.ParseDuration(v)
+		if err2 != nil {
+			return "", fmt.Errorf("until %q: a time like 2026-12-26T17:00:00Z, or a duration like 90m", v)
+		}
+		t = now.Add(d)
+	}
+	if !t.After(now) {
+		return "", fmt.Errorf("until %q is not ahead", v)
+	}
+	return t.UTC().Format(time.RFC3339), nil
+}
+
+func (p noticePost) validateErrand() error {
+	u, err := url.Parse(p.Errand.URL)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || len(p.Errand.URL) > noticeMaxErrandURL {
+		return errors.New("an errand names the https address where the user does it")
+	}
+	if p.Title == "" {
+		return errors.New("an errand needs a title: what the user has to do")
+	}
+	if p.Question != nil || len(p.Actions) > 0 {
+		return errors.New("an errand has one button, which goes to its place: no question and no actions")
+	}
+	if (p.Kind != "" && p.Kind != "action") || (p.Demand != "" && p.Demand != "blocked") {
+		return errors.New("an errand is kind action, demand blocked")
+	}
+	return nil
+}
+
+// noticeErrandKept: the daemon took the errand; an older one ignores it.
+func noticeErrandKept(reply json.RawMessage) bool {
+	var r struct {
+		Notice struct {
+			Errand *json.RawMessage `json:"errand"`
+		} `json:"notice"`
+	}
+	return json.Unmarshal(reply, &r) == nil && r.Notice.Errand != nil
 }
 
 // printNoticeAnswer prints an answer for a script: the chosen ids on the first line, empty when none. Every question takes
@@ -343,7 +404,20 @@ func (p noticePost) params(cwd string) (map[string]any, error) {
 		}
 		p.Kind = "action"
 	}
+	if p.Errand != nil {
+		if err := p.validateErrand(); err != nil {
+			return nil, err
+		}
+		p.Kind, p.Demand = "action", "blocked"
+		// Where the bar is not drawn (an older window), the address is still there to press.
+		if p.Body == "" && p.HTML == "" {
+			p.Body = "<" + p.Errand.URL + ">"
+		}
+	}
 	params := map[string]any{"cwd": cwd}
+	if p.Errand != nil {
+		params["errand"] = p.Errand
+	}
 	if p.Question != nil {
 		params["question"] = p.Question
 	}
@@ -623,6 +697,22 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		p.Owner, args = takeStringFlag(args, "--owner")
 		p.Title, args = takeStringFlag(args, "--title")
 		p.Summary, args = takeStringFlag(args, "--summary")
+		isErrand, hasUntil := namesFlag(args, "--errand"), namesFlag(args, "--until")
+		errand, args := takeStringFlag(args, "--errand")
+		until, args := takeStringFlag(args, "--until")
+		switch {
+		case isErrand:
+			p.Errand = &noticeErrand{URL: errand}
+			if hasUntil {
+				at, err := parseErrandUntil(until, env.now())
+				if err != nil {
+					return fail("notice post: %v", err)
+				}
+				p.Errand.Until = at
+			}
+		case hasUntil:
+			return fail("notice post: --until goes with --errand")
+		}
 		bodies, args := takeAllFlag(args, "--body")
 		files, args := takeAllFlag(args, "--file")
 		htmls, args := takeAllFlag(args, "--html")
@@ -719,6 +809,9 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		}
 		if terminalNotTaken(params, raw) {
 			fmt.Fprintln(errOut, "bctl: "+terminalTooOld)
+		}
+		if p.Errand != nil && !noticeErrandKept(raw) {
+			fmt.Fprintln(errOut, "hint: "+noticeErrandTooOld)
 		}
 		if asJSON {
 			fmt.Fprintln(out, string(raw))

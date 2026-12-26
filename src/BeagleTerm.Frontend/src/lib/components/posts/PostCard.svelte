@@ -43,6 +43,9 @@
   import GivenNote from './GivenNote.svelte';
   import PanelActs from './PanelActs.svelte';
   import SnoozeControl from './SnoozeControl.svelte';
+  import ErrandActs from './ErrandActs.svelte';
+  import { openPage } from '$lib/stores/browser-open';
+  import { errandWaits } from '$lib/stores/post-model';
   import { saysTitle } from '$lib/components/surfaces/page-heading';
   import { given } from '$lib/stores/given.svelte';
   import { HOLD_MS } from '$lib/utils/question-hold.svelte';
@@ -372,13 +375,16 @@
           onclick={(e) => void pressAction(e.currentTarget, a.id, a.effect)}
         >{pressingId === a.id ? 'Sending…' : a.label}</button>
       {/each}
-      {#if open && onMarkRead && !putsQuestion(post)}
+      {#if open && post.errand}
+        <ErrandActs errand={post.errand} open={(url) => openPage({ url, sessionManagerId: post.sessionManagerId })} done={() => posts.errandDone(post)} onerror={onError} />
+      {/if}
+      {#if open && onMarkRead && !putsQuestion(post) && !errandWaits(post)}
         <button type="button" class="link" data-testid="post-mark-read" title="Mark read and go to the next message"
           onclick={() => onMarkRead()}>Mark read</button>
-      {:else if open && (!post.cleared || post.snoozedUntil)}
+      {:else if open && !errandWaits(post) && (!post.cleared || post.snoozedUntil)}
         <button type="button" class="link" data-testid="post-mark-read" onclick={() => void posts.clear([post]).then(onError)}>Mark read</button>
       {/if}
-      {#if open && showDismiss}
+      {#if open && showDismiss && !errandWaits(post)}
         <button type="button" class="link" onclick={() => void dismiss()}>Dismiss</button>
       {/if}
       {#if open && (post.snoozable || post.snoozedUntil)}
