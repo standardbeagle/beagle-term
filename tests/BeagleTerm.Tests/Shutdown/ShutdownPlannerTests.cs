@@ -67,7 +67,9 @@ public sealed class ShutdownPlannerTests
         /// <summary>Its services leave when this completes, and at once when it has none; how often they were asked, and told to go on.</summary>
         public TaskCompletionSource Services = new();
         public int AskedToLeave, Stayed;
-        public Task LeaveServicesAsync() { AskedToLeave++; return Live.Any(t => t.Service) ? Services.Task : Task.CompletedTask; }
+        /// <summary>A service is being started and has no terminal yet.</summary>
+        public bool ServiceStarts;
+        public Task LeaveServicesAsync() { AskedToLeave++; return ServiceStarts || Live.Any(t => t.Service) ? Services.Task : Task.CompletedTask; }
         public void StayServices() { Stayed++; Services = new(); }
         public void Service(string id, string state)
         {
@@ -925,12 +927,14 @@ public sealed class ShutdownPlannerTests
     }
 
     [Fact]
-    public async Task A_stop_under_which_only_services_run_goes_on_when_they_have_left()
+    public async Task A_stop_with_nothing_running_waits_only_for_a_service_that_was_just_starting()
     {
         var (host, time) = (new FakeHost(), new FakeTimeProvider());
         using var planner = new ShutdownPlanner(host, time, startTimer: false);
-        host.Service("s", "idle");
+        host.ServiceStarts = true;
         await planner.AnnounceAsync(Req(graceSeconds: 600));
+        await planner.TickAsync();
+        host.Service("s", "idle"); // it came, and was asked
         await planner.TickAsync();
         Assert.Equal((1, 0, 0), (host.AskedToLeave, host.Stayed, host.FinalStops.Count));
         host.Services.SetResult();

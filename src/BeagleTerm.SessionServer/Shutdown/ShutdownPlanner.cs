@@ -473,7 +473,7 @@ internal sealed class ShutdownPlanner : IDisposable
         /// <summary>The services were asked to leave (guarded by _gate): it goes on when they have, or at <see cref="LeaveUntil"/>.</summary>
         public Task? Leaving;
         public DateTimeOffset LeaveUntil;
-        /// <summary>Nothing but services ran, and it waits only for them (guarded by _gate): the tick goes on as soon as they have left.</summary>
+        /// <summary>Nothing ran when it was announced, but a service was on its way (guarded by _gate): the tick goes on as soon as that has left.</summary>
         public bool OnlyServices;
         /// <summary>The shells the user goes on without the text of.</summary>
         public readonly HashSet<string> GoOnWithout = new(StringComparer.Ordinal);
@@ -1137,7 +1137,7 @@ internal sealed class ShutdownPlanner : IDisposable
                 return;
             }
             bool onlyServices;
-            lock (_gate) onlyServices = plan.OnlyServices = plan.OnlyServices && Waited(plan, terminals).Count == 0;
+            lock (_gate) onlyServices = plan.OnlyServices = plan.OnlyServices && Waited(plan, terminals).All(t => t.Service);
             if (onlyServices)
             {
                 await RunAsync(await ProceedAsync(plan, "nothing-running").ConfigureAwait(false)).ConfigureAwait(false);
@@ -1238,7 +1238,7 @@ internal sealed class ShutdownPlanner : IDisposable
         bool StillHolds(IReadOnlyList<ShutdownTerminal> terminals) => trigger switch
         {
             "idle" => IsIdle(plan, terminals),
-            "nothing-running" => Waited(plan, terminals).Count == 0,
+            "nothing-running" => Waited(plan, terminals).All(t => t.Service),
             _ => true,
         };
         int ended;
