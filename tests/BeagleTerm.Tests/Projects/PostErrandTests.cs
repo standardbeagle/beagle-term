@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Capabilities.ProjectWork;
 using BeagleTerm.SessionServer.Posts;
 using BeagleTerm.Tests.ProjectWork;
