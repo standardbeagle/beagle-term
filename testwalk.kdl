@@ -6,6 +6,7 @@
 // (`tman gate`, .tman.kdl); it moves here in its own change.
 //
 //   testwalk --tier models        check every model and run its generated scenarios
+//   testwalk --tier models-domain the lease model against the lease table alone, without the handler over it
 //   testwalk --tier models-tlc    TLC's second opinion on every model (docker; named only)
 //
 // Run it on a fleet runner, never on the hub: `fleet-run -- testwalk --tier models`. Needs dotnet, statewalk
@@ -40,6 +41,15 @@ tier "models" {
     // coverage are the ones of a single driver. testwalk itself runs the models one after another.
     statewalk "run" "tests/Statewalk/models/*.kdl" "{reports}/features/{model}" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60" "--jobs" "4"
     statewalk "run" "tests/Statewalk/models/window/*.kdl" "{reports}/features/{model}" "--driver" "node src/BeagleTerm.Frontend/scripts/statewalk-driver.mjs" "--adapter" "rpc" "--deadline" "60" "--jobs" "2"
+}
+
+// The way into the leases that needs no handler: what tests/Statewalk/binders/lease.kdl places on its `domain` binder. A fault that shows here is
+// the lease table's. One that shows only in the tier above can be the handler's or the table's: that tier also runs every pair of steps, and the
+// refusals in every world, where this one takes the shortest way to each step. statewalk serves the scenarios, each a test of its own
+// (`fleet-lease@domain/...`). A models tier takes no binder, hence a tier of its own.
+tier "models-domain" {
+    build "dotnet" "build" "tests/Statewalk/Driver" "-c" "Statewalk" "-v" "q" "--nologo"
+    driver-command "statewalk" "serve" "tests/Statewalk/models/lease.kdl" "--binders" "tests/Statewalk/binders/lease.kdl" "--binder" "domain" "--deadline" "60" "--build" "tests/Statewalk/Driver/bin/Statewalk"
 }
 
 // TLC in a container (statewalk tlc: --rm, --network none, labelled with the tman run testwalk puts it under).
