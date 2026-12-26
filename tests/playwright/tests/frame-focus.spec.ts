@@ -2,9 +2,9 @@
 /**
  * The keyboard stays where the user is while a program's page is on screen (frame-focus.ts; model `frame-focus`).
  *
- * A program pins a page above its terminal, and the page focuses its own field on a timer. What the user types into the terminal
- * meanwhile never reaches the page, and the terminal has the focus. The page is still reached: by Tab, by its button, and by a press in it. Once
- * the user is back in the terminal, the page is as deaf as before.
+ * A program pins a page at its terminal, the user opens it in the window's panel, and the page focuses its own field on a timer.
+ * What the user types into the terminal meanwhile never reaches the page, and the terminal has the focus. The page is still reached:
+ * by Tab, by its button, and by a press in it. Once the user is back in the terminal, the page is as deaf as before.
  */
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
@@ -12,7 +12,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, runCommand, textarea } from '../fixtures';
-import { firstPressLands, ordinaryPageCostsNoKey, ordinaryPoster, pressPoster, TAKE_FOCUS } from '../fixtures/press-page';
+import { firstPressLands, openPinnedPage, ordinaryPageCostsNoKey, ordinaryPoster, pressPoster, TAKE_FOCUS } from '../fixtures/press-page';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -95,11 +95,7 @@ test.describe('a page and the keyboard', () => {
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
     try {
       await runCommand(page, `/x ${fake}`);
-      const card = page.locator(`${active} [data-testid="surface-${id}"]`);
-      await expect(card).toBeVisible({ timeout: 45_000 });
-      const frame = card.locator('iframe');
-      if (!(await frame.isVisible())) await card.getByTestId('surface-toggle').click();
-      await expect(frame).toBeVisible();
+      const { card, frame } = await openPinnedPage(page, id);
       const inPage = card.frameLocator('iframe');
       const heard = inPage.locator('#heard');
       const tries = async () => Number(await inPage.locator('#tries').textContent());
@@ -124,7 +120,7 @@ test.describe('a page and the keyboard', () => {
       });
 
       await test.step('Tab reaches the page, and it has the keyboard', async () => {
-        await card.locator('header button').last().focus();
+        await page.getByTestId('notice-column-close').focus();
         const goIn = card.getByRole('button', { name: 'Go into the page' });
         for (let i = 0; i < 5 && !(await goIn.evaluate((b) => b === document.activeElement)); i++) await page.keyboard.press('Tab');
         await expect(goIn, 'Tab does not reach the button before the page').toBeFocused();
@@ -248,10 +244,7 @@ test.describe('a page and the keyboard', () => {
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
     try {
       await runCommand(page, `/x ${fake}`);
-      const card = page.locator(`${active} [data-testid="surface-${id}"]`);
-      await expect(card).toBeVisible({ timeout: 45_000 });
-      const frame = card.locator('iframe');
-      if (!(await frame.isVisible())) await card.getByTestId('surface-toggle').click();
+      const { card, frame } = await openPinnedPage(page, id);
       const says = async () => Number(await card.frameLocator('iframe').locator('#says').textContent());
       await expect.poll(says).toBeGreaterThan(0);
       const terminal = page.locator(`${active} .exec-slot:not(.parked) .inline-pty:not(.exited) .xterm-helper-textarea`).last();
@@ -276,10 +269,7 @@ test.describe('a page and the keyboard', () => {
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
     try {
       await runCommand(page, `/x ${fake}`);
-      const card = page.locator(`${active} [data-testid="surface-${id}"]`);
-      await expect(card).toBeVisible({ timeout: 45_000 });
-      const frame = card.locator('iframe');
-      if (!(await frame.isVisible())) await card.getByTestId('surface-toggle').click();
+      const { card } = await openPinnedPage(page, id);
       const inner = card.frameLocator('iframe').frameLocator('#inner');
       const terminal = page.locator(`${active} .exec-slot:not(.parked) .inline-pty:not(.exited)`).last();
 

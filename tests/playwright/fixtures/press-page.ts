@@ -78,13 +78,21 @@ console.log('ready');
 
 export const ordinaryPoster = (temp: TestTempDir) => pressPoster(temp, ORDINARY);
 
+/** A page pinned at a terminal is a button there, which opens it in the window's panel beside the terminals (SurfaceStrip, PageChip). */
+export async function openPinnedPage(page: Page, id: string): Promise<{ card: Locator; frame: Locator }> {
+  const chip = page.locator(`${active} [data-testid="page-chip"][data-surface-id="${id}"]`);
+  await expect(chip, 'the terminal has no button for the page').toBeVisible({ timeout: 45_000 });
+  await chip.click();
+  const card = page.locator(`[data-testid="notice-column"] [data-testid="surface-${id}"]`);
+  const frame = card.locator('iframe');
+  await expect(frame, 'the page did not open in the panel').toBeVisible({ timeout: 15_000 });
+  return { card, frame };
+}
+
 /** The card of the page the program posted, open, and the program's terminal. */
 async function shown(page: Page, poster: ReturnType<typeof pressPoster>): Promise<{ card: Locator; frame: Locator; pty: Locator }> {
   await runCommand(page, poster.command);
-  const card = page.locator(`${active} [data-testid="surface-${poster.id}"]`);
-  await expect(card).toBeVisible({ timeout: 45_000 });
-  const frame = card.locator('iframe');
-  if (!(await frame.isVisible())) await card.getByTestId('surface-toggle').click();
+  const { card, frame } = await openPinnedPage(page, poster.id);
   return { card, frame, pty: page.locator(`${active} .exec-slot:not(.parked) .inline-pty:not(.exited)`).last() };
 }
 
