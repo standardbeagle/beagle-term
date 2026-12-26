@@ -279,9 +279,11 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 
 ### 7.4 Network, antivirus, install
 
-- **Proxies.** .NET uses the Windows proxy settings, but not the signed-in user's credentials for a
-  proxy that asks for them. Updates then fail with nothing said. Plan: offer the default credentials to
-  the configured proxy, and name the proxy in the failure (PR L).
+- **Proxies.** **Done** for updates (PR L, `SystemProxyHandler`). They go through the system's proxy. One that asks is offered the
+  signed-in user's Windows sign-in, but only when a proxy variable, the typed-in address or the named setup script gives its address,
+  the script only when it is fetched over https: Windows also takes a proxy from whatever network it is on, and that one (or one
+  whoever runs the network wrote into an http script) gets nothing, and the message says what to change. Each failure says what stood in the way:
+  the proxy, the server it refused, a certificate this computer does not trust and who signed it, or being offline.
 - **Antivirus and EDR.** Every new build is new files that start processes and own consoles. Signing is
   what helps. The crash-loop message names security software because that is the usual cause.
 - **No administrator rights** are needed for install, update or anything in this plan.
