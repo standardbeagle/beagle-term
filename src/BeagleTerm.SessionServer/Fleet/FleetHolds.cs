@@ -743,7 +743,8 @@ internal sealed record TmanCaps(
     bool HoldRunning = false,
     bool HoldTransfer = false,
     bool RunService = false,
-    bool RunSize = false)
+    bool RunSize = false,
+    bool Restart = false)
 {
     public bool HasTman => State == "ok";
     public static readonly TmanCaps Unknown = new("unknown", new HashSet<string>(), new HashSet<string>(), false, false);
@@ -753,7 +754,9 @@ internal sealed record TmanCaps(
         bool holdTransfer = false, bool runService = false, bool runSize = false) => new("ok",
         report.Queues.Select(q => q.Name).ToHashSet(StringComparer.Ordinal),
         report.Queues.Where(q => q.Budget.Slots is not null).Select(q => q.Name).ToHashSet(StringComparer.Ordinal),
-        holdJson, watch, holdWait, holdRunning, holdTransfer, runService, runSize);
+        holdJson, watch, holdWait, holdRunning, holdTransfer, runService, runSize,
+        // A version that restarts also stops politely; both are said, never read from its version.
+        Restart: report.Features?.Contains("restart") == true && report.Features.Contains("stop-grace"));
 }
 
 /// <summary>Starts <c>tman hold</c> as a real child process, reading both of its streams line by line.</summary>
