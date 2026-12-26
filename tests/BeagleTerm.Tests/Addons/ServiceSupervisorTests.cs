@@ -340,6 +340,57 @@ public sealed class ServiceSupervisorTests : IDisposable
         Assert.Equal(AddonStates.Running, (await next.AddAsync(Lane(RestartRules.Never), replace: false)).State);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)] // with a notice, which the empty read takes back
+    public async Task Never_is_not_run_again_when_the_first_read_finds_the_file_empty(int code)
+    {
+        using (var s = NewServer())
+        {
+            await s.AddAsync(Lane(RestartRules.Never), replace: false);
+            await EndsAsync(s, code);
+        }
+        var text = await File.ReadAllTextAsync(ConfigPath);
+        await File.WriteAllTextAsync(ConfigPath, ""); // an editor is writing it
+        using var next = NewServer();
+        await next.ReconcileAsync();
+        await File.WriteAllTextAsync(ConfigPath, text);
+        await next.ReconcileAsync();
+        await next.ReconcileAsync();
+        Assert.Equal(AddonStates.Ended, (await ViewAsync(next)).State);
+        Assert.Single(_host.Spawns);
+    }
+
+    [Fact]
+    public async Task Stopped_during_a_slow_start_and_turned_on_in_the_file_it_runs()
+    {
+        _host.Slow = "";
+        using var s = NewServer();
+        await s.AddAsync(Lane(RestartRules.Never), replace: false);
+        var text = await File.ReadAllTextAsync(ConfigPath);
+        await s.SetEnabledAsync("lane", false);
+        _host.Slow = _host.Live("service:lane"); // it starts after all, and is ended
+        await s.ReconcileAsync();
+        Assert.Empty(_host.AllTagged());
+        await File.WriteAllTextAsync(ConfigPath, text);
+        await s.ReconcileAsync();
+        await s.ReconcileAsync();
+        Assert.Equal(AddonStates.Running, (await ViewAsync(s)).State);
+        Assert.Single(_host.Spawns);
+    }
+
+    [Fact]
+    public async Task An_outside_one_of_another_machine_shows_no_terminal_here()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane() with { Outside = true }, replace: false);
+        _host.Live(SupervisedKind.OutsideTag("lane"));
+        Assert.NotNull((await ViewAsync(s)).ProcessId);
+        await s.AddAsync(Lane() with { Outside = true, Host = "other-box" }, replace: true);
+        var view = await ViewAsync(s);
+        Assert.Equal((AddonStates.OtherHost, null), (view.State, view.ProcessId));
+    }
+
     [Fact]
     public void A_name_has_no_newline_at_its_end()
     {
