@@ -8,7 +8,7 @@ namespace BeagleTerm.SessionServer.LiveUpgrade;
 /// <summary>
 /// Test seam for the failure-injection tests: <c>BEAGLE_HANDOVER_FAIL_AT=&lt;point&gt;</c> makes the named
 /// step throw. Read per call, so a test sets it around one upgrade. Points: <c>donor-after-ready</c>,
-/// <c>adopter-after-fds</c>, <c>adopter-after-released</c>.
+/// <c>adopter-after-fds</c>, <c>adopter-after-released</c>; <c>adopter-before-remote-managers</c> says hello as an older build does.
 /// </summary>
 internal static class LiveUpgradeFaults
 {
@@ -119,7 +119,7 @@ internal sealed class LiveUpgradeAdopter : IDisposable
             await channel.SendAsync("hello", new
             {
                 format = HandoverManifest.ReadableFormats,
-                features = HandoverManifest.ReadableFeatures,
+                features = LiveUpgradeFaults.Is("adopter-before-remote-managers") ? [HandoverManifest.FeaturePipes] : HandoverManifest.ReadableFeatures,
                 pid = Environment.ProcessId,
                 slots = HandoverManifest.SlotTransfer,
             }, step.Token).ConfigureAwait(false);
@@ -197,7 +197,10 @@ internal sealed class LiveUpgradeAdopter : IDisposable
                 {
                     // One connection for all terminals of a program that holds some (the PTY host, a remote connection's holder).
                     if (!clients.TryGetValue(host.Pipe, out var client) || client.IsClosed)
+                    {
                         clients[host.Pipe] = client = await PtyHost.PtyHostRouting.ClientForAsync(host.Pipe, ct).ConfigureAwait(false);
+                        client.LeavesWithLast = client.Has(RemoteTerminals.RemoteTerminalSource.Feature);
+                    }
                     made = await client.AttachAsync(host.Session, host.Offset, pid, ct).ConfigureAwait(false);
                 }
                 else

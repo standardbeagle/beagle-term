@@ -1,0 +1,79 @@
+// A session server's connection to a holder of remote terminals (remote-terminal-holder.kdl), from its last terminal on.
+//
+// The holder ends when it has neither a terminal nor a session server, so a server that has let go of its last terminal must
+// leave. It must not leave too early either: what is still queued when the pipe closes is lost, and with the end of a terminal
+// lost, its program runs on over there with nobody to close it (`a-closed-terminal-ends`). Nor may it leave while a terminal
+// is in use, also one that another server has taken: a hand-over that fails takes it back (`in-use-is-connected`).
+//
+// Not modelled: a holder that dies; a new terminal asked for at the moment of leaving, which is refused and asked for again.
+// Checked only: the order of two messages in one queue. RemoteHolderTests and RemoteTerminalUpgradeTests drive the product.
+model "remote-holder-connection"
+fixture "a-server-with-one-remote-terminal"
+
+actor "user" role="user"
+actor "server" role="server"
+actor "holder" role="holder"
+
+machine "Terminal" {
+    state "Held" initial=#true terminal=#true observe="this server reads it"
+    state "Taken" terminal=#true observe="another server attached to it, and this one may still take it back"
+    state "LetGo" terminal=#true observe="it is the other server's for good"
+    state "Closed" terminal=#true observe="the user closed it"
+    instance "t"
+
+    action "take" environment=#true description="the next server attaches" {
+        move from="Held" to="Taken"
+        roles "holder"
+    }
+    action "takeBack" description="the hand-over failed" {
+        move from="Taken" to="Held"
+        roles "server"
+        requires "c is Open"
+    }
+    action "letGo" description="the next server serves" {
+        move from="Taken" to="LetGo"
+        roles "server"
+    }
+    action "close" description="the user closes it, which queues its end" {
+        move from="Held" to="Closed"
+        roles "user"
+        effect machine="End" from="None" to="Queued"
+    }
+}
+
+machine "End" {
+    state "None" initial=#true terminal=#true observe="nothing is to be ended"
+    state "Queued" observe="the end is on its way to the holder"
+    state "Arrived" terminal=#true observe="the holder has ended the program"
+    instance "e"
+
+    action "arrive" description="the holder reads it" {
+        move from="Queued" to="Arrived"
+        roles "holder"
+        requires "c is Open"
+    }
+}
+
+machine "Connection" {
+    state "Open" initial=#true terminal=#true observe="the pipe to the holder is open"
+    state "Left" terminal=#true observe="it is closed"
+    instance "c"
+
+    action "leave" description="no terminal is in use, and the holder has answered what was asked after the last message" {
+        move from="Open" to="Left"
+        roles "server"
+        requires "t in (LetGo, Closed)"
+        requires "not (e is Queued)"
+    }
+}
+
+invariant "a-closed-terminal-ends" "c is Left => not (e is Queued)"
+invariant "in-use-is-connected" "t in (Held, Taken) => c is Open"
+
+variant "leaves-at-once" expect="a-closed-terminal-ends" description="the pipe is closed right after the end was queued" {
+    remove "Connection.leave" "requires" from="not (e is Queued)"
+}
+
+variant "counts-only-what-it-reads" expect="in-use-is-connected" description="a terminal another server has taken no longer counts" {
+    change "Connection.leave" "requires" from="t in (LetGo, Closed)" to="not (t is Held)"
+}

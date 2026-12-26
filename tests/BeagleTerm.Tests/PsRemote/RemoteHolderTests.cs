@@ -1,10 +1,6 @@
 using System.Management.Automation;
-using System.Security;
 using System.Text;
-using System.Text.Json.Nodes;
 using BeagleTerm.Pty.Transport;
-using BeagleTerm.PtyHost;
-using BeagleTerm.PtyHost.Protocol;
 using BeagleTerm.SessionServer.PtyHost;
 using BeagleTerm.SessionServer.RemoteTerminals;
 using BeagleTerm.Tests.Helpers;
@@ -21,69 +17,24 @@ namespace BeagleTerm.Tests.PsRemote;
 [Trait("Category", "Integration")]
 public sealed class RemoteHolderTests : IAsyncLifetime
 {
-    private const string Password = "not-a-real-password-71";
+    private const string Password = TestRemoteHolder.Password;
     private static readonly PsRemoteTransportConfig Config = PsRemoteTransportConfig.ParseUri("psremote://user@host.example?transport=wsman");
 
-    private readonly ShortSocketDir _temp = ShortSocketDir.Create("rhold");
-    private readonly FakeRemoteTarget _target = new();
-    private readonly List<PSCredential?> _dialled = [];
-    private readonly List<bool> _agreed = [];
-    private RemoteTerminalSource _source = null!;
-    private BoundedLineLog _log = null!;
-    private Task _running = Task.CompletedTask;
+    private readonly TestRemoteHolder _holder = new(Config);
+    private ShortSocketDir _temp => _holder.Temp;
+    private FakeRemoteTarget _target => _holder.Target;
+    private List<PSCredential?> _dialled => _holder.Dialled;
+    private List<bool> _agreed => _holder.Agreed;
+    private Task _running => _holder.Running;
+    private string LogFile => _holder.LogFile;
 
-    private string Pipe => OperatingSystem.IsWindows() ? "bprt-test-" + Path.GetFileName(_temp.Path) : Path.Combine(_temp.Path, "p");
-    private string LogFile => Path.Combine(_temp.Path, "log");
+    public Task InitializeAsync() => Task.CompletedTask;
+    public Task DisposeAsync() => _holder.DisposeAsync().AsTask();
 
-    public Task InitializeAsync()
-    {
-        _log = new BoundedLineLog(LogFile, "test", 1, 1);
-        _source = new RemoteTerminalSource(RemoteHolderKey.For(Config, "user"), _log.Write, (_, credential, mayCompile) =>
-        {
-            _dialled.Add(credential);
-            _agreed.Add(mayCompile);
-            return _target;
-        });
-        _running = new PtyHostServer(Pipe, _log, TimeSpan.FromSeconds(1), PtyHostProtocol.Version, RemoteHolderMain.Features, source: _source).RunAsync();
-        return Task.CompletedTask;
-    }
-
-    public async Task DisposeAsync()
-    {
-        // With no terminal and no session server it ends by itself.
-        (_target.Hold, _target.Broken) = (null, false);
-        foreach (var id in _target.Terminals.Keys.ToList()) await _target.KillAsync(id, CancellationToken.None);
-        if (!_running.IsCompleted && await PtyHostClient.ConnectAsync(Pipe, TimeSpan.FromSeconds(1), CancellationToken.None) is { } last)
-            await using (last)
-            {
-                foreach (var s in await last.ListAsync(CancellationToken.None))
-                    last.SendControl(new JsonObject { ["op"] = "close", ["session"] = s.Session });
-                await last.ListAsync(CancellationToken.None); // answered after them: leaving at once would take them back
-            }
-        await _running.WaitAsync(TestTimeouts.Hang);
-        await _source.DisposeAsync();
-        _log.Dispose();
-        _temp.Dispose();
-    }
-
-    private static PSCredential Credential()
-    {
-        var password = new SecureString();
-        foreach (var c in Password) password.AppendChar(c);
-        return new PSCredential("user", password);
-    }
-
-    private async Task<PtyHostClient> ServerAsync() =>
-        await PtyHostClient.ConnectAsync(Pipe, TestTimeouts.Hang, CancellationToken.None) ?? throw new IOException("no holder");
-
-    private async Task<(PtyHostClient, HostPtyConnection)> OpenAsync()
-    {
-        var server = await ServerAsync();
-        await RemoteHolderLauncher.OpenConnectionAsync(server, Config, Credential(), mayCompile: false, CancellationToken.None);
-        return (server, await server.SpawnAsync(Options, CancellationToken.None, ownEnvironment: false));
-    }
-
-    private static PtyOptions Options => new() { App = "cmd.exe", CommandLine = [], Cwd = "", Cols = 80, Rows = 24 };
+    private static PSCredential Credential() => TestRemoteHolder.Credential();
+    private Task<PtyHostClient> ServerAsync() => _holder.ServerAsync();
+    private Task<(PtyHostClient, HostPtyConnection)> OpenAsync() => _holder.OpenAsync();
+    private static PtyOptions Options => TestRemoteHolder.Options;
 
     private static async Task<string> ReadAsync(HostPtyConnection terminal, int bytes)
     {
@@ -130,6 +81,28 @@ public sealed class RemoteHolderTests : IAsyncLifetime
         var again = await second.AttachAsync(Assert.Single(await second.ListAsync(CancellationToken.None)).Session, 0, 0, CancellationToken.None);
         Assert.Equal("6789", await ReadAsync(again, 4));
         await Until(() => again.State?["missing"]?.GetValue<long>() == 6);
+    }
+
+    /// <summary>
+    /// A server that closes its last terminal leaves, and the end of the terminal gets there first: else the program would run on over
+    /// there, or the holder for ever (tests/Statewalk/models/checked/remote-holder-connection.kdl).
+    /// </summary>
+    [Fact]
+    public async Task TheLastTerminalClosed_EndsItsProgram_AndThenTheHolder()
+    {
+        var (server, terminal) = await OpenAsync();
+        await using var _ = server;
+        server.LeavesWithLast = true;
+        var second = await server.SpawnAsync(Options, CancellationToken.None, ownEnvironment: false);
+
+        second.Dispose();
+        await server.ListAsync(CancellationToken.None);
+        Assert.False(server.IsClosed); // it has another one
+
+        terminal.Dispose();
+        await _running.WaitAsync(TestTimeouts.Hang);
+        Assert.True(server.IsClosed);
+        Assert.Equal(2, _target.Ended.Count);
     }
 
     [Fact]

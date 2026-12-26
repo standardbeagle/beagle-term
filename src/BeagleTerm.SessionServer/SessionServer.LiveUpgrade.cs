@@ -468,8 +468,9 @@ public sealed partial class SessionServer
     }
 
     /// <summary>Whether one of them runs in a PowerShell session on another computer, connected or waiting, rebuilt here or not yet.</summary>
-    private bool OfRemoteSession(IEnumerable<ManagedProcess> processes) =>
-        ManagersToHand(processes.Select(p => p.Model.SessionManagerId).Distinct(StringComparer.Ordinal))
+    private bool OfRemoteSession(IReadOnlyCollection<ManagedProcess> processes) =>
+        // The terminal itself says so too: its session may not have been handed to this server (ManagersToRebuild).
+        processes.Any(OnAnotherComputer) || ManagersToHand(processes.Select(p => p.Model.SessionManagerId).Distinct(StringComparer.Ordinal))
             .Any(m => m.ConnectionKind == nameof(BeagleTerm.Sessions.ConnectionKind.PsRemote));
 
     /// <summary>
@@ -1112,7 +1113,7 @@ public sealed partial class SessionServer
             {
                 Id = handed.Id,
                 SessionManagerId = handed.SessionManagerId,
-                Pid = handed.Pid,
+                Pid = handed.Pid > 0 ? handed.Pid : null, // none here for a program on another computer
                 Kind = ProcessKind.Pty,
                 Command = handed.Command,
                 Args = handed.Args,

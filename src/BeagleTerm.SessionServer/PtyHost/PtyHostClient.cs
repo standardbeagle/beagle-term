@@ -42,6 +42,42 @@ internal sealed class PtyHostClient : IAsyncDisposable
 
     public bool Has(string feature) => Features.Contains(feature);
 
+    /// <summary>
+    /// The connection is closed once its last terminal has been let go of or ended. For a program that ends when it has neither
+    /// a terminal nor a session server (a holder of remote terminals): a connection nobody uses would keep it for ever.
+    /// </summary>
+    internal bool LeavesWithLast { get; set; }
+
+    /// <summary>Terminals handed out and not let go of yet. One another client has taken still counts: a failed handover takes it back.</summary>
+    private int _inUse;
+
+    private HostPtyConnection HandOut(HostPtyConnection connection)
+    {
+        Interlocked.Increment(ref _inUse);
+        return connection;
+    }
+
+    /// <summary>Called once for each terminal handed out, after the last thing that was sent for it.</summary>
+    internal void GivenBack()
+    {
+        if (Interlocked.Decrement(ref _inUse) == 0 && LeavesWithLast && !IsClosed) _ = LeaveAsync();
+    }
+
+    /// <summary>tests/Statewalk/models/checked/remote-holder-connection.kdl</summary>
+    private async Task LeaveAsync()
+    {
+        try
+        {
+            // Answered after everything sent before it: what is still queued when the pipe closes is lost, the end of a terminal too.
+            await ListAsync(CancellationToken.None).ConfigureAwait(false);
+            if (Volatile.Read(ref _inUse) == 0 && _holders.IsEmpty && _pending.IsEmpty) await DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            if (!IsClosed) ServerLog.Log($"ptyhost: leaving {PipeName} failed, the connection stays: {ex.GetType().Name}");
+        }
+    }
+
     /// <summary>Whether this client holds <paramref name="session"/>, as far as it knows.</summary>
     public bool Holds(uint session) => _holders.ContainsKey(session);
 
@@ -188,14 +224,14 @@ internal sealed class PtyHostClient : IAsyncDisposable
                     EndSession(session);
                 },
                 giveUp: () => Interlocked.CompareExchange(ref state, givenUp, waiting) == waiting).ConfigureAwait(false);
-            return started!;
+            return HandOut(started!);
         }
         catch (Exception ex) when (ex is not PtyHostRequestException and not PtyHostNotAskedException)
         {
             // Answered as the wait ended: the session is this client's.
             if (Volatile.Read(ref state) == answered && started is { } held && !IsClosed)
             {
-                if (!ct.IsCancellationRequested) return held;
+                if (!ct.IsCancellationRequested) return HandOut(held);
                 _holders.TryRemove(held.Session, out _);
                 EndSession(held.Session);
             }
@@ -237,7 +273,7 @@ internal sealed class PtyHostClient : IAsyncDisposable
                 if (_holders.TryGetValue(session, out var previous) && previous != created) previous.OnTaken();
                 _holders[session] = created;
             }).ConfigureAwait(false);
-        return created!;
+        return HandOut(created!);
     }
 
     /// <summary>Re-attaches <paramref name="connection"/> itself from its consumed offset (a thaw after a failed handover).</summary>
