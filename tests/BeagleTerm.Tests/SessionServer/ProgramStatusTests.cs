@@ -852,6 +852,22 @@ public class ProgramStatusProcessTests
     }
 
     [Fact]
+    public async Task BecomingAService_AndNoLongerBeingOne_IsNewsOnTheActivityPush()
+    {
+        var rig = Make();
+        await FeedAndSettle(rig, Osc("7501;state=working:app=deploy"));
+        foreach (var service in new[] { false, true, false })
+        {
+            rig.Proc.IsService = service;
+            rig.Pub.Poll(DateTime.UtcNow);
+            await EventWaiters.WaitForConditionAsync(
+                () => Sent(rig.Sink, "process.activity").LastOrDefault() is { ValueKind: JsonValueKind.Object } e
+                    && e.GetProperty("params").GetProperty("service").GetBoolean() == service,
+                TestTimeouts.Hang);
+        }
+    }
+
+    [Fact]
     public async Task TheRecords_RideTheActivityPush_AndAreAnEventOnTheBus()
     {
         var rig = Make();

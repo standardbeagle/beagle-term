@@ -1095,6 +1095,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             nameSource = name.Source,
             commandLine = name.CommandLine,
             spawnName = m.Name,
+            // A service's terminal, as process.activity says it.
+            service = managed.IsService,
             state = verdict?.State ?? ActivityClassifier.Unknown,
             phase = ActivityPublisher.PhaseOf(verdict),
             // When the current turn began (the agent went from idle or waiting to working): "time on task", never the
