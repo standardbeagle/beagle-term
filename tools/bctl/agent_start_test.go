@@ -8,10 +8,15 @@ import (
 )
 
 func startCaller(found string, answers ...string) *sequenceCaller {
+	// Every form first reads what an earlier one left behind, then waits for its own answer.
+	var events []string
+	for _, a := range answers {
+		events = append(events, noEvents, a)
+	}
 	return &sequenceCaller{replies: map[string][]string{
 		"start.found":       {found},
 		"surface.post":      {`{}`},
-		"surface.waitEvent": answers,
+		"surface.waitEvent": events,
 		"action.result":     {`{"runId":"r1","run":{}}`},
 	}}
 }
