@@ -1573,53 +1573,169 @@ public sealed class GitRpcHandlerTests
         finally { ProcessTokens.Revoke(terminal); }
     }
 
+    /// <summary>
+    /// The commits "one" (adds new and f) and "two" (changes f) on "base", and the branch trunk, which adds another new.
+    /// Every request is raw JSON from a client that is not the window, as an agent sends it.
+    /// </summary>
+    private sealed class TryRepository
+    {
+        private readonly GitRpcHandler _handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
+
+        public TryRepository(string root)
+        {
+            Root = root;
+            InitGit(root);
+            Commit("base", ("a.txt", "a\n"));
+            RunGit(root, "branch trunk");
+            Commit("one", ("new", "ours\n"), ("f", "1\n"));
+            Commit("two", ("f", "2\n"));
+            var branch = ReadGit(root, "symbolic-ref --short HEAD").Trim();
+            RunGit(root, "checkout -q trunk");
+            Commit("main", ("new", "theirs\n"));
+            RunGit(root, "checkout -q " + branch);
+            string[] log = ReadGit(root, "log --reverse --format=%H -2").Split('\n');
+            (One, Two) = (log[0].Trim(), log[1].Trim());
+        }
+
+        public string Root { get; }
+        public string One { get; }
+        public string Two { get; }
+
+        private void Commit(string message, params (string Name, string Text)[] files)
+        {
+            foreach (var (name, text) in files) File.WriteAllText(Path.Combine(Root, name), text);
+            RunGit(Root, "add -A");
+            RunGit(Root, $"-c user.name=T -c user.email=t@example.com -c commit.gpgsign=false commit -q -m {message}");
+        }
+
+        public async Task<JsonElement> Send(object plan, string onto)
+        {
+            var request = JsonSerializer.SerializeToNode(plan)!.AsObject();
+            request["cwd"] = Root;
+            request["onto"] = onto;
+            return await DispatchRawAsync(_handler, GitCapabilityMethods.HistoryTry, request.ToJsonString(), CancellationToken.None, asWindow: false);
+        }
+
+        public async Task<JsonElement> Try(object plan, string onto = "HEAD~2") => (await Send(plan, onto)).GetProperty("result");
+        public async Task<string> Refused(object plan) => (await Send(plan, "HEAD~2")).GetProperty("error").GetProperty("message").GetString()!;
+
+        public Task<JsonElement> Window(string method, object request) => InvokeAsync(_handler, method, request);
+
+        /// <summary>Refs, objects, HEAD, index and files.</summary>
+        public string State() => string.Join('|', [
+            ReadGit(Root, "for-each-ref"), ReadGit(Root, "count-objects -v"), File.ReadAllText(Path.Combine(Root, ".git", "HEAD")),
+            Convert.ToHexString(File.ReadAllBytes(Path.Combine(Root, ".git", "index"))),
+            .. Directory.GetFiles(Root).Order(StringComparer.Ordinal).Select(f => f + ":" + File.ReadAllText(f))]);
+    }
+
+    private static string[] Hashes(JsonElement list) => [.. list.EnumerateArray().Select(h => h.GetString()!)];
+
     [SkippableFact]
     public async Task HistoryTry_WorksOutTheGivenPlan_AndLeavesTheDraftAndTheRepositoryAlone()
     {
         InstalledGit.SkipUnlessItPreviews();
-        using var rootTmp = TestTempDir.Create("git-history-try");
-        var root = rootTmp.Path;
+        using var tmp = TestTempDir.Create("git-history-try");
         try
         {
-            InitGit(root);
-            foreach (var name in new[] { "base", "one", "two" })
-            {
-                File.WriteAllText(Path.Combine(root, name == "base" ? "a.txt" : name), name + "\n");
-                RunGit(root, "add -A");
-                RunGit(root, $"-c user.name=T -c user.email=t@example.com -c commit.gpgsign=false commit -q -m {name}");
-            }
-            var handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
-            async Task<JsonElement> Try(object request) =>
-                await DispatchRawAsync(handler, GitCapabilityMethods.HistoryTry, JsonSerializer.Serialize(request), CancellationToken.None, asWindow: false);
-            async Task<string> Refused(object request) => (await Try(request)).GetProperty("error").GetProperty("message").GetString()!;
+            var repo = new TryRepository(tmp.Path);
+            var (one, two) = (repo.One, repo.Two);
+            var look = await repo.Try(new { });
+            Assert.Equal([one, two], look.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("hash").GetString()!));
+            await repo.Window(GitCapabilityMethods.HistoryEdit, new GitHistoryEditRequest(
+                repo.Root, 0, "The user's", [[one, two]], [], look.GetProperty("branch").GetString()));
+            async Task<string> UsersView() =>
+                (await repo.Window(GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(repo.Root, "HEAD~2"))).GetRawText();
+            var (view, state) = (await UsersView(), repo.State());
 
-            var look = (await Try(new { cwd = root, onto = "HEAD~2" })).GetProperty("result");
-            string[] hashes = [.. look.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("hash").GetString()!)];
-            await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, new GitHistoryEditRequest(
-                root, 0, "The user's", [[hashes[1]], [hashes[0]]], [], look.GetProperty("branch").GetString()));
-            async Task<string> UsersView() => (await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(root, "HEAD~2"))).GetRawText();
-            var (view, refs) = (await UsersView(), ReadGit(root, "for-each-ref") + ReadGit(root, "count-objects -v"));
-
-            var folded = (await Try(new { cwd = root, onto = "HEAD~2", steps = new[] { hashes }, messages = new[] { new { hash = hashes[0], text = "Both" } } }))
-                .GetProperty("result");
-            var dropped = (await Try(new { cwd = root, onto = "HEAD~2", steps = new[] { new[] { hashes[0] } }, dropped = new[] { hashes[1] } })).GetProperty("result");
-
-            Assert.Equal(hashes, Assert.Single(folded.GetProperty("steps").EnumerateArray()).EnumerateArray().Select(h => h.GetString()!));
-            Assert.Equal("Both", Assert.Single(folded.GetProperty("messages").EnumerateArray()).GetProperty("text").GetString());
+            Assert.Equal(2, (await repo.Try(new { })).GetProperty("steps").GetArrayLength()); // not the user's folded draft
+            var folded = await repo.Try(new { steps = new[] { new[] { one, two } }, messages = new[] { new { hash = one, text = "Both" } } });
+            Assert.Equal([one, two], Hashes(Assert.Single(folded.GetProperty("steps").EnumerateArray())));
             Assert.Equal(0, folded.GetProperty("files").GetArrayLength()); // the same files as now
-            Assert.Equal("two", Assert.Single(dropped.GetProperty("files").EnumerateArray()).GetProperty("path").GetString());
-            Assert.False(folded.TryGetProperty("draft", out _));
+            Assert.False(folded.GetProperty("conflicts").GetBoolean());
+            var dropped = await repo.Try(new { dropped = new[] { two } });
+            Assert.Equal([one], Hashes(Assert.Single(dropped.GetProperty("steps").EnumerateArray())));
+            Assert.Equal("f", Assert.Single(dropped.GetProperty("files").EnumerateArray()).GetProperty("path").GetString());
 
-            Assert.Contains(hashes[1], await Refused(new { cwd = root, onto = "HEAD~2", steps = new[] { new[] { hashes[0] } } }));
-            var elsewhere = new string('a', 40);
-            Assert.Contains(elsewhere, await Refused(new { cwd = root, onto = "HEAD~2", steps = new[] { hashes }, dropped = new[] { elsewhere } }));
-            Assert.Contains("'steps'", await Refused(new { cwd = root, onto = "HEAD~2", dropped = hashes }));
-            Assert.Contains("twice", await Refused(new { cwd = root, onto = "HEAD~2", steps = new[] { hashes, hashes } }));
+            var refused = await repo.Try(new { }, "no-such-branch");
+            Assert.Equal(HistoryPreviewRefusal.UnknownBase, refused.GetProperty("refusal").GetString());
+            foreach (var part in new[] { "rows", "steps", "files", "conflicts" }) Assert.False(refused.TryGetProperty(part, out _), part);
 
             Assert.Equal(view, await UsersView());
-            Assert.Equal(refs, ReadGit(root, "for-each-ref") + ReadGit(root, "count-objects -v"));
+            Assert.Equal(state, repo.State());
         }
-        finally { DeleteTree(root); }
+        finally { DeleteTree(tmp.Path); }
+    }
+
+    [SkippableFact]
+    public async Task HistoryTry_RefusesAPlanWhoseResultWouldHideAMistake()
+    {
+        InstalledGit.SkipUnlessItPreviews();
+        using var tmp = TestTempDir.Create("git-history-try-bad");
+        try
+        {
+            var repo = new TryRepository(tmp.Path);
+            var (one, two, elsewhere) = (repo.One, repo.Two, new string('a', 40));
+            Assert.Contains(two, await repo.Refused(new { steps = new[] { new[] { one } } }));
+            Assert.Contains(elsewhere, await repo.Refused(new { dropped = new[] { elsewhere } }));
+            Assert.Contains(elsewhere, await repo.Refused(new { messages = new[] { new { hash = elsewhere, text = "x" } } }));
+            Assert.Contains("first commit of a step", await repo.Refused(
+                new { steps = new[] { new[] { one, two } }, messages = new[] { new { hash = two, text = "x" } } }));
+            Assert.Contains("twice", await repo.Refused(new { steps = new[] { new[] { one, two }, new[] { one } } }));
+            Assert.Contains("'steps'", await repo.Refused(new { steps = new string[]?[] { null } }));
+            Assert.Contains("'messages'", await repo.Refused(new { messages = new object?[] { null } }));
+            Assert.Contains("one of the sides", await repo.Refused(new { answers = new[] { new { path = "f" } } }));
+        }
+        finally { DeleteTree(tmp.Path); }
+    }
+
+    /// <summary>The reply leaves a missing side out, so an answer made from it has to be good without it.</summary>
+    [SkippableTheory]
+    [InlineData(false, "new", "base", "below")]
+    [InlineData(true, "f", "belowHash", "commit")]
+    public async Task HistoryTry_TakesAnAnswerMadeFromItsOwnQuestion(bool withoutOne, string path, string absent, string take)
+    {
+        InstalledGit.SkipUnlessItPreviews();
+        using var tmp = TestTempDir.Create("git-history-try-answer");
+        try
+        {
+            var repo = new TryRepository(tmp.Path);
+            string[] dropped = withoutOne ? [repo.One] : [];
+            var asked = await repo.Try(new { dropped }, "trunk");
+            Assert.True(asked.GetProperty("conflicts").GetBoolean());
+            Assert.False(asked.TryGetProperty("files", out _));
+            var row = Assert.Single(asked.GetProperty("rows").EnumerateArray(), r => r.GetProperty("outcome").GetString() == "conflict");
+            var question = Assert.Single(row.GetProperty("questions").EnumerateArray());
+            Assert.Equal(path, question.GetProperty("path").GetString());
+            Assert.False(question.TryGetProperty(absent, out _));
+
+            Dictionary<string, string> Answer(string how) => new(question.EnumerateObject()
+                .Where(p => p.Name is "path" or "base" or "belowHash" or "commitHash")
+                .Select(p => KeyValuePair.Create(p.Name, p.Value.GetString()!))) { ["take"] = how };
+            var answered = await repo.Try(new { dropped, answers = new[] { Answer(take) } }, "trunk");
+            Assert.False(answered.GetProperty("conflicts").GetBoolean());
+            Assert.Equal("new", Assert.Single(answered.GetProperty("files").EnumerateArray()).GetProperty("path").GetString());
+            Assert.Equal(0, answered.GetProperty("unusedAnswers").GetArrayLength());
+
+            var stale = Answer(take);
+            stale["commitHash"] = new string('b', 40);
+            var still = await repo.Try(new { dropped, answers = new[] { stale } }, "trunk");
+            Assert.True(still.GetProperty("conflicts").GetBoolean());
+            Assert.Equal(path, Assert.Single(still.GetProperty("unusedAnswers").EnumerateArray()).GetProperty("path").GetString());
+        }
+        finally { DeleteTree(tmp.Path); }
+    }
+
+    /// <summary>An agent knows the reply only from the tool's description, which is written by hand in another language.</summary>
+    [Fact]
+    public void TheHistoryDraftTool_DescribesEveryPartOfTheReply()
+    {
+        var folder = new DirectoryInfo(AppContext.BaseDirectory);
+        while (folder is not null && !File.Exists(Path.Combine(folder.FullName, "BeagleTerm.sln"))) folder = folder.Parent;
+        var tool = File.ReadAllText(Path.Combine(folder!.FullName, "tools", "bctl", "history_mcp.go"));
+        static IEnumerable<string> Words(Type type) => type.GetFields().Select(f => (string)f.GetRawConstantValue()!);
+        string[] parts = [.. typeof(HistoryTryResult).GetProperties().Select(p => JsonNamingPolicy.CamelCase.ConvertName(p.Name)),
+            .. Words(typeof(HistoryRowOutcome)), .. Words(typeof(HistoryPreviewRefusal))];
+        Assert.Empty(parts.Where(part => !System.Text.RegularExpressions.Regex.IsMatch(tool, $@"(?<![\w-]){part}(?![\w-])")));
     }
 
     [SkippableFact]
@@ -2136,7 +2252,6 @@ public sealed class GitRpcHandlerTests
         Directory.Delete(root, recursive: true);
     }
 
-    /// <summary>Runs a real git command in <paramref name="directory"/> and fails the test if it errors.</summary>
     private static string ReadGit(string directory, string arguments)
     {
         var start = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("git"), arguments)
@@ -2147,6 +2262,7 @@ public sealed class GitRpcHandlerTests
         return said;
     }
 
+    /// <summary>Runs a real git command in <paramref name="directory"/> and fails the test if it errors.</summary>
     private static void RunGit(string directory, string arguments)
     {
         using var process = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("git"), arguments)

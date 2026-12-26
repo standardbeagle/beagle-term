@@ -797,13 +797,12 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 Required(p.Cwd, "cwd");
                 Required(p.Name, "name");
                 if (p.Name.Length > 200 || p.Name.Any(char.IsControl)) throw new GitRequestValidationException("'name' must be one short line");
+                if (p.Steps is null || p.Dropped is null) throw new GitRequestValidationException("'steps' must name the commits to keep");
                 PlanIsValid(p.Steps, p.Dropped, p.Messages, p.Answers);
                 break;
             case GitHistoryTryRequest p:
                 Required(p.Cwd, "cwd");
-                if (p.Steps is null && (p.Dropped is not null || p.Messages is not null || p.Answers is not null))
-                    throw new GitRequestValidationException("'steps' must name the commits to keep");
-                if (p.Steps is not null) PlanIsValid(p.Steps, p.Dropped ?? [], p.Messages, p.Answers);
+                PlanIsValid(p.Steps, p.Dropped ?? [], p.Messages, p.Answers);
                 break;
             case GitCwdRequest p: Required(p.Cwd, "cwd"); break;
         }
@@ -817,15 +816,16 @@ internal sealed class GitRpcHandler : CapabilityHandler
     }
 
     /// <summary>Hashes only, each once: a plan never carries text that git could read as something else.</summary>
-    private static void PlanIsValid(IReadOnlyList<IReadOnlyList<string>>? steps, IReadOnlyList<string>? dropped,
+    /// <param name="steps">Null when the plan does not say which commits it keeps.</param>
+    private static void PlanIsValid(IReadOnlyList<IReadOnlyList<string>>? steps, IReadOnlyList<string> dropped,
         IReadOnlyList<GitHistoryMessage>? messages, IReadOnlyList<GitHistoryAnswer>? answers)
     {
         // More than the preview handles, because the branch can lose commits after the draft was made.
         const int maxCommits = 2 * GitHistoryPreviewService.MaxCommits;
-        if (steps is null || dropped is null || steps.Count > maxCommits || steps.Any(s => s is not { Count: > 0 }))
+        if (steps?.Count > maxCommits || steps?.Any(s => s is not { Count: > 0 }) == true)
             throw new GitRequestValidationException("'steps' must name the commits to keep");
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var hash in steps.SelectMany(s => s).Concat(dropped))
+        foreach (var hash in (steps ?? []).SelectMany(s => s).Concat(dropped))
         {
             if (!IsFullHash(hash) || !seen.Add(hash) || seen.Count > maxCommits)
                 throw new GitRequestValidationException("a commit in 'steps' or 'dropped' is not a full hash, or is there twice");
@@ -833,10 +833,10 @@ internal sealed class GitRpcHandler : CapabilityHandler
         // Bounded because every version of a draft keeps its own copy.
         const int maxMessage = 64 * 1024, maxMessages = 256 * 1024;
         long length = 0;
+        var reworded = new HashSet<string>(StringComparer.Ordinal);
         foreach (var message in messages ?? [])
         {
-            // Each hash once: Remove fails for the second, and for one the plan does not name.
-            if (message?.Hash is null || !seen.Remove(message.Hash))
+            if (message?.Hash is null || !(steps is null ? IsFullHash(message.Hash) : seen.Contains(message.Hash)) || !reworded.Add(message.Hash))
                 throw new GitRequestValidationException("a commit in 'messages' is not in 'steps' or 'dropped', or is there twice");
             Required(message.Text, "text");
             if (message.Text.Contains('\0')) throw new GitRequestValidationException("a commit message cannot contain a NUL character");
@@ -999,21 +999,28 @@ internal sealed class GitRpcHandler : CapabilityHandler
 
     private async Task<object> HistoryTry(GitHistoryTryRequest p, CancellationToken ct)
     {
-        var plan = p.Steps is null ? null : new HistoryPlan(p.Steps, p.Dropped ?? [], MessagesOf(p.Messages), AnswersOf(p.Answers));
-        var draft = plan is null ? HistoryDraft.None : new HistoryDraft(0, 1, [new HistoryVersion("Try", plan)]);
+        // Commits the plan does not name stay in their place, so without steps this is the branch as it is.
+        var plan = new HistoryPlan(p.Steps ?? [], p.Dropped ?? [], MessagesOf(p.Messages), AnswersOf(p.Answers));
+        var draft = new HistoryDraft(0, 1, [new HistoryVersion("Try", plan)]);
         var result = await _history.PreviewAsync(p.Cwd, p.Onto, ct, _ => draft).ConfigureAwait(false);
-        if (plan is not null && result.Refusal is null)
-        {
-            // The user's draft puts a commit it does not know in its place, because the branch moved under it. Here
-            // a commit that is not named is a mistake of the caller, who would take the result for the plan's.
-            var branch = result.Rows.Select(r => r.Hash).ToHashSet(StringComparer.Ordinal);
-            var named = plan.Commits.ToHashSet(StringComparer.Ordinal);
-            if (branch.Except(named).FirstOrDefault() is { } missing)
-                throw new GitRequestValidationException($"commit {missing} of the branch is neither in 'steps' nor in 'dropped'");
-            if (named.Except(branch).FirstOrDefault() is { } unknown)
-                throw new GitRequestValidationException($"{unknown} is not one of the branch's commits; read them again");
-        }
-        return result with { Draft = null };
+        if (result.Refusal is null) PlanFits(p, plan, result);
+        return HistoryTryResult.From(result);
+    }
+
+    /// <summary>
+    /// The user's draft lives through changes of the branch: it keeps a commit it does not know, and a message that
+    /// does not count now. In a plan made for this one request those are mistakes, and a result would hide them.
+    /// </summary>
+    private static void PlanFits(GitHistoryTryRequest p, HistoryPlan plan, HistoryPreview result)
+    {
+        var branch = result.Rows.Select(r => r.Hash).ToHashSet(StringComparer.Ordinal);
+        var named = plan.Commits.ToHashSet(StringComparer.Ordinal);
+        if (p.Steps is not null && branch.Except(named).FirstOrDefault() is { } missing)
+            throw new GitRequestValidationException($"commit {missing} of the branch is neither in 'steps' nor in 'dropped'");
+        if (named.Concat(plan.Messages.Select(m => m.Hash)).Except(branch).FirstOrDefault() is { } unknown)
+            throw new GitRequestValidationException($"{unknown} is not one of the branch's commits; read them again");
+        if (plan.Messages.Select(m => m.Hash).Except(result.Steps.Select(s => s[0])).FirstOrDefault() is { } inside)
+            throw new GitRequestValidationException($"the message for {inside} would not be used: give it for the first commit of a step");
     }
 
     private object HistoryEdit(GitHistoryEditRequest p) =>

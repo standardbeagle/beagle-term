@@ -281,9 +281,10 @@ branch. It works on Linux hosts, WSL and SSH included. On Windows and macOS use 
 An agent in a BeagleTerm terminal can work out a clean-up with the MCP tool `history_draft`. It gives the tool the whole
 plan: which commits to keep, fold, reorder, reword or drop, and its answers to conflicts. It gets back what your preview
 shows: the new commits, each conflict with the file's text, and which files would end up different. An empty list of files
-means the branch ends with exactly the files it has now.
+means the branch ends with exactly the files it has now. The reply also says which answers were not used.
 
-Nothing is kept and nothing in the repository changes. The agent's plan never touches your own draft. The tool calls
+Nothing is kept and nothing in the repository changes, except that git may download missing files in a partial clone. The
+agent's plan never touches your own draft, and your remembered answers are not used for it. The tool calls
 `git.history.try` on the session server.
 
 ## Panels follow the repository
