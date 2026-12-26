@@ -34,6 +34,8 @@ internal sealed class HostNotices
 
     internal const string DataOnShareKey = "beagleterm.server.data.on-share";
 
+    internal const string ChoicesKey = "beagleterm.server.choices";
+
     internal const string ActNewId = "new-id";
     internal const string ActKeepId = "keep-id";
 
@@ -462,6 +464,38 @@ internal sealed class HostNotices
     /// is kept, or the same cause would be said again after every start.
     /// </summary>
     public void TerminalHostNotLooked() => Withdraw(TerminalHostKey, dismissedToo: false);
+
+    /// <summary>
+    /// Choices of the user that are not on disk (<see cref="UnsavedChoices"/>): said once until they are, however often a write fails
+    /// meanwhile, and again when it is about others or for another reason. None: it is taken back.
+    /// </summary>
+    public void ChoicesNotSaved(IReadOnlyList<ChoiceFile> behind)
+    {
+        if (behind.Count == 0) { Withdraw(ChoicesKey); return; }
+        var body = $"BeagleTerm could not save these on {_hostName}: {behind[0].Problem}.\n\n"
+            + string.Join("\n", behind.Select(f => ChoiceLine + f.What))
+            + "\n\nWhat you chose applies now, and BeagleTerm keeps trying to save it. If its session server restarts first, your last change is lost.";
+        if (AlreadySaid(ChoicesKey, body) is false)
+            Write(ChoicesKey, "warning", "outcome", "A choice you made isn't saved yet", body, [], standing: true);
+    }
+
+    private const string ChoiceLine = "- ";
+
+    /// <summary>
+    /// At start: a notice that choices were not saved was never taken back, so the daemon before this one ended with them. Only a
+    /// <see cref="Post.Standing"/> one is that; the one written here is an outcome to read, and stays until it was.
+    /// </summary>
+    public void ChoicesMayBeLost()
+    {
+        Post? left;
+        try { left = _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == ChoicesKey && p.Standing && p.State != Post.Withdrawn).FirstOrDefault(); }
+        catch (Exception ex) { ServerLog.Log($"host notice {ChoicesKey} was not looked up: {ex.GetType().Name}"); return; }
+        if (left is null) return;
+        var lines = (left.Body ?? "").Split('\n').Where(l => l.StartsWith(ChoiceLine, StringComparison.Ordinal));
+        Withdraw(ChoicesKey);
+        Write(ChoicesKey, "warning", "outcome", "A choice you made may be lost",
+            $"The session server on {_hostName} restarted before it could save your last change to these. Look whether they are as you want them:\n\n" + string.Join("\n", lines), []);
+    }
 
     /// <summary>
     /// The file with the desktops was damaged and has been put aside (<see cref="BeagleTerm.Store.SessionStoreOpener"/>). One notice for

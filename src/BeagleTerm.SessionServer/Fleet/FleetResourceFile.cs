@@ -4,12 +4,11 @@ namespace BeagleTerm.SessionServer.Fleet;
 
 /// <summary>
 /// The fleet's resource list on disk (<c>BeagleTermPaths.FleetResourcesPath</c>): a small JSON file,
-/// <c>{"resources":[{"name","kind","capacity"}]}</c>. Written to a temp file beside it and renamed over
-/// it, so a crash leaves the old list or the new one, never half of either. A file that cannot be read
+/// <c>{"resources":[{"name","kind","capacity"}]}</c> (<see cref="ChoiceFile"/>). A file that cannot be read
 /// is reported and treated as empty — and is NOT overwritten until the user changes the list, so a
 /// hand edit with a typo is not silently erased by a daemon start.
 /// </summary>
-internal sealed class FleetResourceFile(string path)
+internal sealed class FleetResourceFile
 {
     /// <summary>Far above any real fleet; a file larger than this is not ours.</summary>
     internal const long MaxBytes = 256 * 1024;
@@ -18,6 +17,16 @@ internal sealed class FleetResourceFile(string path)
     private sealed record Entry(string? Name, string? Kind, int? Capacity);
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
+
+    private readonly string path;
+    private readonly ChoiceFile _file;
+    private volatile IReadOnlyList<FleetResource> _resources = [];
+
+    public FleetResourceFile(string path, UnsavedChoices? unsaved = null)
+    {
+        this.path = path;
+        _file = new ChoiceFile(path, "the fleet's list of machines", Content, unsaved);
+    }
 
     public string Path => path;
 
@@ -45,36 +54,13 @@ internal sealed class FleetResourceFile(string path)
         }
     }
 
-    /// <summary>Replaces the file with <paramref name="resources"/>. False (logged) when it could not be written.</summary>
+    /// <summary>Replaces the file with <paramref name="resources"/>. False when they are not on disk yet: it is tried again until they are.</summary>
     public bool Save(IReadOnlyList<FleetResource> resources)
     {
-        lock (_gate) return SaveLocked(resources);
+        _resources = resources;
+        return _file.Save();
     }
 
-    private readonly object _gate = new();
-
-    private bool SaveLocked(IReadOnlyList<FleetResource> resources)
-    {
-        var tmp = FleetFiles.StagePath(path);
-        try
-        {
-            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
-            var text = JsonSerializer.Serialize(new Doc(resources.Select(r => new Entry(r.Name, r.Kind, r.Capacity)).ToList()), Json);
-            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
-            using (var w = new StreamWriter(fs))
-            {
-                w.Write(text);
-                w.Flush();
-                fs.Flush(flushToDisk: true);
-            }
-            SharedFile.Replace(tmp, path);
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            ServerLog.Log($"fleet: {path} could not be written: {ex.GetType().Name}");
-            try { File.Delete(tmp); } catch (Exception) { /* nothing more to do */ }
-            return false;
-        }
-    }
+    private byte[] Content() => JsonSerializer.SerializeToUtf8Bytes(
+        new Doc(_resources.Select(r => new Entry(r.Name, r.Kind, r.Capacity)).ToList()), Json);
 }

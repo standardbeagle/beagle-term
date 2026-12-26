@@ -378,8 +378,8 @@ internal sealed partial class ProjectConfigService
                 + "Read the question again, then press again.");
         }
         if (!saved)
-            return PressOutcome.Refuse($"{(trusted ? "Trusted" : "Not trusted")} only until the session server restarts: the answer for {n.ProjectName} could not be saved to disk. "
-                + "Make room on the disk, then press again.");
+            return PressOutcome.Refuse($"{(trusted ? "Trusted" : "Not trusted")} for now: the answer for {n.ProjectName} could not be saved to disk yet. "
+                + "BeagleTerm keeps trying. If its session server restarts first, you are asked again.");
         return PressOutcome.Done(!trusted ? $"Not trusted: {n.ProjectName}. This is saved, and its config stays ignored until its files change."
             : recognizes ? $"Trusted: {n.ProjectName}. This is saved, and its results now show in Checks."
             : $"Trusted: {n.ProjectName}. This is saved.");

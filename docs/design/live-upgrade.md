@@ -486,6 +486,22 @@ the connect of `msg.registerInbox` 5 s).
 The order of the calls is a checked model, [handover-requests-race](../states/handover-requests-race.md). `server.log` has
 how long the terminals were paused and how many requests were held.
 
+### Choices that are not on disk yet
+
+What the user chooses (which projects are trusted, an agent's permission level, what a project does with messages that look like separate
+work, the fleet's machines, a task's worktree) applies at once and is written to a small file (`ChoiceFile`). When that fails, because
+another program holds the file or the disk is full, `UnsavedChoices` writes it again after 2 seconds, then after twice that each time, up
+to a minute. From the second failure the window says which choice is not saved and why, until it is.
+
+- An upgrade waits while a choice is not saved, but for ten minutes at most: a file that can never be written must not keep an old
+  daemon on. After that the choice may be lost, and the next daemon says so.
+- From the hand-over on, and once another daemon has its place, a daemon writes none of these files: a late try would put its old
+  choices over newer ones. If the upgrade fails, it writes what is behind.
+- A daemon killed within the first 2 seconds after a failed write loses the choice without a word.
+- A remembered answer for reviews (`ReviewRuleStore`) is not kept this way: it is refused on the spot when it cannot be saved.
+
+Model: [choices-saved-later](../states/choices-saved-later.md).
+
 ## 6. Failure: never lose a process silently
 
 | Where it fails | What happens |

@@ -162,7 +162,7 @@ the mark goes, and a later silence is a new one. `BEAGLE_FLEET_OVERUSE=off` swit
 
 A lease is `{id, target, resource, kind, state: held|queued, reason, holder: {host, processId, name},
 requestedAt, grantedAt, expiresAt, position, mine, measured, quietSince}`. Errors carry `data.reason`: `bad-request`,
-`no-identity`, `unknown`, `busy`, `not-found`, `not-yours`, `in-use`, `invalid`, `not-saved`,
+`no-identity`, `unknown`, `busy`, `not-found`, `not-yours`, `in-use`, `invalid`,
 `no-window`, `timeout`, `window-gone`, `unreachable`, `failed`.
 
 Events (`fleet.queued`, `fleet.leased`, `fleet.released`, `fleet.activity`) are in [events.md](events.md).
