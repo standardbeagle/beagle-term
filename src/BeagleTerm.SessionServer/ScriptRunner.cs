@@ -23,6 +23,10 @@ internal static class ScriptRunner
 
         using var host = new PowerShellHost("script-runner");
 
+        // Under a script policy PowerShell judges the file itself: a refused one doesn't run, an approved one isn't limited.
+        if (host.LanguageLimit is not null && Path.GetExtension(scriptPath).Equals(".ps1", StringComparison.OrdinalIgnoreCase))
+            scriptContent = $"& '{Path.GetFullPath(scriptPath).Replace("'", "''")}'";
+
         // Set location to the script's directory so relative paths work
         var scriptDir = Path.GetDirectoryName(Path.GetFullPath(scriptPath));
         if (!string.IsNullOrEmpty(scriptDir))

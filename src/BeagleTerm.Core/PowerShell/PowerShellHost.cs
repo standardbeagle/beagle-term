@@ -302,8 +302,10 @@ public sealed class PowerShellHost : IDisposable
         // Inject job manager and define job functions if provided
         if (jobManager != null)
         {
-            // In limited mode PowerShell's own job commands, which these stand in for, stay.
+            // In limited mode PowerShell's own job commands, which these stand in for, stay: but for Start-Job, which needs
+            // a pwsh beside the engine, and there is none in an app that hosts it.
             if (LanguageLimit is null) InjectFunctions("__BeagleJobManager", jobManager, "JobFunctions.ps1", "job");
+            else Refuse(["Start-Job"]);
         }
 
         // Inject caller-provided services and their PS functions
@@ -312,7 +314,7 @@ public sealed class PowerShellHost : IDisposable
             if (LanguageLimit is null)
                 foreach (var svc in services)
                     InjectFunctions(svc.VariableName, svc.Service, svc.ScriptFile, svc.Category);
-            else RefuseFunctions(services.Select(s => s.ScriptFile));
+            else Refuse(services.Where(s => s.ScriptFile != SmartCdScript).SelectMany(s => CommandNames(LoadEmbeddedScript(s.ScriptFile))));
         }
 
         // Import the PsBash runtime module so transpiled commands can call
@@ -786,6 +788,8 @@ public sealed class PowerShellHost : IDisposable
     {
         // ps-bash's Invoke-Bash* functions exist only in a local runspace.
         if (_remoteRunspace) return null;
+        // Refused rather than run as PowerShell, which could read the same line as something else.
+        if (LanguageLimit is not null) return TranspileBashStatic(command) is null ? null : $"throw '{BashInLimitedMode}'";
         if (!_psBashModuleLoaded)
         {
             if (_psBashLoadError != null)
@@ -795,6 +799,10 @@ public sealed class PowerShellHost : IDisposable
 
         return TranspileBashStatic(command);
     }
+
+    internal const string BashInLimitedMode =
+        "This is a bash command. BeagleTerm runs those with full PowerShell, and this session runs in the limited mode (Constrained Language Mode). " +
+        "Use a PowerShell command or a program instead.";
 
     /// <summary>
     /// Pure transpilation without runtime module check. Used by callers that
@@ -1386,29 +1394,34 @@ public sealed class PowerShellHost : IDisposable
     private const string SmartCdScript = "SmartCdFunctions.ps1";
 
     /// <summary>
-    /// In limited mode BeagleTerm's functions are not defined, and neither are the objects they work with. Their names answer
-    /// with the reason, instead of "not recognized".
+    /// In limited mode BeagleTerm's functions are not defined, and neither are the objects they work with. Their
+    /// <paramref name="names"/> (ours, never a user's text) answer with the reason, instead of "not recognized".
     /// </summary>
-    private void RefuseFunctions(IEnumerable<string> scriptFiles)
+    internal void Refuse(IEnumerable<string> names)
     {
         var why = "'" + LanguageLimit!.Replace("'", "''") + "'";
-        var script = new System.Text.StringBuilder();
-        foreach (var file in scriptFiles.Where(f => f != SmartCdScript))
-            foreach (var name in FunctionNames(LoadEmbeddedScript(file)))
-                script.Append("function global:").Append(name).Append(" { throw ").Append(why).Append(" }\n");
+        var script = string.Concat(names.Select(name => $"function global:{name} {{ throw {why} }}\n"));
         if (script.Length == 0) return;
 
         using var ps = System.Management.Automation.PowerShell.Create();
         ps.Runspace = _runspace;
-        ps.AddScript(script.ToString());
+        ps.AddScript(script);
         ps.Invoke();
         foreach (var error in ps.Streams.Error) Console.Error.WriteLine($"[limited mode] {error}");
     }
 
-    internal static IEnumerable<string> FunctionNames(string script) =>
-        System.Management.Automation.Language.Parser.ParseInput(script, out _, out _)
-            .FindAll(static a => a is System.Management.Automation.Language.FunctionDefinitionAst, searchNestedScriptBlocks: false)
-            .Select(static a => ((System.Management.Automation.Language.FunctionDefinitionAst)a).Name);
+    /// <summary>The functions and aliases that one of our scripts defines.</summary>
+    internal static IEnumerable<string> CommandNames(string script)
+    {
+        foreach (var part in System.Management.Automation.Language.Parser.ParseInput(script, out _, out _).FindAll(static _ => true, searchNestedScriptBlocks: false))
+        {
+            if (part is System.Management.Automation.Language.FunctionDefinitionAst function) yield return function.Name;
+            // Set-Alias -Name x -Value y
+            if (part is System.Management.Automation.Language.CommandAst { CommandElements: [_, System.Management.Automation.Language.CommandParameterAst { ParameterName: "Name" },
+                    System.Management.Automation.Language.StringConstantExpressionAst alias, ..] } command && command.GetCommandName() == "Set-Alias")
+                yield return alias.Value;
+        }
+    }
 
     private static string LoadEmbeddedScript(string scriptFileName)
     {

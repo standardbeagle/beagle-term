@@ -139,6 +139,10 @@ public sealed class Session : IDisposable
     public string Name => _host.Name;
     public bool PsBashModuleLoaded => _host.PsBashModuleLoaded;
     public string? PsBashLoadError => _host.PsBashLoadError;
+    /// <inheritdoc cref="PowerShellHost.LanguageLimit"/>
+    public string? LanguageLimit => _host.LanguageLimit;
+    /// <inheritdoc cref="PowerShellHost.Refuse"/>
+    internal void Refuse(params string[] names) => _host.Refuse(names);
 
     public Session(string? name = null, BeagleJobManager? jobManager = null, string? historyFilePath = null)
     {

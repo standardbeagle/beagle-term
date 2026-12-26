@@ -80,8 +80,8 @@ public sealed class PolicyRunspaceTests : IDisposable
         Assert.Equal(["ConstrainedLanguage"], _output);
         Assert.True(await RunAsync(host, "Get-ChildItem -LiteralPath $HOME | Out-Null; 1..3 | ForEach-Object { $_ * 2 } | Measure-Object -Sum | Select-Object -ExpandProperty Sum"),
             string.Join("; ", _errors));
-        // PowerShell's own cd and jobs, not ours.
-        Assert.True(await RunAsync(host, "cd $HOME; (Get-Command Start-Job).CommandType"), string.Join("; ", _errors));
+        // PowerShell's own cd and job commands, not ours.
+        Assert.True(await RunAsync(host, "cd $HOME; Get-Job"), string.Join("; ", _errors));
         Assert.NotEmpty(SessionCommandAliasesOf(host));
     }
 
@@ -110,11 +110,17 @@ public sealed class PolicyRunspaceTests : IDisposable
         using var host = new PowerShellHost("limited", noPsBashProfile: true, services: BeagleServices.Registrations);
 
         Assert.Equal(host.LanguageLimit, host.PsBashLoadError);
-        Assert.Null(host.TryTranspileBash("grep a b.txt | head -1"));
+        // Bash is refused, not run as PowerShell; a line that is the same in both runs.
+        Assert.False(await RunAsync(host, host.TryTranspileBash("grep a b.txt | head -1")!));
+        Assert.Contains("This is a bash command", string.Join(" ", _errors));
+        Assert.Null(host.TryTranspileBash("git status"));
         foreach (var service in BeagleServices.Registrations) Assert.Null(host.GetVariable(service.VariableName));
 
-        Assert.False(await RunAsync(host, "Get-GitStatus"));
-        Assert.Contains("follow this computer's script policy", string.Join(" ", _errors));
+        foreach (var name in new[] { "Get-GitStatus", "csearch x", "du+" })
+        {
+            Assert.False(await RunAsync(host, name));
+            Assert.Contains("follow this computer's script policy", string.Join(" ", _errors));
+        }
     }
 
     [Fact]
@@ -126,6 +132,21 @@ public sealed class PolicyRunspaceTests : IDisposable
         host.SayLimitOnce(said.Add);
         host.SayLimitOnce(said.Add);
         Assert.Equal((OutputStream.Warning, host.LanguageLimit), (Assert.Single(said).Stream, said[0].Content));
+    }
+
+    [Fact]
+    public async Task StartJob_AndTheRunnersScriptFile_FollowThePolicy()
+    {
+        Policy(SystemEnforcementMode.Enforce);
+        using var manager = new BeagleJobManager();
+        using var host = new PowerShellHost("limited", jobManager: manager, noPsBashProfile: true);
+        Assert.False(await RunAsync(host, "Start-Job { 1 }"));
+        Assert.Contains("follow this computer's script policy", string.Join(" ", _errors));
+
+        var file = Path.Combine(Path.GetTempPath(), $"it's {Guid.NewGuid():N}.ps1");
+        File.WriteAllText(file, "[System.IO.Path]::GetTempPath()");
+        try { Assert.Equal(1, await BeagleTerm.SessionServer.ScriptRunner.RunAsync(file, jsonOutput: true)); }
+        finally { File.Delete(file); }
     }
 
     [Fact]

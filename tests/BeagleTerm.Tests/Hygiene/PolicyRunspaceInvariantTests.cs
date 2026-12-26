@@ -6,6 +6,7 @@ namespace BeagleTerm.Tests.Hygiene;
 /// <summary>
 /// Every PowerShell runspace of ours is opened by <c>PolicyRunspace</c>, which makes it follow the computer's script policy.
 /// The one other is a session on another computer, whose own PowerShell applies its own policy.
+/// (<c>PowerShell.Create()</c> without a runspace, which would open one, is <see cref="DefaultSessionStateInvariantTests"/>.)
 /// </summary>
 public class PolicyRunspaceInvariantTests
 {
@@ -19,6 +20,8 @@ public class PolicyRunspaceInvariantTests
         @"\bRunspaceFactory\b" +
         @"|\bPowerShell\s*\.\s*Create\s*\(\s*[^)\s]" +
         @"|\bRunspacePool\s*\.\s*Open|\bPowerShellProcessInstance\b" +
+        // What is put into a session state runs in full language, whatever the session's own mode.
+        @"|\bSessionState(?:Function|Script)Entry\b|\.\s*StartupScripts\b|\.\s*ImportPSModule" +
         // Nobody else sets a session's mode.
         @"|\bLanguageMode\s*=[^=>]",
         RegexOptions.CultureInvariant);
@@ -41,6 +44,9 @@ public class PolicyRunspaceInvariantTests
     [InlineData("using var ps = PowerShell.Create(iss);", true)]
     [InlineData("runspace.SessionStateProxy.LanguageMode = PSLanguageMode.FullLanguage;", true)]
     [InlineData("iss.LanguageMode = mode;", true)]
+    [InlineData("iss.Commands.Add(new SessionStateFunctionEntry(name, body));", true)]
+    [InlineData("iss.StartupScripts.Add(path);", true)]
+    [InlineData("iss.ImportPSModule(path);", true)]
     [InlineData("if (state.LanguageMode == PSLanguageMode.FullLanguage) return;", false)]
     [InlineData("using var ps = PowerShell.Create(); ps.Runspace = runspace;", false)]
     [InlineData("using var r = PolicyRunspace.Open(iss);", false)]

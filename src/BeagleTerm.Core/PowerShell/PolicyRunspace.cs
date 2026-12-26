@@ -57,7 +57,10 @@ internal static class PolicyRunspace
         return runspace;
     }
 
-    /// <summary>The computer's answer. One that Windows does not give counts as an enforced policy.</summary>
+    /// <summary>
+    /// The computer's answer. One that Windows does not give counts as an enforced policy. (PowerShell asks as well when it
+    /// builds a session state: when that already fails, no session opens at all.)
+    /// </summary>
     internal static Answer Ask()
     {
         var own = OperatingSystem.IsWindows() ? Ask(SystemPolicy.GetSystemLockdownPolicy) : default;
