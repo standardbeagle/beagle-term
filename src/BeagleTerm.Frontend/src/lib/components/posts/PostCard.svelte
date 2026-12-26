@@ -18,6 +18,7 @@
    * The body is drawn by RichBody, the one body renderer for notices and questions (markdown, diagrams,
    * charts, trees and math, sanitized).
    */
+  import { onDestroy } from 'svelte';
   import When from '$lib/components/When.svelte';
   import { posts, inQueue, putsQuestion, type Post } from '$lib/stores/posts.svelte';
   import { cardDrafts, draftKeyOf } from '$lib/stores/post-drafts';
@@ -34,6 +35,7 @@
   import { saveToComputer } from '$lib/utils/save-local';
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import { noticeHeadline, noticeStateWord, pressNoticeAction, type NoticeViewerHost } from '$lib/utils/notice-acts';
+  import { sayLater } from '$lib/utils/say-later';
   import { acceptedWord, answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, textOf, unsentWord } from '$lib/utils/post-answer';
   import ChoiceKind from '$lib/components/surfaces/interview/kinds/ChoiceKind.svelte';
   import type { Draft } from '$lib/components/surfaces/interview/interview-model';
@@ -59,8 +61,8 @@
     overlays?: NoticeViewerHost & Partial<EditRoundHost>;
     /** Reports a refusal (null clears it). */
     onError?: (message: string | null) => void;
-    /** Called after a dismissal went through. */
-    onDismissed?: () => void;
+    /** Called after a dismissal went through, with the post that was dismissed: the holder may show another by then. */
+    onDismissed?: (dismissed: Post) => void;
     /** False where the holder draws its own Dismiss. */
     showDismiss?: boolean;
     /**
@@ -76,7 +78,22 @@
 
   /** What a press could not do, said here when whoever shows the card does not say it (the carousel). */
   let refusal = $state<string | null>(null);
-  const onError = (message: string | null) => (tell ? tell(message) : (refusal = message));
+  /**
+   * A card is one post for its whole life (its holders key it), so what comes back after it left is about a post no longer
+   * on screen: not for the holder to show on the one that is.
+   */
+  let gone = false;
+  let name = '';
+  $effect(() => {
+    name = noticeHeadline(post);
+  });
+  onDestroy(() => { gone = true; });
+  function onError(message: string | null) {
+    if (gone) {
+      if (message) void sayLater(name, message);
+    } else if (tell) tell(message);
+    else refusal = message;
+  }
 
   const open = $derived(live && inQueue(post));
   /** The live surface this post is, when its emitter still shows it: drawn here, answered here. */
@@ -201,7 +218,7 @@
     try {
       const refused = await pressNoticeAction(post, actionId, effect, overlays);
       if (!refused) return;
-      if (on === cardOf(post)) {
+      if (gone || on === cardOf(post)) {
         refusedAt = on;
         onError(refused);
       }
@@ -214,9 +231,10 @@
   }
 
   async function dismiss() {
-    const refused = await posts.dismiss([post]);
+    const dismissed = post;
+    const refused = await posts.dismiss([dismissed]);
     onError(refused);
-    if (!refused) onDismissed();
+    if (!refused) onDismissed(dismissed);
   }
 
   function snooze(until: number | null) {

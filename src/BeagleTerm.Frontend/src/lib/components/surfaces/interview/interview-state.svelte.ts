@@ -28,6 +28,16 @@ export interface InterviewSession {
   summaryNote: string;
   /** The round's last field: what the user has to say beyond its questions. */
   roundNote: string;
+  /**
+   * An answer of this interview is on its way, its drawing or recording first when `uploading`. Kept here and not by the
+   * component: the panel moves on meanwhile, and the interview opened again must still wait for it.
+   */
+  sending: boolean;
+  uploading: boolean;
+  /** What was refused, and the questions that were up when it was said (`about`): it goes with them. */
+  refused: { about: string; text: string } | null;
+  /** The questions up now, as `aboutOf` names them. */
+  about: string;
 }
 
 /** A window open for days meets many interviews; it remembers the drafts of the most recent few. */
@@ -39,6 +49,11 @@ function roundIdentityOf(data: InterviewData): string {
 
 function contentOf(data: InterviewData): string {
   return JSON.stringify([data.intro ?? null, data.questions.map((q) => [q.id, q.title])]);
+}
+
+/** The questions that are up, as far as a refusal is about them. */
+export function aboutOf(key: string, data: InterviewData): string {
+  return JSON.stringify([key, data.status, data.round, data.title, data.questions.map((q) => [q.id, q.title])]);
 }
 
 function createInterviewState() {
@@ -54,7 +69,7 @@ function createInterviewState() {
       if (!sessions[key]) {
         sessions[key] = {
           round: -1, drafts: {}, timing: newTiming(now), sentRound: 0, summary: {}, summaryNote: '', roundNote: '',
-          roundIdentity: '', content: ''
+          roundIdentity: '', content: '', sending: false, uploading: false, refused: null, about: ''
         };
         recent = [...recent.filter((k) => k !== key), key];
         while (recent.length > MAX_SESSIONS) delete sessions[recent.shift()!];
@@ -62,6 +77,7 @@ function createInterviewState() {
       const s = sessions[key];
       const identity = roundIdentityOf(data);
       const content = contentOf(data);
+      s.about = aboutOf(key, data);
       if (s.round !== data.round || s.roundIdentity !== identity) {
         s.round = data.round;
         s.roundIdentity = identity;

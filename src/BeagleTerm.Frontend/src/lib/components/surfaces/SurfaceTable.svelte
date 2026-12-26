@@ -7,6 +7,7 @@
    * still waits is the daemon's word, never this window's. One tick is in the tab order and the arrows move it, so the
    * button is one Tab away from any row.
    */
+  import { sayLater } from '$lib/utils/say-later';
   import { PROMPT_CARRIER, surfaces, type Surface } from '$lib/stores/surfaces.svelte';
   import { tableTicks } from '$lib/stores/table-ticks.svelte';
   import { nextSort, readRows, sortRows, type TableRow, type TableSort } from './surface-table';
@@ -86,8 +87,10 @@
     if (!waiting || busy || chosen.length === 0) return;
     busy = true;
     const asked = pickId;
+    const name = surface.title || surface.id;
     const said = await surfaces.usePick(surface, chosen);
-    if (pickId === asked) error = said;
+    if (said && !body?.isConnected) void sayLater(name, said);
+    else if (pickId === asked) error = said;
     busy = false;
   }
 
