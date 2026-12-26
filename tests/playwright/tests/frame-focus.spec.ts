@@ -308,8 +308,16 @@ test.describe('a page and the keyboard', () => {
       expect(got + leaked).toBeGreaterThanOrEqual(57);
       const [heardThen, gotThen] = [(await inner.locator('#heard').textContent())!.length, inTerminal().length];
       await page.keyboard.type('y'.repeat(30), { delay: 50 });
-      await expect.poll(() => inTerminal().length - gotThen, 'the terminal lost what was typed').toBe(30);
-      expect((await inner.locator('#heard').textContent())!.length - heardThen, 'the page heard keys meant for the terminal').toBe(0);
+      await page.waitForTimeout(500);
+      // The page still asks for the focus every 300 ms. The documented limit (docs/features/surfaces.md): a frame inside the page can
+      // hear a key pressed in that instant. So such a key counts, but it is one or two, and none is lost or arrives twice.
+      const leakedThen = async () => (await inner.locator('#heard').textContent())!.length - heardThen;
+      const split = async () => {
+        const [terminalGot, frameHeard] = [inTerminal().length - gotThen, await leakedThen()];
+        return `terminal ${terminalGot} + frame ${frameHeard} = ${terminalGot + frameHeard}`;
+      };
+      await expect.poll(split, 'a key was lost, or arrived twice').toMatch(/ = 30$/);
+      expect(await leakedThen(), `the page went on hearing keys meant for the terminal: ${await split()}`).toBeLessThanOrEqual(3);
     } finally {
       await closeAllSessions().catch(() => {});
     }
