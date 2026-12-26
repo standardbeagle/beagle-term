@@ -175,8 +175,9 @@ keep running across disconnects.
 **Use plain SSH** sends nothing. Your `ssh` command opens the host's login shell in a tab. The shell ends on disconnect.
 The card stays so you can install later.
 
-**Switch to plain SSH** stops the transfer and does the same. For automated tests, `BEAGLE_AUTO_REPLACE_SERVER=1` sends
-the helper without asking.
+**Switch to plain SSH** stops the transfer and does the same. The button disappears when the transfer finishes because
+BeagleTerm then installs and starts the helper. For automated tests, `BEAGLE_AUTO_REPLACE_SERVER=1` sends the helper
+without asking.
 
 The rule is `RemoteConnectionBase.RequireInstallAllowedAsync`; the state model is [first-install](../states/first-install.md).
 
