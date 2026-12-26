@@ -2309,6 +2309,24 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>What the spawner added to a chat's environment, so it can be started again the same way. Never logged.</summary>
     internal IReadOnlyDictionary<string, string>? LaunchEnv { get; set; }
 
+    private Action? _whenEnded;
+
+    /// <summary>
+    /// Calls <paramref name="ended"/> once, when the program has ended and its exit is reported, or now when that has already
+    /// come (a program may end before whoever started it gets to ask). Not for a process this daemon only lets go of
+    /// (<see cref="Dispose"/>): it stops, its program did not come to an end.
+    /// </summary>
+    internal void WhenEnded(Action ended)
+    {
+        Interlocked.Exchange(ref _whenEnded, ended);
+        if (Volatile.Read(ref _exitReported) == 1) TellEnded();
+    }
+
+    private void TellEnded()
+    {
+        if (Interlocked.Exchange(ref _whenEnded, null) is { } ended && Volatile.Read(ref _disposed) == 0) ended();
+    }
+
     /// <summary>Connects a reader to every chunk this process's ring stores (post-redaction). One at a time.</summary>
     internal void ObserveOutput(PtyOutputPump.StoredChunkSink sink) => _pump.Observed = sink;
 
@@ -4129,7 +4147,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             // Set only after the callback: ExitReported gates the index prune, and a prune
             // landing between the claim and the callback would drop the owner it notifies.
             Interlocked.Exchange(ref _exitReportedAt, DateTime.UtcNow.Ticks);
-            Volatile.Write(ref _exitReported, 1);
+            Interlocked.Exchange(ref _exitReported, 1); // a full fence: WhenEnded writes its callback, then reads this
+            TellEnded();
             _exitSettled.TrySetResult();
         }
     }

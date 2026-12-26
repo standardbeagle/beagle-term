@@ -1,0 +1,73 @@
+// The end of a connection on the session server's local socket (LocalSocketStream, MissedEndReader): one side leaves while the
+// other reads. On Windows a read that is posted at that moment can miss the end: it stays pending for good, though a new
+// read would report it at once. While a read waits, its reader looks whether the end is there; if so it cancels the read and
+// reads again. The place is what the server holds for a program (client-places.kdl): it goes back when the end is read.
+//
+// Safety: a read is given up only when the end is there, so a connection that is merely silent keeps its read
+// (`a-silent-connection-is-left-alone`), and the place goes back only with the end (`a-place-goes-back-with-the-end`).
+// Progress: a missed end is no resting state, so the check fails when nothing leads out of it.
+//
+// Without the look (variant `unprotected`) statewalk check finds that the reader waits for ever and the place stays taken.
+//
+// Not here: bytes that arrive together with the look. The read that took them returns them (LocalSocketEndTests). The look can
+// then take the socket for ended although the other side is there: one read is started again, and no byte is lost.
+//
+// Checked only: LocalSocketEndTests plays the missed end with a fake clock, and leaves real sockets at the moment of the read.
+model "local-socket-end"
+
+actor "peer" role="peer"
+actor "reader" role="reader"
+
+machine "Peer" {
+    state "There" initial=#true terminal=#true observe="the program is connected"
+    state "Left" terminal=#true observe="the program has closed its connection"
+    instance "peer"
+}
+
+machine "Read" {
+    state "Waiting" initial=#true terminal=#true observe="a read is pending" description="Resting only while the other side is there."
+    state "EndOnItsWay" observe="a read is pending; the other side has just left"
+    state "Missed" observe="a read is pending; the socket is readable with nothing to read" description="Windows: this read never returns."
+    state "GivenUp" observe="the read was cancelled; the next one is about to start"
+    state "Ended" terminal=#true observe="the read returned 0"
+    instance "read"
+
+    action "leave" environment=#true description="the other side closes, in whatever way" {
+        move from="Waiting" to="EndOnItsWay"
+        roles "peer"
+        effect instance="peer" from="There" to="Left"
+    }
+    action "end-arrives" environment=#true {
+        move from="EndOnItsWay" to="Ended"
+        roles "reader"
+        effect instance="place" from="Taken" to="Free"
+    }
+    action "end-is-missed" environment=#true description="the read was posted at the moment of the end" {
+        move from="EndOnItsWay" to="Missed"
+        roles "reader"
+    }
+    action "look" description="after 200 ms, a second, then every five seconds: the end is there, so the read is cancelled" {
+        move from="Missed" to="GivenUp"
+        roles "reader"
+        requires "peer is Left"
+    }
+    action "read-again" description="a read that starts after the end reports it" {
+        move from="GivenUp" to="Ended"
+        roles "reader"
+        effect instance="place" from="Taken" to="Free"
+    }
+}
+
+machine "Place" {
+    state "Taken" initial=#true terminal=#true observe="health: places.calls counts it"
+    state "Free" terminal=#true observe="health: places.calls does not count it"
+    instance "place"
+}
+
+invariant "a-silent-connection-is-left-alone" "not (read is GivenUp and peer is There)"
+invariant "a-place-goes-back-with-the-end" "not (place is Free and not (read is Ended))"
+invariant "who-has-ended-holds-no-place" "not (place is Taken and read is Ended)"
+
+variant "unprotected" expect="deadlock" description="nobody looks, so a read that missed the end waits for ever" {
+    remove "Read.look"
+}

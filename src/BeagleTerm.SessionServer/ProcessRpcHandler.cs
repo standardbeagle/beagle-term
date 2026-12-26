@@ -325,6 +325,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         });
     }
 
+    /// <summary>What to tell when a terminal has ended, when the person started it (FirstTaskRpcHandler.WatchFor); set by the server.</summary>
+    internal Func<ServerClient, JsonRpcRequest, Action?>? PersonsTask { get; set; }
+
     /// <summary>A process of this daemon's is in the index, live: spawned, or taken over from another daemon.</summary>
     internal Action<string>? Indexed { get; set; }
 
@@ -767,6 +770,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 title: Title(request) ?? templated?.TitleFor(pane) ?? (admission.Wrapped ? ActivityClassifier.ProgramName(command) : null), cwd: cwd);
             managed.LaunchCwd = cwd;
             if (!usePty) managed.LaunchEnv = extraEnv;
+            if (PersonsTask?.Invoke(client, request) is { } done) managed.WhenEnded(done);
             managed.RunOnce = request.GetParam("once") is { ValueKind: JsonValueKind.True };
             managed.Rerun = request.GetParam("rerun") is { ValueKind: JsonValueKind.True };
             managed.EndsWithParent = endWithParent;

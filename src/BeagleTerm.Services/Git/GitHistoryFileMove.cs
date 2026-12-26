@@ -155,6 +155,12 @@ public sealed class GitHistoryFileMove : GitServiceBase
         return alone is null ? HistoryApplyRefusal.ApplyRunning : File.Exists(at.PlanPath) ? HistoryApplyRefusal.Unfinished : null;
     }
 
+    /// <summary>
+    /// The moves that cannot lose a file (<see cref="Native"/>) are Linux's. Elsewhere this refuses before it changes
+    /// anything, whatever its callers have switched on.
+    /// </summary>
+    private static bool CanMoveHere => OperatingSystem.IsLinux();
+
     /// <summary>Copies that belong to this Apply's restore point were put away.</summary>
     internal static bool HasKept(string commonGitDir, string id) => Directory.Exists(KeptIn(commonGitDir, id));
 
@@ -169,6 +175,7 @@ public sealed class GitHistoryFileMove : GitServiceBase
     internal async Task<HistoryFileResult> MoveAsync(
         string cwd, string id, string branch, string from, string to, Func<string, Task<bool>> save, Func<string, Task<bool>> move)
     {
+        if (!CanMoveHere) return new(HistoryApplyRefusal.CannotDoFiles);
         Place? at;
         try
         {
@@ -268,6 +275,8 @@ public sealed class GitHistoryFileMove : GitServiceBase
         {
             if (await PlaceOf(cwd, ct).ConfigureAwait(false) is not { } here) return new(HistoryRecovery.Nothing);
             if (!Directory.Exists(here.Work) && !OurIndexLocks(here).Any()) return new(HistoryRecovery.Nothing);
+            // Left by a Linux host that shares this folder, and only that one can finish it.
+            if (!CanMoveHere) return new(HistoryRecovery.Busy);
             using var alone = TakeLock(here);
             if (alone is null) return new(HistoryRecovery.Busy);
             // Not stopped halfway from here on.
