@@ -28,7 +28,7 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
   'session:rename', 'history:add',
   'attention:request', 'attention:clear',
   'notification:dismiss', 'notification:dismissAll',
-  'post:read', 'post:dismiss',
+  'post:read', 'post:dismiss', 'post:snooze',
   'telemetry:note', 'diag:clientError', 'diag:inputLatency', 'motion:input', 'formats:report',
 
   // What a terminal on screen is: its size, whether it is in front, what it has taken in.

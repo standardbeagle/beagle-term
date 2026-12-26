@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -24,7 +25,7 @@ namespace BeagleTerm.SessionServer.Posts;
 /// hears <c>post.changed {post}</c> / <c>post.removed {ids, reason}</c>. <c>notice.list</c> is the same list as an
 /// older window knows it — posts that did not come from a surface, in the queue — with <c>notice.changed</c> /
 /// <c>notice.removed</c>.</item>
-/// <item><c>post.read</c>, <c>post.dismiss</c>, <c>post.action</c>, <c>post.answer</c> (and their <c>notice.*</c>
+/// <item><c>post.read</c>, <c>post.snooze</c>, <c>post.dismiss</c>, <c>post.action</c>, <c>post.answer</c> (and their <c>notice.*</c>
 /// names) — the user's, so a window's only. Every answer goes through <see cref="AnswerDelivery"/>.</item>
 /// <item><c>post.withdraw</c>, <c>post.wait</c> (<c>notice.withdraw</c>, <c>notice.waitAction</c>) — the poster's,
 /// on its own posts only. A wait returns a press, or the answer.</item>
@@ -153,7 +154,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         UseDelivery(delivery ?? new AnswerDelivery(new Surfaces.SurfaceStore(), store));
         foreach (var (name, handler) in new (string, Func<ServerClient, JsonRpcRequest, CancellationToken, Task>)[]
         {
-            ("post", HandlePost), ("list", HandleList), ("get", HandleGet), ("read", ActingOn(HandleRead)), ("dismiss", ActingOn(HandleDismiss)),
+            ("post", HandlePost), ("list", HandleList), ("get", HandleGet), ("read", ActingOn(HandleRead)), ("snooze", ActingOn(HandleSnooze)), ("dismiss", ActingOn(HandleDismiss)),
             ("action", ActingOn(HandleAction)), ("answer", ActingOn(HandleAnswer)), ("withdraw", HandleWithdraw),
         })
         {
@@ -682,6 +683,31 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         await client.ReplyAsync(request, new { read = changed.Count }, ct);
     }
 
+    /// <summary>
+    /// <c>post.snooze {ids, until}</c>: the user puts posts off until a moment (ISO 8601 with its offset), or with no <c>until</c>
+    /// takes that back. The window sends the moment: what "tomorrow morning" is depends on where the user is.
+    /// </summary>
+    private async Task HandleSnooze(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || !await WindowOnlyAsync(client, request, ct)) return;
+        if (IdsOf(request) is not { Count: > 0 } ids) { await BadAsync(client, request, "ids is required", ct); return; }
+        DateTime? until = null;
+        if (request.GetStringParam("until") is { } said)
+        {
+            if (!DateTimeOffset.TryParse(said, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at))
+            {
+                await BadAsync(client, request, "until is not a time", ct);
+                return;
+            }
+            until = at.UtcDateTime;
+            var now = Store.UtcNow;
+            if (until <= now) { await RefuseAsync(client, request, "That time has passed. Pick a later one", new { reason = "past" }, ct); return; }
+            if (until > now + PostStore.MaxSnooze) { await RefuseAsync(client, request, "Pick a time within a year", new { reason = "too-far" }, ct); return; }
+        }
+        var changed = Store.Snooze(ids, until);
+        await client.ReplyAsync(request, new { snoozed = changed.Count }, ct);
+    }
+
     private async Task HandleDismiss(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification || !await WindowOnlyAsync(client, request, ct)) return;
@@ -920,7 +946,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
                 Leave();
                 if (EndedMeanwhile() is not { } late)
                 {
-                    await client.ReplyAsync(request, new { timedOut = true }, ct);
+                    // Still waiting on the user, who may have put it off: the poster can say so, or go on with something else until then.
+                    await client.ReplyAsync(request, new { timedOut = true, snoozedUntil = Store.Get(id) is { } open ? Store.SnoozedUntil(open) : null }, ct);
                     return;
                 }
                 end = late;

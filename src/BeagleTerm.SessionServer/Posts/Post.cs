@@ -160,6 +160,12 @@ internal sealed record Post(
     public DateTime? ClearedAt { get; init; }
 
     /// <summary>
+    /// Until when the user put it off (<c>post.snooze</c>): off every list and count of what needs them, and back by itself then
+    /// (<see cref="PostStore.WakeDue"/>). Means nothing on one that is answered, dismissed or cleared: read <see cref="PostStore.Snoozed"/>.
+    /// </summary>
+    public DateTime? SnoozedUntil { get; init; }
+
+    /// <summary>
     /// The client a question was dismissed on (<see cref="ClientKinds"/>). Its own field, because <see cref="Resolved"/> keeps the first
     /// reason: of a question whose terminal had ended first, nothing said that the user took it away, or where.
     /// </summary>
@@ -251,7 +257,7 @@ internal sealed record Post(
 
         string Said(Post p) => JsonSerializer.Serialize(p with
         {
-            Html = null, From = asked.From, ReadAt = null, ClearedAt = null, UpdatedAt = default, PostedAt = null, Pressed = null, Resolved = null,
+            Html = null, From = asked.From, ReadAt = null, ClearedAt = null, SnoozedUntil = null, UpdatedAt = default, PostedAt = null, Pressed = null, Resolved = null,
             DismissedAt = null,
             Terminal = null, Actions = [.. p.Actions.Select(a => a.Effect.StartsWith(TerminalReference.Effect, StringComparison.Ordinal) ? a with { Effect = TerminalReference.Effect } : a)],
             Answer = null, Cwd = null, Repo = null, Routing = null, AskedBefore = null,

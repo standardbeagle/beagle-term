@@ -405,9 +405,9 @@ internal static class DispatchOrdering
         Add(Unordered, "accounts.outlook");
         // notice.* / post.* (one handler): the store locks for itself; a wait holds its reply for a press, so it must not
         // stand in front of anything. No stream.
-        Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.dismiss",
+        Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.snooze", "notice.dismiss",
             "notice.action", "notice.answer", "notice.withdraw", "notice.waitAction", "notice.owner", "notice.takeOver",
-            "post.post", "post.list", "post.get", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw", "post.wait",
+            "post.post", "post.list", "post.get", "post.read", "post.snooze", "post.dismiss", "post.action", "post.answer", "post.withdraw", "post.wait",
             "post.roundDiff");
         Add(Unordered, "msg.directory", "msg.recv", "msg.waiting", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");
         // The cross-host bridge (MessageRpcHandler.Bridge): a relay is one enqueue, a forward result settles a

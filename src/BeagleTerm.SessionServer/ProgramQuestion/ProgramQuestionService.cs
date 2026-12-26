@@ -244,7 +244,7 @@ internal sealed class ProgramQuestionService : IDisposable
         var req = QuestionRound.ParseAsk(p, out var error) ?? throw new PqException(error!);
         var post = Create(conn, owner, PostRound.QuestionKind, req.Title, req.Body, req.Key, req.Thread, req.App, req.Expires,
             req.BindProcess, req.Pid, r => r with { Questions = req.Questions });
-        return req.Wait is { } w ? await WaitAsync(post, w.Seconds, ct) : RoundState.Wire(post);
+        return req.Wait is { } w ? await WaitAsync(post, w.Seconds, ct) : Wire(post);
     }
 
     /// <summary>
@@ -293,13 +293,13 @@ internal sealed class ProgramQuestionService : IDisposable
                     {
                         App = app, ExpiresAt = expiresAt, Bind = bind, Pid = bindProcess ? pid : null, PidStart = pidStart, OfAgent = agent is not null,
                     });
-                    // Other questions than the user saw or put away: they are new to them.
+                    // Other questions than the user saw or put away: they are new to them, unless the user put it off: it stays off until then.
                     var same = old.Title == title && old.Body == body
                         && JsonSerializer.Serialize(round.Questions) == JsonSerializer.Serialize(old.Round!.Questions);
                     return old with
                     {
                         Title = title, Body = body, Thread = thread, Round = round,
-                        ReadAt = same ? old.ReadAt : null, ClearedAt = same ? old.ClearedAt : null,
+                        ReadAt = same || _posts.Store.Snoozed(old) ? old.ReadAt : null, ClearedAt = same ? old.ClearedAt : null,
                     };
                 }) ?? throw new PqException(new PqError(PqError.Unavailable, "The round closed while it was being updated"));
             }
@@ -384,13 +384,15 @@ internal sealed class ProgramQuestionService : IDisposable
             if (RoundState.IsClosed(now) || seconds == 0) return Told(now);
             var wait = seconds is { } s ? tcs.Task.WaitAsync(TimeSpan.FromSeconds(s), _time, ct) : tcs.Task.WaitAsync(ct);
             try { return Told(await wait); }
-            catch (TimeoutException) { return RoundState.Wire(_posts.Store.Get(post.Id) ?? Over(post)); }
+            catch (TimeoutException) { return Wire(_posts.Store.Get(post.Id) ?? Over(post)); }
         }
         finally
         {
             lock (list) list.Remove(tcs);
         }
     }
+
+    private Dictionary<string, object?> Wire(Post p) => RoundState.Wire(p, _posts.Store.SnoozedUntil(p));
 
     /// <summary>A round that is no longer kept, as it is told: closed as it was, else dismissed (the user forgot its project).</summary>
     private Post Over(Post p) => RoundState.IsClosed(p) ? p
@@ -400,7 +402,7 @@ internal sealed class ProgramQuestionService : IDisposable
     private Dictionary<string, object?> Told(Post p)
     {
         if (p.OfAgent && RoundState.IsClosed(p) && p.From.ProcessId is { } owner) _posts.Delivery.Surfaces.Drain(owner, p.AnswerThread);
-        return RoundState.Wire(p);
+        return Wire(p);
     }
 
     private void Wake(Post p)
@@ -415,10 +417,10 @@ internal sealed class ProgramQuestionService : IDisposable
         var reason = QuestionRound.Str(p, "reason");
         if (reason is not null && !QuestionRound.IsLine(reason, QuestionRound.MaxTitleChars))
             throw new PqException(PqError.Bad("reason is one line of at most 200 characters"));
-        if (RoundState.IsClosed(post)) return RoundState.Wire(post);
+        if (RoundState.IsClosed(post)) return Wire(post);
         _posts.Store.Update(post.Id, old => RoundState.IsClosed(old) ? null : old with { Round = old.Round! with { WithdrawReason = reason } });
         _posts.Store.Dismiss([post.Id], null, allow: x => !RoundState.IsClosed(x), reason: "withdrawn");
-        return RoundState.Wire(_posts.Store.Get(post.Id) ?? post);
+        return Wire(_posts.Store.Get(post.Id) ?? post);
     }
 
     private object List(string owner, string[] protocols)
@@ -426,7 +428,7 @@ internal sealed class ProgramQuestionService : IDisposable
         var mine = Owned(owner, protocols);
         var open = mine.Where(x => !RoundState.IsClosed(x));
         var closed = mine.Where(RoundState.IsClosed).TakeLast(MaxClosedListed);
-        return new Dictionary<string, object?> { ["rounds"] = open.Concat(closed).Select(RoundState.Wire).ToArray() };
+        return new Dictionary<string, object?> { ["rounds"] = open.Concat(closed).Select(Wire).ToArray() };
     }
 
     // ---- edit.open / edit.request -----------------------------------------------------------------------
@@ -468,7 +470,7 @@ internal sealed class ProgramQuestionService : IDisposable
         var post = Create(conn, owner, PostRound.EditKind, common.Title!, body, common.Key, common.Thread, common.App, common.Expires,
             common.BindProcess, common.Pid,
             r => r with { Path = opened.ResolvedPath, Line = line, Column = column, Inline = inline, BaseHash = opened.Hash });
-        return wait is { } w ? await WaitAsync(post, w.Seconds, ct) : RoundState.Wire(post);
+        return wait is { } w ? await WaitAsync(post, w.Seconds, ct) : Wire(post);
     }
 
     /// <summary>

@@ -201,7 +201,7 @@ internal sealed partial class ConversationFollow
                 _posts.Update(card.Id, p => p with
                 {
                     Kind = "update", Demand = "outcome", Title = title, Summary = null, Body = Escaped(why), Actions = [], Pressed = null,
-                    Resolved = null, ReadAt = null, ClearedAt = null,
+                    Resolved = null, ReadAt = null, ClearedAt = null, SnoozedUntil = null,
                 });
         }
 

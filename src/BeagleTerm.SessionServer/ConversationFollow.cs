@@ -525,7 +525,7 @@ internal sealed partial class ConversationFollow : IDisposable
         if (shown is not null)
         {
             if (shown.Title != title || shown.Body != body)
-                _posts.Update(shown.Id, p => p with { Title = title, Body = body, Severity = severity, ReadAt = null, ClearedAt = null });
+                _posts.Update(shown.Id, p => p with { Title = title, Body = body, Severity = severity, ReadAt = _posts.Snoozed(p) ? p.ReadAt : null, ClearedAt = null });
         }
         else if (rows.All(r => r.Told != title))
         {

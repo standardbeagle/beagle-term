@@ -154,7 +154,7 @@ func noticeMCPTools() []mcpTool {
 			Name: "notice_wait",
 			Description: "Wait for the user to answer one of your notices (a question) or press one of its actions. " +
 				"Returns {actionId, answer: {choices, labels, text, via}} for an answer, {actionId} for a press, " +
-				"{timedOut: true} when the wait ran out (call it again), or an error when the user dismissed it.",
+				"{timedOut: true} when the wait ran out (call it again; snoozedUntil: the user put it off until then), or an error when the user dismissed it.",
 			InputSchema: schema(map[string]map[string]any{
 				"id":           str("The notice id notice_post returned."),
 				"wait_seconds": num("Wait up to this many seconds (max 600; default 600)."),

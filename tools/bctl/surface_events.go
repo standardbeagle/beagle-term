@@ -58,6 +58,7 @@ func waitSurfaceEvents(c caller, params map[string]any) (*surfaceEvents, error) 
 	var reply struct {
 		Events   []json.RawMessage `json:"events"`
 		NeedsAck bool              `json:"needsAck"`
+		Snoozed  string            `json:"snoozedUntil"`
 	}
 	if json.Unmarshal(raw, &reply) != nil || !reply.NeedsAck {
 		return got, nil
@@ -74,7 +75,11 @@ func waitSurfaceEvents(c caller, params map[string]any) (*surfaceEvents, error) 
 		reply.Events = []json.RawMessage{}
 	}
 	// The acknowledging is bctl's business: what an agent reads stays as it was.
-	got.raw, err = json.Marshal(map[string]any{"events": reply.Events})
+	out := map[string]any{"events": reply.Events}
+	if reply.Snoozed != "" {
+		out["snoozedUntil"] = reply.Snoozed
+	}
+	got.raw, err = json.Marshal(out)
 	return got, err
 }
 

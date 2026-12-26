@@ -273,7 +273,7 @@ example under "Formatting" above).
 A question with previews is always posted as a notice (the protocol round has no previews).
 
 The answer is `{choices, labels, text, via}`. A wait that runs out returns `timedOut`: wait again;
-the answer is kept for you. If the user dismisses the question, the wait says `dismissed`.
+the answer is kept for you. With `snoozedUntil` the user put it off until then: go on with other work, don't ask again. If the user dismisses the question, the wait says `dismissed`.
 If you do not wait, the answer comes to your mailbox, from `user (answer)`, saying what you asked
 and when it was answered - also hours later, and also when the card changed meanwhile: read what it
 says before acting on it.

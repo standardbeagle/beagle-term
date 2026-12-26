@@ -16,7 +16,8 @@ question is answered, dismissed or withdrawn, or when nobody is left to hear an 
 Needs you, in the window's Inbox and on the phone, lists it as long (`PostStore.Cleared`), with one difference: the user may
 take it off with "Mark read" or "Clear", unanswered, and only that takes it off. Opening it used to as well, on every
 device: a question that was looked at and left was on no list, and its agent went on waiting. A question opened before
-that was put right has no such word of the user's in the file (`Post.ClearedAt`), so it is listed again.
+that was put right has no such word of the user's in the file (`Post.ClearedAt`), so it is listed again. The user may also
+put it off until a time ("Snooze"): that is ../snoozed-comes-back.kdl.
 
 Esc and × close the panel and nothing else: what was filled in stays in the window (post-drafts.ts, interview-state) and
 is there when the question is opened again.

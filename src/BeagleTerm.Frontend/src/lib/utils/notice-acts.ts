@@ -77,7 +77,8 @@ export async function pressNoticeAction(n: Notice, actionId: string, effect: str
 }
 
 /** The word a notice's meta line says about its state: `handled` once resolved, `read` once read, else nothing. */
-export function noticeStateWord(n: Pick<Notice, 'readAt' | 'resolved'>): 'handled' | 'read' | null {
+export function noticeStateWord(n: Pick<Notice, 'readAt' | 'resolved'> & { snoozedUntil?: string | null }): 'handled' | 'snoozed' | 'read' | null {
   if (n.resolved) return 'handled';
+  if (n.snoozedUntil) return 'snoozed';
   return n.readAt ? 'read' : null;
 }

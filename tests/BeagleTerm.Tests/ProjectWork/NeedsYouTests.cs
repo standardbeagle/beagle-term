@@ -63,6 +63,16 @@ public sealed class NeedsYouTests
         Assert.Equal(("question", ""), Decide([Note(ask: Choice) with { ReadAt = Now }]));
         // Put away unanswered, it is not raised again, and neither is its terminal's wait for the answer.
         Assert.Equal(("", ""), Decide([Note(ask: Choice) with { ClearedAt = Now }], [At(state: "needs-input")]));
+        // Snoozed is off the user's list the same way, a decision too.
+        var later = Now.AddHours(1);
+        Assert.Equal(("", ""), Decide([Note(ask: Choice) with { ReadAt = Now, SnoozedUntil = later }], [At(state: "needs-input")]));
+        Assert.Equal(("", ""), Decide([Note(kind: "action", title: "Deploy it now?", actions: [Button]) with { ReadAt = Now, SnoozedUntil = later }]));
+        // So is one asked in words, with what its terminal says in its place; a prompt on the screen is another wait.
+        var words = Note(title: "Which branch?") with { ReadAt = Now, SnoozedUntil = later };
+        Assert.Equal(("", ""), Decide([words], [At(state: "idle", said: "Which branch?")]));
+        Assert.Equal(("permission", ""), Decide([words], [At(state: "needs-input", prompt: new PromptView("p", "Do you want to proceed?", [], []))]));
+        // The user putting off a notice that asks them nothing does not take it from the agents.
+        Assert.Equal(("", "notice"), Decide([Note(kind: "action", title: "The nightly crashed", actions: [Button]) with { ReadAt = Now, SnoozedUntil = later }]));
         Assert.Equal(("decision", ""), Decide([Note(kind: "action", title: "Deploy it now?", actions: [Button])]));
         Assert.Equal(("decision", ""), Decide([Note(kind: "action", title: "Deploy", actions: [Button], demand: "decide")]));
         Assert.Equal(("", "notice"), Decide([Note(kind: "action", title: "The nightly crashed", actions: [Button])]));

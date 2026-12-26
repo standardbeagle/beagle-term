@@ -1070,7 +1070,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
         if (wait <= TimeSpan.Zero || (unheard.Count > 0 && !asksAnew))
         {
             var now = ack is null ? await Store.OfferEventsAsync(owner.Id, surfaceId, TimeSpan.Zero, claim: true, ct) : unheard;
-            await GiveAsync(client, request, owner.Id, now, ack is not null, ct);
+            await GiveAsync(client, request, owner.Id, surfaceId, now, ack is not null, ct);
             return;
         }
         if (surfaceId is not null && Store.ClosedAnswered(owner.Id, surfaceId)) { await ClosedItselfAsync(client, request, ct); return; }
@@ -1103,17 +1103,21 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
         {
             if (userWait is not null) owner.Process.EndUserWait(userWait, answered: events.Count > 0, DateTime.UtcNow);
         }
-        await GiveAsync(client, request, owner.Id, events, ack is not null, ct);
+        await GiveAsync(client, request, owner.Id, surfaceId, events, ack is not null, ct);
     }
 
     /// <summary>
     /// Writes a wait's reply. For a client that does not acknowledge, the written reply is the acknowledgement. A reply
     /// nobody reads (the connection is gone) leaves the events for the next wait, and mails them.
     /// </summary>
-    private async Task GiveAsync(ServerClient client, JsonRpcRequest request, string ownerId, IReadOnlyList<SurfaceEvent> events,
+    private async Task GiveAsync(ServerClient client, JsonRpcRequest request, string ownerId, string? surfaceId, IReadOnlyList<SurfaceEvent> events,
         bool acknowledges, CancellationToken ct)
     {
-        var wire = events.Select(EventWire).ToArray();
+        var said = new Dictionary<string, object?> { ["events"] = events.Select(EventWire).ToArray() };
+        // No answer yet, and the user said when they will look at it: the asker can plan by that.
+        if (events.Count == 0 && surfaceId is not null && Delivery.Posts.LastIn(ownerId, surfaceId) is { } post && Delivery.Posts.SnoozedUntil(post) is { } until)
+            said["snoozedUntil"] = until;
+        if (acknowledges) said["needsAck"] = true;
         // Asked before the write: a client that has read its reply may close at once. The wait outlives the connection, and
         // while it is open what the user does is not mailed (AnswerDelivery.Mailed), so a wait nobody reads says so below.
         var live = client.IsLiveHolder;
@@ -1123,8 +1127,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
         var written = false;
         try
         {
-            if (acknowledges) await client.WriteResponseAsync(request.Id, new { events = wire, needsAck = true }, ct);
-            else await client.WriteResponseAsync(request.Id, new { events = wire }, ct);
+            await client.WriteResponseAsync(request.Id, said, ct);
             written = live && !client.IsFaulted;
         }
         finally
