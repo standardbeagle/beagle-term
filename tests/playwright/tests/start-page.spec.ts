@@ -295,6 +295,9 @@ test('"Start an agent" lists the agents that are installed and asks again for a 
   await textarea(page).press('Enter');
   await expect(page.locator(`${active} .inline-pty .xterm`).last()).toContainText('registered=0', { timeout: 60_000 });
 
+  // Inside a terminal the keys are its program's: Go to is opened from a bar.
+  await addDesktop(page);
+  await textarea(page).focus();
   await page.keyboard.press('Control+Alt+G');
   const goto = page.getByRole('dialog', { name: 'Go to terminal' });
   await goto.getByRole('textbox', { name: 'Search terminals' }).fill('Start one from here');
