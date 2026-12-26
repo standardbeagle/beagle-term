@@ -65,6 +65,18 @@ public sealed class AddonDaemonTests
         Assert.False(server.ProcessHandlerForTests.TagOutsideService("gone", SupervisedKind.OutsideTag("theirs")));
         Assert.Equal(added.ProcessId, (await services.ListAsync()).Addons.Single(v => v.Name == "theirs").ProcessId);
 
+        // A terminal that it is not in any more is an ordinary one again.
+        var other = await server.AddonsForTests!.AddAsync(new AddonEntry("Feed", command, args, Service: false), replace: false).WaitAsync(TestTimeouts.Hang);
+        var next = server.ProcessHandlerForTests.LiveProcesses().Single(p => p.Id == other.ProcessId);
+        Assert.False(next.IsService);
+        Assert.True(server.ProcessHandlerForTests.TagOutsideService(next.Id, SupervisedKind.OutsideTag("theirs")));
+        Assert.True(next.IsService);
+        Assert.Equal(["service:lane"], server.ProcessHandlerForTests.TagsOf(live.Id));
+        Assert.True(live.IsService); // still this server's own
+        await services.RemoveAsync("theirs").WaitAsync(TestTimeouts.Hang);
+        Assert.False(next.IsService);
+        Assert.Equal(["addon:feed"], server.ProcessHandlerForTests.TagsOf(next.Id));
+
         var nowhere = await services.AddAsync(new AddonEntry("lost", command, args, Service: false, Cwd: Path.Combine(dir.Path, "none")), replace: false)
             .WaitAsync(TestTimeouts.Hang);
         Assert.Equal(AddonStates.Backoff, nowhere.State);

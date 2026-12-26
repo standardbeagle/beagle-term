@@ -1,3 +1,4 @@
+using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Addons;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
@@ -568,5 +569,55 @@ public sealed class ServiceUnderTmanTests : IDisposable
         (_tman.Missing, _tman.Here) = (true, false); // its first look has found none
         var view = await PassAsync(next);
         Assert.Equal((AddonStates.Running, null), (view.State, view.LastError));
+    }
+
+    /// <summary>The server goes away while the run it asked to stop has its grace: the next one carries the restart through.</summary>
+    [Theory]
+    [InlineData("stopping")]
+    [InlineData("running")]
+    public async Task A_restart_is_finished_by_the_next_server(string shown)
+    {
+        _tman.SlowStop = true;
+        using (var s = NewServer())
+        {
+            await s.AddAsync(Lane(), replace: false);
+            Assert.Equal(AddonStates.Stopping, (await s.RestartAsync("lane")).State);
+        }
+        TerminalsGone();
+        _tman.Set("r1", r => r with { Supervised = r.Supervised! with { State = shown } });
+        using var next = NewServer();
+        await next.ReconcileAsync();
+        Assert.Equal(AddonStates.Stopping, (await PassAsync(next)).State);
+        _tman.End("r1", null, "stopped", cut: true);
+        Assert.Equal(AddonStates.Running, (await PassAsync(next)).State);
+        Assert.Equal(2, _host.Spawns.Count);
+        Assert.Equal(0, Raised);
+    }
+
+    [Fact]
+    public async Task A_start_asks_again_before_it_believes_that_tman_is_gone()
+    {
+        using (var s = NewServer()) await s.AddAsync(Lane(), replace: false);
+        TerminalsGone();
+        (_tman.Restarts, _tman.Missing) = (false, true); // what its last poll said; it is back, and answers
+        using var next = NewServer();
+        await next.ReconcileAsync();
+        Assert.Equal(AddonStates.Running, (await next.SetEnabledAsync("lane", true)).State);
+        Assert.Single(_host.Spawns);
+    }
+
+    [Fact]
+    public async Task What_the_last_copy_said_goes_when_tman_starts_the_next_in_the_same_terminal()
+    {
+        using var s = NewServer();
+        var id = (await s.AddAsync(Lane(), replace: false)).ProcessId!;
+        ProgramStatusRecord Says(string msg) => new(null, "error", null, null, null, null, msg, _time.GetUtcNow().UtcDateTime, ProgramStatusProtocol.SourceOsc7501);
+        _host.Words[id] = Says("the token was refused");
+        await PassAsync(s);
+        Assert.Equal(1, Raised);
+        _tman.Set("r1", r => r with { Supervised = new SupervisedRun("running", null, 1, _time.GetUtcNow(), 1, null) });
+        Assert.Null((await PassAsync(s)).Says);
+        _host.Words[id] = Says("no disk"); // the new copy's own
+        Assert.Equal("no disk", (await PassAsync(s)).Says!.Msg);
     }
 }

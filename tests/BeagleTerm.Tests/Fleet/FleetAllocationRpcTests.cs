@@ -364,13 +364,14 @@ public sealed class FleetAllocationRpcTests : IDisposable
         time.Advance(FleetServiceRuns.PollWithin);
         Assert.False(runs.RestartsSoon); // it does not wait for ever
         await poller.PollOnceAsync(CancellationToken.None);
-        Assert.Equal((true, false, true), (runs.Restarts, runs.RestartsSoon, runs.Here));
+        Assert.Equal((true, false), (runs.Restarts, runs.RestartsSoon));
         (exit, answer) = (1, "");
         await poller.PollOnceAsync(CancellationToken.None);
         Assert.Equal((true, false), (runs.Restarts, runs.Missing));
         (exit, answer) = (127, "");
         await poller.PollOnceAsync(CancellationToken.None);
-        Assert.Equal((false, true, false), (runs.Restarts, runs.Missing, runs.Here));
+        Assert.Equal((false, true), (runs.Restarts, runs.Missing));
+        Assert.False(runs.Takes("/usr/bin/claude", ["-p", "x"])); // a slot, not a run
         Assert.False(runs.Takes("fleet-run", ["--", "x"]));
         Assert.True(runs.Takes("/bin/lane", ["run"]));
     }

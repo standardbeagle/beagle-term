@@ -430,10 +430,11 @@ internal sealed class HostNotices
     /// minutes): one notice per add-on, updated in place; a null <paramref name="title"/> takes it back (it runs again, it
     /// was removed, the user started it over). A problem the user must act on, never silent.
     /// </summary>
-    public void Addon(string name, string? title, string body, string about = AddonState, string prefix = AddonKeyPrefix)
+    public void Addon(string name, string? title, string body, string about = AddonState, string prefix = AddonKeyPrefix, bool amend = false)
     {
         var key = prefix + about + Addons.AddonRules.Key(name);
         if (title is null) { Withdraw(key); return; }
+        if (amend) { Amend(key, title, body); return; }
         Write(key, "error", "outcome", title, body, []);
     }
 
@@ -562,6 +563,17 @@ internal sealed class HostNotices
     {
         try { return _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == key && p.Body == body && p.State != Post.Withdrawn).Count > 0; }
         catch (Exception ex) { ServerLog.Log($"host notice {key} was not looked up: {ex.GetType().Name}"); return null; }
+    }
+
+    /// <summary>The same trouble in newer words: no news, and nothing for one the user has dismissed.</summary>
+    private void Amend(string key, string title, string body)
+    {
+        try
+        {
+            foreach (var id in _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == key && p.InQueue).Select(p => p.Id).ToList())
+                _store.Update(id, p => p with { Title = title, Body = body });
+        }
+        catch (Exception ex) { ServerLog.Log($"host notice {key} was not changed: {ex.GetType().Name}"); }
     }
 
     private bool Write(string key, string severity, string demand, string title, string body, IReadOnlyList<PostAction> actions, bool standing = false)

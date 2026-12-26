@@ -528,10 +528,66 @@ public sealed class ServiceSupervisorTests : IDisposable
         Assert.Equal("Service lane reports an error", notice.Title);
         Assert.Contains("The token was refused", notice.Body);
 
+        // It tries again and fails again, with other words: the same trouble, and no news.
         _host.Words[id] = Word("working");
+        await s.ReconcileAsync();
+        _host.Words[id] = Word("error", "Try 2: the token was refused");
+        await s.ReconcileAsync();
+        Assert.Single(_host.Notices);
+        Assert.Contains("Try 2", Assert.Single(_host.Amended));
+
+        _host.Words[id] = Word("working");
+        await s.ReconcileAsync();
+        Assert.Single(_host.Notices);
+        _time.Advance(AddonSupervisor.ErrorHold);
         await s.ReconcileAsync();
         Assert.Null(_host.Notices[^1].Title);
         Assert.Equal(2, _host.Notices.Count);
+    }
+
+    [Fact]
+    public async Task The_error_of_one_that_something_else_restarts_is_said_once()
+    {
+        using var s = NewServer();
+        var id = _host.Live(SupervisedKind.OutsideTag("lane"));
+        await s.AddAsync(Lane() with { Outside = true }, replace: false);
+        Assert.Contains(SupervisedKind.OutsideTag("lane"), _host.OutsideKept!);
+        _host.Notices.Clear();
+        _host.Words[id] = Word("error", "no disk");
+        for (var i = 0; i < 3; i++)
+        {
+            await s.ReconcileAsync();
+            await s.ListAsync();
+        }
+        Assert.NotNull(Assert.Single(_host.Notices).Title);
+        await s.RemoveAsync("lane");
+        Assert.Empty(_host.OutsideKept!);
+    }
+
+    [Fact]
+    public async Task A_start_of_one_in_error_says_the_error_again()
+    {
+        using var s = NewServer();
+        var id = (await s.AddAsync(Lane(), replace: false)).ProcessId!;
+        _host.Words[id] = Word("error", "no disk");
+        await s.ReconcileAsync();
+        await s.SetEnabledAsync("lane", true);
+        await s.ReconcileAsync();
+        Assert.NotNull(_host.Notices[^1].Title);
+    }
+
+    [Fact]
+    public async Task A_progress_bar_in_its_error_colour_is_no_report_and_a_secret_is_not_shown()
+    {
+        using var s = NewServer();
+        var id = (await s.AddAsync(Lane(), replace: false)).ProcessId!;
+        _host.Notices.Clear();
+        _host.Words[id] = Word("error", "no disk") with { Source = ProgramStatusProtocol.SourceOsc94 };
+        await s.ReconcileAsync();
+        Assert.Empty(_host.Notices);
+        const string key = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
+        _host.Words[id] = Word("idle", "login with " + key + " refused");
+        Assert.DoesNotContain(key, (await ViewAsync(s)).Says!.Msg);
     }
 
     [Theory]

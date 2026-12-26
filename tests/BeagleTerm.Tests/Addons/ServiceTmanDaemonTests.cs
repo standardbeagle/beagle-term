@@ -40,6 +40,8 @@ public sealed class ServiceTmanDaemonTests
                 .WaitAsync(TestTimeouts.Hang);
             Assert.Equal((AddonStates.Running, null), (added.State, added.LastError));
 
+            Assert.True(server.ProcessHandlerForTests.IsTmanRun(added.ProcessId!));
+
             var deadline = DateTime.UtcNow + TestTimeouts.Hang;
             while (!File.Exists(said))
             {

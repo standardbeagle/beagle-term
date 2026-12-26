@@ -102,12 +102,13 @@ internal sealed partial class AddonSupervisor
         }
         if (live.Count > 0)
         {
-            var kept = live.FirstOrDefault(r => !_endingRuns.ContainsKey(r.Id));
+            // One that a server asked to stop, this or the last, is not the service any more: the stop is carried through.
+            var kept = live.FirstOrDefault(r => !_endingRuns.ContainsKey(r.Id) && rt.Record.DoneRuns?.Contains(r.Id) != true);
             // It waits to start a program its entry does not name any more: the entry of now is started instead.
             var outdated = kept is { Supervised.State: "waiting-to-restart" } && rt.Record.RunFor is { } made && made != rt.Entry.Fingerprint;
             foreach (var run in live.Where(r => r != kept || outdated))
             {
-                if (run != kept && !_endingRuns.ContainsKey(run.Id)) ServerLog.Log($"{_kind.Log}: {rt.Entry.Name}: a second run ({run.Id}) beside {kept?.Id}; stopping it");
+                if (kept is not null && run != kept && !_endingRuns.ContainsKey(run.Id)) ServerLog.Log($"{_kind.Log}: {rt.Entry.Name}: a second run ({run.Id}) beside {kept.Id}; stopping it");
                 _ = StopRunAsync(runner, run, wait: false);
             }
             if (kept is not null && !outdated)
@@ -159,7 +160,6 @@ internal sealed partial class AddonSupervisor
         if (rt.Record.RunsSince is not { } since || since > run.StartedAt) rt.Record.RunsSince = run.StartedAt;
         rt.Record.RunsGuessed = false;
         rt.Record.RunId = run.Id;
-        if (s?.State != "stopping") rt.Record.DoneRuns?.Remove(run.Id); // a stop that was written down and never made
         if (rt.Entry.Restart == RestartRules.Never) rt.Record.RanFingerprint = rt.Entry.Fingerprint;
         rt.StartUnderWay = false;
         rt.EndedUnseen = null;
@@ -185,6 +185,8 @@ internal sealed partial class AddonSupervisor
             Watch(terminal);
             rt.ProcessId = rt.Record.ProcessId = terminal;
         }
+        // The same terminal, another copy of the program: tman started it again.
+        if (s?.LastExitAt is { } ended && rt.ProcessId is { } shown) _host.ForgetWords(shown, ended);
         EndExtras(rt);
     }
 

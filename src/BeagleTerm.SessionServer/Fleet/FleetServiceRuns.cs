@@ -34,9 +34,10 @@ internal sealed class FleetServiceRuns(FleetAllocations fleet, TimeProvider? tim
     /// <summary>Whether a service's command line may carry a restart rule: the one place that says so.</summary>
     internal static bool CanRestart(TmanCaps caps) => caps.RunService && caps.Restart;
 
-    public bool Takes(string command, IReadOnlyList<string> args) => !FleetAllocations.BookedElsewhere(command, args);
-
-    public bool Here => fleet.WrapEnabled && Caps is { HasTman: true };
+    /// <summary>What a spawn does not put under tman (<see cref="ProcessRpcHandler"/>'s fleet part): an agent has a slot instead.</summary>
+    public bool Takes(string command, IReadOnlyList<string> args) => !FleetAllocations.BookedElsewhere(command, args)
+        && !ActivityClassifier.IsAgentProgram(ActivityClassifier.ProgramName(command)?.ToLowerInvariant())
+        && !WindowsShells.WindowsShellCommand.Is(command);
 
     public bool Missing => Caps?.State == "no-tman";
 
