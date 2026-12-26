@@ -1,0 +1,319 @@
+// Applying a rebase draft that changes files, raced by everything that shares the worktree: another terminal's commit, an
+// editor or a build writing a file, an agent that deletes git's index.lock and stages something, and the session server dying
+// at any step.
+//
+// Apply holds index.lock, looks, writes the plan and the restore point (`plan`), changes the files one by one (`begin`,
+// `stepped`; it stops before the next one when the lock is gone), looks that the index is still the one in the plan (`check`), moves the branch with its old value checked
+// (`move`) and swaps the index in (`swap`). Whatever stops it before the move sends the files back.
+//
+// Safety: text that exists only on disk is never overwritten, a commit or a staged change made elsewhere is never dropped,
+// the branch never moves without a way back, and Apply ends wholly before or wholly after.
+//
+// Driven with a pause point after each step. One Apply per repository, and another worktree: GitHistoryFileMoveTests.
+//
+// Not modelled: the one system call between the last look at the index and the swap (DESIGN 5.5), and power loss.
+model "history-apply-files-race"
+fixture "a-draft-that-changes-files"
+
+actor "daemon" role="daemon"
+
+machine "Apply" {
+    state "Ready" initial=#true observe="nothing in the repository has changed"
+    state "Planned" observe="index.lock is ours; the plan and the restore point are written"
+    state "Stepping" observe="some files are new"
+    state "Stepped" observe="every file is new"
+    state "Checked" observe="the index is still the one in the plan"
+    state "Returning" observe="stopped before the move: the files go back"
+    state "Moved" observe="the branch is at the new history; the index is not in yet"
+    state "Applied" terminal=#true observe="the user is told that it is applied"
+    state "Refused" terminal=#true observe="as before; the user is told why"
+    state "Asked" terminal=#true observe="somebody moved the branch after a crash: every copy is kept, and the user is asked"
+    instance "apply"
+
+    action "plan" environment=#true description="take index.lock, look, write the plan and the restore point" {
+        move from="Ready" to="Planned"
+        roles "daemon"
+        requires "own is Elsewhere" bound=#true
+        requires "branch is AtOld" bound=#true
+        requires "restore is None" bound=#true
+        effect instance="restore" from="None" to="Kept"
+    }
+    action "planFindsOwn" environment=#true description="a file is in the way: refused by name" {
+        move from="Ready" to="Refused"
+        roles "daemon"
+        requires "own is InTheWay" bound=#true
+    }
+    action "planFindsCommit" environment=#true description="the branch is not where the screen shows it" {
+        move from="Ready" to="Refused"
+        roles "daemon"
+        requires "branch is OtherOnTop" bound=#true
+    }
+    action "begin" environment=#true description="the first files: old ones aside whole, new ones only where nothing is" {
+        move from="Planned" to="Stepping"
+        roles "daemon"
+        requires "server is Up" bound=#true
+        requires "index is Old" bound=#true
+        requires "files is Old" bound=#true
+        effect instance="files" from="Old" to="Part"
+    }
+    action "beginFindsTheirs" environment=#true description="somebody deleted the lock and can have gone anywhere: no file is touched" {
+        move from="Planned" to="Returning"
+        roles "daemon"
+        requires "server is Up" bound=#true
+        requires "index is Theirs" bound=#true
+    }
+    action "stepped" environment=#true description="the last files" {
+        move from="Stepping" to="Stepped"
+        roles "daemon"
+        requires "server is Up" bound=#true
+        requires "own is Elsewhere" bound=#true
+        requires "index is Old" bound=#true
+        requires "files is Part" bound=#true
+        effect instance="files" from="Part" to="New"
+    }
+    action "stepMeetsOwn" environment=#true description="a file appeared or changed since the look" {
+        move from="Stepping" to="Returning"
+        roles "daemon"
+        requires "server is Up" bound=#true
+        requires "own is InTheWay" bound=#true
+    }
+    action "stepFindsTheirs" environment=#true description="the lock is gone between two files" {
+        move from="Stepping" to="Returning"
+        roles "daemon"
+        requires "server is Up" bound=#true
+        requires "own is Elsewhere" bound=#true
+        requires "index is Theirs" bound=#true
+    }
+    action "check" environment=#true description="the lock is ours and the index is the one in the plan" {
+        move from="Stepped" to="Checked"
+        roles "daemon"
+        requires "server is Up" bound=#true
+        requires "index is Old" bound=#true
+    }
+    action "checkFindsTheirs" environment=#true description="somebody deleted the lock and staged something" {
+        move from="Stepped" to="Returning"
+        roles "daemon"
+        requires "server is Up" bound=#true
+        requires "index is Theirs" bound=#true
+    }
+    action "move" environment=#true description="one transaction, the old value checked" {
+        move from="Checked" to="Moved"
+        roles "daemon"
+        requires "server is Up" bound=#true
+        requires "branch is AtOld" bound=#true
+        effect instance="branch" from="AtOld" to="AtNew"
+    }
+    action "moveRefused" environment=#true description="another terminal's commit is on the branch" {
+        move from="Checked" to="Returning"
+        roles "daemon"
+        requires "server is Up" bound=#true
+        requires "branch is OtherOnTop" bound=#true
+    }
+    action "swap" environment=#true description="the prepared index goes in over the one in the plan" {
+        move from="Moved" to="Applied"
+        roles "daemon"
+        requires "server in (Up, Back)" bound=#true
+        requires "index is Old" bound=#true
+        effect instance="index" from="Old" to="New"
+    }
+    action "swapLeavesTheirs" environment=#true description="somebody's newer index stays; ours is kept beside it, and the user is told" {
+        move from="Moved" to="Applied"
+        roles "daemon"
+        requires "server in (Up, Back)" bound=#true
+        requires "index is Theirs" bound=#true
+    }
+    action "returnNone" environment=#true description="no file was changed, and the restore point goes" {
+        move from="Returning" to="Refused"
+        roles "daemon"
+        requires "server is Up" bound=#true
+        requires "files is Old" bound=#true
+        requires "restore is Kept" bound=#true
+        effect instance="restore" from="Kept" to="None"
+    }
+    action "returnSome" environment=#true description="the changed files go back, and the restore point goes" {
+        move from="Returning" to="Refused"
+        roles "daemon"
+        requires "server is Up" bound=#true
+        requires "files is Part" bound=#true
+        requires "restore is Kept" bound=#true
+        effect instance="files" from="Part" to="Old"
+        effect instance="restore" from="Kept" to="None"
+    }
+    action "returnAll" environment=#true description="all files go back, and the restore point goes" {
+        move from="Returning" to="Refused"
+        roles "daemon"
+        requires "server is Up" bound=#true
+        requires "files is New" bound=#true
+        requires "restore is Kept" bound=#true
+        effect instance="files" from="New" to="Old"
+        effect instance="restore" from="Kept" to="None"
+    }
+    action "recoverNothing" environment=#true description="after a crash, the branch untouched: no file was changed" {
+        move from="Planned" to="Refused"
+        move from="Returning" to="Refused"
+        roles "daemon"
+        requires "server is Back" bound=#true
+        requires "branch is AtOld" bound=#true
+        requires "files is Old" bound=#true
+        requires "restore is Kept" bound=#true
+        effect instance="restore" from="Kept" to="None"
+    }
+    action "recoverSome" environment=#true description="after a crash, the branch untouched: the changed files go back" {
+        move from="Stepping" to="Refused"
+        move from="Returning" to="Refused"
+        roles "daemon"
+        requires "server is Back" bound=#true
+        requires "branch is AtOld" bound=#true
+        requires "files is Part" bound=#true
+        requires "restore is Kept" bound=#true
+        effect instance="files" from="Part" to="Old"
+        effect instance="restore" from="Kept" to="None"
+    }
+    action "recoverAll" environment=#true description="after a crash, the branch untouched: all files go back" {
+        move from="Stepped" to="Refused"
+        move from="Checked" to="Refused"
+        move from="Returning" to="Refused"
+        roles "daemon"
+        requires "server is Back" bound=#true
+        requires "branch is AtOld" bound=#true
+        requires "files is New" bound=#true
+        requires "restore is Kept" bound=#true
+        effect instance="files" from="New" to="Old"
+        effect instance="restore" from="Kept" to="None"
+    }
+    action "recoverAsks" environment=#true description="after a crash, somebody's commit is on the old history: no file of ours has to be there again" {
+        move from="Planned" to="Asked"
+        move from="Returning" to="Asked"
+        roles "daemon"
+        requires "server is Back" bound=#true
+        requires "branch is OtherOnTop" bound=#true
+        requires "files in (Old, Part)" bound=#true
+    }
+    action "recoverAsksFirst" environment=#true description="the same, with only a removed file gone: it is put back where nothing is" {
+        move from="Stepping" to="Asked"
+        roles "daemon"
+        requires "server is Back" bound=#true
+        requires "branch is OtherOnTop" bound=#true
+        requires "files is Part" bound=#true
+        effect instance="files" from="Part" to="Old"
+    }
+    action "recoverAsksAll" environment=#true description="the same, with every file new: a removed one is put back, the others stay, and the old ones are among the copies" {
+        move from="Stepped" to="Asked"
+        move from="Checked" to="Asked"
+        move from="Returning" to="Asked"
+        roles "daemon"
+        requires "server is Back" bound=#true
+        requires "branch is OtherOnTop" bound=#true
+        requires "files is New" bound=#true
+        effect instance="files" from="New" to="Part"
+    }
+}
+
+machine "Branch" {
+    state "AtOld" initial=#true terminal=#true observe="the branch is where the draft saw it"
+    state "OtherOnTop" terminal=#true observe="another terminal's commit is on the old history"
+    state "AtNew" terminal=#true observe="the new history"
+    state "OtherOnNew" terminal=#true observe="another terminal's commit is on the new history"
+    state "OtherLost" terminal=#true observe="another terminal's commit is on no branch"
+    instance "branch"
+
+    action "otherCommits" environment=#true description="a commit that does not need index.lock, or one made after deleting it" {
+        move from="AtOld" to="OtherOnTop"
+        move from="AtNew" to="OtherOnNew"
+        roles "daemon"
+    }
+}
+
+machine "Files" {
+    state "Old" initial=#true terminal=#true observe="every file is as the old history has it"
+    state "Part" terminal=#true observe="some files are new"
+    state "New" terminal=#true observe="every file is as the new history has it"
+    instance "files"
+}
+
+machine "OwnText" {
+    state "Elsewhere" initial=#true terminal=#true observe="no file with text of its own is in the way"
+    state "InTheWay" terminal=#true observe="a changed, untracked or ignored file sits where the new history writes"
+    state "Lost" terminal=#true observe="its text is gone"
+    instance "own"
+
+    action "userSaves" environment=#true description="an editor or a build writes a file the new history also writes" {
+        move from="Elsewhere" to="InTheWay"
+        roles "daemon"
+        requires "apply in (Ready, Planned, Stepping)" bound=#true
+    }
+}
+
+machine "Index" {
+    state "Old" initial=#true terminal=#true observe="the index in the plan"
+    state "New" terminal=#true observe="the prepared index"
+    state "Theirs" terminal=#true observe="somebody staged something since the plan"
+    state "TheirsLost" terminal=#true observe="what they staged is gone"
+    instance "index"
+
+    action "otherDeletesLockAndStages" environment=#true description="rm index.lock, then git add, in another terminal" {
+        move from="Old" to="Theirs"
+        roles "daemon"
+        requires "apply in (Planned, Stepping, Stepped, Returning, Moved)" bound=#true
+    }
+}
+
+machine "Restore" {
+    state "None" initial=#true terminal=#true observe="no restore point"
+    state "Kept" terminal=#true observe="the restore point names the old tip"
+    instance "restore"
+}
+
+machine "Server" {
+    state "Up" initial=#true terminal=#true observe="the session server that started the Apply"
+    state "Dead" observe="killed in the middle"
+    state "Back" terminal=#true observe="the next one, which reads the plan"
+    instance "server"
+
+    action "dies" environment=#true {
+        move from="Up" to="Dead"
+        roles "daemon"
+        requires "apply in (Planned, Stepping, Stepped, Checked, Returning, Moved)" bound=#true
+    }
+    action "starts" environment=#true {
+        move from="Dead" to="Back"
+        roles "daemon"
+    }
+}
+
+invariant "other-commit-kept" "count(Branch, OtherLost) == 0"
+invariant "own-text-kept" "count(OwnText, Lost) == 0"
+invariant "staged-text-kept" "count(Index, TheirsLost) == 0"
+invariant "restore-before-move" "branch in (AtNew, OtherOnNew) => restore is Kept"
+invariant "applied-is-whole" "apply is Applied => files is New"
+invariant "refused-is-whole" "apply is Refused => files is Old"
+
+variant "unprotected" expect="own-text-kept" description="the files are changed with a step that overwrites, as git's own checkout does with an ignored file, so text that is only on disk is lost" {
+    change "Apply.stepMeetsOwn" "move" from="Stepping" to="Stepped"
+    add "Apply.stepMeetsOwn" {
+        requires "files is Part" bound=#true
+        effect instance="own" from="InTheWay" to="Lost"
+        effect instance="files" from="Part" to="New"
+    }
+}
+
+variant "blind-swap" expect="staged-text-kept" description="the prepared index goes in without a look at the one that is there, so what somebody staged after deleting index.lock is lost" {
+    add "Apply.swapLeavesTheirs" {
+        effect instance="index" from="Theirs" to="TheirsLost"
+    }
+}
+
+variant "no-old-value" expect="other-commit-kept" description="the branch is moved without its old value, so another terminal's commit is dropped" {
+    change "Apply.moveRefused" "move" from="Checked" to="Moved"
+    add "Apply.moveRefused" {
+        effect instance="branch" from="OtherOnTop" to="OtherLost"
+    }
+}
+
+variant "no-restore-point" expect="restore-before-move" description="the branch is moved without a restore point, so the old history has no name" {
+    remove "Apply.plan" "effect" instance="restore" from="None"
+}
+
+variant "no-return" expect="refused-is-whole" description="a refused Apply leaves the files it has already changed, so the user is left with half of each history" {
+    remove "Apply.returnSome" "effect" instance="files" from="Part"
+}
