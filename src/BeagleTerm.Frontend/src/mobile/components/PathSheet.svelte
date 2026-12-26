@@ -143,7 +143,7 @@
     display: flex;
     gap: 10px;
     align-items: center;
-    padding: 0 12px;
+    padding: 10px 12px;
     border-radius: 10px;
     border: 1px solid var(--border);
     background: var(--surface-raised);
@@ -156,6 +156,7 @@
     font-size: 12px;
     color: var(--text-muted);
     flex: none;
+    min-width: 2.5em;
   }
 
   .pick-item .text {

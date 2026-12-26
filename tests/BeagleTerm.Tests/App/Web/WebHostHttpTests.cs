@@ -137,7 +137,7 @@ public sealed class WebHostHttpTests : IAsyncLifetime
     {
         foreach (var r in new[] { await SendAsync("GET", "/", Name), await SendAsync("GET", "/", "evil.example"), await SendAsync("GET", "/missing", Name) })
         {
-            Assert.Contains("Content-Security-Policy: default-src 'self'", r.Head);
+            Assert.Contains("Content-Security-Policy: default-src 'self'; img-src 'self' data:\r\n", r.Head);
             Assert.Contains("Referrer-Policy: no-referrer", r.Head);
             Assert.Contains("X-Frame-Options: DENY", r.Head);
             Assert.DoesNotContain("Server:", r.Head);
