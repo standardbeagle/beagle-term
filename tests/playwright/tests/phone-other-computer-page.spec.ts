@@ -13,9 +13,12 @@ import { devices, type Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
 import { freePort, phoneNetwork, type PhoneNetwork } from '../fixtures/phone-network';
-import { addDesktop, checkSshFixture, checkWorkspaceServer, closeAllSessions, openSettings, resetAppState, sshFixtureSkipReason } from '../fixtures';
+import {
+  checkSshFixture, checkWorkspaceServer, closeAllSessions, openConnectionPicker, openSettings, removeConsoleMachines, resetAppState,
+  sshFixtureSkipReason
+} from '../fixtures';
 
-const HOST = 'workspace://testuser@beagle-test-ssh';
+const HOST = 'beagle-test-ssh';
 const repo = path.resolve(__dirname, '../../..');
 const webDll = ['Debug', 'Release']
   .map((c) => path.join(repo, 'src/BeagleTerm.Web/bin', c, 'net10.0/beagle-web.dll'))
@@ -26,16 +29,27 @@ let network: PhoneNetwork | undefined;
 let files: TestTempDir | undefined;
 let here: http.Server | undefined;
 
-test.afterEach(async () => {
+test.afterEach(async ({ localPage }) => {
   await network?.close();
   here?.close();
   files?.dispose();
   network = here = files = undefined;
+  await removeConsoleMachines(localPage);
   await closeAllSessions();
 });
 
+/** The hosts under Recent in the connection picker. */
+async function recentHosts(page: Page): Promise<string[]> {
+  return page.evaluate(async () => {
+    const { sessionStore } = (await import('/src/lib/stores/session.svelte.ts' as string)) as {
+      sessionStore: { recentConnections: { sourceUri?: string | null }[] };
+    };
+    return sessionStore.recentConnections.map((c) => c.sourceUri ?? '');
+  });
+}
+
 /** Starts `script` in a terminal of the host, over the raw bus. Returns the terminal's id. */
-async function startOnHost(page: Page, script: string): Promise<string> {
+async function startOnHost(page: Page, uri: string, script: string): Promise<string> {
   return page.evaluate(async ({ uri, script }) => {
     const bus = (await import('/src/lib/stores/messages.ts' as string)) as {
       send: (t: string, p: unknown) => void;
@@ -55,14 +69,14 @@ async function startOnHost(page: Page, script: string): Promise<string> {
     const { sessionManagerId } = await ask('sm:connect', 'sm:connected', { connectionKind: 'ssh', connectionUri: uri, sessionKey: crypto.randomUUID() });
     const spawned = await ask('process:spawn', 'process:spawned', { sessionManagerId, command: 'sh', args: ['-c', script], cols: 100, rows: 30, usePty: true });
     return String(spawned.processId ?? spawned.sessionId);
-  }, { uri: HOST, script });
+  }, { uri, script });
 }
 
 test('a localhost link of a terminal on another computer opens that computer’s page, not the one on the same port here', async ({ localPage: desktop, browser }, testInfo) => {
   test.skip(!webDll, 'the web host add-on is not built (dotnet build src/BeagleTerm.Web)');
   test.skip(!existsSync(path.join(wwwroot, 'pair.html')), 'the frontend is not built into src/BeagleTerm/wwwroot (pnpm build)');
   test.skip(!(await checkSshFixture()) || !(await checkWorkspaceServer()), sshFixtureSkipReason());
-  test.setTimeout(300_000);
+  test.setTimeout(420_000);
   await resetAppState(desktop);
 
   const token = randomUUID().slice(0, 8);
@@ -71,8 +85,17 @@ test('a localhost link of a terminal on another computer opens that computer’s
   here = http.createServer((_, res) => { askedHere++; res.end('the page of this computer'); });
   await new Promise<void>((resolve) => here!.listen(port, '127.0.0.1', resolve));
 
-  await addDesktop(desktop, HOST, 120_000);
-  const terminal = await startOnHost(desktop, [
+  // Connected the way a person does it. That also puts the host under Recent, one of the places the web host reads its hosts from.
+  await openConnectionPicker(desktop);
+  await desktop.getByTestId('host-box').fill(HOST);
+  await expect(desktop.getByTestId('host-resolved')).toHaveAttribute('data-uri', /^workspace:/, { timeout: 10_000 });
+  const uri = (await desktop.getByTestId('host-resolved').getAttribute('data-uri'))!;
+  await desktop.getByTestId('host-box').press('Enter');
+  const target = desktop.locator('.desktop-content:not(.hidden) [data-testid="console-target"]');
+  await expect(target).toHaveAttribute('aria-label', new RegExp(`^Runs on ${HOST},`), { timeout: 15_000 });
+  await expect(target, 'the host never connected').toHaveAttribute('data-status', 'ready', { timeout: 180_000 });
+  await expect.poll(() => recentHosts(desktop), { timeout: 15_000 }).toContain(uri);
+  const terminal = await startOnHost(desktop, uri, [
     `mkdir -p /tmp/page-${token}`,
     `cd /tmp/page-${token}`,
     `printf '<h1>the page of %s</h1>' "$(uname -n)-${token}" > index.html`,
