@@ -57,10 +57,12 @@ public sealed class GitProxyTests
     [Theory]
     [InlineData(GitCapabilityMethods.HistoryApply, false, true)]
     [InlineData(GitCapabilityMethods.HistoryApply, true, true)]
-    [InlineData(GitCapabilityMethods.HistoryPreview, true, false)]
+    [InlineData(GitCapabilityMethods.Push, true, false)]
+    [InlineData(GitCapabilityMethods.Pull, true, false)]
+    [InlineData(GitCapabilityMethods.Fetch, false, false)]
     public async Task InvokeAsync_SaysWhichWindowAsks_AndNeverTakesThePagesWordForIt(string method, bool remote, bool declares)
     {
-        using var request = JsonDocument.Parse("""{"window":false,"remote":false,"callerToken":"x","head":"h"}""");
+        using var request = JsonDocument.Parse("""{"window":false,"remote":"elsewhere","callerToken":"x","head":"h"}""");
         using var response = JsonDocument.Parse("{}");
         var bridge = new FakeBridge();
         bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, response.RootElement.Clone(), null));
@@ -69,7 +71,8 @@ public sealed class GitProxyTests
 
         var sent = Assert.IsAssignableFrom<IReadOnlyDictionary<string, object?>>(bridge.SentRequests[0].Params);
         Assert.Equal(declares ? (object)true : null, sent.GetValueOrDefault("window"));
-        Assert.Equal(declares && remote ? (object)true : null, sent.GetValueOrDefault("remote"));
+        if (declares) Assert.Equal(remote ? (object)true : null, sent.GetValueOrDefault("remote"));
+        else Assert.Equal("elsewhere", Assert.IsType<JsonElement>(sent["remote"]).GetString()); // git's own remote
         Assert.False(sent.ContainsKey("callerToken"));
         Assert.True(sent.ContainsKey("head"));
     }

@@ -1526,6 +1526,21 @@ public sealed class GitRpcHandlerTests
         finally { DeleteTree(root); }
     }
 
+    [Fact]
+    public async Task EveryHistoryRequest_IsTheUsers_ExceptTheTwoThatLook()
+    {
+        string[] looks = [GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryRestorePoints];
+        var history = GitRpcHandler.ValidatedMethods.Where(m => m.StartsWith("git.history.", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(looks.Order(), history.Where(m => !GitCapabilityMethods.IsTheUsers(m)).Order());
+
+        var handler = new GitRpcHandler(new GitService((_, _, _, _) => throw new InvalidOperationException("git must not run")));
+        foreach (var look in looks) // past the question of who asks, to what is wrong with an empty request
+        {
+            var error = (await DispatchRawAsync(handler, look, "{}", CancellationToken.None, asWindow: false)).GetProperty("error");
+            Assert.NotEqual(GitRpcHandler.NotTheUser, error.GetProperty("message").GetString());
+        }
+    }
+
     [Theory]
     [InlineData(GitCapabilityMethods.HistoryEdit)]
     [InlineData(GitCapabilityMethods.HistoryGoTo)]

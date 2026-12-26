@@ -54,9 +54,6 @@ internal sealed class GitProxy
         => payload.ValueKind == JsonValueKind.Object
            && payload.TryGetProperty("rebase", out var rebase) && rebase.ValueKind == JsonValueKind.True;
 
-    /// <summary>What says who asks. This proxy says it; the page's payload cannot.</summary>
-    private static readonly HashSet<string> CallerFields = new(StringComparer.Ordinal) { "window", "remote", "callerToken" };
-
     /// <summary>The window that asks, named on the requests that only the user may make.</summary>
     public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
 
@@ -71,12 +68,15 @@ internal sealed class GitProxy
         {
             foreach (var property in payload.EnumerateObject())
             {
-                if (property.NameEquals("sessionId") || property.NameEquals("correlationId") || CallerFields.Contains(property.Name))
+                if (property.NameEquals("sessionId") || property.NameEquals("correlationId")
+                    // Who asks is said below, never by the page.
+                    || property.NameEquals("window") || property.NameEquals("callerToken"))
                     continue;
                 parameters[property.Name] = property.Value.Clone();
             }
         }
         parameters["cwd"] = cwd;
+        // On these, "remote" says where the window is; on push, pull and fetch it is git's remote.
         if (GitCapabilityMethods.IsTheUsers(method)) Window.Into(parameters);
 
         var timeout = TimeoutFor(method, payload);

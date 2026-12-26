@@ -27,7 +27,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         PropertyNameCaseInsensitive = true,
         RespectRequiredConstructorParameters = true
     };
-    internal const string NotTheUser = "Only the user can do this, in the BeagleTerm window. Nothing was changed.";
+    internal const string NotTheUser = "Refused: only the user can do this, in the BeagleTerm window.";
     private readonly GitService _git;
     private readonly GitWorktreeOps _worktrees;
     private readonly GitHistoryPreviewService _history = new();
