@@ -83,7 +83,7 @@
         <PostCard post={view.post} live={view.live} {overlays} onError={(why) => (refused = why)} onDismissed={close} />
       {/key}
     {:else if view?.kind === 'widget'}
-      <WidgetPanelView desktopId={view.desktopId} panel={view.panel} fill />
+      {#key view.panel.id}<WidgetPanelView desktopId={view.desktopId} panel={view.panel} fill />{/key}
     {:else}
       <div class="missing" role="status" data-testid="panel-host-missing">
         {proc?.name ?? 'This panel'} is not listed by its program right now. It shows here again when it is; × closes it.

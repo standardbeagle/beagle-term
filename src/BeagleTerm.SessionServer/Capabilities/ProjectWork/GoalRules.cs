@@ -23,7 +23,7 @@ internal static class GoalRules
     internal const int MaxPast = 20;
     private const int VersionChars = 8;
 
-    private const string Item = "item:";
+    internal const string Item = "item:";
     internal const string Branch = "branch:";
     internal const string Terminal = "terminal:";
 
@@ -89,6 +89,11 @@ internal static class GoalRules
         && (Named(piece, Item) || Named(piece, Branch) || Named(piece, Terminal)
             || (Named(piece, "pr:") && int.TryParse(piece.AsSpan(3), NumberStyles.None, CultureInfo.InvariantCulture, out var pr) && pr > 0));
 
+    /// <summary>What can belong to a piece: work that is a piece where nothing joins it, a branch apart, or a tracker's task.</summary>
+    public static bool IsPart(string? part) => part is not null && (part.StartsWith(WorkPieces.TaskPart, StringComparison.Ordinal)
+        ? part.Length > WorkPieces.TaskPart.Length && part.Length <= WorkPieces.TaskPart.Length + MaxIdChars && !part.Any(char.IsControl)
+        : IsPiece(part) && !Named(part, Branch));
+
     private static bool Named(string piece, string kind) => piece.Length > kind.Length && piece.StartsWith(kind, StringComparison.Ordinal);
 
     /// <summary>Whether a copy another host sent can be kept.</summary>
@@ -100,6 +105,9 @@ internal static class GoalRules
         && (l.GoalId is null || (l.GoalId is { Length: > 0 and <= MaxIdChars } id && !id.Any(char.IsControl)))
         && (l.Now is null == l.NowAt is null) && (l.Now is null || (IsPiece(l.Now) && l.NowAt is >= 0 and <= MaxTime))
         && IsNamed(l.Version, l.Past) && IsSound(l.More);
+
+    /// <summary>Whether a correction the window sends back can have been this host's.</summary>
+    public static bool IsSound(WorkCorrection c, long now) => IsProject(c.Project) && IsPart(c.Part) && IsPiece(c.Piece) && IsVersion(c.Version) && c.At >= 0 && !IsAhead(c.At, now);
 
     /// <summary>
     /// Whether a record's time is further ahead of this host's clock than clocks that are merely off. The user's next choice for a piece
@@ -158,13 +166,16 @@ internal static class GoalRules
     public static ILookup<string, GoalPiece> PiecesByGoal(GoalStore.Held held) => held.Links.GroupBy(l => (l.Project, Piece: l.Now ?? l.Piece))
         .Select(g => (g.Key, Last: Last(g)!)).Select(g => (Piece: new GoalPiece(g.Key.Project, g.Key.Piece, g.Last.Version), g.Last.GoalId)).Where(p => p.GoalId is not null).ToLookup(p => p.GoalId!, p => p.Piece, StringComparer.Ordinal);
 
-    /// <summary>The records of backlog items that are proven to work on a branch other than the one that is known.</summary>
+    /// <summary>
+    /// The records of backlog items that are proven to work on a branch other than the one that is known. Where the user put one is
+    /// no proof: it may be taken back, and what is recorded here goes to other hosts.
+    /// </summary>
     public static IReadOnlyList<GoalStore.Move> Moves(IReadOnlyList<WorkPiece> pieces, string project, GoalStore.Held held)
     {
         var recorded = held.Links.Where(l => l.Project == project).Select(l => (l.Piece, l.Now))
             .Concat(held.Suggestions.Where(s => s.Suggestion.Project == project).Select(s => (s.Suggestion.Piece, s.Now)))
             .Where(r => Named(r.Piece, Item)).ToLookup(r => r.Piece, r => r.Now, StringComparer.Ordinal);
-        return recorded.Count == 0 ? [] : [.. pieces.Where(p => Named(p.Id, Branch)).SelectMany(p => p.Backlog.Select(i => Item + i.Id)
+        return recorded.Count == 0 ? [] : [.. pieces.Where(p => Named(p.Id, Branch)).SelectMany(p => p.Backlog.Where(i => i.By != WorkLinkProofs.User).Select(i => Item + i.Id)
             .Where(i => recorded[i].Any(now => now != p.Id)).Select(i => new GoalStore.Move(project, i, p.Id)))];
     }
 
