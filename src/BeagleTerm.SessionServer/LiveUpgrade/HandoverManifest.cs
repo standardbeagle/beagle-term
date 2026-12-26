@@ -56,6 +56,9 @@ internal sealed record HandoverManifest
     /// <summary>The surfaces (and the user's acts queued on them) of every terminal and pipes process handed over.</summary>
     public List<HandedSurfaceOwner>? Surfaces { get; init; }
 
+    /// <summary>A window showed the donor's surfaces, and will subscribe here. False from an older donor.</summary>
+    public bool SurfaceWindow { get; init; }
+
     /// <summary>What each tile was started as (<see cref="TileStarts"/>), so that a window which asks the successor does not start it again.</summary>
     public List<HandedStart>? Starts { get; init; }
 
@@ -415,6 +418,9 @@ internal sealed record HandedSurfaceOwner(string OwnerProcessId, List<Surfaces.S
 {
     /// <summary>Masked values whose act was heard as mail and no wait has returned yet. Null from an older donor.</summary>
     public List<Surfaces.HeldValue>? Values { get; init; }
+
+    /// <summary>Waits for ticked rows that have ended, for a program that has not heard yet. Null from an older donor.</summary>
+    public List<Surfaces.SurfaceStore.EndedPick>? EndedPicks { get; init; }
 }
 
 /// <summary>

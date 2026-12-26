@@ -521,6 +521,9 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             // "Serve" in the file explorers: what the session's host can serve a file or folder with (serve.detect).
             new ServeMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
+            // The start page: what is on this computer to start with (start.found on the local session server).
+            new StartMessageHandler(_dispatcher.Sender, VaultBridgeAsync),
+
             _acpHandler = new AcpMessageHandler(
                 _dispatcher.Sender, _services.AcpService,
                 _services.SessionContextManager) { Window = _window },

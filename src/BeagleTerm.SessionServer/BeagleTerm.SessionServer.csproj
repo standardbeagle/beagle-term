@@ -98,6 +98,23 @@
   </Target>
 
   <!--
+    The tbl command's PowerShell module (docs/features/tbl.md): one .NET Framework assembly in tbl/ beside the daemon, which
+    PromptTable copies for the PowerShell terminals it starts. Built, never referenced, and the same file for every platform,
+    so neither the runtime identifier nor this project's framework is passed on.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\BeagleTerm.Tbl\BeagleTerm.Tbl.csproj"
+                      ReferenceOutputAssembly="false" OutputItemType="TblModule" SkipGetTargetFrameworkProperties="true"
+                      GlobalPropertiesToRemove="SelfContained;RuntimeIdentifier;TargetFramework" />
+  </ItemGroup>
+  <Target Name="CopyTblModule" AfterTargets="Build" Condition="'@(TblModule)' != ''">
+    <Copy SourceFiles="@(TblModule)" DestinationFolder="$(OutDir)tbl" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="PublishTblModule" AfterTargets="Publish" Condition="'@(TblModule)' != ''">
+    <Copy SourceFiles="@(TblModule)" DestinationFolder="$(PublishDir)tbl" SkipUnchangedFiles="true" />
+  </Target>
+
+  <!--
     What a REMOTE payload (any linux-* publish: the SC and FD payloads pushed to WSL/SSH hosts, and
     the local daemon of a self-contained Linux archive) leaves out. Both are tooling for a debugger
     attached on the host, which the daemon never needs to run:

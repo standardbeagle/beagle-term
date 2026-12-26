@@ -15,7 +15,7 @@
  */
 import { notices, type Post } from './posts.svelte';
 import { noticeHeadline } from './post-model';
-import { surfaces, type Surface } from './surfaces.svelte';
+import { PROMPT_CARRIER, surfaces, type Surface } from './surfaces.svelte';
 import { widgetPanelStore, repoLabel, type WidgetPanel } from './widget-panels.svelte';
 import { panelKinds } from './widget-panel-kinds.svelte';
 import { surfaceRoute } from '$lib/utils/post-open';
@@ -35,6 +35,9 @@ export type PanelView =
 export function isPanelSurface(s: Surface): boolean {
   return s.placement === 'panel' && surfaceRoute(s) === 'display';
 }
+
+/** Whether a new panel opens beside the pane instead of over it: a table made at the prompt, which is typed at next. */
+export const opensBeside = (s: Surface): boolean => s.carrier === PROMPT_CARRIER;
 
 function surfaceTitle(s: Surface): string {
   return s.title || s.emitter?.name || s.id;

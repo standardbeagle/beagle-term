@@ -32,6 +32,19 @@ export async function openFromMarker(page: Page, marker: Locator, text?: string 
   return panel;
 }
 
+/**
+ * Waits until the panel no longer shows the question with `text`, answered or put away, and leaves the panel closed. It goes by
+ * itself only when nothing else is there to read (question-panel-close.spec.ts), and its list keeps the row until it closes.
+ */
+export async function goneFromPanel(page: Page, text: string, message = 'the panel still shows it'): Promise<void> {
+  const panel = questionQueue(page);
+  await expect(panel.locator('.item').filter({ hasText: text }), message).toHaveCount(0, { timeout: 15_000 });
+  await expect(async () => {
+    if (await panel.isVisible()) await panel.getByTestId('notice-column-close').click({ timeout: 2_000 });
+    await expect(panel).toBeHidden({ timeout: 2_000 });
+  }).toPass({ timeout: 15_000 });
+}
+
 /** Dismisses every question the queue can dismiss. For a spec's own cleanup, too: it never skips. */
 export async function dismissQuestions(page: Page): Promise<void> {
   const pill = page.getByTestId('questions-pill');

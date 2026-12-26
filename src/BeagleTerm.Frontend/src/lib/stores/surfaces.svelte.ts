@@ -63,6 +63,8 @@ export interface Surface {
    * publisher exits. Republishing the same name replaces it in place.
    */
   published?: boolean;
+  /** A program waits for the rows the user ticks in this table (docs/features/tbl.md). The daemon decides the state. */
+  pick?: SurfacePick;
   /** The button the user pressed, kept by the daemon until the surface asks something else: the answer was given. */
   chosen?: { actionId: string; at?: string };
   /** The terminal it is about, when its emitter named one. */
@@ -72,6 +74,16 @@ export interface Surface {
   /** Which host's daemon holds it. Stamped here, never by the daemon. */
   sessionManagerId: string;
 }
+
+export interface SurfacePick {
+  id: string;
+  state: 'waiting' | 'returned' | 'cancelled';
+  /** The ids of the rows that went back, once they have. */
+  rows: string[];
+}
+
+/** The carrier of a table made at the user's own prompt: it opens beside the terminal, never over it. */
+export const PROMPT_CARRIER = 'prompt';
 
 export interface SurfaceReview {
   state: 'pending' | 'submitted';
@@ -92,6 +104,13 @@ function parseReview(raw: unknown): SurfaceReview | undefined {
     cwd: typeof r.cwd === 'string' ? r.cwd : null,
     repo: r.repo && typeof r.repo === 'object' ? (r.repo as RepoIdentity) : null
   };
+}
+
+function parsePick(raw: unknown): SurfacePick | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const p = raw as Record<string, unknown>;
+  if (typeof p.id !== 'string' || (p.state !== 'waiting' && p.state !== 'returned' && p.state !== 'cancelled')) return undefined;
+  return { id: p.id, state: p.state, rows: Array.isArray(p.rows) ? p.rows.filter((r): r is string => typeof r === 'string') : [] };
 }
 
 function parseChosen(raw: unknown): Surface['chosen'] {
@@ -154,6 +173,7 @@ export function parseSurface(raw: unknown, sessionManagerId: string): Surface | 
     chosen: parseChosen(r.chosen),
     ...(typeof r.keep === 'string' && r.keep ? { keep: r.keep } : {}),
     published: r.published === true,
+    pick: parsePick(r.pick),
     terminal: parseAboutTerminal(r.terminal),
     sessionManagerId
   };
@@ -342,6 +362,17 @@ function createSurfacesStore() {
       for (const as of pressed) ownActs.undo(as);
       if (!gotNoReply(outcome.error)) return outcome.error.message;
       return opts?.partial ? partNotSent('its computer') : notConfirmed('Its computer');
+    },
+    /** The user pressed "Use ticked rows". Resolves to the refusal text, or null. */
+    async usePick(s: Surface, rows: readonly string[]): Promise<string | null> {
+      if (!s.pick) return null;
+      const host = hostKeyOfRoute(s.sessionManagerId);
+      if (host && hostLinks.isAway(host)) return notSentAway('its computer');
+      const outcome = await tryRequest('surface:usePick', {
+        sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id, pickId: s.pick.id, rows: [...rows]
+      });
+      if (outcome.ok) return null;
+      return gotNoReply(outcome.error) ? notConfirmed('Its computer') : outcome.error.message;
     },
     /** The user closed it. The emitter is told (a "dismissed" event). */
     async dismiss(s: Surface): Promise<string | null> {
