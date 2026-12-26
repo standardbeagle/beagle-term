@@ -6,7 +6,7 @@ using BeagleTerm.Utilities;
 namespace BeagleTerm.SessionServer.RemoteTerminals;
 
 /// <summary>Whether the other computer answers: since when it does not, and why if that is known.</summary>
-internal readonly record struct RemoteLink(DateTimeOffset? SilentSince, string? Because);
+internal readonly record struct RemoteLink(DateTimeOffset? SilentSince, string? Because, bool SignInRefused);
 
 /// <summary>
 /// One session on another computer and the terminals in it. One worker makes every request, since the session runs one at a time;
@@ -386,14 +386,15 @@ internal sealed class RemoteTerminalConnection : IAsyncDisposable
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _log($"{HostLabel} could not be reached again: {ex.GetType().Name}");
-            // Composed for people (PsRemoteException): a changed password is worth knowing.
-            SaySilent((ex as PsRemoteException)?.Message);
             TaskCompletionSource? waiting;
             lock (_linkLock)
             {
                 if (ex is PsRemoteException { Reason: PsRemoteFailure.AuthFailed } && signInNo == _signInNo) _signInRefused = ex.Message;
                 (waiting, _pickedUp) = (_pickedUp, null);
             }
+            // Composed for people (PsRemoteException): a changed password is worth knowing. After the lines above: it says whether
+            // the sign-in was refused.
+            SaySilent((ex as PsRemoteException)?.Message);
             _pickUpAgain = true;
             waiting?.TrySetException(ex as PsRemoteException ?? (Exception)new RemoteTerminalRefusedException("Unreachable", $"{HostLabel} does not answer."));
             if (SignInRefused is null) await PauseAsync(ct).ConfigureAwait(false);
@@ -449,8 +450,9 @@ internal sealed class RemoteTerminalConnection : IAsyncDisposable
         SetLink(_ => default);
     }
 
+    /// <summary>A refused sign-in is not tried again until the user connects again: the window must not promise it.</summary>
     private void SaySilent(string? because) =>
-        SetLink(now => new RemoteLink(now.SilentSince ?? _clock.GetUtcNow(), because ?? now.Because));
+        SetLink(now => new RemoteLink(now.SilentSince ?? _clock.GetUtcNow(), because ?? now.Because, _signInRefused is not null));
 
     private void SetLink(Func<RemoteLink, RemoteLink> change)
     {

@@ -57,6 +57,38 @@ public class PsRemoteSafetyTests
         Assert.Null(PsRemoteTerminalPolicy.RefusalFor(command, "srv01"));
     }
 
+    [Theory]
+    [InlineData("vim notes.txt", "vim", "notes.txt")]
+    [InlineData("vim 'my notes.txt' +12", "vim", "my notes.txt", "+12")]
+    [InlineData(@"nano C:\work\a.txt", "nano", @"C:\work\a.txt")]
+    [InlineData("pwsh -NoExit", "pwsh", "-NoExit")]
+    [InlineData("cmd /k", "cmd", "/k")]
+    public void AProgramThatNeedsATerminal_IsNamedWithItsWords(string line, params string[] argv) =>
+        Assert.Equal(argv, PsRemoteTerminalPolicy.TerminalArgvFor(line));
+
+    /// <summary>Without a shell between the line and the program, each of these would reach it as text.</summary>
+    [Theory]
+    [InlineData("vim $HOME/x")]
+    [InlineData("vim \"$HOME/x\"")]
+    [InlineData("vim (Get-Item x)")]
+    [InlineData("vim x | Out-Null")]
+    [InlineData("vim x; Get-Date")]
+    [InlineData("vim x > out.txt")]
+    [InlineData("vim x &")]
+    [InlineData("vim 'x")]
+    [InlineData("git status")]
+    [InlineData("")]
+    public void EveryOtherLine_RunsInTheSession(string line) => Assert.Null(PsRemoteTerminalPolicy.TerminalArgvFor(line));
+
+    /// <summary>Where a terminal is possible the refusal says how to get it, not that there is none.</summary>
+    [Fact]
+    public void ALineThatIsMoreThanOneProgram_IsToldHowItGetsATerminal()
+    {
+        var refusal = PsRemoteTerminalPolicy.RefusalFor("vim x | Out-Null", "srv01")!;
+        Assert.Contains("stands alone on the line", refusal);
+        Assert.DoesNotContain("stands alone", PsRemoteTerminalPolicy.RefusalFor("vim x", "srv01", explicitTerminal: true)!);
+    }
+
     [Fact]
     public void AnExplicitTerminal_IsAlwaysRefused()
     {
@@ -105,7 +137,7 @@ public class PsRemoteSafetyTests
         {
             Assert.Contains("needs a terminal", refusal);
             Assert.Contains(block.Sentence, refusal);
-            Assert.EndsWith("Open an SSH session to the same host (workspace://srv01) to run it there.", refusal);
+            Assert.EndsWith("An SSH session to the same host (workspace://srv01) has a terminal.", refusal);
         }
         // A block is about terminals only: what needs none still runs.
         Assert.Null(PsRemoteTerminalPolicy.RefusalFor("ipconfig /all", "srv01", block: block));

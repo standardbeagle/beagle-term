@@ -278,13 +278,24 @@ internal static class BridgeRefusals
     /// </summary>
     public const string SlotCancelledCode = "slot-cancelled";
 
-    /// <summary><see cref="SlotCancelledCode"/> when the daemon's refusal is that one, else null.</summary>
+    /// <summary>
+    /// The <c>code</c> of a terminal on another computer that needs the user's yes first: its helper is compiled there. The
+    /// refusal's words are the question. A window that waited for another's start of the same tile finds the refusal under <c>why</c>.
+    /// </summary>
+    public const string RemoteCompileCode = "remote-compile";
+
+    /// <summary><see cref="SlotCancelledCode"/> or <see cref="RemoteCompileCode"/> when the daemon's refusal is that one, else null.</summary>
     public static string? SpawnRefusalCode(JsonRpcError? error)
         => DataOf(error) is { } data
             && data.TryGetProperty("reason", out var reason)
             && reason.ValueKind == JsonValueKind.String
-            && reason.GetString() == SlotCancelledCode
-                ? SlotCancelledCode : null;
+                ? reason.GetString() switch
+                {
+                    SlotCancelledCode => SlotCancelledCode,
+                    "remote-terminal-refused" when (DataString(error, "refusal") ?? DataString(error, "why")) == "CompileNotAgreed" => RemoteCompileCode,
+                    _ => null,
+                }
+                : null;
 
     /// <summary>
     /// A short plain-word string field of a refusal's data (<c>respawnId</c>, <c>why</c>), or null —
