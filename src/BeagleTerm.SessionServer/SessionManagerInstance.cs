@@ -533,12 +533,12 @@ internal sealed partial class SessionManagerInstance : IDisposable
     private async Task ConnectWaitingAsync(PsRemote.PsRemoteChannel channel, System.Management.Automation.PSCredential? credential,
         Guid? reattachTo, CancellationToken ct)
     {
-        PsRemote.PsRemoteRecovery outcome;
         await _execGate.WaitAsync(ct);
+        var gateHandedOn = false;
         try
         {
             if (IsStopping) throw new InvalidOperationException(StoppingMessage);
-            outcome = await channel.ConnectAsync(credential, reattachTo, ct);
+            var outcome = await channel.ConnectAsync(credential, reattachTo, ct);
             _host = channel.Host;
             _helpReader = null;
             _psVersion = channel.Endpoint.PsVersion;
@@ -546,16 +546,34 @@ internal sealed partial class SessionManagerInstance : IDisposable
             // Under the gate, which a stop takes too: nothing is recorded after a stop forgot it.
             if (channel.CanReattach && !IsStopping) RemoteSessionReplaced?.Invoke(channel.InstanceId);
             RefreshCwd();
+            SayRecovered(outcome, channel);
+            gateHandedOn = ReadOnUnderTheGate(channel);
         }
-        finally { _execGate.Release(); }
+        finally { if (!gateHandedOn) _execGate.Release(); }
+    }
+
+    private void SayRecovered(PsRemote.PsRemoteRecovery outcome, PsRemote.PsRemoteChannel channel)
+    {
         _console.AppendSystem(new
         {
             @event = "psremote-" + outcome.ToString().ToLowerInvariant(),
             host = channel.Config.HostLabel,
             reason = DescribeRecovery(outcome, channel),
         });
+        // "Connected" alone would hide that the user's variables and running command are gone.
         if (outcome == PsRemote.PsRemoteRecovery.Reopened) KeepRemoteLoss(DescribeRecovery(outcome, channel));
-        if (channel.TakeResumedCommand() is { } running) _ = DrainResumedCommandAsync(running);
+    }
+
+    /// <summary>
+    /// A session found again by its id may still run the command the drop cut off, and nobody else reads its output. The
+    /// caller holds the exec gate. True: the reading has it now, and gives it back. Given back in between, it went to a
+    /// command typed during the drop, which then met a busy session.
+    /// </summary>
+    private bool ReadOnUnderTheGate(PsRemote.PsRemoteChannel channel)
+    {
+        if (channel.TakeResumedCommand() is not { } running) return false;
+        _ = DrainResumedCommandAsync(running, gateHeld: true);
+        return true;
     }
 
     /// <summary>Throws while the session waits: its commands belong to the other computer, and must run nowhere else.</summary>
@@ -587,6 +605,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
                 // A new runspace: nothing may be on the old one. A command running there has
                 // already failed with the link, so the gate frees promptly.
                 await _execGate.WaitAsync(ct);
+                var gateHandedOn = false;
                 try
                 {
                     outcome = await channel.RecoverAsync(mayReplaceHost: true, ct);
@@ -595,19 +614,12 @@ internal sealed partial class SessionManagerInstance : IDisposable
                     // Under the gate, which a stop takes too: nothing is recorded after a stop forgot it.
                     if (channel.CanReattach && !IsStopping) RemoteSessionReplaced?.Invoke(channel.InstanceId);
                     RefreshCwd();
+                    SayRecovered(outcome, channel);
+                    gateHandedOn = ReadOnUnderTheGate(channel);
                 }
-                finally { _execGate.Release(); }
+                finally { if (!gateHandedOn) _execGate.Release(); }
             }
-            _console.AppendSystem(new
-            {
-                @event = "psremote-" + outcome.ToString().ToLowerInvariant(),
-                host = channel.Config.HostLabel,
-                reason = DescribeRecovery(outcome, channel),
-            });
-            // "Connected" alone would hide that the user's variables and running command are gone.
-            if (outcome == PsRemote.PsRemoteRecovery.Reopened) KeepRemoteLoss(DescribeRecovery(outcome, channel));
-            // Found again by its id, the session may still run the command the drop cut off; nobody else reads its output.
-            if (channel.TakeResumedCommand() is { } running) _ = DrainResumedCommandAsync(running);
+            else SayRecovered(outcome, channel);
             return new(PsRemote.RemoteLinkResult.Up);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -669,10 +681,11 @@ internal sealed partial class SessionManagerInstance : IDisposable
     /// the exec gate, into the console timeline as an execution of its own, until it ends. The
     /// timeline is what a client's history read rebuilds the panel from.
     /// </summary>
-    internal async Task DrainResumedCommandAsync(System.Management.Automation.PowerShell running)
+    /// <param name="gateHeld">The caller holds the gate and hands it on: it is released here, when the command has ended.</param>
+    internal async Task DrainResumedCommandAsync(System.Management.Automation.PowerShell running, bool gateHeld = false)
     {
         var executionId = Guid.NewGuid().ToString("N");
-        await _execGate.WaitAsync();
+        if (!gateHeld) await _execGate.WaitAsync();
         try
         {
             _console.AppendCommand("# (resumed) the command that was running when this session was disconnected", executionId);

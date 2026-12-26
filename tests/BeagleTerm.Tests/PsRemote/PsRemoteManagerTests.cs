@@ -145,6 +145,34 @@ public sealed class PsRemoteManagerTests : IAsyncLifetime
         Assert.Single(_host.Opened);
     }
 
+    /// <summary>
+    /// A command typed while the link was down waits for its turn. It got it before the one still running in the session
+    /// found again was read, and met a busy session.
+    /// </summary>
+    [Fact]
+    public async Task ACommandTypedDuringTheDrop_WaitsForTheOneStillRunning()
+    {
+        await ConnectAsync(new Window());
+        using var running = System.Management.Automation.PowerShell.Create();
+        _host.StillRuns = running;
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _host.Answers = answer.Task;
+        var sm = Manager;
+        var dials = _host.Dials;
+        FakeRemoteHost.Drop(sm.Remote!);
+        // Recovery holds the session's turn from before it asks the host.
+        await UntilAsync(() => _host.Dials > dials, "the host is asked");
+
+        bool? readBefore = null;
+        void Said() => readBefore ??= sm.Console.GetHistory().Any(e => e.Kind == HistoryEntryKind.Complete);
+        var typed = sm.ExecuteAsync("'typed'", _ => Said(), _ => Said(), _ => Said());
+        Assert.False(typed.IsCompleted);
+        answer.SetResult();
+        await typed.WaitAsync(TestTimeouts.Hang);
+
+        Assert.True(readBefore);
+    }
+
     /// <summary>The user ended the session: nothing is left on the host to look for.</summary>
     [Fact]
     public async Task ASessionTheUserEnded_IsForgotten()
