@@ -356,7 +356,7 @@ func TestNoticeWait_SaysUntilWhenTheUserSnoozedIt(t *testing.T) {
 }
 
 func TestNoticeWaitExits3WhenTheNoticeEndedWithoutAnAnswer(t *testing.T) {
-	for reason, want := range map[string]int{"dismissed": 3, "withdrawn": 3, "replaced": 3, "over-cap": 3, "poster-gone": 3, "expired": 3, "answered": 3, "pressed": 3, "not-found": 1, "not-yours": 1} {
+	for reason, want := range map[string]int{"dismissed": 3, "withdrawn": 3, "replaced": 3, "over-cap": 3, "poster-gone": 3, "expired": 3, "answered": 3, "pressed": 3, "failed": 3, "ran-out": 3, "not-found": 1, "not-yours": 1} {
 		c := &fakeCaller{answers: map[string][]string{"notice.waitAction": {`ERR:It ended|{"reason":"` + reason + `"}`}}}
 		code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "wait", "n-1")
 		if code != want || out != "" || errOut == "" {

@@ -162,6 +162,9 @@ func noticeMCPTools() []mcpTool {
 						} `json:"notice"`
 					}
 					_ = json.Unmarshal(posted, &reply)
+					if p.Errand != nil && !noticeErrandKept(posted) {
+						note = noticeErrandTooOld
+					}
 					answer, err := noticeWait(c, reply.Notice.ID, wait)
 					if err != nil {
 						return "", err
@@ -173,8 +176,8 @@ func noticeMCPTools() []mcpTool {
 		{
 			Name: "notice_wait",
 			Description: "Wait for the user to answer one of your notices (a question) or press one of its actions. " +
-				"Returns {actionId, answer: {choices, labels, text, via}} for an answer, {actionId} for a press, " +
-				"{timedOut: true} when the wait ran out (call it again; snoozedUntil: the user put it off until then), or an error when the user dismissed it.",
+				"Returns {actionId, answer: {choices, labels, text, via}} for an answer, {actionId} for a press (\"done\": the errand was done), " +
+				"{timedOut: true} when the wait ran out (call it again; snoozedUntil: the user put it off until then), or an error when the user dismissed it, or an errand failed or ran out.",
 			InputSchema: schema(map[string]map[string]any{
 				"id":           str("The notice id notice_post returned."),
 				"wait_seconds": num("Wait up to this many seconds (max 600; default 600)."),

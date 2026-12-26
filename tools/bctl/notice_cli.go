@@ -69,13 +69,13 @@ const noticeUsage = `bctl notice — post status updates, answers and "action ne
                                     --if-any: exit 0 either way
   bctl notice wait <id> [--timeout 10m] [--free-text]
                                     Wait for the user to answer the notice or press one of its actions. Prints
-                                    the action id for a press; for an answer, the chosen option ids (comma
+                                    the action id for a press ("done" for an errand that was done); for an answer, the chosen option ids (comma
                                     separated). Words sent alone come after an empty first line; words beside
                                     an option go to stderr, so a script can compare the ids, or with
                                     --free-text on the lines after them. --json prints the whole reply.
                                     Exit 0 answered, 124 timed out, 3 when it ended without an answer to
-                                    you (dismissed, withdrawn, replaced under its key, or answered to another
-                                    terminal): stop waiting. Why is on stderr.
+                                    you (dismissed, withdrawn, replaced under its key, answered to another
+                                    terminal, or an errand that failed or ran out): stop waiting. Why is on stderr.
   bctl notice takeover <question-id>
                                     You go on with the work of an agent that ended: the user is asked, on a
                                     card that names you both, whether you get its open questions, the answers
@@ -113,7 +113,7 @@ const (
 const noticeExitEnded = 3
 
 // noticeEndReasons are the refusals of notice.waitAction that say the notice ended without an answer to the one who waits.
-var noticeEndReasons = []string{"dismissed", "withdrawn", "replaced", "over-cap", "poster-gone", "expired", "answered", "pressed"}
+var noticeEndReasons = []string{"dismissed", "withdrawn", "replaced", "over-cap", "poster-gone", "expired", "answered", "pressed", "done", "failed", "ran-out"}
 
 var (
 	noticeKinds       = []string{"update", "answer", "action"}
