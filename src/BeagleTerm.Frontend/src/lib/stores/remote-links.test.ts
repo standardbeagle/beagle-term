@@ -39,6 +39,30 @@ describe('remote links', () => {
     expect(remoteLinks.of('p1')).toBeUndefined();
   });
 
+  it.each([
+    ['process:activity', { processId: 'p1', state: 'unknown', gone: true }],
+    ['process:interrupted', { processIds: ['p0', 'p1'] }]
+  ])('ends a silence with a terminal it hears of only by %s', (type, payload) => {
+    say('process:activity', link({ link: 'silent' }));
+    handlers.get(type)!(payload);
+    expect(remoteLinks.of('p1')).toBeUndefined();
+  });
+
+  it('promises no further try after a refused sign-in', () => {
+    const refused = link({ link: 'silent', silentBecause: 'srv01 refused the password.', signInRefused: true });
+    expect(remoteLinkText(refused, NOW)).toContain('refused the password. Connect this tab again to sign in.');
+    expect(remoteLinkText(refused, NOW)).not.toContain('keeps trying');
+  });
+
+  it('keeps the last 200, and every silence', () => {
+    const lose = (id: string, state: 'silent' | 'lost') => handlers.get('process:activity')!({ processId: id, remote: link({ link: state }) });
+    lose('quiet', 'silent');
+    for (let i = 0; i < 201; i++) lose(`t${i}`, 'lost');
+    expect(remoteLinks.of('quiet')).toBeDefined();
+    expect(remoteLinks.of('t1')).toBeUndefined();
+    expect(remoteLinks.of('t2')).toBeDefined();
+  });
+
   it('says what is missing while the link is up, and takes nothing else for a link', () => {
     say('process:activity', link({ missing: 6 }));
     expect(remoteLinkText(remoteLinks.of('p1')!, NOW)).toBe('6 B of its output did not arrive.');

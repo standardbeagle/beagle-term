@@ -2,8 +2,8 @@
  * How the link of each terminal on another computer is (docs/features/remote-terminals.md), by the daemon's word: `remote`
  * of `process:activity`, which a new window hears too, and of `process:exited`, which says why a terminal was lost.
  *
- * A link that is up and lost nothing is not kept: only what the user has to know is. What an ended terminal lost stays with
- * its block until the window goes.
+ * A link that is up and lost nothing is not kept: only what the user has to know is. What an ended terminal lost stays said
+ * with its block, for the last MAX_KEPT of them.
  */
 import { flushSync } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
@@ -17,11 +17,15 @@ export interface RemoteLink {
   /** Since when the other computer has not answered. */
   silentSince?: string | null;
   silentBecause?: string | null;
+  /** The other computer refused the sign-in: BeagleTerm waits for the user to connect again. */
+  signInRefused?: boolean;
   /** Why the terminal was lost. */
   reason?: string | null;
   /** Bytes of output that are gone for good. */
   missing?: number;
 }
+
+const MAX_KEPT = 200;
 
 function read(value: unknown): RemoteLink | null {
   const v = value as RemoteLink | null | undefined;
@@ -38,7 +42,8 @@ export function remoteLinkText(link: RemoteLink, now: number): string | null {
     const at = link.silentSince ? Date.parse(link.silentSince) : NaN;
     const since = Number.isNaN(at) ? '' : ` since ${clock(at, now)}`;
     return [`No answer from ${link.host}${since}.`, link.silentBecause,
-      'BeagleTerm keeps trying. If it takes longer than a minute, the terminal may be lost.', missing].filter(Boolean).join(' ');
+      link.signInRefused ? 'Connect this tab again to sign in. After more than a minute the terminal may be lost.'
+        : 'BeagleTerm keeps trying. If it takes longer than a minute, the terminal may be lost.', missing].filter(Boolean).join(' ');
   }
   return missing || null;
 }
@@ -47,19 +52,32 @@ function createRemoteLinks() {
   const links = new SvelteMap<string, RemoteLink>();
   let unsubs: Array<() => void> = [];
 
-  function note(p: { processId?: string; remote?: unknown }) {
+  function note(p: { processId?: string; remote?: unknown; gone?: boolean }) {
+    // The end of a terminal another window holds: that window alone hears process:exited.
+    if (p.gone) return over(p.processId);
     const link = p.processId ? read(p.remote) : null;
     if (!p.processId || !link) return;
     if (link.link === 'up' && !link.missing) links.delete(p.processId);
     else links.set(p.processId, link);
+    if (links.size > MAX_KEPT) {
+      // The oldest that has ended goes first; one that is silent now is still news.
+      const oldest = [...links].find(([, l]) => l.link !== 'silent')?.[0];
+      if (oldest) links.delete(oldest);
+    }
     // Written from a WebSocket handler: flush so the strip shows it now (flush-sync rule).
+    flushSync();
+  }
+
+  function over(processId: string | undefined) {
+    if (!processId || links.get(processId)?.link !== 'silent') return;
+    links.delete(processId);
     flushSync();
   }
 
   /** It has ended: a silence is over, and a loss or a gap stays said. */
   function ended(p: { processId?: string; remote?: unknown }) {
     note(p);
-    if (p.processId && links.get(p.processId)?.link === 'silent') links.delete(p.processId);
+    over(p.processId);
   }
 
   return {
@@ -70,7 +88,8 @@ function createRemoteLinks() {
     ended,
     start() {
       if (unsubs.length) return;
-      unsubs = [on('process:activity', note), on('process:exited', ended)];
+      unsubs = [on('process:activity', note), on('process:exited', ended),
+        on<{ processIds?: string[] }>('process:interrupted', (p) => { for (const id of p.processIds ?? []) over(id); })];
     },
     stop() {
       for (const u of unsubs) u();
