@@ -92,7 +92,7 @@ internal sealed partial class BacklogService
     /// </summary>
     internal void Settle()
     {
-        if (!PlansFirst) return;
+        if (!PlansFirst || _displaced) return;
         List<BacklogItem> changed;
         lock (_gate) changed = SettleLocked();
         foreach (var i in changed) Changed?.Invoke(i);

@@ -246,6 +246,7 @@ public sealed partial class SessionServer
     {
         _displaced = true;
         _endpointLost = false;
+        GiveUpBacklog();
         // Whatever is at the path now is the other server's: this one's exit must not delete it.
         _boundSocket = false;
         _listenCts?.Cancel();
@@ -261,6 +262,13 @@ public sealed partial class SessionServer
                 : "It runs nothing, so it stops now."));
         if (!works) await EndDisplacedAsync().ConfigureAwait(false);
         return EndpointCheck.Displaced;
+    }
+
+    /// <summary>The server at the path reads and writes the backlog now; from here only the ends of what runs here still reach it.</summary>
+    private void GiveUpBacklog()
+    {
+        _backlogHandler.Sources?.GiveUp();
+        _backlogHandler.Service.GiveUp();
     }
 
     /// <summary>
@@ -400,6 +408,7 @@ public sealed partial class SessionServer
     {
         _displaced = true;
         _endpointLost = false;
+        GiveUpBacklog();
         ServerLog.Log($"live-upgrade: another session server took {_socketPath} while the successor started; this one (pid " +
             $"{Environment.ProcessId}) keeps its terminals, for the windows already connected to it, and ends with the last of them");
     }
