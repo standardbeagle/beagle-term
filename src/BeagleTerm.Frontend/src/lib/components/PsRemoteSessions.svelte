@@ -45,7 +45,7 @@
 
   /** What the host granted an open session of this connection; nothing is known before one is open. */
   const limit = $derived(
-    [...sessionManagerStore.sessionManagers.values()].find((m) => m.remoteIdleLimit
+    [...sessionManagerStore.sessionManagers.values()].find((m) => m.remoteIdleLimit && m.state !== 'retired'
       && (m.connectionUri === uri || sameRemoteEndpoint(m.connectionKey, connectionKey)))?.remoteIdleLimit
   );
 

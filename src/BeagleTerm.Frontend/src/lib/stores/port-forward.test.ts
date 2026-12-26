@@ -70,6 +70,18 @@ describe('portForwardStore watch lifetime', () => {
     expect(sent).toEqual([]);
   });
 
+  it('a session retired with its replaced daemon stops being watched and its ports are forgotten', () => {
+    emit('sm:connected', { sessionManagerId: 'sm-a' });
+    emit('forward:detected', {
+      sessionManagerId: 'sm-a', host: 'box', remotePort: 3000, protocol: 'tcp', policy: 'ask', active: false,
+    });
+    sent.length = 0;
+    emit('sm:retired', { sessionManagerId: 'sm-a', reason: 'daemon-restarted' });
+    expect(sent).toEqual([{ type: 'forward:unwatch', payload: { sessionManagerId: 'sm-a' } }]);
+    expect(portForwardStore.forwards).toEqual([]);
+    expect(portForwardStore.prompts).toEqual([]);
+  });
+
   it('a disconnect for a session never watched sends nothing', () => {
     emit('sm:disconnected', { sessionManagerId: 'sm-unknown' });
     expect(sent).toEqual([]);

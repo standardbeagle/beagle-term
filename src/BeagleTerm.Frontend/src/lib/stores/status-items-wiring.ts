@@ -43,7 +43,7 @@ export function wireStatusItems(): () => void {
 
 /**
  * What a status item's line runs on its host. The item names a host, not a session: any session there reads the line, so
- * one that has ended is passed over (a replaced server's is still listed here). With none left, its words are the command.
+ * one that has ended without word to this page is passed over. With none left, its words are the command.
  */
 async function launchOnHost(line: string, hostKey: string): Promise<LaunchArgv> {
   for (const sessionManagerId of hostLinks.managerIdsOn(hostKey)) {
