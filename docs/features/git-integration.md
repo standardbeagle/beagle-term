@@ -151,8 +151,8 @@ repository changes until you choose **Apply**: no branch, no file and nothing yo
 
 Above the two columns, the bar says:
 
-- **Conflicts:** none, or that there is at least one. The first commit that conflicts names its files.
-  The commits after it depend on how you resolve it, so they say so instead of guessing.
+- **Conflicts:** none, or how many there are. A commit that conflicts names its files. When the commits after it
+  depend on how you resolve it, they say so instead of guessing, and the bar says "At least 1".
 - **Final files:** which files would differ from what you have committed now.
 - **Not committed:** how many changed or untracked files you have. The preview is about commits only: git
   itself can still refuse to start a rebase because of these files.
@@ -186,6 +186,15 @@ newest eight commits, conflicts and commits with another branch on them always h
 Every change is also a button in the row of versions above the columns, so you can go back to any of them;
 **As it is now** is your branch without changes. To take a folded commit out again, choose it on the left.
 **Where it started** keeps your commits on the base they have now, for when you only want to tidy them up.
+
+There you are asked less than by `git rebase`. Where git would stop with a conflict, or an earlier conflict is still
+open, BeagleTerm first looks whether the oldest commits of your branch are all in the result again, in whatever order.
+If so, it uses the files your branch already had at that point instead of asking, and the commit says "no question:
+files as in your history now". Where git has no conflict, the result is the one `git rebase` gives, even if that
+changes files; the bar then says so. For example, when you swap two
+commits that change the same line, only the first of them has a conflict and the final files stay the same. When you
+fold those two commits into one, there is no conflict at all. This does not apply on another base, or above a commit
+that you dropped.
 
 The session server of the repository's host keeps this draft (`history-drafts.db`), one for each branch in each
 worktree, so it is still there after a restart. New commits on the branch are added to it, and commits that left
