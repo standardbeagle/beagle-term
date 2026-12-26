@@ -2,7 +2,7 @@
   /** Apply and the way back. The host does it only for exactly the result on screen, and nothing otherwise. */
   import type { GitClient } from '$lib/stores/git';
   import type { HistoryPreview } from './git-history';
-  import { appliedText, applyLabel, applyRefusalText, blockedText, extractApplied, type Applied } from './history-apply';
+  import { appliedText, applyHint, applyLabel, blockedText, extractApplied, filesText, refusedText, type Applied } from './history-apply';
 
   interface Props {
     preview: HistoryPreview;
@@ -37,7 +37,7 @@
     working = false;
     if (outcome.ok) {
       const reply = extractApplied(outcome.value);
-      if ('refusal' in reply) problem = applyRefusalText(reply.refusal);
+      if ('refusal' in reply) problem = refusedText(reply);
       else done = { applied: reply, wentBack };
     } else {
       // It can have been done all the same: only the answer is missing.
@@ -63,7 +63,7 @@
 {#if problem}<div class="problem" role="alert">{problem}</div>{/if}
 {#if shown}
   <div class="done" role="status">
-    <span>{appliedText(shown.applied, shown.wentBack)} Your files and uncommitted changes are as you left them.</span>
+    <span>{appliedText(shown.applied, shown.wentBack)} {filesText(shown.applied)}</span>
     <button type="button" disabled={!canGoBack} title="Put the branch back on the commits it had before" onclick={goBack}>
       {shown.wentBack ? 'Apply it again' : 'Go back to the earlier commits'}
     </button>
@@ -71,7 +71,7 @@
 {/if}
 <div class="apply">
   <button type="button" class="primary" disabled={!canApply} onclick={apply}>{working ? 'Working…' : applyLabel(preview, after)}</button>
-  <span>{blocked ?? 'Nothing has been changed yet. Apply moves your branch and changes no file.'}</span>
+  <span>{blocked ?? applyHint(preview)}</span>
 </div>
 
 <style>

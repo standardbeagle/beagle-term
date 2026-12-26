@@ -122,6 +122,8 @@ public record GitStatusResult
     public List<GitFileStatus> Unstaged { get; init; } = new();
     public List<GitFileStatus> Untracked { get; init; } = new();
     public bool HasConflicts { get; init; }
+    /// <summary>What became of an Apply that had died halfway, when there was one.</summary>
+    public HistoryRecoveryNote? Recovered { get; init; }
 }
 
 /// <summary>
