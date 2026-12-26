@@ -334,10 +334,10 @@
     }
     if (refusal.reason === NO_ANSWER) {
       keepLine(typed, processId);
-      desktopStore.addSystemError(typed, 'BeagleTerm lost its link while sending this, so it may or may not have run. Check before you run it again.', at);
+      desktopStore.addCommandError(typed, 'BeagleTerm lost its link while sending this, so it may or may not have run. Check before you run it again.', at);
       return;
     }
-    desktopStore.addSystemError(typed, refusal.message, at);
+    desktopStore.addCommandError(typed, refusal.message, at);
   }
 
   /**
@@ -534,7 +534,7 @@
     if (!desktopId) return;
     // On the console that asked: adding a machine takes a moment, and the user may be on another desktop by now.
     const target: ExecutionTarget = { desktopId, processId: cliRow.id };
-    if ('message' in outcome) { desktopStore.addSystemError(line, outcome.message, target); return; }
+    if ('message' in outcome) { desktopStore.addCommandError(line, outcome.message, target); return; }
     await dispatch(target, outcome.machine, line, performance.now(), null);
   }
   $effect(() => onSmartCdJump((processId, jump) => { void performSmartCdJump(processId, jump); }));
@@ -573,7 +573,7 @@
 
   /** The daemon's row of a line Ctrl+C took back. Another window can have started it by then: that is said. */
   function giveBack(cliRow: DesktopProcess, acceptId: string, typed: string, target: ExecutionTarget, message = TOO_LATE): void {
-    consoleStore.withdraw(cliRow, acceptId, () => desktopStore.addSystemError(typed, message, target));
+    consoleStore.withdraw(cliRow, acceptId, () => desktopStore.addCommandError(typed, message, target));
   }
 
   /**
@@ -584,7 +584,7 @@
     if (unsent.withdrawn) { giveBack(cliRow, acceptId, typed, target); return false; }
     const claim = await consoleStore.claimToRun(cliRow, acceptId);
     if (unsent.withdrawn) {
-      if (claim === 'taken') desktopStore.addSystemError(typed, TOO_LATE, target);
+      if (claim === 'taken') desktopStore.addCommandError(typed, TOO_LATE, target);
       // No answer: this window runs nothing, and whose claim went through is not known.
       else if (typeof claim === 'object') giveBack(cliRow, acceptId, typed, target, 'BeagleTerm lost its link during Ctrl+C. Another window of this desktop may have run it.');
       return false;
@@ -660,7 +660,7 @@
       }
       const neverConnected = () => {
         if (accepted) void consoleStore.claim(cliRow, accepted.acceptId, 'failed', 'never-connected');
-        desktopStore.addSystemError(command, `failed · ${machine.label} never connected`, target);
+        desktopStore.addCommandError(command, `failed · ${machine.label} never connected`, target);
       };
       // It failed, or was closed, while the line was accepted: no news of it will come any more.
       if (consoleStore.statusOf(machine, cliRow) === 'failed' || (machine.processId && !consoleStore.shellInfo(machine.processId))) {

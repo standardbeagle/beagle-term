@@ -134,6 +134,8 @@ machine.
 
 - A finished row **collapses** once a newer command has started, unless you opened it; the newest finished one stays
   open until then. Collapsed, it shows its last output line, faint.
+- A message from BeagleTerm, such as an upload's progress, is not a command: it collapses nothing above it and does not
+  count towards the Earlier fold.
 - A **failed** row keeps its last three lines in view under its header, so the reason shows without a click.
 - With two or more machines, **every** row shows its machine in a fixed, right-aligned column; with one, there is
   no column.
