@@ -1038,7 +1038,7 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
         });
         Assert.Equal(["next"], _agent.Sent);
         Assert.Empty(svc.Snapshot("old-chat").Items);
-        Assert.Empty(OnDisk());
+        await WaitFor(() => OnDisk().Count == 0); // the sent prompt leaves the file just after the send
     }
 
     /// <summary>A chat that got its first id back: the later file holds more than the one read first.</summary>

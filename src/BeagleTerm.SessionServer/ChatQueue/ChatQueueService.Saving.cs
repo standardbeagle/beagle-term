@@ -97,6 +97,7 @@ internal sealed partial class ChatQueueService
                 await _store.SaveAsync(st.ChatId, items, stopped, st.OldQueueIds).ConfigureAwait(false);
                 st.StoppedOnDisk = stopped;
                 st.Persisted = items.Count > 0;
+                st.UnprovenIds = st.UnprovenIds.Remove(st.ChatId); // an id it got back: the file is its own now
                 wrote = true;
                 lock (st.Items)
                 {

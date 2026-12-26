@@ -40,7 +40,11 @@ internal sealed partial class ChatQueueService
             var unread = _store.IsUnread(id);
             if (id == st.ChatId || st.OldQueueIds.Contains(id) || !(unread || copies.Contains(id))) continue;
             st.OldQueueIds = st.OldQueueIds.Add(id);
-            if (unread) st.UnprovenIds = st.UnprovenIds.Add(id);
+            if (unread)
+            {
+                st.UnprovenIds = st.UnprovenIds.Add(id);
+                _store.MarkUnsure(id); // before a prompt can leave this queue; a failed save tries it again
+            }
             st.Unsaved = true;
         }
         if (st.Unsaved) ArmSaveRetry(st);
