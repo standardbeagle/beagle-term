@@ -558,13 +558,14 @@ internal sealed partial class AddonSupervisor : IDisposable
         if (live.Count > 0)
         {
             var keep = live[0];
+            var lateStart = rt.StartUnderWay; // what this start came to, so what it was started with is known
             rt.StartUnderWay = false;
             rt.ProcessId = keep.ProcessId;
             rt.StartedAt = new DateTimeOffset(DateTime.SpecifyKind(keep.StartedAt, DateTimeKind.Utc));
             rt.State = AddonStates.Running;
             rt.RetryAt = null;
             rt.Adopted = true;
-            if (rt.Record.ProcessId != keep.ProcessId) (rt.Record.StartedFor, rt.Record.Continued) = (null, false);
+            if (rt.Record.ProcessId != keep.ProcessId && !lateStart) (rt.Record.StartedFor, rt.Record.Continued) = (null, false);
             rt.Record.ProcessId = keep.ProcessId;
             if (entry.Restart == RestartRules.Never) rt.Record.RanFingerprint = entry.Fingerprint;
             ServerLog.Log($"{_kind.Log}: {entry.Name}: still running as {keep.ProcessId}; taken back, not started again");

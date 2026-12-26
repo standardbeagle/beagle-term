@@ -473,6 +473,8 @@ internal sealed class ShutdownPlanner : IDisposable
         /// <summary>The services were asked to leave (guarded by _gate): it goes on when they have, or at <see cref="LeaveUntil"/>.</summary>
         public Task? Leaving;
         public DateTimeOffset LeaveUntil;
+        /// <summary>Nothing but services ran, and it waits only for them (guarded by _gate): the tick goes on as soon as they have left.</summary>
+        public bool OnlyServices;
         /// <summary>The shells the user goes on without the text of.</summary>
         public readonly HashSet<string> GoOnWithout = new(StringComparer.Ordinal);
         /// <summary>
@@ -1134,6 +1136,13 @@ internal sealed class ShutdownPlanner : IDisposable
                 await RunAsync(await ProceedAsync(plan, "idle").ConfigureAwait(false)).ConfigureAwait(false);
                 return;
             }
+            bool onlyServices;
+            lock (_gate) onlyServices = plan.OnlyServices = plan.OnlyServices && Waited(plan, terminals).Count == 0;
+            if (onlyServices)
+            {
+                await RunAsync(await ProceedAsync(plan, "nothing-running").ConfigureAwait(false)).ConfigureAwait(false);
+                return;
+            }
             // Something works again: the services wait for it too, running. Close to the deadline they are on their way out for good.
             bool near;
             lock (_gate) near = !plan.UntilIdle && plan.Deadline - now <= ServicesLeave;
@@ -1254,7 +1263,11 @@ internal sealed class ShutdownPlanner : IDisposable
         // Asked here, before the plan says that it proceeds and only when nothing else holds it.
         bool open;
         lock (_gate) open = unsaved.Any(t => !plan.GoOnWithout.Contains(t.ProcessId));
-        if (trigger != "immediately" && idle && !open && ServicesAreLeaving(plan)) return null;
+        if (trigger != "immediately" && idle && !open && ServicesAreLeaving(plan))
+        {
+            lock (_gate) plan.OnlyServices = trigger == "nothing-running";
+            return null;
+        }
         if (!TryEndWait(plan, trigger, ended, unsaved, idle, out var changed))
         {
             ServicesStay(plan);
@@ -1325,10 +1338,16 @@ internal sealed class ShutdownPlanner : IDisposable
         lock (_gate)
         {
             if (plan.Leaving is null) return;
+            var current = _plan;
+            // It proceeds: whoever asked once more, or came second, starts nothing under a server that is about to end.
+            if (ReferenceEquals(current, plan) && plan.State == StateProceeding) return;
             plan.Leaving = null;
+            // A newer plan has asked them itself.
+            if (current is not null && !ReferenceEquals(current, plan) && current.Leaving is not null) return;
+            // Under the lock, so that no newer plan asks them in between.
+            try { _host.StayServices(); }
+            catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: the services were not started again: {ex.GetType().Name}"); }
         }
-        try { _host.StayServices(); }
-        catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: the services were not started again: {ex.GetType().Name}"); }
     }
 
     /// <summary>

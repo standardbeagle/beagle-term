@@ -45,8 +45,9 @@ internal sealed partial class AddonSupervisor
             (turn, _leaving) = (++_leaveTurn, true);
             pending = _left.Count > 0;
         }
-        // With nobody to ask the stop goes on at once.
-        return pending || Leavers().Count > 0 ? LeaveAsync(turn) : Task.CompletedTask;
+        // With nobody to ask the stop goes on at once. While the gate is taken, a start may be on its way.
+        return pending || _gate.CurrentCount == 0
+            || Leavers().Any(rt => rt.StartUnderWay || _host.Tagged(_kind.Tag(rt.Entry.Name)).Count > 0) ? LeaveAsync(turn) : Task.CompletedTask;
     }
 
     private async Task LeaveAsync(int turn)

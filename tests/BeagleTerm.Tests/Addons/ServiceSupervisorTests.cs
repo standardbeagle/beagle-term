@@ -143,6 +143,7 @@ public sealed class ServiceSupervisorTests : IDisposable
     {
         using var s = NewServer();
         await s.AddAsync(Lane(RestartRules.Never), replace: false);
+        await s.AddAsync(Lane() with { Name = "off", Enabled = false }, replace: false);
         Assert.True(s.LeaveAsync().IsCompleted);
     }
 
@@ -194,6 +195,25 @@ public sealed class ServiceSupervisorTests : IDisposable
         await s.ReconcileAsync();
         if (_host.Spawns.Count == 1) await s.RestartAsync("lane");
         Assert.Equal(["--other"], _host.Spawns[1].Args);
+    }
+
+    [Fact]
+    public async Task One_whose_start_took_long_is_continued_too()
+    {
+        using var s = NewServer();
+        _host.Slow = "";
+        await s.AddAsync(Lane(), replace: false);
+        var id = _host.Live("service:lane");
+        _host.Resumes[id] = Resume("watcher", "--resume", "42");
+        _host.Slow = null;
+        _time.Advance(AddonRules.DrainRetry);
+        await s.ReconcileAsync(); // taken back
+        await s.ReconcileAsync();
+        _host.Exit(id, 1, null);
+        await PassAsync(s, () => s.PendingExitsForTests == 0 && _host.AllTagged().Count == 0);
+        _time.Advance(AddonRules.Backoff(1));
+        await PassAsync(s, () => _host.Spawns.Count == 1);
+        Assert.Equal(["--resume", "42"], _host.Spawns[0].Args);
     }
 
     [Fact]

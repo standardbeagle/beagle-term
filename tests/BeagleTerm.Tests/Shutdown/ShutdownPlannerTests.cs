@@ -925,6 +925,36 @@ public sealed class ShutdownPlannerTests
     }
 
     [Fact]
+    public async Task A_stop_under_which_only_services_run_goes_on_when_they_have_left()
+    {
+        var (host, time) = (new FakeHost(), new FakeTimeProvider());
+        using var planner = new ShutdownPlanner(host, time, startTimer: false);
+        host.Service("s", "idle");
+        await planner.AnnounceAsync(Req(graceSeconds: 600));
+        await planner.TickAsync();
+        Assert.Equal((1, 0, 0), (host.AskedToLeave, host.Stayed, host.FinalStops.Count));
+        host.Services.SetResult();
+        await planner.TickAsync();
+        Assert.Single(host.FinalStops);
+        Assert.Equal(0, host.Stayed);
+    }
+
+    [Fact]
+    public async Task A_second_ask_starts_no_service_again_under_a_plan_that_proceeds()
+    {
+        var (host, time) = (new FakeHost(), new FakeTimeProvider());
+        using var planner = new ShutdownPlanner(host, time, startTimer: false);
+        host.Service("s", "idle");
+        await planner.AnnounceAsync(UntilIdle());
+        host.Services.SetResult();
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+        await planner.AnnounceAsync(Req(ShutdownPlanner.ActionReplace, immediately: true));
+        await planner.TickAsync();
+        Assert.Equal((1, 0), (host.AskedToLeave, host.Stayed));
+    }
+
+    [Fact]
     public async Task An_immediate_stop_does_not_wait_for_services()
     {
         var host = new FakeHost();
