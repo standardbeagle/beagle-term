@@ -34,6 +34,8 @@ public enum HistoryRecovery
     RefsRefused,
     /// <summary>The folder of the worktree is there, but git does not know it, as after its repository was moved. <c>git worktree repair</c> helps.</summary>
     WorktreeBroken,
+    /// <summary>The repository is on a kind of disk where no file is moved, as after it was copied to one. Nothing was changed.</summary>
+    UntestedDisk,
 }
 
 /// <param name="Detail">
@@ -195,17 +197,51 @@ public sealed class GitHistoryFileMove : GitServiceBase
 
     private bool IsOnOwnDisk(Place at) => IsOwnDisk(DiskOf(at.Root)) && IsOwnDisk(DiskOf(at.GitDir)) && IsOwnDisk(DiskOf(at.Common));
 
-    /// <summary>Whether files may be changed in this worktree at all. <see cref="MoveAsync"/> asks again.</summary>
-    internal async Task<bool> CanChangeFilesAsync(string cwd, CancellationToken ct)
+    /// <summary>A file cannot be moved whole from one mount to another, not even when both show the same disk.</summary>
+    private static bool IsOnOneMount(Place at) =>
+        Native.MountOf(at.Root) is { } root && root == Native.MountOf(at.GitDir) && root == Native.MountOf(at.Common);
+
+    private string? DiskRefusal(Place at) =>
+        !IsOnOwnDisk(at) ? HistoryApplyRefusal.UntestedDisk : !IsOnOneMount(at) ? HistoryApplyRefusal.TwoDisks : null;
+
+    /// <summary>Why no file can be changed in this worktree, or null. <see cref="MoveAsync"/> asks again.</summary>
+    internal async Task<string?> FilesRefusalAsync(string cwd, CancellationToken ct)
     {
-        if (!CanMoveHere) return false;
+        if (!CanMoveHere) return HistoryApplyRefusal.ChangesFiles;
         try
         {
-            return await PlaceOf(cwd, ct).ConfigureAwait(false) is { } at && IsOnOwnDisk(at);
+            return await PlaceOf(cwd, ct).ConfigureAwait(false) is { } at ? DiskRefusal(at) : HistoryApplyRefusal.ChangesFiles;
         }
         catch (Unsure)
         {
-            return false;
+            return HistoryApplyRefusal.ChangesFiles;
+        }
+    }
+
+    /// <summary>
+    /// The copies kept with a restore point that were written to after they were put away: a program still had the file open.
+    /// That text is nowhere else. Every copy was compared with the history once the plan was written, so only a later date
+    /// needs a look. Empty also when the plan cannot be read.
+    /// </summary>
+    internal static IReadOnlyList<string> WrittenSince(string commonGitDir, string id)
+    {
+        var kept = KeptIn(commonGitDir, id);
+        try
+        {
+            var path = Path.Combine(kept, PlanFile);
+            if (!File.Exists(path) || Read(path) is not { } plan) return [];
+            var planned = File.GetLastWriteTimeUtc(path);
+            return [.. plan.Changes.Where(c => c.Old is not null).Where(c =>
+            {
+                var copy = new FileInfo(Path.Combine(kept, "old", c.Path));
+                if (!copy.Exists || copy.LinkTarget is not null || copy.LastWriteTimeUtc < planned) return false;
+                using var bytes = new FileStream(copy.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                return !IsBlob(c.Old!.Id, bytes);
+            }).Select(c => c.Path)];
+        }
+        catch (Exception ex) when (IsExpected(ex))
+        {
+            return [];
         }
     }
 
@@ -234,7 +270,7 @@ public sealed class GitHistoryFileMove : GitServiceBase
             at = null;
         }
         if (at is null) return new(HistoryPreviewRefusal.Failed);
-        if (!IsOnOwnDisk(at)) return new(HistoryApplyRefusal.ChangesFiles);
+        if (DiskRefusal(at) is { } disk) return new(disk);
         FileStream? held;
         try
         {
@@ -339,6 +375,7 @@ public sealed class GitHistoryFileMove : GitServiceBase
             if (!HasLeft(here.Common)) return new(HistoryRecovery.Nothing);
             // Left by a Linux host that shares this folder, and only that one can finish it.
             if (!CanMoveHere) return new(HistoryRecovery.Busy);
+            if (!IsOnOwnDisk(here)) return new(HistoryRecovery.UntestedDisk, Path.Combine(here.Common, WorkFolder));
             using var alone = TakeLock(here);
             if (alone is null) return new(HistoryRecovery.Running);
             // Not stopped halfway from here on.
@@ -1129,7 +1166,7 @@ public sealed class GitHistoryFileMove : GitServiceBase
     /// </summary>
     internal static class Native
     {
-        private const int CurrentFolder = -100, NoReplace = 1, FileExists = 17, NoSuchFile = 2;
+        private const int CurrentFolder = -100, NoFollow = 0x100, NoReplace = 1, FileExists = 17, NoSuchFile = 2;
 
         /// <summary>For a target nobody else knows of. False when there is nothing to move or it is on another disk.</summary>
         public static bool Rename(string from, string to) => rename(from, to) == 0;
@@ -1159,7 +1196,7 @@ public sealed class GitHistoryFileMove : GitServiceBase
         public static bool? AreSame(string one, string other) => Number(one) is { } a && Number(other) is { } b ? a == b : null;
 
         /// <summary>A file with bytes in it: no folder, link, pipe or device. True also when the system does not say.</summary>
-        public static bool IsRegular(string path) => Stat(path, 1 /* STATX_TYPE */) is not { } s || (BitConverter.ToUInt16(s, 28) & 0xF000) == 0x8000;
+        public static bool IsRegular(string path) => Stat(path, NoFollow, 1 /* STATX_TYPE */) is not { } s || (BitConverter.ToUInt16(s, 28) & 0xF000) == 0x8000;
 
         /// <summary>f_type, the first field on every 64-bit Linux.</summary>
         public static uint? DiskOf(string path)
@@ -1169,14 +1206,17 @@ public sealed class GitHistoryFileMove : GitServiceBase
         }
 
         // stx_ino, stx_dev_major and stx_dev_minor.
-        private static string? Number(string path) => Stat(path, 0x100 /* STATX_INO */) is { } s ? Convert.ToHexString([.. s[32..40], .. s[136..144]]) : null;
+        private static string? Number(string path) => Stat(path, NoFollow, 0x100 /* STATX_INO */) is { } s ? Convert.ToHexString([.. s[32..40], .. s[136..144]]) : null;
 
-        private static byte[]? Stat(string path, uint wanted)
+        /// <summary>The device, and where the kernel says it (5.8) the mount: one disk can be mounted twice, and a btrfs has a device for each subvolume.</summary>
+        public static string? MountOf(string path) => Stat(path, 0, 0x1100 /* STATX_INO | STATX_MNT_ID */) is { } s ? Convert.ToHexString(s[136..152]) : null;
+
+        private static byte[]? Stat(string path, int flags, uint wanted)
         {
             var buf = new byte[256];
             try
             {
-                return statx(CurrentFolder, path, 0x100 /* AT_SYMLINK_NOFOLLOW */, wanted, buf) == 0 && (BitConverter.ToUInt32(buf, 0) & wanted) != 0 ? buf : null;
+                return statx(CurrentFolder, path, flags, wanted, buf) == 0 && (BitConverter.ToUInt32(buf, 0) & wanted) != 0 ? buf : null;
             }
             catch (EntryPointNotFoundException)
             {

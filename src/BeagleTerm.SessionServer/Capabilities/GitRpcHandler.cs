@@ -963,8 +963,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
         var p = P<GitHistoryPreviewRequest>(x);
         var recovered = await Recover(p.Cwd, ct).ConfigureAwait(false);
         var preview = await _history.PreviewAsync(p.Cwd, p.Onto, ct, branch => _drafts.Get(p.Cwd, branch)).ConfigureAwait(false);
-        var canChangeFiles = await _apply.CanChangeFilesAsync(p.Cwd, ct).ConfigureAwait(false);
-        return preview with { CanApply = _apply.WorksHere, CanChangeFiles = canChangeFiles, Recovered = recovered };
+        var noFiles = await _apply.FilesRefusalAsync(p.Cwd, ct).ConfigureAwait(false);
+        return preview with { CanApply = _apply.WorksHere, CanChangeFiles = noFiles is null, FilesRefusal = noFiles, Recovered = recovered };
     }
 
     /// <summary>A dead Apply also leaves git's index.lock, so the first look at the repository ends it, before anybody commits.</summary>
@@ -1070,12 +1070,14 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private async Task<object> HistoryGoBack(GitHistoryGoBackRequest p, CancellationToken ct) =>
         await _apply.GoBackAsync(p.Cwd, p.RestorePoint, p.Head, ct).ConfigureAwait(false);
 
-    private async Task<object> RestorePoints(GitCwdRequest p, CancellationToken ct) =>
-        await _restorePoints.ListAsync(p.Cwd, ct).ConfigureAwait(false) with
+    private async Task<object> RestorePoints(GitCwdRequest p, CancellationToken ct)
+    {
+        var noFiles = await _apply.FilesRefusalAsync(p.Cwd, ct).ConfigureAwait(false);
+        return await _restorePoints.ListAsync(p.Cwd, ct).ConfigureAwait(false) with
         {
-            CanGoBack = _apply.WorksHere,
-            CanChangeFiles = await _apply.CanChangeFilesAsync(p.Cwd, ct).ConfigureAwait(false),
+            CanGoBack = _apply.WorksHere, CanChangeFiles = noFiles is null, FilesRefusal = noFiles,
         };
+    }
 
     private async Task<object> ForgetRestorePoint(GitHistoryForgetRequest p, CancellationToken ct)
     {

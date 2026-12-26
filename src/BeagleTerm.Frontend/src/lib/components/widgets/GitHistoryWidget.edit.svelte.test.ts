@@ -59,6 +59,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     files: 0,
     canApply: true,
     canChangeFiles: false,
+    filesRefusal: null as string | null,
     /** Told once, as the real host does. */
     recovered: null as Record<string, unknown> | null,
     /** What Apply and going back answer instead of doing it. */
@@ -76,7 +77,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
       const now: Omit<Version, 'name'> = state.at ? state.versions[state.at - 1] : { steps: commits.map(([hash]) => [hash]), dropped: [] };
       return {
         branch: 'feature', onto: 'main', mergeBase: '0'.repeat(40), newOnBase: 1, commitCount: commits.length, files: [], fileCount: h.files,
-        head: h.head, ontoHash: 'base', canApply: h.canApply, canChangeFiles: h.canChangeFiles,
+        head: h.head, ontoHash: 'base', canApply: h.canApply, canChangeFiles: h.canChangeFiles, filesRefusal: h.filesRefusal,
         rows: commits.map(([hash, subject]) => ({
           hash, subject, message: `${subject}\n\nWhy.`, author: 'A', outcome: now.dropped.includes(hash) ? 'dropped' : 'replayed', conflictFiles: [], branches: [], onRemote: false,
         })),
@@ -537,7 +538,7 @@ describe('Apply in GitHistoryWidget', () => {
   });
 
   it.each([
-    ['files would change', (h: ReturnType<typeof fakeHost>) => { h.files = 2; }, 'This would change 2 files on disk, and that has not been tested on the kind of disk this folder is on, for example a Windows or network disk. Use git rebase for this branch. To only tidy up your commits, choose “Where it started”.'],
+    ['files would change', (h: ReturnType<typeof fakeHost>) => { h.files = 2; h.filesRefusal = 'untested-disk'; }, 'This would change 2 files on disk. BeagleTerm changes no files here, because it has not been tested on this kind of disk, for example a Windows or network disk. To only tidy up your commits, choose “Where it started”.'],
     ['the host cannot', (h: ReturnType<typeof fakeHost>) => { h.canApply = false; }, 'Apply does not work on this host yet.'],
   ])('is off with the reason when %s', async (_what, change, why) => {
     const h = fakeHost();

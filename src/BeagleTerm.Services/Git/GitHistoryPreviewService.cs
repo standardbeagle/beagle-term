@@ -74,6 +74,8 @@ public sealed record HistoryPreview
     public bool CanApply { get; init; }
     /// <summary>Also one that changes files on disk.</summary>
     public bool CanChangeFiles { get; init; }
+    /// <summary>Why it cannot change files (<see cref="HistoryApplyRefusal"/>), or null.</summary>
+    public string? FilesRefusal { get; init; }
     /// <summary>What became of an Apply that had died halfway, when there was one.</summary>
     public HistoryRecoveryNote? Recovered { get; init; }
 }
@@ -83,7 +85,7 @@ public sealed record HistoryPreview
 public sealed record HistoryRecoveryNote(
     string Outcome, string? Detail = null, string? Kept = null, string? Branch = null, IReadOnlyList<string>? Saved = null, string? Id = null)
 {
-    internal bool HasEnded => Outcome is not ("busy" or "refs-refused" or "worktree-broken");
+    internal bool HasEnded => Outcome is not ("busy" or "refs-refused" or "worktree-broken" or "untested-disk");
 }
 
 /// <summary>A commit that does not exist yet. <c>Date</c> is git's raw form; <c>From</c> are the commits it replaces.</summary>

@@ -45,6 +45,8 @@ export interface HistoryPreview {
   canApply: boolean;
   /** Also one that changes files on disk. */
   canChangeFiles: boolean;
+  /** Why not, or null when it can or the host did not say. */
+  filesRefusal: string | null;
   /** What became of an Apply that had died halfway. */
   recovered: Recovered | null;
   onto: string | null;
@@ -102,6 +104,7 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
     head: str(data.head) || null,
     ontoHash: str(data.ontoHash) || null,
     canApply: data.canApply === true, canChangeFiles: data.canChangeFiles === true,
+    filesRefusal: str(data.filesRefusal) || null,
     recovered: extractRecovered(data.recovered),
     onto: str(data.onto) || null,
     newOnBase: num(data.newOnBase),

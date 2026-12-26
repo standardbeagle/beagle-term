@@ -162,7 +162,7 @@ test('Apply changes the files on disk with the branch, stops at uncommitted work
 
   git('checkout', '--', 'list.txt');
   await apply.click();
-  await expect(view).toContainText('Applied to feature: 1 commit. Your uncommitted changes are as you left them.');
+  await expect(view).toContainText('Applied to feature: 1 commit. Your uncommitted changes are as you left them. Going back changes 1 file on disk.');
   expect(git('log', '--format=%s', 'feature')).toBe('Add a filter\nPage the list\nStart');
   expect(read('list.txt')).toBe('one, paged\n');
   expect(read('filter.txt')).toBe('not committed\n');

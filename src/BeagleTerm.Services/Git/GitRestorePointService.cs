@@ -24,6 +24,8 @@ public sealed record HistoryRestorePoint
     public bool Broken { get; init; }
     /// <summary>The folder with copies of files that its Apply or a recovery put away, or null.</summary>
     public string? Kept { get; init; }
+    /// <summary>Files whose copy a program went on writing to, so its text is only there. At most <see cref="GitRestorePointService.MaxNamed"/>.</summary>
+    public IReadOnlyList<string> WrittenSince { get; init; } = [];
 }
 
 /// <summary>Newest first. <see cref="Total"/> counts those beyond the ones listed too.</summary>
@@ -37,6 +39,8 @@ public sealed record HistoryRestorePoints
     public bool CanGoBack { get; init; }
     /// <summary>Also to one whose files differ (<see cref="HistoryRestorePoint.SameFiles"/>).</summary>
     public bool CanChangeFiles { get; init; }
+    /// <summary>Why it cannot change files (<see cref="HistoryApplyRefusal"/>), or null.</summary>
+    public string? FilesRefusal { get; init; }
     /// <summary>A merge, rebase, cherry-pick or revert is under way, which going back would get in the way of.</summary>
     public bool InProgress { get; init; }
     public int Total { get; init; }
@@ -50,6 +54,7 @@ public sealed record HistoryRestorePoints
 public sealed class GitRestorePointService(GitHistoryPreviewService preview) : GitServiceBase
 {
     internal const int MaxListed = 100;
+    internal const int MaxNamed = 20;
 
     public async Task<HistoryRestorePoints> ListAsync(string cwd, CancellationToken ct = default)
     {
@@ -60,12 +65,13 @@ public sealed class GitRestorePointService(GitHistoryPreviewService preview) : G
             return new HistoryRestorePoints { Refusal = HistoryPreviewRefusal.Failed };
 
         var common = await RunGitAsync(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd, ct).ConfigureAwait(false);
-        string? KeptFor(string id) =>
-            common.ExitCode == 0 && GitHistoryFileMove.HasKept(common.Stdout.TrimEnd('\n'), id) ? GitHistoryFileMove.KeptIn(common.Stdout.TrimEnd('\n'), id) : null;
+        var gitDir = common.ExitCode == 0 ? common.Stdout.TrimEnd('\n') : null;
 
         var points = new List<HistoryRestorePoint>();
         foreach (var (name, hash, commit) in all.Take(MaxListed))
         {
+            var id = name[GitHistoryApplyService.RestoreRefs.Length..].Split('/')[0];
+            var kept = gitDir is not null && GitHistoryFileMove.HasKept(gitDir, id);
             var read = commit ?? await ReadOne(cwd, hash, ct).ConfigureAwait(false);
             var point = new HistoryRestorePoint
             {
@@ -73,7 +79,8 @@ public sealed class GitRestorePointService(GitHistoryPreviewService preview) : G
                 Made = GitHistoryApplyService.MadeAt(name[GitHistoryApplyService.RestoreRefs.Length..]),
                 SameFiles = here.Length == 2 && here[1] == read?.Tree,
                 OnlyHere = await OnlyHere(cwd, hash, ct).ConfigureAwait(false),
-                Kept = KeptFor(name[GitHistoryApplyService.RestoreRefs.Length..].Split('/')[0]),
+                Kept = kept ? GitHistoryFileMove.KeptIn(gitDir!, id) : null,
+                WrittenSince = kept ? [.. GitHistoryFileMove.WrittenSince(gitDir!, id).Take(MaxNamed)] : [],
             };
             points.Add(!point.Broken && here.Length == 2 && point.Branch == branch
                 ? point with { Leaving = await Count(cwd, ct, here[0], "^" + hash).ConfigureAwait(false) }

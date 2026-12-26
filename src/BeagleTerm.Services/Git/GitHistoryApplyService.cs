@@ -13,8 +13,12 @@ public static class HistoryApplyRefusal
     public const string NothingToApply = "nothing-to-apply";
     /// <summary>A conflict has no answer yet.</summary>
     public const string OpenQuestion = "open-question";
-    /// <summary>Files on disk would change, which Apply does not do on this host or this kind of disk.</summary>
+    /// <summary>Files on disk would change, which is not switched on here, or git did not say where they are.</summary>
     public const string ChangesFiles = "changes-files";
+    /// <summary>Files would change on a kind of disk this was not tested on: a Windows folder in WSL, a network disk.</summary>
+    public const string UntestedDisk = "untested-disk";
+    /// <summary>Files would change, and the worktree is on another disk or mount than its git folder.</summary>
+    public const string TwoDisks = "two-disks";
     /// <summary>HEAD is on no branch, so there is none to move.</summary>
     public const string NoBranch = "no-branch";
     public const string OtherWorktree = "other-worktree";
@@ -114,9 +118,9 @@ public sealed class GitHistoryApplyService : GitServiceBase
     /// </summary>
     internal bool ChangesFilesHere { get; init; } = OperatingSystem.IsLinux();
 
-    /// <summary>Also asks what kind of disk the repository is on.</summary>
-    public async Task<bool> CanChangeFilesAsync(string cwd, CancellationToken ct = default) =>
-        WorksHere && ChangesFilesHere && await _files.CanChangeFilesAsync(cwd, ct).ConfigureAwait(false);
+    /// <summary>Why files cannot be changed here (<see cref="HistoryApplyRefusal"/>), or null when they can.</summary>
+    public async Task<string?> FilesRefusalAsync(string cwd, CancellationToken ct = default) =>
+        WorksHere && ChangesFilesHere ? await _files.FilesRefusalAsync(cwd, ct).ConfigureAwait(false) : HistoryApplyRefusal.ChangesFiles;
 
     /// <summary>Test seam: called after each step with the name the model gives it and the new tip.</summary>
     internal Func<string, string, Task>? After { get; init; }
@@ -128,17 +132,18 @@ public sealed class GitHistoryApplyService : GitServiceBase
         if (!WorksHere) return Refused(HistoryApplyRefusal.NotOnThisHostYet);
         if (await _files.InTheWayAsync(cwd, ct).ConfigureAwait(false) is { } inTheWay) return Refused(inTheWay);
         HistoryApplied? applied = null;
+        string? noFiles = null;
         var preview = await _preview.PreviewAsync(cwd, onto, draftOf, async (p, result) =>
         {
-            if (Changed(p, seen) is null && (p.FileCount == 0 || await CanChangeFilesAsync(cwd, ct).ConfigureAwait(false)))
+            if (p.FileCount > 0) noFiles = await FilesRefusalAsync(cwd, ct).ConfigureAwait(false);
+            if (Changed(p, seen) is null && noFiles is null)
                 applied = await ApplyResult(cwd, p, result, ct).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
         return applied ?? Refused(
             Changed(preview, seen) ?? preview.Refusal
             ?? (preview.Rows.Any(r => r.Outcome == HistoryRowOutcome.Conflict) ? HistoryApplyRefusal.OpenQuestion
-                : preview.FileCount > 0 ? HistoryApplyRefusal.ChangesFiles
-                : HistoryApplyRefusal.NothingToApply)) with { Branch = preview.Branch };
+                : noFiles ?? HistoryApplyRefusal.NothingToApply)) with { Branch = preview.Branch };
     }
 
     /// <summary>
@@ -159,6 +164,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
             HistoryRecovery.RefsRefused => "refs-refused",
             HistoryRecovery.WorktreeBroken => "worktree-broken",
             HistoryRecovery.Unreadable => "unreadable",
+            HistoryRecovery.UntestedDisk => "untested-disk",
             _ => "asks",
         };
         return outcome is null ? null : new(outcome, r.Detail, r.Kept, r.Branch, r.Saved);
@@ -219,7 +225,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
         if (await _preview.OperationInProgress(cwd, ct).ConfigureAwait(false)) return No(HistoryPreviewRefusal.InProgress);
         if (await OpenElsewhere(cwd, "refs/heads/" + name, ct).ConfigureAwait(false)) return No(HistoryApplyRefusal.OtherWorktree);
         var changesFiles = !await SameFiles(cwd, head, to, objects: null, ct).ConfigureAwait(false);
-        if (changesFiles && !await CanChangeFilesAsync(cwd, ct).ConfigureAwait(false)) return No(HistoryApplyRefusal.ChangesFiles);
+        if (changesFiles && await FilesRefusalAsync(cwd, ct).ConfigureAwait(false) is { } noFiles) return No(noFiles);
         if (await TopOf(cwd, ct).ConfigureAwait(false) is not { } top) return No(HistoryPreviewRefusal.Failed);
         await RemoveLeftBehind(cwd, ct).ConfigureAwait(false);
         return await Move(top, name, head, to, changesFiles: changesFiles).ConfigureAwait(false);

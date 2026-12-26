@@ -50,27 +50,118 @@ public sealed class GitHistoryFileMoveTests
         using var repo = Repo();
         using var hang = TestTimeouts.HangToken();
         var preview = new GitHistoryPreviewService();
-        Assert.True(await new GitHistoryApplyService(preview).CanChangeFilesAsync(repo.Path, hang.Token), "the disk of the tests themselves");
+        Assert.Null(await new GitHistoryApplyService(preview).FilesRefusalAsync(repo.Path, hang.Token));
         var there = Path.TrimEndingDirectorySeparator(Path.Combine(repo.Git("rev-parse", "--show-toplevel"), folder));
         var files = new GitHistoryFileMove(preview) { DiskOf = p => p == there ? kind : 0xEF53 };
         var service = new GitHistoryApplyService(preview, files: files);
         var before = State(repo);
 
-        Assert.False(await service.CanChangeFilesAsync(repo.Path, hang.Token));
+        Assert.Equal(HistoryApplyRefusal.UntestedDisk, await service.FilesRefusalAsync(repo.Path, hang.Token));
         var shown = await preview.PreviewAsync(repo.Path, "main", hang.Token);
-        Assert.Equal(HistoryApplyRefusal.ChangesFiles,
+        Assert.Equal(HistoryApplyRefusal.UntestedDisk,
             (await service.ApplyAsync(repo.Path, "main", new HistorySeen(shown.Head!, shown.OntoHash!, 0), ct: hang.Token)).Refusal);
         // Whoever calls the move itself is refused too, before it writes anything.
         var moved = await files.MoveAsync(repo.Path, "id", "refs/heads/feature", shown.Head!, shown.OntoHash!,
             _ => throw new InvalidOperationException("saved"), _ => throw new InvalidOperationException("moved"));
-        Assert.Equal(HistoryApplyRefusal.ChangesFiles, moved.Refusal);
+        Assert.Equal(HistoryApplyRefusal.UntestedDisk, moved.Refusal);
         Assert.Equal(before, State(repo));
 
         var applied = await Apply(repo);
         var after = State(repo);
-        Assert.Equal(HistoryApplyRefusal.ChangesFiles, (await service.GoBackAsync(repo.Path, applied.RestorePoint!, applied.After!, hang.Token)).Refusal);
+        Assert.Equal(HistoryApplyRefusal.UntestedDisk, (await service.GoBackAsync(repo.Path, applied.RestorePoint!, applied.After!, hang.Token)).Refusal);
         Assert.Equal(after, State(repo));
         AssertNothingLeft(repo);
+    }
+
+    [SkippableFact]
+    public void TheSystemIsAskedForTheKindOfDisk()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "statfs is Linux's here");
+        using var folder = TestTempDir.Create("disk-kind");
+        Assert.Equal(0x9FA0u, GitHistoryFileMove.Native.DiskOf("/proc"));
+        Assert.Null(GitHistoryFileMove.Native.DiskOf(Path.Combine(folder.Path, "gone")));
+        Assert.NotEqual(GitHistoryFileMove.Native.MountOf("/proc"), GitHistoryFileMove.Native.MountOf(folder.Path));
+        Assert.Equal(GitHistoryFileMove.Native.MountOf(folder.Path), GitHistoryFileMove.Native.MountOf(folder.Path));
+    }
+
+    /// <summary>In a linked worktree only the shared git folder can be on another disk.</summary>
+    [SkippableFact]
+    public async Task TheSharedGitFolder_IsAskedToo()
+    {
+        using var repo = Repo();
+        using var hang = TestTimeouts.HangToken();
+        repo.Git("checkout", "-q", "main");
+        repo.Git("worktree", "add", "-q", repo.Beside("second"), "feature");
+        var common = repo.Git("rev-parse", "--path-format=absolute", "--git-common-dir");
+        Task<string?> Asked(uint kind) => new GitHistoryFileMove(new GitHistoryPreviewService()) { DiskOf = p => p == common ? kind : 0xEF53 }
+            .FilesRefusalAsync(repo.Beside("second"), hang.Token);
+
+        Assert.Null(await Asked(0xEF53));
+        Assert.Equal(HistoryApplyRefusal.UntestedDisk, await Asked(0x6969));
+    }
+
+    [SkippableFact]
+    public async Task AWorktreeOnAnotherDiskThanItsGitFolder_IsRefusedWithThatReason()
+    {
+        using var repo = Repo();
+        const string memory = "/dev/shm";
+        Skip.If(!Directory.Exists(memory) || GitHistoryFileMove.Native.MountOf(memory) == GitHistoryFileMove.Native.MountOf(repo.Path), "one disk only");
+        using var hang = TestTimeouts.HangToken();
+        repo.Git("checkout", "-q", "main");
+        var other = $"{memory}/beagle-test-{Guid.NewGuid():N}";
+        try
+        {
+            repo.Git("worktree", "add", "-q", other, "feature");
+            var preview = new GitHistoryPreviewService();
+            var service = new GitHistoryApplyService(preview);
+            Assert.Equal(HistoryApplyRefusal.TwoDisks, await service.FilesRefusalAsync(other, hang.Token));
+            var shown = await preview.PreviewAsync(other, "main", hang.Token);
+            Assert.Equal(HistoryApplyRefusal.TwoDisks,
+                (await service.ApplyAsync(other, "main", new HistorySeen(shown.Head!, shown.OntoHash!, 0), ct: hang.Token)).Refusal);
+            Assert.Equal("old\n", File.ReadAllText(Path.Combine(other, "edit.txt")));
+        }
+        finally
+        {
+            if (Directory.Exists(other)) Directory.Delete(other, recursive: true);
+        }
+    }
+
+    /// <summary>The repository was copied to such a disk after an Apply had died in it.</summary>
+    [SkippableFact]
+    public async Task Recovery_MovesNothingOnADiskItIsNotTestedOn_AndSaysSo()
+    {
+        using var repo = Repo();
+        using var hang = TestTimeouts.HangToken();
+        var old = State(repo);
+        await Assert.ThrowsAsync<Killed>(() => Apply(repo, at: s => { if (s == "stepped") throw new Killed(); }));
+        var before = State(repo);
+        var preview = new GitHistoryPreviewService();
+        var service = new GitHistoryApplyService(preview, files: new GitHistoryFileMove(preview) { DiskOf = _ => 0x01021997 });
+
+        var note = await service.RecoverAsync(repo.Path, hang.Token);
+
+        Assert.Equal(("untested-disk", false), (note!.Outcome, note.HasEnded));
+        Assert.True(Directory.Exists(Path.Combine(note.Detail!, "old")));
+        Assert.Equal(before, State(repo));
+        Assert.Equal(HistoryRecovery.WentBack, await Recover(repo));
+        Assert.Equal(old, State(repo));
+    }
+
+    /// <summary>A log, say: the program goes on writing to the file it opened, which is a copy now.</summary>
+    [SkippableFact]
+    public async Task ACopyThatAProgramWentOnWritingTo_IsNamed()
+    {
+        using var repo = Repo();
+        var points = new GitRestorePointService(new GitHistoryPreviewService());
+        using var open = new FileStream(Path.Combine(repo.Path, "edit.txt"), FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+        Assert.Null((await Apply(repo)).Refusal);
+        Assert.Empty(Assert.Single((await points.ListAsync(repo.Path)).Points).WrittenSince);
+
+        open.Write("written later\n"u8);
+        open.Flush();
+
+        Assert.Equal(["edit.txt"], Assert.Single((await points.ListAsync(repo.Path)).Points).WrittenSince);
+        Assert.Equal("new\n", Read(repo, "edit.txt"));
     }
 
     [SkippableFact]

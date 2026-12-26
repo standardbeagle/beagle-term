@@ -22,7 +22,7 @@
 
   let working = $state(false);
   let problem = $state<string | null>(null);
-  let done = $state.raw<{ applied: Applied; wentBack: boolean } | null>(null);
+  let done = $state.raw<{ applied: Applied; wentBack: boolean; files: number } | null>(null);
 
   const blocked = $derived(blockedText(preview) ?? (writing ? 'Save or cancel the message you are writing first.' : null));
   const canApply = $derived(connected && !busy && !working && blocked === null);
@@ -30,7 +30,7 @@
   /** With newer commits on top, going back would take those away too. */
   const canGoBack = $derived(connected && !busy && !working && shown?.applied.after === preview.head);
 
-  async function send(method: string, params: Record<string, unknown>, wentBack: boolean): Promise<void> {
+  async function send(method: string, params: Record<string, unknown>, wentBack: boolean, files: number): Promise<void> {
     working = true;
     problem = null;
     const outcome = await client.call<Record<string, unknown>>(method, params);
@@ -38,7 +38,7 @@
     if (outcome.ok) {
       const reply = extractApplied(outcome.value);
       if ('refusal' in reply) problem = refusedText(reply);
-      else done = { applied: reply, wentBack };
+      else done = { applied: reply, wentBack, files };
     } else {
       // It can have been done all the same: only the answer is missing.
       problem = `${outcome.error.message} Look below at where your branch is now before you try again.`;
@@ -51,19 +51,19 @@
     void send('git:historyApply', {
       head: preview.head, ontoHash: preview.ontoHash, version: preview.draft?.version ?? 0,
       ...(preview.onto === null ? {} : { onto: preview.onto }),
-    }, false);
+    }, false, preview.fileCount);
   }
 
   function goBack(): void {
     if (!shown || !canGoBack) return;
-    void send('git:historyGoBack', { restorePoint: shown.applied.restorePoint, head: shown.applied.after }, !shown.wentBack);
+    void send('git:historyGoBack', { restorePoint: shown.applied.restorePoint, head: shown.applied.after }, !shown.wentBack, shown.files);
   }
 </script>
 
 {#if problem}<div class="problem" role="alert">{problem}</div>{/if}
 {#if shown}
   <div class="done" role="status">
-    <span>{appliedText(shown.applied, shown.wentBack)} {filesText(shown.applied)}</span>
+    <span>{appliedText(shown.applied, shown.wentBack)} {filesText(shown.applied, shown.wentBack, shown.files)}</span>
     <button type="button" disabled={!canGoBack} title="Put the branch back on the commits it had before" onclick={goBack}>
       {shown.wentBack ? 'Apply it again' : 'Go back to the earlier commits'}
     </button>

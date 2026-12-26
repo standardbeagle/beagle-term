@@ -121,6 +121,7 @@ describe('GitRefsPanel restore points', () => {
     ['a rebase under way', { branch: null, inProgress: true }, 'in progress'],
     ['the same commits', { head: point.hash }, 'is on these commits now'],
     ['other files on a host that cannot change them', { points: [{ ...point, sameFiles: false }] }, 'would change files on disk'],
+    ['a folder on two disks', { filesRefusal: 'two-disks', points: [{ ...point, sameFiles: false }] }, 'on another disk or mount than its git folder'],
     ['a host that cannot', { canGoBack: false }, 'on this host yet'],
   ])('is grey with the reason beside it for %s', async (_, change, reason) => {
     const p = await open({ ...list, ...change });
@@ -147,6 +148,12 @@ describe('GitRefsPanel restore points', () => {
     const p = await open({ ...list, points: [{ ...point, kept: '/repo/.git/beagle-kept/1' }] }, { 'git:historyForget': { success: true } });
     expect(await p.press('Delete')).toContain('The copies of files in /repo/.git/beagle-kept/1 are deleted too.');
     await vi.waitFor(() => expect(p.call).toHaveBeenCalledWith('git:historyForget', { restorePoint: 'refs/r/1', hash: point.hash, onlyHere: 2, copies: true }));
+  });
+
+  it('marks copies a program went on writing to, and names them before a delete', async () => {
+    const p = await open({ ...list, points: [{ ...point, kept: '/repo/.git/beagle-kept/1', writtenSince: ['app.log'] }] }, { 'git:historyForget': { success: true } });
+    expect(host!.textContent).toContain('1 kept copy was changed later');
+    expect(await p.press('Delete')).toContain('A program went on writing to these copies: app.log.');
   });
 
   it.each([[{ success: false, error: 'Nothing was deleted' }], [new Error('Nothing was deleted')]])(

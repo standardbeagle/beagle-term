@@ -97,7 +97,7 @@ These actions are:
 - Rebase onto
 - Cherry-pick
 - Stash Drop
-- Restore point Go back and Delete
+- Go back and Delete in the Restore points tab
 - Tag Delete
 - Abort and Skip in the conflict view
 
@@ -207,10 +207,15 @@ file is touched. The view says beforehand how many files would change.
 
 - Uncommitted changes in other files, and what you staged there, stay as they are. When a file that would change has
   uncommitted or staged changes, or a file git does not know is in the way, Apply names it and changes nothing.
-- If somebody saves such a file while Apply runs, Apply stops and puts the other files back. What was saved is kept.
-- Apply does not change the files of a repository with submodules or a sparse checkout, nor `.gitattributes`. It says
-  so; use `git rebase` there.
-
+- What somebody saves while Apply runs is never overwritten. Either Apply stops and puts the other files back, or the new
+  version was in place already, and then the saved file stays on top of it as an uncommitted change.
+- The files that Apply replaces or removes are not deleted. They are moved to `.git/beagle-kept` and stay there until you
+  delete the restore point. A program that still has such a file open, a log for example, goes on writing to that copy
+  and not to the new file. The **Restore points** tab then says that a kept copy was changed later, and **Delete** names it.
+- Changes that your git filters hide, such as cleaned notebook output, do not count as uncommitted. After Apply they are
+  only in the kept copy.
+- Apply says so and changes nothing when the result changes a submodule or a `.gitattributes` file, and in a sparse
+  checkout.
 - Apply does exactly the result you see, or nothing. When the branch, the new base or the draft has changed in the
   meantime, it says so and shows the new result.
 - The commits you had keep a name, a *restore point* (`refs/beagle/restore/…`), so git never cleans them up.
@@ -229,9 +234,11 @@ rebase preview on that repository opens or refreshes. The panel says which until
 Apply is grey, with the reason beside it, when there is a conflict or when you are not on a branch. It works on Linux
 hosts, WSL and SSH included. On Windows and macOS use `git rebase` for now.
 
-Files are changed only on a disk of the Linux host itself (ext4, XFS, Btrfs, F2FS, ZFS or tmpfs). In a Windows folder
+Files are changed only on a disk of the Linux host itself (ext4, XFS, Btrfs, F2FS, ZFS or tmpfs), with the folder and its
+git folder on the same one. In a Windows folder
 in WSL, such as `/mnt/c`, on a network disk or on the layered disk of a container, Apply and **Go back** still move a
-branch when no file changes; otherwise they are grey and say why.
+branch when no file changes; otherwise they are grey and say why. **Rebase onto** in the Branches tab works there. If you
+type `git rebase` instead, move ignored files that the new base also has first: git replaces them without asking.
 
 ## Panels follow the repository
 
