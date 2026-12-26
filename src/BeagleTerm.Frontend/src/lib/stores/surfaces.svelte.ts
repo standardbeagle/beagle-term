@@ -366,11 +366,13 @@ function createSurfacesStore() {
     /** The user pressed "Use ticked rows". Resolves to the refusal text, or null. */
     async usePick(s: Surface, rows: readonly string[]): Promise<string | null> {
       if (!s.pick) return null;
+      const host = hostKeyOfRoute(s.sessionManagerId);
+      if (host && hostLinks.isAway(host)) return notSentAway('its computer');
       const outcome = await tryRequest('surface:usePick', {
         sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id, pickId: s.pick.id, rows: [...rows]
       });
       if (outcome.ok) return null;
-      return hostDidNotAnswer(outcome.error) ? notSentAway('its computer') : outcome.error.message;
+      return gotNoReply(outcome.error) ? notConfirmed('Its computer') : outcome.error.message;
     },
     /** The user closed it. The emitter is told (a "dismissed" event). */
     async dismiss(s: Surface): Promise<string | null> {
