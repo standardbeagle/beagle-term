@@ -58,6 +58,7 @@ describe('ServicesLine', () => {
   it('is one quiet line for fourteen healthy services', async () => {
     host.answer = () => list(healthy(14));
     await render();
+    expect(host.calls).toHaveLength(1); // an answer asks for no other
     expect(document.querySelectorAll('button')).toHaveLength(1);
     expect(line()!.textContent).toBe('Background · 14 running');
     expect(document.querySelector('svg, .state-ring')).toBeNull();
