@@ -55,3 +55,18 @@ machine "Days" {
 
 invariant "the-lost-stores-copies-stay" "not (copies is PushedOut)"
 invariant "no-new-store-without-a-word" "not (file is NewUnsaid)"
+
+variant "unprotected" expect="no-new-store-without-a-word the-lost-stores-copies-stay" description="an empty file is opened as the new database SQLite takes it for, and the newest three copies are kept whichever store they are of" {
+    change "File.starts" {
+        description "this build starts, and SQLite begins a new database"
+    }
+    change "File.starts" "move" from="Lost" to="NewUnsaid"
+    remove "File.starts" "requires" from="copies is Kept"
+    change "Days.threeDaysOfCopies" {
+        description "each copy of the new store pushes out the oldest copy"
+    }
+    change "Days.threeDaysOfCopies" "requires" from="file is NewByOldBuild" to="file is NewByOldBuild or file is NewUnsaid"
+    add "Days.threeDaysOfCopies" {
+        effect instance="copies" from="Kept" to="PushedOut"
+    }
+}

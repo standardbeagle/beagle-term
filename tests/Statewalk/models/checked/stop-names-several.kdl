@@ -10,7 +10,7 @@
 // one that outlives a failed stop is not marked for good (`a-failed-stop-leaves-no-mark`).
 // Not modelled: a child that ended with its parent and whose end is not yet reported when the stop then fails: its last
 // screen is kept for the ten minutes.
-// Unprotected variant: unprotected/stop-names-several.kdl marks each terminal at its own turn.
+// Unprotected variant: variant `unprotected` marks each terminal at its own turn.
 //
 // Checked only: the driver has no terminal that ends with another. SmStopTests and DesktopShutdownRpcTests hold the marks.
 model "stop-names-several"
@@ -82,3 +82,22 @@ machine "Child" {
 
 invariant "a-closed-terminal-leaves-nothing" "s is Stopping or s is Done => (c is Runs or c is Closed)"
 invariant "a-failed-stop-leaves-no-mark" "s is Failed => m is Unmarked"
+
+variant "unprotected" expect="a-closed-terminal-leaves-nothing" description="each terminal is marked when its own turn comes" {
+    change "Stop.asks" {
+        description "the user closes both terminals at once: each is marked at its own turn"
+    }
+    remove "Stop.asks" "effect" instance="m" from="Unmarked"
+    change "Stop.givesUp" {
+        description "the child does not end"
+    }
+    change "Stop.givesUp" "requires" from="c is Runs" to="c is Runs and m is Unmarked"
+    remove "Stop.givesUp" "effect" instance="m" from="Marked"
+    add "Mark" {
+        action "marks" description="the child's turn has come" {
+            move from="Unmarked" to="Marked"
+            roles "daemon"
+            requires "s is Stopping and p is Ended and c is Runs" bound=#true
+        }
+    }
+}

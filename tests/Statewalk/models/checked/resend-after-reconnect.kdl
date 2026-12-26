@@ -65,3 +65,7 @@ machine "Wish" {
 }
 
 invariant "not-sent-after-a-stop" "command is Sent => wish is Run"
+
+variant "unprotected" expect="not-sent-after-a-stop" description="the command is sent whatever the user did meanwhile" {
+    remove "Command.sends" "requires" from="wish is Run"
+}

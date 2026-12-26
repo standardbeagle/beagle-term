@@ -7,7 +7,7 @@
 //
 // Safety: a message moves by itself only as the judge read it and only while nobody decided about it
 // (`no-move-after-the-user-decided`). Sent once, and never paused by a move nobody asked for, is held by the driver.
-// The unprotected variant (unprotected/chat-auto-move-race.kdl) moves whatever has the message's id: statewalk check finds
+// The unprotected variant moves whatever has the message's id: statewalk check finds
 // edit, judgeAnswers, answerMovesEdited.
 model "chat-auto-move-race"
 fixture "chat-moves-by-itself"
@@ -126,3 +126,15 @@ machine "Message" {
 }
 
 invariant "no-move-after-the-user-decided" "m1 is Moving => user is Silent"
+
+variant "unprotected" expect="no-move-after-the-user-decided" description="the answer moves the message while it waits, whatever happened to it since the question" {
+    change "Question.answerDropped" "requires" from="not (m1 is Waiting and mode is Auto)" to="not (m1 in (Waiting, Edited) and mode is Auto)"
+    add "Question" {
+        action "answerMovesEdited" environment=#true description="the queue hears it, and the message starts to move" {
+            move from="Given" to="Over"
+            roles "daemon"
+            requires "m1 is Edited and mode is Auto" bound=#true
+            effect instance="m1" from="Edited" to="Moving"
+        }
+    }
+}

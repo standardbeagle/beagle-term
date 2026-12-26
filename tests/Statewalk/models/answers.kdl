@@ -31,7 +31,7 @@
 // travel the same path, and two at once are answer-twice-race.kdl), masked values, a part of an upload (memory only), the bounds (64 acts a terminal, 2000 in the
 // file), two waits at once.
 //
-// Unprotected (unprotected/answers.kdl), an answer leaves the file when it is offered and not when it is acknowledged: statewalk
+// Unprotected, an answer leaves the file when it is offered and not when it is acknowledged: statewalk
 // check finds ask, answer, replyLost. Lost is reached there only; here it is what the look at the file would show.
 model "answers"
 fixture "claude-asks-in-rounds"
@@ -170,3 +170,14 @@ invariant "a-saved-answer-is-never-lost" "count(Question, Lost) == 0"
 invariant "one-question-at-a-time" "count(Question, Open) <= 1"
 invariant "nothing-open-for-a-gone-terminal" "term is Exited => count(Question, Open, Unheard) == 0"
 invariant "unsaved-only-while-full" "disk is Writable => count(Question, HeardUnsaved) == 0"
+
+variant "unprotected" expect="a-saved-answer-is-never-lost" description="an answer leaves the file when it is offered, so a reply that is not written takes it along" {
+    change "Question.replyLost" "move" from="Unheard" to="Lost"
+    add "Question.replyLost" {
+        requires "disk is Writable" bound=#true
+    }
+    change "Question.oldClientsReplyLost" "move" from="Unheard" to="Lost"
+    add "Question.oldClientsReplyLost" {
+        requires "disk is Writable" bound=#true
+    }
+}

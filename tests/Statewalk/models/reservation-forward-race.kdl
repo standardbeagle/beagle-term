@@ -143,3 +143,32 @@ machine "Request" {
 
 invariant "its-exit-ends-it" "(t1 is Gone and (w1 is Open or w2 is There) and r1 is Held) => (q1 is Sent or (q1 is Failed and w1 is Cut))"
 invariant "nobody-was-told" "q1 is Late => r1 is Ended"
+
+variant "unprotected" expect="its-exit-ends-it" description="a give-back that no window carries is dropped" {
+    remove "Another.arriveOwed" "effect" instance="r1" from="Held"
+}
+
+variant "dead" expect="its-exit-ends-it" description="hub does not look whether the window it grants to is still there" {
+    change "Reservation.grantToNobody" {
+        description "hub starts the hold for a window that is gone"
+    }
+    change "Reservation.grantToNobody" "move" from="Absent" to="Held"
+}
+
+variant "late" expect="its-exit-ends-it nobody-was-told" description="the window drops an answer it cannot pass on" {
+    change "Request.late" {
+        description "hub's answer reaches w1, which cannot pass it on, and is dropped"
+    }
+    remove "Request.late" "effect" instance="r1" from="Held"
+}
+
+variant "unrecorded" expect="its-exit-ends-it" description="the daemon knows only of the reservations it was told of" {
+    change "Terminal.notified" "requires" from="(w1 is Open or w2 is There)" to="not (q1 is Failed) and (w1 is Open or w2 is There)"
+    add "Terminal" {
+        action "notifiedOfNothing" environment=#true description="ProcessGone after a failure: nothing was recorded" {
+            move from="Leaving" to="Gone"
+            roles "daemon"
+            requires "q1 is Failed and (w1 is Open or w2 is There)" bound=#true
+        }
+    }
+}

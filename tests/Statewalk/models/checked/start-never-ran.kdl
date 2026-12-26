@@ -10,7 +10,7 @@
 // A process the kill cannot end (it waits in the kernel) stays, and the terminal is over all the same: `NeverRan` waits for nothing.
 // A script without a `#!` line runs in the copy bash made of itself: that is `Running` here, told by what the process is doing.
 // Not modelled: a live upgrade that is called off (the check waits and looks later); macOS and Windows, where nothing is judged.
-// Unprotected variant: unprotected/start-never-ran.kdl goes by silence instead of by what the process is.
+// Unprotected variant: variant `unprotected` goes by silence instead of by what the process is.
 //
 // Checked only: the driver cannot make a start that gets stuck. ProgramNeverRanTests runs the check on a fake terminal and the look on
 // real processes.
@@ -137,3 +137,14 @@ machine "End" {
 invariant "a-program-that-runs-is-left-alone" "e is NeverRan => not (p is Running)"
 invariant "what-was-said-stays" "k is Ended => e is NeverRan"
 invariant "a-programs-end-is-its-own" "e is ProgramEnded => (w is Heard and not (k is Ended))"
+
+variant "unprotected" expect="deadlock a-program-that-runs-is-left-alone" description="the daemon goes by silence, so a program that runs and prints nothing is taken for one that never started" {
+    change "Check.looks" {
+        description "the time is over and nothing was printed"
+    }
+    change "Check.looks" "requires" from="p is Copy and e is Open" to="e is Open"
+    change "Check.looksAgain" {
+        description "a second later there is still nothing printed"
+    }
+    change "Check.looksAgain" "requires" from="p is Copy and e is Open" to="e is Open"
+}

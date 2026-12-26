@@ -185,3 +185,33 @@ machine "Copy" {
 }
 
 invariant "settled-has-it" "not (host is Connected and change is Made and comparison is Compared and line is Empty and copy is Without)"
+
+variant "unprotected" expect="settled-has-it" description="a change made while the hosts are compared is not put in line, so no reading and no line has it" {
+    change "Change.makeWhileConnected" {
+        description "the user changes a goal; it goes in line"
+    }
+    add "Change.makeWhileConnected" {
+        requires "comparison is Compared" bound=#true
+    }
+    add "Change" {
+        action "makeWhileComparing" environment=#true description="the user changes a goal; the comparison is expected to find it" {
+            move from="None" to="Made"
+            roles "user"
+            requires "host is Connected" bound=#true
+            requires "comparison in (NotCompared, ReadBefore)" bound=#true
+        }
+    }
+}
+
+variant "counts-as-compared" expect="settled-has-it" description="a host that is back counts as compared, so what changed while it was away is not found" {
+    change "Host.connect" "requires" from="comparison is NotCompared" to="comparison in (NotCompared, Compared)"
+    remove "Comparison.forgetCompared"
+}
+
+variant "doubt-ends" expect="settled-has-it" description="a comparison that was under way when a change got no answer ends the doubt, though it was read before the change" {
+    remove "Change.noAnswer" "effect" instance="comparison" from="ReadBefore"
+}
+
+variant "reads-too-soon" expect="settled-has-it" description="the hosts are read while a change without an answer may still be written" {
+    change "Comparison.readBefore" "requires" from="change is None" to="change in (None, Asked)"
+}

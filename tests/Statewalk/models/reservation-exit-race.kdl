@@ -78,3 +78,11 @@ machine "Request" {
 }
 
 invariant "no-reservation-for-a-gone-holder" "(t1 is Gone and q1 in (Answered, Withdrawn, Refused)) => not (r1 is Held)"
+
+variant "unprotected" expect="deadlock no-reservation-for-a-gone-holder" description="nobody looks again after the hold was started" {
+    change "Request.answerHeld" {
+        description "the reservation is answered: nobody asks the index again"
+    }
+    remove "Request.answerHeld" "requires" from="t1 is Live"
+    change "Request.answerWithdrawn" "requires" from="t1 in (Leaving, Gone)" to="t1 in (Leaving, Gone) and not (t1 in (Leaving, Gone))"
+}

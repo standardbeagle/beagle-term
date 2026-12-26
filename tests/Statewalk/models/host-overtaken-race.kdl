@@ -13,9 +13,9 @@
 // loop does have the last word, and it is that BeagleTerm stopped trying (`stopped-is-said`).
 //
 // host-stop-race.kdl did not find this: its loop always finds its host, so it can only say Connected or nothing, and no
-// state of it is a loop on its way to say anything else. The unprotected variant (unprotected/host-overtaken-race.kdl)
+// state of it is a loop on its way to say anything else. The unprotected variant
 // speaks after its look whatever has happened since: statewalk check finds reconnectNow, connect, hushAsked, a tab that
-// reads trying for a connected host. unprotected/host-overtaken-race-replaced.kdl leaves the answer to the stopped loop:
+// reads trying for a connected host. variant `replaced` leaves the answer to the stopped loop:
 // stop, replaceAfterStop, a tab that reads trying with nothing trying.
 model "host-overtaken-race"
 fixture "host-away-absent"
@@ -122,3 +122,27 @@ invariant "asked-ends-connected" "s is Done => w is Connected"
 invariant "replaced-is-answered" "u is ReplacedAfterStop => not (s is None)"
 invariant "left-stays-left" "u is Left => w is Disconnected"
 invariant "stopped-is-said" "(u is Stopped and p is Ended) => w is GivenUp"
+
+variant "unprotected" expect="asked-ends-connected left-stays-left" description="a loop speaks after its look, whatever has happened since" {
+    change "Loop.hushLeft" {
+        description "the loop says it is trying, though the user left the host"
+    }
+    add "Loop.hushLeft" {
+        effect instance="w" from="Connected" to="Trying"
+        effect instance="w" from="Disconnected" to="Trying"
+    }
+    change "Loop.hushAsked" {
+        description "the loop says it is trying, though a new one has taken over"
+    }
+    add "Loop.hushAsked" {
+        effect instance="w" from="Connected" to="Trying"
+        effect instance="w" from="Disconnected" to="Trying"
+    }
+}
+
+variant "replaced" expect="replaced-is-answered" description="a loop told to stop counts as running until it has ended" {
+    change "Press.replaceAfterStop" {
+        description "replace the server right after Stop trying, and cancel that: the stopped loop is still there, so none is started"
+    }
+    remove "Press.replaceAfterStop" "effect" instance="s" from="None"
+}

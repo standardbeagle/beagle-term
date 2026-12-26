@@ -4,11 +4,10 @@ using Xunit;
 namespace BeagleTerm.Tests.Hygiene;
 
 /// <summary>
-/// The state models under tests/Statewalk/models are found by looking in the folder, and so are their drivers and
-/// variants. Nothing lists them, so branches that each add one merge; this fails when one is there and would not be run,
-/// checked or shown: a driven model without a driver (or a driver without a model), a model that no variant names, a
-/// folder of models that no tier names. That each variant really fails its check is the models-tlc tier's to hold
-/// (scripts/state-docs.ps1 -Check).
+/// The state models under tests/Statewalk/models are found by looking in the folder, and so are their drivers. Nothing lists
+/// them, so branches that each add one merge; this fails when one is there and would not be run, checked or shown: a driven model without a driver (or a driver without a model), a model that declares no variant, a
+/// folder of models that no tier names. That each variant breaks the rule it names is the models tier's to hold
+/// (<c>statewalk check --variants</c>).
 /// </summary>
 public partial class StatewalkModelsTests
 {
@@ -24,12 +23,12 @@ public partial class StatewalkModelsTests
     [GeneratedRegex(@"^export const fixture = '([^']+)'", RegexOptions.Multiline)]
     private static partial Regex FixtureOfScenario();
 
-    [GeneratedRegex(@"\A// UNPROTECTED VARIANT of (?:\.\./)?([\w-]+)\.kdl", RegexOptions.IgnoreCase)]
-    private static partial Regex VariantOf();
+    [GeneratedRegex(@"^variant ""[^""]+""", RegexOptions.Multiline)]
+    private static partial Regex Variant();
 
-    /// <summary>Every folder of models, as the repository spells it; the variants are beside them, not models.</summary>
+    /// <summary>Every folder of models, as the repository spells it.</summary>
     private static readonly string[] s_folders = Directory.GetDirectories(At(Models), "*", SearchOption.AllDirectories).Prepend(At(Models))
-        .Where(d => Path.GetFileName(d) != "unprotected" && Directory.EnumerateFiles(d, "*.kdl").Any())
+        .Where(d => Directory.EnumerateFiles(d, "*.kdl").Any())
         .Select(d => Path.GetRelativePath(s_root, d).Replace('\\', '/')).Order(StringComparer.Ordinal).ToArray();
 
     [Fact]
@@ -65,10 +64,8 @@ public partial class StatewalkModelsTests
         Assert.NotEmpty(s_folders);
         Assert.All(s_folders, folder =>
         {
-            var beside = At($"{folder}/unprotected");
-            var shown = (Directory.Exists(beside) ? Directory.GetFiles(beside, "*.kdl") : []).Select(f => VariantOf().Match(Read(f)).Groups[1].Value).ToHashSet(StringComparer.Ordinal);
-            Assert.All(Directory.GetFiles(At(folder), "*.kdl").Select(f => Path.GetFileNameWithoutExtension(f)!), m => Assert.True(shown.Contains(m),
-                $"{folder}/{m}.kdl has no variant in {folder}/unprotected: nothing shows that its rules can fail. Copy it there without its protection, with a first line \"// UNPROTECTED VARIANT of ../{m}.kdl, for evidence only: ...\"."));
+            Assert.All(Directory.GetFiles(At(folder), "*.kdl"), f => Assert.True(Variant().IsMatch(Read(f)),
+                $"{folder}/{Path.GetFileName(f)} declares no variant: nothing shows that its rules can fail. Take its protection out in one: variant \"unprotected\" expect=\"<the rule that must break>\" {{ ... }} (tests/Statewalk/README.md)."));
         });
     }
 

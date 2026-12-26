@@ -130,3 +130,29 @@ machine "Commits" {
 invariant "other-commit-kept" "count(Branch, OtherLost) == 0"
 invariant "restore-before-move" "branch in (AtNew, OtherOnNew) => restore is Kept"
 invariant "new-history-whole" "branch in (AtNew, OtherOnNew) => commits is Named"
+
+variant "unprotected" expect="other-commit-kept" description="the branch is moved without its old value, so another terminal's commit is dropped" {
+    change "Apply.moveRefusedBranch" {
+        description "the branch moved: git refuses the transaction"
+    }
+    change "Apply.moveRefusedBranch" "move" from="Saved" to="Applied"
+    remove "Apply.moveRefusedBranch" "requires" from="restore is Kept"
+    remove "Apply.moveRefusedBranch" "effect" instance="restore" from="Kept"
+    remove "Apply.moveRefusedBranch" "effect" instance="commits" from="Named"
+    add "Apply.moveRefusedBranch" {
+        effect instance="branch" from="OtherOnTop" to="OtherLost"
+    }
+}
+
+variant "no-look" expect="new-history-whole" description="nobody looks whether the new commits are still there after naming them, so the branch can point at commits git cleaned up" {
+    change "Apply.holdRefused" "move" from="Stored" to="Held"
+    remove "Apply.move" "requires" from="commits is Named"
+}
+
+variant "no-way-back" expect="new-history-whole restore-before-move" description="the move does not ask whether the restore point is still there, so the old history can lose its name" {
+    change "Apply.moveRefusedTidied" "move" from="Saved" to="Applied"
+    add "Apply.moveRefusedTidied" {
+        requires "branch is AtOld" bound=#true
+        effect instance="branch" from="AtOld" to="AtNew"
+    }
+}

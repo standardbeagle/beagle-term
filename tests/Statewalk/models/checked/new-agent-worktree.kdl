@@ -9,7 +9,7 @@
 // Remove: a worktree with uncommitted or unpushed work is never removed silently (`no-silent-loss`): the action names
 // what would be lost and asks once; Remove anyway is the user's choice. A clean one goes at once — the panel-close rule:
 // one confirm, and only when work would be lost.
-// The unprotected variant (unprotected/new-agent-worktree.kdl) removes on the request whatever the worktree holds, as
+// The unprotected variant removes on the request whatever the worktree holds, as
 // `git worktree remove --force` would: statewalk check finds edit, remove.
 // Checked only: the Go tests of `bctl agent-here` (tools/bctl/agent_here_test.go) drive it against real repositories.
 model "new-agent-worktree"
@@ -93,3 +93,10 @@ machine "Worktree" {
 
 invariant "no-silent-loss" "not (w is LostWork)"
 invariant "a-plain-folder-gets-no-worktree" "not (f is Plain and w in (Clean, Unsaved, Removed))"
+
+variant "unprotected" expect="no-silent-loss" description="remove takes the worktree whatever it holds (as `git worktree remove --force` would)" {
+    remove "Worktree.remove" "refusal"
+    add "Worktree.remove" {
+        move from="Unsaved" to="LostWork"
+    }
+}

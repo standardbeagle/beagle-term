@@ -45,8 +45,11 @@ edit to it, so two branches that each add a model touch no line in common. Movin
 is what starts or stops its run. `TestwalkFileTests` (fast gate) holds the file to globs and each directory's models to
 their headers.
 
-A model under `unprotected/` (beside its model, in either directory) is the model it names without its protection. It is evidence that the rule needs the
-protection, so it must fail `statewalk check`: generating the pages stops when one passes.
+At its end a model declares variants: itself without a protection, as the few edits that take it out, and the rule that must then break
+(`variant "unprotected" expect="..." { remove "Machine.action" "requires"; }`). It is evidence that the rule needs the protection.
+`statewalk check <model> --variants` fails when a variant does not break the rule it names, and every command fails when an edit no longer
+fits the model. `statewalk expand <model> --variant <name>` prints one as a whole model. How to write one:
+[statewalk's README](https://github.com/standardbeagle/statewalk#variants).
 
 ## The window driver
 
@@ -73,7 +76,7 @@ code, since one list is what every branch that adds a model would edit.
 To add a model, add these files and edit no list:
 
 1. the model in `models/` (or in `models/checked/`, with its `Checked only:` line);
-2. its variant without the protection in `unprotected/` beside it;
+2. in it, a `variant` without the protection;
 3. for a driven model, its driver (for one in `models/window/`, its scenario in `src/test-setup/statewalk/`);
 4. its page, by `tman state-docs`.
 
@@ -104,8 +107,8 @@ not show).
 The `*-race.kdl` models are of the daemon's protections themselves: each machine is a thread (a request on its own
 dispatch chain — every `fleet.*` RPC is `Unordered` in DispatchOrdering — the poller, the over-use tick, a client's
 cleanup, the take-over), each action one of its atomic steps (a lock held, a compare-and-swap, a stage or a rename, a
-timer firing), and each safety property an invariant. The protection is in the guards: removing it (an
-`unprotected` variant: drop the guard or the blocked state the model names in its header) makes `statewalk check`
+timer firing), and each safety property an invariant. The protection is in the guards: removing it (a
+`variant`: drop the guard or the blocked state the model names in its header) makes `statewalk check --variants`
 find the counterexample the model was written from, which is how the daemon behaved before the fix.
 
 The driver forces those interleavings in the real handlers with **pause points**: `StatewalkSeams.At("<point>")`

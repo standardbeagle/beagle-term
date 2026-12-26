@@ -54,7 +54,7 @@
   let mergeStateFailed = $state(false);
 
   // Active panel tab
-  type PanelTab = 'changes' | 'log' | 'branches' | 'stash' | 'tags' | 'reflog';
+  type PanelTab = 'changes' | 'log' | 'branches' | 'stash' | 'tags' | 'reflog' | 'restore';
   let activeTab = $state<PanelTab>('changes');
 
   // Diff state (owned by parent, passed to children)
@@ -475,6 +475,7 @@
     'git:tab-stash': 'stash',
     'git:tab-tags': 'tags',
     'git:tab-reflog': 'reflog',
+    'git:tab-restore': 'restore',
   };
 
   /**
@@ -649,7 +650,7 @@
     >
       Branches
     </button>
-    {#each [['stash', 'Stash'], ['tags', 'Tags'], ['reflog', 'Reflog']] as [tab, label] (tab)}
+    {#each [['stash', 'Stash'], ['tags', 'Tags'], ['reflog', 'Reflog'], ['restore', 'Restore points']] as [tab, label] (tab)}
       <button
         type="button"
         class="tab-btn"
@@ -866,7 +867,7 @@
     </div>
   {/if}
 
-  {#if activeTab === 'stash' || activeTab === 'tags' || activeTab === 'reflog'}
+  {#if activeTab === 'stash' || activeTab === 'tags' || activeTab === 'reflog' || activeTab === 'restore'}
     {#key activeTab}
       <GitRefsPanel
         bind:this={refsPanel}

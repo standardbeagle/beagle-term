@@ -15,9 +15,9 @@
 // Safety: no output stands in the conversation twice (`nothing-is-said-twice`) or is told the readers twice
 // (`nothing-is-told-twice`); what a server has read is in the file or said to be missing there (`nothing-is-lost`) and known
 // to the readers (`the-readers-know`); and the secret is never in the file (`no-secret-on-disk`). The unprotected variant
-// (unprotected/chat-crash.kdl) reads without the lease: statewalk check finds crash, takeOverAgain, readRaw. A server may be
+// (variant `unprotected`) reads without the lease: statewalk check finds crash, takeOverAgain, readRaw. A server may be
 // replaced by a live upgrade while it still reads for the file, and hands on how far its readers are; the variant that does
-// not (unprotected/chat-crash-upgrade.kdl) tells them twice.
+// not (variant `upgrade`) tells them twice.
 //
 // Not modelled: a host that no longer has all the file lacks, and a file without marks (one of an older build). The file is
 // then kept whole, and what is missing is said, or the last moments may stand in it twice. Nor the
@@ -175,3 +175,21 @@ invariant "nothing-is-told-twice" "not (r is Twice)"
 invariant "nothing-is-lost" "(s is Up and c is Read) => f in (Queued, Once, Dropped, Gap, Raw)"
 invariant "the-readers-know" "(s is Up and c is Read) => r is Aware"
 invariant "no-secret-on-disk" "not (f is Raw)"
+
+variant "unprotected" expect="no-secret-on-disk" description="the next server reads before it can replace the secret" {
+    add "Output" {
+        action "readRaw" description="a server reads it that cannot replace the secret" {
+            move from="Sent" to="Read"
+            roles "server"
+            requires "s is Up and l is Gone"
+            effect machine="File" from="Without" to="Raw"
+            effect machine="Readers" from="Unaware" to="Aware"
+        }
+    }
+}
+
+variant "upgrade" expect="nothing-is-told-twice the-readers-know" description="a live upgrade does not hand on how far the readers are" {
+    add "Server.goOnAfterAnUpgrade" {
+        effect machine="Note" from="After" to="Before"
+    }
+}

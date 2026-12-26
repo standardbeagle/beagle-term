@@ -7,10 +7,10 @@
 // it, and the upgrade is tried again.
 //
 // Safety: `a-run-keeps-its-result`: a run is never reported without its own code, whether it ends before the hand-over, between the
-// two daemons, after it, or after a hand-over that was called off. Unprotected variants: unprotected/exit-after-upgrade.kdl asks
-// only as a parent can; unprotected/exit-after-upgrade-too-soon.kdl asks the pidfd once, as soon as the program is over;
-// unprotected/exit-after-upgrade-unheard.kdl hands over a collected program without waiting for its code;
-// unprotected/exit-after-upgrade-no-handle.kdl takes every program without a pidfd for one that is over.
+// two daemons, after it, or after a hand-over that was called off. Unprotected variants: variant `unprotected` asks
+// only as a parent can; variant `too-soon` asks the pidfd once, as soon as the program is over;
+// variant `unheard` hands over a collected program without waiting for its code;
+// variant `no-handle` takes every program without a pidfd for one that is over.
 //
 // Checked only: LiveUpgradeExitCodeTests forces each moment over real processes, LiveUpgradeTwoProcessTests does it with two daemons,
 // ManagedSessionExitTests and ProcessExitStatusTests pack a terminal whose end has not been heard yet.
@@ -112,3 +112,69 @@ machine "Outcome" {
 }
 
 invariant "a-run-keeps-its-result" "count(Outcome, Unknown) == 0"
+
+variant "unprotected" expect="a-run-keeps-its-result" description="the new daemon can ask only as a parent (waitpid)" {
+    change "Outcome.reportByNew" {
+        description "waitpid answers ECHILD: it is not the parent"
+    }
+    change "Outcome.reportByNew" "move" from="Open" to="Unknown"
+    change "Outcome.reportByNew" "requires" from="not (u is Old) and r is Collected" to="not (u is Old) and not (r is Running)"
+}
+
+variant "too-soon" expect="a-run-keeps-its-result" description="the new daemon asks the pidfd once, as soon as it says the program is over" {
+    add "Outcome" {
+        action "reportTooSoon" description="over, but not collected: the kernel has no status to give yet" {
+            move from="Open" to="Unknown"
+            roles "daemon"
+            requires "not (u is Old) and r is Ended" bound=#true
+        }
+    }
+}
+
+variant "unheard" expect="a-run-keeps-its-result" description="a program that is collected but not heard of is handed over with neither a pidfd nor a code" {
+    add "Upgrade" {
+        state "HandedBare" observe="the new daemon holds the terminal, no pidfd and no code"
+        action "handOverBare" description="no pidfd can be opened, and the code is not waited for" {
+            move from="Old" to="HandedBare"
+            roles "daemon"
+            requires "o is Open and r is Collected and w is Unheard" bound=#true
+        }
+        action "leaveBare" {
+            move from="HandedBare" to="Gone"
+            roles "daemon"
+            requires "o is Unknown" bound=#true
+        }
+    }
+    change "Outcome.reportByNew" "requires" from="not (u is Old) and r is Collected" to="(u is HandedOver or u is Gone) and r is Collected"
+    add "Outcome" {
+        action "reportBare" description="no pidfd, no code: it is said to have ended, and nobody knows how" {
+            move from="Open" to="Unknown"
+            roles "daemon"
+            requires "u is HandedBare" bound=#true
+        }
+    }
+}
+
+variant "no-handle" expect="a-run-keeps-its-result" description="a program without a pidfd is taken for one that has ended, although it runs" {
+    add "Upgrade" {
+        state "HandedBlind" observe="the new daemon holds the terminal of a program that runs, and no pidfd"
+        action "handOverBlind" description="no pidfd can be opened, and the program is taken for ended" {
+            move from="Old" to="HandedBlind"
+            roles "daemon"
+            requires "o is Open and h is Short and r is Running" bound=#true
+        }
+        action "leaveBlind" {
+            move from="HandedBlind" to="Gone"
+            roles "daemon"
+            requires "o is Unknown" bound=#true
+        }
+    }
+    change "Outcome.reportByNew" "requires" from="not (u is Old) and r is Collected" to="(u is HandedOver or u is Gone) and r is Collected"
+    add "Outcome" {
+        action "reportBlind" description="no pidfd: it is said to have ended, while it runs" {
+            move from="Open" to="Unknown"
+            roles "daemon"
+            requires "u is HandedBlind" bound=#true
+        }
+    }
+}

@@ -7,7 +7,7 @@
 // up under the gate that Disconnect's last step holds.
 //
 // Safety: a host that is connected reads connected (`back-is-said`), and once Disconnect has finished, one that is not and
-// that nothing is connecting reads disconnected (`left-is-said`). Three unprotected variants (unprotected/):
+// that nothing is connecting reads disconnected (`left-is-said`). Three unprotected variants:
 // host-left-and-back tells the tab whatever has happened since: disconnect, take, ask, publish, tellLate.
 // host-left-and-back-silent says nothing once the user has come back: disconnect, reconnect, take, tellLate.
 // host-left-and-back-once does not say connected again as the connection comes in: disconnect, take, ask, tell, publish.
@@ -84,3 +84,24 @@ machine "Tab" {
 
 invariant "back-is-said" "c is Up => w is Connected"
 invariant "left-is-said" "(u is Done and c is Down and r in (Idle, Back)) => w is Disconnected"
+
+variant "unprotected" expect="back-is-said" description="Disconnect tells the tab whatever has happened since" {
+    change "Leave.tellLate" {
+        description "Disconnect tells the tab, though the host is back"
+    }
+    add "Leave.tellLate" {
+        effect instance="w" from="Connected" to="Disconnected"
+    }
+}
+
+variant "once" expect="back-is-said" description="a connect says connected once, before its connection is in place" {
+    change "Return.publish" {
+        description "The new connection is in place"
+    }
+    remove "Return.publish" "effect" instance="w" from="Disconnected"
+}
+
+variant "silent" expect="left-is-said" description="Disconnect says nothing whenever the user came back" {
+    change "Leave.tell" "requires" from="c is Down" to="r is Idle"
+    change "Leave.tellLate" "requires" from="c is Up" to="r in (Connecting, Back)"
+}

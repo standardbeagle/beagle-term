@@ -9,7 +9,7 @@
 //
 // Safety: while the terminal has the keyboard, nothing typed before is still held elsewhere (`nothing-left-behind`), and
 // a running program has no keys waiting (`hold-is-empty`). A paste is one piece of typing here and takes the same way.
-// The unprotected variant (unprotected/typed-in-order.kdl) leaves the owner's keys for its next try, as before: up to 120 ms
+// The unprotected variant leaves the owner's keys for its next try, as before: up to 120 ms
 // of typing went to the program ahead of them.
 //
 // Check and TLC only: this is the window's own state, which the daemon's driver does not host.
@@ -91,3 +91,17 @@ machine "Process" {
 
 invariant "nothing-left-behind" "k is InTerminal => (i is NoText and o is HoldsNothing)"
 invariant "hold-is-empty" "p is Running => h is Empty"
+
+variant "unprotected" expect="nothing-left-behind" description="the focus owner's keys wait for its next try" {
+    change "Keyboard.terminalTakesIt" {
+        description "the terminal is drawn and takes the keyboard by its own claim; the owner's keys wait for its next try"
+    }
+    remove "Keyboard.terminalTakesIt" "effect" instance="o" from="HoldsKeys"
+    add "Keyboard" {
+        action "ownerTriesAgain" description="the focus owner's timer: the terminal has the keyboard, so the held keys go in now" {
+            move from="InTerminal" to="InTerminal"
+            roles "window"
+            effect instance="o" from="HoldsKeys" to="HoldsNothing"
+        }
+    }
+}

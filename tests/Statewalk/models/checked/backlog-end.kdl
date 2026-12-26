@@ -5,7 +5,7 @@
 // The protection: a terminal whose end is still to be told is not gone, and the tick leaves its item alone.
 //
 // Safety: `a-result-is-not-lost`: an item whose program ended here says how, and its task is completed or given back by that.
-// Without the protection (unprotected/backlog-end.kdl) statewalk check finds: exit, tickEndsIt.
+// Without the protection (variant `unprotected`) statewalk check finds: exit, tickEndsIt.
 // Checked only: BacklogTerminalStartTests forces the order with a terminal whose output stays open.
 model "backlog-end"
 fixture "a-running-item"
@@ -51,3 +51,20 @@ machine "Item" {
 }
 
 invariant "a-result-is-not-lost" "count(Item, ResultLost) == 0"
+
+variant "unprotected" expect="a-result-is-not-lost" description="a terminal counts as gone as soon as its program has exited" {
+    add "Terminal" {
+        action "tellTooLate" description="no running item has this terminal any more" {
+            move from="Ending" to="Told"
+            roles "daemon"
+            requires "not (i is Running)" bound=#true
+        }
+    }
+    add "Item" {
+        action "tickEndsIt" description="exited already counts as gone" {
+            move from="Running" to="ResultLost"
+            roles "daemon"
+            requires "t is Ending" bound=#true
+        }
+    }
+}

@@ -66,3 +66,10 @@ machine "Mail" {
 }
 
 invariant "mail-outlives-the-terminal" "terminal in (Ended, Resumed) => mail in (Kept, WithResumed)"
+
+variant "unprotected" expect="mail-outlives-the-terminal" description="a new conversation makes the terminal \"being started\" until the next pass" {
+    change "Terminal.endsFirst" "effect" machine="Mail" from="WithTerminal" to="Dropped"
+    add "Mail" {
+        state "Dropped" terminal=#true observe="nobody is offered it, and its sender is told it was dropped"
+    }
+}

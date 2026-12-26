@@ -147,3 +147,19 @@ invariant "waiting-is-visible" "(p is Closed and (n is Waiting or not (o is Sett
 invariant "no-tab-for-nothing" "t is Number => (p is Closed and (n is Waiting or not (o is Settled)))"
 invariant "keyboard-is-the-users" "not (k is Taken)"
 invariant "writing-stays" "not (o is Lost)"
+
+variant "no-tab" expect="waiting-is-visible" description="the panel without its tab: closed, nothing shows that something waits" {
+    remove "Panel.closesWhileSomethingWaits" "effect" instance="t" from="Off"
+}
+
+variant "swaps" expect="writing-stays" description="the panel when an arrival takes the place of what is on screen and its text with it" {
+    add "Arriving.arrivesWhileOpen" {
+        effect instance="o" from="Written" to="Lost"
+    }
+}
+
+variant "takes-the-keyboard" expect="keyboard-is-the-users" description="the panel without its rule about the keyboard: opening by itself moves the focus in" {
+    add "Arriving.arrivesWhileClosed" {
+        effect instance="k" from="Elsewhere" to="Taken"
+    }
+}

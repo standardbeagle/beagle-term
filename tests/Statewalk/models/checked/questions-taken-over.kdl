@@ -113,3 +113,29 @@ machine "Given" {
 
 invariant "only-the-users-yes" "(q is HalfGiven or q is WithOther) => c is Yes"
 invariant "a-resumed-agent-comes-first" "not (g is TooLate)"
+
+variant "unprotected" expect="a-resumed-agent-comes-first only-the-users-yes" description="what an agent says is enough, and nothing is looked at again" {
+    remove "Card.changeMind" "requires" from="q is Waits"
+    change "Questions.give" {
+        description "the agent said so: a pass gives them to it"
+    }
+    change "Questions.give" "requires" from="c is Yes and a is Ended and b is Runs" to="not (c is None) and a is Ended"
+    change "Questions.giveInPart" {
+        description "the agent said so: a pass gives them to it while some mail is on its way to a reader"
+    }
+    change "Questions.giveInPart" "requires" from="c is Yes and a is Ended and b is Runs" to="not (c is None) and a is Ended"
+    add "Questions" {
+        action "giveLate" environment=#true description="a pass gives them to it without a look at the first agent" {
+            move from="Waits" to="WithOther"
+            roles "daemon"
+            requires "not (c is None) and a is Resumed"
+            effect instance="g" from="No" to="TooLate"
+        }
+        action "giveLateInPart" environment=#true description="a pass gives them to it without a look at the first agent, while some mail is on its way to a reader" {
+            move from="Waits" to="HalfGiven"
+            roles "daemon"
+            requires "not (c is None) and a is Resumed"
+            effect instance="g" from="No" to="TooLate"
+        }
+    }
+}

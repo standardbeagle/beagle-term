@@ -67,3 +67,11 @@ machine "Press" {
 }
 
 invariant "an-answer-reaches-only-its-question" "not (p is Wrong)"
+
+variant "unprotected" expect="an-answer-reaches-only-its-question" description="the question that comes takes answers at once" {
+    remove "Screen.Held"
+    change "Screen.goesByItself" "move" from="First" to="Next"
+    remove "Screen.ready"
+    remove "Screen.chooses"
+    remove "Press.landsOnTheHeld"
+}

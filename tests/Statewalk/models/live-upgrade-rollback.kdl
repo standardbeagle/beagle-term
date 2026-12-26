@@ -33,12 +33,12 @@
 // Safety: the terminal is always held by a server (`never-nobody`), never read by two (`never-both`), and not left paused once
 // the hand-over has ended (`not-left-paused`). The path is given up only for a server that answers (`given-up-for-a-server`), and a
 // stop's marks stay (`a-stop-stays`), also those of a terminal that ended with the old server (`ended-on-record`). Each protection has a variant without it, and statewalk check finds:
-//   unprotected/live-upgrade-rollback.kdl         a held path counts as the successor's: begin, told, otherBinds, refused
-//   unprotected/live-upgrade-rollback-untold.kdl  so does a silent one the new server was never told of: begin, otherBindsMute, cannotSave
-//   unprotected/live-upgrade-rollback-thaws.kdl   the lost word counts as a failure: begin, told, newBinds, servesUnheard
-//   unprotected/live-upgrade-rollback-silent.kdl  a silent server counts as one that serves: begin, told, otherBindsMute, refusedMute
-//   unprotected/live-upgrade-rollback-stop.kdl    a failed hand-over takes a stop's marks back: begin, stop, cannotSave
-//   unprotected/live-upgrade-rollback-ending.kdl  the new server is left running: begin, told, newBinds, stop, endsUndecided, takesOverDying
+//   variant `unprotected`         a held path counts as the successor's: begin, told, otherBinds, refused
+//   variant `untold`  so does a silent one the new server was never told of: begin, otherBindsMute, cannotSave
+//   variant `thaws`   the lost word counts as a failure: begin, told, newBinds, servesUnheard
+//   variant `silent`  a silent server counts as one that serves: begin, told, otherBindsMute, refusedMute
+//   variant `stop`    a failed hand-over takes a stop's marks back: begin, stop, cannotSave
+//   variant `ending`  the new server is left running: begin, told, newBinds, stop, endsUndecided, takesOverDying
 //
 // Driven over real session servers in one process, with a real terminal and the real exchange between them (Linux). The driver is
 // the new server's Program, so its steps come one by one; the old one pauses once, between giving up the path and saying so.
@@ -252,3 +252,77 @@ invariant "not-left-paused" "not (h in (Moved, Kept) and t is Paused)"
 invariant "given-up-for-a-server" "not (claim is GivenUp and path in (Free, Mute))"
 invariant "a-stop-stays" "not (stop is Begun and records is Own)"
 invariant "ended-on-record" "not (t is Ended and records in (Own, Paused))"
+
+variant "unprotected" expect="never-nobody" description="the old server takes a held path for its successor's" {
+    change "Handover.refused" "move" from="Released" to="Moved"
+    change "Handover.refused" "effect" machine="Terminal" from="Paused" to="Nobody"
+    change "Handover.refusedMute" "move" from="Released" to="Moved"
+    change "Handover.refusedMute" "effect" machine="Terminal" from="Paused" to="Nobody"
+    change "Handover.diesOther" "move" from="Released" to="Moved"
+    change "Handover.diesOther" "effect" machine="Terminal" from="Paused" to="Nobody"
+}
+
+variant "ending" expect="a-stop-stays ended-on-record" description="the old server ends before the outcome is known and leaves the new one running" {
+    remove "Handover.endsUndecided" "effect" machine="Path" from="New"
+    add "Records" {
+        action "takesOverDying" environment=#true description="the new server takes over what the old one took down, and drops its records" {
+            move from="Going" to="Own"
+            roles "daemon"
+            requires "h is Stopped" bound=#true
+            requires "path is New" bound=#true
+        }
+    }
+}
+
+variant "silent" expect="deadlock given-up-for-a-server" description="the old server gives its path up for a server that has not answered yet" {
+    add "Handover.refusedMute" {
+        effect machine="Claim" from="Held" to="GivenUp"
+    }
+}
+
+variant "stop" expect="a-stop-stays" description="a failed hand-over takes back what a stop has marked" {
+    add "Handover.cannotSave" {
+        effect machine="Records" from="Going" to="Own"
+    }
+    add "Handover.cannotSaveOther" {
+        effect machine="Records" from="Going" to="Own"
+    }
+    add "Handover.calledOff" {
+        effect machine="Records" from="Going" to="Own"
+    }
+    add "Handover.calledOffOther" {
+        effect machine="Records" from="Going" to="Own"
+    }
+    add "Handover.refused" {
+        effect machine="Records" from="Going" to="Own"
+    }
+    add "Handover.refusedMute" {
+        effect machine="Records" from="Going" to="Own"
+    }
+    add "Handover.fails" {
+        effect machine="Records" from="Going" to="Own"
+    }
+    add "Handover.dies" {
+        effect machine="Records" from="Going" to="Own"
+    }
+    add "Handover.diesOther" {
+        effect machine="Records" from="Going" to="Own"
+    }
+}
+
+variant "thaws" expect="never-both" description="the old server goes on with its terminals when the new one's word is lost" {
+    change "Handover.servesUnheard" "move" from="Released" to="Kept"
+    change "Handover.servesUnheard" "effect" machine="Terminal" from="Paused" to="Both"
+}
+
+variant "untold" expect="never-nobody" description="a silent server at the path is taken for the new one, which was never told of it" {
+    change "Handover.cannotSave" "requires" from="not (path is Other)" to="not (path in (Other, Mute))"
+    add "Handover" {
+        action "cannotSaveMute" environment=#true description="its state cannot be saved, so it calls the hand-over off, and somebody silent has the path" {
+            move from="Freed" to="Moved"
+            roles "daemon"
+            requires "path is Mute" bound=#true
+            effect machine="Terminal" from="Paused" to="Nobody"
+        }
+    }
+}
