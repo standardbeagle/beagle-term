@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using BeagleTerm.SessionServer;
 using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Utilities;
 using Xunit;
@@ -234,6 +235,74 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
         Assert.Equal(place, TypedOf(await TypeAsync(window, id, "l", 1)).GetProperty("place").GetString());
         Assert.Equal(2, TypedOf(await TypeAsync(window, id, "s\r", 2, place: place)).GetProperty("through").GetInt64());
         await UntilPrintedAsync(window, id, "got<ls>");
+    }
+
+    /// <summary>The first question ends without a key and without a word, and the agent asks the next one: it asks all the time.</summary>
+    [SkippableFact]
+    public async Task AnAnswerThatWaited_DoesNotGoToTheNextQuestion_WhenNothingWasSaidBetweenTheTwo()
+    {
+        SkipUnlessLinux();
+        using var temp = TestTempDir.Create("next");
+        var next = Path.Combine(temp.Path, "next");
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-c",
+            "asks=$'\\e]7501;state=blocked:kind=question:app=agy\\a'; printf '%sfirst' \"$asks\"; until [ -e \"$0\" ]; do sleep 0.05; done; "
+            + "printf '%ssecond' \"$asks\"; read -r a; echo \"got<$a>\"; sleep 30", next);
+        await using var _ = window;
+        var first = await UntilAsksAsync(window, id, "first");
+        await File.WriteAllTextAsync(next, "");
+        var second = await UntilAsksAsync(window, id, "second");
+
+        Assert.Equal("typed-elsewhere", CodeOf(await TypeAsync(window, id, "1\r", 1, place: first)));
+        Assert.Equal(1, TypedOf(await TypeAsync(window, id, "2\r", 1, place: second)).GetProperty("through").GetInt64());
+        await UntilPrintedAsync(window, id, "got<2>");
+    }
+
+    /// <summary>Claude's reminder repeats the question its dialog asked; the next dialog is another one.</summary>
+    [SkippableFact]
+    public async Task AReminderOfAQuestion_IsTheSameQuestion_AndTheNextDialogIsNot()
+    {
+        SkipUnlessLinux();
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-c", "echo ready; read -r a; sleep 30");
+        await using var _ = window;
+        await UntilPrintedAsync(window, id, "ready");
+        Assert.True(server.ProcessHandlerForTests.TryGetLiveProcess(id, out var managed));
+        void Says(string source, string evidence) =>
+            managed.ReportLifecycle(ActivityClassifier.NeedsInput, source, evidence, DateTime.UtcNow);
+
+        Says("hook:PermissionRequest", "Permission: Bash");
+        var first = managed.TypingPlace("block-1");
+        Assert.Contains(".asks", first);
+        Says(ManagedProcess.NotificationHookSource, "Claude needs your permission to use Bash");
+        Assert.Equal(first, managed.TypingPlace("block-1"));
+        Says("hook:PermissionRequest", "Permission: Write");
+        Assert.NotEqual(first, managed.TypingPlace("block-1"));
+    }
+
+    /// <summary>Another program comes to the front after the key was let through, and before it is written.</summary>
+    [SkippableFact]
+    public async Task AKeyThatWaited_IsNotWritten_WhenItsPlaceIsGoneByTheTimeOfTheWrite()
+    {
+        SkipUnlessLinux();
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-c", "echo ready; read -r a; echo \"got<$a>\"; sleep 30");
+        await using var _ = window;
+        await UntilPrintedAsync(window, id, "ready");
+        Assert.True(server.ProcessHandlerForTests.TryGetLiveProcess(id, out var managed));
+        await Ok(window, "process.listActivity", new { });
+        managed.ForegroundReader = () => 100;
+        var place = managed.TypingPlace("block-1")!;
+        var looks = 0;
+        managed.ForegroundReader = () => Interlocked.Increment(ref looks) == 1 ? 100 : 200;
+
+        var refused = await TypeAsync(window, id, "y\r", 1, place: place);
+        Assert.Equal("typed-elsewhere", CodeOf(refused));
+        Assert.Equal(0, refused.GetProperty("error").GetProperty("data").GetProperty("typed").GetProperty("through").GetInt64());
+
+        // It is the next one still, once the user has said where it goes.
+        Assert.Equal(1, TypedOf(await TypeAsync(window, id, "n\r", 1)).GetProperty("through").GetInt64());
+        await UntilPrintedAsync(window, id, "got<n>");
     }
 
     /// <summary>The program still says that it works, and its first question was the typist's own to answer.</summary>
