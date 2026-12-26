@@ -3,7 +3,7 @@
 //
 // Safety: a look a page is waiting on is not let go for another's (`a-waited-look-is-kept`). One nobody waits on may be: its next request is
 // refused unknown-run, and the page starts a new one with its rows still standing (start-page.mounted.test.ts).
-// The unprotected variant (unprotected/start-looks.kdl) lets the oldest go whatever waits on it, as the server once did: statewalk check
+// The unprotected variant lets the oldest go whatever waits on it, as the server once did: statewalk check
 // finds a page that lost the look it was waiting on.
 //
 // Driven: StartRpcHandler over one source; the page's request is really held while the others' come in.
@@ -48,3 +48,10 @@ machine "Page" {
 }
 
 invariant "a-waited-look-is-kept" "page is Following"
+
+variant "unprotected" expect="a-waited-look-is-kept" description="the oldest look goes whatever waits on it" {
+    change "Look.othersOpenWhileItWaits" "move" from="Waited" to="Gone"
+    add "Look.othersOpenWhileItWaits" {
+        effect instance="page" from="Following" to="CutOff"
+    }
+}
