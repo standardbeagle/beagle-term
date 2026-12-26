@@ -307,7 +307,7 @@ test('"Start an agent" lists the agents that are installed and asks again for a 
   const form = panel.getByRole('region', { name: 'Start an agent' });
   const folder = form.getByRole('textbox', { name: 'Folder' });
   await expect(folder).toHaveValue(/./, { timeout: 30_000 });
-  const listed = form.locator('table tbody tr');
+  const listed = form.getByRole('listitem');
   await expect(listed).toHaveCount(2);
   await expect(listed.nth(0)).toContainText('Claude Code');
   await expect(listed.nth(1)).toContainText('Codex');

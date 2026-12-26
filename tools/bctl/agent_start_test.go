@@ -36,8 +36,8 @@ func TestStartAgentOffersWhatIsInstalledAndOpensItInTheChosenFolder(t *testing.T
 	if fields["agent"]["value"] != "claude" || fields["folder"]["value"] != h.home || fields["branch"] != nil {
 		t.Fatalf("fields %v", fields)
 	}
-	if !strings.Contains(md, "| The claude (`claude`) |") || !strings.Contains(md, "| The aider (`aider`) |") || strings.Contains(md, "PowerShell") {
-		t.Fatalf("table:\n%s", md)
+	if !strings.Contains(md, "- **The claude** (`claude`): ") || !strings.Contains(md, "- **The aider** (`aider`): ") || strings.Contains(md, "PowerShell") {
+		t.Fatalf("list:\n%s", md)
 	}
 	res := callsOf(c.calls, "action.result")
 	if len(res) != 1 {

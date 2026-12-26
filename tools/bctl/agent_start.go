@@ -19,13 +19,10 @@ const agentStartFormID = "start-agent"
 // What the forms say. {…} is filled in where the text is used.
 const (
 	textStartTitle = "Start an agent"
-	textHeadAgent  = "Agent"
-	textHeadSees   = "Shown without setup"
-	textHeadMore   = "Enable direct status reports"
+	textMore       = "Enable direct status reports: `{command}`"
 	textSeesClaude = "Claude Code 2.1.280+ reports working, ready, and questions directly"
 	textSeesScreen = "Working, ready, and approval prompts (read from the screen)"
 	textSeesOutput = "Working or ready only"
-	textMoreNone   = "No command"
 	textTools      = "Run `{command}` to let agents other than Claude Code read terminals, open panes, and ask questions in BeagleTerm."
 	textFolderNote = "The agent works directly on the files in the chosen folder; \"New agent here\" makes a separate git worktree instead."
 	textNoneFound  = "No coding agents found. BeagleTerm works with claude, codex, gemini, and others once you install them. It does not install any itself."
@@ -156,22 +153,21 @@ func hooksInPlace(cli, home string) bool {
 	return err == nil && len(added) == 0
 }
 
-// startText is the form's text: a row for each installed agent, and what lets them use BeagleTerm.
+// startText is the form's text: an item for each installed agent, and what lets them use BeagleTerm. A list, not a table:
+// a narrow panel breaks a table's names and commands in the middle.
 func (h *agentHere) startText(agents []installedAgent, problem string) string {
 	var md strings.Builder
 	if problem != "" {
 		fmt.Fprintf(&md, "**%s**\n\n", problem)
 	}
-	fmt.Fprintf(&md, "| %s | %s | %s |\n| --- | --- | --- |\n", textHeadAgent, textHeadSees, textHeadMore)
 	var tools []string
 	for _, a := range agents {
 		what, more := h.seen(a.Command)
-		if more == "" {
-			more = textMoreNone
-		} else {
-			more = "`" + more + "`"
+		fmt.Fprintf(&md, "- **%s** (`%s`): %s.", a.Name, a.Command, what)
+		if more != "" {
+			fmt.Fprintf(&md, " %s", strings.ReplaceAll(textMore, "{command}", more))
 		}
-		fmt.Fprintf(&md, "| %s (`%s`) | %s | %s |\n", a.Name, a.Command, what, more)
+		md.WriteByte('\n')
 		if a.Command != "claude" && contains(knownAgents, a.Command) {
 			tools = append(tools, a.Command)
 		}
