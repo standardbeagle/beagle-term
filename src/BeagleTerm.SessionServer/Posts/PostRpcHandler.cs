@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -24,7 +25,7 @@ namespace BeagleTerm.SessionServer.Posts;
 /// hears <c>post.changed {post}</c> / <c>post.removed {ids, reason}</c>. <c>notice.list</c> is the same list as an
 /// older window knows it — posts that did not come from a surface, in the queue — with <c>notice.changed</c> /
 /// <c>notice.removed</c>.</item>
-/// <item><c>post.read</c>, <c>post.dismiss</c>, <c>post.action</c>, <c>post.answer</c> (and their <c>notice.*</c>
+/// <item><c>post.read</c>, <c>post.snooze</c>, <c>post.dismiss</c>, <c>post.action</c>, <c>post.answer</c> (and their <c>notice.*</c>
 /// names) — the user's, so a window's only. Every answer goes through <see cref="AnswerDelivery"/>.</item>
 /// <item><c>post.withdraw</c>, <c>post.wait</c> (<c>notice.withdraw</c>, <c>notice.waitAction</c>) — the poster's,
 /// on its own posts only. A wait returns a press, or the answer.</item>
@@ -153,7 +154,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         UseDelivery(delivery ?? new AnswerDelivery(new Surfaces.SurfaceStore(), store));
         foreach (var (name, handler) in new (string, Func<ServerClient, JsonRpcRequest, CancellationToken, Task>)[]
         {
-            ("post", HandlePost), ("list", HandleList), ("get", HandleGet), ("read", ActingOn(HandleRead)), ("dismiss", ActingOn(HandleDismiss)),
+            ("post", HandlePost), ("list", HandleList), ("get", HandleGet), ("read", ActingOn(HandleRead)), ("snooze", ActingOn(HandleSnooze)), ("dismiss", ActingOn(HandleDismiss)),
             ("action", ActingOn(HandleAction)), ("answer", ActingOn(HandleAnswer)), ("withdraw", HandleWithdraw),
         })
         {
@@ -188,6 +189,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         delivery.AgentOf = pid => DescribeProcess(pid)?.Agent;
         delivery.IsLive = Store.IsLive = pid => DescribeProcess(pid) is not null;
         delivery.PostWaited = IsWaitedOn;
+        Store.ErrandEnded = delivery.ErrandEnded;
     }
 
     /// <summary>Forgetting a project takes its posts, closed ones too.</summary>
@@ -290,6 +292,9 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
 
     // ---- notice.post ------------------------------------------------------------------------------
 
+    /// <summary>An errand waits since a moment ago: how it stands is looked up at once (<see cref="ErrandWatch"/>).</summary>
+    internal Action? ErrandPosted { get; set; }
+
     private async Task HandlePost(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification) return;
@@ -378,6 +383,17 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             kind = "action";
         }
 
+        var errand = PostErrand.Parse(request.GetParam("errand"), Store.UtcNow, out var errandError);
+        if (errandError is not null) { await BadAsync(client, request, errandError, ct); return; }
+        if (errand is not null)
+        {
+            // One line with one button, which goes to the place.
+            if (question is not null || actions.Count > 0 || title is null || (demand is not null && demand != "blocked")
+                || (request.GetStringParam("kind") is { } given && given != "action"))
+            { await BadAsync(client, request, "An errand is a title and the place to do it: no question, no actions, kind action, demand blocked", ct); return; }
+            (kind, demand) = ("action", "blocked");
+        }
+
         var reference = request.GetStringParam("project");
         if (reference is not null && !IsClean(reference, ProjectRpcHandler.MaxKeyChars))
         { await BadAsync(client, request, "project is invalid", ct); return; }
@@ -393,6 +409,16 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             return;
         }
 
+        // What waits for the user is not taken away by a message of somebody else's, who would then hear its end instead. The same errand
+        // may be posted again once nobody hears it any more.
+        if (key is not null && Store.List(project.Key, filter: n => n.Key == key && PostStore.ErrandWaits(n)) is [var standing]
+            && (standing.Errand!.Url != errand?.Url || Store.Hears(standing)) && !NoticeOwner.Owns(standing, pid, owner))
+        {
+            await RefuseAsync(client, request, "Something that waits for the user stands under this key, posted by another process. Use a key of your own, "
+                + "or the owner it was posted with", new { reason = "errand-waits" }, ct);
+            return;
+        }
+
         Post stored;
         Post? before;
         try
@@ -401,13 +427,14 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             string.IsNullOrWhiteSpace(title) ? null : title, body, html, actions, new PostFrom(pid, who.Name, who.Agent, Owner: owner),
             default, default, null, null, Summary: string.IsNullOrWhiteSpace(summary) ? null : summary.Trim(), Ask: question,
             Cwd: request.GetStringParam("cwd") is { } postCwd && IsClean(postCwd, ProjectRpcHandler.MaxPathChars) ? postCwd : who.LaunchCwd,
-            Scope: host ? Post.HostScope : null, Demand: demand) { Terminal = about.Terminal }, out before);
+            Scope: host ? Post.HostScope : null, Demand: demand) { Terminal = about.Terminal, Errand = errand }, out before);
         }
         catch (PostStore.PostStoreFull ex)
         {
             await RefuseAsync(client, request, ex.Message, new { reason = PostStore.PostStoreFull.Reason }, ct);
             return;
         }
+        if (errand is not null) ErrandPosted?.Invoke();
         var replaced = before is not null;
         Pages.Used(pageUpload);
         // Still replaced, for the programs that post under one key from a new process each time and name no owner yet. Said
@@ -434,7 +461,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             hint = string.Join(' ', new[] { AskedWithoutOptionsHint(stored), !anothers ? null : owner is null ? ReplacedAnothersHint : ReplacedUnownedHint }
                 .OfType<string>()) is { Length: > 0 } said ? said : null,
             // Where the answer goes when the poster does not wait for it (docs/features/process-messaging.md).
-            answerComes = stored.Asks || stored.Actions.Count > 0 ? AnswerMail.ComesHint : null,
+            answerComes = stored.Asks || stored.Actions.Count > 0 || stored.Errand is not null ? AnswerMail.ComesHint : null,
         }, ct);
     }
 
@@ -499,7 +526,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     /// </summary>
     internal static string? AskedWithoutOptionsHint(Post p)
     {
-        if (p.Asks || p.Actions.Count > 0) return null;
+        if (p.Asks || p.Actions.Count > 0 || p.Errand is not null) return null;
         if (p.Kind == "action") return WithoutOptionsHint;
         return p.Kind == "update" && (EndsInQuestion(p.Title) || EndsInQuestion(p.Summary)) ? QuestionAsUpdateHint : null;
     }
@@ -682,12 +709,50 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         await client.ReplyAsync(request, new { read = changed.Count }, ct);
     }
 
+    /// <summary>
+    /// <c>post.snooze {ids, until}</c>: the user puts posts off until a moment (ISO 8601 with its offset), or with no <c>until</c>
+    /// takes that back. The window sends the moment: what "tomorrow morning" is depends on where the user is.
+    /// </summary>
+    private async Task HandleSnooze(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || !await WindowOnlyAsync(client, request, ct)) return;
+        if (IdsOf(request) is not { Count: > 0 } ids) { await BadAsync(client, request, "ids is required", ct); return; }
+        DateTime? until = null;
+        if (request.GetParam("until") is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } given)
+        {
+            if (given.ValueKind != JsonValueKind.String || !DateTimeOffset.TryParse(given.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at))
+            {
+                await BadAsync(client, request, "until is not a time", ct);
+                return;
+            }
+            until = at.UtcDateTime;
+            var now = Store.UtcNow;
+            if (until <= now) { await RefuseAsync(client, request, "That time has passed. Pick a later one", new { reason = "past" }, ct); return; }
+            if (until > now + PostStore.MaxSnooze) { await RefuseAsync(client, request, "Pick a time within a year", new { reason = "too-far" }, ct); return; }
+        }
+        var changed = Store.Snooze(ids, until);
+        // Its terminal waits for nobody until then: it is off the dock's and the phone's counts with its question.
+        if (until is not null)
+            foreach (var p in changed)
+                if (p.From.ProcessId is { } asker) Delivery.Settle(asker, p.AnswerThread);
+        await client.ReplyAsync(request, new { snoozed = changed.Count }, ct);
+    }
+
     private async Task HandleDismiss(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification || !await WindowOnlyAsync(client, request, ct)) return;
         var ids = IdsOf(request);
         var project = request.GetStringParam("project");
         if (ids is not { Count: > 0 } && project is null) { await BadAsync(client, request, "ids or project is required", ct); return; }
+        // The user says an errand is done. By name only, never with a whole list or project.
+        if (request.GetParam("done") is { ValueKind: JsonValueKind.True })
+        {
+            DateTime? seen = request.GetStringParam("postedAt") is not { } at ? null
+                : DateTimeOffset.TryParse(at, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var said) ? said.UtcDateTime : DateTime.MinValue;
+            var did = (ids ?? []).Where(id => Store.ErrandDone(id, seen)).ToList();
+            await client.ReplyAsync(request, new { dismissed = did.Count, ids = did }, ct);
+            return;
+        }
         var targets = (ids is { Count: > 0 } ? ids.Select(Store.Get).OfType<Post>() : Store.List(project))
             .Where(p => p.InQueue && (!IsLegacy(request) || IsLegacyNotice(p))).ToList();
         // {closed: true}: cleared as something done with. One that has asked again since it was listed as done still waits.
@@ -722,21 +787,27 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         if (id is not null && actionId is not null && Store.Get(id) is { Surface: not null } fromSurface)
         {
             // A surface post's button is an answer to it, as surface.action would deliver it.
-            await AnswerAsync(client, request, new(fromSurface.Id, actionId, request.GetParam("values"), [], null, SeenOf(request), Round: p => AnswerRound?.Invoke(p, request)), ct);
+            await AnswerAsync(client, request, new(fromSurface.Id, actionId, request.GetParam("values"), [], null, SeenOf(request), Round: p => AnswerRound?.Invoke(p, request)), fromSurface, ct);
             return;
         }
-        // An end that was missed: what its agent asked is kept from now on, and the press with it.
-        if (id is not null && Store.Get(id) is { } pressed) KeepIfEnded(pressed);
-        // A button that only tells the poster is refused as a reply is, when nobody would hear it.
-        if (id is not null && Store.Get(id) is { } post && Unheard(post))
+        // Pressed on a version that was posted again since: the user has not read what it asks now (as SettledAs, for an answer).
+        var seen = SeenOf(request);
+        var read = id is null ? null : Store.Get(id);
+        // A button that only tells the poster is held and refused as a reply is, when nobody would hear it.
+        var refusal = await Hold.TryAsync(client, ($"{id}", $"{actionId} {request.GetParam("values")}"), held =>
         {
-            var refusal = NobodyHears(post);
+            if (held) seen ??= read?.UpdatedAt;
+            var starting = !Store.Settled(); // before the poster is looked for
+            // An end that was missed: what its agent asked is kept from now on, and the press with it.
+            if (id is not null && Store.Get(id) is { } pressed) KeepIfEnded(pressed);
+            return Task.FromResult(id is not null && Store.Get(id) is { } post && Unheard(post) ? NobodyHears(post, starting) : null);
+        }, r => r?.Reason is StillStarting, ct);
+        if (refusal is not null)
+        {
             await RefuseAsync(client, request, refusal.Message!, refusal.Data!, ct);
             return;
         }
         var asked = id is null ? null : Store.Get(id);
-        // Pressed on a version that was posted again since: the user has not read what it asks now (as SettledAs, for an answer).
-        var seen = SeenOf(request);
         if (asked is not null && (seen is { } at ? asked.UpdatedAt.ToUniversalTime() > at.AddMilliseconds(1)
             : asked.From.ProcessId is null && Store.JustReplaced(asked)))
         {
@@ -906,7 +977,9 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         lock (list) list.Add(tcs);
         // Waiting on the user's answer is waiting on the user: the terminal says so (needs-input), as it does while
         // it waits on one of its surfaces.
-        var endUserWait = InboxRule.IsQuestion(post) ? WaitOnUser?.Invoke(pid, post.AnswerThread, $"Waiting for your answer: {post.Title ?? post.Summary ?? "a notice"}") : null;
+        // Not while the user has put it off.
+        var endUserWait = InboxRule.IsQuestion(post) && !Store.IsPutOff(pid, post.AnswerThread) ? WaitOnUser?.Invoke(pid, post.AnswerThread, $"Waiting for your answer: {post.Title ?? post.Summary ?? "a notice"}") : null;
+        if (endUserWait is not null && Store.IsPutOff(pid, post.AnswerThread)) Delivery.Settle(pid, post.AnswerThread);
         var answered = false;
         try
         {
@@ -920,7 +993,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
                 Leave();
                 if (EndedMeanwhile() is not { } late)
                 {
-                    await client.ReplyAsync(request, new { timedOut = true }, ct);
+                    // Still waiting on the user, who may have put it off: the poster can say so, or go on with something else until then.
+                    await client.ReplyAsync(request, new { timedOut = true, snoozedUntil = Store.Get(id) is { } open ? Store.SnoozedUntil(open) : null }, ct);
                     return;
                 }
                 end = late;
@@ -964,10 +1038,12 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
 
     /// <summary>
     /// How a post ended without the user acting on it: <c>dismissed</c>, <c>withdrawn</c> or <c>poster-gone</c>
-    /// (a round also <c>expired</c>); null while it can still be acted on. A question only: what informs is waited on for nothing.
+    /// (a round also <c>expired</c>), or how an errand ended; null while it can still be acted on. A question only: what informs is waited on for nothing.
     /// </summary>
     private static string? EndOf(Post n) =>
-        n.Round is not null && RoundState.Of(n) is var round && round is RoundState.OwnerGone or RoundState.Expired
+        n.Errand is { State: not PostErrand.Waiting } over ? over.State
+        : PostStore.ErrandWasDone(n) ? PostStore.ErrandDoneReason
+        : n.Round is not null && RoundState.Of(n) is var round && round is RoundState.OwnerGone or RoundState.Expired
             ? round == RoundState.Expired ? round : InboxRule.PosterGoneReason
         : n.State == Post.Withdrawn ? Post.Withdrawn
         : n.State == Post.Dismissed || !n.InQueue ? Post.Dismissed
@@ -982,6 +1058,9 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         OverCap => "The notice was removed to make room for newer ones",
         RoundState.Expired => "The question's time ran out before it was answered",
         Post.Answered => "The notice was answered",
+        PostStore.ErrandDoneReason => "The user did what it was about",
+        PostErrand.Failed => "It failed: what it was about was not done",
+        PostErrand.RanOut => "Its time ran out before it was done",
         "pressed" => "One of the notice's buttons was pressed",
         _ => "The notice was dismissed",
     };
@@ -1026,12 +1105,13 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// What a wait returns for a post the user has acted on — its answer, else the action pressed — or null while there is
+    /// What a wait returns for a post the user has acted on — its answer, else the action pressed, or that an errand was done — or null while there is
     /// neither. <see cref="GiveAsync"/> then takes what is queued for it, so a post that is not a surface's is heard once.
     /// </summary>
     private static object? Outcome(Post n) =>
         n.Answer is { } a ? new { actionId = a.ActionId ?? "answer", answer = PostAsks.AnswerWire(n, a), at = a.At }
         : n.Pressed is { } p ? new { actionId = p.ActionId, at = p.At }
+        : PostStore.ErrandWasDone(n) ? new { actionId = PostStore.ErrandDoneReason, at = n.Resolved!.At }
         : null;
 
     /// <summary>Takes back what is queued under a post's thread, unread, once its poster was told the outcome: never a surface's, which its emitter reads itself.</summary>

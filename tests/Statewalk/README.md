@@ -25,8 +25,8 @@ with no product failure the tier is `unreadable`, never a verdict on the product
 nodes build the driver (`-c Statewalk`, into its own `bin/Statewalk`) and its `statewalk gen` nodes generate the scenarios into
 `{reports}/features/<model>`, the tier's own report directory, which testwalk makes fresh for every run: they never drift
 from a model's edit, and two runs in one checkout never share or clear each other's; both run only when
-the tier does, so `models-tlc` (and any tier added later) builds none of it. Needs dotnet, statewalk and testwalk;
-it is not part of `tman gate`; CI runs both tiers (`models.yml`).
+the tier does, so `models-tlc` builds none of it (`models-domain`, below, builds the driver for itself). Needs dotnet, statewalk and testwalk;
+it is not part of `tman gate`; CI runs all three tiers (`models.yml`).
 
 What each model holds the daemon to is in its page under [docs/states](../../docs/states/index.md), generated from the
 model: its states and how each is seen, its actions, refusals and rules, and how the rule breaks without the protection.
@@ -82,6 +82,12 @@ To add a model, add these files and edit no list:
 
 `StatewalkModelsTests` (fast gate) fails when a driven model has no driver, a driver no model, a model no variant, or a folder
 of models no tier. Pause points are found in the daemon's source.
+
+A model may have a second driver that goes in below the handlers, against the type that holds the rule. It names the model's fixture and its way
+in, `public const string Layer = "domain"`, and `binders/<model>.kdl` says what each way performs and sees. `statewalk place` then shows which
+of them checks each rule, and what neither does. The handlers keep their whole run in `models`. The tier `models-domain` serves the lease model
+alone, since such a tier takes one model: another one needs its own tier in `testwalk.kdl`, named in `models.yml` and `.tman.kdl` too.
+`StatewalkModelsTests` fails when a driver with a `Layer` has no binder or no tier serves it.
 
 Common to all:
 

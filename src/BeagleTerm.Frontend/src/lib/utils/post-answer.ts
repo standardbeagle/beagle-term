@@ -93,6 +93,7 @@ export function awaitsWord(p: Post): string | null {
 /** Why a post that asked can no longer be answered, when it was not answered; null otherwise. */
 export function closedWord(p: Post): string | null {
   if (p.round) return null;
+  if (p.errand && p.resolved?.reason === 'done') return 'Done.';
   if (p.answer || (!p.question && !p.surface && !p.replyable && !p.resolved)) return null;
   if (p.state === 'dismissed') {
     const where = whereSettled(p.resolved?.on);

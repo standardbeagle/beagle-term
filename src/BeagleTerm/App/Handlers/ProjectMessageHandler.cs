@@ -68,7 +68,25 @@ internal sealed class ProjectMessageHandler : IMessageHandler
         register("post:get", p => RelayAsync("post:get", "post.get", p,
             q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id, ["pages"] = true } : null));
         register("post:read", p => RelayAsync("post:read", "post.read", p, ReadArgs));
-        register("post:dismiss", p => RelayAsync("post:dismiss", "post.dismiss", p, q => SetArgs(q, "closed")));
+        // Until when: the page works out the moment in the user's own time zone; none takes it back. The daemon judges it.
+        register("post:snooze", p => RelayAsync("post:snooze", "post.snooze", p, q =>
+        {
+            if (NoticeSetArgs(q) is not { } args) return null;
+            if (!q.TryGetProperty("until", out var given) || given.ValueKind == JsonValueKind.Null) return args;
+            // Anything else that is no time would read as "back now".
+            if (Str(q, "until", 40) is not { } until) return null;
+            args["until"] = until;
+            return args;
+        }));
+        // done: the user says that what they had to do elsewhere is done.
+        register("post:dismiss", p => RelayAsync("post:dismiss", "post.dismiss", p, q =>
+        {
+            var args = SetArgs(q, "closed");
+            if (args is null || !q.TryGetProperty("done", out var d) || d.ValueKind != JsonValueKind.True) return args;
+            args["done"] = true;
+            if (Str(q, "postedAt", 40) is { } postedAt) args["postedAt"] = postedAt;
+            return args;
+        }));
         register("post:action", p => RelayAsync("post:action", "post.action", p,
             ActionArgs));
         register("post:answer", p => RelayAsync("post:answer", "post.answer", p, AnswerArgs));

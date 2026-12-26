@@ -252,11 +252,14 @@ public sealed partial class ConversationFollowTests
     public async Task AHandOverThatCouldNotBeFinished_IsNotSaidToBeDone()
     {
         var (rig, _, _) = await HalfGivenAsync();
+        // The card had been put off before its button was pressed: what is said now is not.
+        rig.Posts.Store.Update(Card(rig)!.Id, p => p with { SnoozedUntil = DateTime.UtcNow.AddDays(1) });
 
         await StartAsync(rig, "again", "--resume", Uuid);
         await rig.PassAsync();
 
         Assert.Equal("Not everything was given", Card(rig)!.Title);
+        Assert.False(rig.Posts.Store.Cleared(Card(rig)!));
         Assert.Equal("outcome", Card(rig)!.Demand);
         Assert.Single(await ReadAllAsync(rig, "next"), m => m.StartsWith("Not all of what the user gave you", StringComparison.Ordinal));
     }

@@ -233,7 +233,7 @@ public sealed partial class SessionServer
             var late = 0;
             foreach (var p in _processHandler.LiveProcesses())
             {
-                if (p.IsReadOnly || !p.HasScreen || moved?.Contains(p.Id) == true || !PlainShell.Is(p.Model.Command, p.Model.Args) || IsOnAnotherComputer(p)) continue;
+                if (moved?.Contains(p.Id) == true || !SavesTextOf(p)) continue;
                 // A stop comes by here more than once.
                 if (_restartScreens.IsSaved(p.Id, p.Pump.ScreenRevision)) { saved?.TryAdd(p.Id, true); continue; }
                 if (sw.Elapsed > limit) { late++; continue; }
@@ -249,6 +249,13 @@ public sealed partial class SessionServer
         catch (Exception ex) { ServerLog.Log($"restart-screens: not saved at the stop ({ex.GetType().Name})"); }
         finally { if (alone) Monitor.Exit(_restartRecordPass); }
     }
+
+    /// <summary>
+    /// The terminals whose text is saved before they are cut off: plain shells of this computer. A replace asks about these and no others:
+    /// a try to save any other never succeeds.
+    /// </summary>
+    private bool SavesTextOf(ManagedProcess p) =>
+        !p.IsReadOnly && p.HasScreen && PlainShell.Is(p.Model.Command, p.Model.Args) && !IsOnAnotherComputer(p);
 
     /// <summary>Its shell is on another computer, which this one's restart does not end; and its folder is not one of ours.</summary>
     private bool IsOnAnotherComputer(ManagedProcess p) =>

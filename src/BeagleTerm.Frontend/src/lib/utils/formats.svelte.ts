@@ -193,6 +193,15 @@ export function aheadOfUtc(at: number): number {
   return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(at / 1000) * 1000;
 }
 
+/** A moment as a `datetime-local` field holds it, on the reader's clock: "2026-12-24T18:00". */
+export function fieldTime(at: number): string {
+  const parts = new Intl.DateTimeFormat('en-u-nu-latn', {
+    timeZone: current.timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
+  }).formatToParts(at);
+  const p = Object.fromEntries(parts.map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+}
+
 /** A calendar day that names no zone ("2026-12-18", a day the daemon counted) in the reader's form: "Dec 18, 2026". */
 export function calendarDay(date: string): string {
   return dateText(wallClock(`${date}T12:00:00`)) || date;

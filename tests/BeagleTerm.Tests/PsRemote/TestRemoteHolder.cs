@@ -1,0 +1,91 @@
+using System.Management.Automation;
+using System.Security;
+using System.Text.Json.Nodes;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.PtyHost;
+using BeagleTerm.PtyHost.Protocol;
+using BeagleTerm.SessionServer.PtyHost;
+using BeagleTerm.SessionServer.RemoteTerminals;
+using BeagleTerm.Tests.Helpers;
+using BeagleTerm.Utilities;
+using Porta.Pty;
+
+namespace BeagleTerm.Tests.PsRemote;
+
+/// <summary>A holder of remote terminals that runs in this process, over its real pipe; the other computer is <see cref="FakeRemoteTarget"/>.</summary>
+internal sealed class TestRemoteHolder : IAsyncDisposable
+{
+    internal const string Password = "not-a-real-password-71";
+
+    private readonly PsRemoteTransportConfig _config;
+    private readonly RemoteTerminalSource _source;
+    private readonly BoundedLineLog _log;
+
+    public ShortSocketDir Temp { get; } = ShortSocketDir.Create("rhold");
+    public FakeRemoteTarget Target { get; } = new();
+    public List<PSCredential?> Dialled { get; } = [];
+    public List<bool> Agreed { get; } = [];
+    private readonly Lazy<Task> _running;
+
+    /// <summary>
+    /// Ends when the holder does: it has no terminal and no session server. It starts with the first session server
+    /// (<see cref="ServerAsync"/>): started earlier, it ended before a slow test had come to it.
+    /// </summary>
+    public Task Running => _running.Value;
+    public string Pipe => OperatingSystem.IsWindows() ? "bprt-test-" + Path.GetFileName(Path.GetDirectoryName(Temp.Path)) : Path.Combine(Temp.Path, "p");
+    public string LogFile => Path.Combine(Temp.Path, "log");
+
+    public TestRemoteHolder(PsRemoteTransportConfig config)
+    {
+        _config = config;
+        _log = new BoundedLineLog(LogFile, "test", 1, 1);
+        _source = new RemoteTerminalSource(RemoteHolderKey.For(config, "user"), _log.Write, (_, credential, mayCompile) =>
+        {
+            Dialled.Add(credential);
+            Agreed.Add(mayCompile);
+            return Target;
+        });
+        _running = new Lazy<Task>(() =>
+            new PtyHostServer(Pipe, _log, TimeSpan.FromSeconds(1), PtyHostProtocol.Version, RemoteHolderMain.Features, source: _source).RunAsync());
+    }
+
+    public static PSCredential Credential()
+    {
+        var password = new SecureString();
+        foreach (var c in Password) password.AppendChar(c);
+        return new PSCredential("user", password);
+    }
+
+    public async Task<PtyHostClient> ServerAsync()
+    {
+        _ = Running;
+        return await PtyHostClient.ConnectAsync(Pipe, TestTimeouts.Hang, CancellationToken.None) ?? throw new IOException("no holder");
+    }
+
+    public async Task<(PtyHostClient, HostPtyConnection)> OpenAsync()
+    {
+        var server = await ServerAsync();
+        await RemoteHolderLauncher.OpenConnectionAsync(server, _config, Credential(), mayCompile: false, CancellationToken.None);
+        return (server, await server.SpawnAsync(Options, CancellationToken.None, ownEnvironment: false));
+    }
+
+    public static PtyOptions Options => new() { App = "cmd.exe", CommandLine = [], Cwd = "", Cols = 80, Rows = 24 };
+
+    public async ValueTask DisposeAsync()
+    {
+        // With no terminal and no session server it ends by itself.
+        (Target.Hold, Target.Broken) = (null, false);
+        foreach (var id in Target.Terminals.Keys.ToList()) await Target.KillAsync(id, CancellationToken.None);
+        if (_running.IsValueCreated && !Running.IsCompleted && await PtyHostClient.ConnectAsync(Pipe, TimeSpan.FromSeconds(1), CancellationToken.None) is { } last)
+            await using (last)
+            {
+                foreach (var s in await last.ListAsync(CancellationToken.None))
+                    last.SendControl(new JsonObject { ["op"] = "close", ["session"] = s.Session });
+                await last.ListAsync(CancellationToken.None); // answered after them: leaving at once would take them back
+            }
+        if (_running.IsValueCreated) await Running.WaitAsync(TestTimeouts.Hang);
+        await _source.DisposeAsync();
+        _log.Dispose();
+        Temp.Dispose();
+    }
+}

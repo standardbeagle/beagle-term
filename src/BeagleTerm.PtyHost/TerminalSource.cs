@@ -23,6 +23,12 @@ internal interface ITerminalSource
     Task<JsonObject?> AskAsync(string op, JsonObject message, CancellationToken ct);
 }
 
+/// <summary>An exception whose message is composed for the user, and may be shown: the session server is told so, with the reason.</summary>
+internal interface IRefusalForUser
+{
+    string Reason { get; }
+}
+
 /// <summary>
 /// A terminal that has more to say than its output: whether its computer answers, and what was lost. The last word is kept, so a
 /// session server that attaches later hears it too. Such a terminal's program is no process of this computer.

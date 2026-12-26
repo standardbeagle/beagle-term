@@ -548,6 +548,8 @@ public sealed class LiveUpgradeTests
         Assert.Equal(handed[0], managers[0]);
         Assert.Equal(new HandedManager("b", null, "Local", null, "/b"), managers[1]);
         Assert.Empty(Daemon.ManagersToRebuild([], new Dictionary<string, IReadOnlyList<string?>>()));
+        // Its terminals run on another computer: a local session under its id would run that computer's commands here.
+        Assert.Equal(handed, Daemon.ManagersToRebuild(handed, cwds, new HashSet<string> { "b" }));
     }
 
     /// <summary>

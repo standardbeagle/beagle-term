@@ -393,6 +393,14 @@ internal sealed class WebHost : IAsyncDisposable
     {
         var settings = PathSettings.Current;
         var instance = BeagleTermPaths.InstanceName;
+        string controlPath;
+        try { controlPath = WebControlClient.PathFor(settings); }
+        catch (SocketPathTooLongException ex)
+        {
+            // A setting to change, and no crash: uncaught it aborts, with a core dump and nothing that names the setting.
+            Console.Error.WriteLine("beagle-web: " + ex.Message);
+            return 1;
+        }
         using var hostLock = WebHostLock.TryAcquire(BeagleTermPaths.WebLockPathFor(instance, settings));
         if (hostLock is null)
         {
@@ -460,7 +468,7 @@ internal sealed class WebHost : IAsyncDisposable
             if (PhonePagesSwitch.MustTakeBack(choicePath, pages?.Port))
                 takeBack = PhonePagesSwitch.TakeBackAsync(new TailscaleCli(), choicePath, hubTime, homeStop.Token, pages?.Port);
 
-            await using var control = new WebControlSocket(WebControlClient.PathFor(settings), auth.HandleControlAsync);
+            await using var control = new WebControlSocket(controlPath, auth.HandleControlAsync);
             try { control.Start(); }
             catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or UnauthorizedAccessException)
             {

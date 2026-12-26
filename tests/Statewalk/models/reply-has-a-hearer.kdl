@@ -5,13 +5,19 @@
 // The protection: one rule says whether anybody hears a reply (the poster runs, or was an agent that can be resumed), and both
 // the box and the answer ask it. When nobody does, the box goes, in every window at once; a notice the user has read is
 // closed, and one they have not read stays until they have, for its button still opens the file. A daemon that has only
-// just started, and may still take the terminal over, decides none of this: the box stays, and a reply is refused as too early.
+// just started, and may still take the terminal over, decides none of this: the box stays, and a reply is held
+// until it is known (TakeOverHold): then it is given, once, or refused because nobody hears it. A terminal that is neither here nor
+// gone after 30 seconds is not waited for any longer: nothing was given, and the user may reply again.
 //
 // Safety:
 // - `a-box-has-a-hearer`: a reply box is shown only while a reply reaches somebody. Without the rule in the offer
 //   (variant `unprotected`, the code before this) statewalk check finds: ends.
 // - `a-read-notice-nobody-hears-has-left`: once its poster is gone for good, a notice the user has read, or replied to, does not
 //   go on asking. Resolving it only when the poster ends (variant `read-later`) finds: ends, readLate.
+// - `a-reply-is-refused-only-when-nobody-hears`: a reply is turned away for good only once its poster is gone. Refusing it while the
+//   daemon starts (variant `refused-early`, the code before this) finds: daemonDies, replyEarly.
+// - `no-reply-is-left-held`: once the daemon knows its terminals, no reply waits. A take-over that does not look at what is held
+//   (variant `forgotten`) finds: daemonDies, replyEarly, takenBackForAReply.
 //
 // Driven (tests/Statewalk/Driver/Follow/ReplyHearerDriver.cs): notice.post {actions: open-file} from a terminal; post.read and
 // post.answer {text} from the window; the terminal's program ends, or its daemon dies and another starts over the files.
@@ -46,12 +52,32 @@ machine "Poster" {
     action "takenBack" environment=#true description="it takes the terminal over, and settles" {
         move from="Unknown" to="Running"
         roles "daemon"
+        requires "not (r is Held)" bound=#true
+    }
+    action "takenBackForAReply" environment=#true description="the same while a reply is held: the terminal gets it" {
+        move from="Unknown" to="Running"
+        roles "daemon"
+        requires "r is Held" bound=#true
+        effect machine="Notice" from="Unread" to="Closed"
+        effect machine="Notice" from="Read" to="Closed"
+        effect machine="Box" from="Shown" to="Hidden"
+        effect machine="Reply" from="Held" to="Kept"
     }
     action "notThere" environment=#true description="it settles without the terminal, which ended meanwhile" {
         move from="Unknown" to="Ended"
         roles "daemon"
+        requires "not (r is Held)" bound=#true
         effect machine="Notice" from="Read" to="Closed"
         effect machine="Box" from="Shown" to="Hidden"
+    }
+    action "notThereForAReply" environment=#true description="the same while a reply is held: poster-gone, and the notice stops asking" {
+        move from="Unknown" to="Ended"
+        roles "daemon"
+        requires "r is Held" bound=#true
+        effect machine="Notice" from="Unread" to="Closed"
+        effect machine="Notice" from="Read" to="Closed"
+        effect machine="Box" from="Shown" to="Hidden"
+        effect machine="Reply" from="Held" to="Refused"
     }
 }
 
@@ -84,12 +110,6 @@ machine "Notice" {
         roles "daemon"
         requires "p is Ended" bound=#true
     }
-    action "replyEarly" environment=#true description="post.answer while the terminal may still come back: refused as starting, nothing changes" {
-        move from="Unread" to="Unread"
-        move from="Read" to="Read"
-        roles "daemon"
-        requires "p is Unknown" bound=#true
-    }
 }
 
 machine "Box" {
@@ -100,12 +120,27 @@ machine "Box" {
 
 machine "Reply" {
     state "None" initial=#true terminal=#true observe="no reply was taken"
+    state "Held" observe="post.answer is not answered yet"
+    state "Refused" terminal=#true observe="the reply was turned away: nobody hears it"
     state "Kept" terminal=#true observe="the reply is in the poster's mailbox, or waits for the agent that resumes it"
     instance "r"
+
+    action "replyEarly" environment=#true description="post.answer while the terminal may still come back: it waits" {
+        move from="None" to="Held"
+        roles "daemon"
+        requires "p is Unknown" bound=#true
+    }
+    action "heldTooLong" environment=#true description="30 seconds later it is still not known: starting, and nothing was given" {
+        move from="Held" to="None"
+        roles "daemon"
+        requires "p is Unknown" bound=#true
+    }
 }
 
 invariant "a-box-has-a-hearer" "not (b is Shown and p is Ended)"
 invariant "a-read-notice-nobody-hears-has-left" "not (n is Read and p is Ended)"
+invariant "a-reply-is-refused-only-when-nobody-hears" "r is Refused => p is Ended"
+invariant "no-reply-is-left-held" "r is Held => p is Unknown"
 
 variant "unprotected" expect="a-box-has-a-hearer a-read-notice-nobody-hears-has-left" description="the box asks only whether the notice came from a terminal, and an ended one's notice with a file stays open" {
     remove "Poster.ends" "effect" machine="Notice" from="Read"
@@ -117,4 +152,12 @@ variant "unprotected" expect="a-box-has-a-hearer a-read-notice-nobody-hears-has-
 
 variant "read-later" expect="a-read-notice-nobody-hears-has-left" description="a notice read after its poster ended is left open" {
     change "Notice.readLate" "move" from="Unread" to="Read"
+}
+
+variant "refused-early" expect="a-reply-is-refused-only-when-nobody-hears" description="a reply that comes while the daemon starts is refused" {
+    change "Reply.replyEarly" "move" from="None" to="Refused"
+}
+
+variant "forgotten" expect="no-reply-is-left-held" description="the take-over does not look at a reply that is held" {
+    remove "Poster.takenBackForAReply" "effect" machine="Reply" from="Held"
 }

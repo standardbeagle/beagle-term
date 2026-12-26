@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: runs bctl.exe there
 /**
  * The question panel sits beside the desktop's tiles when there is room, and is a sheet over them when the window is
  * narrow, never a strip above a terminal (`utils/notice-placement.ts`, NoticeFrame). One real terminal posts two questions with bctl and

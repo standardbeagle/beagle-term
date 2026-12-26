@@ -336,7 +336,7 @@ func postedSurfaceMCPTools() []mcpTool {
 				"id that nobody had read. For a plan or document to approve (a page: html_file), or a form " +
 				"to fill (kind form; the values come back by field name). One decision between options is notice_post with " +
 				"question.options; several decisions are interview_ask, one card each. " +
-				"Up to 600 seconds; on timeout the surface stays up and surface_wait_event can keep waiting.",
+				"Up to 600 seconds; on timeout the surface stays up and surface_wait_event can keep waiting (snoozedUntil: the user put it off until then).",
 			InputSchema: schema(map[string]map[string]any{
 				"id":           str("Your stable id for this question."),
 				"title":        str("The question or the document's title."),
@@ -431,11 +431,15 @@ func askAnswer(raw json.RawMessage, earlier []any) (string, error) {
 			ActionID *string         `json:"actionId"`
 			Values   json.RawMessage `json:"values"`
 		} `json:"events"`
+		Snoozed string `json:"snoozedUntil"`
 	}
 	if err := json.Unmarshal(raw, &reply); err != nil {
 		return "", err
 	}
 	out := map[string]any{"answer": "timeout"}
+	if reply.Snoozed != "" {
+		out["snoozedUntil"] = reply.Snoozed
+	}
 	if len(reply.Events) > 0 {
 		e := reply.Events[0]
 		switch {

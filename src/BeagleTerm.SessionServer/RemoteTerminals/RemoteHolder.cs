@@ -150,7 +150,7 @@ internal static class RemoteHolderLauncher
         var dir = await Task.Run(Copies.Value.EnsureInstalled, ct).ConfigureAwait(false);
         var settings = Copies.Value.Settings;
         Directory.CreateDirectory(settings.LogDir);
-        var lockPath = Path.Combine(settings.LogDir, $"remote-{key}.lock");
+        var lockPath = Path.Combine(settings.LogDir, $"{LockPrefix}{key}.lock");
         if (RunningHolders(settings.LogDir, lockPath) >= MaxHolders)
             throw new RemoteTerminalRefusedException("TooManyConnections",
                 $"Terminals are open on {MaxHolders} remote connections, the most BeagleTerm holds. Close those of one of them first.");
@@ -180,9 +180,22 @@ internal static class RemoteHolderLauncher
     /// Each running holder keeps its lock file open; one that can be opened was left by a crash or a power cut, and does not count.
     /// Two servers that ask at once may go one over the bound, which is there against holders without end.
     /// </summary>
-    internal static int RunningHolders(string folder, string own)
+    internal static int RunningHolders(string folder, string own) => HeldLocks(folder).Count(file => file != own);
+
+    /// <summary>
+    /// The pipes of this user's holders that run, for a session server that finds what one before it left. This instance's only:
+    /// the folder is the instance's.
+    /// </summary>
+    internal static IReadOnlyList<string> Running() => Running(RunspaceHostLauncher.Read().LogDir);
+
+    internal static IReadOnlyList<string> Running(string folder) => !Directory.Exists(folder) ? [] :
+        [.. HeldLocks(folder).Select(file => HostPipeEndpoint.For(RemoteHolderKey.PipeName(Path.GetFileNameWithoutExtension(file)[LockPrefix.Length..])))];
+
+    private const string LockPrefix = "remote-";
+
+    private static IEnumerable<string> HeldLocks(string folder)
     {
-        return Directory.EnumerateFiles(folder, "remote-*.lock").Count(file => file != own && IsHeld(file));
+        return Directory.EnumerateFiles(folder, LockPrefix + "*.lock").Where(IsHeld);
 
         static bool IsHeld(string file)
         {
@@ -196,7 +209,8 @@ internal static class RemoteHolderLauncher
         }
     }
 
-    private static async Task<PtyHostClient?> FindAsync(string pipe, CancellationToken ct)
+    /// <summary>The holder that answers at <paramref name="pipe"/>, on a connection of its own. Null when none does.</summary>
+    internal static async Task<PtyHostClient?> FindAsync(string pipe, CancellationToken ct)
     {
         var client = await PtyHostClient.ConnectAsync(pipe, TimeSpan.FromMilliseconds(250), ct).ConfigureAwait(false);
         if (client is null || client.Has(RemoteTerminalSource.Feature)) return client;

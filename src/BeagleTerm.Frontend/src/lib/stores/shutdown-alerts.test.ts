@@ -121,6 +121,23 @@ describe('the three choices', () => {
     expect(request).toHaveBeenCalledWith('shutdown:cancel', { sessionId: 'sm-wsl', id: 'sd-1' });
   });
 
+  it('Going on names the plan and the unsaved shells the user read about', async () => {
+    emit('sm:shutdown-pending', pending({ unsaved: [{ processId: 'p2', name: 'bash', state: 'idle' }] }));
+    await shutdownAlerts.choose('Ubuntu', 'goOn');
+    expect(request).toHaveBeenCalledWith('shutdown:goOn', { sessionId: 'sm-wsl', id: 'sd-1', processIds: ['p2'] });
+  });
+
+  it('Keep trying sends nothing and stays chosen for that plan', () => {
+    const unsaved = [{ processId: 'p2', name: 'bash', state: 'idle' }];
+    emit('sm:shutdown-pending', pending({ unsaved }));
+    shutdownAlerts.keepTrying('Ubuntu');
+    emit('sm:shutdown-pending', pending({ update: true, unsaved }));
+    expect(shutdownAlerts.get('Ubuntu')!.waitsFor).toEqual(['p2']);
+    expect(request).not.toHaveBeenCalledWith('shutdown:goOn', expect.anything());
+    emit('sm:shutdown-pending', pending({ id: 'sd-2', unsaved }));
+    expect(shutdownAlerts.get('Ubuntu')!.waitsFor).toEqual([]);
+  });
+
   it('reports a refusal and lets the user choose again', async () => {
     emit('sm:shutdown-pending', pending());
     request.mockResolvedValueOnce({ ok: false, error: { message: 'too late' } });

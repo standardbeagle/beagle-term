@@ -62,6 +62,7 @@ internal sealed class WsmanTarget : IRemoteTarget
             } catch { }
         """;
 
+    // A file that something there still holds, as a virus scanner does right after it was written, is tried again for up to 3 s.
     private const string SetupScript = """
         param($terminal, $source, $prefix)
         $clear = {
@@ -88,7 +89,17 @@ internal sealed class WsmanTarget : IRemoteTarget
             if (-not (Get-EventSubscriber -SourceIdentifier $source -ErrorAction SilentlyContinue)) { Register-EngineEvent -SourceIdentifier $source -Forward }
             'ready'
         } catch { "$($_.FullyQualifiedErrorId)" }
-        finally { if ($own) { $env:TMP = $tmp; $env:TEMP = $temp; & $clear $own } }
+        finally {
+            if ($own) {
+                $env:TMP = $tmp; $env:TEMP = $temp
+                for ($try = 0; $try -lt 12; $try++) {
+                    & $clear $own
+                    $own.Refresh()
+                    if (-not $own.Exists) { break }
+                    Start-Sleep -Milliseconds 250
+                }
+            }
+        }
         """;
 
     // A Windows error comes back as its number: its words are then this computer's, in its user's language.
@@ -104,7 +115,7 @@ internal sealed class WsmanTarget : IRemoteTarget
     private const string SendScript =
         "param($id, $from, $taken, $source) [BeagleRemoteTerminal1]::Send($id, $from, $taken, [BeagleRemoteTerminalEvents1]::To([runspace]::DefaultRunspace.Events, $source))";
 
-    private PSCredential? _credential;
+    private readonly RemoteSignIn _signIn;
     private PSCredential? _signedInWith;
     private readonly bool _mayCompile;
     private readonly EventSubscriptionTracker _tracker = new(m => ServerLog.Log(m, "remote-host"));
@@ -117,18 +128,12 @@ internal sealed class WsmanTarget : IRemoteTarget
     {
         _mayCompile = mayCompile;
         _config = config with { SessionInstanceId = null };
-        _credential = credential;
+        _signIn = new RemoteSignIn(credential);
     }
 
     public Action<string, string>? Output { private get; set; }
 
-    public bool SignInWith(PSCredential? credential)
-    {
-        var used = Volatile.Read(ref _credential);
-        if (credential?.UserName == used?.UserName && credential?.GetNetworkCredential().Password == used?.GetNetworkCredential().Password) return false;
-        Volatile.Write(ref _credential, credential);
-        return true;
-    }
+    public bool SignInWith(PSCredential? credential) => _signIn.Give(credential);
 
     public bool IsOpen => _runspace?.RunspaceStateInfo.State == RunspaceState.Opened;
 
@@ -145,8 +150,8 @@ internal sealed class WsmanTarget : IRemoteTarget
     public async Task<RemoteTargetInfo> OpenAsync(CancellationToken ct)
     {
         if (PsRemoteTerminalBlock.For(_config, languageMode: null, commandsOnly: false, windowsBuild: null) is { } known) throw Refused(known);
-        _signedInWith = _credential;
-        _runspace = await OpenSessionAsync(ct).ConfigureAwait(false);
+        _signedInWith = _signIn.Current;
+        _runspace = await OpenSessionAsync(_signedInWith, ct).ConfigureAwait(false);
         PSObject? found = null;
         try { found = (await RunAsync(ProbeScript, ct).ConfigureAwait(false)).FirstOrDefault(); }
         catch (RuntimeException) { /* an endpoint that runs listed commands only */ }
@@ -155,7 +160,7 @@ internal sealed class WsmanTarget : IRemoteTarget
         if (PsRemoteTerminalBlock.For(_config, Read("Language"), commandsOnly: found is null || Read("Language") == "NoLanguage", build) is { } block)
             throw Refused(block);
         if (!_mayCompile && WritesFiles(Read("Version")))
-            throw new RemoteTerminalRefusedException(RemoteTerminalRefusedException.CompileNotAgreed, CompileQuestion(_config.HostLabel));
+            throw new RemoteTerminalRefusedException(RemoteTerminalRefusedException.CompileNotAgreed, CompileQuestion(_config.ComputerLabel));
         await PrepareAsync(ct).ConfigureAwait(false);
         return new RemoteTargetInfo(Read("Version"), build, PsRemoteIdleLimit.Of(_runspace, _config)?.GrantedSeconds);
     }
@@ -164,20 +169,20 @@ internal sealed class WsmanTarget : IRemoteTarget
     /// The endpoint the user named, or PowerShell 7's and, only where that is not there, the one every Windows has. A sign-in that
     /// was refused is not tried a second time: that could lock the account.
     /// </summary>
-    private async Task<Runspace> OpenSessionAsync(CancellationToken ct)
+    private async Task<Runspace> OpenSessionAsync(PSCredential? credential, CancellationToken ct)
     {
-        if (!string.IsNullOrEmpty(_config.ConfigurationName)) return await PsRemoteConnector.OpenAsync(_config, _credential, ct).ConfigureAwait(false);
+        if (!string.IsNullOrEmpty(_config.ConfigurationName)) return await PsRemoteConnector.OpenAsync(_config, credential, ct).ConfigureAwait(false);
         var seven = _config with { ConfigurationName = PowerShell7Endpoint };
         try
         {
-            var runspace = await PsRemoteConnector.OpenAsync(seven, _credential, ct).ConfigureAwait(false);
+            var runspace = await PsRemoteConnector.OpenAsync(seven, credential, ct).ConfigureAwait(false);
             _config = seven; // it is also found again there
             return runspace;
         }
         // Unknown: a Windows in another language says in its own words that the endpoint is missing.
         catch (PsRemoteException ex) when ((ex.Reason is PsRemoteFailure.EndpointUnavailable or PsRemoteFailure.Unknown) && !IsBlocked(ex.Detail))
         {
-            return await PsRemoteConnector.OpenAsync(_config, _credential, ct).ConfigureAwait(false);
+            return await PsRemoteConnector.OpenAsync(_config, credential, ct).ConfigureAwait(false);
         }
     }
 
@@ -229,8 +234,17 @@ internal sealed class WsmanTarget : IRemoteTarget
 
     public async Task<bool> ReattachAsync(CancellationToken ct)
     {
+        while (true)
+        {
+            var credential = _signIn.Current;
+            try { return await ReattachAsync(credential, ct).ConfigureAwait(false); }
+            catch (PsRemoteException ex) when (ex.Reason == PsRemoteFailure.AuthFailed && _signIn.Refused(credential)) { }
+        }
+    }
+
+    private async Task<bool> ReattachAsync(PSCredential? credential, CancellationToken ct)
+    {
         var runspace = _runspace!;
-        var credential = Volatile.Read(ref _credential);
         var state = runspace.RunspaceStateInfo.State;
         try
         {

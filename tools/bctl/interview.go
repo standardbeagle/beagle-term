@@ -780,22 +780,30 @@ type interviewEvent struct {
 
 func waitForInterview(c caller, req interviewRequest, data map[string]any, round int) (map[string]any, error) {
 	deadline := req.Now().Add(time.Duration(req.Wait * float64(time.Second)))
+	snoozed := ""
 	for {
 		left := deadline.Sub(req.Now())
 		if left <= 0 {
-			return map[string]any{"status": "timeout", "round": round,
-				"hint": "The question is still up. Call again with no questions to keep waiting."}, nil
+			out := map[string]any{"status": "timeout", "round": round,
+				"hint": "The question is still up. Call again with no questions to keep waiting."}
+			if snoozed != "" {
+				out["snoozedUntil"] = snoozed
+				out["hint"] = "The user put the question off until snoozedUntil. Go on with other work; call again with no questions to keep waiting."
+			}
+			return out, nil
 		}
 		got, err := waitSurfaceEvents(c, map[string]any{"as": req.Self, "surfaceId": req.ID, "waitMs": int(left / time.Millisecond)})
 		if err != nil {
 			return nil, err
 		}
 		var reply struct {
-			Events *[]interviewEvent `json:"events"`
+			Events  *[]interviewEvent `json:"events"`
+			Snoozed string            `json:"snoozedUntil"`
 		}
 		if err := json.Unmarshal(got.raw, &reply); err != nil {
 			return nil, err
 		}
+		snoozed = reply.Snoozed
 		if reply.Events == nil {
 			return nil, errors.New("the daemon's surface.waitEvent reply has no events")
 		}

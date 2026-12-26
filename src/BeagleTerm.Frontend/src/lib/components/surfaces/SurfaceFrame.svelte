@@ -57,6 +57,9 @@
   /** The widest a page may ask for; its holder gives what there is. */
   export const MAX_PAGE_WIDTH = 4_000;
 
+  /** How long it stands there that a key was lost, after the last one. */
+  export const DROPPED_SHOWN_MS = 8_000;
+
   export const ACTION_ID = /^[A-Za-z0-9_.:-]{1,64}$/;
   export const MAX_VALUES_BYTES = 16 * 1024;
   /** Actions a page may raise: a burst of 5, then 2 a second. */
@@ -70,7 +73,7 @@
     | { type: 'width'; width: number }
     | { type: 'show'; top: number; height: number; start: boolean }
     | { type: 'here'; n: number }
-    | { type: 'gone' | 'loaded' | 'focused' }
+    | { type: 'gone' | 'loaded' | 'focused' | 'dropped' }
     | { type: 'pressed'; age: number }
     | { type: 'found'; found: boolean }
     | ({ type: 'link' } & PageLink)
@@ -80,7 +83,7 @@
     const m = raw as { beagle?: unknown; type?: unknown; actionId?: unknown; values?: unknown; height?: unknown; width?: unknown; start?: unknown; top?: unknown; found?: unknown; key?: unknown; n?: unknown; age?: unknown };
     if (m.beagle !== 1) return null;
     if (m.type === 'here') return typeof m.n === 'number' ? { type: 'here', n: m.n } : null;
-    if (m.type === 'gone' || m.type === 'loaded' || m.type === 'focused') return { type: m.type };
+    if (m.type === 'gone' || m.type === 'loaded' || m.type === 'focused' || m.type === 'dropped') return { type: m.type };
     if (m.type === 'pressed') return typeof m.age === 'number' && m.age >= 0 ? { type: 'pressed', age: m.age } : null;
     if (m.type === 'link') {
       const { href, middle, shiftKey, ctrlKey, metaKey } = raw as Record<string, unknown>;
@@ -150,6 +153,9 @@
   /** Null until the page has reported its height once; drawn at 160px until then. */
   let height = $state<number | null>(null);
   let error = $state<string | null>(null);
+  /** A key the user typed reached nobody a moment ago (frame-focus.ts). */
+  let dropped = $state(false);
+  let droppedEnds: ReturnType<typeof setTimeout> | undefined;
   /** The last link the user followed. */
   let link = $state<LinkOutcome | null>(null);
   const actions = allowance();
@@ -369,6 +375,12 @@
     if (m.type === 'gone') return gone();
     if (m.type === 'pressed') return iframe ? frameFocus.pressed(iframe, m.age) : undefined;
     if (m.type === 'focused') return iframe ? frameFocus.arrived(iframe) : undefined;
+    if (m.type === 'dropped') {
+      dropped = true;
+      clearTimeout(droppedEnds);
+      droppedEnds = setTimeout(() => { dropped = false; }, DROPPED_SHOWN_MS);
+      return;
+    }
     if (m.type === 'here') {
       if (m.n === question) clearTimeout(asked);
       return;
@@ -440,6 +452,7 @@
       cancelAnimationFrame(telling);
       clearTimeout(asked);
       clearTimeout(refused);
+      clearTimeout(droppedEnds);
       life.end();
     };
   });
@@ -468,6 +481,7 @@
   </div>
 {/if}
 {#if error}<div class="error" role="alert">{error}</div>{/if}
+{#if dropped}<div class="dropped" role="status" data-testid="frame-dropped">A key you typed was lost while the keyboard moved to or from this page.</div>{/if}
 
 <style>
   /* As high as its page: the box around it is the one that scrolls (page-room.ts). */
@@ -529,6 +543,16 @@
   .address {
     overflow-wrap: anywhere;
     user-select: text;
+  }
+  /* In view wherever the reader is in a long page. */
+  .dropped {
+    position: sticky;
+    bottom: 0;
+    flex: none;
+    padding: 4px 14px;
+    background: var(--bg-secondary);
+    color: var(--fg-primary);
+    font-size: calc(11 * var(--px));
   }
   .error {
     padding: 4px 14px;

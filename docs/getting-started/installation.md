@@ -65,7 +65,6 @@ To build:
 
 To run the installed Windows app:
 
-- The **.NET 10 runtime**. The app is published framework-dependent.
 - **WebView2 runtime** (included with Windows 11)
 
 A remote host needs no .NET installation. If it has a .NET 10.x runtime, BeagleTerm deploys the smaller framework-dependent payload. Otherwise it deploys a self-contained one. Only the runtime counts: a newer SDK or a .NET 11 runtime does not qualify.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { anyNew, askingPostsOf, markerText, postFinished, postOfSurface, questionKeys, questionTakingOver, routeSurface, surfaceAsks } from './post-placement';
-import { asRead } from '$lib/stores/post-model';
+import { asRead, asSnoozed } from '$lib/stores/post-model';
 import { parsePost, type Post } from '$lib/stores/posts.svelte';
 
 const post = (id: string, owner: string, extra: Record<string, unknown> = {}): Post =>
@@ -50,6 +50,8 @@ describe('post placement', () => {
     expect(askingPostsOf(list, ['p-a']).map((p) => p.id)).toEqual(['a1', 'a4x']);
     expect(askingPostsOf(list, ['p-b']).map((p) => p.id)).toEqual(['b1']);
     expect(askingPostsOf(list, [null, undefined])).toEqual([]);
+    // Put off: on no count until it is back.
+    expect(askingPostsOf([asSnoozed(list[0], '2026-12-01T18:00:00Z', 'now'), list[4]], ['p-a']).map((p) => p.id)).toEqual(['a4x']);
   });
 
   it('two agents asking at once stay two posts, each with its owner, oldest first per owner', () => {

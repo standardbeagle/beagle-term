@@ -261,6 +261,13 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         return true;
     }
 
+    /// <summary>What a terminal wanted done elsewhere has ended (<see cref="PostStore.ErrandEnded"/>): it hears how, by its wait or by mail.</summary>
+    internal void ErrandEnded(Post errand, string how)
+    {
+        if (errand.From.ProcessId is { } owner) Tell(owner, errand.AnswerThread, how, null, errand.Id);
+        Settled?.Invoke(errand);
+    }
+
     /// <summary>
     /// Queues an act that carries no answer (a button on a notice, a dismissal), on disk first. One that cannot be
     /// saved is still told, from memory: the user's act already stands, and there is nothing to ask them again.

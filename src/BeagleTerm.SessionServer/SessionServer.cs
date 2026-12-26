@@ -49,7 +49,20 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Func<string, string?>? _hostWorkRefusalOf;
 
     private string? HeldHostWorkRefusal(string sessionManagerId)
-        => _managerRegistry.TryGet(sessionManagerId, out var sm) ? sm.Remote?.Config.HostWorkRefusal : null;
+    {
+        // One still to be rebuilt first: it is published before it leaves the pending ones.
+        if (_pendingManagers.TryGetValue(sessionManagerId, out var pending))
+            return pending.ConnectionKind != nameof(BeagleTerm.Sessions.ConnectionKind.PsRemote) ? null
+                : BeagleTerm.Pty.Transport.TransportConfig.Parse(pending.ConnectionUri)?.HostWorkRefusal ?? OnAnotherComputerRefusal;
+        if (_managerRegistry.TryGet(sessionManagerId, out var sm)) return sm.Remote?.Config.HostWorkRefusal;
+        // Its session was not handed to this server, but its terminals say where they are.
+        return _processHandler.LiveProcesses().Any(p => p.Model.SessionManagerId == sessionManagerId && OnAnotherComputer(p))
+            ? OnAnotherComputerRefusal : null;
+    }
+
+    private const string OnAnotherComputerRefusal =
+        "This tab's terminal runs on another computer. BeagleTerm can't open files, folders, repositories or agents there this way, " +
+        "and nothing on this computer was used instead.";
 
     /// <summary>
     /// Identifies THIS daemon process. Regenerated every start, because everything above is
@@ -568,13 +581,20 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>False in a daemon that was started to take another's terminals, until it has them: "not here" is not "ended" before.</summary>
     private volatile bool _hasHandedTerminals;
 
+    /// <summary>How what the user has to do elsewhere stands (a release to approve on GitHub).</summary>
+    private Posts.ErrandWatch _errands = null!;
+
     private ConversationFollow WireConversationFollow()
     {
+        _errands = new Posts.ErrandWatch(_noticeHandler.Store, new Capabilities.ProjectWork.GitHubCli());
+        _noticeHandler.ErrandPosted = _errands.Soon;
         var follow = ConversationFollow.Over(_processHandler, _messageHandler, _surfaceHandler, _noticeHandler);
         follow.Settled = () => (!AdoptsFromDonor || _hasHandedTerminals) && (!TakesCrashLeftovers || _crashRecoveryOver)
-            && NothingLeft && _heldElsewhere.IsEmpty;
+            // Holders of remote terminals too: what one that is silent holds has no name yet, and mail for it is not dropped.
+            && !_holderScanDue && NothingLeft && _heldElsewhere.IsEmpty;
         _messageHandler.Settled = _noticeHandler.Store.Settled = follow.Settled;
         _messageHandler.StillRunning = () => LeftRunning.StillRunning;
+        _messageHandler.Hold = _noticeHandler.Hold = new TakeOverHold { Leaving = () => Volatile.Read(ref _upgrading) == 1 || Volatile.Read(ref _disposed) == 1 };
         follow.OnSettled = () =>
         {
             _messageHandler.StartDeliveries();
@@ -582,6 +602,9 @@ public sealed partial class SessionServer : IAsyncDisposable
             _noticeHandler.Store.PutAwayReadQuestions();
             // A terminal that ended while no daemon ran, or before this rule: what it asked is told so now.
             foreach (var pid in _noticeHandler.Store.GonePosters()) PosterGone(pid);
+            // What the user put off until a time that passed while no daemon ran.
+            _noticeHandler.Store.WakeDue();
+            _errands.Start();
         };
         void PosterGone(string pid)
         {
@@ -1001,9 +1024,9 @@ public sealed partial class SessionServer : IAsyncDisposable
             if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
             HoldBacklogUntilAdopted();
             var cutOperations = SayWhatWasCutOff();
+            StartCrashNotes(); // first: it says what may still run elsewhere, and a window asks at once
             StartAccepting();
             StartAbandonedSweep();
-            StartCrashNotes();
             StartRestartRecord();
             BringBackCutOperations(cutOperations);
             // No runspace prewarm here. The daemon's Program warms a COMPLETE PowerShellHost in
@@ -1065,9 +1088,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
         HoldBacklogUntilAdopted();
         var cutOperations = SayWhatWasCutOff();
+        StartCrashNotes(); // first: it says what may still run elsewhere, and a window asks at once
         StartAccepting();
         StartAbandonedSweep();
-        StartCrashNotes();
         StartRestartRecord();
         BringBackCutOperations(cutOperations);
 
@@ -1127,14 +1150,15 @@ public sealed partial class SessionServer : IAsyncDisposable
             // Not terminals, cut off all the same: PowerShell commands still running, and agent chats.
             () => [.. _smHandler.RunningWork(), .. _acpHandler.LiveChats()],
             // What a live upgrade would hand over: the plan waits for nothing that keeps running (LiveUpgradeReadiness).
-            ReadinessForLiveUpgrade, _hostNotices.Shutdown, moved => SaveBeforeUpdateAsync(moved)), ledger: ledger);
+            ReadinessForLiveUpgrade, _hostNotices.Shutdown, moved => SaveBeforeUpdateAsync(moved),
+            () => _restartScreens.IsWanted, SavesTextOf), ledger: ledger);
         // A plan lives only in its daemon's memory: a shutdown notice an earlier daemon left behind is about one that is over.
         _hostNotices.ClearStale();
         _shutdownHandler = new Shutdown.ShutdownRpcHandler(_shutdown);
         // A pending upgrade (or any shutdown plan) holds every chat's prompt queue at turn end, so a busy queue
         // never starves it; the queue drains when the plan is cancelled. Read through the field: tests swap it.
-        _acpHandler.UpgradeHolds = () => _shutdown?.HasPlan == true;
-        _processHandler.QueueUpgradeHolds = () => _shutdown?.HasPlan == true;
+        _acpHandler.UpgradeHolds = () => _shutdown?.HoldsQueues == true;
+        _processHandler.QueueUpgradeHolds = () => _shutdown?.HoldsQueues == true;
         _processHandler.Bus = _events;
         _operationHandler.Bus = _events;
         _messageHandler.Bus = _events;
@@ -1899,6 +1923,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             _follow.Freeze();
             _messageHandler.Mailboxes.KeepAll();
         }
+        _noticeHandler.Store.StopAlarm();
         // A daemon that handed its terminals on must not write its now-empty session list over the
         // one its successor keeps (docs/design/live-upgrade.md).
         if (!HandedOver)
@@ -2683,6 +2708,11 @@ public sealed partial class SessionServer : IAsyncDisposable
     private async Task ChooseShutdownAsync(string action, Shutdown.ShutdownNotice plan)
     {
         if (action == Posts.HostNotices.ActCancel) { _shutdown.Cancel(plan.Id, "window", null); return; }
+        if (plan.Question is { } asked && action == Posts.HostNotices.ActGoOn(asked))
+        {
+            await _shutdown.GoOnWithoutAsync(plan.Id, [.. asked.Shells.Select(t => t.ProcessId)]).ConfigureAwait(false);
+            return;
+        }
         if (action is not (Posts.HostNotices.ActNow or Posts.HostNotices.ActIdle)) return;
         // Never starts a plan: a press that lands after the plan ended does nothing.
         if (_shutdown.Current() is not { State: Shutdown.ShutdownPlanner.StatePending } current || current.Id != plan.Id) return;
@@ -3024,6 +3054,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
         // Before anything is taken down: a hand-over under way decides whose the terminals are.
         await HandoverDecidedAsync().ConfigureAwait(false);
+        _noticeHandler.Store.StopAlarm();
+        _errands.Dispose();
         _messageHandler.StopDeliveries();
 
         _acceptCts?.Cancel();

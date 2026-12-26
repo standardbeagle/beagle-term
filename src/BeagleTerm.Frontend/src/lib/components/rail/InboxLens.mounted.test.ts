@@ -132,6 +132,28 @@ describe('the Inbox lens (spec v11 §3)', () => {
     expect(host!.querySelector('section')).toBeNull();
   });
 
+  it('lists what was put off below everything, opens it, and wakes it', async () => {
+    const wire = (id: string, extra: object) => ({
+      id, projectKey: 'folder:/w/app', projectName: 'app', kind: 'action', severity: 'info', title: `Which ${id}?`, state: 'open',
+      from: { processId: 'p-agent', name: 'claude', agent: 'claude' }, createdAt: '2026-12-01T09:00:00Z', updatedAt: '2026-12-01T09:00:00Z',
+      question: { options: [{ id: 'a', label: 'A' }], recommended: [], multiple: false, freeText: true }, answerable: true,
+      readAt: '2026-12-01T09:10:00Z', cleared: true, needsYou: false, snoozable: true, ...extra
+    });
+    sessionManagerStore.adoptSessionManager({ id: 'sm-1', connectionKind: 'local', connectionUri: null, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected' } as never);
+    for (const p of [wire('later', { snoozedUntil: '2099-12-02T09:00:00Z' }), wire('soon', { snoozedUntil: '2099-12-01T18:00:00Z' })])
+      posts.changed({ sessionManagerId: 'sm-1', post: p });
+    await render();
+    const items = () => [...host!.querySelectorAll<HTMLElement>('[data-testid="inbox-snoozed-item"]')];
+    expect(host!.querySelector('[data-testid="inbox-needs"]')).toBeNull();
+    expect(items().map((i) => i.querySelector('.open')?.textContent)).toEqual(['Which soon?', 'Which later?']);
+    expect(items()[0].querySelector('.back')?.textContent).toMatch(/\d/);
+
+    items()[0].querySelector<HTMLButtonElement>('[data-testid="inbox-wake"]')!.click();
+    await settle();
+    expect(sent('post:snooze')).toEqual([expect.objectContaining({ ids: ['soon'], until: null })]);
+    expect(items()).toHaveLength(1);
+  });
+
   it('a credential is a status-only card: the dialog answers it, the card never does', async () => {
     emit('auth:required', { requestId: 'a1', prompt: 'Password', connectionKey: 'u@devbox:22', hostLabel: 'devbox' });
     emit('auth:required', { requestId: 'a2', prompt: 'Password', connectionKey: 'u@stage:22', hostLabel: 'stage' });

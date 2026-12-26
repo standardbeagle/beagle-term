@@ -9,7 +9,7 @@
    * terminal and shows every key). The screen itself is read-only: the phone never attaches or resizes it.
    */
   import { holdUpdates } from '../update-holds';
-  import { onMount, untrack } from 'svelte';
+  import { onMount, untrack, type Snippet } from 'svelte';
   import StateRing from '$lib/components/StateRing.svelte';
   import type { ActivityState } from '$lib/utils/activity-state';
   import type { MobileTransport } from '../transport';
@@ -58,6 +58,8 @@
      */
     when?: { said: string; at: number } | null;
     now?: number;
+    /** What stands above everything on the phone, this view included. */
+    above?: Snippet;
     /**
      * The command this terminal was started for, if any; asked for once. It is typed when the shell is at its prompt, as
      * its session server sees it, and stands in the box until then.
@@ -67,7 +69,7 @@
     onunrun?: (line: string) => void;
   }
 
-  let { transport, target, name, scopes, onclose, unread = 0, onmessages, when = null, now = Date.now(), takeLine, onunrun }: Props = $props();
+  let { transport, target, name, scopes, onclose, unread = 0, onmessages, when = null, now = Date.now(), takeLine, onunrun, above }: Props = $props();
 
   // One view per opened terminal: the parent keys this component on the process id.
   // svelte-ignore state_referenced_locally
@@ -345,6 +347,7 @@
   aria-label="Terminal {name}"
   ondragover={(e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }}
   ondrop={(e) => attachFrom(droppedFiles(e.dataTransfer).files, e)}>
+  {@render above?.()}
   <header class="head">
     <button type="button" class="back" onclick={onclose} data-testid="terminal-back" aria-label="Back to the inbox">‹</button>
     {#if ring}<StateRing state={ring} still announce={false} />{/if}

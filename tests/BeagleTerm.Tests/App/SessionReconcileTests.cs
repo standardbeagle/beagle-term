@@ -40,6 +40,34 @@ public sealed class SessionReconcileTests
         Assert.IsType<ReconcileVerdict.DaemonRestarted>(listed["p2"]);
     }
 
+    /// <summary>
+    /// A program that holds terminals of another computer does not answer. That makes nothing unsure about this computer's; a
+    /// PowerShell session on another computer, and one whose connection is not known, waits. One that is named still runs, whoever asks.
+    /// </summary>
+    [Theory]
+    [InlineData("local", false)]
+    [InlineData("psremote", true)]
+    [InlineData(null, true)]
+    public void ASilentHolderOfRemoteTerminals_LeavesOnlyRemoteOnesUnsure(string? connection, bool unsure)
+    {
+        TransportConfig? config = connection switch
+        {
+            "local" => new LocalTransportConfig(),
+            "psremote" => TransportConfig.Parse("psremote://user@host.example?transport=wsman"),
+            _ => null,
+        };
+        const string reply = """{"known":false,"daemonInstanceId":"d2","stillRunning":{"ids":["p1"],"unnamed":false,"remoteIds":["p1"],"unnamedRemote":true}}""";
+        var reconciled = SessionReconciler.FromSmReconcile(Ok(reply), ["p1", "p2"], recordedDaemonInstanceId: "d1", config: config);
+        var listed = SessionReconciler.FromProcessList(Json(reply), [new RecordedSession("p1", "d1"), new RecordedSession("p2", "d1")], null, config);
+        foreach (var verdicts in new[] { reconciled, listed })
+        {
+            Assert.IsType<ReconcileVerdict.Unverified>(verdicts["p1"]);
+            Assert.Equal(unsure, verdicts["p2"] is ReconcileVerdict.Unverified);
+            Assert.Equal(!unsure, verdicts["p2"] is ReconcileVerdict.DaemonRestarted);
+        }
+        Assert.Equal(unsure, LeftRunning.Read(Json(reply), config).Any);
+    }
+
     [Fact]
     public void UnknownManager_IsADaemonRestart_ForEveryProcess_NeverAnExit()
     {
@@ -184,7 +212,7 @@ public sealed class SessionReconcileTests
         var transport = new RecordingTransport();
         var sender = new MessageSender(transport,
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-        var handler = new SessionReconcileHandler(sender, new StubBridgeManager(new AnsweringBridge(answer, lastScreen)));
+        var handler = new SessionReconcileHandler(sender, new StubBridgeManager(new AnsweringBridge(answer, lastScreen)), new SessionTransportRegistry());
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((t, h) => routes[t] = h);
 

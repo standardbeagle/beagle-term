@@ -10,8 +10,9 @@
 // Progress: a focus that was taken does not stay (`Taken`, `Asking` and `Believed` are not ends); the user can go in at any time, by a press, by
 // a key or by the button, into a shut page too.
 //
-// An ordinary page that asks for the focus is not heard while the user is elsewhere (`ask is Unheard`), so it costs them no key. Only one that
-// takes the focus in another way (`kind is OwnWay`) gets that far; one that asks within half a second of a press in it counts as that. Before the user's first press in it the browser gives no page the focus.
+// An ordinary page that asks for the focus is not heard while the user is elsewhere (`ask is Unheard`), so it costs them no key. One that opens a
+// dialog or a menu, or checks a form (`kind is Opens`), does that without the focus (`open is Held`). Only one that
+// takes the focus in another way (`kind is OwnWay`) gets that far, and the user is told of a key it cost them (`word is Said`); one that asks within half a second of a press in it counts as that. Before the user's first press in it the browser gives no page the focus.
 //
 // Not in here (docs/features/surfaces.md): a frame inside the page can hear a key in the instant before the window acts, and text
 // composed with an input method is not held back. That the page's document really lets no key through is taken for granted by
@@ -21,7 +22,9 @@
 // Unprotected variants: variant `unprotected` leaves the focus wherever it went, and the page hears the user's keys;
 // variant `not-shut` only gives the focus back, and the terminal looks focused while what is typed is lost;
 // variant `press-lost` only opens the page to a press, and the button under it does nothing;
-// variant `asks-heard` gives an ordinary page the focus it asks for, and a key typed meanwhile is dropped.
+// variant `asks-heard` gives an ordinary page the focus it asks for, and a key typed meanwhile is dropped;
+// variant `opens-with-focus` lets a dialog take the focus when it opens, and a key typed meanwhile is dropped;
+// variant `drops-in-silence` tells nobody of a key that was dropped.
 // Checked only: frame-focus.test.ts drives its steps, and the browser test frame-focus.spec.ts the window itself.
 model "frame-focus"
 fixture "one-terminal-one-page"
@@ -45,13 +48,30 @@ machine "Ask" {
 
 machine "Kind" {
     state "Ordinary" initial=#true terminal=#true observe="the page only asks for the focus"
+    state "Opens" terminal=#true observe="the page opens a dialog or a menu, or checks a form, which moves the focus besides"
     state "OwnWay" terminal=#true observe="the page takes the focus without asking"
     instance "kind"
 
+    action "goOpen" environment=#true description="the page opens a dialog or a menu, or checks a form" {
+        move from="Ordinary" to="Opens"
+        roles "page"
+    }
     action "goOwnWay" environment=#true description="the page takes the focus in another way than by asking" {
         move from="Ordinary" to="OwnWay"
         roles "page"
     }
+}
+
+machine "Open" {
+    state "Held" initial=#true terminal=#true observe="what a page opens while the user is elsewhere opens without the focus"
+    state "Free" terminal=#true observe="what a page opens takes the focus"
+    instance "open"
+}
+
+machine "Word" {
+    state "Said" initial=#true terminal=#true observe="the user is told that a key was lost"
+    state "Unsaid" terminal=#true observe="nobody tells the user that a key was lost"
+    instance "word"
 }
 
 machine "Hand" {
@@ -89,17 +109,17 @@ machine "Focus" {
     action "take" environment=#true description="the page focuses itself" {
         move from="Elsewhere" to="Taken"
         roles "page"
-        requires "kind is OwnWay or ask is Heard" bound=#true
+        requires "kind is OwnWay or ask is Heard or (kind is Opens and open is Free)" bound=#true
     }
     action "askAgain" environment=#true description="the shut page focuses itself" {
         move from="Shut" to="Asking"
         roles "page"
-        requires "kind is OwnWay or ask is Heard" bound=#true
+        requires "kind is OwnWay or ask is Heard or (kind is Opens and open is Free)" bound=#true
     }
     action "takeUnseen" environment=#true description="the page focuses itself while the focus is still moving" {
         move from="Elsewhere" to="Believed"
         roles "page"
-        requires "kind is OwnWay or ask is Heard" bound=#true
+        requires "kind is OwnWay or ask is Heard or (kind is Opens and open is Free)" bound=#true
     }
     action "shut" description="the window shuts the page and puts the focus back where it was" {
         move from="Taken" to="Shut"
@@ -119,7 +139,8 @@ machine "Typed" {
     state "Nothing" initial=#true terminal=#true observe="the user has typed nothing"
     state "InTerminal" terminal=#true observe="the terminal has it"
     state "InPage" terminal=#true observe="the page has it, and was meant to"
-    state "Dropped" terminal=#true observe="nobody has it: it came in the instant before the page was shut"
+    state "Told" terminal=#true observe="nobody has it: it came in the instant before the page was shut, and the user is told"
+    state "Dropped" terminal=#true observe="nobody has it, and nobody says so"
     state "Lost" terminal=#true observe="nobody has it, nor what follows, and the terminal looks focused"
     state "Overheard" terminal=#true observe="the page has what was meant for the terminal"
     instance "typed"
@@ -135,9 +156,14 @@ machine "Typed" {
         requires "focus is Entered" bound=#true
     }
     action "typeMeanwhile" environment=#true description="a key arrives before the page is shut" {
+        move from="Nothing" to="Told"
+        roles "user"
+        requires "(focus is Taken or focus is Believed or focus is Asking) and guard is Shuts and word is Said" bound=#true
+    }
+    action "typeUntold" environment=#true description="a key arrives before the page is shut, and nobody says that it is lost" {
         move from="Nothing" to="Dropped"
         roles "user"
-        requires "(focus is Taken or focus is Believed or focus is Asking) and guard is Shuts" bound=#true
+        requires "(focus is Taken or focus is Believed or focus is Asking) and guard is Shuts and word is Unsaid" bound=#true
     }
     action "typeIntoNothing" environment=#true description="a key arrives while the window only believes the terminal has the focus" {
         move from="Nothing" to="Lost"
@@ -176,7 +202,8 @@ machine "Press" {
 
 invariant "keys-only-where-the-user-went" "count(Typed, Overheard) == 0"
 invariant "a-focused-terminal-gets-the-keys" "count(Typed, Lost) == 0"
-invariant "an-ordinary-page-costs-no-key" "not (typed is Dropped and kind is Ordinary)"
+invariant "an-ordinary-page-costs-no-key" "not ((typed is Told or typed is Dropped) and not (kind is OwnWay))"
+invariant "a-lost-key-is-told" "count(Typed, Dropped) == 0"
 invariant "a-press-does-something" "count(Press, Swallowed) == 0"
 
 variant "unprotected" expect="keys-only-where-the-user-went" description="the focus stays wherever it went" {
@@ -193,6 +220,24 @@ variant "asks-heard" expect="an-ordinary-page-costs-no-key" description="an ordi
         initial #null
     }
     change "Ask.Heard" {
+        initial #true
+    }
+}
+
+variant "opens-with-focus" expect="an-ordinary-page-costs-no-key" description="a dialog or a menu takes the focus when the page opens it" {
+    change "Open.Held" {
+        initial #null
+    }
+    change "Open.Free" {
+        initial #true
+    }
+}
+
+variant "drops-in-silence" expect="a-lost-key-is-told" description="a key that was dropped is not spoken of" {
+    change "Word.Said" {
+        initial #null
+    }
+    change "Word.Unsaid" {
         initial #true
     }
 }

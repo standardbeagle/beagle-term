@@ -59,14 +59,14 @@ export function postOfSurface(list: readonly Post[], hostKey: string, ownerProce
 /**
  * What a terminal's marker counts: the posts it OWNS that still wait on the user, oldest first (the one the marker
  * opens). The daemon says which do (`waits`): one that was opened and closed again, or cleared from the Inbox, is still
- * counted until it is answered, dismissed or withdrawn; {@link anyNew} says whether the mark may move. Owners are the daemon process ids behind the terminal; another agent's posts never count,
+ * counted until it is answered, dismissed or withdrawn; one the user put off is not, until it is back. {@link anyNew} says whether the mark may move. Owners are the daemon process ids behind the terminal; another agent's posts never count,
  * whatever is beside it on screen.
  */
 export function askingPostsOf(list: readonly Post[], owners: readonly (string | null | undefined)[]): Post[] {
   const ids = new Set(owners.filter((o): o is string => !!o));
   if (ids.size === 0) return [];
   return list
-    .filter((p) => p.waits !== 'none' && !postFinished(p) && !!p.from.processId && ids.has(p.from.processId))
+    .filter((p) => p.waits !== 'none' && !p.snoozedUntil && !postFinished(p) && !!p.from.processId && ids.has(p.from.processId))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 

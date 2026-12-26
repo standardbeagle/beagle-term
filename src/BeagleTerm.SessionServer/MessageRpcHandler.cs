@@ -190,7 +190,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                                          || string.Equals(p.Pane?.Title, t, StringComparison.OrdinalIgnoreCase)
                                          || string.Equals(p.Process.Model.Name, t, StringComparison.OrdinalIgnoreCase)).ToList();
             if (named.Count == 0)
-                return ([], NotHere(new("No such recipient", new { reason = "no-recipient", target = t })));
+                return ([], NotHere(NoSuchRecipient(t)));
             if (named.Count > 1)
                 return ([], new("Recipient name is ambiguous", new
                 {
@@ -224,6 +224,11 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     }
 
     private static string? ReasonIn(object data) => Str(JsonSerializer.SerializeToElement(data), "reason");
+
+    private static Refusal NoSuchRecipient(string target) => new("No such recipient", new { reason = "no-recipient", target });
+
+    /// <summary>What the user types for a terminal that may still be taken over waits here. The daemon shares it with the posts.</summary>
+    internal TakeOverHold Hold { get; set; } = new();
 
     /// <summary>Nothing was sent: who is meant cannot be known, or cannot be typed to, until this daemon has its terminals. bctl asks again by itself.</summary>
     private static Refusal StillStarting(IReadOnlyList<string> targets) => new(
@@ -514,10 +519,20 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             await client.ReplyAsync(request, new { messageId = id, thread, from = SenderWire(sender), results = new[] { chatDelivery } }, ct);
             return;
         }
-        var takingOver = new TakingOver(Settled(), StillRunning());
-        var (peers, error) = ResolveRecipients(targets, senderPeer, takingOver);
-        // Typing needs the program on the line.
-        if (error is null && mode == "typed" && peers.Count == 0 && takingOver.Recipients.Count > 0) error = StillStarting(targets);
+        (TakingOver TakingOver, List<Peer> Peers, Refusal? Error) Look(bool held)
+        {
+            var toTake = new TakingOver(Settled(), StillRunning());
+            var (found, refused) = ResolveRecipients(targets, senderPeer, toTake);
+            // Typing needs the program on the line.
+            if (refused is null && mode == "typed" && found.Count == 0 && toTake.Recipients.Count > 0) refused = StillStarting(targets);
+            // Held for the terminal with that id, never for another one that has it as a name.
+            if (held && refused is null && found.Any(p => p.Id != targets[0])) refused = NoSuchRecipient(targets[0]);
+            return (toTake, found, refused);
+        }
+        // What the user types on a phone is held until its terminal is here. bctl and the MCP tools ask again by themselves.
+        var (takingOver, peers, error) = device && targets.Count == 1
+            ? await Hold.TryAsync(client, (targets[0], text), held => Task.FromResult(Look(held)), l => l.Error is { } e && ReasonIn(e.Data) == "starting", ct)
+            : Look(false);
         if (error is not null)
         {
             await RefuseAsync(client, request, error, ct);

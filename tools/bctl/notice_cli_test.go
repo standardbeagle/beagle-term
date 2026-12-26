@@ -340,8 +340,23 @@ func TestNoticeWaitPrintsThePressedActionOrTimesOut(t *testing.T) {
 	}
 }
 
+// The user put the question off: the wait says until when, on the user's clock, and is still a wait that ran out.
+func TestNoticeWait_SaysUntilWhenTheUserSnoozedIt(t *testing.T) {
+	until := time.Now().Add(3 * time.Hour).UTC().Truncate(time.Second)
+	c := &fakeCaller{answers: map[string][]string{"notice.waitAction": {`{"timedOut":true,"snoozedUntil":"` + until.Format(time.RFC3339) + `"}`}}}
+	code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "wait", "n-1")
+	if want := "the user snoozed it until " + clockText(until, time.Now()); code != exitTimedOut || out != "" || !strings.Contains(errOut, want) {
+		t.Fatalf("exit %d %q %q, want %q", code, out, errOut, want)
+	}
+	for _, none := range []string{"", "soon"} {
+		if got := snoozedWords(none, time.Now()); got != "" {
+			t.Errorf("%q: %q", none, got)
+		}
+	}
+}
+
 func TestNoticeWaitExits3WhenTheNoticeEndedWithoutAnAnswer(t *testing.T) {
-	for reason, want := range map[string]int{"dismissed": 3, "withdrawn": 3, "replaced": 3, "over-cap": 3, "poster-gone": 3, "expired": 3, "answered": 3, "pressed": 3, "not-found": 1, "not-yours": 1} {
+	for reason, want := range map[string]int{"dismissed": 3, "withdrawn": 3, "replaced": 3, "over-cap": 3, "poster-gone": 3, "expired": 3, "answered": 3, "pressed": 3, "failed": 3, "ran-out": 3, "not-found": 1, "not-yours": 1} {
 		c := &fakeCaller{answers: map[string][]string{"notice.waitAction": {`ERR:It ended|{"reason":"` + reason + `"}`}}}
 		code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "wait", "n-1")
 		if code != want || out != "" || errOut == "" {
@@ -489,6 +504,41 @@ func TestNoticePostSendsScopeAndDemand_AndRefusesBadOnesUnsent(t *testing.T) {
 		c := &fakeCaller{}
 		if code, _, _ := runNoticeTest(t, c, noticeTestEnv("", nil), bad...); code == 0 || c.last("notice.post") != nil {
 			t.Fatalf("%v: exit %d, sent %v", bad, code, c.last("notice.post"))
+		}
+	}
+}
+
+func TestNoticePostErrand_SendsThePlaceAndRefusesWhatIsNone(t *testing.T) {
+	const run = "https://github.com/acme/web/actions/runs/7"
+	c := &fakeCaller{answers: map[string][]string{"notice.post": {`{"notice":{"id":"n-1","errand":{"url":"` + run + `"}}}`, `{"notice":{"id":"n-2"}}`}}}
+	code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "Approve 1.4", "--errand", run, "--until", "90m")
+	if code != 0 || out != "n-1\n" || errOut != "" {
+		t.Fatalf("exit %d out %q err %q", code, out, errOut)
+	}
+	p := c.last("notice.post")
+	e, _ := p["errand"].(map[string]any)
+	if e["url"] != run || e["until"] != "2026-12-04T13:30:00Z" || p["kind"] != "action" || p["demand"] != "blocked" || p["body"] != "<"+run+">" {
+		t.Fatalf("params %v", p)
+	}
+	// An older server takes it as an ordinary notice, and that is said.
+	if code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "Approve 1.4", "--errand", run); code != 0 || out != "n-2\n" || !strings.Contains(errOut, "too old") {
+		t.Fatalf("exit %d out %q err %q", code, out, errOut)
+	}
+	for _, bad := range [][]string{
+		{"post", "--title", "x", "--errand", "http://example.com/"},
+		{"post", "--title", "x", "--errand", "https://github.com@example.com/"},
+		{"post", "--title", "x", "--errand", ""},
+		{"post", "--body", "x", "--errand", run},
+		{"post", "--title", "x", "--errand", run, "--option", "a=A"},
+		{"post", "--title", "x", "--errand", run, "--action", "a=A"},
+		{"post", "--title", "x", "--errand", run, "--demand", "ambient"},
+		{"post", "--title", "x", "--errand", run, "--until", "2020-01-01T00:00:00Z"},
+		{"post", "--title", "x", "--errand", run, "--until", "soon"},
+		{"post", "--title", "x", "--until", "90m"},
+	} {
+		c := &fakeCaller{}
+		if code, _, _ := runNoticeTest(t, c, noticeTestEnv("", nil), bad...); code == 0 || c.last("notice.post") != nil {
+			t.Errorf("%v: exit %d, sent %v", bad, code, c.last("notice.post"))
 		}
 	}
 }

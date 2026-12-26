@@ -31,14 +31,16 @@ sealed class ResumableDaemon : IDisposable
 
     /// <param name="settled">False: it may still take terminals over, as a daemon that starts after a crash or an upgrade.</param>
     /// <param name="pids">The programs that ask and run now, by pid; this machine's processes, as every daemon here sees them.</param>
-    public ResumableDaemon(string directory, FakeTimeProvider time, bool settled = true, IReadOnlyDictionary<int, bool>? pids = null)
+    /// <param name="postTime">The clock of the posts, where the model moves it.</param>
+    public ResumableDaemon(string directory, FakeTimeProvider time, bool settled = true, IReadOnlyDictionary<int, bool>? pids = null,
+        TimeProvider? postTime = null)
     {
         Directory.CreateDirectory(directory);
         var db = Path.Combine(directory, "posts.db");
         _settled = settled;
         _records = new TranscriptStore(Path.Combine(directory, "transcripts"));
         Processes = new ProcessRpcHandler(new(), _clients);
-        var posts = new PostStore(db);
+        var posts = new PostStore(db, postTime);
         Messages = new MessageRpcHandler(Processes, mailboxes: new ProcessMailboxes(new MailboxStore(db)));
         Surfaces = new SurfaceRpcHandler(Messages.Resolve);
         Posts = new PostRpcHandler(posts, new ProjectRpcHandler())
@@ -65,7 +67,7 @@ sealed class ResumableDaemon : IDisposable
             Posts.Delivery.LetGo(pid);
             posts.PosterGone(pid);
         };
-        Follow.OnSettled = () => { foreach (var pid in posts.GonePosters()) PosterGone(pid); };
+        Follow.OnSettled = () => { foreach (var pid in posts.GonePosters()) PosterGone(pid); posts.WakeDue(); };
         _records.ResumeRecorded = Follow.Seen;
         Questions = new ProgramQuestionService(Posts, time, () => _settled)
         {
@@ -234,12 +236,22 @@ sealed class ResumableDaemon : IDisposable
     public bool? ShownAwaiting(string post) =>
         _shown.TryGetValue(post, out var p) ? p.TryGetProperty("awaitsResume", out var w) && w.ValueKind == JsonValueKind.True : null;
 
+    /// <summary>The post as that window has it: from the last change it was told of, else as it listed it.</summary>
+    public JsonElement Shown(string post) => _shown.TryGetValue(post, out var p) ? p : _listed[post];
+
     /// <summary>Whether that window offers a reply box on the post: from the last change it was told of, else as it listed it.</summary>
     public bool ShownReplyable(string post) =>
-        (_shown.TryGetValue(post, out var p) ? p : _listed[post]).GetProperty("replyable").GetBoolean();
+        Shown(post).GetProperty("replyable").GetBoolean();
+
+    /// <summary>Whether no other daemon holds a terminal it should have: once settled, it can find one that does.</summary>
+    public void HoldsAll(bool yes) => _settled = yes;
 
     /// <summary>It stops serving: nothing it does after this reaches the files.</summary>
-    public void Stop() => Follow.Freeze();
+    public void Stop()
+    {
+        Follow.Freeze();
+        Posts.Store.StopAlarm();
+    }
 
     /// <summary>The resume records are on disk, where the next daemon reads them.</summary>
     public Task FlushRecordsAsync() => _records.FlushAsync();

@@ -24,6 +24,7 @@ describe('readFrameMessage', () => {
 
 describe('readFrameMessage here', () => {
   it('takes an answer only with the number of its question', () => {
+    expect(readFrameMessage({ beagle: 1, type: 'dropped', key: 'a' }), 'which key it was is nobody\'s business').toEqual({ type: 'dropped' });
     expect(readFrameMessage({ beagle: 1, type: 'here', n: 2 })).toEqual({ type: 'here', n: 2 });
     expect(readFrameMessage({ beagle: 1, type: 'here' })).toBeNull();
   });

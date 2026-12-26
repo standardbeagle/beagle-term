@@ -1136,4 +1136,39 @@ describe('sessionManagerStore', () => {
       expect(sessionManagerStore.managersOn('elsewhere')).toEqual([]);
     });
   });
+
+  describe('a manager whose daemon was replaced (sm:retired)', () => {
+    const retire = (id: string) => emit('sm:retired', { sessionManagerId: id, reason: 'daemon-restarted' });
+
+    it('is no longer connected, nor a session on its host', async () => {
+      await setupSm('sm-old', 'ssh', 'workspace://user@host:22');
+      await setupSm('sm-new', 'ssh', 'workspace://user@host:22');
+      retire('sm-old');
+      expect(sessionManagerStore.managersOn('user@host:22').map((m) => m.id)).toEqual(['sm-new']);
+      expect(sessionManagerStore.getConnectedSessionManagerIds()).toEqual(['sm-new']);
+    });
+
+    it('still names its host for the tab that has not connected again, which shows no lost connection', async () => {
+      await setupSm('sm-old', 'ssh', 'workspace://user@host:22');
+      retire('sm-old');
+      const tab = makeProcess('p1', 'sm-old');
+      expect(sessionManagerStore.getSessionManager('sm-old')).toMatchObject({ connectionUri: 'workspace://user@host:22', cwd: '/home/user' });
+      expect(sessionManagerStore.isRemoteProcess(tab)).toBe(true);
+      expect(sessionManagerStore.getWorstStateForProcesses([tab])).toBeUndefined();
+      expect(sessionManagerStore.getStateForProcess(tab)).toBe('retired');
+    });
+
+    it('is not brought back by a late word about its old connection', async () => {
+      await setupSm('sm-old', 'ssh', 'workspace://user@host:22');
+      retire('sm-old');
+      emit('sm:state-changed', { sessionManagerId: 'sm-old', state: 'connected' });
+      emit('connection:stateChanged', { sessionId: 'sm-old', state: 'connected' });
+      expect(sessionManagerStore.getConnectedSessionManagerIds()).toEqual([]);
+    });
+
+    it('adds nothing for a manager this page never knew', () => {
+      retire('sm-unknown');
+      expect(sessionManagerStore.getSessionManager('sm-unknown')).toBeUndefined();
+    });
+  });
 });

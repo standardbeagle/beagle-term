@@ -71,8 +71,8 @@ internal static class HandoverPolicy
         // one back (posts.db, in memory). The same item again is the same item.
         "delivery.give", "delivery.takeBack", "delivery.cancelDevice", "delivery.settle",
         // Posts, questions and surfaces (posts.db, in memory; a terminal's surfaces are in the manifest).
-        "notice.post", "notice.read", "notice.dismiss", "notice.action", "notice.answer", "notice.withdraw", "notice.takeOver",
-        "post.post", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw",
+        "notice.post", "notice.read", "notice.snooze", "notice.dismiss", "notice.action", "notice.answer", "notice.withdraw", "notice.takeOver",
+        "post.post", "post.read", "post.snooze", "post.dismiss", "post.action", "post.answer", "post.withdraw",
         "surface.post", "surface.publish", "surface.update", "surface.close", "surface.action", "surface.ack",
         "surface.usePick", "surface.cancelPick",
         // Desktops (desktops.db, the whole layout in memory).
@@ -148,9 +148,10 @@ internal static class HandoverPolicy
 
     private static readonly HashSet<string> Served = new(StringComparer.Ordinal)
     {
-        // The daemon's own, and the plan of a stop or replace, which is this daemon's.
+        // The daemon's own, and the plan of a stop or replace, which is this daemon's: a successor has never heard of its id. That
+        // holds for the answer to its question (GoOn) too. It can save for ten seconds first, and no hand-over waits for that.
         "health", "auth", "server.shutdown", SessionServer.UpgradeMethod, SessionServer.ClientSupersedeMethod, ServerCapabilities.Method,
-        Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod,
+        Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.GoOn, Shutdown.ShutdownRpcHandler.Cancel, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod,
         // What this connection has taken of a terminal's output: nothing to take back once the terminal has moved.
         "process.ackOutput",
         // Sessions, conversations and database connections: rebuilt, resumed or ended with this daemon, never handed over.

@@ -94,6 +94,9 @@
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import InboxHistory from './InboxHistory.svelte';
   import GivenSection from '../posts/GivenSection.svelte';
+  import { noticeHeadline } from '$lib/stores/post-model';
+  import { openPostInColumn } from '$lib/utils/post-open';
+  import { clock } from '$lib/utils/formats.svelte';
   import { given } from '$lib/stores/given.svelte';
 
   interface Props {
@@ -179,6 +182,8 @@
   }
 
   const ignored = $derived(ignoredTerminals());
+  /** What the user put off: back by itself at its time, or now. */
+  const snoozed = $derived(posts.snoozed);
 
   /** A message that wants something done, or a terminal another window holds: opening it does not settle it, as it does the other rows of To review. */
   const staysUntilCleared = (e: InboxEntry): boolean => !!e.clear && ((e.item.kind === 'project-notice' && e.item.action) || isHeldElsewhere(e));
@@ -705,6 +710,22 @@
     </section>
   {/if}
 
+  {#if snoozed.length > 0}
+    <section aria-labelledby="inbox-sec-snoozed" data-testid="inbox-snoozed">
+      <h3 class="sec" id="inbox-sec-snoozed"><span>Snoozed</span><span class="n">{snoozed.length}</span><span class="line"></span></h3>
+      <ul>
+        {#each snoozed as p (`${p.hostKey}\u0000${p.id}`)}
+          <li class="ignored" data-testid="inbox-snoozed-item">
+            <button type="button" class="t open" title={noticeHeadline(p)} onclick={(e) => openPostInColumn(p, { focus: true, from: e.currentTarget })}>{noticeHeadline(p)}</button>
+            <span class="back">{clock(Date.parse(p.snoozedUntil!), now)}</span>
+            <button type="button" class="act quiet" aria-label={`Wake “${noticeHeadline(p)}” now`} data-testid="inbox-wake"
+              onclick={() => void posts.snooze([p], null).then((refused) => { if (refused) railStore.notice(refused); })}>Wake now</button>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+
   <InboxHistory />
 </div>
 
@@ -932,6 +953,21 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .ignored .open {
+    flex: 1;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .ignored .back {
+    flex: none;
   }
 
   .sec .n {

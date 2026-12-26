@@ -136,11 +136,13 @@ internal static class DispatchOrdering
     /// An agent program's spawn is the exception: it may wait in tman's queue for an agent slot for
     /// as long as the fleet is full (ProcessRpcHandler.Fleet), and on the manager's chain that wait
     /// would hold every other spawn and list into the same manager. It runs on no chain; the program
-    /// does not exist until it is admitted, so nothing it could be ordered against can see it.
+    /// does not exist until it is admitted, so nothing it could be ordered against can see it. The same goes for a terminal
+    /// on another computer, which may take a minute and a half to answer.
     /// </para>
     /// </summary>
     private static readonly Policy SpawnInto = (r, _) =>
-        r.Method == "process.spawn" && ActivityClassifier.IsAgentProgram(ActivityClassifier.ProgramName(r.GetStringParam("command"))?.ToLowerInvariant())
+        r.Method == "process.spawn" && (ProcessRpcHandler.AsksForRemoteTerminal(r)
+            || ActivityClassifier.IsAgentProgram(ActivityClassifier.ProgramName(r.GetStringParam("command"))?.ToLowerInvariant()))
             ? null
             : "process-sm:" + (r.GetStringParam("sessionManagerId") ?? "<default>");
 
@@ -225,8 +227,10 @@ internal static class DispatchOrdering
         // (the supervisor's own gate orders them across clients).
         Add(Unordered, "addon.list", "addon.hooked", "addon.offers");
         Add((_, _) => "addon", "addon.add", "addon.switch", "addon.remove", "addon.enable", "addon.disable", "addon.restart");
-        // A pending shutdown is one state: starting, joining and ending it keep the order they were sent in.
-        Add((_, _) => "server:shutdown", Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel, SessionServer.UpgradeMethod);
+        // A pending shutdown is one state: starting, joining, answering and ending it keep the order they were sent in. The answer
+        // (GoOn) tries to save once more before it goes on, so what the same client sends after it waits for that.
+        Add((_, _) => "server:shutdown", Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.GoOn, Shutdown.ShutdownRpcHandler.Cancel,
+            SessionServer.UpgradeMethod);
         Add(Unordered, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod);
 
         // Session managers (SmRpcHandler, SmRuntimeRpcHandler, PsRpcHandler).
@@ -369,7 +373,10 @@ internal static class DispatchOrdering
         // terminal directly — never through the target's own process chain, which belongs to the client
         // holding it. Everything else is a read, a store operation that is already thread-safe, or a wait that
         // must never block another request.
-        Add((r, _) => Scoped("msg-from", r.GetStringParam("from")), "msg.send");
+        // What a phone's user types has no chain: it can be held for a terminal that is still to be taken over, and TakeOverHold has to
+        // see what is sent after it. The terminal's own injection lock keeps two that are typed apart.
+        Add((r, _) => r.GetParam("device") is { ValueKind: System.Text.Json.JsonValueKind.True }
+            ? null : Scoped("msg-from", r.GetStringParam("from")), "msg.send");
         // An emitter's posts apply in order; a wait never holds anything up.
         Add((r, _) => Scoped("surface-owner", r.GetStringParam("as") ?? r.GetStringParam("ownerProcessId")),
             "surface.post", "surface.publish", "surface.update", "surface.close");
@@ -405,9 +412,9 @@ internal static class DispatchOrdering
         Add(Unordered, "accounts.outlook");
         // notice.* / post.* (one handler): the store locks for itself; a wait holds its reply for a press, so it must not
         // stand in front of anything. No stream.
-        Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.dismiss",
+        Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.snooze", "notice.dismiss",
             "notice.action", "notice.answer", "notice.withdraw", "notice.waitAction", "notice.owner", "notice.takeOver",
-            "post.post", "post.list", "post.get", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw", "post.wait",
+            "post.post", "post.list", "post.get", "post.read", "post.snooze", "post.dismiss", "post.action", "post.answer", "post.withdraw", "post.wait",
             "post.roundDiff");
         Add(Unordered, "msg.directory", "msg.recv", "msg.waiting", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");
         // The cross-host bridge (MessageRpcHandler.Bridge): a relay is one enqueue, a forward result settles a

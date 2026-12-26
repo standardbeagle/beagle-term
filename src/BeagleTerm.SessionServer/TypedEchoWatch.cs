@@ -139,13 +139,19 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
     public Task OutputAsync()
     {
         if (_anotherActs && terminal.Unread() is null or 0) _anotherActs = false;
-        // A window whose link goes away must know by then what typing shows, so it is told of a change with no key typed. Not at every output.
-        if (_followed && !_pending && !_moved)
-        {
-            _moved = true;
-            Watch();
-        }
+        PlaceMayHaveMoved();
         return _pending || _open ? LookAsync(drew: true) : Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// A window whose link goes away must know by then what typing shows and goes to, so it is told of a change with no key typed. It
+    /// looks a moment later, on another thread, and once for all that comes until then.
+    /// </summary>
+    public void PlaceMayHaveMoved()
+    {
+        if (!_followed || _pending || _moved) return;
+        _moved = true;
+        Watch();
     }
 
     public void End() => _ended = true;

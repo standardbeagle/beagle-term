@@ -112,6 +112,9 @@ Whole-request errors use `InvalidParams` with a `reason`: `bad-text`, `too-large
 - A recipient the daemon does not know may be one of them, under a name it cannot read yet. The send is refused with
   `starting`, and nothing is sent. So is a `typed` message to one of them, which needs its program. `bctl` and the MCP
   tools ask again by themselves for up to 30 seconds.
+- What the user sends is held by the daemon for as long: an answer or a reply to a notice, a press on its button, and text
+  typed on a phone. It is given once, to the terminal it was for, when that is taken over. If the terminal ended instead, the
+  user is told so; if it is still not there after 30 seconds, the answer is `starting`.
 
 Refusals for one recipient appear in `results[].reason` and do not fail the request:
 

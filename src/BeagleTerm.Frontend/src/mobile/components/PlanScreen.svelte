@@ -8,7 +8,7 @@
    * The planning pages over the phone's lists: the window's own pages (`lib/components/plan`), which lay themselves out by the
    * width they have, with the ways between them under the thumb. Mounted while `planView` has a page open.
    */
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, untrack, type Snippet } from 'svelte';
   import { minuteClock } from '$lib/stores/activity-clock.svelte';
   import { addWork } from '$lib/stores/add-work.svelte';
   import { planView, type PlanPage } from '$lib/stores/plan-view.svelte';
@@ -30,8 +30,10 @@
     offline: boolean;
     showRow: (ref: string) => boolean;
     showMessages: (at: ProjectAt) => void;
+    /** What stands above everything on the phone, this screen included. */
+    above?: Snippet;
   }
-  let { places, transport, offline, showRow, showMessages }: Props = $props();
+  let { places, transport, offline, showRow, showMessages, above }: Props = $props();
 
   untrack(() => followPhone(places, transport, showRow, showMessages));
   $effect(() => followPhone(places, transport, showRow, showMessages));
@@ -69,6 +71,7 @@
 </script>
 
 <div class="screen" data-testid="mobile-plan">
+  {@render above?.()}
   {#if offline}<p class="offline" role="status">Your computer is not connected. This is what was last read.</p>{/if}
   <div class="pages">
     {#key `${planView.page} ${planView.projectKey}`}

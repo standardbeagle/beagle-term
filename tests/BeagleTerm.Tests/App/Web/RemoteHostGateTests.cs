@@ -42,6 +42,7 @@ public sealed class RemoteHostGateTests
     [InlineData("post:answer")]
     [InlineData("project:answerPrompt")]
     [InlineData("post:dismiss")]
+    [InlineData("post:snooze")]
     [InlineData("surface:dismiss")]
     [InlineData("process:settle-outcome")]
     [InlineData("process:set-attention")]

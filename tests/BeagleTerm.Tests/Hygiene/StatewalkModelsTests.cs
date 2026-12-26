@@ -20,6 +20,9 @@ public partial class StatewalkModelsTests
     [GeneratedRegex(@"^\s*public const string Fixture = ""([^""]+)"";", RegexOptions.Multiline)]
     private static partial Regex FixtureOfDriver();
 
+    [GeneratedRegex(@"^\s*public const string Layer = ""([^""]+)"";", RegexOptions.Multiline)]
+    private static partial Regex LayerOfDriver();
+
     [GeneratedRegex(@"^export const fixture = '([^']+)'", RegexOptions.Multiline)]
     private static partial Regex FixtureOfScenario();
 
@@ -35,9 +38,8 @@ public partial class StatewalkModelsTests
     public void EveryModelTheDaemonDriverRuns_HasOneDriver_AndEveryDriverAModel()
     {
         var models = Directory.GetFiles(At(Models), "*.kdl").Select(f => (Name: Path.GetFileName(f), Fixture: FixtureOfModel().Match(Read(f)).Groups[1].Value)).ToList();
-        var drivers = Directory.GetFiles(At("tests/Statewalk/Driver"), "*.cs", SearchOption.AllDirectories)
-            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
-            .SelectMany(f => FixtureOfDriver().Matches(Read(f)).Select(m => m.Groups[1].Value)).ToList();
+        var drivers = DriverSources().Where(f => !LayerOfDriver().IsMatch(f.Text))
+            .SelectMany(f => FixtureOfDriver().Matches(f.Text).Select(m => m.Groups[1].Value)).ToList();
         Assert.NotEmpty(models);
         Assert.All(models, m => Assert.True(m.Fixture.Length > 0, $"{Models}/{m.Name} names no fixture, so nothing would drive it."));
         Assert.All(models, m => Assert.True(drivers.Contains(m.Fixture),
@@ -45,6 +47,32 @@ public partial class StatewalkModelsTests
         Assert.All(drivers, d => Assert.True(models.Any(m => m.Fixture == d), $"a driver names the fixture '{d}', and no model in {Models} does."));
         Assert.Equal(drivers.Distinct(StringComparer.Ordinal).Count(), drivers.Count);
     }
+
+    /// <summary>A driver that goes in below the handlers is run by no models tier: a binders file must name it, and a tier serve it.</summary>
+    [Fact]
+    public void EveryDriverBelowTheHandlers_IsABinderThatATierServes()
+    {
+        var tiers = Read(At("testwalk.kdl"));
+        var below = DriverSources().Where(f => LayerOfDriver().IsMatch(f.Text)).ToList();
+        Assert.NotEmpty(below);
+        Assert.All(below, f =>
+        {
+            var layer = Assert.Single(LayerOfDriver().Matches(f.Text)).Groups[1].Value;
+            var fixture = FixtureOfDriver().Match(f.Text).Groups[1].Value;
+            var model = Directory.GetFiles(At(Models), "*.kdl").SingleOrDefault(m => FixtureOfModel().Match(Read(m)).Groups[1].Value == fixture);
+            Assert.True(model is not null, $"{f.Name} names the fixture '{fixture}', and no model in {Models} does.");
+            var binders = $"tests/Statewalk/binders/{Path.GetFileName(model)}";
+            Assert.True(File.Exists(At(binders)) && Read(At(binders)).Contains($"\nbinder \"{layer}\" ", StringComparison.Ordinal),
+                $"{f.Name} binds the layer '{layer}', and {binders} has no `binder \"{layer}\"`.");
+            Assert.True(tiers.Contains($"\"{Models}/{Path.GetFileName(model)}\" \"--binders\" \"{binders}\" \"--binder\" \"{layer}\"", StringComparison.Ordinal),
+                $"no tier of testwalk.kdl serves the binder \"{layer}\" of {binders}, so {f.Name} is never run.");
+        });
+    }
+
+    private static IEnumerable<(string Name, string Text)> DriverSources() =>
+        Directory.GetFiles(At("tests/Statewalk/Driver"), "*.cs", SearchOption.AllDirectories)
+            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
+            .Select(f => (Path.GetFileName(f), Read(f)));
 
     [Fact]
     public void EveryModelOfTheWindow_HasOneScenario_AndEveryScenarioAModel()

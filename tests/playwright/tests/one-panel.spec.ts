@@ -3,7 +3,7 @@
  * The window has one panel for everything that asks or is to be read (model `one-panel`; docs/features/surfaces.md). One real
  * terminal posts with bctl while the user types in another: the panel opens by itself and every key still reaches the terminal.
  * A page with its question, a round of questions and an update are rows of one list. Popped out it is moved and resized by mouse
- * and by keys, stays inside the window and keeps its place over a reload. Closed, the edge says how many wait; the Inbox opens one
+ * and by keys, stays inside the window and keeps its place over a reload. Closed, the status bar says how many wait and opens it; the Inbox opens one
  * in one press.
  */
 import { test, expect, type Page } from '@playwright/test';
@@ -125,19 +125,32 @@ test('one panel: opens by itself without the keyboard, lists everything, pops ou
     await shoot('5-narrow');
     await page.setViewportSize({ width: 1500, height: 950 });
 
-    // ---- closed: the edge says how many, and nothing was answered -----------------------------------------------------
+    // ---- closed: the status bar says how many and opens it, by one press or by key; nothing was answered ---------------
     await panel.getByTestId('notice-column-close').click();
     await expect(panel).toHaveCount(0);
-    await expect(page.getByTestId('notice-edge-tab')).toHaveText('2 need you');
-    await shoot('6-edge-tab');
-    await page.getByTestId('notice-edge-tab').click();
+    const count = page.getByTestId('questions-pill');
+    await expect(count.locator('.count')).toHaveText('2 need you');
+    await shoot('6-closed');
+    await count.click();
     await expect(panel).toBeVisible();
+    await panel.getByTestId('notice-column-close').click();
+    await expect(panel).toHaveCount(0);
+    await expect(count, 'closing did not give the keyboard back to the count').toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(panel).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await panel.getByTestId('notice-column-close').click();
+    await expect(panel).toHaveCount(0);
+    for (const id of ['questions-pill', 'questions-queue-open']) await expect(page.getByTestId(id), `${id} is cut off in a narrow window`).toBeInViewport({ ratio: 1 });
+    await shoot('7-closed-narrow');
+    await count.click();
+    await expect(panel).toHaveAttribute('data-placement', 'sheet');
+    await page.setViewportSize({ width: 1500, height: 950 });
     await panel.getByTestId('post-send').click();
     await expect(panel.getByTestId('notice-column-heading')).toHaveText('Needs you 1', { timeout: 15_000 });
     await expect(rows.filter({ hasText: 'Tests passed' }), 'the update to read left the list').toHaveCount(1);
     await panel.getByTestId('post-send').click();
     await expect(panel.locator('[data-testid="post-card"]'), 'the update to read did not follow').toContainText('Tests passed', { timeout: 15_000 });
-    await expect(page.getByTestId('notice-edge-tab')).toHaveCount(0);
     await expect(page.getByTestId('questions-pill')).toHaveCount(0, { timeout: 15_000 });
   } finally {
     // Posts outlive the terminal that posted them, and would stand in the next spec's panel.

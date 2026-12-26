@@ -342,6 +342,13 @@ func TestInterview_DismissedTimeoutAndAWaitWithNothingUp(t *testing.T) {
 		t.Fatalf("timeout: %v %v", res, err)
 	}
 
+	until := "2026-12-25T15:00:00Z"
+	c = &fakeCaller{answers: map[string][]string{"surface.list": {`{"surfaces":[]}`}, "surface.waitEvent": {`{"events":[],"snoozedUntil":"` + until + `"}`}}}
+	res, err = runInterview(c, interviewRequest{Questions: mustJSON(t, twoQuestions), Wait: 10, Now: clock})
+	if err != nil || res["status"] != "timeout" || res["snoozedUntil"] != until {
+		t.Fatalf("snoozed: %v %v", res, err)
+	}
+
 	c = &fakeCaller{answers: map[string][]string{"surface.list": {`{"surfaces":[]}`}}}
 	if _, err := runInterview(c, interviewRequest{}); err == nil || !strings.Contains(err.Error(), "no question is waiting") {
 		t.Fatalf("a bare wait with nothing up: %v", err)

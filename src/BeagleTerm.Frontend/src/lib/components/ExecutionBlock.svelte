@@ -307,7 +307,9 @@
       exitCode: execution.exitCode ?? null,
       exitKnown: execution.exitCode !== undefined,
       outcome: execution.outcome,
-      disconnected: !execution.endTime && !!sm && sm.state !== 'connected',
+      // A retired session is no lost connection: a terminal that outlived it is held by the new one, and one that did
+      // not is ended by its own report.
+      disconnected: !execution.endTime && !!sm && sm.state !== 'connected' && sm.state !== 'retired',
       agent: !!activity?.agent,
       now: activityClock.now
     });
@@ -829,7 +831,7 @@
           <div class="error-message">{group.message}</div>
           {#if group.connectFailed}<ConnectFailedActs failed={group.connectFailed} />{/if}
         {:else if group.type === 'info'}
-          <div class="info-message">{group.message}{#if group.startAgain}<SlotStartAgain executionId={execution.id} />{/if}{#if group.runAgain && liveSessionId && !execution.endTime}<RunAgain executionId={execution.id} line={group.runAgain} />{/if}</div>
+          <div class="info-message">{group.message}{#if group.startAgain}<SlotStartAgain executionId={execution.id} remoteCompile={group.startAgain.remoteCompile} />{/if}{#if group.runAgain && liveSessionId && !execution.endTime}<RunAgain executionId={execution.id} line={group.runAgain} />{/if}</div>
         {:else if group.type === 'ai-response'}
           <div class="ai-response">
             <pre class="ai-response-content">{group.output.content}{#if !group.output.done}<span class="ai-cursor">|</span>{/if}</pre>

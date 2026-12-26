@@ -201,6 +201,7 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
         }
         _client.Forget(Session, this, detach: false);
         _signal.Release();
+        _client.GivenBack();
     }
 
     /// <summary>Lets go of a terminal this server took but cannot keep: the host has it again, unheld and running.</summary>
@@ -213,6 +214,7 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
         }
         _client.Forget(Session, this, detach: true);
         _signal.Release();
+        _client.GivenBack();
     }
 
     public void Dispose()
@@ -231,6 +233,7 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
         // Ends the terminal if it still runs, and lets the host forget it either way.
         try { _client.SendControl(new JsonObject { ["op"] = "close", ["session"] = Session }); }
         catch (IOException) { /* the host is gone, and the terminal with it */ }
+        _client.GivenBack();
     }
 
     // ── called by the client's reader ──

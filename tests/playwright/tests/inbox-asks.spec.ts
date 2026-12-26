@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: starts a .cmd program there
 /**
  * A terminal no desktop shows stops at a question, as an agent the backlog started does. The Inbox raises it with the
  * daemon's words, its button brings the terminal here, and it leaves the Inbox once the user has answered.

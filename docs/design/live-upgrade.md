@@ -634,7 +634,8 @@ place that decides for a terminal, and `PipeProcessConnection.SpawnAsync` for a 
 - **Never runs from the install directory.** The daemon copies `ptyhost/` to
   `<program copies>/ptyhost/<content hash>/` (`BeagleTermPaths.ProgramCopiesDirectoryFor`; its lock and log stay in `<data dir>/ptyhost`) and starts it from there, so an installer renaming the app
   directory never touches a running host, and a host binary that did not change between builds is
-  reused (same hash, same running host).
+  reused (same hash, same running host). A Windows package's `ptyhost/` has the .NET runtime in it
+  (`scripts/publish-windows.ps1`): the copy must run on a machine without .NET, and beyond the install it came from.
 - **Single instance** per pipe, by a lock file beside the copies. It exits after an idle timeout
   with no sessions and no clients, and logs to a file only.
 - **Fallback is always "spawn directly".** A host that cannot be started or reached, or refuses a
@@ -771,6 +772,19 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   `HandedManager`, the screen, and the host offset that screen is exact for. The host keeps it in
   memory and never reads it, so it lives exactly as long as the terminal and reaches no disk (it
   carries the terminal's tokens). Only the holder can write it.
+- **A terminal on another computer** has its note in the holder of its connection, a program that outlives
+  the daemon as the PTY host does. The next daemon asks every holder that runs, once before it serves; one
+  that does not answer is asked again while it serves, and until then counts as still running. That is said
+  of remote terminals only (`remoteIds` and `unnamedRemote` in `stillRunning`), and nothing else waits for a
+  holder: no request, no terminal of this computer, no live upgrade. The daemon after an upgrade says
+  `unnamedRemote` from its start when a holder runs, until it has asked them all, 30 s later. An upgrade that
+  hands on a remote terminal asks its holder first, and is refused before anything is frozen when that is
+  silent. Once an upgrade has begun no terminal is adopted: it would end with the old daemon. The session
+  waits for the user to sign in again. A daemon older than this asks no holder: those terminals run on
+  until a newer one starts. Model: `tests/Statewalk/models/checked/remote-terminal-recovery.kdl`.
+- **A terminal on another computer without a note** is known to nobody but the daemon that asked for it, and
+  starting it may take minutes. Until its first note is written its holder ends it with that daemon, unless
+  another daemon has taken it over. Model: `tests/Statewalk/models/checked/remote-terminal-unnoted.kdl`.
 - **When it is written.** Once a second, for a terminal whose description changed. The screen is
   serialized again only after 256 KB of output: the host keeps 1 MB, so screen plus replay is
   the terminal. While the daemon holds secrets, any new output makes it due, because the replay is
@@ -799,7 +813,7 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   is empty the window retires none of the old daemon's session managers, and asks again every ten seconds.
 - **A host that runs and does not answer at all** (it holds its lock file) is the same case for everything
   in it. Until it answers, a terminal the daemon does not know "may still be running", never "not found".
-  No live upgrade starts while anything is left: a successor looks for nothing it was not handed.
+  No live upgrade starts while anything of this computer is left: a successor waits for nothing it was not handed.
 - **The host answers however many terminals it has.** Each quiet one keeps a pool thread on Windows, and the
   pool starts with one per core: with more terminals than cores, requests went unanswered for 10 to 30 s.
   A host that was already running keeps its old limit until it ends.

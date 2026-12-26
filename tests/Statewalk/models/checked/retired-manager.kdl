@@ -1,0 +1,66 @@
+// A session manager whose server was replaced, in the page (session-manager.svelte.ts). The backend says so once
+// (`sm:retired`, left-manager). The manager's id reaches nothing from then on, whatever runs on the new server.
+//
+// The page keeps the entry, because a tab reads its host's name from it until the tab has connected again. The entry is
+// then no session on the host: a viewer or a port forward that asks for one gets the new manager.
+//
+// Safety: once the page was told, the entry does not count as connected (`a-retired-manager-is-not-connected`), and a
+// word about its old connection that arrives late does not bring it back.
+// The unprotected variant ignores `sm:retired`, as before: statewalk check finds
+// tell alone, and the old manager is picked ahead of the new one.
+// The late-word variant applies the late word to a retired entry: statewalk check finds
+// tell, then readAfter.
+//
+// Not covered: a manager that ended while the page had no link to the backend; nothing says so to the page.
+// Checked only: session-manager.test.ts and port-forward.test.ts drive it.
+model "retired-manager"
+fixture "one-replaced-server"
+
+actor "backend" role="backend"
+actor "page" role="page"
+
+machine "Entry" {
+    state "Connected" initial=#true terminal=#true observe="the page offers the manager as a session on its host"
+    state "Retired" terminal=#true observe="it does not; a tab that holds the manager's id still names its host from it"
+    instance "old"
+}
+
+machine "Replacement" {
+    state "Untold" initial=#true terminal=#true observe="sm:retired has not reached the page"
+    state "Told" terminal=#true observe="it has"
+    instance "news"
+
+    action "tell" description="sm:retired names the manager" {
+        move from="Untold" to="Told"
+        roles "backend"
+        effect instance="old" from="Connected" to="Retired"
+    }
+}
+
+machine "LateWord" {
+    state "Coming" initial=#true terminal=#true observe="a `connected` about the manager's old connection is on its way"
+    state "Read" terminal=#true observe="the page has read it"
+    instance "word"
+
+    action "readBefore" description="it arrives before sm:retired" {
+        move from="Coming" to="Read"
+        roles "page"
+        requires "news is Untold"
+    }
+    action "readAfter" description="it arrives after sm:retired, and changes nothing" {
+        move from="Coming" to="Read"
+        roles "page"
+        requires "news is Told"
+        effect instance="old" from="Retired" to="Retired"
+    }
+}
+
+invariant "a-retired-manager-is-not-connected" "not (news is Told and old is Connected)"
+
+variant "unprotected" expect="a-retired-manager-is-not-connected" description="sm:retired leaves the entry as it was" {
+    remove "Replacement.tell" "effect" instance="old" from="Connected"
+}
+
+variant "late-word" expect="a-retired-manager-is-not-connected" description="a late word about its connection is applied to a retired entry" {
+    change "LateWord.readAfter" "effect" from="Retired" to="Connected"
+}

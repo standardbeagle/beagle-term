@@ -132,9 +132,10 @@ test('a large page is read in the panel with its question, in the window and on 
     await expect.poll(() => pageTop(), 'its #top is the heading, a little down the page').toBeLessThan(60);
     await frame.getByRole('button', { name: /The board/ }).click();
     await expect(frame.getByRole('dialog', { name: 'The board' })).toBeVisible();
+    // At once, one after the other: the second one counts too.
+    await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     await expect(frame.getByRole('dialog')).toHaveCount(0);
-    await page.keyboard.press('Escape');
     await expect(column.getByTestId('page-full')).toHaveText('Full size');
 
     // Closed with one press: nothing is answered, and it opens again where the reader was, after a reload too.

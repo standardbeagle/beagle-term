@@ -89,6 +89,14 @@ function Get-AppDaemons([string]$AppDir) {
     @($under) + @(Get-ImageDaemons $AppDir | Where-Object { $ids -notcontains [int]$_.ProcessId })
 }
 
+# Runs the session server of the build in $Dir with $Arguments: its own program when the .NET runtime ships beside it
+# (this machine may have no dotnet), through dotnet for a build from before that.
+function Invoke-DirServer([string]$Dir, [string[]]$Arguments) {
+    $exe = Join-Path $Dir 'BeagleTerm.SessionServer.exe'
+    if ((Test-Path -LiteralPath (Join-Path $Dir 'coreclr.dll')) -and (Test-Path -LiteralPath $exe)) { & $exe @Arguments 2>&1 }
+    else { & dotnet (Join-Path $Dir 'BeagleTerm.SessionServer.dll') @Arguments 2>&1 }
+}
+
 function Format-ProcessList($Processes) {
     (@($Processes) | ForEach-Object { "$($_.Name) (pid $($_.ProcessId))" }) -join ', '
 }

@@ -541,7 +541,7 @@ function Stop-AppDirProcesses {
     $dll = Join-Path $appDir 'BeagleTerm.SessionServer.dll'
     if ($daemons -and (Test-Path $dll)) {
         $pidList = @($daemons | ForEach-Object { $_.ProcessId })
-        & dotnet $dll --stop-local --all-instances --only-pids ($pidList -join ',') 2>&1 | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
+        Invoke-DirServer $appDir @('--stop-local', '--all-instances', '--only-pids', ($pidList -join ',')) | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
         Start-Sleep -Seconds 2
     }
     foreach ($d in $procs) {
@@ -579,7 +579,7 @@ function Complete-LiveUpgrade {
     $unreachable = @{}
     if (Test-Path -LiteralPath $newDll) {
         Write-Host "Handing the running sessions to the new version: $(Format-ProcessList $kept)" -ForegroundColor Cyan
-        & dotnet $newDll --stop-local --all-instances --live-first --only-pids ($pidList -join ',') 2>&1 | ForEach-Object {
+        Invoke-DirServer $appDir @('--stop-local', '--all-instances', '--live-first', '--only-pids', ($pidList -join ',')) | ForEach-Object {
             if ("$_" -match '^BEAGLE_UNREACHABLE pid=(\d+) servedBy=(\d+)') { $unreachable[[int]$Matches[1]] = [int]$Matches[2] }
             Write-Host "  $_" -ForegroundColor Gray
         }

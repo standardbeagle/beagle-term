@@ -446,6 +446,10 @@ Every reply that describes a round uses this object:
 `[A-Za-z0-9_-]` and MUST contain at least 96 random bits, so one
 terminal's programs cannot guess another terminal's ids.
 
+An `open` round MAY carry `snoozedUntil`, a timestamp: the user put it off
+until then. It still waits, and it can still be answered before that time. A
+program can go on with other work meanwhile.
+
 `answer.questions` has one entry for each question the user answered.
 Every entry has the same shape whatever the kind, so a program can parse
 every answer the same way:
@@ -933,7 +937,8 @@ cover.
   from a phone, MUST protect them in transit and at rest as it would the
   terminal's own contents, and SHOULD let the user turn this off.
 - Rendering the body never fetches anything, so a program cannot learn
-  when the user looked at the round. It only learns the outcome.
+  when the user looked at the round. It only learns the outcome, and
+  the time the user put the round off to, if they did.
 
 ## Extending
 

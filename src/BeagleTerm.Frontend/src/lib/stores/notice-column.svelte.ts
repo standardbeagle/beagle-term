@@ -119,7 +119,8 @@ function createNoticeColumnStore() {
     otherKey = other;
     restored = false;
     save(NOTICE_COLUMN_PREF_SHOWN, next ? JSON.stringify(next) : CLOSED);
-    flushSync();
+    // No flushSync: the panel's own effects choose the next item, and a flush inside a running one breaks Svelte 5.49
+    // ("Cannot read properties of null (reading 'clear')", sveltejs/svelte#18948). Svelte draws this in the same task anyway.
   }
 
   function adopt() {

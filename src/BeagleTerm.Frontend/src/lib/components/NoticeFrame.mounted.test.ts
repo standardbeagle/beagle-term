@@ -45,6 +45,7 @@ vi.mock('$lib/stores/rpc', async (orig) => ({
 
 import { mount, unmount, tick, flushSync, createRawSnippet } from 'svelte';
 import NoticeFrame from './NoticeFrame.svelte';
+import QuestionsPill from './QuestionsPill.svelte';
 import { notices } from '$lib/stores/posts.svelte';
 import { questionsStore } from '$lib/stores/questions.svelte';
 import { noticeColumn, NOTICE_COLUMN_MIN_WIDTH } from '$lib/stores/notice-column.svelte';
@@ -280,11 +281,15 @@ describe('the question panel beside the tiles or over them', () => {
 /** A question from another terminal, a minute later. */
 const second = { ...question, id: 'q2', key: 'ask2', title: 'Which port?', from: { processId: 'p-other', name: 'codex', agent: 'codex' }, createdAt: '2026-12-01T09:01:00Z', updatedAt: '2026-12-01T09:01:00Z' };
 const news = (post: unknown) => { for (const h of [...(handlers.get('post:changed') ?? [])]) h({ sessionManagerId: 'sm1', post }); };
-const tab = () => host.querySelector<HTMLButtonElement>('[data-testid="notice-edge-tab"]');
+/** The count in the status bar: the way back to a closed panel. */
+const count = () => host.querySelector<HTMLButtonElement>('[data-testid="questions-pill"]')!;
 
 describe('something new opens the panel by itself, and only that (model one-panel)', () => {
   let typing: HTMLTextAreaElement;
+  let bar: Record<string, unknown>;
+  afterEach(() => { unmount(bar); });
   beforeEach(async () => {
+    bar = mount(QuestionsPill, { target: host });
     typing = host.appendChild(document.createElement('textarea'));
     q<HTMLButtonElement>('[data-testid="notice-column-close"]').click();
     await settle();
@@ -301,12 +306,13 @@ describe('something new opens the panel by itself, and only that (model one-pane
     expect(mockTryRequest).not.toHaveBeenCalled();
   });
 
-  it('where it would cover the terminal it stays closed, and the edge tab says that something waits', async () => {
+  it('where it would cover the terminal it stays closed, and the status bar says that something waits', async () => {
     await size(390, 844);
     news(second);
     await settle();
     expect(host.querySelector('[data-testid="notice-column"]')).toBeNull();
-    expect(tab()!.textContent).toContain('2');
+    expect(count().textContent).toContain('2 need you');
+    expect(frame().querySelector('button'), 'something lies over the terminal').toBeNull();
   });
 
   it('leaves the side panel when another window takes it out as a pane', async () => {
@@ -321,7 +327,7 @@ describe('something new opens the panel by itself, and only that (model one-pane
   });
 
   it('open, what is shown stays; the new one is in the list, marked', async () => {
-    tab()!.click();
+    count().click();
     await settle();
     typing.focus();
     news(second);
@@ -337,16 +343,18 @@ describe('something new opens the panel by itself, and only that (model one-pane
     expect(host.querySelector('[data-new]')).toBeNull();
   });
 
-  it('closed by the user it stays closed for what was already there; the edge tab says how many wait and opens them', async () => {
+  it('closed by the user it stays closed for what was already there; the status bar says how many wait and opens them in one press', async () => {
     news({ ...question, title: 'Which database, again?' });
     await settle();
     expect(host.querySelector('[data-testid="notice-column"]')).toBeNull();
-    expect(tab()!.textContent).toBe('1 needs you');
-    tab()!.click();
+    expect(count().textContent).toContain('1 needs you');
+    count().click();
     await settle();
     expect(panel().dataset.noticeId).toBe('q1');
     expect(panel().contains(document.activeElement)).toBe(true);
-    expect(tab()).toBeNull();
+    q<HTMLButtonElement>('[data-testid="notice-column-close"]').click();
+    await settle();
+    expect(document.activeElement, 'closing gives the keyboard back to the count').toBe(count());
   });
 
   it('closing gives the keyboard back to what opened it', async () => {
@@ -363,7 +371,7 @@ describe('something new opens the panel by itself, and only that (model one-pane
     news({ ...second, id: 'u1', key: 'u', kind: 'update', answerable: false, question: undefined, title: 'Tests passed' });
     await settle();
     expect(host.querySelector('[data-testid="notice-column"]')).toBeNull();
-    tab()!.click();
+    count().click();
     await settle();
     expect(q('[data-testid="notice-column-list"]').textContent).toContain('Tests passed');
     expect(q('[data-testid="notice-column-count"]').textContent).toContain('1 of 2');

@@ -235,6 +235,10 @@ static Task<int> RunRemoteHostAsync(string[] args)
 static void ConfigurePtyHost() =>
     BeagleTerm.SessionServer.PtyHost.PtyHostRouting.Configure(BeagleTerm.SessionServer.PtyHost.PtyHostRouting.FromEnvironment());
 
+// Terminals on other computers that the last session server left in their holders. WSMan, which they need, is Windows' own.
+static Func<IReadOnlyList<string>>? RemoteHolderLookup() =>
+    OperatingSystem.IsWindows() ? BeagleTerm.SessionServer.RemoteTerminals.RemoteHolderLauncher.Running : null;
+
 // What stopped a session server from starting: its data folder, its database, its socket path. Said in the log and on
 // stderr, where whoever started it reads why, and as an exit code of its own. Left to the runtime it was an abort (134):
 // a core dump and a crash report for a setting to change, once for every try of a window that keeps trying. A session
@@ -338,7 +342,10 @@ static async Task<int> RunDaemonAsync(string[] args)
         // One try: whoever deploys and starts this server tries again itself, and shows the cause meanwhile.
         (var desktops, recovered) = await new DesktopStoreStart(DesktopStoreStart.DefaultPath, SocketPathBuilder.Build("session-server"),
             successor: handover is not null, longest: TimeSpan.Zero, say: null).OpenAsync();
-        server = new SessionServer(desktops) { CrashRecovery = true, TakesCrashLeftovers = handover is null, AdoptsFromDonor = handover is not null };
+        server = new SessionServer(desktops)
+        {
+            CrashRecovery = true, TakesCrashLeftovers = handover is null, AdoptsFromDonor = handover is not null, RemoteHolders = RemoteHolderLookup(),
+        };
     }
     catch (SocketInUseException ex) when (handover is null) { return StartRefused(ex); }
     catch (Exception ex)
@@ -611,6 +618,7 @@ static async Task<int> RunLocalAsync(string[] args)
         server = new SessionServer(port, desktops)
         {
             CrashRecovery = port == 0, TakesCrashLeftovers = port == 0 && handover is null, AdoptsFromDonor = handover is not null,
+            RemoteHolders = port == 0 ? RemoteHolderLookup() : null,
         };
     }
     catch (SocketInUseException ex) when (handover is null) { return StartRefused(ex); }

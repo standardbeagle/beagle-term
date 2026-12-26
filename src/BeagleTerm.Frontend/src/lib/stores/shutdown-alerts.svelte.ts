@@ -25,7 +25,7 @@ import { sessionManagerStore } from './session-manager.svelte';
 import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
 import { parseShutdownPlan, type ShutdownPlan } from '$lib/utils/shutdown-alert';
 
-export type ShutdownChoice = 'now' | 'idle' | 'cancel';
+export type ShutdownChoice = 'now' | 'idle' | 'cancel' | 'goOn';
 
 export interface HostShutdown extends ShutdownPlan {
   hostKey: string;
@@ -35,6 +35,8 @@ export interface HostShutdown extends ShutdownPlan {
   busy: ShutdownChoice | null;
   /** The last choice's failure, in words. */
   error: string | null;
+  /** The unsaved shells the user chose to wait for (`keepTrying`). One more of them asks again. */
+  waitsFor: string[];
   /** When the window last heard about this plan, in the store's own order (`learn` compares against it). */
   seq: number;
 }
@@ -133,6 +135,7 @@ function createShutdownAlertStore() {
       state,
       busy: same ? prior.busy : null,
       error: null,
+      waitsFor: same ? prior.waitsFor : [],
       seq: ++seq
     });
     flushSync();
@@ -212,6 +215,9 @@ function createShutdownAlertStore() {
     flushSync();
     const outcome = choice === 'cancel'
       ? await tryRequest('shutdown:cancel', { sessionId, id: alert.id })
+      : choice === 'goOn'
+      // Only the shells the user read about: the daemon asks again for any other.
+      ? await tryRequest('shutdown:goOn', { sessionId, id: alert.id, processIds: alert.unsaved.map((t) => t.processId) })
       : await tryRequest('shutdown:announce', {
           sessionId,
           action: alert.action,
@@ -223,6 +229,14 @@ function createShutdownAlertStore() {
     if (!now || now.id !== alert.id) return;
     // The daemon's `sm:shutdown-*` frames carry the new state; this only reports a refusal.
     set(hostKey, { ...now, busy: null, error: outcome.ok ? null : outcome.error.message });
+    flushSync();
+  }
+
+  /** "Keep trying": the daemon tries again to save by itself, so nothing is sent; the alert only stops asking. */
+  function keepTrying(hostKey: string) {
+    const alert = byHost[hostKey];
+    if (!alert) return;
+    set(hostKey, { ...alert, waitsFor: alert.unsaved.map((t) => t.processId) });
     flushSync();
   }
 
@@ -247,6 +261,7 @@ function createShutdownAlertStore() {
       return byHost[hostKey];
     },
     choose,
+    keepTrying,
     learn,
     start() {
       if (unsubs.length) return;

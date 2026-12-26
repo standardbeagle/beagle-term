@@ -140,6 +140,7 @@ public sealed class PsRemoteWsmanIntegrationTests
         opened.WriterStream.Write("set A=from-the-first& call echo it-is-%A%-server\r"u8);
         await ReadUntilAsync(opened, "it-is-from-the-first-server");
         var (session, at, holder) = (opened.Session, opened.Consumed, first.HostPid);
+        Assert.True(await first.NoteAsync(session, "note", cts.Token)); // without one it ends with its server
         await first.DisposeAsync();
 
         var (second, _) = await RemoteHolderLauncher.ConnectAsync(Config(endpoint), Cred, mayCompile: major < 6, cts.Token);
@@ -213,6 +214,9 @@ public sealed class PsRemoteWsmanIntegrationTests
             await target.OpenAsync(cts.Token);
             await Task.Delay(TimeSpan.FromSeconds(1), cts.Token); // the watcher's last events
             foreach (var name in made) _output.WriteLine(name);
+            foreach (var still in Directory.GetFileSystemEntries(temp, WsmanTarget.FolderPrefix + "*", SearchOption.TopDirectoryOnly)
+                         .SelectMany(f => Directory.GetFileSystemEntries(f, "*", SearchOption.AllDirectories).Prepend(f)))
+                _output.WriteLine($"still there: {still}");
             var sources = made.Where(n => n.EndsWith(".0.cs", StringComparison.OrdinalIgnoreCase)).ToList();
             Assert.NotEmpty(sources);
             Assert.All(sources, n => Assert.StartsWith(WsmanTarget.FolderPrefix, n));

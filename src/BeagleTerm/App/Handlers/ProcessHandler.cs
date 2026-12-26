@@ -34,6 +34,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// <summary>Where a spawn refused by a draining daemon is held until its host's replace flow moves on.</summary>
     public ReplaceFlows Flows { get; init; } = ReplaceFlows.Default;
 
+    /// <summary>Where the user allowed the helper of a remote terminal to be compiled.</summary>
+    internal RemoteCompileConsent Compile { get; init; } = RemoteCompileConsent.ForThisUser();
+
     /// <summary>
     /// Records a terminal on a desktop (<see cref="IDesktopBackend.RecordAttachmentAsync"/>): how a held spawn that
     /// continued on the new server is kept in place when the page that asked for it is gone — the next restore renders it.
@@ -125,6 +128,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
         register("process:spawn", HandleProcessSpawnAsync);
+        register("process:allow-remote-compile", HandleAllowRemoteCompileAsync);
         register("process:input", HandleProcessInputAsync);
         register("process:take-unread", HandleTakeUnreadAsync);
         register("process:run-command", HandleRunCommandAsync);
@@ -359,6 +363,16 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (payload.TryGetProperty("autoContinue", out var autoContinue) && autoContinue.ValueKind == JsonValueKind.False)
             rpcParams["autoContinue"] = false;
 
+        // A PowerShell remoting session's terminal runs on its computer, whoever asks: a typed line, a new tile, a restart. What
+        // only means something on this one is left out: a neighbour's folder (it starts where the session is) and the launch kind.
+        // A program without a terminal (a /claude chat) has no place there: the session refuses it in its own words.
+        if (RemoteComputerOf(sessionManagerId) is { } computer && rpcParams.GetValueOrDefault("usePty") is not false)
+        {
+            rpcParams["remote"] = new Dictionary<string, object?> { ["mayCompile"] = Compile.Has(computer.ComputerLabel) };
+            rpcParams.Remove("cwdOf");
+            rpcParams.Remove("launch");
+        }
+
         var placement = PlacementOf(payload);
         var continued = new DrainContinuation();
         var reply = await SpawnHoldingForDrainAsync(sessionManagerId, rpcParams, scope, ids.CorrelationId, command, placement, continued);
@@ -394,6 +408,34 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (continued.OnSessionManager is { } successor) spawned.TryAdd("sessionManagerId", successor);
         scope.ResultAs("process:spawned", spawned);
         if (continued.OnSessionManager is not null) await AnnounceContinuedAsync(continued, spawned, command, rpcParams, placement, ids.CorrelationId);
+    }
+
+    private PsRemoteTransportConfig? RemoteComputerOf(string? sessionManagerId) =>
+        _pipeline.RouteFor(sessionManagerId) is { IsKnown: true, Config: PsRemoteTransportConfig there } ? there : null;
+
+    /// <summary>
+    /// The user's yes to the question a refused spawn asked (<see cref="BridgeRefusals.RemoteCompileCode"/>), for the computer of that
+    /// session. The window then asks for the terminal again.
+    /// </summary>
+    private async Task HandleAllowRemoteCompileAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var scope = ReplyScope.ForMethod(_sender, "process:allow-remote-compile", ids);
+        if (RemoteComputerOf(SessionManagerIdOf(ids)) is not { } computer)
+        {
+            scope.Error("This tab is not connected to the other computer any more. Connect it and try again.");
+            return;
+        }
+        try
+        {
+            await Compile.AllowAsync(computer.ComputerLabel);
+            scope.Result();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            DiagnosticLog.Log($"[ProcessHandler] could not save the answer for a remote computer: {ex.GetType().Name}");
+            scope.Error("Your answer could not be saved, so nothing was started. Is the disk full?");
+        }
     }
 
     /// <summary>What a held spawn's Continue found: the session manager on the new server it started under.</summary>

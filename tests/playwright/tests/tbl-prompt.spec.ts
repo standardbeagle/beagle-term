@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: runs bctl.exe there
 /**
  * `… | tbl` at a PowerShell prompt of the user's own (docs/features/tbl.md), end to end: the terminal BeagleTerm starts has
  * the command, the table opens beside it, and with -PassThru the ticked rows' own objects go back down the pipeline.

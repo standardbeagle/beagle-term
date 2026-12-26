@@ -175,10 +175,13 @@ again is shut again.
 
 A page that only calls `focus()` or `select()` is as a rule not shut at all, and costs the user no key: once they have pressed in it,
 such a call does nothing while they are elsewhere in the window, except in the half second after a press in the page. Unless they had just pressed in it, it does nothing either in the half second after they left the page or the
-whole app, so a page that closes a menu at that moment does not get its focus back to the button. What follows is
-for a page that gets the focus all the same, by such a late call or in another way (a modal dialog takes it when it opens).
+whole app, so a page that closes a menu at that moment does not get its focus back to the button. The same holds for calls that move the
+focus besides doing something else: while the user is elsewhere, a dialog or a menu (`popover`) opens and closes, a label or a menu's button
+takes the page's own `click()`, and `reportValidity()` gives its answer, all without moving the focus. `reportValidity()` then shows no
+message at the field. A dialog or a menu that opened that way gets the focus when the user goes into the page, unless they do so by a press, which chooses its own place. What follows is for a page that gets the focus all the same, by such a late call or in another way (a frame inside it
+takes it, an address that ends in `#field`, or a dialog that closes and was opened from a drawing (SVG)).
 
-Until the window has acted, the page's document lets no key through, so a key pressed in that time is dropped. It is an instant as a
+Until the window has acted, the page's document lets no key through, so a key pressed in that time is dropped, and a line at the page says that one was lost. It is an instant as a
 rule, up to 100 ms while the pointer is over an open page, and up to 250 ms when the browser tells the window nothing (`LOOK_EVERY_MS`).
 Two things it does not cover: a frame inside the page can hear such a key, and text composed with an input method (IME) cannot be
 held back. The window cannot tell a press in a frame inside the page from that frame's own doing, so a press there can shut the page,
@@ -452,16 +455,34 @@ The window shows "not saved" for it rather than losing it silently.
   `one-panel`). Questions, interviews, cards and pages of every terminal and host are one list, the chosen one is
   below it, and there is one way to answer. A question that arrives opens the panel by itself and does nothing else:
   the keyboard stays where it is, and an item that is open stays on screen. × closes it in one press and answers
-  nothing; a tab on the window's edge then says how many wait. Pop out puts the same panel over the window, to be
+  nothing; the count in the status bar says how many wait, and a press on it (or on ≡ beside it) opens the panel. Pop out puts the same panel over the window, to be
   moved and resized by pointer, touch or arrow keys; it remembers its place and always fits inside the window
   (`utils/floating-rect.ts`). A surface posted with `placement: "overlay"` is shown in the panel too.
+
+  **Snooze** puts any item off: an hour, this evening, tomorrow morning or a picked time, on the reader's own clock
+  (`utils/snooze-choices.ts`, `posts/SnoozeControl.svelte`, the same control on the phone). It leaves Needs you and every
+  count on every device, stands under "Snoozed" in the Inbox (window and phone) with the time it comes back, and can be
+  woken there. The daemon keeps the time with the post (`post.snooze {ids, until}`, `Post.SnoozedUntil`) and brings it
+  back as new, also when the time passed while no daemon ran. A correction by its sender does not wake it; answering,
+  dismissing, withdrawing and "Mark read" end it. A wait on it goes on, and says `snoozedUntil` each time it is asked
+  again. Model [`snoozed-comes-back`](../states/snoozed-comes-back.md).
+
+  **What only the user can do at a place outside BeagleTerm**, while others wait for it (a release to approve on GitHub, a
+  sign-in, a permission), stands above everything until it is done: one line of the window's Action bar, and under the
+  phone's header (`posts/ErrandBar.svelte`). It says what waits and since when, with one button to the place; several are
+  one line with their count, which opens the list. It is an ordinary post with an address (`bctl notice post --errand URL
+  [--until TIME]`, `Post.Errand`), counted once under Needs you. Reading, "Mark all read", dismissing and the end of its
+  terminal leave it (`PostStore.ErrandWaits`); only Snooze takes it off for a while. The daemon reads once a minute how a
+  GitHub run stands, with the user's own `gh`, and takes the line down when its approval was given (a run with several takes one post for each); it never approves
+  anything. Where it cannot tell, the line has "It's done". The agent hears how it ended, by its wait or as a message. One that failed or whose time is up says so until it is
+  dismissed. Model [`errand-stands`](../states/errand-stands.md).
 
   An interview is never drawn in a pane. The strip (terminal pane and /claude chat), the process's dock card and the
   Inbox carry a button (`InterviewChip`: "Questions · round 2 · 3 to answer" in the needs-you accent, "Sent — waiting
   for the agent", "the agent is working", "summary to confirm"), and each opens it in the panel with the keyboard;
   closing gives the keyboard back to the button. Drafts stay. On a host from before posts the surface itself is the
-  item (`SurfaceCard bare`), with its own Dismiss (`surface:dismiss`); it opens no panel by itself, and the edge tab
-  counts it. An answer that only stands because it was recommended is counted as "recommended answer chosen", not
+  item (`SurfaceCard bare`), with its own Dismiss (`surface:dismiss`); it opens no panel by itself, and the status
+  bar counts it. An answer that only stands because it was recommended is counted as "recommended answer chosen", not
   as answered; Send works either way.
   An option `preview` is the one piece of agent HTML it draws: in a frame sandboxed without
   `allow-scripts` and a CSP allowing inline style and `data:` images only — never a shadow root in

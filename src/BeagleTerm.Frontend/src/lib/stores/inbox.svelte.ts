@@ -8,7 +8,7 @@
  * you and Ctrl+Alt+J all go by it, as the bar and the planning pages do. That list is made from what is `seen` here, never from
  * what is shown.
  *
- * Nothing is snoozed yet (2b). To review holds interruptions, notices and ended agent turns
+ * What the user snoozed is not in it (`posts.snoozed`). To review holds interruptions, notices and ended agent turns
  * (`turn-outcomes.svelte.ts`), which opening settles.
  */
 import { clearedAsks } from './cleared-asks.svelte';
@@ -41,7 +41,7 @@ import { notices } from './posts.svelte';
 import { needsYou } from './needs-you.svelte';
 import { inboxNeeds } from '$lib/utils/inbox-needs';
 import { processRef } from '$lib/utils/needs-you';
-import { asksUser, postSection, waitedForAs } from './post-model';
+import { asksUser, errandWaits, postSection, waitedForAs } from './post-model';
 import { surfaceRoute } from '$lib/utils/post-open';
 import { waitKey } from '$lib/utils/needs-you-list';
 import { reviewPlaceName } from '$lib/utils/review-list';
@@ -224,6 +224,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
       projectName: n.projectName,
       kind: n.kind,
       asks: asksUser(n),
+      stands: errandWaits(n),
       section: postSection(n),
       severity: n.severity,
       title: n.title ?? (n.body && withLocalTimes(n.body))?.replace(/\s+/g, ' ').trim().slice(0, 80) ?? (n.hasHtml ? 'Page' : 'Notice'),

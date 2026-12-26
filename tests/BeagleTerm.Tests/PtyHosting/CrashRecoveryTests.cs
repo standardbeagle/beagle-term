@@ -1031,6 +1031,43 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         }
     }
 
+    /// <summary>A look beside the start's own tries finds the same terminals nobody holds yet, and adopts them a second time.</summary>
+    [SkippableFact]
+    public async Task HoldersThatCanNotBeLookedUp_AreLookedForAgain_OnlyOnceTheStartIsOver()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
+        {
+            var (processId, _, _) = await StartTickingTerminalAsync(first);
+            await first.WriteCrashNotesAsync();
+            await CrashAsync(first);
+
+            var (hostAsked, lookedMeanwhile) = (0, 0);
+            PtyHostRouting.SilentForTests = () => Interlocked.Increment(ref hostAsked) <= 3;
+            next = Daemon.CreateSuccessorForTests(first);
+            next.HostScanDelay = TimeSpan.FromMilliseconds(1);
+            next.RemoteHolders = () =>
+            {
+                if (Volatile.Read(ref hostAsked) > 3) return []; // it answers now: the start is over soon
+                Interlocked.Increment(ref lookedMeanwhile);
+                throw new IOException("busy");
+            };
+            await StartAsync(next).WaitAsync(TestTimeouts.Hang);
+            Assert.True(hostAsked > 3);
+            Assert.Contains(next.ProcessHandlerForTests.LiveProcesses(), p => p.Id == processId);
+            Assert.Equal(1, Volatile.Read(ref lookedMeanwhile));
+        }
+        finally
+        {
+            PtyHostRouting.SilentForTests = null;
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+    }
+
     /// <summary>The timer's pass may be under way when notes are asked for: the call returns once its own are written, not at once.</summary>
     [SkippableFact]
     public async Task NotesAskedForDuringAPass_AreWrittenWhenTheCallReturns()

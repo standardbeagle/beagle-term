@@ -71,8 +71,14 @@ internal sealed record HandoverManifest
     /// <summary>An adopter's <c>hello</c> lists this when it adopts <see cref="Pipes"/>.</summary>
     internal const string FeaturePipes = "pipes";
 
+    /// <summary>
+    /// An adopter's <c>hello</c> lists this when it keeps a PowerShell session on another computer as what it is. An older one
+    /// makes a session of this computer of it, so it is handed none.
+    /// </summary>
+    internal const string FeatureRemoteManagers = "remote-managers";
+
     /// <summary>What this build reads beyond its formats, offered in its <c>hello</c>.</summary>
-    internal static readonly string[] ReadableFeatures = [FeaturePipes];
+    internal static readonly string[] ReadableFeatures = [FeaturePipes, FeatureRemoteManagers];
 
     /// <summary>How many descriptors follow the manifest, in the order the entries index them.</summary>
     public int FdCount { get; init; }

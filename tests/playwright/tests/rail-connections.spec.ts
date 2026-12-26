@@ -384,7 +384,7 @@ test.describe('Hosts on the rail: disconnect and reconnect', () => {
 
       // Kept, marked, not attachable, Reconnect offered.
       await expect(group).toHaveAttribute('data-stale', 'true', { timeout: 30_000 });
-      await expect(group.locator('[data-testid="not-open-host-note"]')).toHaveText(/· last seen \d\d:\d\d/);
+      await expect(group.locator('[data-testid="not-open-host-note"]')).toHaveText(/· last seen \d{1,2}:\d\d/);
       await expect(item).toBeVisible();
       await expect(item.getByRole('button').first()).toBeDisabled();
       const reconnect = group.locator('[data-act="reconnect"]');

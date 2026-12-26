@@ -42,6 +42,10 @@
   import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
   import GivenNote from './GivenNote.svelte';
   import PanelActs from './PanelActs.svelte';
+  import SnoozeControl from './SnoozeControl.svelte';
+  import ErrandActs from './ErrandActs.svelte';
+  import { openPage } from '$lib/stores/browser-open';
+  import { errandWaits } from '$lib/stores/post-model';
   import { saysTitle } from '$lib/components/surfaces/page-heading';
   import { given } from '$lib/stores/given.svelte';
   import { HOLD_MS } from '$lib/utils/question-hold.svelte';
@@ -64,9 +68,11 @@
      * does this, as the holder's own header button does. Without it Mark read only marks read, and only while unread.
      */
     onMarkRead?: () => void;
+    /** Called as the user puts it off: the holder moves on. */
+    onSnoozed?: () => void;
   }
 
-  let { post, live = true, overlays, onError: tell, onDismissed = () => {}, showDismiss = true, onMarkRead }: Props = $props();
+  let { post, live = true, overlays, onError: tell, onDismissed = () => {}, showDismiss = true, onMarkRead, onSnoozed = () => {} }: Props = $props();
 
   /** What a press could not do, said here when whoever shows the card does not say it (the carousel). */
   let refusal = $state<string | null>(null);
@@ -211,6 +217,11 @@
     const refused = await posts.dismiss([post]);
     onError(refused);
     if (!refused) onDismissed();
+  }
+
+  function snooze(until: number | null) {
+    void posts.snooze([post], until).then(onError);
+    if (until !== null) onSnoozed();
   }
 
 </script>
@@ -364,14 +375,20 @@
           onclick={(e) => void pressAction(e.currentTarget, a.id, a.effect)}
         >{pressingId === a.id ? 'Sending…' : a.label}</button>
       {/each}
-      {#if open && onMarkRead && !putsQuestion(post)}
+      {#if open && post.errand}
+        <ErrandActs errand={post.errand} open={(url) => openPage({ url, sessionManagerId: post.sessionManagerId })} done={() => posts.errandDone(post)} onerror={onError} />
+      {/if}
+      {#if open && onMarkRead && !putsQuestion(post) && !errandWaits(post)}
         <button type="button" class="link" data-testid="post-mark-read" title="Mark read and go to the next message"
           onclick={() => onMarkRead()}>Mark read</button>
-      {:else if open && !post.cleared}
+      {:else if open && !errandWaits(post) && (!post.cleared || post.snoozedUntil)}
         <button type="button" class="link" data-testid="post-mark-read" onclick={() => void posts.clear([post]).then(onError)}>Mark read</button>
       {/if}
-      {#if open && showDismiss}
+      {#if open && showDismiss && !errandWaits(post)}
         <button type="button" class="link" onclick={() => void dismiss()}>Dismiss</button>
+      {/if}
+      {#if open && (post.snoozable || post.snoozedUntil)}
+        <SnoozeControl until={post.snoozedUntil} {snooze} />
       {/if}
     </PanelActs>
   {/if}

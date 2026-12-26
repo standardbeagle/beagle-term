@@ -62,12 +62,24 @@ internal sealed partial class PostRpcHandler
         var answer = new UserAnswer(post.Id, request.GetStringParam("actionId"), request.GetParam("values"), choices, request.GetStringParam("text"), SeenOf(request),
             Partial: request.GetParam("partial") is { ValueKind: JsonValueKind.True }, Round: p => AnswerRound?.Invoke(p, request),
             Id: DeliveryStore.IsItemId(given) ? given : null);
-        await AnswerAsync(client, request, answer, ct);
+        await AnswerAsync(client, request, answer, post, ct);
     }
 
-    private async Task AnswerAsync(ServerClient client, JsonRpcRequest request, UserAnswer answer, CancellationToken ct)
+    /// <summary>What a window sends for a terminal that may still be taken over waits here. The daemon shares it with <c>msg.send</c>.</summary>
+    internal TakeOverHold Hold { get; set; } = new();
+
+    /// <param name="read">The post as the request found it.</param>
+    private async Task AnswerAsync(ServerClient client, JsonRpcRequest request, UserAnswer answer, Post read, CancellationToken ct)
     {
-        var result = await AnswerAsync(answer, ct);
+        // Outside the lock on answers: one that is held keeps nobody else's waiting. An answer that comes twice is given once by itself.
+        var result = await Hold.TryAsync(client, null,
+            held => AnswerAsync(answer with
+            {
+                Starting = !Store.Settled(),
+                Seen = answer.Seen ?? (held && read.Round is null ? read.UpdatedAt : null),
+                HeldRound = held && read.Round is not null ? read : null,
+            }, ct),
+            r => r.Reason is StillStarting, ct);
         if (result.Via is null)
         {
             if (result.Data is null) await BadAsync(client, request, result.Message!, ct);
@@ -84,9 +96,10 @@ internal sealed partial class PostRpcHandler
     /// <param name="Id">The answer's own id, the same however often and by whichever way it comes: it is given once.</param>
     /// <param name="Origin">The host that saved it; <see cref="Live"/> for one from a window.</param>
     /// <param name="Starting">This daemon may not have every terminal yet: one that is not here is not "ended".</param>
+    /// <param name="HeldRound">The round as it was when an answer to it that was held came in: another one asked in its place is not answered.</param>
     internal sealed record UserAnswer(string PostId, string? ActionId, JsonElement? Values, IReadOnlyList<string> Choices, string? Text, DateTime? Seen,
         bool Partial = false, Func<Post, (Post? Recorded, string? Error, string? Reason)?>? Round = null, string? Id = null, string Origin = Live, long Seq = 0,
-        bool Starting = false);
+        bool Starting = false, Post? HeldRound = null);
 
     /// <param name="Via">How it was given; null when it was not, and then <paramref name="Message"/> says why.</param>
     /// <param name="Data">With a refusal, its reason for the client; null when the answer did not fit the question.</param>
@@ -159,6 +172,7 @@ internal sealed partial class PostRpcHandler
             return (new(null, null, "Values are too large", new { reason = "too-large", maxBytes = Surfaces.SurfaceStore.MaxValuesBytes }, "too-large"), false);
         if (Store.Get(a.PostId) is not { } post) return (No("not-found", "No such notice"), false);
         if (Closed(post, a.Seen) is { } closed) return (new(null, null, closed.Message, closed.Data, closed.Reason), false);
+        if (a.HeldRound is { } heldRound && !post.StillAsks(heldRound)) return (No(Superseded, SupersededMessage), false);
         AnswerResult PosterGone() => NobodyHears(post, a.Starting);
         if (!a.Starting) KeepIfEnded(post);
         // Not heard by whoever posted it when this read it: it may be the resumed agent's since.

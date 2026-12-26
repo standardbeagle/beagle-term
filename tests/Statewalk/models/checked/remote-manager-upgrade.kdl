@@ -1,0 +1,151 @@
+// A PowerShell session on another computer that has a terminal there, over an update or a crash of the session server.
+//
+// The terminal lives in a program of its own (remote-terminal-holder.kdl), so it runs on. The session itself ends with its
+// server: the next one knows the address, and not the password. Until somebody has signed in again the session waits: its
+// terminals are listed, used and closed as before, and a command typed in it is refused with the reason.
+//
+// Safety: a command for the other computer never runs on this one (`never-runs-here`), a terminal that runs always has the
+// session it belongs to, so it is listed and can be closed (`a-terminal-has-its-session`), and a session is connected only
+// with the sign-in given to this server for it (`signed-in-for-it`). An older version would make a local session of it, so it
+// is not handed one.
+//
+// Not modelled: a connection that drops while the server runs (psremote-recovery.kdl); which PowerShell session on the other
+// computer is picked up (psremote-session-record.kdl). A connection that signs in as the Windows user has nothing to give:
+// there "gives" is the window that connects.
+// Checked only: an older server and a holder of terminals need two servers side by side. RemoteTerminalUpgradeTests drives the cases.
+model "remote-manager-upgrade"
+fixture "a-remote-session-with-a-terminal"
+
+actor "user" role="user"
+actor "server" role="server"
+
+machine "Next" {
+    state "None" initial=#true terminal=#true observe="one server runs"
+    state "Able" observe="a new server has started, and says that it can take over a session on another computer"
+    state "Older" observe="a server of an older version has started, and does not say so"
+    instance "n"
+
+    action "startAble" environment=#true description="an update" {
+        move from="None" to="Able"
+        roles "server"
+    }
+    action "startOlder" environment=#true description="the version before is put back" {
+        move from="None" to="Older"
+        roles "server"
+    }
+    action "refuse" description="the running server keeps everything, and says why" {
+        move from="Older" to="None"
+        roles "server"
+    }
+    action "serve" description="the new server takes over, and the old one ends" {
+        move from="Able" to="None"
+        roles "server"
+        effect machine="Session" from="Connected" to="Waiting"
+        effect machine="SignIn" from="Used" to="None"
+        effect machine="SignIn" from="Given" to="None"
+    }
+}
+
+machine "Session" {
+    state "Connected" initial=#true terminal=#true observe="commands run on the other computer"
+    state "Waiting" terminal=#true observe="known, with its terminals, and not connected"
+    state "Local" terminal=#true observe="a session of this computer has its place"
+    state "Gone" terminal=#true observe="the user closed it"
+    instance "s"
+
+    action "crash" environment=#true description="the server is gone, and the next one reads the notes it left" {
+        move from="Connected" to="Waiting"
+        roles "server"
+        requires "n is None"
+        effect machine="SignIn" from="Used" to="None"
+        effect machine="SignIn" from="Given" to="None"
+    }
+    action "connect" description="the window connects it with what the user gave" {
+        move from="Waiting" to="Connected"
+        roles "server"
+        requires "p is Given"
+        effect machine="SignIn" from="Given" to="Used"
+    }
+    action "close" description="the user closes the tab, connected or not" {
+        move from="Connected" to="Gone"
+        move from="Waiting" to="Gone"
+        roles "user"
+        effect machine="Terminal" from="Running" to="Ended"
+    }
+}
+
+machine "SignIn" {
+    state "None" terminal=#true observe="this server has none for the connection"
+    state "Given" terminal=#true observe="the user gave one, and it has not been tried"
+    state "Used" initial=#true terminal=#true observe="the session was opened with it"
+    instance "p"
+
+    action "gives" description="the window asks, and the user answers" {
+        move from="None" to="Given"
+        roles "user"
+        requires "s is Waiting"
+    }
+    action "refused" environment=#true description="the other computer refuses it, or does not answer: the window may ask again" {
+        move from="Given" to="None"
+        roles "server"
+    }
+}
+
+machine "Terminal" {
+    state "Running" initial=#true terminal=#true observe="its program runs on the other computer"
+    state "Ended" terminal=#true observe="it was closed, or its program ended"
+    instance "t"
+
+    action "exit" environment=#true description="its program ends" {
+        move from="Running" to="Ended"
+        roles "user"
+    }
+}
+
+machine "Command" {
+    state "Idle" initial=#true terminal=#true observe="none was typed"
+    state "Refused" terminal=#true observe="it ran nowhere, and the reason is shown"
+    state "RanThere" terminal=#true observe="it ran on the other computer"
+    state "RanHere" terminal=#true observe="it ran on this computer"
+    instance "c"
+
+    action "there" description="typed while the session is connected" {
+        move from="Idle" to="RanThere"
+        roles "user"
+        requires "s is Connected"
+    }
+    action "refuse" description="typed while it waits" {
+        move from="Idle" to="Refused"
+        roles "user"
+        requires "s is Waiting"
+    }
+    action "here" description="typed in what has become a session of this computer" {
+        move from="Idle" to="RanHere"
+        roles "user"
+        requires "s is Local"
+    }
+    action "read" description="the user has read the answer" {
+        move from="Refused" to="Idle"
+        move from="RanThere" to="Idle"
+        roles "user"
+    }
+}
+
+invariant "never-runs-here" "not (c is RanHere)"
+invariant "a-terminal-has-its-session" "t is Running => not (s is Gone)"
+invariant "signed-in-for-it" "s is Connected => p is Used"
+
+variant "rebuilt-as-local" expect="never-runs-here" description="the next server makes a session of its own computer, as it did for every other kind" {
+    remove "Next.serve" "effect" machine="Session" from="Connected"
+    add "Next.serve" {
+        effect machine="Session" from="Connected" to="Local"
+    }
+}
+
+variant "closed-without-its-terminals" expect="a-terminal-has-its-session" description="closing a session that waits forgets it, and leaves what runs in it" {
+    remove "Session.close" "effect" machine="Terminal" from="Running"
+}
+
+variant "connects-by-itself" expect="signed-in-for-it" description="the next server connects without asking, as whoever runs it" {
+    remove "Session.connect" "requires" from="p is Given"
+}

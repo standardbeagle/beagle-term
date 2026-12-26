@@ -510,7 +510,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             // Local analog of the workspace reconcile: after the GUI bridge reconnects to a
             // restarted backend, ends the processes the daemon proves exited and reports the ones
             // a daemon restart took as an interruption (SessionReconciler).
-            new SessionReconcileHandler(_dispatcher.Sender, _services.LocalBridgeManager),
+            new SessionReconcileHandler(_dispatcher.Sender, _services.LocalBridgeManager, _sessionTransportRegistry),
 
             new ModuleMessageHandler(_dispatcher.Sender, runtimeResolver),
 

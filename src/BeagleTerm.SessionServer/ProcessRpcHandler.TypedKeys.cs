@@ -25,6 +25,14 @@ internal sealed partial class ProcessRpcHandler
         /// <summary>The request has its answer: nothing is written.</summary>
         public bool Answered { get; init; }
 
+        /// <summary>The only place it may be typed into, for a key that waited.</summary>
+        public string? Meant { get; init; }
+
+        /// <summary>It is not typed, and is the next one still.</summary>
+        public Task RefuseAsync(ServerClient client, JsonRpcRequest request, ManagedProcess managed, string code, CancellationToken ct) =>
+            client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "Not typed",
+                new { processId = managed.Id, code, reason = code, typed = new { run = name.Run, through = turn?.Through ?? 0 } }, ct);
+
         /// <summary>
         /// A key that was written is spent, one that may have been too, and so is a signal key a stopped program is never given.
         /// Any other refusal leaves it the next one.
@@ -80,20 +88,21 @@ internal sealed partial class ProcessRpcHandler
                     new { reason = SessionServer.UpgradingReason }, ct);
                 return AnsweredTurn;
             }
+            var meant = typed.TryGetProperty("place", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
             var code = turn.Verdict switch
             {
                 TypedVerdict.Gap => InputRefusalCodes.TypedGap,
                 TypedVerdict.Closed => InputRefusalCodes.TypedClosed,
                 TypedVerdict.Unknown => InputRefusalCodes.TypedUnknown,
                 TypedVerdict.Taken when turn.Uncertain => InputRefusalCodes.DeliveryUncertain,
-                TypedVerdict.Write when typed.TryGetProperty("place", out var p) && p.ValueKind == JsonValueKind.String
-                    && (p.GetString()!.Length > MaxPlaceLength || !managed.IsStillAt(p.GetString()!, typist)) => InputRefusalCodes.TypedElsewhere,
+                // Asked once more right before the write (ManagedProcess.WriteInput).
+                TypedVerdict.Write when meant is not null && (meant.Length > MaxPlaceLength || !managed.IsStillAt(meant, typist)) =>
+                    InputRefusalCodes.TypedElsewhere,
                 _ => null,
             };
             if (code is not null)
             {
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "Not typed",
-                    new { processId = managed.Id, code, reason = code, typed = new { run, through = turn.Through } }, ct);
+                await new TypedTurn(turn, name).RefuseAsync(client, request, managed, code, ct);
                 return AnsweredTurn;
             }
             if (turn.Verdict == TypedVerdict.Taken)
@@ -111,7 +120,7 @@ internal sealed partial class ProcessRpcHandler
             var bytes = BytesOf(request.GetStringParam("data"));
             managed.BeforeTypedKey(name, bytes);
             kept = true;
-            return new TypedTurn(turn, name, managed);
+            return new TypedTurn(turn, name, managed) { Meant = meant };
         }
         finally { if (!kept) turn.Dispose(); }
     }

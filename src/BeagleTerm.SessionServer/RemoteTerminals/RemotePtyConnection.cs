@@ -81,6 +81,7 @@ internal sealed class RemotePtyConnection : IPtyConnection, ITerminalWithState
                     ["link"] = _lostBecause is not null ? "lost" : link.SilentSince is null ? "up" : "silent",
                     ["silentSince"] = _lostBecause is null ? link.SilentSince : null,
                     ["silentBecause"] = _lostBecause is null ? link.Because : null,
+                    ["signInRefused"] = _lostBecause is null && link.SignInRefused,
                     ["reason"] = _lostBecause,
                     ["missing"] = _missing,
                 };

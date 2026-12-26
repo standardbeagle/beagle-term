@@ -20,7 +20,7 @@ namespace BeagleTerm.SessionServer;
 /// runspace's Env: drive, the environment panel, native commands run in the runspace and the
 /// processes spawned for this session all read and write that one per-session store instead.
 /// </summary>
-internal sealed class SessionManagerInstance : IDisposable
+internal sealed partial class SessionManagerInstance : IDisposable
 {
     // Not readonly for one reason: a psremote session whose link broke past reconnecting gets a
     // NEW remote runspace (PsRemoteChannel.RecoverAsync), swapped in under the exec gate.
@@ -472,12 +472,104 @@ internal sealed class SessionManagerInstance : IDisposable
 
     /// <summary>The user, or a window that connects, wants the remote link: a try at once if it is down.</summary>
     internal PsRemote.RemoteLinkReport RetryRemoteNow() =>
-        _recovery is null ? new("connected") : IsStopping ? new("failed", StoppingMessage) : _recovery.TryNow();
+        _recovery is null ? new("connected") : IsStopping ? new("failed", StoppingMessage)
+            : WaitingFor is { } host ? new("failed", WaitingMessage(host)) : _recovery.TryNow();
+
+    /// <summary>
+    /// The host of a remote session that an earlier server had open and nobody has signed in to since
+    /// (<see cref="PsRemote.PsRemoteChannel.IsWaiting"/>), else null. Its terminals are used and closed as before; a command
+    /// is refused. Only <c>sm.connect</c> connects it, because only that carries the sign-in.
+    /// </summary>
+    internal string? WaitingFor => _remote is { IsWaiting: true } ? _remote.Config.HostLabel : null;
+
+    internal static string WaitingMessage(string host) =>
+        $"BeagleTerm was updated or restarted and has not signed in to {host} again. Nothing was run. Connect the session again to run commands there.";
+
+    /// <summary>
+    /// Connects a session that waits (<see cref="WaitingFor"/>), under the exec gate. The caller holds the session key's lock.
+    /// Throws <see cref="BeagleTerm.PowerShell.Remoting.PsRemoteException"/> when the host is not reached or refuses; the session then waits on.
+    /// </summary>
+    internal async Task ConnectWaitingAsync(System.Management.Automation.PSCredential? credential, Guid? reattachTo, CancellationToken ct)
+    {
+        var channel = _remote ?? throw new InvalidOperationException("Not a remote session");
+        using var givenUp = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lock (_connectingLock)
+        {
+            if (_stopsWaiting > 0) throw new InvalidOperationException(StoppingMessage);
+            _connecting = givenUp;
+        }
+        try { await ConnectWaitingAsync(channel, credential, reattachTo, givenUp.Token); }
+        catch (Exception) when (givenUp.IsCancellationRequested && !ct.IsCancellationRequested) { throw new InvalidOperationException(StoppingMessage); }
+        finally { lock (_connectingLock) _connecting = null; }
+    }
+
+    private readonly object _connectingLock = new();
+    private CancellationTokenSource? _connecting;
+    private int _stopsWaiting;
+
+    /// <summary>
+    /// For a stop that is about to wait for the session key's lock, which <see cref="ConnectWaitingAsync(System.Management.Automation.PSCredential?, Guid?, CancellationToken)"/>
+    /// holds for as long as the host takes to answer: the connect is given up, and none begins until this is disposed.
+    /// The session then waits on, whatever comes of the stop.
+    /// </summary>
+    internal IDisposable GiveUpConnecting()
+    {
+        CancellationTokenSource? connecting;
+        lock (_connectingLock) (_stopsWaiting, connecting) = (_stopsWaiting + 1, _connecting);
+        try { connecting?.Cancel(); }
+        catch (ObjectDisposedException) { } // it has just ended
+        return new StopWaits(this);
+    }
+
+    private sealed class StopWaits(SessionManagerInstance sm) : IDisposable
+    {
+        private int _over;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _over, 1) == 0) lock (sm._connectingLock) sm._stopsWaiting--;
+        }
+    }
+
+    private async Task ConnectWaitingAsync(PsRemote.PsRemoteChannel channel, System.Management.Automation.PSCredential? credential,
+        Guid? reattachTo, CancellationToken ct)
+    {
+        PsRemote.PsRemoteRecovery outcome;
+        await _execGate.WaitAsync(ct);
+        try
+        {
+            if (IsStopping) throw new InvalidOperationException(StoppingMessage);
+            outcome = await channel.ConnectAsync(credential, reattachTo, ct);
+            _host = channel.Host;
+            _helpReader = null;
+            _psVersion = channel.Endpoint.PsVersion;
+            ShellConfig = new ShellConfig { LoginShell = "pwsh", ShellVersion = _psVersion };
+            // Under the gate, which a stop takes too: nothing is recorded after a stop forgot it.
+            if (channel.CanReattach && !IsStopping) RemoteSessionReplaced?.Invoke(channel.InstanceId);
+            RefreshCwd();
+        }
+        finally { _execGate.Release(); }
+        _console.AppendSystem(new
+        {
+            @event = "psremote-" + outcome.ToString().ToLowerInvariant(),
+            host = channel.Config.HostLabel,
+            reason = DescribeRecovery(outcome, channel),
+        });
+        if (outcome == PsRemote.PsRemoteRecovery.Reopened) KeepRemoteLoss(DescribeRecovery(outcome, channel));
+        if (channel.TakeResumedCommand() is { } running) _ = DrainResumedCommandAsync(running);
+    }
+
+    /// <summary>Throws while the session waits: its commands belong to the other computer, and must run nowhere else.</summary>
+    private void RefuseWhileWaiting()
+    {
+        if (WaitingFor is { } host)
+            throw new BeagleTerm.PowerShell.Remoting.PsRemoteException(
+                BeagleTerm.PowerShell.Remoting.PsRemoteFailure.CredentialRequired, WaitingMessage(host));
+    }
 
     /// <summary><see cref="RetryRemoteNow"/>, for a window that only took the session over: nothing is said of a link that is up.</summary>
     internal void RetryRemoteIfDown()
     {
-        if (_remote is { LinkDown: true }) RetryRemoteNow();
+        if (_remote is { LinkDown: true, IsWaiting: false }) RetryRemoteNow();
     }
 
     /// <summary>
@@ -758,6 +850,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 $"Cannot execute PowerShell commands on a {ConnectionKind} session. " +
                 "Execution must be routed through the remote session bridge.");
         }
+        RefuseWhileWaiting();
         if (_remote is not null
             && BeagleTerm.PowerShell.Remoting.PsRemoteTerminalPolicy.RefusalFor(command, _remote.Config.HostLabel,
                 block: _remote.TerminalBlock) is { } refusal)
@@ -880,6 +973,7 @@ internal sealed class SessionManagerInstance : IDisposable
     {
         if (string.IsNullOrEmpty(path) || path == Cwd)
             return null;
+        if (WaitingFor is { } waitingFor) return WaitingMessage(waitingFor);
 
         if (_hosted is { } hosted)
         {
@@ -1051,6 +1145,8 @@ internal sealed class SessionManagerInstance : IDisposable
     /// </exception>
     private T WithRunspace<T>(Func<T> op, TimeSpan wait, CancellationToken ct = default)
     {
+        // Every reader handles a busy runspace, and one that waits to be connected has as little to say.
+        if (WaitingFor is not null) throw new RunspaceBusyException();
         if (!_execGate.Wait(wait, ct))
             throw new RunspaceBusyException();
         try { return op(); }
@@ -1203,6 +1299,7 @@ internal sealed class SessionManagerInstance : IDisposable
             throw new InvalidOperationException(
                 $"Cannot execute PowerShell commands on a {ConnectionKind} session.");
         }
+        RefuseWhileWaiting();
 
         if (_runspaceAbandoned) throw new InvalidOperationException(RunspaceAbandonedMessage);
         if (!await _execGate.WaitAsync(wait, cancellationToken).ConfigureAwait(false))
@@ -1229,9 +1326,7 @@ internal sealed class SessionManagerInstance : IDisposable
     /// and answering "busy" would leave it unroutable.
     /// </summary>
     public CommandAliasResolver.PtyRoutingDecision ResolveCommandForPty(string command, CancellationToken ct = default)
-        // A remote session has no terminal: every command runs in its runspace, and one that needs
-        // a terminal is refused there (ExecuteAsync) rather than started on THIS machine's PTY.
-        => _remote is not null ? new CommandAliasResolver.PtyRoutingDecision(false, null)
+        => _remote is { } remote ? RouteThere(remote, command)
             : _hosted is { } hosted ? hosted.ResolveCommandForPty(command, ct)
             : WithRunspace(() => CommandAliasResolver.ResolveForPty(command, _host.GetRunspace(), LaunchContextFor(null)),
             TimeSpan.FromSeconds(30), ct);
@@ -1264,6 +1359,8 @@ internal sealed class SessionManagerInstance : IDisposable
     /// </summary>
     public IReadOnlyList<string>? ResolveLaunch(string command, string? cwdOverride, CancellationToken ct = default)
     {
+        // This computer's variables, home and folders say nothing about a line for another one: the words stand as typed.
+        if (_remote is not null) return null;
         if (_hosted is { } hosted)
         {
             // The host falls back to word expansion alone when its runspace is busy, as below.
@@ -1762,7 +1859,7 @@ internal sealed class SessionManagerInstance : IDisposable
         bool continueChat = false)
     {
         // A terminal for a remote session would start on THIS computer: refuse, naming the way to
-        // run it on the host (PsRemoteTerminalPolicy).
+        // run it on the host (PsRemoteTerminalPolicy). One on the host is StartRemoteTerminalAsync's, for a caller that asks for that.
         if (_remote is not null)
             throw new BeagleTerm.PowerShell.Remoting.PsRemoteException(
                 BeagleTerm.PowerShell.Remoting.PsRemoteFailure.Unsupported,

@@ -150,6 +150,7 @@ describe('a tapped notification focuses its row', () => {
     working: [],
     noStatus: [],
     idle: [],
+    snoozed: [],
     unreachable: []
   };
 

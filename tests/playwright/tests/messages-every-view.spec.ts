@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: runs bctl.exe there
 /**
  * Messages sent to a terminal show in every view until its agent reads them, and read notices leave the lists.
  *

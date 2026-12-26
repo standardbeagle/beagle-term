@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: sets up its programs another way there
 /**
  * A program launched from the bar says where it runs, and never starts unseen in the wrong place after a failed `cd`.
  *
@@ -125,7 +125,8 @@ test.describe('launching a program right after a failed cd', () => {
     expect(blockId, 'the launched terminal is in no block').toBeTruthy();
     const where = page.locator(`${ACTIVE} [data-execution-id="${blockId}"] [data-block-header]`).first().getByTestId('pty-where');
     await expect(where).toBeVisible({ timeout: 15_000 });
-    await expect(where).toContainText(/^in .*beagle-launch-/);
+    // A long folder name is shortened from its start.
+    await expect(where).toContainText(new RegExp(`^in .*${token}`));
     await expect(where).toHaveAttribute('data-path', new RegExp(`beagle-launch-${token}$`));
   });
 

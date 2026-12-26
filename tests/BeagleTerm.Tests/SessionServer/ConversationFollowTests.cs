@@ -298,6 +298,27 @@ public sealed partial class ConversationFollowTests : IDisposable
         Assert.Single(await HearAsync(rig, "new"));
     }
 
+    /// <summary>The terminal goes on waiting for its page, and hears when the user will look at it.</summary>
+    [Fact]
+    public async Task AWaitOnASnoozedPage_SaysUntilWhen()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "asker", "--session-id", Uuid);
+        Result(await rig.CallAsync(rig.Surfaces, P("asker"), "surface.post", new
+        {
+            id = "plan", kind = "markdown", title = "The plan", data = new { markdown = "Read it." },
+            actions = new[] { new { id = "ok", label = "OK", effect = new { type = "event" } } },
+        }));
+        async Task<JsonElement> WaitAsync() => Result(await rig.CallAsync(rig.Surfaces, P("asker"), "surface.waitEvent", new { surfaceId = "plan", waitMs = 100 }));
+        Assert.False((await WaitAsync()).TryGetProperty("snoozedUntil", out _));
+
+        var until = DateTime.UtcNow.AddHours(1);
+        Assert.Single(rig.Posts.Store.Snooze([rig.Posts.Store.List().Single(p => p.Title == "The plan").Id], until));
+        var waited = await WaitAsync();
+        Assert.Equal(until, waited.GetProperty("snoozedUntil").GetDateTime());
+        Assert.Equal(0, waited.GetProperty("events").GetArrayLength());
+    }
+
     [Fact]
     public async Task ANoticeOfAnEndedAgent_StopsTakingAReply_WhenTheAgentIsForgotten()
     {

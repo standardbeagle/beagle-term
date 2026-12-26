@@ -372,11 +372,12 @@ public sealed partial class SessionServer
         // What a crash left is brought in first: a successor is handed what this server holds and looks for nothing else.
         // Only then is the rebuild waited for (taking over the rest queues behind it). Otherwise a manager still to be
         // rebuilt is handed on as it was received (ManagersToHand): waiting held an upgrade, with no bound, behind work
-        // its successor does again.
-        if (!NothingLeft) await _handoverRebuild.WaitAsync(ct).ConfigureAwait(false);
+        // its successor does again. What a holder of remote terminals has is not waited for: the successor asks every holder itself.
+        if (!NothingLeftHere) await _handoverRebuild.WaitAsync(ct).ConfigureAwait(false);
         await RetryLeftAsync(ct).ConfigureAwait(false);
-        if (!NothingLeft) return new UpgradeOutcome(false, "preflight", "terminals from before a crash are still being reconnected");
-        if (Interlocked.Exchange(ref _upgrading, 1) == 1) return new UpgradeOutcome(false, "preflight", "an upgrade is already in progress");
+        if (!NothingLeftHere) return new UpgradeOutcome(false, "preflight", "terminals from before a crash are still being reconnected");
+        lock (_adoptLock)
+            if (Interlocked.Exchange(ref _upgrading, 1) == 1) return new UpgradeOutcome(false, "preflight", "an upgrade is already in progress");
         var decided = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // Not disposed: the end of this server may be cancelling it at that moment.
         var callOff = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -441,8 +442,9 @@ public sealed partial class SessionServer
     /// <summary>Why the terminals cannot be handed over, or null when they can.</summary>
     internal string? HandoverPreflight(IReadOnlyList<ManagedProcess> processes, IReadOnlyList<ManagedSession> sessions)
     {
+        // One on another computer is held by a program of its own, which the successor attaches to as to the PTY host.
         foreach (var p in processes)
-            if (_sessionManagers.TryGetValue(p.Model.SessionManagerId, out var sm) && sm.ConnectionKind == BeagleTerm.Sessions.ConnectionKind.PsRemote)
+            if (p.Connection is not HostPtyConnection { Client.IsClosed: false } && OfRemoteSession([p]))
                 return "a terminal belongs to a remote PowerShell session";
 
         var connections = processes.Select(p => (Kind: "terminal", p.Id, p.Connection))
@@ -472,6 +474,12 @@ public sealed partial class SessionServer
         static string Short(string id) => id[..Math.Min(8, id.Length)];
     }
 
+    /// <summary>Whether one of them runs in a PowerShell session on another computer, connected or waiting, rebuilt here or not yet.</summary>
+    private bool OfRemoteSession(IReadOnlyCollection<ManagedProcess> processes) =>
+        // The terminal itself says so too: its session may not have been handed to this server (ManagersToRebuild).
+        processes.Any(OnAnotherComputer) || ManagersToHand(processes.Select(p => p.Model.SessionManagerId).Distinct(StringComparer.Ordinal))
+            .Any(m => m.ConnectionKind == nameof(BeagleTerm.Sessions.ConnectionKind.PsRemote));
+
     /// <summary>
     /// Whether this handover goes by the PTY host (a manifest of host sessions over a pipe, any OS) rather
     /// than by descriptors (Linux): when every terminal is in a host, or off Linux, where nothing else can move.
@@ -487,11 +495,38 @@ public sealed partial class SessionServer
     private static bool CanHandOver(Porta.Pty.IPtyConnection connection) =>
         connection.SupportsCancellableRead && (connection is AdoptedPtyConnection || PortaDescriptor.Of(connection) is not null);
 
+    /// <summary>
+    /// Whether every holder of the remote terminals that move answers: asked while everything runs. Found out at the freeze, or by
+    /// the successor, a silent one would cost all other terminals a pause.
+    /// </summary>
+    private static async Task<bool> HoldersAnswerAsync(IReadOnlyList<ManagedProcess> processes, CancellationToken ct)
+    {
+        var answers = await Task.WhenAll(processes.Where(OnAnotherComputer).Select(p => ((HostPtyConnection)p.Connection).Client).Distinct()
+            .Select(AnswersAsync)).ConfigureAwait(false);
+        return answers.All(a => a);
+
+        async Task<bool> AnswersAsync(PtyHostClient holder)
+        {
+            try
+            {
+                await holder.ListAsync(ct).WaitAsync(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+                return true;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or TimeoutException or PtyHostRequestException or OperationCanceledException)
+            {
+                ServerLog.Log($"live-upgrade: a holder of remote terminals does not answer: {ex.GetType().Name}");
+                return false;
+            }
+        }
+    }
+
     private async Task<UpgradeOutcome> UpgradeCoreAsync(Func<string, int> startAdopter, CancellationToken ct)
     {
         var processes = _processHandler.HandoverCandidates();
         var sessions = _sessionHandler.HandoverCandidates();
         if (HandoverPreflight(processes, sessions) is { } why) return new UpgradeOutcome(false, StageOf(why), why);
+        if (!await HoldersAnswerAsync(processes, ct).ConfigureAwait(false))
+            return new UpgradeOutcome(false, "preflight", "the program that keeps the terminals on another computer does not answer");
 
         var hostWire = UsesHostWire(processes, sessions);
         var format = hostWire ? HandoverManifest.HostFormat : HandoverManifest.Format;
@@ -609,6 +644,8 @@ public sealed partial class SessionServer
             processes = _processHandler.HandoverCandidates();
             sessions = _sessionHandler.HandoverCandidates();
             if (HandoverPreflight(processes, sessions) is { } changed) return new UpgradeOutcome(false, StageOf(changed), changed);
+            if (!features.Contains(HandoverManifest.FeatureRemoteManagers) && (OfRemoteSession(processes) || !NothingLeft))
+                return new UpgradeOutcome(false, "format", "the new session server is an older version that cannot keep a PowerShell session on another computer");
             if (UsesHostWire(processes, sessions) != hostWire) return new UpgradeOutcome(false, "preflight", "the terminals changed while the new session server started");
 
             // Pipes processes in the PTY host go only to a successor that says it adopts them; otherwise they stay
@@ -697,6 +734,7 @@ public sealed partial class SessionServer
 
             // Before the successor reads the mailboxes: mail taken after that would be saved where nobody looks.
             _follow.Freeze();
+            _noticeHandler.Store.StopAlarm();
             _messageHandler.Mailboxes.Freeze();
 
             // ── The endpoint goes to the successor. The terminals stay ours until it serves. ──
@@ -886,6 +924,7 @@ public sealed partial class SessionServer
                     {
                         _messageHandler.Mailboxes.Thaw();
                         _follow.Thaw();
+                        _noticeHandler.Store.ResumeAlarm();
                         // A program that ends from here on ended by itself: its resume record goes.
                         if (_transcripts is { } records) records.DaemonStopping = false;
                     }
@@ -1114,7 +1153,7 @@ public sealed partial class SessionServer
             {
                 Id = handed.Id,
                 SessionManagerId = handed.SessionManagerId,
-                Pid = handed.Pid,
+                Pid = handed.Pid > 0 ? handed.Pid : null, // none here for a program on another computer
                 Kind = ProcessKind.Pty,
                 Command = handed.Command,
                 Args = handed.Args,
@@ -1218,7 +1257,8 @@ public sealed partial class SessionServer
         // Nothing is posted here: the donor posted what the upgrade cut off, if anything, before it handed over. An
         // upgrade that cut nothing off says nothing; the window's host tag shows it (LiveUpgradePolicy).
         var managers = ManagersToRebuild(manifest.Managers, byManager.ToDictionary(
-            e => e.Key, e => (IReadOnlyList<string?>)e.Value.Select(p => p.LaunchCwd).ToList(), StringComparer.Ordinal));
+            e => e.Key, e => (IReadOnlyList<string?>)e.Value.Select(p => p.LaunchCwd).ToList(), StringComparer.Ordinal),
+            byManager.Where(e => e.Value.Any(OnAnotherComputer)).Select(e => e.Key).ToHashSet(StringComparer.Ordinal));
         foreach (var m in managers)
         {
             _pendingManagers[m.Id] = m;
@@ -1301,20 +1341,30 @@ public sealed partial class SessionServer
     /// Such a manager is rebuilt under its id without a session key, in the first terminal's launch directory:
     /// <c>sm.reconcile</c> then knows it and lists its terminals, <c>sm.stop</c> finds them, and a window that names
     /// it (<c>sm.attach</c>) gets it back. Without it the id was unknown here while terminals ran under it.
+    /// None for an id in <paramref name="elsewhere"/>, whose terminals run on another computer: a session of this one would take
+    /// their commands. Those terminals are still listed, used and closed by their own id.
     /// </summary>
     internal static List<HandedManager> ManagersToRebuild(IReadOnlyList<HandedManager> handed,
-        IReadOnlyDictionary<string, IReadOnlyList<string?>> launchCwdsByManager)
+        IReadOnlyDictionary<string, IReadOnlyList<string?>> launchCwdsByManager, IReadOnlySet<string>? elsewhere = null)
     {
         var managers = new List<HandedManager>(handed);
         var known = new HashSet<string>(handed.Select(m => m.Id), StringComparer.Ordinal);
         foreach (var (id, cwds) in launchCwdsByManager.OrderBy(e => e.Key, StringComparer.Ordinal))
         {
             if (string.IsNullOrEmpty(id) || !known.Add(id)) continue;
+            if (elsewhere?.Contains(id) == true)
+            {
+                ServerLog.Log($"live-upgrade: the donor did not hand session manager {Short(id)}, whose terminals run on another computer; it is not rebuilt");
+                continue;
+            }
             managers.Add(new HandedManager(id, IndexKey: null, nameof(ConnectionKind.Local), ConnectionUri: null,
                 Cwd: cwds.FirstOrDefault(c => !string.IsNullOrEmpty(c))));
         }
         return managers;
     }
+
+    private static bool OnAnotherComputer(ManagedProcess p) =>
+        p.Connection is HostPtyConnection h && h.Client.Has(RemoteTerminals.RemoteTerminalSource.Feature);
 
     /// <summary>
     /// Rebuilds the session managers that owned the handed terminals — once the donor has exited (its

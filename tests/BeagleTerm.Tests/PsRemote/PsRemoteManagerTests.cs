@@ -3,7 +3,9 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.PowerShell.Remoting;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.SessionServer.PsRemote;
+using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
@@ -45,6 +47,7 @@ public sealed class PsRemoteManagerTests : IAsyncLifetime
             RemoteLedger = PsRemoteLedger.In(_dir),
             OpenRemote = (config, credential, name, id, ct) =>
                 PsRemoteChannel.OpenAsync(config, credential, name, id, _host.Dialer, ct),
+            RemoteDialer = _host.Dialer,
         };
 
     private Guid? Remembered => PsRemoteLedger.In(_dir).Lookup(s_indexKey);
@@ -278,6 +281,179 @@ public sealed class PsRemoteManagerTests : IAsyncLifetime
         Assert.Equal("failed", pressed.GetProperty("state").GetString());
         Assert.Contains("open the connection in a new tab", pressed.GetProperty("error").GetString());
         Assert.Equal(dials, _host.Dials);
+    }
+
+    // ---- the session after a live upgrade (tests/Statewalk/models/checked/remote-manager-upgrade.kdl) ----
+
+    private const string PromptUri = Uri + "&credential=prompt";
+
+    private Task<SessionManagerInstance?> HandOverAsync(string? uri) => _handler.RebuildForHandoverAsync(
+        new HandedManager("handed-1", s_indexKey, nameof(ConnectionKind.PsRemote), uri, @"C:\work"), [], CancellationToken.None);
+
+    private Task<JsonElement> ConnectErrorAsync(Window window, object payload) => ErrorOfAsync(window, "sm.connect", payload);
+
+    private async Task<JsonElement> ErrorOfAsync(Window window, string method, object payload)
+    {
+        var id = Interlocked.Increment(ref s_nextId);
+        await _handler.HandleAsync(method, window.Client,
+            new JsonRpcRequest(id, method, JsonSerializer.SerializeToElement(payload)), CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+        return window.Lines.Single(l => l.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.Number && i.GetInt64() == id)
+            .GetProperty("error");
+    }
+
+    /// <summary>
+    /// It was rebuilt as a session of this computer under the same key: a command typed for the other one ran here.
+    /// </summary>
+    [Fact]
+    public async Task ASessionTakenOver_RunsNothing_UntilAWindowConnectsIt()
+    {
+        var sm = (await HandOverAsync(Uri))!;
+        Assert.Equal(ConnectionKind.PsRemote, sm.ConnectionKind);
+        Assert.Equal(@"C:\work", sm.Cwd);
+        var ran = false;
+
+        var refused = await Assert.ThrowsAsync<PsRemoteException>(() =>
+            sm.ExecuteAsync("$global:here = 1; 'ran'", _ => ran = true, _ => ran = true, _ => ran = true));
+        await Assert.ThrowsAsync<PsRemoteException>(() => sm.RunInternalAsync("1", _ => ran = true, _ => ran = true, TimeSpan.Zero));
+        await Assert.ThrowsAsync<PsRemoteException>(() => sm.SpawnProcessAsync("pwsh", [], 80, 24, null));
+        Assert.Contains("srv01", refused.Message);
+        Assert.False(ran);
+        // Below every guard: the stand-in's runspace is closed for good.
+        Assert.ThrowsAny<Exception>(() => sm.Remote!.Host.GetRunspace().Open());
+
+        sm.RetryRemoteIfDown();
+        var pressed = await CallAsync(new Window(), "sm.reconnect", new { sessionManagerId = sm.Id });
+        Assert.Equal("failed", pressed.GetProperty("state").GetString());
+        Assert.Equal(0, _host.Dials);
+    }
+
+    [Fact]
+    public async Task ASessionTakenOver_IsConnectedInPlace_AndLooksForItsOldSessionFirst()
+    {
+        var last = Guid.NewGuid();
+        PsRemoteLedger.In(_dir).Record(s_indexKey, last);
+        var sm = (await HandOverAsync(Uri))!;
+
+        var reply = await ConnectAsync(new Window());
+
+        Assert.Equal(sm.Id, reply.GetProperty("sessionManagerId").GetString());
+        Assert.Same(sm, Manager);
+        Assert.Null(sm.WaitingFor);
+        Assert.Equal(last, Assert.Single(_host.AskedFor));
+        // The fake host has lost it, so this is a new one, and the user is told.
+        Assert.Contains("NEW", reply.GetProperty("psRemote").GetProperty("lost").GetString());
+        Assert.Equal(Assert.Single(_host.Opened), Remembered);
+        var said = new List<string>();
+        await sm.ExecuteAsync("'over there'", o => said.Add(o.ToString()!), _ => said.Add("object"), e => said.Add(e));
+        Assert.NotEmpty(said);
+
+        // From here on it is like any other: a drop is brought back.
+        FakeRemoteHost.Drop(sm.Remote!);
+        await UntilAsync(() => _host.Opened.Length == 2, "the dropped link is brought back");
+    }
+
+    [Fact]
+    public async Task ASessionTakenOver_AsksForThePassword_AsOftenAsItIsRefused()
+    {
+        var sm = (await HandOverAsync(PromptUri))!;
+        var window = new Window();
+        object With(string? password) => new { connectionKind = "psremote", connectionUri = PromptUri, sessionKey = Key,
+            credential = password is null ? null : new { user = "ops", password } };
+
+        Assert.Equal(JsonRpcProtocol.CredentialRequired, (await ConnectErrorAsync(window, With(null))).GetProperty("code").GetInt32());
+        Assert.Equal(0, _host.Dials); // never as whoever runs the server
+
+        _host.Failure = new PsRemoteException(PsRemoteFailure.AuthFailed, "WinRM on srv01 refused the credentials for ops.");
+        Assert.Equal(JsonRpcProtocol.CredentialRequired, (await ConnectErrorAsync(window, With("wrong"))).GetProperty("code").GetInt32());
+        Assert.NotNull(sm.WaitingFor);
+        Assert.Equal(1, _host.Dials);
+
+        _host.Failure = null;
+        await CallAsync(window, "sm.connect", With("right"));
+        Assert.Null(sm.WaitingFor);
+        Assert.Same(sm, Manager);
+    }
+
+    /// <summary>The tab's connection was changed after the update: its password was sent to the address from before.</summary>
+    [Theory]
+    [InlineData("psremote", "psremote://ops@srv02?credential=prompt")]
+    [InlineData("psremote", PromptUri + "&ssl=1")]
+    [InlineData("local", "local://")]
+    public async Task ASessionTakenOver_GetsNoPasswordTypedForAnotherAddress(string kind, string uri)
+    {
+        var sm = (await HandOverAsync(PromptUri))!;
+
+        var error = await ConnectErrorAsync(new Window(), new { connectionKind = kind, connectionUri = uri, sessionKey = Key,
+            credential = new { user = "ops", password = "for the other one" } });
+
+        Assert.Equal(JsonRpcProtocol.InvalidParams, error.GetProperty("code").GetInt32());
+        Assert.Contains("srv01", error.GetProperty("message").GetString());
+        Assert.Equal(0, _host.Dials);
+        Assert.NotNull(sm.WaitingFor);
+        Assert.Same(sm, Manager);
+    }
+
+    /// <summary>The host doesn't answer, and the user closes the tab: that waited for the connect, minutes at worst.</summary>
+    [Theory]
+    [InlineData("sm.stop")]
+    [InlineData("sm.disconnect")]
+    public async Task ASessionTakenOver_CanBeClosed_WhileItsHostDoesNotAnswer(string method)
+    {
+        var sm = (await HandOverAsync(Uri))!;
+        _host.Answers = new TaskCompletionSource().Task;
+        var window = new Window();
+        var connecting = ConnectErrorAsync(window, new { connectionKind = "psremote", connectionUri = Uri, sessionKey = Key });
+        await UntilAsync(() => _host.Dials == 1, "the host is asked");
+
+        await CallAsync(new Window(), method, new { sessionManagerId = sm.Id, allProcesses = true });
+
+        await connecting; // answered too, with an error
+        Assert.Empty(_host.Opened);
+        Assert.Empty(_managers);
+    }
+
+    /// <summary>Another window may not close it, so it may not end the connect either.</summary>
+    [Fact]
+    public async Task AStopThatIsRefused_LeavesTheConnectAlone()
+    {
+        var sm = (await HandOverAsync(Uri))!;
+        var answers = new TaskCompletionSource();
+        _host.Answers = answers.Task;
+        var window = new Window();
+        await CallAsync(window, "sm.attach", new { sessionManagerId = sm.Id });
+        var connecting = ConnectAsync(window);
+        await UntilAsync(() => _host.Dials == 1, "the host is asked");
+
+        var refused = ErrorOfAsync(new Window(), "sm.stop", new { sessionManagerId = sm.Id, allProcesses = true });
+        answers.SetResult();
+
+        Assert.Equal(sm.Id, (await connecting).GetProperty("sessionManagerId").GetString());
+        await refused;
+        Assert.Null(sm.WaitingFor);
+        Assert.Same(sm, Manager);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("local://")]
+    [InlineData("psremote://")]
+    public async Task ASessionWhoseAddressCannotBeRead_IsNotRebuiltAsOneOfThisComputer(string? uri)
+    {
+        Assert.Null(await HandOverAsync(uri));
+        Assert.Empty(_managers);
+    }
+
+    [Fact]
+    public async Task ASessionTakenOver_CanBeEnded_AndIsForgotten()
+    {
+        PsRemoteLedger.In(_dir).Record(s_indexKey, Guid.NewGuid());
+        await HandOverAsync(Uri);
+
+        await CallAsync(new Window(), "sm.stop", new { sessionKey = Key, allProcesses = true });
+
+        Assert.Empty(_managers);
+        Assert.Null(Remembered);
+        Assert.Equal(0, _host.Dials);
     }
 
     /// <summary>Ending the tab while the host is being asked does not wait for the host.</summary>
