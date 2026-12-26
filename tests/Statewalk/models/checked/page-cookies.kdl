@@ -7,8 +7,8 @@
 //  - `next-gets-nothing`: once page B is there, what page A left is gone or held for another's.
 //
 // So the relay looks at what came along with a ticket before it answers: `openA` and `swapB` wait for `look` and `lookAgain`, as the
-// code does them in one step. Unprotected (unprotected/page-cookies.kdl) the first look is missing, and statewalk check finds another
-// program's cookie held for the page's; without the second (unprotected/page-cookies-next-page.kdl) B gets what a script of A left.
+// code does them in one step. Unprotected the first look is missing, and statewalk check finds another
+// program's cookie held for the page's; without the second (variant `next-page`) B gets what a script of A left.
 //
 // `arriveB` waits for `expire` because a browser does what an answer says before it follows it. That is no protection of ours.
 //
@@ -106,3 +106,12 @@ machine "Held" {
 
 invariant "others-stay-others" "not (cookie is Others and held is Pages)"
 invariant "next-gets-nothing" "not (page is B and cookie is OfA and (held is Pages or held is Unknown))"
+
+variant "unprotected" expect="others-stay-others" description="the relay does not look at the cookies that are there when a page opens" {
+    remove "Page.openA" "requires" from="not (cookie is Others and held is Unknown)"
+    remove "Held.look"
+}
+
+variant "next-page" expect="next-gets-nothing" description="the relay does not look at the cookies that come with the next page's ticket" {
+    remove "Page.swapB" "requires" from="not (held is Unknown and (cookie is Others or cookie is OfA))"
+}

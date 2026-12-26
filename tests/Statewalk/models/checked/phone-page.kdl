@@ -7,8 +7,8 @@
 // The end of the access closes the page that is listed. A page that is being opened is therefore listed first, and only then is the
 // access looked at: whichever of the two comes second sees the other.
 //
-// Unprotected (unprotected/phone-page.kdl) the end of the access closes the page and leaves its answer on the way, and statewalk check
-// finds it. Unprotected (unprotected/phone-page-early-look.kdl) the access is looked at before the page is listed, and it finds a page
+// Unprotected the end of the access closes the page and leaves its answer on the way, and statewalk check
+// finds it. Unprotected (variant `early-look`) the access is looked at before the page is listed, and it finds a page
 // that opens after the access ended.
 //
 // Not here: one page closing the one before, which is `close`; the times and the bounds (WebPagesTests).
@@ -165,3 +165,30 @@ machine "Access" {
 
 invariant "no-page-without-access" "not (access is Ended and page in (Waiting, Open))"
 invariant "nothing-of-a-closed-page" "not (page is Closed and traffic is Flowing)"
+
+variant "unprotected" expect="nothing-of-a-closed-page" description="the end of the access closes the page and leaves its answer on the way" {
+    remove "Access.endWhileAnswering" "effect" instance="traffic" from="Flowing"
+}
+
+variant "early-look" expect="no-page-without-access" description="the access is looked at before the page is listed" {
+    remove "Page.Listed"
+    remove "Page.list"
+    remove "Page.look" "move" from="Listed"
+    add "Page.look" {
+        move from="Asked" to="Looked"
+    }
+    remove "Page.refuse" "move" from="Listed"
+    add "Page.refuse" {
+        move from="Asked" to="Closed"
+    }
+    change "Page.answer" {
+        description "the phone gets its ticket; the page is listed"
+    }
+    remove "Page.closeWhileListed"
+    remove "Page.closeWhileLooked"
+    remove "Access.endWhileListed"
+    change "Access.endWhileLooked" {
+        description "the access ends when it was looked at, and finds no page"
+    }
+    remove "Access.endWhileLooked" "effect" instance="page" from="Looked"
+}

@@ -5,14 +5,14 @@
 // port next is on the tailnet. So the pages start before the share, and end after it. A share that is not ours is never changed: no
 // action of the app leaves or enters `Theirs`.
 //
-// Unprotected (unprotected/phone-pages-switch.kdl) the port is shared before the pages are served, and statewalk check finds it.
+// Unprotected the port is shared before the pages are served, and statewalk check finds it.
 //
 // The web host can end while the share stays, as at every restart. When it starts again and another program has the port, it takes our
 // own share back by itself, and is done without pages only when that share is gone (`settle`; PhonePagesSwitch.TakeBackAsync). While
 // tailscale does not say, it stays in `PortTaken` and asks again. `Ours` is the share on record; one made by
 // hand is `Theirs`, and only the user's click on Turn on or Turn off makes it ours or ends it (not a step here).
 //
-// Unprotected (unprotected/phone-pages-switch-left-shared.kdl) it goes on without looking at the share, and statewalk check finds it.
+// Unprotected (variant `left-shared`) it goes on without looking at the share, and statewalk check finds it.
 //
 // Not here: while the web host is down nothing holds the port for it. Settings says that the pages do not work (`broken`).
 //
@@ -90,3 +90,11 @@ machine "Share" {
 }
 
 invariant "shared-only-while-served" "not (share is Ours and pages is NotServed)"
+
+variant "unprotected" expect="shared-only-while-served" description="the port is shared before the web host has it" {
+    remove "Share.share" kind="action" "requires" from="pages is Served"
+}
+
+variant "left-shared" expect="shared-only-while-served" description="the web host finds its port taken and goes on without looking at the share that leads there" {
+    remove "Pages.settle" "requires" from="share in (Free, Theirs)"
+}
