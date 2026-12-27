@@ -111,7 +111,7 @@ describe('placeOnHost', () => {
       if (method === 'files:uploadBegin') return { ok: true, value: { uploadId: 'u1' } };
       if (method === 'files:uploadChunk') taken.push(...base64ToBytes(payload.data as string));
       if (method === 'files:uploadStatus') return { ok: true, value: { received: taken.length } };
-      if (method === 'files:uploadEnd') return { ok: true, value: { path: '/tmp/x' } };
+      if (method === 'files:uploadEnd') return { ok: true, value: { path: '/work/x' } };
       if (method === 'files:placeTree') return place.shift()!();
       return { ok: true, value: {} };
     }) as unknown as TryRequest;

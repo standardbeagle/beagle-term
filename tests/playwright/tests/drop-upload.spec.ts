@@ -273,12 +273,12 @@ test.describe('a folder dropped on a console goes into its directory', () => {
 
   async function dropOnConsole(page: Page, target: string, folder: string, lone: string): Promise<void> {
     await runCommand(page, `Set-Location '${target}'`);
-    await expect.poll(() => page.evaluate(async () => {
-      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { activeSessionManagerId: string } };
+    const manager = await activeSessionManagerId(page);
+    await expect.poll(() => page.evaluate(async (id) => {
       const { sessionManagerStore } = (await import('/src/lib/stores/session-manager.svelte.ts' as string)) as
         { sessionManagerStore: { getCwd(id: string): string | undefined } };
-      return sessionManagerStore.getCwd(desktopStore.activeSessionManagerId)?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
-    }), { message: 'the console did not change its directory' }).toBe(target.split(/[\\/]/).pop());
+      return sessionManagerStore.getCwd(id)?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+    }, manager), { message: 'the console did not change its directory' }).toBe(target.split(/[\\/]/).pop());
     await dropPaths(page, page.locator('.desktop-content:not(.hidden) .output-container').first(), [folder, lone]);
     await expect(page.getByText(/Upload complete: 2 items/).first()).toBeVisible({ timeout: 60_000 });
   }

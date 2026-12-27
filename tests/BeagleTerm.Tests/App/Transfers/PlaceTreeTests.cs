@@ -293,7 +293,7 @@ public sealed class PlaceTreeTests : IDisposable
         var id = await UploadAsync(Tar(FileEntry("a.txt", "a")));
         await PlaceAsync(id);
         var other = Directory.CreateDirectory(_tmp.File("other")).FullName;
-        Assert.Equal(FileRpcHandler.OtherFolderMessage, (await PlaceAsync(id, other)).Error!.Message);
+        Assert.Equal(FileRpcHandler.OtherFolderMessage + " (1 of the files is in place)", (await PlaceAsync(id, other)).Error!.Message);
         Assert.Empty(Directory.GetFiles(other));
     }
 
@@ -367,9 +367,12 @@ public sealed class PlaceTreeTests : IDisposable
     [Fact]
     public async Task ALineBreakInsideARecord_IsRefused()
     {
-        var entry = new PaxTarEntry(TarEntryType.RegularFile, "a.txt", new Dictionary<string, string> { ["note"] = "n\n9 size=3\n" });
+        var entry = new PaxTarEntry(TarEntryType.RegularFile, "a.txt", new Dictionary<string, string> { ["note"] = "n!9 size=3!" });
+        var tar = Tar(entry);
+        // .NET writes no such record: put in afterwards, at the same length.
+        "n\n9 size=3\n"u8.CopyTo(tar.AsSpan(tar.AsSpan().IndexOf("n!9 size=3!"u8)));
 
-        Assert.Equal("bad-archive", Code(await PlaceAsync(await UploadAsync(Tar(entry)))));
+        Assert.Equal("bad-archive", Code(await PlaceAsync(await UploadAsync(tar))));
         Assert.Empty(There());
     }
 
