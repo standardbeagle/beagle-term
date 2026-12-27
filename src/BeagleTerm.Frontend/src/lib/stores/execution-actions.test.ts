@@ -1408,6 +1408,31 @@ describe('widget panel spawning', () => {
     expect(front()).toBe(key);
   });
 
+  it('a rebase preview fetches what the object only names, and one already open keeps its contents meanwhile', () => {
+    const open = (onto: string) => {
+      ctx.executionProcessMap.set(`exec-${onto}`, processId);
+      ctx.processStates.get(processId)!.executions.push({
+        id: `exec-${onto}`, command: `git rebase ${onto}`, sessionId: 'sm-1', startTime: new Date(), outputs: [], enhanced: { title: 'Rebase preview' }
+      } as Execution);
+      emit('sm:object', { sessionId: 'sm-1', executionId: `exec-${onto}`, data: {
+        id: 'obj-1', typeName: 'BeagleGitHistory', displayName: 'Rebase preview', kind: 'gitHistory', widget: 'gitHistory',
+        properties: { RepoPath: '/home/jdoe/api', requestedOnto: onto }
+      } });
+      pumpAnimationFrame();
+      return widgetPanelStore.panelsFor(desktopId);
+    };
+
+    const [panel] = open('main');
+    expect(panel.args).toEqual({ onto: 'main' });
+    expect(paneTabs.see(desktopId, processId, [CLI_TAB, widgetTabKey(panel.id)])).toBe(widgetTabKey(panel.id));
+
+    widgetPanelStore.applyData(desktopId, panel.id, { rows: [], requestedOnto: 'main' });
+    const again = open('release');
+    expect(again).toHaveLength(1);
+    expect(again[0].args).toEqual({ onto: 'release' });
+    expect(again[0].data.rows).toEqual([]);
+  });
+
   it('does not spawn for objects with no widget kind', () => {
     const executionId = 'exec-plain';
     ctx.executionProcessMap.set(executionId, processId);

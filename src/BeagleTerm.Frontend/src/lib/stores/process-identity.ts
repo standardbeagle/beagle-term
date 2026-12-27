@@ -258,8 +258,13 @@ export function processListName(process: DesktopProcess, chat?: AgentChatSlot): 
 
 /** What an agent chat runs: its own word, else the label its process was given from it. */
 function chatCommandOf(process: DesktopProcess, chat?: AgentChatSlot): string {
+  return saidCommandOf(chat) ?? chatLabelText(process.name);
+}
+
+/** The command a chat was opened with, when the page holds the chat and it named one. */
+function saidCommandOf(chat?: AgentChatSlot): string | null {
   const command = (chat?.session.init as Record<string, unknown> | null | undefined)?.command;
-  return typeof command === 'string' && command ? command : chatLabelText(process.name);
+  return typeof command === 'string' && command ? command : null;
 }
 
 /**
@@ -371,6 +376,7 @@ export function processIdentity(process: DesktopProcess, chat?: AgentChatSlot,
     type: process.type,
     agentKind: process.agentKind,
     chatCommand: process.type === 'agent' ? chatCommandOf(process, chat) : undefined,
+    chatCommandIsLabel: !saidCommandOf(chat),
     daemonAgent: daemon?.agent,
     command: process.command,
     displayName: processTitle(process),

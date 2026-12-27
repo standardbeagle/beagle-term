@@ -97,13 +97,15 @@ func historyMCPTools() []mcpTool {
 			"message. After declined or no-answer, do not ask again unless the user tells you to.\n" +
 			"Returns {branch, before, after, restorePoint, commitsBefore, commitsAfter} when it was applied: before and after are the " +
 			"branch's commits, and the user can go back to before in the refs panel. leftOut: a commit that somebody made at " +
-			"that moment and that is not on the branch now; tell the user. notWritten: files that git could not update.\n" +
-			"Otherwise refusal, with message when git or a hook said why. Two of them need the user at once, and you should " +
-			"repair nothing yourself: outcome-unknown (look at where the branch is) and stopped-halfway (look at git status). " +
+			"that moment and that is not on the branch now; tell the user. stack: other branches on these commits that moved along, " +
+			"as the question said; notMoved: those that were to and did not, so tell the user. notWritten: files that git could not update.\n" +
+			"Otherwise refusal, with message when git or a hook said why. Three of them need the user at once, and you should " +
+			"repair nothing yourself: outcome-unknown (look at where the branch is), stopped-halfway (look at git status) and " +
+			"stack-halfway (the branches in message moved without this one). " +
 			"After any other the branch is as it was. The user's answer: declined, no-answer. Not shown to the user: could-not-ask " +
 			"(too many open questions; try later), too-long-to-ask (the user can apply it in the history view), open-question (a " +
 			"conflict has no answer yet), nothing-to-apply. Changed since, so look and propose again: branch-moved, base-moved, " +
-			"draft-changed (another branch is checked out), result-changed (git's settings now give another result), " +
+			"stack-changed (the branches in message moved), draft-changed (another branch is checked out), result-changed (git's settings now give another result), " +
 			"proposal-gone (the user took it over or dismissed it, or a newer one replaced it). In the way, for you or the user to " +
 			"settle first: git-refused (often uncommitted changes), brings-back (a file the user deleted), submodule-goes, " +
 			"other-worktree (the branch is open there too), no-branch, no-identity (user.name or user.email), hook-refused, " +

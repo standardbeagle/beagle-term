@@ -87,6 +87,11 @@ export function refillRequest(kind: WidgetKind, args: PanelArgs | null | undefin
   return null;
 }
 
+/** For a preview opened on a base: `pending` (`failed` when it could not be loaded) until `normalizeRefill` replaces it, and no proposal on screen. */
+export function pointHistory(args: PanelArgs | null): Record<string, unknown> {
+  return { requestedOnto: typeof args?.onto === 'string' ? args.onto : null, requestedProposal: null, pending: true };
+}
+
 /** `hash` → `Hash`: the RPC is camelCase, the widgets were written against the PowerShell object. */
 function pascal(row: unknown): Record<string, unknown> {
   if (!row || typeof row !== 'object') return {};

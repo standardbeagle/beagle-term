@@ -10,6 +10,12 @@ internal sealed record EnhancedMatch(string RuleId, string Title, ViewCall? View
 {
     public EnhancedChoice Other => Enter == EnhancedChoice.Enhanced ? EnhancedChoice.Standard : EnhancedChoice.Enhanced;
 
+    /// <summary>Other commands run first and may change what the view is asked about, so its own turn asks.</summary>
+    public bool AskInTurn { get; init; }
+
+    /// <summary>Git did not say in time whether the view stands for the line.</summary>
+    public bool Unchecked { get; init; }
+
     /// <summary>The line to run instead of the typed one, and whether it is a bash line.</summary>
     internal (string Line, bool BashMode) LineIn(string cwd, bool bashMode) => View is { } view ? (view.LineIn(cwd), false) : (Run!, bashMode);
 }

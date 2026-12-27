@@ -91,6 +91,14 @@ describe('GitRefsPanel restore points', () => {
     expect(await p.press('Go back')).toContain('No commit leaves feature. A new restore point keeps where it is now.');
   });
 
+  it('takes the other branches of the same Apply back too, after naming them', async () => {
+    const along = [{ name: 'lower', from: 'd'.repeat(40) }];
+    const p = await open({ ...list, points: [{ ...point, with: along }] }, { 'git:historyGoBack': { refusal: 'stack-changed', message: 'lower' } });
+    expect(await p.press('Go back')).toContain('lower goes back too.');
+    await vi.waitFor(() => expect(p.alert()).toContain('another branch that was to move along has moved'));
+    expect(p.call).toHaveBeenCalledWith('git:historyGoBack', { restorePoint: 'refs/r/1', head: list.head, stack: along });
+  });
+
   it('says that files change, and names a commit that was made at that moment', async () => {
     const p = await open({ ...list, points: [{ ...point, sameFiles: false }] },
       { 'git:historyGoBack': { branch: 'feature', before: list.head, after: point.hash, restorePoint: 'refs/r/2', leftOut: 'c'.repeat(40), notWritten: ['kept.txt'], message: 'error: kept' } });
@@ -106,7 +114,7 @@ describe('GitRefsPanel restore points', () => {
     await vi.waitFor(() => expect(host!.textContent).toContain('3 commits will leave feature. A new restore point keeps them.'));
     p.button('Confirm go back').click();
     await vi.waitFor(() => expect(p.onChanged).toHaveBeenCalled());
-    expect(p.call).toHaveBeenCalledWith('git:historyGoBack', { restorePoint: 'refs/r/1', head: list.head });
+    expect(p.call).toHaveBeenCalledWith('git:historyGoBack', { restorePoint: 'refs/r/1', head: list.head, stack: [] });
     expect(p.onFeedback).toHaveBeenCalledWith(expect.stringContaining('feature is back on aaaaaaa'), 'success');
     expect(lists(p)).toBe(2);
   });

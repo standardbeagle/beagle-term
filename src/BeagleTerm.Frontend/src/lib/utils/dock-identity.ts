@@ -27,17 +27,21 @@ export interface AgentFace {
 
 /**
  * Faces for the agent names the daemon reports. Colours are each vendor's own hue where it has
- * one, chosen to stay distinct from each other and readable as a 22% wash and a 3px stripe in both
- * themes; letters are drawn in the theme's text colour, never in the hue, so contrast never depends
- * on it.
+ * one, readable as a 22% wash and a 3px stripe in both themes; letters are drawn in the theme's
+ * text colour, never in the hue, and a chat derives its text and button colours from the hue
+ * (`agent-accent.ts`), so contrast never depends on it.
+ *
+ * Checked against the vendors on 2026-12-26: Claude's orange (Anthropic's brand-guidelines skill), the
+ * periwinkle of OpenAI's Codex CLI picture (its brand page names no Codex colour; #10a37f was ChatGPT's), GitHub's
+ * "Purple 4", the blue of Antigravity's symbol, and OpenCode's grey (its brand uses one grey scale).
  */
 const FACES: Record<string, AgentFace> = {
   claude: { label: 'Claude Code', mark: 'Cl', color: '#d97757' },
-  codex: { label: 'Codex', mark: 'Cx', color: '#10a37f' },
-  copilot: { label: 'Copilot', mark: 'Co', color: '#8957e5' },
+  codex: { label: 'Codex', mark: 'Cx', color: '#6867af' },
+  copilot: { label: 'Copilot', mark: 'Co', color: '#8534f3' },
   gemini: { label: 'Gemini CLI', mark: 'Ge', color: '#4285f4' },
-  opencode: { label: 'opencode', mark: 'Oc', color: '#e0a100' },
-  agy: { label: 'Antigravity', mark: 'Ag', color: '#00a3bf' },
+  opencode: { label: 'opencode', mark: 'Oc', color: '#8f8f8f' },
+  agy: { label: 'Antigravity', mark: 'Ag', color: '#3186ff' },
   aider: { label: 'Aider', mark: 'Ai', color: '#14b8a6' },
   amp: { label: 'Amp', mark: 'Am', color: '#e5484d' },
   goose: { label: 'Goose', mark: 'Go', color: '#7c8a9e' },
@@ -48,13 +52,26 @@ const FACES: Record<string, AgentFace> = {
   acp: { label: 'ACP agent', mark: 'Ac', color: '#0ea5e9' }
 };
 
+/** Every agent with a face of its own. */
+export const KNOWN_AGENTS: readonly string[] = Object.keys(FACES);
+
 /** The chat providers an `agent` process presents, as the agent names the faces are keyed by. */
 const CHAT_AGENT: Record<AgentProcessKind, string> = { claude: 'claude', copilot: 'copilot', acp: 'acp' };
 
-/** Which agent a chat runs: an ACP chat is the agent its command starts, when that is one we know by name. */
-function chatAgent(kind: AgentProcessKind | undefined, command: string | undefined): string {
+/** Names an ACP chat's agent goes by that are not its face's: the daemon's id, or its adapter's program. */
+const ACP_NAME: Record<string, string> = { 'codex-acp': 'codex', cursor: 'cursor-agent' };
+
+/** The agent an ACP command (or the daemon's id for one) starts, by the name its face has; an unknown one is its own program. */
+export function acpAgent(command: string | undefined): string {
   const program = programOf(command);
-  return (!kind || kind === 'acp') && isKnownAgent(program) ? program : kind ? CHAT_AGENT[kind] : 'acp';
+  return (Object.hasOwn(ACP_NAME, program) ? ACP_NAME[program] : program) || 'acp';
+}
+
+/** Which agent a chat runs: an ACP chat is the agent its command starts, when that is one we know by name. */
+function chatAgent(kind: AgentProcessKind | undefined, command: string | undefined, isLabel?: boolean): string {
+  if (kind && kind !== 'acp') return CHAT_AGENT[kind];
+  const agent = acpAgent(command);
+  return isLabel && !isKnownAgent(agent) ? 'acp' : agent;
 }
 
 /** A chat's label without its place among its kind's chats (`2 · agy --yolo` → `agy --yolo`, desktop-overlay agentChatLabel). */
@@ -144,6 +161,8 @@ export interface DockIdentityInput {
   agentKind?: AgentProcessKind;
   /** Agent process only: the command its chat runs (`agy --yolo`), which says which agent an ACP chat is. */
   chatCommand?: string;
+  /** `chatCommand` is only the process's label, which may be a prompt: it names an agent when it is one we know. */
+  chatCommandIsLabel?: boolean;
   /** The agent the daemon found running in this terminal (`process.activity {agent}`). */
   daemonAgent?: string;
   command: string;
@@ -263,7 +282,7 @@ export function dockIdentity(input: DockIdentityInput): DockIdentity {
   }
   const program = input.type === 'powershell' ? 'powershell' : programOf(input.command);
   const agent = input.type === 'agent'
-    ? chatAgent(input.agentKind, input.chatCommand)
+    ? chatAgent(input.agentKind, input.chatCommand, input.chatCommandIsLabel)
     : input.daemonAgent ? input.daemonAgent.trim().toLowerCase() : null;
 
   let who: string;

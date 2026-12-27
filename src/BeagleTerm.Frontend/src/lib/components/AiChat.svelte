@@ -30,7 +30,11 @@
   import { createFileIntake } from '$lib/utils/file-intake.svelte';
   import TurnFold from './ai/TurnFold.svelte';
   import { layoutTranscript, type FoldRowDetail } from '$lib/stores/chat-turn-fold';
+  import AgentIcon from './AgentIcon.svelte';
   import ChatPlaceChip from './ChatPlaceChip.svelte';
+  import { agentFace } from '$lib/utils/dock-identity';
+  import { agentAccent } from '$lib/utils/agent-accent';
+  import { themeStore } from '$lib/theme/theme.svelte';
   import { chatPlaces } from '$lib/stores/chat-places.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { whereWords } from '$lib/stores/launch-confirm.svelte';
@@ -44,9 +48,9 @@
   /** Provider display configuration. */
   export interface AiChatProviderConfig {
     title: string;
-    icon: string;
+    /** The agent this chat really connects to, by its `agentFace` name: its icon and colours follow from it. */
+    agent: string;
     assistantLabel: string;
-    accentColor: string;
     emptyStateText: string;
   }
 
@@ -176,6 +180,9 @@
     headerExtra, headerRightExtra, messagesExtra, belowMessages, foldRowDetail, overlays,
     slashCommands = [], reattachFailure = null, recoveredNotice = null
   }: Props = $props();
+
+  /** The chat's colours, from its agent's one colour, readable on the current theme. */
+  const accent = $derived(agentAccent(agentFace(provider.agent).color, themeStore.current.tokens));
 
   // Set when the chat is a desktop process's pane (ChatPaneSlot); absent in any other host.
   const pane = getChatPaneControls();
@@ -803,7 +810,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-<div class="ai-chat" data-low-power={chatRefresh.current.lowPower || undefined} style="--provider-accent: var(--{provider.accentColor})" bind:this={rootRef} tabindex="-1" role="group" aria-label="{provider.title} chat"
+<div class="ai-chat" data-low-power={chatRefresh.current.lowPower || undefined} style="--provider-accent: {accent.ink}; --provider-fill: {accent.fill}; --provider-fill-hover: {accent.fillHover}; --provider-on-fill: {accent.onFill}" bind:this={rootRef} tabindex="-1" role="group" aria-label="{provider.title} chat"
   onkeydown={handleChatKeydown}
   {...intake.on}
   onfocusin={() => (userInChat = true)}
@@ -812,7 +819,7 @@
   <StateRing state={panelState} still seen={!highlightsQuestion(panelState, userInChat)} />
   <div class="chat-header">
     <div class="header-left">
-      <span class="provider-icon">{provider.icon}</span>
+      <AgentIcon agent={provider.agent} />
       <span class="title">{provider.title}</span>
       {#if surfaceOwner}<PostMarker owners={[surfaceOwner]} inTitle />{/if}
       {#if queuedCount > 0}
@@ -1183,10 +1190,6 @@
     min-width: 0;
   }
 
-  .provider-icon {
-    font-size: 1.2em;
-  }
-
   .title {
     font-weight: 600;
     color: var(--provider-accent);
@@ -1319,8 +1322,8 @@
 
   .message.user {
     align-self: flex-end;
-    background: var(--provider-accent);
-    color: white;
+    background: var(--provider-fill);
+    color: var(--provider-on-fill);
     border-bottom-right-radius: 4px;
   }
 
@@ -1377,7 +1380,7 @@
   }
 
   .message.user .message-header {
-    color: var(--text-muted);
+    color: inherit;
   }
 
   .message.assistant .message-header {
@@ -1826,10 +1829,10 @@
   .send-btn {
     width: 40px;
     height: 40px;
-    background: var(--provider-accent);
+    background: var(--provider-fill);
     border: none;
     border-radius: 8px;
-    color: white;
+    color: var(--provider-on-fill);
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -1841,7 +1844,12 @@
   }
 
   .send-btn:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--provider-accent) 85%, white);
+    background: var(--provider-fill-hover);
+  }
+
+  .send-btn .spinner {
+    border-color: color-mix(in srgb, var(--provider-on-fill) 30%, transparent);
+    border-top-color: var(--provider-on-fill);
   }
 
   .send-btn:disabled {

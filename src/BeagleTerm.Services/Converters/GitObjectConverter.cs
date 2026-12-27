@@ -48,6 +48,8 @@ internal sealed class GitObjectConverter : IObjectTypeConverter
             return (ObjectKind.GitBisect, "gitBisect");
         if (psObject.TypeNames.Contains("BeagleGitConflict"))
             return (ObjectKind.GitConflict, "gitConflict");
+        if (psObject.TypeNames.Contains("BeagleGitHistory"))
+            return (ObjectKind.GitHistory, "gitHistory");
 
         return (null, null);
     }
@@ -70,6 +72,7 @@ internal sealed class GitObjectConverter : IObjectTypeConverter
             ObjectKind.GitDag => "Git DAG",
             ObjectKind.GitBisect => $"Bisect: {GetPsProperty(psObject, "Status") ?? "unknown"}",
             ObjectKind.GitConflict => $"Conflicts: {GetPsProperty(psObject, "ConflictCount") ?? "0"}",
+            ObjectKind.GitHistory => $"Rebase preview: onto {GetPsProperty(psObject, "requestedOnto") ?? "unknown"}",
             _ => psObject.ToString() ?? "GitObject"
         };
     }

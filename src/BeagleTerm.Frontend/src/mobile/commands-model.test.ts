@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { commandList, commandText, filterCommands } from './commands-model';
+import { commandList, commandText, filterCommands, pickInto, unsentBehind } from './commands-model';
 
 const reply = {
   agent: 'claude',
@@ -53,5 +53,47 @@ describe('the commands sheet’s list', () => {
   it('a tap types the command and a space, never Enter', () => {
     expect(commandText({ name: 'compact' })).toBe('/compact ');
     expect(commandText({ name: 'tools:sync' })).toBe('/tools:sync ');
+  });
+});
+
+describe('picking a command into the compose box', () => {
+  const known = commandList(reply).commands;
+  const pick = (draft: string, name = 'compact') => pickInto(draft, { name }, known).text;
+
+  it('puts it in front of the draft, which becomes its arguments', () => {
+    expect(pick('')).toBe('/compact ');
+    expect(pick('keep the failing test in mind')).toBe('/compact keep the failing test in mind');
+    expect(pick('  two\nlines ')).toBe('/compact two\nlines ');
+  });
+
+  it('replaces a command the draft starts with, and keeps its arguments', () => {
+    expect(pick('/clear ')).toBe('/compact ');
+    expect(pick('/clear')).toBe('/compact ');
+    expect(pick('/tools:ship-it now')).toBe('/compact now');
+    expect(pick('/compact now')).toBe('/compact now');
+  });
+
+  it('keeps other text that starts with a slash', () => {
+    expect(pick('/etc/hosts is wrong')).toBe('/compact /etc/hosts is wrong');
+    expect(pick('/clearly not')).toBe('/compact /clearly not');
+  });
+
+  /** Picks `names` over `box` while `sent` is on its way, then has `sent` typed. */
+  const typedAfter = (sent: string, box: string, ...names: string[]) => {
+    let over: ReturnType<typeof pickInto>['over'] = null;
+    let text = box;
+    for (const name of names) ({ text, over } = pickInto(text, { name }, known, sent, over));
+    return unsentBehind(text, sent, over);
+  };
+
+  it('a line typed after the pick goes from behind the command, and only that line', () => {
+    expect(typedAfter('run the tests', 'run the tests', 'compact')).toBe('/compact ');
+    expect(typedAfter('run the tests', 'run the tests and lint', 'compact')).toBe('/compact and lint');
+    expect(typedAfter('run the tests', 'run the tests and lint', 'compact', 'clear')).toBe('/clear and lint');
+    expect(typedAfter('/clear old', '/clear old', 'compact')).toBe('/compact ');
+    expect(typedAfter('run the tests', 'something else', 'compact')).toBe('/compact something else');
+    // No pick, or the command was deleted again: as without one.
+    expect(typedAfter('run the tests', 'run the tests and lint')).toBe('and lint');
+    expect(unsentBehind('run the tests', 'run the tests', { command: '/compact ', words: 'run the tests' })).toBe('');
   });
 });

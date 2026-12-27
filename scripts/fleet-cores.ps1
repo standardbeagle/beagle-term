@@ -41,9 +41,18 @@ function Get-FleetMsBuildArgs {
 # xUnit's parallelism under a booking: `dotnet test` runsettings (they follow a bare `--`), or nothing.
 # xunit.runner.json's "0.5x" multiplies Environment.ProcessorCount, which is the booking only while
 # DOTNET_PROCESSOR_COUNT says so (Use-FleetProcessorCount); an explicit count needs neither.
+#
+# Two tests per booked core, up to 8 at once (a booking of more than 8 keeps one per core): the tests wait more
+# than they compute. The gate of one commit under one 4-core booking (a 32-core Linux runner, 26 Dec 2026, in this order):
+#   threads   test phase   CPU-s   throttled
+#   4         168.7s       257     0s
+#   8         113.7s       248     0.8s
+#   8         128.1s       249     0.9s
+#   4         156.5s       250     0s
+# More than 8 was not measured.
 function Get-FleetXunitSettings {
     $n = Get-FleetCores
-    if ($n -gt 0) { return @("xUnit.MaxParallelThreads=$n") }
+    if ($n -gt 0) { return @("xUnit.MaxParallelThreads=$([Math]::Max($n, [Math]::Min(2 * $n, 8)))") }
     return @()
 }
 

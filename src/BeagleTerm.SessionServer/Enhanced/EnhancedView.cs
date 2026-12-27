@@ -16,6 +16,7 @@ internal sealed record EnhancedView(string Id, string Title, Func<IReadOnlyList<
         new("git-graph", "Commit graph", ReadLog),
         new("git-blame", "Blame view", ReadBlame),
         new("git-conflicts", "Conflicts view", args => args.Count == 0 ? new ViewCall("Get-GitMergeState") { NeedsConflicts = true } : null),
+        new("git-history", "Rebase preview", ReadRebase),
     ];
 
     internal static EnhancedView? Find(string id) => All.FirstOrDefault(v => v.Id == id);
@@ -43,6 +44,25 @@ internal sealed record EnhancedView(string Id, string Title, Func<IReadOnlyList<
             count = n;
         }
         return new ViewCall($"Show-GitDag -Count {count}{(all ? " -All" : "")}");
+    }
+
+    /// <summary>
+    /// <c>git rebase [-i] [upstream]</c>. <c>--update-refs</c> too: the view lists the other branches beside Apply.
+    /// </summary>
+    private static ViewCall? ReadRebase(IReadOnlyList<string> args)
+    {
+        string? onto = null;
+        var interactive = false;
+        foreach (var arg in args)
+        {
+            if (arg is "-i" or "--interactive") { interactive = true; continue; }
+            if (arg == "--update-refs") continue;
+            // A second word is the branch to switch to first.
+            if (onto is not null || arg.Length == 0 || arg[0] == '-') return null;
+            onto = arg;
+        }
+        return new ViewCall($"Show-GitHistory -Onto {TypedCommandWords.QuotePowerShell(onto ?? GitHistoryPreviewService.Upstream)}")
+            { Rebase = new RebaseLine(onto, interactive) };
     }
 
     /// <summary><c>git blame [-L from,to] [--] file</c>.</summary>
@@ -75,6 +95,12 @@ internal sealed record EnhancedView(string Id, string Title, Func<IReadOnlyList<
         text.Length is > 0 and <= 9 && text.All(char.IsAsciiDigit) && int.Parse(text) is > 0 and var n ? n : null;
 }
 
+/// <summary>Whether a view stands for the line it would replace. <c>Unknown</c>: git did not answer, and opening the view is the safe side.</summary>
+internal enum ViewFit { No, Yes, Unknown }
+
+/// <param name="Onto">Null when the line named no base.</param>
+internal sealed record RebaseLine(string? Onto, bool Interactive);
+
 /// <summary>One opening of a view: the line that opens it, and what must hold where it opens.</summary>
 /// <param name="Line">The PowerShell line, without the directory.</param>
 internal sealed record ViewCall(string Line)
@@ -84,6 +110,9 @@ internal sealed record ViewCall(string Line)
 
     /// <summary>The view is about unresolved conflicts, so without any the rule does not apply.</summary>
     public bool NeedsConflicts { get; init; }
+
+    /// <summary>The rebase the view stands for; where it could not show or apply that one, the rule does not apply.</summary>
+    public RebaseLine? Rebase { get; init; }
 
     /// <summary>What <c>git -C</c> named, in order; empty when it was not given.</summary>
     public IReadOnlyList<string> Directories { get; init; } = [];
@@ -107,21 +136,25 @@ internal sealed record ViewCall(string Line)
         }
     }
 
-    /// <summary>How long the question "are there conflicts?" may hold a line up. Unanswered, the standard command runs.</summary>
-    private static readonly TimeSpan ConflictsBudget = TimeSpan.FromSeconds(3);
+    /// <summary>How long the question to git may hold a line up. Unanswered, a rebase is previewed and anything else runs as typed.</summary>
+    private static readonly TimeSpan GitBudget = TimeSpan.FromSeconds(3);
 
     /// <summary>Whether the view has something to show. Starts git, so only a rule that already matched asks.</summary>
-    internal async Task<bool> AppliesAsync(string cwd, CancellationToken ct)
+    internal async Task<ViewFit> AppliesAsync(string cwd, CancellationToken ct)
     {
-        if (!NeedsConflicts) return true;
-        if (Unavailable(cwd) is not null) return false;
+        if (!NeedsConflicts && Rebase is null) return ViewFit.Yes;
+        if (Rebase is not null && !GitHistoryApplyService.WorksOnThisHost) return ViewFit.No;
+        if (Unavailable(cwd) is not null) return ViewFit.No;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        budget.CancelAfter(ConflictsBudget);
+        budget.CancelAfter(GitBudget);
         try
         {
-            return (await new GitService().GetMergeState(DirectoryIn(cwd), budget.Token)).ConflictedFiles is { Count: > 0 };
+            if (Rebase is { } rebase)
+                return await new GitHistoryPreviewService().StandsForRebaseAsync(DirectoryIn(cwd), rebase.Onto, rebase.Interactive, budget.Token) ? ViewFit.Yes : ViewFit.No;
+            return (await new GitService().GetMergeState(DirectoryIn(cwd), budget.Token)).ConflictedFiles is { Count: > 0 } ? ViewFit.Yes : ViewFit.No;
         }
-        catch (Exception) when (!ct.IsCancellationRequested) { return false; }
+        // The view changes nothing and says itself what is wrong; the rebase would rewrite the branch the user wanted to look at.
+        catch (Exception) when (!ct.IsCancellationRequested) { return Rebase is not null ? ViewFit.Unknown : ViewFit.No; }
     }
 
     private string DirectoryIn(string cwd) =>

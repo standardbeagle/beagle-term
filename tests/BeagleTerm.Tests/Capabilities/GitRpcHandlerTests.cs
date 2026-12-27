@@ -986,6 +986,10 @@ public sealed class GitRpcHandlerTests
     [InlineData(GitCapabilityMethods.Push, "{\"cwd\":\"/repo\",\"remote\":\"https://attacker/repo\"}")]
     [InlineData(GitCapabilityMethods.RebaseEditTodo, "{\"cwd\":\"/repo\",\"entries\":[{\"action\":\"exec\",\"hash\":\"abc\",\"subject\":\"calc\"}]}")]
     [InlineData(GitCapabilityMethods.RebaseEditTodo, "{\"cwd\":\"/repo\",\"entries\":[{\"action\":\"pick\",\"hash\":\"abc\",\"subject\":\"line\\nexec calc\"}]}")]
+    [InlineData(GitCapabilityMethods.HistoryApply, "{\"cwd\":\"/repo\",\"head\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"ontoHash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":1,\"stack\":[null]}")]
+    [InlineData(GitCapabilityMethods.HistoryApply, "{\"cwd\":\"/repo\",\"head\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"ontoHash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":1,\"stack\":[{\"name\":\"\",\"from\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}")]
+    [InlineData(GitCapabilityMethods.HistoryApply, "{\"cwd\":\"/repo\",\"head\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"ontoHash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":1,\"stack\":[{\"name\":\"x\",\"from\":\"main\"}]}")]
+    [InlineData(GitCapabilityMethods.HistoryApply, "{\"cwd\":\"/repo\",\"head\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"ontoHash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":1,\"stack\":[{\"name\":\"x\",\"from\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},{\"name\":\"x\",\"from\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}")]
     public async Task SemanticValidation_PrecedesAuthorityAndSideEffects(string method, string rawParameters)
     {
         var authorized = false;
@@ -1402,6 +1406,8 @@ public sealed class GitRpcHandlerTests
             var version = saved.GetProperty("draft").GetProperty("version").GetInt64();
             var apply = new GitHistoryApplyRequest(root, head, ontoHash, version, ontoHash);
 
+            var unknown = await InvokeAsync(handler, GitCapabilityMethods.HistoryApply, apply with { Stack = [new("no-such-branch", head)] });
+            Assert.Equal((HistoryApplyRefusal.StackChanged, "no-such-branch"), (unknown.GetProperty("refusal").GetString(), unknown.GetProperty("message").GetString()));
             var stale = await InvokeAsync(handler, GitCapabilityMethods.HistoryApply, apply with { Version = version - 1 });
             var applied = await InvokeAsync(handler, GitCapabilityMethods.HistoryApply, apply);
             var after = await Look();
@@ -2007,7 +2013,8 @@ public sealed class GitRpcHandlerTests
         {
             var reply = Request(proposal, connection: connection);
             using var hang = TestTimeouts.HangToken();
-            while (Consent.PendingCount == 0)
+            // It is counted a moment before it is there.
+            while (_store.List().Count == 0)
             {
                 if (reply.IsCompleted) Assert.Fail("not asked: " + await reply);
                 await Task.Delay(5, hang.Token);

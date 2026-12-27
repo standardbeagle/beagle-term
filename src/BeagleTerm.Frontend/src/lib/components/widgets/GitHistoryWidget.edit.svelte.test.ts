@@ -66,6 +66,9 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     refuse: null as string | null,
     message: undefined as string | undefined,
     unfinished: null as Record<string, unknown> | null,
+    /** The other branches on the commits, and which of them stay although they were to move. */
+    stack: null as Record<string, unknown>[] | null,
+    notMoved: [] as string[],
     earlier: commits,
     /** A conflict in the second commit, until the draft has an answer to it. */
     question: null as Record<string, unknown> | null,
@@ -107,7 +110,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
       return {
         answers: now.answers, canRemember: h.canRemember, remembered: given && given === h.kept ? 'r1' : null,
         branch: 'feature', onto: 'main', mergeBase: '0'.repeat(40), newOnBase: 1, commitCount: commits.length, files: [], fileCount: h.files,
-        head: h.head, ontoHash: 'base', canApply: h.canApply, unfinished: h.unfinished,
+        head: h.head, ontoHash: 'base', canApply: h.canApply, unfinished: h.unfinished, stack: h.stack,
         rows: commits.map(([hash, subject], i) => ({
           hash, subject, message: `${subject}\n\nWhy.`, author: 'A', outcome: now.dropped.includes(hash) ? 'dropped' : 'replayed', conflictFiles: [], branches: [], onRemote: false,
           ...(i !== 1 || !h.question ? {} : given ? { answered: [{ ...given, text: null }], ...(given.take === 'below' ? { outcome: 'already-there' } : {}) }
@@ -144,7 +147,8 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
           commits = state.versions[state.at - 1].steps.map(([hash]) => [hash, 'Applied']);
           Object.assign(state, { version: state.version + 1, at: 0, versions: [] });
         } else commits = h.earlier;
-        return { ok: true, value: { branch: 'feature', before, after: h.head, restorePoint: `refs/${before}`, commitsBefore, commitsAfter: commits.length } };
+        return { ok: true, value: { branch: 'feature', before, after: h.head, restorePoint: `refs/${before}`, commitsBefore, commitsAfter: commits.length,
+          stack: p.stack.map((b: { name: string }) => ({ name: b.name, after: 'n1' })), notMoved: h.notMoved } };
       }
       const accepted = p.version === state.version;
       if (accepted && method === 'git:historyEdit') h.save({ name: p.name, steps: p.steps, dropped: p.dropped, messages: p.messages, answers: p.answers });
@@ -158,8 +162,9 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
 function render(h: ReturnType<typeof fakeHost>, target?: { sessionManagerId: string; repoPath: string }) {
   host = document.createElement('div');
   document.body.appendChild(host);
-  const props = $state({ data: h.preview() as Record<string, unknown>, client: { call: h.call, target }, onData: (d: Record<string, unknown>) => { props.data = d; } });
+  const props = $state({ data: h.preview() as Record<string, unknown>, client: { call: h.call, target }, connected: true, onData: (d: Record<string, unknown>) => { props.data = d; } });
   mounted = mount(GitHistoryWidget as never, { target: host, props }) as Record<string, unknown>;
+  return props;
 }
 
 const after = () => [...host!.querySelectorAll<HTMLElement>('[data-side=after]')];
@@ -538,17 +543,73 @@ describe('Apply in GitHistoryWidget', () => {
     applyButton().click();
     await waitFor(() => text().includes('Applied to feature: 3 commits became 2.'), 'the outcome');
     await settled();
-    expect(h.sent.find(([m]) => m === 'git:historyApply')![1]).toEqual({ head: 'h1', ontoHash: 'base', version, onto: 'main' });
+    expect(h.sent.find(([m]) => m === 'git:historyApply')![1]).toEqual({ head: 'h1', ontoHash: 'base', version, onto: 'main', stack: [] });
     // The saved plan was for commits that are gone: the view must not hold on to it.
     expect(subjects()).toEqual(['Applied', 'Applied']);
     expect(host!.querySelector('.versions')).toBeNull();
 
     button('Go back to the earlier commits').click();
     await waitFor(() => text().includes('feature is back on its earlier commits.'), 'the way back');
-    expect(h.sent.find(([m]) => m === 'git:historyGoBack')![1]).toEqual({ restorePoint: 'refs/h1', head: 'h2' });
+    expect(h.sent.find(([m]) => m === 'git:historyGoBack')![1]).toEqual({ restorePoint: 'refs/h1', head: 'h2', stack: [] });
     await settled();
     expect(subjects()).toEqual(['Explain it', 'Sort list', 'Add filter']);
     expect(button('Apply it again').disabled).toBe(false);
+  });
+
+  it('moves the other branches along that are ticked, and takes them back', async () => {
+    const h = fakeHost();
+    h.stack = [
+      { name: 'lower', from: 'l1', at: A, elsewhere: false, moves: true, gains: 1, loses: 0 },
+      { name: 'part', from: 'p1', at: null, elsewhere: false, moves: true, gains: 0, loses: 0 },
+      { name: 'backup', from: 'b1', at: A, elsewhere: false, moves: false, gains: 0, loses: 0 },
+      { name: 'open', from: 'o1', at: A, elsewhere: true, moves: false, gains: 0, loses: 0 },
+    ];
+    await fold(h);
+    const box = (name: string) => [...host!.querySelectorAll('.stack label')].find((l) => l.textContent!.includes(name))!.querySelector('input')!;
+    expect(text()).toContain('moves along: gets 1 commit it does not have now');
+    expect(text()).toContain('moves along: nothing is left of its commits');
+    expect(text()).toContain('because it is open in another worktree');
+    expect([box('lower').checked, box('part').checked, box('backup').checked, box('open').checked, box('open').disabled]).toEqual([true, true, false, false, true]);
+    box('part').click();
+    box('backup').click();
+    await tick();
+    applyButton().click();
+    await waitFor(() => text().includes('lower, backup moved along.'), 'the outcome');
+    await settled();
+    expect(h.sent.find(([m]) => m === 'git:historyApply')![1].stack).toEqual([{ name: 'lower', from: 'l1' }, { name: 'backup', from: 'b1' }]);
+    button('Go back to the earlier commits').click();
+    await waitFor(() => text().includes('is back on its earlier commits.'), 'the way back');
+    expect(h.sent.find(([m]) => m === 'git:historyGoBack')![1].stack).toEqual([{ name: 'lower', from: 'n1' }, { name: 'backup', from: 'n1' }]);
+  });
+
+  it('goes back without a branch that has moved since, on the second press', async () => {
+    const h = fakeHost();
+    h.stack = [{ name: 'lower', from: 'l1', at: A, elsewhere: false, moves: true, gains: 0, loses: 0 }];
+    await fold(h);
+    applyButton().click();
+    await waitFor(() => text().includes('lower moved along.'), 'the outcome');
+    await settled();
+    Object.assign(h, { refuse: 'stack-changed', message: 'lower' });
+    button('Go back to the earlier commits').click();
+    await waitFor(() => text().includes('Press the button again'), 'the reason');
+    await settled();
+    h.refuse = null;
+    button('Go back to the earlier commits').click();
+    await waitFor(() => text().includes('is back on its earlier commits.'), 'the way back');
+    expect(h.sent.filter(([m]) => m === 'git:historyGoBack').map(([, p]) => p.stack)).toEqual([[{ name: 'lower', from: 'n1' }], []]);
+  });
+
+  it('names a branch that did not move along, and a stack that was cut off', async () => {
+    const h = fakeHost();
+    h.stack = [{ name: 'lower', from: 'l1', at: A, elsewhere: false, moves: true, gains: 0, loses: 0 }];
+    h.notMoved = ['lower'];
+    await fold(h);
+    h.unfinished = { branch: 'feature', restorePoint: 'r', fileCount: 0, files: [], stashName: 's', stash: null, stack: ['lower'], branchMoved: true };
+    applyButton().click();
+    await waitFor(() => text().includes('These branches did not move along'), 'the warning');
+    await settled();
+    expect(text()).toContain('feature has its new commits, but lower did not move along and still has its earlier ones.');
+    expect(text()).not.toContain('git stash push');
   });
 
   it('says why nothing was applied, and shows the branch as it is now', async () => {
@@ -906,6 +967,40 @@ describe('a proposal in GitHistoryWidget', () => {
     expect(subjects()).toEqual(['Explain it', 'Add filter', 'Sort list']);
     expect(line()).toContain('Tidy up');
     expect(h.calls).toEqual(['git:historyPreview', 'git:historyPreview']);
+  });
+
+  it('makes room when a rebase is asked for from outside, and nothing can be applied until that is here', async () => {
+    const h = fakeHost();
+    h.save({ name: 'Mine', steps: [[B], [A], [C]], dropped: [] });
+    const props = render(h, { sessionManagerId: 'sm1', repoPath: '/repo' });
+    expect(applyButton().disabled).toBe(false);
+    h.proposal = { name: 'Tidy up', steps: [[A, B], [C]], dropped: [], onto: 'main' };
+    props.data = { ...h.preview(), requestedOnto: 'main' };
+    await tick();
+    await click('Look at it');
+    // `git rebase main` typed again: the same base, without the proposal.
+    props.data = { ...props.data, requestedOnto: 'main', requestedProposal: null, pending: true };
+    await tick();
+    expect(text()).toContain('Waiting for the rebase onto main. Below is the preview from before.');
+    expect(applyButton().disabled).toBe(true);
+    props.data = { ...props.data, pending: 'failed' };
+    await tick();
+    expect(text()).toContain('Could not load the rebase onto main.');
+    expect(applyButton().disabled).toBe(true);
+    props.connected = false;
+    await tick();
+    expect(text()).toContain('Reconnect this panel to see the rebase onto main.');
+    props.connected = true;
+    props.data = { ...h.preview(), requestedOnto: 'main' };
+    await tick(); await tick();
+    expect(text()).not.toContain('Below is the preview from before');
+    expect(applyButton().disabled).toBe(false);
+    const before = h.calls.length;
+    heard.get('git:historyProposed')!();
+    await waitFor(() => h.calls.length > before, 'the refresh');
+    await settled();
+    expect(h.sent.at(-1)![1]).toEqual({ remembers: true, onto: 'main' });
+    expect(subjects()).toEqual(['Explain it', 'Add filter', 'Sort list']);
   });
 
   it('goes into the draft as one version, which Undo takes back', async () => {

@@ -52,6 +52,31 @@ public sealed class HistoryApplyQuestionTests
         Assert.DoesNotContain("a draft of your own", For(Preview())!.Value.Detail);
     }
 
+    [Fact]
+    public void NamesTheBranchesThatMoveAlong_AndThoseThatStay()
+    {
+        var p = Preview() with
+        {
+            Stack =
+            [
+                new("lower", Hashes[1], Hashes[1], Elsewhere: false, Moves: true, Gains: 1, Loses: 0),
+                new("gone", Hashes[1], null, Elsewhere: false, Moves: true, Gains: 0, Loses: 2),
+                new("backup", Hashes[3], Hashes[2], Elsewhere: false, Moves: false, Gains: 0, Loses: 0),
+                new("open", Hashes[2], Hashes[2], Elsewhere: true, Moves: false, Gains: 0, Loses: 0),
+            ],
+        };
+        var detail = For(p)!.Value.Detail;
+        Assert.Contains("""
+            ```branches
+            lower (gets 1 commit it does not have now)
+            gone (nothing is left of its commits, no longer has 2 commits it has now)
+            ```
+            """.ReplaceLineEndings("\n"), detail);
+        Assert.Contains("```branches\nbackup\nopen (open in another worktree)\n```", detail);
+        Assert.Equal(["lower", "gone"], HistoryApplyQuestion.Along(p).Select(b => b.Name));
+        Assert.DoesNotContain("```branches", For(Preview())!.Value.Detail);
+    }
+
     [Theory]
     [InlineData(HistoryAnswer.Below, null, "3")]
     [InlineData(HistoryAnswer.Commit, "2", null)]
