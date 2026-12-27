@@ -126,7 +126,7 @@ func historyMCPTools() []mcpTool {
 				go func() {
 					select {
 					case <-gone:
-						c.Close()
+						c.Abandon()
 					case <-done:
 					}
 				}()

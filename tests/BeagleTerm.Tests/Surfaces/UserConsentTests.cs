@@ -66,4 +66,15 @@ public sealed class UserConsentTests
         gone.Cancel();
         foreach (var one in asked) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => one.WaitAsync(TestTimeouts.Hang));
     }
+
+    [Fact]
+    public async Task ALiveUpgrade_DoesNotCarryAQuestionNobodyWaitsForAnyMore()
+    {
+        var (asked, id) = Ask();
+        var successor = new SurfaceStore();
+        Assert.Equal(0, successor.ImportOwner(_store.ExportOwner("terminal")!));
+        Assert.Empty(successor.List());
+        Assert.True(_consent.TryAnswer("terminal", id, allow: false));
+        await asked.WaitAsync(TestTimeouts.Hang);
+    }
 }
