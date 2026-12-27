@@ -34,6 +34,25 @@ public sealed class BacklogTerminalStartTests : IDisposable
         Assert.Contains("backlog:bl_1", _processes.TagsOf("p-bl"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_agent_is_started_as_the_item_says_and_unasked_only_in_its_own_worktree(bool own)
+    {
+        string[]? given = null;
+        _processes.SpawnBacklogOverride = (_, args, _, _) => { given = args; throw new IOException("enough"); };
+        var item = _item with
+        {
+            Agent = "agy", Model = "gemini-helium-high", SkipPermissions = true, PermissionsSkipped = own, WorktreeState = "active",
+            Worktree = new BacklogWorktree(own ? _dir.Path : _dir.Path + "-other", "bl/1", "c", _dir.Path),
+        };
+        await _processes.StartBacklogItemAsync(item, "a: t", _dir.Path, CancellationToken.None);
+        Assert.Equal(["--model", "gemini-helium-high"], given![..2]);
+        Assert.Equal(own, given.Contains("--dangerously-skip-permissions"));
+        Assert.Equal(own, given.Contains("--settings"));
+        Assert.Equal(["-i", "do it"], given[^2..]);
+    }
+
     [Fact]
     public async Task A_program_that_could_be_neither_used_nor_ended_may_be_running()
     {

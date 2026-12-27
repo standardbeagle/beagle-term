@@ -55,6 +55,7 @@ public sealed class BacklogSourcesTests : IDisposable
         public Task ClaimAnswered = Task.CompletedTask;
         /// <summary>What happens on the host while a renewal is under way.</summary>
         public Action? Renewing;
+        public readonly Dictionary<string, string[]> Tags = [];
 
         public string Kind => "fake";
 
@@ -74,7 +75,7 @@ public sealed class BacklogSourcesTests : IDisposable
         {
             Note("pull");
             var items = Ready.Where(r => !Leases.ContainsKey(r.Ref))
-                .Select(r => new SourceItem(r.Ref, r.Title, $"{r.Title}\n\nfrom the fake", $"https://fake.example/{r.Ref}", r.Priority))
+                .Select(r => new SourceItem(r.Ref, r.Title, $"{r.Title}\n\nfrom the fake", $"https://fake.example/{r.Ref}", r.Priority, Tags.GetValueOrDefault(r.Ref)))
                 .ToList();
             return Task.FromResult(new SourcePull(items, CompletePull));
         }
@@ -162,7 +163,7 @@ public sealed class BacklogSourcesTests : IDisposable
 
     private static BacklogSourceConfig AddSource(BacklogSources sources, string project = "web", string board = "main")
     {
-        var outcome = sources.Add("fake", project, project.ToUpperInvariant(), new Dictionary<string, string> { ["board"] = board }, null);
+        var outcome = sources.Add("fake", project, project.ToUpperInvariant(), new Dictionary<string, string> { ["board"] = board }, new());
         Assert.Null(outcome.Reason);
         return outcome.Source!;
     }
@@ -1080,7 +1081,7 @@ public sealed class BacklogSourcesTests : IDisposable
             "CREATE TRIGGER full_d BEFORE DELETE ON sources BEGIN SELECT RAISE(ABORT, 'no'); END;";
         Sql(sourcesFull);
 
-        Assert.Equal("not-saved", sources.Add("fake", "web", "WEB", new Dictionary<string, string> { ["board"] = "b" }, null).Reason);
+        Assert.Equal("not-saved", sources.Add("fake", "web", "WEB", new Dictionary<string, string> { ["board"] = "b" }, new()).Reason);
         Assert.Equal(new BacklogSources.RemoveOutcome(false, "not-saved", 0), sources.Remove(src.Id));
         Assert.Equal(BacklogService.Outcome.NotSaved, service.Remove(Only(service, "T-1").Id)); // its dismissal could not be kept
         Assert.Equal(src.Id, Assert.Single(sources.List()).Id);
@@ -1205,13 +1206,70 @@ public sealed class BacklogSourcesTests : IDisposable
     public void AddSource_IsCheckedByCoreAndAdapter()
     {
         var (_, sources) = NewBacklog();
-        Assert.Equal("unknown-kind", sources.Add("jira", "web", "WEB", new Dictionary<string, string>(), null).Reason);
-        Assert.Equal("bad-settings", sources.Add("fake", "web", "WEB", new Dictionary<string, string>(), null).Reason);
-        Assert.Equal("bad-settings", sources.Add("fake", "web", "WEB", new Dictionary<string, string> { ["board"] = "a", ["nope"] = "x" }, null).Reason);
-        Assert.Equal("bad-settings", sources.Add("fake", "web", "WEB", new Dictionary<string, string> { ["board"] = "bad" }, null).Reason);
-        Assert.Equal("bad-agent", sources.Add("fake", "web", "WEB", new Dictionary<string, string> { ["board"] = "a" }, "codex").Reason);
-        Assert.Null(sources.Add("fake", "web", "WEB", new Dictionary<string, string> { ["board"] = "a" }, "agy").Reason);
-        Assert.Equal("duplicate", sources.Add("fake", "web", "WEB", new Dictionary<string, string> { ["board"] = " a " }, null).Reason);
+        Assert.Equal("unknown-kind", sources.Add("jira", "web", "WEB", new Dictionary<string, string>(), new()).Reason);
+        Assert.Equal("bad-settings", sources.Add("fake", "web", "WEB", new Dictionary<string, string>(), new()).Reason);
+        Assert.Equal("bad-settings", sources.Add("fake", "web", "WEB", new Dictionary<string, string> { ["board"] = "a", ["nope"] = "x" }, new()).Reason);
+        Assert.Equal("bad-settings", sources.Add("fake", "web", "WEB", new Dictionary<string, string> { ["board"] = "bad" }, new()).Reason);
+        Assert.Equal("bad-agent", sources.Add("fake", "web", "WEB", new Dictionary<string, string> { ["board"] = "a" }, new("codex")).Reason);
+        Assert.Null(sources.Add("fake", "web", "WEB", new Dictionary<string, string> { ["board"] = "a" }, new("agy")).Reason);
+        Assert.Equal("duplicate", sources.Add("fake", "web", "WEB", new Dictionary<string, string> { ["board"] = " a " }, new()).Reason);
+    }
+
+    private static readonly BacklogTagRule[] HeliumThenNeon = [new("helium", "agy", "gemini-helium-high"), new("neon", "agy", "gemini-4-neon-high")];
+
+    [Fact]
+    public async Task ATasksTags_SayWhatItStartsOn_TheFirstRuleWins_AndWithoutOneTheSourceDoes()
+    {
+        var (service, sources) = NewBacklog();
+        var board = new Dictionary<string, string> { ["board"] = "main" };
+        Assert.Null(sources.Add("fake", "web", "WEB", board, new(Model: "opus", Effort: "high", Rules: HeliumThenNeon, SkipPermissions: true)).Reason);
+        foreach (var reference in new[] { "T-1", "T-2", "T-3", "T-4" }) _fake.Ready.Add((reference, reference, "normal"));
+        _fake.Tags["T-1"] = ["neon", "helium"];
+        _fake.Tags["T-2"] = ["ui", "neon"];
+        _fake.Tags["T-3"] = ["Helium"];
+
+        await sources.PullAsync(CancellationToken.None);
+
+        (string, string?, string?, bool) Start(string reference) => Only(service, reference) is var i ? (i.Agent, i.Model, i.Effort, i.SkipPermissions) : default;
+        Assert.Equal(("agy", "gemini-helium-high", null, true), Start("T-1"));
+        Assert.Equal(("agy", "gemini-4-neon-high", null, true), Start("T-2"));
+        Assert.Equal(("claude", "opus", "high", false), Start("T-3"));
+        Assert.Equal(("claude", "opus", "high", false), Start("T-4"));
+    }
+
+    [Fact]
+    public async Task ChangingASource_KeepsWhatItImported_AndCountsFromThenOn()
+    {
+        var (service, sources) = NewBacklog();
+        var src = AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+
+        Assert.Null(sources.Update(src.Id, now => now with { Rules = HeliumThenNeon }).Reason);
+        _fake.Ready.Add(("T-2", "second", "normal"));
+        _fake.Tags["T-1"] = _fake.Tags["T-2"] = ["helium"];
+        await sources.PullAsync(CancellationToken.None);
+
+        Assert.Equal("claude", Only(service, "T-1").Agent);
+        Assert.Equal("gemini-helium-high", Only(service, "T-2").Model);
+        Assert.Equal("not-found", sources.Update("src_nope", now => now).Reason);
+        Assert.Equal("bad-model", sources.Update(src.Id, now => now with { Model = "gemini-helium-high" }).Reason);
+        Assert.Equal(2, Assert.Single(sources.List()).Rules.Count);
+    }
+
+    [Theory]
+    [InlineData("", "agy", null)]
+    [InlineData("two words", "agy", null)]
+    [InlineData("argon", "agy", "gemini-4-argon-high")]
+    [InlineData("x", "codex", null)]
+    [InlineData("helium", "claude", null)]
+    public void ARuleThatCouldNotWork_IsRefused(string tag, string agent, string? model)
+    {
+        var (_, sources) = NewBacklog();
+        var board = new Dictionary<string, string> { ["board"] = "main" };
+        Assert.Equal("bad-rules", sources.Add("fake", "web", "WEB", board, new(Rules: [HeliumThenNeon[0], new(tag, agent, model)])).Reason);
+        Assert.Equal("bad-rules", sources.Add("fake", "web", "WEB", board,
+            new(Rules: [.. Enumerable.Range(0, SourceStart.MaxRules + 1).Select(n => new BacklogTagRule("t" + n, "agy"))])).Reason);
     }
 
     [Fact]

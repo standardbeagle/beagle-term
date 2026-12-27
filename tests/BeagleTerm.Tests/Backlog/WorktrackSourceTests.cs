@@ -271,6 +271,7 @@ public sealed class WorktrackSourceTests
         Assert.Equal(BacklogPriority.Urgent, first.Priority);
         Assert.Equal(BacklogPriority.Low, pull.Items[1].Priority);
         Assert.Equal("https://track.example/ui/t/T2", first.Url);
+        Assert.Equal(["agent", "beagleterm"], first.Tags);
         Assert.StartsWith("Fix login\n\nThe login page loops.", first.Prompt);
         Assert.Contains("Worktrack task T2 in workspace ws", first.Prompt);
         var args = _wt.LastArgs("task_search");

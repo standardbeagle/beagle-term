@@ -79,6 +79,32 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task WhatItsAgentStartsOn_GoesAlong()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        var service = _here.Backlog.Service;
+        service.Store.Put(service.Store.Get(id)! with { Agent = "agy", Model = "gemini-helium-high", SkipPermissions = true });
+        Assert.Equal("plan:rehost:result", (await RehostAsync(id)).Type);
+        var item = Assert.Single(_there.Items);
+        Assert.Equal(("agy", "gemini-helium-high", true), (item.Agent, item.Model, item.SkipPermissions));
+    }
+
+    /// <summary>A session server from before models takes it without a word about the model.</summary>
+    [Fact]
+    public async Task AHostThatDoesNotKeepTheModel_GivesItBack()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        var service = _here.Backlog.Service;
+        service.Store.Put(service.Store.Get(id)! with { Model = "opus" });
+        _there.Drops = "model";
+        var (type, said) = await RehostAsync(id);
+        Assert.Equal(("plan:rehost:error", "unsupported"), (type, said.GetProperty("code").GetString()));
+        Assert.Empty(_there.Items);
+        var item = Assert.Single(_here.Items);
+        Assert.Equal((null, "opus"), (item.HeldAt, item.Model));
+    }
+
+    [Fact]
     public async Task OneThatWasHeldBack_IsHeldBackThereToo()
     {
         var id = await _here.AddAsync("Fix the login");
@@ -540,7 +566,7 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
     {
         public readonly BacklogRpcHandler Backlog;
         public double Cpu = 1;
-        public string? Refuse, Silent, Unknown;
+        public string? Refuse, Silent, Unknown, Drops;
         public string? RefuseReason = "too-many";
         public readonly FakeTimeProvider Time = new(new DateTimeOffset(2026, 12, 24, 9, 0, 0, TimeSpan.Zero));
         public readonly List<string> Asked = [];
@@ -571,7 +597,9 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
             if (method == Unknown) return new JsonRpcResponse(1L, null, new JsonRpcError(JsonRpcProtocol.MethodNotFound, "Method not found", null));
             if (method == Refuse) return new JsonRpcResponse(1L, null, new JsonRpcError(-32602, "No room", JsonSerializer.SerializeToElement(new { reason = RefuseReason })));
             if (method == Silent && !DoneAnyway) throw new IOException("gone");
-            var answer = await ProjectPlanMoveTests.DaemonBridge.CallAsync(Backlog, method, JsonSerializer.Serialize(@params), ct);
+            var asked = JsonSerializer.SerializeToNode(@params);
+            if (Drops is { } unknown) (asked as System.Text.Json.Nodes.JsonObject)?.Remove(unknown);
+            var answer = await ProjectPlanMoveTests.DaemonBridge.CallAsync(Backlog, method, asked?.ToJsonString() ?? "null", ct);
             if (method == After?.Method) After.Value.Act();
             if (AfterAsync is { } next && method == next.Method) { AfterAsync = null; await next.Act(); }
             return method == Silent ? throw new IOException("gone") : answer;

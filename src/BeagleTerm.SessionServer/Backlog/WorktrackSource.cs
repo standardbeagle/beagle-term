@@ -182,7 +182,7 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
                 if (Str(row, "id") is not { } id || !HasTags(row, tags) || dismissed.Contains(id) || IsNotReady(id)) continue;
                 var title = Str(row, "title") ?? id;
                 var url = TaskUrl(source, id);
-                ready.Add(new SourceItem(id, title, PromptOf(source, id, title, Str(row, "body"), url), url, PriorityOf(Str(row, "priority"))));
+                ready.Add(new SourceItem(id, title, PromptOf(source, id, title, Str(row, "body"), url), url, PriorityOf(Str(row, "priority")), TagsOf(row)));
             }
             after = Str(body, "next");
             if (after is null) break;
@@ -195,10 +195,13 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
     private static bool HasTags(JsonElement row, List<string> wanted)
     {
         if (wanted.Count == 0) return true;
-        if (!row.TryGetProperty("tags", out var tags) || tags.ValueKind != JsonValueKind.Array) return false;
-        var has = tags.EnumerateArray().Where(t => t.ValueKind == JsonValueKind.String).Select(t => t.GetString()!).ToHashSet(StringComparer.Ordinal);
+        var has = TagsOf(row).ToHashSet(StringComparer.Ordinal);
         return wanted.All(has.Contains);
     }
+
+    private static List<string> TagsOf(JsonElement row) =>
+        row.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Array
+            ? tags.EnumerateArray().Where(t => t.ValueKind == JsonValueKind.String).Select(t => t.GetString()!).ToList() : [];
 
     private bool IsNotReady(string id)
     {

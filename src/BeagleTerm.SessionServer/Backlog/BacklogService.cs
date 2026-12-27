@@ -703,7 +703,7 @@ internal sealed partial class BacklogService : IDisposable
             {
                 State = BacklogStates.Starting, Attempts = candidate.Attempts + 1, NotBefore = null, StartAskedAt = null,
                 DaemonInstanceId = InstanceId, Owner = _owner,
-                Checkout = checkout, RanIn = null, Worktree = null, WorktreeState = null, MayBeRunning = false,
+                Checkout = checkout, RanIn = null, Worktree = null, WorktreeState = null, MayBeRunning = false, PermissionsSkipped = null,
                 KeptWorktrees = candidate is { Worktree: { } left, WorktreeState: { } state } && state != "removed"
                     ? [.. candidate.KeptWorktrees ?? [], new BacklogKeptWorktree(left, state)]
                     : candidate.KeptWorktrees,
@@ -772,7 +772,11 @@ internal sealed partial class BacklogService : IDisposable
             else
             {
                 // Looked at last: booking and asking the source take seconds, and an agent that came meanwhile counts.
-                if (Worktrees is { } worktrees && (PlansFirst && RepoIdentityResolver.Locate(checkout) is not null || Taken(checkout, next.Id)))
+                // An agent that is not asked for permission gets its own folder even where nobody else works. When there is none to
+                // be had it may still work in the checkout, and is asked.
+                bool MustBeApart() => PlansFirst && RepoIdentityResolver.Locate(checkout) is not null || Taken(checkout, next.Id);
+                var apart = MustBeApart();
+                if (Worktrees is { } worktrees && (apart || next.SkipPermissions))
                 {
                     bool Record(BacklogWorktree planned)
                     {
@@ -787,10 +791,12 @@ internal sealed partial class BacklogService : IDisposable
                     try { worktree = await worktrees.CreateAsync(checkout, next.Id, ct, Record, PlansFirst ? next.Plan?.CheckedCommit : null).ConfigureAwait(false); }
                     catch (Exception ex) when (ex is not (OperationCanceledException or BacklogWorktreeNotRecordedException))
                     {
-                        throw new BacklogWorktreeException(ex.Message);
+                        if (apart || MustBeApart()) throw new BacklogWorktreeException(ex.Message);
+                        ServerLog.Log($"backlog: no worktree for {next.Id} ({ex.Message}); it is started in the checkout, with permission questions");
+                        next = await WithoutWorktreeAsync(next, worktrees).ConfigureAwait(false);
                     }
                     // Recorded already (Record), before it was made.
-                    if (worktree is null) throw new BacklogFolderTakenException();
+                    if (worktree is null && (apart || MustBeApart())) throw new BacklogFolderTakenException();
                 }
                 if (SlotLostWhileStarting(next.Id) is { } full)
                     result = BacklogStartResult.Waiting(BacklogWaits.RunningCap, full);
@@ -814,6 +820,7 @@ internal sealed partial class BacklogService : IDisposable
                         {
                             ProcessId = SessionManagerInstance.NewProcessId(), DaemonInstanceId = InstanceId, StartedAt = Now,
                             RanIn = worktree?.Path ?? checkout,
+                            PermissionsSkipped = next.SkipPermissions ? worktree is not null : null,
                         };
                         recorded = _store.Commit(put: [next]);
                     }
@@ -1134,6 +1141,28 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary>
+    /// An item whose worktree could not be made and is not needed: off its record once nothing of it is left, else among the kept.
+    /// </summary>
+    private async Task<BacklogItem> WithoutWorktreeAsync(BacklogItem item, IBacklogWorktrees worktrees)
+    {
+        if ((_store.Get(item.Id) ?? item).Worktree is not { } planned) return item;
+        string state;
+        try { state = await worktrees.CleanupAsync(planned, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex) { state = $"kept: cleanup failed ({ex.GetType().Name})"; }
+        lock (_gate)
+        {
+            var current = _store.Get(item.Id) ?? item;
+            current = current with
+            {
+                Worktree = null, WorktreeState = null,
+                KeptWorktrees = state == "removed" ? current.KeptWorktrees : [.. current.KeptWorktrees ?? [], new BacklogKeptWorktree(planned, state)],
+            };
+            _store.Put(current);
+            return current;
+        }
+    }
+
+    /// <summary>
     /// An item's worktree after the item ended, off the caller's thread: removed when nothing in it would be lost, kept
     /// (and the item says why) when it holds uncommitted or unpushed work.
     /// </summary>
@@ -1268,7 +1297,8 @@ internal sealed partial class BacklogService : IDisposable
 
     internal sealed record AddRequest(string Project, string ProjectName, string Agent, string Prompt, string? Title, string? Cwd,
         string Priority, BacklogEstimate? Estimate, string? Desktop, BacklogSource? Source, bool Held = false,
-        bool HeldByUser = false, IReadOnlyList<PlanReply>? Answers = null, string? MovedBy = null);
+        bool HeldByUser = false, IReadOnlyList<PlanReply>? Answers = null, string? MovedBy = null,
+        string? Model = null, string? Effort = null, bool SkipPermissions = false);
 
     /// <summary>Queues an item at the end of its project's priority band.</summary>
     public (Outcome Outcome, BacklogItem? Item) Add(AddRequest r) => Add(r, null);
@@ -1289,6 +1319,9 @@ internal sealed partial class BacklogService : IDisposable
                 Project = r.Project,
                 ProjectName = r.ProjectName,
                 Agent = r.Agent,
+                Model = r.Model,
+                Effort = r.Effort,
+                SkipPermissions = r.SkipPermissions,
                 Prompt = r.Prompt,
                 Title = string.IsNullOrWhiteSpace(r.Title) ? BacklogNames.TitleFrom(r.Prompt) : r.Title.Trim(),
                 Cwd = r.Cwd,
@@ -1378,6 +1411,17 @@ internal sealed partial class BacklogService : IDisposable
     {
         lock (_gate)
             return make(_store.Sources()) is { } source && _store.Commit(sources: [source]) ? source : null;
+    }
+
+    /// <summary>Saves what <paramref name="change"/> makes of a source as it is now; <c>Refused</c> when that is nothing.</summary>
+    public (Outcome Outcome, BacklogSourceConfig? Source) ChangeSource(string id, Func<BacklogSourceConfig, BacklogSourceConfig?> change)
+    {
+        lock (_gate)
+        {
+            if (_store.Source(id) is not { } now) return (Outcome.NotFound, null);
+            if (change(now) is not { } next) return (Outcome.Refused, null);
+            return _store.Commit(sources: [next]) ? (Outcome.Done, next) : (Outcome.NotSaved, null);
+        }
     }
 
     /// <summary>
