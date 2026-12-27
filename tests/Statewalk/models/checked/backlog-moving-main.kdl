@@ -9,7 +9,8 @@
 // While `a` waits for a look it holds nothing. If `b` could take the files then, it would work there for hours, land, and so change
 // what `a` was planned for once more. So `b` leaves them to it. That is short: a look ends, with an answer or without, and there are only so many.
 //
-// Not modelled: where nobody will look (no planner, planning turned off, the project paused, the AI account short), `a` keeps nobody waiting. The
+// Not modelled: planning turned off or the AI account short counts as looks spent. Where there is no planner, or the
+// project is paused, `a` keeps nobody waiting. Which item is looked at next, and how many are planned ahead, is PlanTurn's (BacklogPlannerTests). The
 // start itself, which reads main once more and gives the agent a copy of what it read, is backlog-ready's.
 //
 // Safety: an agent starts on nothing that changed unseen without being told (`what-changed-is-told`), and nobody takes the files of an item
