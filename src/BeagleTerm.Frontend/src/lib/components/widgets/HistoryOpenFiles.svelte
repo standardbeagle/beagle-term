@@ -22,7 +22,10 @@
   const PROBLEMS: Record<string, string> = {
     'staged-in-part': 'staged in part: stage all of it or none first',
     conflict: 'in conflict',
-    submodule: 'a submodule',
+    submodule: 'a submodule, or a repository of its own',
+    'file-and-folder': 'a file where a folder was, or the reverse: commit it with git first',
+    'outside-sparse': 'outside your sparse checkout, or git is older than 2.41 and cannot tell',
+    unreadable: 'git cannot read it',
   };
 </script>
 
@@ -39,7 +42,7 @@
         {:else}
           {#if file.into}<span>{into ? `goes into “${into}”` : 'stays uncommitted, because its commit is dropped'}</span>{/if}
           {#if target && target !== file.into}
-            <button type="button" class="put" {disabled} aria-label="Put {file.path} into {subject(target)}" title="U goes to the first file" onclick={() => onPut(file.path, target)}>Put into this commit</button>
+            <button type="button" class="put" class:next={!file.into} {disabled} aria-label="Put {file.path} into {subject(target)}" title="U goes to the first file" onclick={() => onPut(file.path, target)}>Put into this commit</button>
           {/if}
           {#if file.into}
             <button type="button" {disabled} aria-label="Leave {file.path} uncommitted" onclick={() => onPut(file.path, null)}>Leave uncommitted</button>

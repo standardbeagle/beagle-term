@@ -161,7 +161,7 @@
       const reply = extractApplied(outcome.value);
       if ('refusal' in reply) restoreProblem = [goBackRefusalText(reply.refusal), reply.message].filter(Boolean).join('\n');
       else {
-        const trouble = reply.leftOut !== null || reply.notChecked || reply.notWritten.length > 0 || reply.notMoved.length > 0;
+        const trouble = reply.leftOut !== null || reply.notChecked || reply.notWritten.length > 0 || reply.notMoved.length > 0 || reply.stillOnTop !== null || reply.stillStaged;
         onFeedback(`${reply.branch} is back on ${reply.after.slice(0, 7)}. Where it was is a restore point too.${trouble ? ` ${yoursText(reply)}` : ''}`, trouble ? 'error' : 'success');
       }
     }

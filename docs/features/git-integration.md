@@ -249,13 +249,22 @@ conflict if a later commit changed the same lines. **Leave uncommitted** takes t
   nothing and shows the new result.
 - After **Apply** the file is no longer listed as changed, because your branch has that text now. A file is written only when
   the new base has other changes in it.
-- **Go back** makes the change uncommitted again. What you had staged is then on disk, but no longer staged.
-- It takes whole files: changed, new, deleted, or made executable. A file that is staged in part, is in conflict, or is a
-  submodule cannot go in.
+- **Go back** makes the change uncommitted again; it is then on disk, but not staged. Only a changed
+  executable bit stays staged where the disk cannot hold it, as on Windows. If one of these files has a staged version
+  by now that is not on disk, Go back names it and does nothing, because that version would be lost.
+- If a filter of the repository leaves out a part of the file when it is committed (`nbstripout`, for example), and the new base
+  changes that file too, Apply names it and does nothing: git would write the file without that part. The same goes for `ident`
+  keywords that are not up to date on disk. Line ends can change, as
+  they do whenever git writes a file.
+- It takes whole files: changed, new, deleted, or made executable. The list says why a file cannot go in: it is staged in part,
+  is in conflict, is a submodule or another repository, took the place of a folder, is outside a sparse checkout, or git cannot read it.
+- The hooks `pre-commit` and `prepare-commit-msg` do not run. If one of them looks for passwords, look yourself.
+- With very many new files, more than git can list in 8 MB, the panel only counts them.
 - Other changed and staged files stay as they are.
 - On the way, your branch has one more commit for a moment, called "Not committed: …", so that your text is never only in one
-  place. If BeagleTerm or git is stopped just then, the preview says so and names the command that takes that commit off:
-  `git reset HEAD~1`. It changes no file. The restore point of such an Apply is that commit.
+  place. If BeagleTerm or git is stopped just then, the preview says so for as long as that commit is the last one, and names the
+  command that takes it off: `git reset --soft HEAD~1`. It changes no file, and what was staged stays staged. In the moments
+  before and after, the files can be left staged. The restore point of such an Apply is that commit.
 - Only you can do this so far: a plan that an agent proposes has commits only.
 
 ### Apply it

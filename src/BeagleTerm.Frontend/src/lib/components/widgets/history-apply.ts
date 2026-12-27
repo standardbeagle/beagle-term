@@ -13,6 +13,8 @@ export interface Applied {
   notMoved: string[];
   /** The last commit somebody made in the instant before git moved the branch. It is on no branch now. */
   leftOut: string | null;
+  /** What it was made on top of, when that is not `before`. */
+  leftOutAfter: string | null;
   /** git could not say whether it has written every file. */
   notChecked: boolean;
   /** Files that git did not write, although it moved the branch, and what it said. */
@@ -20,6 +22,8 @@ export interface Applied {
   message: string | null;
   /** The commit that only holds changed files, when it is still on the branch. */
   stillOnTop: string | null;
+  /** The changed files are staged now: git could not put its index back. */
+  stillStaged: boolean;
   /** What to remember or forget could not be saved. */
   answersNotSaved: boolean;
   commitsBefore: number;
@@ -27,18 +31,19 @@ export interface Applied {
 }
 
 /** `message` is what git said. */
-export interface Refused { refusal: string; message: string | null; stillOnTop: string | null }
+export interface Refused { refusal: string; message: string | null; stillOnTop: string | null; stillStaged: boolean; takenAlong: string[] }
 
 export function extractApplied(value: Record<string, unknown>): Applied | Refused {
   const text = (key: string): string => (typeof value[key] === 'string' ? value[key] : '');
+  const names = (key: string): string[] => (Array.isArray(value[key]) ? value[key].filter((n) => typeof n === 'string') : []);
   const number = (key: string): number => (typeof value[key] === 'number' ? value[key] : 0);
-  if (value.refusal || !text('restorePoint')) return { refusal: text('refusal') || 'failed', message: text('message') || null, stillOnTop: text('stillOnTop') || null };
+  if (value.refusal || !text('restorePoint')) return { refusal: text('refusal') || 'failed', message: text('message') || null, stillOnTop: text('stillOnTop') || null, stillStaged: value.stillStaged === true, takenAlong: names('takenAlong') };
   return {
     branch: text('branch'), before: text('before'), after: text('after'), restorePoint: text('restorePoint'),
     stack: Array.isArray(value.stack)
       ? value.stack.filter((b) => typeof b?.name === 'string' && typeof b.after === 'string').map((b) => ({ name: b.name, after: b.after })) : [],
     notMoved: Array.isArray(value.notMoved) ? value.notMoved.filter((n) => typeof n === 'string') : [],
-    leftOut: text('leftOut') || null,
+    leftOut: text('leftOut') || null, leftOutAfter: text('leftOutAfter') || null, stillStaged: value.stillStaged === true,
     notChecked: value.notChecked === true,
     notWritten: Array.isArray(value.notWritten) ? value.notWritten.filter((f) => typeof f === 'string') : [],
     message: text('message') || null, stillOnTop: text('stillOnTop') || null, answersNotSaved: value.answersNotSaved === true,
@@ -103,6 +108,8 @@ export function applyRefusalText(refusal: string): string {
     case 'base-moved': return 'The new base has changed since this was worked out. Look at the new result, then apply it.';
     case 'draft-changed': return 'This draft, or an answer it uses, was changed in another window. Look at the new result, then apply it.';
     case 'files-changed': return 'Nothing was changed: a file that goes into a commit was saved or staged since this was worked out. Look at what it is now, then try again.';
+    case 'staged-in-part': return 'Nothing was changed: going back would lose something of these files, such as a version that is only staged. Commit them, or stage them as they are now, then try again:';
+    case 'filter-changes': return 'Nothing was changed: git would write these files anew, and a filter or the ident setting of this repository makes them different from what you have on disk. Leave them uncommitted:';
     case 'in-progress': return 'A merge, rebase, cherry-pick or revert is in progress. Finish or abort it first.';
     case 'other-worktree': return 'This branch is also open in another worktree.';
     case 'stack-changed': return 'Nothing was changed: another branch that was to move along has moved, is gone, or is open in a worktree. Look at the new result, then try again. It is about:';
@@ -121,14 +128,23 @@ export function applyRefusalText(refusal: string): string {
 export const onTopText = (commit: string): string =>
   `Your changed files are safe, on disk and in the commit ${commit.slice(0, 10)} (“Not committed: …”), which is still on your branch.`;
 
+const STAGED_TEXT = 'Your changed files are staged now, because git could not put its index back. Their text is as it was.';
+
+/** What a refusal left behind, if anything. */
+export const leftText = (r: Refused): string => [
+  r.stillOnTop ? onTopText(r.stillOnTop) : '', r.stillStaged ? STAGED_TEXT : '',
+  r.takenAlong.length ? `A commit made at that very moment also has your change to ${r.takenAlong.join(', ')}, which was staged just then.` : '',
+].filter(Boolean).join(' ');
+
 /** What became of the user's own work. */
 export function yoursText(done: Applied): string {
-  const lost = done.leftOut === null ? '' : `Something was committed at that very moment, and it is not on ${done.branch} now. To get it back: git cherry-pick ${done.before.slice(0, 10)}..${done.leftOut.slice(0, 10)}`;
+  const lost = done.leftOut === null ? '' : `Something was committed at that very moment, and it is not on ${done.branch} now. To get it back: git cherry-pick ${(done.leftOutAfter ?? done.before).slice(0, 10)}..${done.leftOut.slice(0, 10)}`;
   const wrong = done.notWritten.length === 0 ? '' : `But these files are not as the new version has them: ${done.notWritten.join(', ')}. Look at them before you commit. The folder of a submodule still has its earlier commit.${done.message ? ` git said: ${done.message}` : ''}`;
   const stayed = done.notMoved.length === 0 ? '' : `These branches did not move along, because somebody changed or opened them at that moment, or git was stopped: ${done.notMoved.join(', ')}. See where they are before you go on.`;
   const unsure = done.notChecked ? 'git could not say whether it has written every file. Look at git status before you go on.' : '';
   const onTop = done.stillOnTop ? onTopText(done.stillOnTop) : '';
-  return [wrong, unsure, stayed, lost, onTop].filter(Boolean).join(' ') || 'Your uncommitted changes are as you left them.';
+  const staged = done.stillStaged ? STAGED_TEXT : '';
+  return [wrong, unsure, stayed, lost, onTop, staged].filter(Boolean).join(' ') || 'Your uncommitted changes are as you left them.';
 }
 
 export function appliedText(done: Applied, wentBack: boolean): string {

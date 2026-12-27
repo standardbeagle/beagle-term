@@ -329,7 +329,8 @@
     if (!canEdit) return;
     if (!chosen.includes(hash) || chosen.length > 1) { selected = hash; anchor = null; }
     await tick();
-    root?.querySelector<HTMLElement>('.open-files .put')?.focus();
+    // Not first one that is in another commit already.
+    (root?.querySelector<HTMLElement>('.open-files .put.next') ?? root?.querySelector<HTMLElement>('.open-files .put'))?.focus();
   }
 
   /** The message being written. It stays open, whatever else is selected, until it is saved or left. */

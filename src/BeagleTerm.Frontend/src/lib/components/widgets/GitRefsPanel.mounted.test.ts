@@ -133,6 +133,8 @@ describe('GitRefsPanel restore points', () => {
     [{ refusal: 'case-clash', message: 'README' }, 'README'],
     [{ refusal: 'branch-case', message: 'feature' }, 'with its own name first'],
     [{ refusal: 'files-changed' }, 'saved or staged'],
+    [{ refusal: 'staged-in-part', message: 'half.txt' }, 'half.txt'],
+    [{ refusal: 'filter-changes', message: 'book.ipynb' }, 'book.ipynb'],
     [{ refusal: 'path-too-long', message: 'deep/f.txt' }, 'deep/f.txt'],
     [{ refusal: 'stopped-halfway' }, 'The branch was not moved'],
     [{ refusal: 'outcome-unknown' }, 'did not say whether it moved the branch'],

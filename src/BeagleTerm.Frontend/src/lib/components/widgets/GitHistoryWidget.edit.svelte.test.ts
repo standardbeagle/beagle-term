@@ -213,6 +213,17 @@ describe('changed files in GitHistoryWidget', () => {
     expect(h.sent.find(([m]) => m === 'git:historyApply')![1]).toMatchObject({ uncommitted: 'texts1' });
   });
 
+  it('goes to a file that is in no commit yet', async () => {
+    const h = fakeHost();
+    h.open = [{ status: 'M', path: 'a.ts' }, { status: 'M', path: 'b.ts' }];
+    h.save({ name: 'x', steps: [[A], [B], [C]], dropped: [], uncommitted: [{ path: 'a.ts', into: B }] });
+    render(h);
+    after()[2].focus();
+    press('u');
+    await tick(); await tick();
+    expect(document.activeElement!.getAttribute('aria-label')).toBe('Put b.ts into Add filter');
+  });
+
   it('leaves one uncommitted again', async () => {
     const h = fakeHost();
     h.open = [{ status: 'M', path: 'a.ts' }];
@@ -227,7 +238,7 @@ describe('changed files in GitHistoryWidget', () => {
     const h = fakeHost();
     h.unfinished = { branch: 'feature', restorePoint: '', fileCount: 0, files: [], stashName: '', stack: [], onTop: 'f'.repeat(40) };
     render(h);
-    expect(host!.querySelector('.unfinished')!.textContent).toContain('git reset HEAD~1');
+    expect(host!.querySelector('.unfinished')!.textContent).toContain('git reset --soft HEAD~1');
   });
 });
 
