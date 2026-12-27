@@ -1074,9 +1074,11 @@ describe('files for a terminal that is attached again', () => {
     deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-blank', pid: 9, sessionManagerId: 'sm-1' });
     await tick();
     expect(shown).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(2000);
-    deliver('process:output', { processId: 'proc-blank', data: btoa('\x1b[0m') });
-    await vi.advanceTimersByTimeAsync(3000);
+    // Still blank, it asks the daemon for its screen, and the wait for the first drawing ends before the answer.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(sent('process:attach')).toHaveLength(1);
+    expect(shown).not.toHaveBeenCalled();
+    deliver('process:output', { processId: 'proc-blank', data: btoa('\x1bc') });
     await tick();
     expect(shown).toHaveBeenCalledWith('proc-blank', expect.any(Function));
   });
@@ -1085,9 +1087,9 @@ describe('files for a terminal that is attached again', () => {
     const shown = vi.spyOn(terminalFiles, 'shown');
     const box = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
       { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON: () => ({}) } as DOMRect);
-    const observers: (() => void)[] = [];
+    const observers: ((entries: { contentRect: { width: number; height: number } }[]) => void)[] = [];
     vi.stubGlobal('ResizeObserver', class {
-      constructor(report: () => void) { observers.push(report); }
+      constructor(report: (typeof observers)[number]) { observers.push(report); }
       observe() {}
       unobserve() {}
       disconnect() {}
@@ -1098,7 +1100,7 @@ describe('files for a terminal that is attached again', () => {
     await vi.advanceTimersByTimeAsync(5000);
 
     box.mockReturnValue({ x: 0, y: 0, top: 0, left: 0, right: 808, bottom: 300, width: 808, height: 300, toJSON: () => ({}) } as DOMRect);
-    for (const report of [...observers]) report();
+    for (const report of [...observers]) report([{ contentRect: { width: 808, height: 300 } }]);
     await vi.advanceTimersByTimeAsync(200);
     expect(sent('process:attach')).toHaveLength(1);
     expect(shown).not.toHaveBeenCalled();
