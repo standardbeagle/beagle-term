@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { inTrouble, lastStartWords, parseServices, serviceActions, servicesLine, serviceWords, sortServices, type ServiceRow } from './services';
+import { inTrouble, lastStartWords, parseServices, recycleWords, serviceActions, servicesLine, serviceWords, sortServices, type ServiceRow } from './services';
 
 const NOW = Date.parse('2026-01-01T12:00:00Z');
 const row = (over: object = {}): ServiceRow =>
@@ -26,6 +26,16 @@ describe('services', () => {
     expect(lastStartWords(row(at), NOW)).toBe('Started 2 h ago');
     expect(lastStartWords(row({ ...at, restarted: true }), NOW)).toBe('Restarted 2 h ago');
     expect(lastStartWords(row({ state: 'stopped', startedAt: at.startedAt }), NOW)).toBeNull();
+  });
+
+  it('says when it was recycled, that it leaks, and that nothing recycles it', () => {
+    const last = { at: '2026-01-01T10:00:00Z', reason: 'memory' };
+    expect(recycleWords(row(), NOW)).toBeNull();
+    expect(recycleWords(row({ recycling: { state: 'on', count: 0, last: null, leak: null } }), NOW)).toBeNull();
+    expect(recycleWords(row({ recycling: { state: 'on', count: 3, last, leak: { at: last.at } } }), NOW)).toBe('Recycled 2 h ago for its memory · seems to leak memory');
+    expect(recycleWords(row({ recycling: { state: 'on', count: 1, last: { ...last, reason: 'unknown' } } }), NOW)).toBe('Recycled 2 h ago');
+    expect(recycleWords(row({ recycling: { state: 'needs-tman' } }), NOW)).toBe('not recycled: needs tman');
+    expect(recycleWords(row({ recycling: { state: 'next-start' } }), NOW)).toBe('recycled only after a restart');
   });
 
   it('offers only what can be done', () => {
