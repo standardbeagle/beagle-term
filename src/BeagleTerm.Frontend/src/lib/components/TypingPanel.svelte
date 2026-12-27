@@ -13,8 +13,8 @@
     /** Letters that are only counted, on or off. */
     letters(show: boolean): void;
     edit(): string | null;
-    drafted(text: string): boolean;
-    edited(text: string | null): boolean;
+    drafted(text: string): void;
+    edited(text: string | null): void;
     send(): void;
     discard(): void;
     bringBack(): void;
@@ -23,13 +23,14 @@
   let { view, words, letters, edit, drafted, edited, send, discard, bringBack, onclose }: Props = $props();
 
   let draft = $state('');
-  let tooLong = $state(false);
   let box: HTMLTextAreaElement | undefined = $state();
+  const keys = (n: number) => `${n} ${n === 1 ? 'key' : 'keys'}`;
   const editing = $derived(view.why === 'editing');
   const hidden = $derived(view.pieces.some((p) => 'hidden' in p));
   /** The user asked, and nothing has been typed since. */
   const all = $derived(!!view.asked && !view.asked.some((p) => 'hidden' in p));
-  const pieces = $derived((view.asked ?? view.pieces).map((p) => ('text' in p ? lettersOf(p.text).text : `(${p.hidden} ${p.hidden === 1 ? 'key' : 'keys'})`)));
+  const pieces = $derived((view.asked ?? view.pieces).map((p) => ('text' in p ? lettersOf(p.text).text
+    : 'more' in p ? `\n(and ${keys(p.more)} more)` : `(${keys(p.hidden)})`)));
 
   onMount(() => { if (editing) startEdit(); });
   // It may be over by itself, when the program turns out to hide what is typed.
@@ -39,13 +40,9 @@
     const text = edit();
     if (text === null) return;
     draft = text;
-    tooLong = false;
     requestAnimationFrame(() => box?.focus());
   }
-  function endEdit(keep: boolean) {
-    if (!edited(keep ? draft : null)) tooLong = true;
-    else tooLong = false;
-  }
+  const endEdit = (keep: boolean) => edited(keep ? draft : null);
   function onkeydown(e: KeyboardEvent) {
     // Its keys are its own: nothing typed here reaches the terminal.
     e.stopPropagation();
@@ -64,10 +61,9 @@
   <p>{words.detail}</p>
   {#if editing}
     <textarea bind:this={box} bind:value={draft} rows="3" data-testid="typing-edit" aria-label="What you typed" spellcheck="false"
-      autocapitalize="off" autocomplete="off" oninput={() => { tooLong = !drafted(draft); }}></textarea>
-    {#if tooLong}<p role="alert">That is more than fits here (16,384 characters). The end is not kept.</p>{/if}
+      autocapitalize="off" autocomplete="off" oninput={() => drafted(draft)}></textarea>
     <div class="acts">
-      <button type="button" class="act main" data-testid="typing-edit-done" disabled={tooLong} onclick={() => endEdit(true)}>Done</button>
+      <button type="button" class="act main" data-testid="typing-edit-done" onclick={() => endEdit(true)}>Done</button>
       <button type="button" class="act" data-testid="typing-edit-cancel" onclick={() => endEdit(false)}>Cancel</button>
     </div>
   {:else}
@@ -77,7 +73,7 @@
     <div class="acts">
       {#if words.send}<button type="button" class="act main" data-testid="typing-send" onclick={() => { send(); onclose(); }}>{words.send}</button>{/if}
       {#if view.editable}<button type="button" class="act" data-testid="typing-edit-start" onclick={startEdit}>Edit</button>{/if}
-      {#if view.waiting || view.refused}<button type="button" class="act" data-testid="typing-discard" onclick={() => { discard(); onclose(); }}>Throw away</button>{/if}
+      {#if view.waiting}<button type="button" class="act" data-testid="typing-discard" onclick={() => { discard(); onclose(); }}>Throw away</button>{/if}
       {#if view.thrown}<button type="button" class="act" onclick={bringBack}>Undo</button>{/if}
       {#if hidden && view.revealable}
         <button type="button" class="act" data-testid="typing-reveal" aria-pressed={all} onclick={() => letters(!all)}
