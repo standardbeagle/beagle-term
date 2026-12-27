@@ -10,6 +10,8 @@ namespace BeagleTerm.Statewalk;
 /// models/backlog-slot-agy.kdl against a BacklogService with a running cap of one, wired as the daemon wires it to a
 /// ProcessRpcHandler that holds the first item's agy terminal. The terminal prints what agy 1.6.4 prints (OSC 7501); the items
 /// behind it start in fake terminals. Handler, terminal and service read one test clock.
+/// It is kept ahead of the real clock, which stamps what the terminal prints: a report counts as printed past once output is a
+/// second younger, so on a slow machine a clock that stands still makes agy's `idle` look overtaken.
 ///
 /// Bindings, each followed by one service tick:
 ///   prompt, permit            state=working
@@ -25,7 +27,8 @@ sealed class BacklogAgySlotDriver : IScenarioDriver
 {
     public const string Fixture = "backlog-one-slot-agy";
 
-    private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow);
+    private static readonly TimeSpan Ahead = TimeSpan.FromMinutes(1);
+    private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow + Ahead);
     private readonly ProcessRpcHandler _processes;
     private readonly FeedPty _pty = new(pid: 1);
     private readonly ManagedProcess _term;
@@ -88,6 +91,7 @@ sealed class BacklogAgySlotDriver : IScenarioDriver
     public async Task<Reply> PerformAsync(Request r)
     {
         _time.Advance(TimeSpan.FromMilliseconds(10));
+        if (DateTimeOffset.UtcNow + Ahead is var least && least > _time.GetUtcNow()) _time.SetUtcNow(least);
         Reply? fault = null;
         switch (r.Action)
         {
