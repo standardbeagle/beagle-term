@@ -13,9 +13,10 @@
 // Driven against the phone's own code by the window driver; the host is played. How a slice is lost and sent again is
 // chat-attachment's and file-upload's: this one has the same upload.
 //
-// Not modelled: what the user puts away themselves (the status line dismissed, or a save or another file chosen, while a cancelled or
-// stopped send still offers paths: those files stay on the computer, and nothing is typed); a phone that may not type, which is shown
-// the paths; what follows on a cancel or a failure of the second file while the first one's cancel is still unanswered.
+// Not modelled: what the user puts away themselves (the status line dismissed, or a save begun, while paths are still offered: those
+// files stay on the computer, and nothing is typed); a phone that may not type, which is shown the paths; what follows on a cancel or
+// a failure of the second file while the first one's cancel is still unanswered; a refusal to type two paths; a save that runs beside
+// a send, and which of them has the status line; a "Type anyway" that comes late (file-transfer.test.ts).
 model "phone-send"
 fixture "two-files-from-the-phone"
 
@@ -27,7 +28,7 @@ machine "Send" {
     state "Both" observe="the first is on its way, and the second waits for it"
     state "Second" observe="the second is on its way"
     state "Stopping" observe="cancelled; the computer has not answered yet"
-    state "Offer" terminal=#true observe="cancelled; the path of the file that is there can be typed"
+    state "Offer" terminal=#true observe="cancelled, or its path was refused at the prompt; the path of the file that is there can be typed"
     state "FirstStopped" terminal=#true observe="the first was not sent; Retry"
     state "BothStopped" terminal=#true observe="the first and one more were not sent; Retry"
     state "SecondStopped" terminal=#true observe="the second was not sent; Retry"
@@ -50,10 +51,16 @@ machine "Send" {
         requires "first is Part" bound=#true
         effect instance="second" from="None" to="Part"
     }
+    action "chooseAfterCancelOfSecond" environment=#true description="another file is chosen before the cancel of the second is answered, and then it is: the first, when it is there, goes with the new one" {
+        move from="Stopping" to="Second"
+        roles "daemon"
+        requires "first in (None, Whole)" bound=#true
+    }
     action "chooseInstead" environment=#true description="another file is chosen after the send stopped: it takes the place of what was not sent" {
         move from="FirstStopped" to="Second"
         move from="BothStopped" to="Second"
         move from="SecondStopped" to="Second"
+        move from="Offer" to="Second"
         roles "daemon"
         effect instance="first" from="Part" to="None"
         effect instance="second" from="None" to="Part"
@@ -62,6 +69,11 @@ machine "Send" {
         move from="First" to="Idle"
         roles "daemon"
         effect instance="first" from="Part" to="Given"
+    }
+    action "firstArrivesRefused" environment=#true description="the only file is whole, and the prompt does not take its path" {
+        move from="First" to="Offer"
+        roles "daemon"
+        effect instance="first" from="Part" to="Whole"
     }
     action "firstOfTwoArrives" environment=#true description="the first file is whole: the second goes" {
         move from="Both" to="Second"
@@ -174,7 +186,7 @@ machine "SecondCopy" {
 
 invariant "a-whole-file-is-typed-or-offered" "first is Whole => send in (Second, SecondStopped, Stopping, Offer)"
 invariant "a-chosen-file-is-sent" "send is Second => second is Part"
-invariant "no-part-is-left-behind" "send in (Idle, Offer) => first in (None, Whole, Given)"
+invariant "no-part-is-left-behind" "send in (Idle, Offer) => first in (None, Whole, Given) and second in (None, Given)"
 
 variant "dropped" expect="a-chosen-file-is-sent" description="a file chosen during a cancel joins the cancelled send" {
     remove "Send.chooseAfterCancel" "effect" instance="second" from="None"

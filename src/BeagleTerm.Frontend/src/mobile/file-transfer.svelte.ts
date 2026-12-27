@@ -56,6 +56,8 @@ export interface FileTransferDeps {
    * when it goes in, also when that is only after the user's "Type anyway".
    */
   type(text: string, onTyped: () => void): Promise<boolean>;
+  /** The user's "Type anyway" that is on its way, or null. What it types is known only when it ends. */
+  typingAnyway?(): Promise<unknown> | null;
   save?: SaveFile;
 }
 
@@ -63,7 +65,6 @@ export interface FileTransferDeps {
 interface Sending {
   /** Not there yet, the current one first. */
   left: File[];
-  sent: AttachedFile[];
   /** The current file's upload on the host: a retry goes on with it. */
   upload: { uploadId: string | null };
   /** How much of the current file is there, as the status line says it, or ''. */
@@ -75,6 +76,8 @@ interface Sending {
   stop: AbortController;
   /** The try that is running, or null: it stopped, and waits for a retry. */
   running: Promise<boolean> | null;
+  /** Why it stopped, as the status line says it. */
+  why: string;
 }
 
 /** The phone's words for a transfer that did not happen. */
@@ -111,6 +114,17 @@ export function createFileTransfer(
   let status = $state<FileTransferStatus | null>(null);
   let getting: AbortController | null = null;
   let sending: Sending | null = null;
+  /** Files on the computer whose paths are neither typed nor told. They go with the next send, until the user puts them away. */
+  let there: AttachedFile[] = [];
+  /** The line offers what is offered nowhere else (Retry, a path): a running save leaves it alone. This says it again as things stand now. */
+  let kept: (() => void) | null = null;
+  /** What became of a save while a kept line stood: said once that is put away. */
+  let unsaid: FileTransferStatus | null = null;
+  /** Counts the times paths are typed: the line belongs to the last one. */
+  let typings = 0;
+  /** How many of them the computer has not answered. */
+  let typing = 0;
+  let closed = false;
   /** Transfers that run, whichever of them the status line shows. */
   let running = 0;
 
@@ -120,17 +134,19 @@ export function createFileTransfer(
     const sm = target().sessionManagerId;
     return sm ? { sessionManagerId: sm } : {};
   };
-  // A transfer in flight holds an automatic update off (`app-update.ts`): a reload would cut it short.
+  // A transfer in flight holds an automatic update off (`app-update.ts`): a reload would cut it short. So does what the line still
+  // offers, for as long as the terminal is open.
   let releaseHold: (() => void) | null = null;
   const holdWhileBusy = () => {
-    if (running > 0 || status?.kind === 'busy') releaseHold ??= holdUpdates();
+    if (running > 0 || status?.kind === 'busy' || (!closed && (sending || there.length))) releaseHold ??= holdUpdates();
     else {
       releaseHold?.();
       releaseHold = null;
     }
   };
-  const set = (next: FileTransferStatus | null) => {
+  const set = (next: FileTransferStatus | null, keep: (() => void) | null = null) => {
     status = next;
+    kept = keep;
     holdWhileBusy();
     flushSync();
   };
@@ -142,7 +158,7 @@ export function createFileTransfer(
 
   /**
    * Sends files. Chosen while others are on their way, they join them, but never a send that is being cancelled. After a send that
-   * stopped they take the place of what it did not send, and what it did send is typed or shown with them.
+   * stopped they take the place of what it did not send.
    */
   function send(files: readonly File[], type: boolean): Promise<boolean> {
     if (sending?.running && !sending.stop.signal.aborted) {
@@ -150,9 +166,8 @@ export function createFileTransfer(
       tell(sending);
       return sending.running;
     }
-    const sent = sending && !sending.running ? [...sending.sent] : [];
     forgetStopped();
-    sending = { left: [...files], sent, upload: { uploadId: null }, share: '', waiting: false, type, stop: new AbortController(), running: null };
+    sending = { left: [...files], upload: { uploadId: null }, share: '', waiting: false, type, stop: new AbortController(), running: null, why: '' };
     return start(sending);
   }
 
@@ -160,7 +175,12 @@ export function createFileTransfer(
     job.stop = new AbortController();
     job.share = '';
     job.waiting = false;
-    return (job.running = run(job));
+    const stale = kept;
+    kept = null;
+    job.running = run(job);
+    // Its Retry and "Type its path" are over, also while a save has the line.
+    if (stale) tell(job, true);
+    return job.running;
   }
 
   /** A send that stopped and is not tried again: what the host has of its current file is given up. */
@@ -170,13 +190,19 @@ export function createFileTransfer(
     sending = null;
   }
 
+  /** The user is done with what the line offers. The files stay on the computer. */
+  function putAway(): void {
+    forgetStopped();
+    if (!sending) there = [];
+  }
+
   /** Says how a send is doing. A save that is started meanwhile has the status line until it ends. */
-  function tell(job: Sending): void {
-    if (getting || sending !== job) return;
+  function tell(job: Sending, overSave = false): void {
+    if ((getting && !overSave) || sending !== job) return;
     // The host's answer to what is on its way can take a while.
     if (job.stop.signal.aborted) return set({ kind: 'busy', text: 'Cancelling…' });
-    const all = job.sent.length + job.left.length;
-    const name = all > 1 ? `${job.left[0].name} (${job.sent.length + 1} of ${all})` : job.left[0].name;
+    const all = there.length + job.left.length;
+    const name = all > 1 ? `${job.left[0].name} (${there.length + 1} of ${all})` : job.left[0].name;
     set({
       kind: 'busy',
       text: job.waiting ? `Waiting for the connection to send ${name}…` : `Sending ${name}…${job.share}`,
@@ -206,11 +232,18 @@ export function createFileTransfer(
             tell(job);
           }
         });
-        job.sent.push(attached);
+        there.push(attached);
         job.left.shift();
         job.upload = { uploadId: null };
         job.share = '';
       }
+      sending = null;
+      // Within this try: no update may start between the last file and its path.
+      if (job.type) return typePaths();
+      const paths = there.map((a) => a.path);
+      there = [];
+      set({ kind: 'done', text: paths.length > 1 ? 'Sent. They are on the computer at:' : 'Sent. It is on the computer at:', paths }, () => {});
+      return true;
     } catch (err) {
       stopped(job, err);
       return false;
@@ -218,61 +251,115 @@ export function createFileTransfer(
       running--;
       holdWhileBusy();
     }
-    sending = null;
-    if (job.type) return typePaths(job.sent);
-    set({ kind: 'done', text: job.sent.length > 1 ? 'Sent. They are on the computer at:' : 'Sent. It is on the computer at:', paths: job.sent.map((a) => a.path) });
-    return true;
   }
 
   /** Cancelled or failed: says so, and what is on the computer already. */
   function stopped(job: Sending, err: unknown): void {
     job.running = null;
-    // Cancelled, and other files were chosen since: the line is theirs.
+    // Cancelled, and other files were chosen since: the line is theirs, and what this one did send goes with them.
     if (sending !== job) return;
-    const there = job.sent.length
-      ? { paths: job.sent.map((a) => a.path), ...(job.type ? { typePaths: () => { forgetStopped(); void typePaths(job.sent); } } : {}) }
-      : {};
-    const already = job.sent.length ? ' Already on the computer:' : '';
     const code = err instanceof TransferError ? err.code : null;
     if (code === 'cancelled') {
       sending = null;
-      set({ kind: 'done', text: `Cancelled.${already}`, ...there });
+      sayCancelled(job.type);
       return;
     }
     const failed = job.left[0].name;
-    const notSent = job.left.length > 1 ? `${failed} and ${job.left.length - 1} more were not sent.` : `${failed} was not sent.`;
+    job.why = `${job.left.length > 1 ? `${failed} and ${job.left.length - 1} more were not sent.` : `${failed} was not sent.`} ${transferRefusalText(err)}`;
     // The browser can't read this one any more: only the others can still be sent.
     if (code === 'changed') job.left.shift();
     if (!job.left.length) sending = null;
-    set({
-      kind: 'error',
-      text: `${notSent} ${transferRefusalText(err)}${already}`,
-      ...there,
-      ...(job.left.length ? { retry: () => { if (sending === job && !job.running) void start(job); } } : {})
-    });
+    sayStopped(job);
+    if (closed) forgetStopped();
   }
 
-  /** Types where the files went. Refused, that can be tried again from the status line: another send may take the place of its "Type anyway". */
-  async function typePaths(attached: AttachedFile[]): Promise<boolean> {
-    const paths = attached.map((a) => a.path);
-    const many = attached.length > 1;
-    set({ kind: 'busy', text: many ? 'Typing their paths…' : 'Typing its path…', paths });
-    // The line saying the path is not typed yet; when it goes in later, only that line is replaced, never another transfer's.
-    let notYet: FileTransferStatus | null = null;
-    const typed = await deps.type(insertTextFor(attached), () => {
-      if (notYet && status !== notYet) return;
-      set({ kind: 'done', text: many ? 'Attached. Their paths are at the prompt.' : 'Attached. Its path is at the prompt.', paths });
-    });
-    if (!typed) {
-      set({
-        kind: 'error',
-        text: many ? 'Sent to the computer, but their paths are not typed here yet.' : 'Sent to the computer, but its path is not typed here yet.',
-        paths,
-        typePaths: () => void typePaths(attached)
-      });
-      notYet = status;
+  function sayCancelled(type: boolean): void {
+    set({ kind: 'done', text: there.length ? 'Cancelled. Already on the computer:' : 'Cancelled.', ...offered(type) }, there.length ? () => sayCancelled(type) : null);
+  }
+
+  function sayStopped(job: Sending): void {
+    set({
+      kind: 'error',
+      text: `${job.why}${there.length ? ' Already on the computer:' : ''}`,
+      ...offered(job.type),
+      ...(job.left.length ? { retry: () => { if (sending === job && !job.running) void start(job); } } : {})
+    }, () => sayStopped(job));
+  }
+
+  /** The paths of what is there, and typing them without the rest. */
+  function offered(type: boolean): Partial<FileTransferStatus> {
+    if (!there.length) return {};
+    return { paths: there.map((a) => a.path), ...(type ? { typePaths: () => { forgetStopped(); void typePaths(); } } : {}) };
+  }
+
+  /**
+   * Types where the files went. Refused, that can be tried again from the status line, and they go with the next send: that one takes
+   * the place of their "Type anyway".
+   */
+  async function typePaths(): Promise<boolean> {
+    const anyway = deps.typingAnyway?.();
+    if (anyway) {
+      running++;
+      set({ kind: 'busy', text: 'Typing…' });
+      const line = status;
+      await anyway.catch(() => {});
+      running--;
+      if (!there.length) {
+        // It typed them, or a send that ended meanwhile did.
+        if (status === line) set(null);
+        else holdWhileBusy();
+        return true;
+      }
     }
-    return typed;
+    const files = there;
+    there = [];
+    const turn = ++typings;
+    const paths = files.map((a) => a.path);
+    const many = files.length > 1;
+    const text = many ? 'Attached. Their paths are at the prompt.' : 'Attached. Its path is at the prompt.';
+    set({ kind: 'busy', text: many ? 'Typing their paths…' : 'Typing its path…', paths });
+    let refused = false;
+    let went = false;
+    /** The line saying the path is not typed yet; when it goes in later, only that line is replaced, never another transfer's. */
+    let notYet: FileTransferStatus | null = null;
+    running++;
+    typing++;
+    try {
+      const typed = await deps.type(insertTextFor(files), () => {
+        went = true;
+        there = there.filter((f) => !files.includes(f));
+        if (refused ? status !== null && status === notYet : !sending && turn === typings) set({ kind: 'done', text, paths });
+        // Another line that offers these paths too: they are typed now.
+        else if (kept) kept();
+        else holdWhileBusy();
+      });
+      if (typed || went) return true;
+      refused = true;
+      there = [...files, ...there];
+      // A send that runs, or paths that are being typed now, end with a line of their own, which offers these too.
+      if (!sending?.running && typing === 1) notYet = offerThere();
+      return false;
+    } finally {
+      running--;
+      typing--;
+      if (!typing && there.length && !sending && !kept) offerThere();
+      holdWhileBusy();
+    }
+  }
+
+  /** Says that files are on the computer and their paths not typed. Returns the line, unless it is that of a send that stopped. */
+  function offerThere(): FileTransferStatus | null {
+    if (sending) {
+      sayStopped(sending);
+      return null;
+    }
+    if (!there.length) set(null);
+    else set({
+      kind: 'error',
+      text: there.length > 1 ? 'Sent to the computer, but their paths are not typed here yet.' : 'Sent to the computer, but its path is not typed here yet.',
+      ...offered(true)
+    }, () => void offerThere());
+    return status;
   }
 
   return {
@@ -302,10 +389,12 @@ export function createFileTransfer(
       if (!p || !allowed()) return false;
       // Another save may still run: it goes on, and this one takes the status line until it ends.
       const stop = (getting = new AbortController());
-      // A send that stopped keeps the line: its Retry is nowhere else.
-      const shown = () => (getting === stop || getting === null) && (!sending || sending.running !== null);
+      // What a send leaves on the line meanwhile stays: its Retry and its paths are nowhere else.
+      const shown = () => (getting === stop || getting === null) && !kept;
       const busy = (text: string) => { if (shown()) set({ kind: 'busy', text, cancel: () => stop.abort() }); };
-      forgetStopped();
+      putAway();
+      kept = null;
+      unsaid = null;
       busy(`Getting ${p}…`);
       running++;
       try {
@@ -316,20 +405,31 @@ export function createFileTransfer(
         if (shown()) set({ kind: 'done', text: `${file.name} was sent to your browser's downloads (${formatBytes(file.size)}); its list shows when it is complete. ${grewNote(file.asOf)}`.trim() });
         return true;
       } catch (err) {
-        if (!shown()) return false;
-        if (err instanceof TransferError && err.code === 'cancelled') set({ kind: 'done', text: 'Cancelled.' });
-        else set({ kind: 'error', text: transferRefusalText(err) });
+        const cancelled = err instanceof TransferError && err.code === 'cancelled';
+        const failure: FileTransferStatus = { kind: 'error', text: `${p} was not saved. ${transferRefusalText(err)}` };
+        if (shown()) set(cancelled ? { kind: 'done', text: 'Cancelled.' } : failure);
+        else if (kept && !cancelled) unsaid = failure;
         return false;
       } finally {
         if (getting === stop) getting = null;
         running--;
+        // The send that still runs gets the line back, and its Cancel. An error stays until the send has something new to say.
+        if (sending?.running && status?.kind !== 'error') tell(sending);
         holdWhileBusy();
       }
     },
 
     dismiss(): void {
-      forgetStopped();
-      set(null);
+      putAway();
+      set(unsaid);
+      unsaid = null;
+    },
+
+    /** The terminal is closed: nobody can retry or type any more. What is on its way goes on. */
+    close(): void {
+      closed = true;
+      putAway();
+      holdWhileBusy();
     }
   };
 }

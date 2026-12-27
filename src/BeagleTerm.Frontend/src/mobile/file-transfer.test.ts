@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFileTransfer, transferRefusalText } from './file-transfer.svelte';
 import { TransferError } from '$lib/utils/host-file-transfer';
 import type { MobileTransport } from './transport';
+import { onUpdateHoldsReleased, updateHolds } from './update-holds';
 
 function transport(handler: (method: string, payload: Record<string, unknown>) => unknown) {
   const calls: Array<{ method: string; payload: Record<string, unknown> }> = [];
@@ -212,6 +213,182 @@ describe('mobile file transfer', () => {
       const second = files.attach(named('b.txt'));
       expect(await Promise.all([first, second])).toEqual([true, true]);
       expect(type.mock.calls.map((c) => c[0])).toEqual(['/up/a.txt /up/b.txt ']);
+    });
+  });
+
+  describe('a file that is there and not typed yet', () => {
+    /** The uploads end at once, but a slice of a file in `held` waits for its answer; so do saves, and what the prompt says is `typing`. */
+    function setup(typing: (text: string, onTyped: () => void) => Promise<boolean> = async (_t, onTyped) => { onTyped(); return true; }) {
+      const names = new Map<string, string>();
+      const held = new Map<string, (() => void) | null>();
+      let ids = 0;
+      const t = {
+        request: async (method: string, payload: Record<string, unknown> = {}) => {
+          const id = String(payload.uploadId ?? `u${++ids}`);
+          if (method === 'files:uploadBegin') names.set(id, String(payload.name));
+          const name = names.get(id)!;
+          if (method === 'files:uploadChunk' && held.has(name)) await new Promise<void>((go) => held.set(name, go));
+          return { ok: true, value: method === 'files:uploadBegin' ? { uploadId: id } : method === 'files:uploadEnd' ? { path: `/up/${name}`, insert: `/up/${name}` } : {} };
+        }
+      } as unknown as MobileTransport;
+      const type = vi.fn(typing);
+      let progress = () => {};
+      let saved = () => {};
+      let lost = () => {};
+      const save = (_file: unknown, options?: { onProgress?: (sent: number, total: number, name: string) => void }) => new Promise<{ name: string; size: number }>((done, fail) => {
+        progress = () => options?.onProgress?.(1, 2, 'big.iso');
+        saved = () => done({ name: 'big.iso', size: 2 });
+        lost = () => fail(new Error('No answer.'));
+      });
+      const anyway: { now: Promise<void> | null } = { now: null };
+      const files = createFileTransfer(t, () => ({ processId: 'p1', sessionManagerId: null }), () => ['files'], { type, save, typingAnyway: () => anyway.now });
+      const waits = (name: string) => vi.waitFor(() => expect(held.get(name)).toBeTruthy());
+      return { files, type, held, waits, anyway, typed: () => type.mock.calls.map((c) => c[0]), progress: () => progress(), saved: () => saved(), lost: () => lost() };
+    }
+    const one = (name: string) => [new File(['abc'], name)];
+
+    it('goes with a file chosen before the cancel is answered', async () => {
+      const { files, held, waits, typed } = setup();
+      held.set('b', null);
+      const first = files.attach([...one('a'), ...one('b')]);
+      await waits('b');
+      files.status!.cancel!();
+      const next = files.attach(one('c'));
+      held.get('b')!();
+      expect(await first).toBe(false);
+      expect(await next).toBe(true);
+      expect(typed()).toEqual(['/up/a /up/c ']);
+    });
+
+    it('goes with the next file when its own path was refused, and an update waits for it', async () => {
+      const before = updateHolds();
+      const { files, type, typed } = setup();
+      type.mockResolvedValueOnce(false);
+      expect(await files.attach(one('a'))).toBe(false);
+      expect(updateHolds()).toBe(before + 1);
+      expect(await files.attach(one('b'))).toBe(true);
+      expect(typed()).toEqual(['/up/a ', '/up/a /up/b ']);
+      expect(updateHolds()).toBe(before);
+    });
+
+    it('stays on the line when the next one was typed before it was refused', async () => {
+      const answers: Array<(typed: boolean) => void> = [];
+      const { files } = setup((_t, onTyped) => new Promise((done) => answers.push((typed) => { if (typed) onTyped(); done(typed); })));
+      const first = files.attach(one('a'));
+      await vi.waitFor(() => expect(answers).toHaveLength(1));
+      const second = files.attach(one('b'));
+      await vi.waitFor(() => expect(answers).toHaveLength(2));
+      answers[1](true);
+      expect(await second).toBe(true);
+      answers[0](false);
+      expect(await first).toBe(false);
+      expect(files.status).toMatchObject({ kind: 'error', paths: ['/up/a'], typePaths: expect.any(Function) });
+      files.dismiss();
+    });
+
+    it('is not typed again by the next send when "Type anyway" is on its way', async () => {
+      let late = () => {};
+      const { files, type, held, waits, typed, anyway } = setup();
+      type.mockImplementationOnce(async (_t, onTyped) => { late = onTyped; return false; });
+      await files.attach(one('a'));
+      held.set('b', null);
+      const next = files.attach(one('b'));
+      await waits('b');
+      let answered = () => {};
+      anyway.now = new Promise((r) => { answered = r; });
+      held.get('b')!();
+      await vi.waitFor(() => expect(files.status?.text).toBe('Typing…'));
+      expect(typed()).toEqual(['/up/a ']);
+      late();
+      anyway.now = null;
+      answered();
+      expect(await next).toBe(true);
+      expect(typed()).toEqual(['/up/a ', '/up/b ']);
+    });
+
+    it('is offered no more on another line once "Type anyway" has typed it', async () => {
+      let late = () => {};
+      const { files, type, held, waits } = setup();
+      type.mockImplementationOnce(async (_t, onTyped) => { late = onTyped; return false; });
+      await files.attach(one('a'));
+      held.set('b', null);
+      const next = files.attach(one('b'));
+      await waits('b');
+      files.status!.cancel!();
+      held.get('b')!();
+      await next;
+      expect(files.status).toMatchObject({ text: 'Cancelled. Already on the computer:', paths: ['/up/a'] });
+      late();
+      expect(files.status).toEqual({ kind: 'done', text: 'Cancelled.' });
+    });
+
+    it('a save that failed meanwhile is said once the line is put away', async () => {
+      const { files, type, lost } = setup();
+      const saving = files.download('big.iso');
+      type.mockResolvedValueOnce(false);
+      await files.attach(one('a'));
+      lost();
+      expect(await saving).toBe(false);
+      expect(files.status).toMatchObject({ paths: ['/up/a'] });
+      files.dismiss();
+      expect(files.status).toMatchObject({ kind: 'error', text: 'big.iso was not saved. No answer.' });
+    });
+
+    it('stays on the line while a save goes on', async () => {
+      const { files, type, progress, saved } = setup();
+      const saving = files.download('big.iso');
+      type.mockResolvedValueOnce(false);
+      await files.attach(one('a'));
+      progress();
+      expect(files.status).toMatchObject({ paths: ['/up/a'], typePaths: expect.any(Function) });
+      saved();
+      await saving;
+      expect(files.status).toMatchObject({ paths: ['/up/a'], typePaths: expect.any(Function) });
+      files.dismiss();
+    });
+
+    it('is typed once when another file is chosen while a save goes on, and that send can be cancelled when the save ends', async () => {
+      const { files, type, held, waits, typed, saved } = setup();
+      const saving = files.download('big.iso');
+      type.mockResolvedValueOnce(false);
+      await files.attach(one('a'));
+      held.set('b', null);
+      const next = files.attach(one('b'));
+      expect(files.status).toMatchObject({ kind: 'busy', text: 'Sending b (2 of 2)…' });
+      expect(files.status!.typePaths).toBeUndefined();
+      await waits('b');
+      saved();
+      await saving;
+      expect(files.status).toMatchObject({ text: 'Sending b (2 of 2)…', cancel: expect.any(Function) });
+      held.get('b')!();
+      expect(await next).toBe(true);
+      expect(typed()).toEqual(['/up/a ', '/up/a /up/b ']);
+    });
+
+    it('no update starts between a file and its path, also when a save has just ended', async () => {
+      expect(updateHolds()).toBe(0);
+      const order: string[] = [];
+      const unhear = onUpdateHoldsReleased(() => order.push('released'));
+      const { files, held, waits, saved } = setup(async (_t, onTyped) => { await Promise.resolve(); order.push('typed'); onTyped(); return true; });
+      held.set('a', null);
+      const saving = files.download('big.iso');
+      const sending = files.attach(one('a'));
+      await waits('a');
+      saved();
+      await saving;
+      held.get('a')!();
+      await sending;
+      unhear();
+      expect(order).toEqual(['typed', 'released']);
+    });
+
+    it('holds no update once the terminal is closed', async () => {
+      const before = updateHolds();
+      const { files, type } = setup();
+      type.mockResolvedValueOnce(false);
+      await files.attach(one('a'));
+      files.close();
+      expect(updateHolds()).toBe(before);
     });
   });
 

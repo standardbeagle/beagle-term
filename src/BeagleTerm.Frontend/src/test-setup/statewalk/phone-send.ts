@@ -26,6 +26,7 @@ export function start({ passTime }: ScenarioHost): Scenario {
   let ids = 0;
   let silent = false;
   let typed = '';
+  let refuseToType = false;
 
   const answer = (method: string, payload: Record<string, unknown>): Outcome | Promise<Outcome> => {
     const id = String(payload.uploadId);
@@ -46,6 +47,7 @@ export function start({ passTime }: ScenarioHost): Scenario {
 
   const files = createFileTransfer({ request } as unknown as MobileTransport, () => ({ processId: 'p1', sessionManagerId: null }), () => ['files'], {
     type: async (text, onTyped) => {
+      if (refuseToType) return refuseToType = false;
       typed += text;
       onTyped();
       return true;
@@ -98,8 +100,18 @@ export function start({ passTime }: ScenarioHost): Scenario {
     choose: () => choose('first'),
     chooseMore: () => choose('second'),
     chooseAfterCancel: () => choose('second'),
+    chooseAfterCancelOfSecond: () => {
+      const cancelled = idOf('second');
+      choose('second');
+      slices.get(cancelled)!(yes());
+      slices.delete(cancelled);
+    },
     chooseInstead: () => choose('second'),
     firstArrives: () => answerSlice('first', yes()),
+    firstArrivesRefused: () => {
+      refuseToType = true;
+      answerSlice('first', yes());
+    },
     firstOfTwoArrives: () => answerSlice('first', yes()),
     secondArrives: () => answerSlice('second', yes()),
     loseFirst: () => lose('first'),
@@ -133,6 +145,7 @@ export function start({ passTime }: ScenarioHost): Scenario {
       if (text.startsWith('first and 1 more were not sent.')) return 'BothStopped';
       if (text.startsWith('second was not sent.')) return 'SecondStopped';
     }
+    if (kind === 'error' && status.typePaths) return 'Offer';
     return `Other(${kind}: ${text})`;
   };
 
