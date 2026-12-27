@@ -13,12 +13,13 @@ import type { ObjectActionDef, ObjectData } from '$lib/types';
 import { on } from '$lib/stores/messages';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { transferStore } from '$lib/stores/transfer.svelte';
-import type { TransferEntry } from '$lib/stores/transfer.svelte';
+import type { TransferEntry, TransferOutcome } from '$lib/stores/transfer.svelte';
 import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
 import { isTransferEligible, isUploadEligible } from '$lib/utils/source';
 import { isDirectoryObject, rowPath } from '$lib/components/file-listing/file-entry';
 import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
-import { getDropEligibilityError, validateDropFiles } from '$lib/utils/drop-upload';
+import { getDropEligibilityError, uploadDropped } from '$lib/utils/drop-upload';
+import { droppedItems } from '$lib/utils/dropped-tree';
 import { pickLocalPaths, type PickKind } from '$lib/utils/pick-local-paths';
 import { transferEnd } from '$lib/utils/transfer-end';
 import { buildActionCommand, findSessionProcess, resolveActionValue } from '$lib/utils/object-actions';
@@ -200,10 +201,13 @@ export class ObjectRowActions {
   async upload(
     localPaths: string[], names: string[], targetDir: string, origin = this.#origin(), smId = this.producingSessionManagerId()
   ): Promise<boolean> {
-    const running = transferStore.run('transfer:uploadTree', { localPaths, targetDir, sessionManagerId: smId });
+    return this.#follow(transferStore.run('transfer:uploadTree', { localPaths, targetDir, sessionManagerId: smId }), names, targetDir, origin);
+  }
+
+  async #follow(running: Promise<TransferOutcome>, labels: string[], targetDir: string, origin: ExecutionTarget | undefined): Promise<boolean> {
     desktopStore.addSystemInfo(
       '(file drop)',
-      `Uploading ${localPaths.length} item${localPaths.length > 1 ? 's' : ''} to ${targetDir}: ${names.join(', ')}`,
+      `Uploading ${labels.length} item${labels.length > 1 ? 's' : ''} to ${targetDir}: ${labels.join(', ')}`,
       origin
     );
     const outcome = await running;
@@ -230,19 +234,16 @@ export class ObjectRowActions {
     return await this.upload(picked.paths, names, targetDir, origin, smId) ? names : [];
   }
 
-  /** A drop on the listing: validated, then uploaded into `targetDir`. Resolves to the names that arrived there. */
+  /** A drop on the listing goes into `targetDir`. Resolves to the names that arrived there. */
   async drop(event: DragEvent, targetDir: string): Promise<string[]> {
-    if (!event.dataTransfer) return [];
+    const dropped = droppedItems(event.dataTransfer);
     const origin = this.#origin();
-    const noSession = getDropEligibilityError(this.producingSessionManagerId());
-    if (noSession) return this.#notSent(noSession, origin);
-    const result = validateDropFiles(event.dataTransfer);
-    if (!result.ok) return this.#notSent(result.error, origin);
+    if (!dropped.names.length) return this.#notSent('No files dropped', origin);
+    const smId = this.producingSessionManagerId();
     const refused = this.#uploadRefusal(targetDir);
-    if (refused) return this.#notSent(refused, origin);
-    const paths = result.files.map((f) => f.path);
-    const arrived = await this.upload(paths, result.files.map((f) => f.name + (f.isDirectory ? '/' : '')), targetDir, origin);
-    return arrived ? paths.map(localName) : [];
+    if (refused || !smId) return this.#notSent(refused ?? 'No active session', origin);
+    const arrived = await this.#follow(uploadDropped(dropped, targetDir, () => this.#getSessionManagerId() ?? smId), dropped.labels, targetDir, origin);
+    return arrived ? dropped.names : [];
   }
 
   #uploadRefusal(targetDir: string): string | null {

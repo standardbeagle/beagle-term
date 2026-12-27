@@ -242,3 +242,55 @@ describe('transferStore retention', () => {
     expect(transferStore.get('l')?.status).toBe('error');
   });
 });
+
+describe('a transfer the page sends itself', () => {
+  beforeEach(() => {
+    transferStore.destroy();
+    transferStore.transfers = new Map();
+    sent.length = 0;
+    transferStore.initialize();
+  });
+  const only = () => [...transferStore.transfers.values()][0];
+
+  it('is shown while it runs, and complete with what arrived', async () => {
+    let finish!: () => void;
+    const done = transferStore.runHere({
+      filename: 'proj/',
+      work: ({ progress }) => new Promise((resolve) => { progress(5, 10); finish = () => resolve({ files: 2, bytes: 8 }); }),
+    });
+    expect(only()).toMatchObject({ filename: 'proj/', direction: 'upload', status: 'active', bytesTransferred: 5, totalBytes: 10 });
+    // It waits for the link itself, and goes on.
+    for (const handler of connectionHandlers) handler({ status: 'disconnected' });
+    expect(only().status).toBe('active');
+    finish();
+    expect(await done).toMatchObject({ ok: true, filesTransferred: 2 });
+    expect(only()).toMatchObject({ status: 'complete', bytesTransferred: 8, files: 2 });
+    expect(sent).toEqual([]);
+  });
+
+  it('is cancelled here at once, and what comes later changes nothing', async () => {
+    const done = transferStore.runHere({
+      filename: 'a',
+      work: ({ signal, progress }) => new Promise((_, reject) => signal.addEventListener('abort', () => { progress(9, 10); reject(new Error('Cancelled')); })),
+    });
+    transferStore.cancel(only().transferId);
+    expect(only()).toMatchObject({ status: 'cancelled', bytesTransferred: 0 });
+    expect(await done).toEqual({ ok: false, transferId: only().transferId, error: 'Cancelled' });
+    expect(only().status).toBe('cancelled');
+    expect(sent).toEqual([]);
+  });
+
+  it('runs its own work again on Retry', async () => {
+    let tries = 0;
+    const failed = await transferStore.runHere({
+      filename: 'a',
+      work: async () => { if (++tries === 1) throw new Error('disk full'); return { files: 1, bytes: 1 }; },
+    });
+    expect(failed).toMatchObject({ ok: false, error: 'disk full' });
+    expect(only()).toMatchObject({ status: 'error', error: 'disk full' });
+    transferStore.retry(only().transferId);
+    await vi.waitFor(() => expect(only().status).toBe('complete'));
+    expect(transferStore.transfers.size).toBe(1);
+    expect(sent).toEqual([]);
+  });
+});

@@ -87,9 +87,10 @@
   import { takeCwdOption } from '$lib/utils/agent-cwd-option';
   import { resolveAgentStartDir } from '$lib/stores/agent-start-dir';
   import { parsePathArguments, parseSinglePathArgument } from '$lib/utils/path-arguments';
-  import { transferStore } from '$lib/stores/transfer.svelte';
+  import { transferStore, type TransferOutcome } from '$lib/stores/transfer.svelte';
   import { resolveHostPath } from '$lib/utils/host-path';
-  import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
+  import { getDropEligibilityError, uploadDropped, getDropZoneLabel } from '$lib/utils/drop-upload';
+  import { droppedItems } from '$lib/utils/dropped-tree';
   import { attachToChat } from '$lib/stores/chat-attachments.svelte';
   import { droppedFiles, isClaimedDrop } from '$lib/utils/host-file-transfer';
   import { processStore } from '$lib/stores/process.svelte';
@@ -596,8 +597,13 @@ import type { Execution } from '$lib/types';
     command: string, verb: string, type: string, payload: Record<string, unknown>,
     target: ExecutionTarget | undefined
   ) {
-    void transferStore.run(type, payload).then((outcome) => {
-      const end = transferEnd(verb, outcome);
+    reportTransfer(command, verb, transferStore.run(type, payload), target);
+  }
+
+  /** Says how a transfer ended where it was started. `to` as for `transferEnd`. */
+  function reportTransfer(command: string, verb: string, running: Promise<TransferOutcome>, target: ExecutionTarget | undefined, to?: string) {
+    void running.then((outcome) => {
+      const end = transferEnd(verb, outcome, to);
       if (end.failed) desktopStore.addSystemError(command, end.text, target);
       else desktopStore.addSystemInfo(command, end.text, target);
     });
@@ -2810,36 +2816,24 @@ import type { Execution } from '$lib/types';
 
     // In front first: the copy is reported where it was let go.
     if (splitActive && proc) focusPane(proc.id);
-    const eligibilityError = getDropEligibilityError(manager());
-    if (eligibilityError) {
-      desktopStore.addSystemInfo('(file drop)', eligibilityError);
+    const smId = manager();
+    const eligibilityError = getDropEligibilityError(smId);
+    if (eligibilityError || !smId) {
+      desktopStore.addSystemInfo('(file drop)', eligibilityError ?? 'No active session');
       return;
     }
 
-    const result = validateDropFiles(event.dataTransfer);
-    if (!result.ok) {
-      desktopStore.addSystemInfo('(file drop)', result.error);
-      return;
-    }
-
-    // One tree upload for the whole drop, into the session's current directory. Files and
-    // folders alike: the host's transport walks a folder, so nothing is enumerated here.
-    const targetDir = sessionManagerStore.getCwd(manager());
+    // Files and folders alike go into the session's current directory, as one upload.
+    const targetDir = sessionManagerStore.getCwd(smId);
     if (!targetDir) {
       desktopStore.addSystemInfo('(file drop)', 'The session has no known working directory yet');
       return;
     }
-    followTransfer('(file drop)', 'Upload', 'transfer:uploadTree', {
-      localPaths: result.files.map((f) => f.path),
-      targetDir,
-      sessionManagerId: manager(),
-      sessionId: proc?.sessionId ?? undefined
-    }, desktopStore.captureExecutionTarget() ?? undefined);
-
-    const names = result.files.map((f) => f.name + (f.isDirectory ? '/' : '')).join(', ');
+    const items = droppedItems(event.dataTransfer);
+    reportTransfer('(file drop)', 'Upload', uploadDropped(items, targetDir, manager), desktopStore.captureExecutionTarget() ?? undefined, targetDir);
     desktopStore.addSystemInfo(
       '(file drop)',
-      `Uploading ${result.files.length} item${result.files.length > 1 ? 's' : ''} to ${targetDir}: ${names}`
+      `Uploading ${items.names.length} item${items.names.length > 1 ? 's' : ''} to ${targetDir}: ${items.labels.join(', ')}`
     );
   }
 
