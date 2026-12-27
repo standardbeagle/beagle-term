@@ -4,7 +4,7 @@ import type { TypingQueueView } from './typing-queue';
 
 const view = (over: Partial<TypingQueueView>): TypingQueueView => ({
   visible: true, state: 'sent', programLate: false, why: null, taken: 0, sent: 0, waiting: 0, since: 0, pieces: [], asked: null, at: null,
-  editable: false, revealable: false, refused: 0, mayBeTyped: false, thrown: 0, discards: 0, ...over
+  editable: false, revealable: false, mayBeTyped: false, thrown: 0, discards: 0, ...over
 });
 const said = (over: Partial<TypingQueueView>, ms: number) => {
   const w = typingWords(view(over), 'claude', ms);
@@ -20,12 +20,11 @@ describe('the words of the typing queue', () => {
     expect(said({ sent: 1 }, 300)).toBe('⏳ 1 key on its way');
   });
 
-  it('offers to send only where it may be sent, and never hides that something was not kept', () => {
+  it('offers to send only where it may be sent, and never hides that some of it may be there', () => {
     const w = (over: Partial<TypingQueueView>) => typingWords(view({ waiting: 3, ...over }), 'bash', 240_000);
     expect(w({ why: 'long' })).toMatchObject({ send: 'Send to bash', detail: 'You typed this 4 min ago.' });
     expect(w({ why: 'elsewhere' }).send).toBe('Send anyway');
     expect(w({ why: 'ended' }).send).toBeNull();
-    expect(w({ why: 'full', refused: 20 }).detail).toContain('20 keys did not fit and were not kept.');
     expect(w({ why: 'unknown', mayBeTyped: true }).detail).toContain('may have been typed already');
   });
 });

@@ -91,8 +91,8 @@ The user can attach files to any answer by drop, paste, or the Attach files butt
 arrive without words or a choice.
 
 The program gets `files` with `path`, `name`, `size`, and `type` beside the answer. Each `path` is on the computer the program runs on. In
-the raw event, they are in `values.attachedFiles`, a key only the session server can write. Files stay 30 days after they are last written
-or read. See [file transfer](../design/file-transfer.md), section 5.
+the raw event, they are in `values.attachedFiles`, a key only the session server can write. Files stay as long as
+the program runs, and 30 days after they are last used. See [file transfer](../design/file-transfer.md), section 5.
 
 ### A press is kept on the surface
 

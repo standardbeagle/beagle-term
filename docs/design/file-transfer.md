@@ -1,6 +1,6 @@
 # Files into every agent window and every question
 
-Status: design of 2026-12-26. Built so far: steps 1 to 3.
+Status: design of 2026-12-26. Built so far: steps 1 to 4.
 
 ## 1. One path
 
@@ -35,13 +35,21 @@ composer without a second format. Known limit: an agent that asks before it read
   minutes; then it says so, and Retry goes on from the same place. A host whose session server was replaced has forgotten the upload: it starts again.
 - **Once, not twice.** A slice counts only at the exact offset, and the end can be asked again: it answers with the same file.
 - **A picture beside text.** The text is pasted. The picture is offered: "The clipboard also holds a picture: Attach".
+- **Pasted text is kept whole, at any length.** It goes to the terminal as one input. While the link is away, or the program is late, it waits
+  in the window and nothing of it is refused. The note shows its first 4,096 characters and counts the rest (`typing-queue.ts`).
 - **Files stay with their chat.** They are kept in its session, so another desktop or pane shows the same list, and a chat that reconnects still has them.
   Closing the chat gives them up.
 - **A terminal gets each path once.** What arrives while the terminal is being moved, or is behind another pane, is typed when it is
   drawn again. When its program ends, files that were not typed are given up. A file that fails holds back no other.
 - **The agent's computer or none.** While the session of a chat is not known, an upload waits. It never goes to this computer instead.
-- **How long files stay.** 30 days after they were last written or read. An unfinished upload goes after a day, or after ten idle minutes when the
-  host needs its place (16 at once). Not yet covered: an agent that runs longer than that without reading its file (step 4).
+- **How long files stay.** As long as the agent they were given to runs, and 30 days after they were last written, read or held by one. The
+  session server looks once a day. An agent that is started again and goes on with its conversation counts as a new one: it still finds the
+  files, but one that it does not read goes 30 days after the earlier one was last seen running. Time in which the computer is off counts. An unfinished upload goes after a day, or after ten idle minutes
+  when the host needs its place (16 at once).
+- **Who holds a file is not recorded.** An older window doesn't say it, and one agent hands a path on to another. The session server
+  keeps a file while any terminal or chat runs that began before the file came, or up to a day after. A terminal that stays open for months therefore keeps
+  what came in that time. A program that began later keeps nothing, and
+  neither do add-ons and services that BeagleTerm itself keeps running. While a new session server does not have all the terminals of the one before it, everything stays.
 
 ## 4. Safety
 
@@ -124,12 +132,13 @@ Dropped files and folders, and `/sync up`, go through the transport (`ITreeUploa
    Nothing in the window sends `paste.saveImage` any more; the session server keeps it for windows older than 11 December 2026.
    The end of each transfer is shown where it was started. A listing shows what was uploaded from it: those rows join the output of a
    command that has ended, which is not run again.
-4. Files stay as long as the agent they were given to runs.
+4. Files stay as long as the agent they were given to runs (section 3).
 5. The table window x host x content, run on Linux and Windows.
 
 ## 8. Models
 
 - [`file-upload`](../states/file-upload.md): one upload on the host, with lost replies.
+- [`file-kept`](../states/file-kept.md): how long an attached file stays.
 - [`file-place`](../states/file-place.md): an uploaded file takes the place the user named.
 - [`chat-attachment`](../states/chat-attachment.md): one file in a chat, from the drop to the message.
 - [`terminal-file`](../states/terminal-file.md): one file on a terminal, from the drop until its path is typed.

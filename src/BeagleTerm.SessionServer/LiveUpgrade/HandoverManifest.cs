@@ -494,6 +494,8 @@ internal sealed record HandedSession
     public bool WindowHeld { get; init; }
     /// <summary>Format 2: where the terminal lives in the PTY host, and the offset its successor resumes from.</summary>
     public HostTerminal? Host { get; init; }
+    /// <summary>When it was started (UTC). Null from an older donor.</summary>
+    public DateTime? Created { get; init; }
 }
 
 /// <summary>

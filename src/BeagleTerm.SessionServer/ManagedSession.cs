@@ -84,7 +84,9 @@ internal sealed class ManagedSession : IExitedPtyHolder
     /// </summary>
     DateTime? IExitedPtyHolder.ExitFinalisedAt => IsRunning ? null : ExitedAt;
 
-    public DateTime Created { get; } = DateTime.UtcNow;
+    public DateTime Created { get; init; } = DateTime.UtcNow;
+    /// <summary>It came from a session server too old to say when it was started; <see cref="Created"/> is when it was taken over.</summary>
+    public bool StartUnknown { get; internal set; }
     public DateTime LastAttached { get; private set; } = DateTime.UtcNow;
     public string? AttachedClientId => _pump.AttachedClientId;
 

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using BeagleTerm.Capabilities;
@@ -29,7 +30,8 @@ namespace BeagleTerm.SessionServer.Capabilities;
 /// never meet. The name is reduced to a safe file name here (<see cref="SafeName"/>): no separators, no leading dot,
 /// nothing a shell would read as syntax. At most <see cref="MaxPendingUploads"/> uploads are open at once; one left idle for
 /// <see cref="PendingIdle"/> gives its place to a new one that needs it, and goes after <see cref="PendingKept"/> in any case.
-/// Attached files are kept for <see cref="FileRetention"/> after they were last written or read.
+/// Attached files are kept as long as a program runs that may have been given them (<see cref="OldestProgram"/>), and for
+/// <see cref="FileRetention"/> after they were last written, read or held by one. The rules are tests/Statewalk/models/file-kept.kdl.
 /// </para>
 /// </summary>
 internal sealed partial class PasteRpcHandler
@@ -46,12 +48,31 @@ internal sealed partial class PasteRpcHandler
     /// <summary>An upload nobody has added to for this long is removed.</summary>
     internal static readonly TimeSpan PendingKept = TimeSpan.FromDays(1);
 
-    /// <summary>How long an attached file stays after it was last written or read.</summary>
+    /// <summary>How long an attached file stays after it was last written or read, or held by a program that runs.</summary>
     internal static readonly TimeSpan FileRetention = TimeSpan.FromDays(30);
+
+    /// <summary>How often a file that is held is marked as used, and how much later than the file a program may have begun: clocks are set back.</summary>
+    internal static readonly TimeSpan HeldMark = TimeSpan.FromDays(1);
+
+    /// <summary>
+    /// When the oldest program that runs on this host for a window began (UTC): a terminal's, or an agent chat's. Null when none
+    /// runs; <see cref="DateTime.MinValue"/> while that is not known, which holds every file.
+    /// <para>
+    /// Nobody says which agent a file was for: an older window doesn't, and one agent hands a path on to another. But a file
+    /// is only sent to a program that runs, so one that began after the file came was not given it.
+    /// </para>
+    /// </summary>
+    internal Func<DateTime?>? OldestProgram { get; set; }
 
     /// <summary>How often the folder is looked through for what can go.</summary>
     internal static readonly TimeSpan PruneEvery = TimeSpan.FromMinutes(5);
     private DateTimeOffset _pruned = DateTimeOffset.MinValue;
+
+    /// <summary>
+    /// How often it is looked through when nobody attaches anything. What a running program holds is marked then, so that its
+    /// files are still there when it ends after a quiet month and is started again.
+    /// </summary>
+    internal static readonly TimeSpan SweepEvery = TimeSpan.FromDays(1);
 
     /// <summary>How long a finished upload can be asked for again, and how many are remembered.</summary>
     internal static readonly TimeSpan SavedKept = TimeSpan.FromDays(1);
@@ -60,6 +81,9 @@ internal sealed partial class PasteRpcHandler
     /// <summary>The longest file name kept (in UTF-16 chars, extension included), and in UTF-8 bytes: most disks take 255.</summary>
     internal const int MaxNameChars = 96;
     internal const int MaxNameBytes = 200;
+
+    /// <summary>The time an upload's folder begins with.</summary>
+    private const string StampFormat = "yyyyMMdd-HHmmss";
 
     private const string PartName = ".upload.part";
 
@@ -125,7 +149,7 @@ internal sealed partial class PasteRpcHandler
         try
         {
             // Before the room is looked at: what is old may be what fills the disk.
-            PruneNowAndThen();
+            PruneNowAndThen(PruneEvery);
             // What the uploads that are going still need is not free: otherwise the one that is nearly done finds the disk full.
             var promised = Promised();
             if (!_room(_filesDirectory).HasRoomFor(size > long.MaxValue - promised ? long.MaxValue : size + promised, out var free))
@@ -368,7 +392,7 @@ internal sealed partial class PasteRpcHandler
     /// <summary>Free bytes on the disk uploads go to first, once what is too old is gone; -1 when the system does not say.</summary>
     internal long MakeRoom()
     {
-        PruneNowAndThen();
+        PruneNowAndThen(PruneEvery);
         return _room(_filesDirectory).Free;
     }
 
@@ -379,7 +403,7 @@ internal sealed partial class PasteRpcHandler
         if (!MakePlace()) return null;
         var now = _time.GetLocalNow();
         var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-        var dir = Path.Combine(_filesDirectory, $"{now:yyyyMMdd-HHmmss}-{KeyOf(id)[..8]}");
+        var dir = Path.Combine(_filesDirectory, $"{now.ToString(StampFormat, CultureInfo.InvariantCulture)}-{KeyOf(id)[..8]}");
         Directory.CreateDirectory(dir);
         var part = Path.Combine(dir, PartName);
         using (new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
@@ -452,13 +476,16 @@ internal sealed partial class PasteRpcHandler
         }
     }
 
-    /// <summary><see cref="PruneFiles"/>, which reads every folder there is, at most once in <see cref="PruneEvery"/>.</summary>
-    private void PruneNowAndThen()
+    /// <summary>The session server's timer: <see cref="PruneFiles"/>, at most once in <see cref="SweepEvery"/>.</summary>
+    internal void SweepFiles() => PruneNowAndThen(SweepEvery);
+
+    /// <summary><see cref="PruneFiles"/>, which reads every folder there is, unless it was done less than <paramref name="every"/> ago.</summary>
+    private void PruneNowAndThen(TimeSpan every)
     {
         lock (_uploadsLock)
         {
             var now = _time.GetUtcNow();
-            if (now - _pruned < PruneEvery) return;
+            if (now - _pruned < every) return;
             _pruned = now;
         }
         PruneFiles();
@@ -481,7 +508,7 @@ internal sealed partial class PasteRpcHandler
 
     /// <summary>
     /// Removes uploads idle past <see cref="PendingKept"/>, what an earlier session server left unfinished for as long, and
-    /// attached files neither written nor read for <see cref="FileRetention"/>. Best effort: a file in use stays until the next begin.
+    /// attached files neither written, read nor held for <see cref="FileRetention"/>. Best effort: a file in use stays until the next begin.
     /// </summary>
     internal void PruneFiles()
     {
@@ -498,16 +525,38 @@ internal sealed partial class PasteRpcHandler
         foreach (var u in idle) TryDelete(u.Directory);
 
         if (!Directory.Exists(_filesDirectory)) return;
+        var oldest = OldestProgram?.Invoke();
         foreach (var dir in Directory.EnumerateDirectories(_filesDirectory))
         {
             if (open.Contains(dir)) continue;
             try
             {
-                var kept = File.Exists(Path.Combine(dir, PartName)) || File.Exists(Path.Combine(dir, ToPlaceName)) ? PendingKept : FileRetention;
-                if (LastUsed(dir) < now.UtcDateTime - kept) TryDelete(dir);
+                var unfinished = File.Exists(Path.Combine(dir, PartName)) || File.Exists(Path.Combine(dir, ToPlaceName));
+                var held = !unfinished && oldest is { } began && began <= CameAt(dir) + HeldMark;
+                var used = LastUsed(dir);
+                if (held)
+                {
+                    if (used < now.UtcDateTime - HeldMark) MarkUsed(dir, now.UtcDateTime);
+                }
+                else if (used < now.UtcDateTime - (unfinished ? PendingKept : FileRetention)) TryDelete(dir);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
+    }
+
+    /// <summary>
+    /// Since when somebody can have the file (UTC): the folder is written when its file takes its name, and when an answer takes
+    /// the file. An agent that unpacks an archive there can set that time back (<c>tar</c>, <c>cp -a</c>), so never before the
+    /// time in the folder's name. That one is this host's own time, less than <see cref="HeldMark"/> from UTC.
+    /// </summary>
+    private static DateTime CameAt(string dir)
+    {
+        var written = Directory.GetLastWriteTimeUtc(dir);
+        var name = Path.GetFileName(dir);
+        return name.Length > StampFormat.Length
+            && DateTime.TryParseExact(name[..StampFormat.Length], StampFormat, CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var named)
+            && named > written ? named : written;
     }
 
     /// <summary>
@@ -524,6 +573,15 @@ internal sealed partial class PasteRpcHandler
             if (file is FileInfo && file.LastAccessTimeUtc > last) last = file.LastAccessTimeUtc;
         }
         return last;
+    }
+
+    /// <summary>
+    /// A program that may have been given the file runs now. Marked on the file, so that one which is started again and goes on with
+    /// its conversation still finds it. Never on the folder: its time says since when the file is there.
+    /// </summary>
+    private static void MarkUsed(string dir, DateTime now)
+    {
+        if (new DirectoryInfo(dir).EnumerateFiles("*", s_ownTree).FirstOrDefault() is { } file) file.LastAccessTimeUtc = now;
     }
 
     private static readonly EnumerationOptions s_ownTree = new() { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
