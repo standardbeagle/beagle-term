@@ -35,30 +35,34 @@ internal static class PlanTurn
     /// <param name="accountShort">The AI account would run out before it refills.</param>
     /// <param name="room">There is spare room for planning that nobody waits for.</param>
     /// <param name="places">How many more items could start now.</param>
-    /// <param name="planningIn">How many of a project's items are being planned now; <paramref name="items"/> does not have them.</param>
+    /// <param name="isPlanning">It is being planned now.</param>
+    /// <param name="mayPlan">No, for a while: the last try did not get as far as the planner.</param>
     public static BacklogItem? Next(IReadOnlyList<BacklogItem> items, Func<BacklogItem, ReadyVerdict?> why, BacklogPause pause,
-        PlanSettings settings, PlanChecks checks, bool accountShort, bool room, int places, Func<string, int> planningIn, DateTime now)
+        PlanSettings settings, PlanChecks checks, bool accountShort, bool room, int places,
+        Func<BacklogItem, bool> isPlanning, Func<BacklogItem, bool> mayPlan, DateTime now)
     {
-        var entered = items.Where(i => i.State == BacklogStates.Entered).ToList();
+        var entered = items.Where(i => i.State == BacklogStates.Entered && !isPlanning(i)).ToList();
         if (entered.Where(i => i.PlanAskedAt is not null).MinBy(i => i.PlanAskedAt) is { } asked) return asked;
         if (!settings.OnItsOwn || accountShort) return null;
-        return BacklogOrder.WithinProject(entered.Where(i => (room || i.Priority == BacklogPriority.Urgent) && !pause.Blocks(i.Project) && checks.NextAt(i.PlanLooks ?? [], now) <= now
+        return BacklogOrder.WithinProject(entered.Where(i => mayPlan(i) && (room || i.Priority == BacklogPriority.Urgent) && !pause.Blocks(i.Project) && checks.NextAt(i.PlanLooks ?? [], now) <= now
                 // An agent can do something about these; the others wait for the user or for another item.
                 && (why(i)?.Why is (NotReady.NoPlan or NotReady.CodeChanged or NotReady.NeedsMissing) || IsUrgentAndChanged(i))))
-            .FirstOrDefault(i => i.Priority == BacklogPriority.Urgent || AheadOf(i) + planningIn(i.Project) < Math.Max(0, places) + Ahead);
+            // One whose plan is out of date keeps its files from those behind it until it is looked at, in other projects too, so it is not put off.
+            .FirstOrDefault(i => i.Priority == BacklogPriority.Urgent || why(i)?.Why == NotReady.CodeChanged || AheadOf(i) < Math.Max(0, places) + Ahead);
 
-        // Ready ones count. One that has a plan and waits for another item counts only while no place is free: with a free place somebody has to
-        // be found who can use it. So whoever comes first in line is planned as soon as a place is free, whatever the others wait for.
-        int AheadOf(BacklogItem item) => BacklogOrder.WithinProject(items.Where(i => i.IsWaiting && i.Project == item.Project)).TakeWhile(i => i.Id != item.Id)
-            .Count(i => i.State == BacklogStates.Ready ? BacklogOrder.IsEligible(i, pause, now)
-                : places <= 0 && i is { HeldAt: null, Plan.Questions.Count: 0 });
+        // Ready ones count, and those being planned. One that has a plan and waits for another item counts only beside such a one, and while no place
+        // is free. A project with nothing that could start always has its next item planned: a free place would else go to other projects for ever.
+        int AheadOf(BacklogItem item)
+        {
+            var before = BacklogOrder.WithinProject(items.Where(i => i.IsWaiting && i.Project == item.Project)).TakeWhile(i => i.Id != item.Id).ToList();
+            var soon = before.Count(i => isPlanning(i) || i.State == BacklogStates.Ready && BacklogOrder.IsEligible(i, pause, now));
+            return places > 0 || soon == 0 ? soon : soon + before.Count(i => !isPlanning(i) && i is { State: BacklogStates.Entered, HeldAt: null, Plan.Questions.Count: 0 });
+        }
+
+        // Ready items give way to an urgent one only when that is ready but for them, so its plan is looked at first.
+        bool IsUrgentAndChanged(BacklogItem i) => i is { Priority: BacklogPriority.Urgent, Plan.ChangedSince.Count: > 0 }
+            && why(i) is { Why: NotReady.Overlaps, ItemId: { } other } && items.Any(o => o.Id == other && o.GivesWay);
     }
-
-    /// <summary>
-    /// Ready items give way to an urgent one only when that is ready but for them, so its plan is looked at first, whatever it overlaps with.
-    /// </summary>
-    private static bool IsUrgentAndChanged(BacklogItem i) =>
-        i is { HeldAt: null, Plan: { Questions.Count: 0, ChangedSince.Count: > 0 } } && i.Priority == BacklogPriority.Urgent;
 }
 
 /// <summary>What the planner is asked to plan, and what it must fit beside.</summary>

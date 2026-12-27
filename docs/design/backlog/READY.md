@@ -52,10 +52,10 @@ compares the changed paths with each plan's area. No match: the plan now counts 
 Entered again, and an agent looks at the plan again, but only when nothing else is in its way and it is among the next to start. That is limited
 per item (three times in 24 hours, 30 minutes apart, the first plan included), and the count outlives a rewritten plan. What cannot be told counts as changed.
 
-**No item waits for that limit.** While an agent may not look again, or a look gave no plan, the item is ready all the same: it starts on main
+**No item waits for that limit.** While an agent may not look again, planning is turned off, the AI account is short, or a look gave no plan, the item is ready all the same: it starts on main
 as it is then, and its agent is told which paths changed since the plan, to compare the two before it edits. Overlaps are still checked. While an item
 waits for its look, or is looked at, items behind it leave its files to it: they would change them once more, and so on for ever. Where nobody
-is going to look (no planner, planning turned off, the project paused, the AI account short), it keeps nobody waiting. The statewalk model is
+is going to look (no planner, or the project paused), it keeps nobody waiting. The statewalk model is
 `tests/Statewalk/models/checked/backlog-moving-main.kdl`.
 
 Known limit: an item that needs many files can be passed by smaller ones that share only some of them and start as these come free. Make it urgent, or
@@ -109,7 +109,7 @@ A client or an agent may also send a plan, and it goes through the same rule. Wh
 
 - Plans are written without being asked while the machine has spare room, and only for the next items of each project to start: two more than there are
   free places (`PlanTurn`). A plan written long before its start meets other code than it was written for. While no place is free, planned items that wait
-  for others count too; with a free place they don't, so whoever could use it is planned. There is no limit per day. Planning nobody asked for stops while the AI account would run out before it refills, even at the slower pace measured
+  for others count too, but only beside one that is ready or being planned: a project with nothing that could start has its next item planned, so it is never passed for ever. An item whose plan is out of date is looked at wherever it is in line, because it keeps its files from others until then. There is no limit per day. Planning nobody asked for stops while the AI account would run out before it refills, even at the slower pace measured
   (`accounts.outlook`). A host that can't tell goes on.
 - A second and third plan at the same time are written only where a capacity provider measures free room.
 - Only a plan with an open question comes to the user, under "Needs you" (`project.attention`). The answer goes to the planner, which plans the item again at once.

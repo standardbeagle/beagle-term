@@ -152,6 +152,10 @@ internal sealed record BacklogItem
     [JsonIgnore]
     public bool IsWaiting => State is BacklogStates.Queued or BacklogStates.Entered or BacklogStates.Ready;
 
+    /// <summary>Ready, and Entered again when an urgent item needs its files.</summary>
+    [JsonIgnore]
+    public bool GivesWay => State == BacklogStates.Ready && Priority != BacklogPriority.Urgent && StartAskedAt is null;
+
     /// <summary>Of those that wait, one the backlog may start.</summary>
     [JsonIgnore]
     public bool MayStart => State is BacklogStates.Queued or BacklogStates.Ready;

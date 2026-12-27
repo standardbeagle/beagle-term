@@ -448,13 +448,33 @@ public sealed class BacklogReadyServiceTests : IDisposable
         s.Store.Put(s.Store.Get(id)! with { PlanLooks = [_time.GetUtcNow().UtcDateTime] });
         s.MainMoved("a", Commit('b'), _ => ["src/one/x.cs"]);
         Assert.Equal(BacklogStates.Ready, State(s, id));
-        // And once more, between the last look at main and the start.
-        s.ReadMain = (_, _, _) => Task.FromResult(new MainNow(Commit('c'), ["src/one/x.cs", "src/one/y.cs", "docs/z.md"]));
+        // And once more, between the last look at main and the start; of a part of it git could not say what it was.
+        s.ReadMain = (_, _, _) => Task.FromResult(new MainNow(Commit('c'), ["src/one/x.cs", "src/one/y.cs", "docs/z.md", .. BacklogMain.Everything]));
         await s.TickAsync(CancellationToken.None);
         Assert.Equal([id], _started);
         Assert.Equal(Commit('c'), _worktrees.At[id]);
-        Assert.Contains("src/one/x.cs, src/one/y.cs.", told);
+        Assert.Contains("src/one/x.cs, src/one/y.cs, any file (git could not say which).", told);
+        Assert.Contains($"This folder is at commit {Commit('c')}; this work was planned against an earlier one.", told);
         Assert.DoesNotContain("docs/z.md", told);
+    }
+
+    [Fact]
+    public async Task Main_that_moves_while_it_is_read_is_read_once_more_so_the_agent_has_the_changes_it_is_told_of()
+    {
+        var s = NewService();
+        var id = Add(s);
+        Give(s, id, Plan("src/one"));
+        s.Store.Put(s.Store.Get(id)! with { PlanLooks = [_time.GetUtcNow().UtcDateTime] });
+        var reads = 0;
+        s.ReadMain = (_, since, _) =>
+        {
+            if (reads++ > 0) return Task.FromResult(new MainNow(Commit('b'), ["src/one/x.cs"]));
+            s.MainMoved("a", Commit('b'), _ => ["src/one/x.cs"]);
+            return Task.FromResult(new MainNow(since, []));
+        };
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([id], _started);
+        Assert.Equal((2, Commit('b')), (reads, _worktrees.At[id]));
     }
 
     [Fact]

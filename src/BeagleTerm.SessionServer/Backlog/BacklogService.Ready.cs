@@ -66,13 +66,13 @@ internal sealed partial class BacklogService
         i.PlanAskedAt is not null && PlanWriter is not null, i.Landing == BacklogLanding.GivenUp);
 
     /// <summary>
-    /// No agent may look at its plan again for now, by the limit or because the last try did not reach one. Not while one is looking: that
-    /// answer is waited for.
+    /// No agent looks at its plan again for now: by the limit, because the last try did not reach one, or because planning is off or the AI account
+    /// short. Not while one is looking: that answer is waited for.
     /// </summary>
     private bool MayNotLook(BacklogItem i)
     {
         lock (_gate)
-            return !_planning.Contains(i.Id) && (PlanChecks.NextAt(i.PlanLooks ?? [], Now) > Now || _planAgain.TryGetValue(i.Id, out var at) && at > Now);
+            return !_planning.Contains(i.Id) && (PlanWriter is not null && (!PlanSettings.OnItsOwn || _accountShort) || PlanChecks.NextAt(i.PlanLooks ?? [], Now) > Now || _planAgain.TryGetValue(i.Id, out var at) && at > Now);
     }
 
     /// <summary>Every item as the rule sees it, and who among them claims files for the look it waits for (<see cref="Claims"/>).</summary>
@@ -86,15 +86,17 @@ internal sealed partial class BacklogService
 
     /// <summary>
     /// Its plan is about to be looked at, and nothing else keeps it from being ready: an item behind it does not get those files first. It would
-    /// change them once more, and so on for ever. Where nobody is going to look, the item keeps nobody waiting.
+    /// change them once more, and so on for ever. Where nobody is going to look, the item keeps nobody waiting. A look the user asked for counts too.
     /// </summary>
     private bool Claims(BacklogItem item, IEnumerable<PlannedItem> all) =>
         item.Plan is { ChangedSince.Count: > 0 } && PlanWriter is not null
-        && (IsPlanning(item.Id) || PlanSettings.OnItsOwn && !_accountShort && !_store.Pause.Blocks(item.Project))
-        && Weigh(item, all).Why == NotReady.CodeChanged;
+        && (IsPlanning(item.Id) || item.PlanAskedAt is not null || !_store.Pause.Blocks(item.Project) && !MayNotLook(item))
+        && Weigh(item, AsPlanned(item) with { PlanAsked = false, ChecksSpent = false }, all).Why == NotReady.CodeChanged;
 
-    private ReadyVerdict Weigh(BacklogItem item, IEnumerable<PlannedItem> all) =>
-        BacklogReadiness.Weigh(AsPlanned(item), all, SharedIn(RepositoryOf(item)));
+    private ReadyVerdict Weigh(BacklogItem item, IEnumerable<PlannedItem> all) => Weigh(item, AsPlanned(item), all);
+
+    private ReadyVerdict Weigh(BacklogItem item, PlannedItem seen, IEnumerable<PlannedItem> all) =>
+        BacklogReadiness.Weigh(seen, all, SharedIn(RepositoryOf(item)));
 
     /// <summary>Why an entered item is not ready, for every client alike; null for an item that is not Entered.</summary>
     public ReadyVerdict? NotReadyBecause(BacklogItem item, IReadOnlyList<BacklogItem>? all = null) =>
@@ -176,7 +178,7 @@ internal sealed partial class BacklogService
             var verdict = Weigh(item, trial.Values);
             if (verdict.IsReady) return giving;
             if (item.Priority != BacklogPriority.Urgent || verdict.Why != NotReady.Overlaps || !now.TryGetValue(verdict.ItemId!, out var other)
-                || other.State != BacklogStates.Ready || other.Priority == BacklogPriority.Urgent || other.StartAskedAt is not null) return null;
+                || !other.GivesWay) return null;
             var back = other with { State = BacklogStates.Entered };
             giving.Add(back);
             trial[other.Id] = AsPlanned(back);
@@ -218,8 +220,9 @@ internal sealed partial class BacklogService
         string? commit = null;
         Touch(next.Id, i =>
         {
-            // Another plan came while main was read: that one is looked at next.
-            if (i.State != BacklogStates.Ready || i.Plan is not { } now || now.Revision != plan.Revision || now.CheckedCommit != plan.CheckedCommit) return i;
+            // Another plan came while main was read, or main moved once more: that is looked at next.
+            if (i.State != BacklogStates.Ready || i.Plan is not { } now || now.Revision != plan.Revision || now.CheckedCommit != plan.CheckedCommit
+                || now.ChangedSince.Count != plan.ChangedSince.Count) return i;
             if (main.Head is not { } head) return i with { NotBefore = Now + MainRetry, Reason = main.Error ?? "The project's main branch can't be read" };
             var compared = BacklogReadiness.Against(now, head, main.Changed, SharedIn(RepositoryOf(i)), Now);
             // It goes all the same when nobody may look: on main as it is now, with what changed named to its agent.
@@ -420,7 +423,8 @@ internal sealed partial class BacklogService
         {
             var since = item.Plan!.CheckedCommit;
             if (since == head || changedSince(since) is not { } changed) continue;
-            Touch(item.Id, i => i.Plan is { } plan && plan.CheckedCommit == since
+            // One that starts meanwhile works on the commit it was taken with.
+            Touch(item.Id, i => i.IsWaiting && i.Plan is { } plan && plan.CheckedCommit == since
                 ? i with { Plan = BacklogReadiness.Against(plan, head, changed, SharedIn(repository), Now) } : i);
         }
         Settle();
