@@ -121,7 +121,10 @@ export interface ProcessActivity {
   project?: { key: string; name: string };
   /** Epoch ms its current turn began (the daemon's `turnStartedAt`): what "time on task" is measured from. */
   turnStartedAt?: number;
-  /** Epoch ms the daemon says this state began (`stateSince`); absent when it does not know, or is too old to say. */
+  /**
+   * Epoch ms this state began: the daemon's `stateSince`, absent when it does not know or is too old to say; for a
+   * question the window itself holds here, when that question was raised.
+   */
   stateSince?: number;
 }
 
@@ -338,6 +341,12 @@ export function createProcessActivityStore() {
   /** The question behind each hold, by the id its asker gave it: what a clear names (`cleared-asks.svelte.ts`). */
   const heldAsks = new Map<string, string>();
 
+  /**
+   * When this page first saw each terminal's current daemon state: its age when the daemon gives none. Kept apart from
+   * the state cell, which shows the window's own question and that question's time while one is held.
+   */
+  const daemonSeen = new Map<string, { state: DaemonActivity; since: number }>();
+
   const holdKey = (id: string) => `hold:${heldAsks.get(id)}`;
 
   /**
@@ -355,15 +364,19 @@ export function createProcessActivityStore() {
   const telemetryCells = new SvelteMap<string, TelemetryCell>();
 
   /** Sets each cell only when it changed — a `set` notifies even with an equal value. */
-  function writeCells(id: string, next: ProcessActivity, now: number) {
+  function writeCells(id: string, next: ProcessActivity, since: number) {
     const status = statusCells.get(id);
-    const since = next.stateSince ?? (status?.state === next.state ? status.since : now);
     if (!status || status.state !== next.state || status.since !== since || status.quiet?.since !== next.quiet?.since) {
       statusCells.set(id, { state: next.state, since, ...(next.quiet ? { quiet: next.quiet } : {}) });
     }
     const { state: _state, stateSince: _stateSince, ...telemetry } = next;
     const held = telemetryCells.get(id);
     if (!held || !sameTelemetry(held, telemetry)) telemetryCells.set(id, telemetry);
+  }
+
+  /** Shows the daemon's word, with its time, or the page's own when it gave none. */
+  function writeDaemonCells(id: string, daemon: ProcessActivity) {
+    writeCells(id, daemon, daemon.stateSince ?? daemonSeen.get(id)?.since ?? Date.now());
   }
 
   function dropCells(id: string) {
@@ -488,17 +501,22 @@ export function createProcessActivityStore() {
       ...(typeof payload.turnStartedAt === 'number' && payload.turnStartedAt > 0 ? { turnStartedAt: payload.turnStartedAt } : {})
     };
     byProcess.set(id, next);
+    if (daemonSeen.get(id)?.state !== state) daemonSeen.set(id, { state, since: Date.now() });
     if (raised(id)) return;
-    writeCells(id, next, Date.now());
+    writeDaemonCells(id, next);
     flushSync();
     for (const l of listeners) l.activity?.(id, next);
   }
 
-  /** `ask` names the question: another one with the same words is held anew, and shows although the last was cleared. */
+  /**
+   * `ask` names the question: another one with the same words is held anew, from now, and shows although the last was
+   * cleared. The same one delivered again keeps its time, also with other words.
+   */
   function hold(id: string, evidence: string, ask: string) {
-    const next: ProcessActivity = { state: 'needs-input', evidence };
-    const was = held[id];
-    if (was && was.evidence === evidence && heldAsks.get(id) === ask) return;
+    const was = heldAsks.get(id) === ask ? held[id] : undefined;
+    if (was?.evidence === evidence) return;
+    const since = was?.stateSince ?? Date.now();
+    const next: ProcessActivity = { state: 'needs-input', evidence, stateSince: since };
     const showed = raised(id);
     heldAsks.set(id, ask);
     held = { ...held, [id]: next };
@@ -507,7 +525,7 @@ export function createProcessActivityStore() {
       if (showed) showDaemons(id);
       return;
     }
-    writeCells(id, next, Date.now());
+    writeCells(id, next, since);
     flushSync();
     for (const l of listeners) l.activity?.(id, next);
   }
@@ -530,7 +548,7 @@ export function createProcessActivityStore() {
   /** The window's wait no longer shows: the daemon's latest word does. */
   function showDaemons(id: string) {
     const daemon = byProcess.get(id);
-    if (daemon) writeCells(id, daemon, Date.now());
+    if (daemon) writeDaemonCells(id, daemon);
     else dropCells(id);
     flushSync();
     for (const l of listeners) l.activity?.(id, daemon);
@@ -565,6 +583,7 @@ export function createProcessActivityStore() {
     touch(id);
     if (!byProcess.has(id)) return;
     byProcess.delete(id);
+    daemonSeen.delete(id);
     // Typing into the terminal does not answer a question the GUI is holding open for it.
     if (raised(id)) return;
     dropCells(id);
@@ -695,7 +714,9 @@ export function createProcessActivityStore() {
     /** Test seam. */
     reset() {
       byProcess.clear();
+      daemonSeen.clear();
       held = {};
+      heldAsks.clear();
       notifications = {};
       statusCells.clear();
       telemetryCells.clear();

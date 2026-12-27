@@ -35,6 +35,53 @@ public class TerminalHeightChangeTests
     private static string Row(XTermTerminal t, int row) =>
         t.Buffer.Lines[t.Buffer.YBase + row]!.TranslateToString(trimRight: true);
 
+    private sealed class ScreenOwners : IScreenOwnerSource
+    {
+        public ScreenOwner Foreground = new(1, 1);
+        public ScreenOwner? Current() => Foreground;
+        public bool IsAlive(ScreenOwner owner) => true;
+    }
+
+    [Theory]
+    [InlineData(20, 6, 0)]
+    [InlineData(16, 5, 0)]
+    [InlineData(20, 6, 1)]
+    [InlineData(16, 5, 2)]
+    public void Resize_RestoresFullScreenScrolling(int cols, int rows, int depth)
+    {
+        var t = NewTerminal(5, "");
+        var owners = new ScreenOwners();
+        t.ScreenOwners = owners;
+        if (depth > 0)
+            t.Write($"{Esc}[?1049h");
+        t.Write($"first\r\nsecond{Esc}[2;4r");
+        Assert.Contains($"{Esc}[2;4r", Picture(t));
+        if (depth == 2)
+        {
+            owners.Foreground = new(2, 2);
+            t.Write($"{Esc}[?1049h");
+        }
+        Assert.Equal(depth, t.AltScreenDepth);
+
+        t.Resize(cols, rows);
+        if (depth == 2)
+            t.Write($"{Esc}[?1049l");
+
+        t.Write($"{Esc}[{rows};1Hbottom\r\nnext");
+        Assert.Equal("second", Row(t, 0));
+        Assert.Equal("bottom", Row(t, rows - 2));
+        Assert.Equal("next", Row(t, rows - 1));
+        Assert.DoesNotContain($"{Esc}[2;4r", Picture(t));
+    }
+
+    [Fact]
+    public void SameSize_KeepsTheScrollRegion()
+    {
+        var t = NewTerminal(5, $"{Esc}[2;4r");
+        t.Resize(20, 5);
+        Assert.Contains($"{Esc}[2;4r", Picture(t));
+    }
+
     /// <summary>
     /// Output that only goes on downwards looks the same whether the terminal was that low from the start or became it later.
     /// The counts: nothing to scroll, rows left below the cursor, a full screen, a scrollback partly full, just full, long full.

@@ -213,6 +213,7 @@ public sealed class BacklogReadyServiceTests : IDisposable
     private sealed class NoWriter : IPlanWriter
     {
         public Task<PlanAnswer> WriteAsync(PlanRequest request, string folder, string commit, CancellationToken ct) => throw new NotSupportedException();
+        public Task<OverviewAnswer> LookOverAsync(OverviewRequest request, string folder, CancellationToken ct) => throw new NotSupportedException();
     }
 
     [Fact]

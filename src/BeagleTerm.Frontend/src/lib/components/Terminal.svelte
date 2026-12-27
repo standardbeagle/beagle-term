@@ -100,7 +100,7 @@
   import { appendToInput } from '$lib/utils/append-to-input';
   import { createFileIntake } from '$lib/utils/file-intake.svelte';
   import { pickLocalPaths, type PickKind } from '$lib/utils/pick-local-paths';
-  import { classifyUnknownSlashCommand, slashHelpText } from '$lib/utils/ai-commands';
+  import { classifyUnknownSlashCommand, runsAtPrompt, slashHelpText } from '$lib/utils/ai-commands';
   import { parseCommandLine, stripShellPrefix } from '$lib/utils/command-line';
   import { parseAcpCommand, readAcpAgentMenu, type AcpAgentMenu } from '$lib/utils/acp-command';
   import { tryRequest } from '$lib/stores/rpc';
@@ -126,6 +126,7 @@ import type { Execution } from '$lib/types';
   import { cleanLine } from '$lib/utils/live-shelf';
   import { consoleMoves, type MoveStub } from '$lib/stores/console-moves.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
+  import { placeNotReady, promptPlace, type PromptPlace } from '$lib/stores/prompt-place';
   import { addToActiveConsole, foldShell } from '$lib/stores/console-add';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
   import { consoleDispatch } from '$lib/stores/console-dispatch.svelte';
@@ -273,7 +274,7 @@ import type { Execution } from '$lib/types';
    * Parse and execute session management slash commands.
    * Returns true if the command was handled, false otherwise.
    */
-  function executeSessionCommand(command: string): boolean {
+  function executeSessionCommand(command: string, target: ExecutionTarget | null): boolean {
     const trimmed = command.trim();
     const parts = trimmed.split(/\s+/);
     const cmd = parts[0]?.toLowerCase();
@@ -433,13 +434,8 @@ import type { Execution } from '$lib/types';
 
       case '/doctor': {
         if (!rest) {
-          // Auto-detect host from active process
-          const activeDesktop = desktopStore.activeDesktop;
-          const activeProc = activeDesktop?.foregroundProcessId
-            ? activeDesktop.processes.find((p) => p.id === activeDesktop.foregroundProcessId)
-            : undefined;
-          const autoSm = activeProc?.sessionManagerId ? sessionManagerStore.getSessionManager(activeProc.sessionManagerId) : undefined;
-          const autoHost = autoSm?.connectionKind === 'wsl' ? autoSm.connectionUri ?? undefined : undefined;
+          // Auto-detect the host the prompt is on
+          const autoHost = promptPlace(target).host;
           if (!autoHost) {
             desktopStore.addCommandInfo(command, 'Usage: /doctor <host>\nExample: /doctor workspace://user@host or /doctor wsl://Ubuntu');
             return true;
@@ -475,10 +471,12 @@ import type { Execution } from '$lib/types';
           return true;
         }
         // The console the command was typed in, held across the wait for the host's answer.
-        const target = desktopStore.captureExecutionTarget();
-        void missingFileLine(arg.path, getActiveContext().sessionManagerId).then((missing) => {
+        const place = promptPlace(target);
+        // Another machine's shell is no tab the viewer could ask for its folder later: the path is made whole now.
+        const path = target?.shell ? resolveHostPath(arg.path, place.cwd) ?? arg.path : arg.path;
+        void missingFileLine(arg.path, place.sessionManagerId).then((missing) => {
           if (missing) desktopStore.addCommandError(command, missing, target ?? undefined);
-          else onViewRequest?.(arg.path, target?.processId);
+          else onViewRequest?.(path, place.ownerProcessId);
           flushSync();
         });
         return true;
@@ -493,8 +491,8 @@ import type { Execution } from '$lib/types';
         // Routed to the foreground session — the one this prompt runs commands on — so a WSL/SSH
         // tab browses a database on ITS host. The path is made absolute here because db:connect
         // requires one (the file:* verbs behind /edit resolve on the daemon instead).
-        const ctx = getActiveContext();
-        const path = resolveHostPath(arg.path, sessionManagerStore.getCwd(ctx.sessionManagerId));
+        const ctx = promptPlace(target);
+        const path = resolveHostPath(arg.path, ctx.cwd);
         if (!path) {
           desktopStore.addCommandError(command, `Cannot resolve "${arg.path}": the session's working directory is not known yet. Use an absolute path.`);
           return true;
@@ -529,17 +527,15 @@ import type { Execution } from '$lib/types';
       case '/sync': {
         // No path given: the native picker, uploading into the session's working directory.
         if ((cmd === '/upload' && !rest) || (cmd === '/sync' && /^up$/i.test(rest))) {
-          void pickAndUpload(command, cmd === '/sync' ? 'folders' : 'files');
+          void pickAndUpload(command, cmd === '/sync' ? 'folders' : 'files', target ?? undefined);
           return true;
         }
         // Captured at the keypress: the transfer finishes later, and its result belongs under the
         // command that started it, not in whichever tab is in front by then.
-        const target = desktopStore.captureExecutionTarget();
-        const activeProc = target ? desktopStore.resolveExecutionTarget(target) : undefined;
-        const sessionId = activeProc?.sessionId ?? undefined;
-        const result = parseTransferCommand(trimmed, sessionId, {
-          sessionManagerId: activeProc?.sessionManagerId,
-          cwd: sessionManagerStore.getCwd(activeProc?.sessionManagerId)
+        const place = promptPlace(target);
+        const result = parseTransferCommand(trimmed, place.sessionId ?? place.sessionManagerId, {
+          sessionManagerId: place.sessionManagerId,
+          cwd: place.cwd
         });
         if (!result) return false;
         if (!result.ok) {
@@ -559,16 +555,13 @@ import type { Execution } from '$lib/types';
   }
 
   /** `/upload` and `/sync up` with no path: choose in the native dialog, send to the session's cwd. */
-  async function pickAndUpload(command: string, kind: PickKind) {
-    const target = desktopStore.captureExecutionTarget() ?? undefined;
-    const proc = target ? desktopStore.resolveExecutionTarget(target) : undefined;
-    const smId = proc?.sessionManagerId;
+  async function pickAndUpload(command: string, kind: PickKind, target: ExecutionTarget | undefined) {
+    const { sessionManagerId: smId, cwd } = promptPlace(target);
     const eligibilityError = getDropEligibilityError(smId);
     if (eligibilityError) {
       desktopStore.addCommandInfo(command, eligibilityError, target);
       return;
     }
-    const cwd = sessionManagerStore.getCwd(smId);
     if (!cwd) {
       desktopStore.addCommandError(command,
         "The session's working directory is not known yet. Use /upload <local-path> <remote-path>.", target);
@@ -621,16 +614,22 @@ import type { Execution } from '$lib/types';
     initialPrompt?: string;
     host?: string;
   }, target: ExecutionTarget | null = desktopStore.captureExecutionTarget()): void {
-    const ctx = getContextFor(target);
+    const notReady = placeNotReady(target);
+    if (notReady) {
+      desktopStore.addCommandError(params.label ?? params.type, notReady, target ?? undefined);
+      return;
+    }
+    const place = promptPlace(target);
     dispatchPtyRequest({
       type: params.type,
       command: params.command,
       args: params.args,
       label: params.label,
       initialPrompt: params.initialPrompt,
-      host: params.host ?? ctx.host,
-      psSessionId: ctx.process?.sessionId ?? undefined,
-      sessionManagerId: ctx.sessionManagerId
+      host: params.host ?? place.host,
+      psSessionId: place.sessionId,
+      sessionManagerId: place.sessionManagerId,
+      ...ownerOf(params.type, place)
     });
   }
 
@@ -638,9 +637,8 @@ import type { Execution } from '$lib/types';
    * {@link launchPty} for `--cwd <path>`: the host of the tab the command was typed in resolves the path (captured at
    * the keypress — the tab may change during the await), and the agent is started there.
    */
-  async function launchPtyAt(params: ParsedPtyCommand, typedCwd: string, line: string): Promise<void> {
-    const target = desktopStore.captureExecutionTarget();
-    const ctx = getContextFor(target);
+  async function launchPtyAt(params: ParsedPtyCommand, typedCwd: string, line: string, target: ExecutionTarget | null): Promise<void> {
+    const ctx = promptPlace(target);
     const dir = await resolveAgentStartDir(ctx.sessionManagerId, typedCwd);
     if (!dir.ok) {
       // In the transcript, under the line that asked: a folder that is not there starts nothing, and says so where the
@@ -656,34 +654,17 @@ import type { Execution } from '$lib/types';
       label: params.label,
       initialPrompt: params.initialPrompt,
       host: params.host ?? ctx.host,
-      psSessionId: ctx.process?.sessionId ?? undefined,
+      psSessionId: ctx.sessionId,
       sessionManagerId: ctx.sessionManagerId,
+      ...ownerOf(params.type, ctx),
       cwd: dir.cwd
     }), { confirmed: true });
   }
 
-  /**
-   * Get the active foreground process and its remote host URI (if any).
-   * Centralizes the host-resolution logic used by both launchPty and createInlinePtyExecution.
-   */
-  function getActiveContext(): { process: typeof desktopStore.ptyProcesses[0] | undefined; host: string | undefined; sessionManagerId: string | undefined } {
-    return getContextFor(desktopStore.captureExecutionTarget());
-  }
-
-  /**
-   * {@link getActiveContext} for a captured target. Anything that runs AFTER an await must use
-   * this with the target taken at the keypress: by then "active" may be another tab, on another
-   * host, and a command resolved against it would run there.
-   */
-  function getContextFor(target: ExecutionTarget | null): { process: typeof desktopStore.ptyProcesses[0] | undefined; host: string | undefined; sessionManagerId: string | undefined } {
-    const activeProc = target ? desktopStore.resolveExecutionTarget(target) : undefined;
-
-    const smId = target?.shell?.sessionManagerId ?? activeProc?.sessionManagerId;
-    const ctxSm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
-    const host = ctxSm?.connectionKind === 'wsl' ? ctxSm.connectionUri ?? undefined : undefined;
-
-    // A CLI command for another machine (target.shell) spawns its terminal there too.
-    return { process: activeProc, host, sessionManagerId: smId };
+  /** Whose it is: an edited file belongs to the shell whose machine it is on, a chat to the tab it was asked for in. */
+  function ownerOf(type: PtyCommandType, place: PromptPlace): { ownerProcessId?: string } {
+    const id = type === 'edit' ? place.ownerProcessId : place.process?.id;
+    return id ? { ownerProcessId: id } : {};
   }
 
   /**
@@ -702,10 +683,10 @@ import type { Execution } from '$lib/types';
     target: ExecutionTarget | null = desktopStore.captureExecutionTarget(),
   ): string | null {
     if (!target) return null;
-    const ctx = getContextFor(target);
+    const ctx = promptPlace(target);
     return desktopStore.createPtyExecutionOn(target, command, {
       ...params,
-      psSessionId: params.psSessionId ?? ctx.process?.sessionId ?? undefined,
+      psSessionId: params.psSessionId ?? ctx.sessionId,
       sessionManagerId: ctx.sessionManagerId
     });
   }
@@ -741,7 +722,7 @@ import type { Execution } from '$lib/types';
    */
   function launchFrom(target: ExecutionTarget | null, line: string, cwd?: string) {
     return launchArgv(line, {
-      sessionManagerId: getContextFor(target).sessionManagerId,
+      sessionManagerId: promptPlace(target).sessionManagerId,
       ...(cwd ? { cwd } : {}),
       ...(target && !target.shell ? { reconnect: () => desktopStore.rebindProcess(target.processId) } : {})
     });
@@ -760,7 +741,7 @@ import type { Execution } from '$lib/types';
       desktopStore.addCommandError(command, 'No desktop to open the tile on');
       return;
     }
-    const { sessionManagerId } = getContextFor(target);
+    const { sessionManagerId } = promptPlace(target);
     const sm = sessionManagerId ? sessionManagerStore.getSessionManager(sessionManagerId) : undefined;
     const source = sm && sm.connectionKind !== 'local' && sm.connectionUri
       ? { kind: sm.connectionKind, uri: sm.connectionUri }
@@ -792,8 +773,7 @@ import type { Execution } from '$lib/types';
     }
     // Everything after the awaits uses what was captured at the keypress, not whatever is in front.
     const desktopId = desktopStore.activeDesktopId;
-    const { sessionManagerId } = getContextFor(target);
-    const cwd = sessionManagerStore.getCwd(sessionManagerId);
+    const { sessionManagerId, cwd } = promptPlace(target);
     if (!target || !desktopId || !sessionManagerId || !cwd) {
       desktopStore.addCommandError(command, 'No session to start a task in');
       return;
@@ -837,7 +817,7 @@ import type { Execution } from '$lib/types';
 
     // `target` is the tab the line was typed in: the daemon may be asked first (launchAsking), and the launch must land
     // there even when another tab is in front by then.
-    const ask = (program: string, start: () => void) => void launchAsking(getContextFor(target).sessionManagerId, program, start);
+    const ask = (program: string, start: () => void) => void launchAsking(promptPlace(target).sessionManagerId, program, start);
 
     const tile = parseTileCommand(command);
     if (tile) {
@@ -878,10 +858,10 @@ import type { Execution } from '$lib/types';
         return true;
       }
       if (parsed.cwd) {
-        void launchPtyAt(parsed, parsed.cwd, command);
+        void launchPtyAt(parsed, parsed.cwd, command, target);
         return true;
       }
-      if (parsed.type === 'edit') launchPty(parsed);
+      if (parsed.type === 'edit') launchPty(parsed, target);
       else ask(programNamed(parsed.command, 'an agent'), () => launchPty(parsed, target));
       return true;
     }
@@ -910,7 +890,7 @@ import type { Execution } from '$lib/types';
    * which it resolves the same way (env, else last agent, else its default).
    */
   async function startBareAcp(target: ExecutionTarget | null, typedCwd?: string): Promise<void> {
-    const { sessionManagerId } = getContextFor(target);
+    const { sessionManagerId } = promptPlace(target);
     // `/acp --cwd <path>`: the host resolves the path first; it is where the agent starts AND the project whose last
     // agent the picker preselects.
     let cwd: string | undefined;
@@ -936,15 +916,16 @@ import type { Execution } from '$lib/types';
    * `cwd` when `--cwd` named one (already resolved by the host).
    */
   function launchAcpAt(target: ExecutionTarget | null, agentId: string | undefined, cwd?: string): void {
-    const ctx = getContextFor(target);
+    const ctx = promptPlace(target);
     dispatchPtyRequest({
       type: 'acp',
       command: agentId,
       args: [],
       label: agentId ? `ACP: ${agentId}` : 'ACP Agent',
       host: ctx.host,
-      psSessionId: ctx.process?.sessionId ?? undefined,
+      psSessionId: ctx.sessionId,
       sessionManagerId: ctx.sessionManagerId,
+      ...ownerOf('acp', ctx),
       ...(cwd ? { cwd } : {})
     });
   }
@@ -994,9 +975,15 @@ import type { Execution } from '$lib/types';
     command: string,
     target: ExecutionTarget | null = desktopStore.captureExecutionTarget()
   ): Promise<boolean> {
+    const notReady = runsAtPrompt(command) ? placeNotReady(target) : null;
+    if (notReady) {
+      desktopStore.addCommandError(command, notReady, target ?? undefined);
+      return true;
+    }
+
     if (handlePtySlashCommand(command, target)) return true;
 
-    if (executeSessionCommand(command)) return true;
+    if (executeSessionCommand(command, target)) return true;
 
     // A slash-shaped token (/ai) that no dispatcher claimed is a mistyped
     // command, not a shell command. Report it clearly instead of forwarding
@@ -1023,6 +1010,7 @@ import type { Execution } from '$lib/types';
     host?: string;
     psSessionId?: string;
     sessionManagerId?: string;
+    ownerProcessId?: string;
     /** A directory on the session's host the agent starts in (`--cwd`, resolved by the host). */
     cwd?: string;
   }

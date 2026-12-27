@@ -122,6 +122,8 @@ function createMockContext(): DesktopContext & {
     clearDesktopUnread: () => {},
     incrementDesktopUnread: () => {},
     getForegroundProcessId: () => null,
+    shellAt: () => undefined,
+    shellRow: () => undefined,
     getActiveSessionId: () => null,
     getExecutionProcess: (id) => executionProcessMap.get(id),
     setExecutionProcess: (execId, procId) => executionProcessMap.set(execId, procId),
@@ -159,6 +161,38 @@ function createMockContext(): DesktopContext & {
     renderReattachedDesktop: () => {}
   };
 }
+
+describe('the target captured at the keypress', () => {
+  const box = { hostKey: 'dev@box:22', processId: 'm2' };
+  function atPrompt(shell?: ReturnType<DesktopContext['shellAt']>) {
+    const ctx = createMockContext();
+    ctx.setDesktops([{ id: 'd1', processes: [{ id: 'p1', type: 'powershell', cliRole: 'cli', sessionId: 's-1', sessionManagerId: 'sm-home' }] }] as never);
+    ctx.processStates.set('p1', createDefaultTabState());
+    ctx.getForegroundProcessId = () => 'p1';
+    ctx.shellAt = () => shell;
+    return createExecutionActions(ctx);
+  }
+  beforeEach(() => { vi.mocked(send).mockClear(); });
+
+  it('is the tab alone while the prompt is on its own machine', () => {
+    expect(atPrompt().captureTarget()).toEqual({ desktopId: 'd1', processId: 'p1' });
+  });
+
+  it('names the machine the console jumped to, and a command runs there', () => {
+    const actions = atPrompt({ ...box, sessionManagerId: 'sm-box' });
+    expect(actions.captureTarget()).toEqual({
+      desktopId: 'd1', processId: 'p1', shell: { hostKey: 'dev@box:22', processId: 'm2', sessionManagerId: 'sm-box' }
+    });
+    actions.execute('Get-Location');
+    expect(send).toHaveBeenCalledWith('sm:exec', expect.objectContaining({ sessionManagerId: 'sm-box' }));
+  });
+
+  it('while that machine is not connected, a command is dropped and never runs in the tab\'s own shell', () => {
+    const actions = atPrompt(box);
+    expect(actions.executeOn(actions.captureTarget()!, 'Get-Location')).toBe(false);
+    expect(send).not.toHaveBeenCalledWith('sm:exec', expect.anything());
+  });
+});
 
 describe('sm:* execution pipeline handlers', () => {
   let ctx: ReturnType<typeof createMockContext>;

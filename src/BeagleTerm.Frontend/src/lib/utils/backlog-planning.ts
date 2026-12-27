@@ -26,6 +26,10 @@ export interface ItemPlan {
   checkedAt: number | null;
   testedBy: string | null;
   needs: { cores: number | null; memMb: number | null; kind: string | null } | null;
+  /** s, m, l or xl; null where the plan does not say. */
+  size: string | null;
+  /** What is refactored before the work; without `serves`, `what` says why nothing is. */
+  refactorFirst: { what: string; serves: string[] } | null;
   dependsOn: string[];
   questions: string[];
   writtenBy: string | null;
@@ -95,6 +99,8 @@ function parsePlan(raw: unknown): ItemPlan | null {
   if (!r) return null;
   const [touches, reliesOn, changedSince] = [strs(r.touches), strs(r.reliesOn), strs(r.changedSince)];
   const n = obj(r.needs);
+  const first = obj(r.refactorFirst);
+  const what = str(first?.what);
   return {
     summary: str(r.summary) ?? '',
     touches, touchesTotal: total(r.touchesTotal, touches),
@@ -104,6 +110,8 @@ function parsePlan(raw: unknown): ItemPlan | null {
     checkedAt: num(r.checkedAt),
     testedBy: str(r.testedBy),
     needs: n ? { cores: num(n.cores), memMb: num(n.memMb), kind: str(n.kind) } : null,
+    size: str(r.size),
+    refactorFirst: what ? { what, serves: strs(first?.serves) } : null,
     dependsOn: strs(r.dependsOn),
     questions: strs(r.questions),
     writtenBy: str(r.writtenBy),

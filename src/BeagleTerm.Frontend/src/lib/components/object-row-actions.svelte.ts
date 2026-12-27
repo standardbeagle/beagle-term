@@ -22,7 +22,7 @@ import { getDropEligibilityError, uploadDropped } from '$lib/utils/drop-upload';
 import { droppedItems } from '$lib/utils/dropped-tree';
 import { pickLocalPaths, type PickKind } from '$lib/utils/pick-local-paths';
 import { transferEnd } from '$lib/utils/transfer-end';
-import { buildActionCommand, findSessionProcess, resolveActionValue } from '$lib/utils/object-actions';
+import { buildActionCommand, resolveActionValue } from '$lib/utils/object-actions';
 
 export const SESSION_GONE = 'The session that produced this listing is no longer connected.';
 
@@ -78,10 +78,10 @@ export class ObjectRowActions {
   }
 
   /** The process to act through, or null when no process holds the producing session any more. */
-  producingProcess(): { desktopId: string; processId: string } | null {
+  producingProcess(): ExecutionTarget | null {
     const smId = this.#getSessionManagerId();
     if (!smId) return desktopStore.captureExecutionTarget();
-    return findSessionProcess(desktopStore.desktops, desktopStore.activeDesktopId, smId);
+    return desktopStore.placeOfSession(smId);
   }
 
   /** Download is offered when the producing session is remote. */
@@ -140,8 +140,9 @@ export class ObjectRowActions {
         if (!target) return this.#refuse(action, SESSION_GONE);
         if (!overlay) return;
         const fromViewer = this.#inViewer();
-        if (action.actionType === 'edit') this.#overlayManager.openEditor(overlay, resolved, { ownerProcessId: target.processId, fromViewer });
-        else this.#overlayManager.openViewer(overlay, resolved, { ownerProcessId: target.processId, fromViewer });
+        const ownerProcessId = target.shell?.processId ?? target.processId;
+        if (action.actionType === 'edit') this.#overlayManager.openEditor(overlay, resolved, { ownerProcessId, fromViewer });
+        else this.#overlayManager.openViewer(overlay, resolved, { ownerProcessId, fromViewer });
         break;
       }
       case 'database':
