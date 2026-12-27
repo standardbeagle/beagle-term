@@ -835,6 +835,8 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         InstalledGit.SkipUnlessItPreviews();
         Directory.CreateDirectory(Repo);
         Git("init", "-q", "-b", "main");
+        // It goes on in the background after a commit, and its lock comes and goes while files are compared.
+        Git("config", "maintenance.auto", "false");
         Git("config", "user.name", "Test");
         Git("config", "user.email", "test@example.com");
         Git("config", "commit.gpgsign", "false");

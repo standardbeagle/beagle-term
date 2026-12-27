@@ -31,7 +31,7 @@ public sealed class GitHistoryApplyPlatformTests
         repo.Commit("a", ("Readme.txt", "one\n"));
         repo.Git("mv", "Readme.txt", "README.txt");
         repo.Commit("b", ("README.txt", "two\n"));
-        var service = new GitHistoryApplyService(new GitHistoryPreviewService()) { WorksHere = true };
+        var service = new GitHistoryApplyService(new GitHistoryPreviewService());
         var applied = await Apply(repo, drop: "b");
 
         var back = await service.GoBackAsync(repo.Path, applied.RestorePoint!, applied.After!);
@@ -152,6 +152,23 @@ public sealed class GitHistoryApplyPlatformTests
         Assert.Equal("", repo.Git("for-each-ref", "refs/beagle/"));
     }
 
+    [SkippableFact]
+    public async Task OneAccentWrittenInTwoWays_IsOneFileOnAMac()
+    {
+        Skip.IfNot(OperatingSystem.IsMacOS(), "elsewhere they are two files");
+        using var repo = new ScratchRepo("history-apply-accent");
+        repo.Git("config", "core.ignorecase", "false");
+        repo.Git("config", "core.precomposeunicode", "false");
+        var head = repo.Commit("a", ("caf\u00e9.txt", "mine\n"));
+        OnMain(repo, "cafe\u0301.txt");
+
+        var applied = await Apply(repo);
+
+        Assert.Equal(HistoryApplyRefusal.CaseClash, applied.Refusal);
+        Assert.Equal(head, repo.Git("rev-parse", "feature"));
+        Assert.Equal("mine\n", File.ReadAllText(Path.Combine(repo.Path, "caf\u00e9.txt")));
+    }
+
     /// <summary>It is in no commit, and git writes over it without a word where the two names are one file.</summary>
     [SkippableTheory]
     [InlineData("notes.txt", "NOTES.txt")]
@@ -237,7 +254,7 @@ public sealed class GitHistoryApplyPlatformTests
         var draft = new HistoryDraft(7, 1, [new HistoryVersion("Edit", plan)]);
         var preview = new GitHistoryPreviewService();
         var shown = await preview.PreviewAsync(repo.Path, "main", hang.Token, _ => draft);
-        return await new GitHistoryApplyService(preview) { WorksHere = true }
+        return await new GitHistoryApplyService(preview)
             .ApplyAsync(repo.Path, "main", new HistorySeen(shown.Head!, shown.OntoHash!, draft.Version), _ => draft, hang.Token);
     }
 }

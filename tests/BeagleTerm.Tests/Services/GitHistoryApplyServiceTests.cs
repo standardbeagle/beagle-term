@@ -402,7 +402,7 @@ public sealed class GitHistoryApplyServiceTests
 
         // Another try days later still finds it, and tidies nothing of it away.
         var later = new FakeTimeProvider(DateTimeOffset.UtcNow.AddDays(3));
-        await new GitHistoryApplyService(new GitHistoryPreviewService(), later) { WorksHere = true }.RemoveLeftBehind(repo.Path, CancellationToken.None);
+        await new GitHistoryApplyService(new GitHistoryPreviewService(), later).RemoveLeftBehind(repo.Path, CancellationToken.None);
         Assert.Equal(applied.RestorePoint, (await Service().UnfinishedAsync(repo.Path))?.RestorePoint);
 
         // What the view tells the user to do.
@@ -527,7 +527,7 @@ public sealed class GitHistoryApplyServiceTests
     [InlineData(true)]
     public async Task GitKilledAfterTheMove_IsStillApplied_AndTheOldCommitsKeepTheirName(bool theirs)
     {
-        Skip.IfNot(OperatingSystem.IsLinux(), "the hook kills git by its process id");
+        Skip.If(OperatingSystem.IsWindows(), "the hook kills git by its process id");
         using var repo = Feature();
         var old = repo.Git("rev-parse", "feature");
         var commit = theirs ? "git update-ref refs/heads/feature $(git commit-tree 'feature^{tree}' -p feature -m Theirs)" : ":";
@@ -742,7 +742,7 @@ public sealed class GitHistoryApplyServiceTests
         Assert.Equal(HistoryPreviewRefusal.Failed, (await new GitRestorePointService(new GitHistoryPreviewService()).ListAsync(folder.Path)).Refusal);
     }
 
-    private static GitHistoryApplyService Service() => new(new GitHistoryPreviewService()) { WorksHere = true };
+    private static GitHistoryApplyService Service() => new(new GitHistoryPreviewService());
 
     [SkippableFact]
     public async Task RefsOfAnApplyThatDied_AreRemovedADayLater_AndRestorePointsStay()
@@ -759,15 +759,6 @@ public sealed class GitHistoryApplyServiceTests
         var applied = await Apply(repo, "a+b c");
 
         Assert.Equal(stay.Append(applied.RestorePoint!).Order(StringComparer.Ordinal), Refs(repo, "refs/beagle/").Order(StringComparer.Ordinal));
-    }
-
-    [SkippableFact]
-    public async Task WhereItIsNotProvenYet_ItSaysSo()
-    {
-        using var repo = Feature();
-        var service = new GitHistoryApplyService(new GitHistoryPreviewService()) { WorksHere = false };
-
-        Assert.Equal(HistoryApplyRefusal.NotOnThisHostYet, (await service.ApplyAsync(repo.Path, "main", new HistorySeen("", "", 0))).Refusal);
     }
 
     [SkippableFact]
@@ -828,7 +819,6 @@ public sealed class GitHistoryApplyServiceTests
         var saw = new HistorySeen(shown.Head!, shown.OntoHash!, draft.Version);
         var service = new GitHistoryApplyService(preview)
         {
-            WorksHere = true,
             After = (at, _) => { after?.Invoke(at); return Task.CompletedTask; },
         };
         return await service.ApplyAsync(Path.Combine(repo.Path, from), "main", seen?.Invoke(saw) ?? saw, _ => draft, hang.Token);

@@ -76,7 +76,7 @@ sealed class HistoryApplyFilesRaceDriver(string directory) : IScenarioDriver
         switch (r.Action)
         {
             case "prepare":
-                var service = new GitHistoryApplyService(_preview) { WorksHere = true, After = ReachedAsync };
+                var service = new GitHistoryApplyService(_preview) { After = ReachedAsync };
                 _apply = Task.Run(() => service.ApplyAsync(directory, "main", _seen, _ => _draft));
                 return await RunOnAsync();
             case "write":
@@ -173,7 +173,7 @@ sealed class HistoryApplyFilesRaceDriver(string directory) : IScenarioDriver
                 var there = (File.Exists(Path.Combine(directory, "n1")), File.Exists(Path.Combine(directory, "n2.slow")));
                 if (there != (true, false)) return Reply.Ok(there == (false, false) ? "Old" : there == (true, true) ? "New" : "Other");
                 if (_writing || _stop is not null) return Reply.Ok("Mixed");
-                var told = await new GitHistoryApplyService(_preview) { WorksHere = true }.UnfinishedAsync(directory);
+                var told = await new GitHistoryApplyService(_preview).UnfinishedAsync(directory);
                 return Reply.Ok(told?.Files is ["n1"] ? "Mixed" : "MixedUntold");
         }
         return Reply.Unsupported($"nothing to observe for {machine}");

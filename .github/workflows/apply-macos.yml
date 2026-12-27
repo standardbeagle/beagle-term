@@ -1,0 +1,56 @@
+name: Apply on macOS
+
+# The history preview, Apply and the git handler on GitHub's Macs, with Homebrew's git and Apple's own. No other workflow runs the
+# .NET tests on macOS. Started by hand, about 20 minutes: `gh workflow run apply-macos.yml --ref <branch>` after a change to them.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apply-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apply:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, git: homebrew, part: all, filter: "FullyQualifiedName~GitHistory|FullyQualifiedName~HistoryDraft|FullyQualifiedName~GitRpcHandlerTests|FullyQualifiedName~EnhancedRebase|FullyQualifiedName~SmEnhancedExec" }
+          - { os: macos-latest, git: apple, part: all, filter: "FullyQualifiedName~GitHistory|FullyQualifiedName~HistoryDraft|FullyQualifiedName~GitRpcHandlerTests|FullyQualifiedName~EnhancedRebase|FullyQualifiedName~SmEnhancedExec" }
+          - { os: macos-15-intel, git: homebrew, part: apply, filter: "FullyQualifiedName~GitHistoryApply" }
+          - { os: macos-15-intel, git: homebrew, part: preview, filter: "FullyQualifiedName~GitHistoryPreview|FullyQualifiedName~GitHistoryPush" }
+          - { os: macos-15-intel, git: homebrew, part: rest, filter: "(FullyQualifiedName~GitHistory&FullyQualifiedName!~GitHistoryApply&FullyQualifiedName!~GitHistoryPreview&FullyQualifiedName!~GitHistoryPush)|FullyQualifiedName~HistoryDraft|FullyQualifiedName~GitRpcHandlerTests|FullyQualifiedName~EnhancedRebase|FullyQualifiedName~SmEnhancedExec" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Which git
+        run: |
+          if [ '${{ matrix.git }}' = apple ]; then
+            mkdir "$RUNNER_TEMP/apple" && ln -s /usr/bin/git "$RUNNER_TEMP/apple/git" && echo "$RUNNER_TEMP/apple" >> "$GITHUB_PATH"
+          fi
+      - name: Machine
+        run: |
+          command -v git; git --version; sw_vers; uname -m; echo "TMPDIR $TMPDIR"
+          cd "$(mktemp -d)" && git init -q . && git config --get-regexp 'core\.(ignorecase|precomposeunicode)'
+      - name: Build
+        run: dotnet build tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj -c Debug -p:SkipFrontend=true -p:SkipSessionServer=true -v q -nologo
+      - name: Test
+        run: |
+          # /var is a link to /private/var: these tests compare paths, and git answers with the real one.
+          TMPDIR="$(cd "$TMPDIR" && pwd -P)/"; export TMPDIR
+          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj -c Debug --no-build --blame-hang-timeout 4m --blame-hang-dump-type none \
+            --filter "${{ matrix.filter }}" \
+            --logger "console;verbosity=normal" --logger "trx;LogFileName=apply.trx" --results-directory "$RUNNER_TEMP/results"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: apply-${{ matrix.os }}-${{ matrix.git }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/results
+          if-no-files-found: ignore

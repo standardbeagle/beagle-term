@@ -667,7 +667,7 @@ describe('Apply in GitHistoryWidget', () => {
   });
 
   it.each([
-    ['the host cannot', (h: ReturnType<typeof fakeHost>) => { h.canApply = false; }, 'Apply does not work on this host yet.'],
+    ['the host cannot', (h: ReturnType<typeof fakeHost>) => { h.canApply = false; }, 'session server on this host is too old'],
   ])('is off with the reason when %s', async (_what, change, why) => {
     const h = fakeHost();
     change(h);

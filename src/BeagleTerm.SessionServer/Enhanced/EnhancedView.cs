@@ -143,7 +143,6 @@ internal sealed record ViewCall(string Line)
     internal async Task<ViewFit> AppliesAsync(string cwd, CancellationToken ct)
     {
         if (!NeedsConflicts && Rebase is null) return ViewFit.Yes;
-        if (Rebase is not null && !GitHistoryApplyService.WorksOnThisHost) return ViewFit.No;
         if (Unavailable(cwd) is not null) return ViewFit.No;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(GitBudget);

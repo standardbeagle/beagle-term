@@ -148,7 +148,7 @@ describe('GitRefsPanel restore points', () => {
     ['another branch', { branch: 'main' }, 'You are not on feature now.'],
     ['a rebase under way', { branch: null, inProgress: true }, 'in progress'],
     ['the same commits', { head: point.hash }, 'is on these commits now'],
-    ['a host that cannot', { canGoBack: false }, 'on this host yet'],
+    ['a host that cannot', { canGoBack: false }, 'on this host is too old'],
   ])('is grey with the reason beside it for %s', async (_, change, reason) => {
     const p = await open({ ...list, ...change });
     expect(p.button('Go back').disabled).toBe(true);

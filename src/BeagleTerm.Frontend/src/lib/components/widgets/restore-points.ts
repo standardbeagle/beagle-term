@@ -51,7 +51,7 @@ export function parseRestorePoints(reply: unknown): RestorePoints | null {
 /** Why the branch cannot be put back on this one now, or null when it can. */
 export function goBackBlocked(list: RestorePoints, point: RestorePoint): string | null {
   if (point.broken) return 'git cannot read these commits: this repository is damaged.';
-  if (!list.canGoBack) return 'Going back does not work on this host yet.';
+  if (!list.canGoBack) return 'The BeagleTerm session server on this host is too old to go back. Update it first.';
   if (list.inProgress) return applyRefusalText('in-progress');
   if (list.branch !== point.branch || !list.head) return `You are not on ${point.branch} now.`;
   if (list.head === point.hash) return `${point.branch} is on these commits now.`;

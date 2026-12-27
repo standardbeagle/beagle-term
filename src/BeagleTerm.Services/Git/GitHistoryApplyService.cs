@@ -45,7 +45,6 @@ public static class HistoryApplyRefusal
     public const string OutcomeUnknown = "outcome-unknown";
     public const string HookRefused = "hook-refused";
     public const string NoRestorePoint = "no-restore-point";
-    public const string NotOnThisHostYet = "not-on-this-host-yet";
 }
 
 /// <summary>The result on screen. Apply does this one or nothing.</summary>
@@ -150,10 +149,6 @@ public sealed class GitHistoryApplyService : GitServiceBase
         _time = time ?? TimeProvider.System;
     }
 
-    /// <summary>Off where its tests have not passed yet.</summary>
-    internal bool WorksHere { get; init; } = WorksOnThisHost;
-    public static bool WorksOnThisHost => OperatingSystem.IsLinux() || OperatingSystem.IsWindows();
-
     /// <summary>Test seam: called after each step with the name the model gives it and the new tip.</summary>
     internal Func<string, string, Task>? After { get; init; }
 
@@ -164,7 +159,6 @@ public sealed class GitHistoryApplyService : GitServiceBase
         string cwd, string? onto, HistorySeen seen, Func<string?, HistoryDraft>? draftOf = null, CancellationToken ct = default,
         HistoryRemembered? remembered = null, string? result = null, IReadOnlyList<HistoryStackMove>? stack = null)
     {
-        if (!WorksHere) return Refused(HistoryApplyRefusal.NotOnThisHostYet);
         cwd = await TopOf(cwd, ct).ConfigureAwait(false);
         HistoryApplied? applied = null;
         var preview = await _preview.PreviewAsync(cwd, onto, draftOf, async (p, now) =>
@@ -234,7 +228,6 @@ public sealed class GitHistoryApplyService : GitServiceBase
     public async Task<HistoryApplied> GoBackAsync(
         string cwd, string restorePoint, string head, CancellationToken ct = default, IReadOnlyList<HistoryStackMove>? stack = null)
     {
-        if (!WorksHere) return Refused(HistoryApplyRefusal.NotOnThisHostYet);
         cwd = await TopOf(cwd, ct).ConfigureAwait(false);
         if (await _preview.BranchHere(cwd, ct).ConfigureAwait(false) is not { } name) return Refused(HistoryApplyRefusal.NoBranch);
         HistoryApplied No(string reason) => Refused(reason) with { Branch = name };
@@ -357,16 +350,18 @@ public sealed class GitHistoryApplyService : GitServiceBase
                 return await Undo(HistoryApplyRefusal.BringsBack).ConfigureAwait(false) with { Message = string.Join('\n', back.Take(MaxNamed)) };
             if (OperatingSystem.IsWindows() && await TooLong(cwd, differ, ct).ConfigureAwait(false) is { Length: > 0 } tooLong)
                 return await Undo(HistoryApplyRefusal.PathTooLong).ConfigureAwait(false) with { Message = string.Join('\n', tooLong.Take(MaxNamed)) };
-            if (ignoresCase)
+            // A Mac also takes é in one character and in two for the same, on a disk that tells case apart too.
+            if (ignoresCase || OperatingSystem.IsMacOS())
             {
+                var disk = ignoresCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
                 Task<string[]?> In(string commit) => Names(cwd, ct, "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit);
                 if (await In(from).ConfigureAwait(false) is not { } old || await In(to).ConfigureAwait(false) is not { } @new
                     || await Names(cwd, ct, "ls-files", "-z").ConfigureAwait(false) is not { } index)
                     return await Undo(HistoryPreviewRefusal.Failed).ConfigureAwait(false);
                 // git writes over a new file of the user that is staged under such a name: it is in no commit.
                 string[] added = [.. index.Distinct().Except(old)];
-                if (CaseClashes([.. old, .. added], differ.Where(d => d.Old != Nothing).Select(d => d.Path))
-                    .Union(CaseClashes([.. @new.Union(added)], differ.Where(d => d.New != Nothing).Select(d => d.Path)))
+                if (CaseClashes([.. old, .. added], differ.Where(d => d.Old != Nothing).Select(d => d.Path), disk)
+                    .Union(CaseClashes([.. @new.Union(added)], differ.Where(d => d.New != Nothing).Select(d => d.Path), disk))
                     .Take(MaxNamed).ToList() is { Count: > 0 } clash)
                     return await Undo(HistoryApplyRefusal.CaseClash).ConfigureAwait(false) with { Message = string.Join('\n', clash) };
             }
@@ -495,10 +490,10 @@ public sealed class GitHistoryApplyService : GitServiceBase
     /// Those of <paramref name="paths"/> that such a disk takes for another file or folder of <paramref name="all"/>. git
     /// would write the one over the other, or delete both, and call it done.
     /// </summary>
-    private static List<string> CaseClashes(string[] all, IEnumerable<string> paths)
+    private static List<string> CaseClashes(string[] all, IEnumerable<string> paths, StringComparer disk)
     {
-        var files = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var files = new Dictionary<string, int>(disk);
+        var folders = new HashSet<string>(disk);
         static IEnumerable<string> Above(string path)
         {
             for (var slash = path.LastIndexOf('/'); slash > 0; slash = path.LastIndexOf('/', slash - 1)) yield return path[..slash];
@@ -538,7 +533,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
     /// <remarks>Once the files are in order the first part is over: the same files edited later are the user's own work.</remarks>
     public async Task<HistoryUnfinished?> UnfinishedAsync(string cwd, CancellationToken ct = default)
     {
-        if (!WorksHere || await _preview.BranchHere(cwd, ct).ConfigureAwait(false) is not { } name) return null;
+        if (await _preview.BranchHere(cwd, ct).ConfigureAwait(false) is not { } name) return null;
         cwd = await TopOf(cwd, ct).ConfigureAwait(false);
         var stashes = await Stashes(cwd, ct).ConfigureAwait(false);
         var refs = await RunGitAsync(["for-each-ref", "--format=%(objectname) %(refname)", ApplyingRefs], cwd, ct).ConfigureAwait(false);

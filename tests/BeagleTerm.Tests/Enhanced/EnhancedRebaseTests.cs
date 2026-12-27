@@ -39,7 +39,6 @@ public sealed class EnhancedRebaseTests
     [InlineData("git rebase HEAD", false)]     // nothing to put there
     public async Task Opens_OnlyWithCommitsToShow(string line, bool opens)
     {
-        Skip.IfNot(GitHistoryApplyService.WorksOnThisHost, "Apply is not switched on here yet");
         using var repo = Feature();
         Assert.Equal(opens, await Opens(repo, line));
     }
@@ -47,7 +46,6 @@ public sealed class EnhancedRebaseTests
     [SkippableFact]
     public async Task WithoutAWord_TheUpstreamIsMeant()
     {
-        Skip.IfNot(GitHistoryApplyService.WorksOnThisHost, "Apply is not switched on here yet");
         using var repo = Feature();
         repo.Git("branch", "-q", "--set-upstream-to=main");
         Assert.True(await Opens(repo, "git rebase"));
@@ -57,7 +55,6 @@ public sealed class EnhancedRebaseTests
     [SkippableFact]
     public async Task MergeCommits_AndARebaseInProgress_AreGitsOwn()
     {
-        Skip.IfNot(GitHistoryApplyService.WorksOnThisHost, "Apply is not switched on here yet");
         using var repo = Feature();
         repo.Git("merge", "-q", "--no-edit", "main");
         Assert.False(await Opens(repo, "git rebase HEAD~2"));
@@ -71,7 +68,6 @@ public sealed class EnhancedRebaseTests
     [SkippableFact]
     public async Task ACommitTheUpstreamDropped_IsLeftOutByGit()
     {
-        Skip.IfNot(GitHistoryApplyService.WorksOnThisHost, "Apply is not switched on here yet");
         using var repo = Feature();
         repo.Git("checkout", "-q", "-b", "topic", "main");
         repo.Git("branch", "-q", "--set-upstream-to=main");
@@ -94,7 +90,6 @@ public sealed class EnhancedRebaseTests
     [SkippableFact]
     public async Task WithoutABranch_TheLineIsGitsOwn()
     {
-        Skip.IfNot(GitHistoryApplyService.WorksOnThisHost, "Apply is not switched on here yet");
         using var repo = Feature();
         repo.Git("checkout", "-q", "--detach");
         Assert.False(await Opens(repo, "git rebase -i HEAD~1"));
@@ -103,7 +98,6 @@ public sealed class EnhancedRebaseTests
     [SkippableFact]
     public async Task FixupsThatGitIsSetToFold_AreGitsOwn()
     {
-        Skip.IfNot(GitHistoryApplyService.WorksOnThisHost, "Apply is not switched on here yet");
         using var repo = Feature();
         repo.Git("config", "rebase.autoSquash", "true");
         Assert.True(await Opens(repo, "git rebase -i main"));
@@ -111,14 +105,6 @@ public sealed class EnhancedRebaseTests
         Assert.False(await Opens(repo, "git rebase -i main"));
         repo.Git("config", "rebase.autoSquash", "false");
         Assert.True(await Opens(repo, "git rebase -i main"));
-    }
-
-    [Fact]
-    public async Task WhereApplyDoesNotWork_TheLineIsGitsOwn()
-    {
-        if (GitHistoryApplyService.WorksOnThisHost) return;
-        using var repo = Feature();
-        Assert.False(await Opens(repo, "git rebase main"));
     }
 
     [Fact]

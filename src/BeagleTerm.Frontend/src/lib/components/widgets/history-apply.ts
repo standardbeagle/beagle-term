@@ -81,14 +81,15 @@ export function applyHint(p: HistoryPreview): string {
 
 export function applyRefusalText(refusal: string): string {
   switch (refusal) {
-    case 'not-on-this-host-yet': return 'Apply does not work on this host yet. You can still use git for the rebase.';
+    // From an older session server only.
+    case 'not-on-this-host-yet': return 'The BeagleTerm session server on this host is too old to change the branch here. Update it, or use git for the rebase.';
     case 'no-branch': return 'You are not on a branch, so there is no branch to change.';
     case 'open-question': return 'A commit has a conflict, so this cannot be applied.';
     case 'git-refused': return 'git did not do it, and nothing was changed. It said:';
     case 'submodule-goes': return 'Nothing was changed: a submodule would go, and git can delete its folder with your work in it. Do this with git in a terminal. It is about:';
     case 'brings-back': return 'Nothing was changed: git would bring back what you deleted and did not commit. Commit that or restore it first:';
     case 'path-too-long': return 'Nothing was changed: a path is too long for git on Windows. Set core.longpaths to true, or put the repository in a shorter folder. It is about:';
-    case 'case-clash': return 'Nothing was changed: these names differ only in upper and lower case from another file or folder, and this disk can keep only one of the two. Rename one of them first:';
+    case 'case-clash': return 'Nothing was changed: these names differ only in upper and lower case, or in how an accent is stored, from another file or folder, and this disk can keep only one of the two. Rename one of them first:';
     case 'branch-case': return 'Nothing was changed: you checked out this branch under a name with other upper or lower case. Run git checkout with its own name first:';
     case 'stopped-halfway': return 'git stopped while it changed files on disk. Your branch was not moved.';
     // From a session server older than this window.
