@@ -411,7 +411,8 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     const about = how.quiet ? withoutItsStart(slot.session.init) : {};
     const { attachments } = slot.session;
     slot.restarting = true;
-    attachments.kept = how.quiet === true;
+    // Not only a quiet one: an agent cut off by an upgrade, or a resting thread, restarts without the user asking for it.
+    attachments.kept = true;
     slot.session.close();
     await tick();
     // Closed for good while the restart waited: leave it closed.

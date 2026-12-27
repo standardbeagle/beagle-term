@@ -36,7 +36,7 @@ export class ChatAttachments {
   note: string | null = $state(null);
   /** The session manager of the chat's agent; null is this computer's. Set by the chat; another one after a reconnect. */
   sessionManagerId: string | null = null;
-  /** The chat closes only to open again on the same agent (`restartChat`, quiet): `clear` leaves the files. */
+  /** The chat closes only to open again on the same agent (`restartChat`): `clear` leaves the files. */
   kept = false;
 
   /** The page's own files, by item id. Not reactive: nothing draws them. */

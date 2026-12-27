@@ -907,8 +907,11 @@ describe('multiple agent chats of one kind per desktop', () => {
 
     await overlay.restartChat('claude', a.id, { attachProcessId: 'proc-1' });
     expect(a.session.inputValue).toBe('');
-    expect(a.session.attachments.items).toHaveLength(0);
+    expect(a.session.attachments.items, 'an agent that an upgrade cut off restarts this way too').toHaveLength(1);
     expect(a.session.takeFocusRequest()).not.toBeNull();
+
+    a.session.close();
+    expect(a.session.attachments.items).toHaveLength(0);
   });
 
   it('a quiet restart keeps what the chat is and which folds are open, not how it was once started', async () => {
