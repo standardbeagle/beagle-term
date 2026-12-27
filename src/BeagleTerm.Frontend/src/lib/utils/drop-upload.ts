@@ -1,12 +1,5 @@
 import { isUploadEligible } from '$lib/utils/source';
 
-/**
- * Cap for a single dropped FILE on the legacy single-file path (`transfer:upload`, which reads
- * the whole file into one `file.write`). `transfer:uploadTree` streams, so a tree drop is not
- * capped here; the per-host transport moves it in whatever way scales.
- */
-const MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024; // 100MB
-
 export interface DropUploadFile {
   name: string;
   path: string;
@@ -47,19 +40,13 @@ export function getDropEligibilityError(sessionManagerId?: string): string | nul
  * arrives as a `File` of size 0 whose `path` is the folder, and the matching
  * `DataTransferItem.webkitGetAsEntry()` says it is a directory. The host walks the folder;
  * nothing here enumerates it (a browser cannot give real paths for the children anyway).
- *
- * `enforceSizeLimit` is for the legacy single-file upload; a tree upload streams and is
- * not capped client-side.
+ * No size is refused: the host's transport streams whatever it is.
  */
-export function validateDropFiles(
-  dataTransfer: DataTransfer,
-  options: { enforceSizeLimit?: boolean } = {}
-): DropValidation {
+export function validateDropFiles(dataTransfer: DataTransfer): DropValidation {
   const fileList = dataTransfer.files;
   if (!fileList || fileList.length === 0) {
     return { ok: false, error: 'No files dropped' };
   }
-  const enforceSizeLimit = options.enforceSizeLimit ?? true;
 
   const files: DropUploadFile[] = [];
   const errors: string[] = [];
@@ -73,12 +60,6 @@ export function validateDropFiles(
     const filePath = (file as any).path as string | undefined;
     if (!filePath) {
       errors.push(`${file.name}: file path not available (browser mode not supported)`);
-      continue;
-    }
-
-    if (!isDirectory && enforceSizeLimit && file.size > MAX_FILE_SIZE_BYTES) {
-      const sizeMB = Math.round(file.size / (1024 * 1024));
-      errors.push(`${file.name}: ${sizeMB}MB exceeds 100MB limit`);
       continue;
     }
 

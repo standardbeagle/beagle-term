@@ -81,10 +81,7 @@ describe('validateDropFiles', () => {
       { name: 'big.iso', size: 900 * 1024 * 1024, path: 'C:\\work\\big.iso' }
     ]);
 
-    const capped = validateDropFiles(dt);
-    expect(capped.ok).toBe(false);
-
-    const tree = validateDropFiles(dt, { enforceSizeLimit: false });
+    const tree = validateDropFiles(dt);
     expect(tree.ok).toBe(true);
     if (tree.ok) {
       expect(tree.files).toEqual([
@@ -118,15 +115,6 @@ describe('validateDropFiles', () => {
     }
   });
 
-  it('rejects files exceeding 100MB', () => {
-    const dt = makeDataTransfer([{ name: 'huge.bin', size: 101 * 1024 * 1024, path: '/work/huge.bin' }]);
-    const result = validateDropFiles(dt);
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error).toContain('exceeds 100MB limit');
-    }
-  });
-
   it('accepts valid files with path', () => {
     const dt = makeDataTransfer([
       { name: 'readme.md', size: 1024, path: 'C:\\Users\\test\\readme.md' },
@@ -151,14 +139,6 @@ describe('validateDropFiles', () => {
     if (result.ok) {
       expect(result.files).toHaveLength(2);
     }
-  });
-
-  it('accepts files exactly at 100MB', () => {
-    const dt = makeDataTransfer([
-      { name: 'exact.bin', size: 100 * 1024 * 1024, path: '/work/exact.bin' },
-    ]);
-    const result = validateDropFiles(dt);
-    expect(result.ok).toBe(true);
   });
 });
 
