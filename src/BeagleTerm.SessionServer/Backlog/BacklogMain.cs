@@ -7,8 +7,9 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <summary>
 /// What an item's agent left in its folder: the newest commit, the paths that differ from main, and whether any of it is not
 /// committed. Of a branch (<see cref="BacklogMain.BranchAsync"/>) without a <paramref name="Tip"/>: it could not be read now.
+/// <paramref name="OffMain"/>: that commit is not one of main's.
 /// </summary>
-internal sealed record WorkDone(string? Tip, IReadOnlyList<string> Paths, bool Uncommitted);
+internal sealed record WorkDone(string? Tip, IReadOnlyList<string> Paths, bool Uncommitted, bool OffMain = false);
 
 /// <summary>
 /// Reads a repository for the backlog's plans, over the host's <c>git</c>: what main is now, what changed there since a
@@ -74,8 +75,8 @@ internal sealed class BacklogMain(TimeProvider? time = null)
         var changed = await PathsAsync(folder, ["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", fork, "--"], ct).ConfigureAwait(false);
         var added = await PathsAsync(folder, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", ":/"], ct).ConfigureAwait(false);
         var open = await PathsAsync(folder, ["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", "HEAD", "--"], ct).ConfigureAwait(false);
-        if (changed is null || added is null || open is null) return new WorkDone(tip, Everything, Uncommitted: true);
-        return new WorkDone(tip, [.. changed.Concat(added).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)], added.Count + open.Count > 0);
+        if (changed is null || added is null || open is null) return new WorkDone(tip, Everything, Uncommitted: true, OffMain: fork != tip);
+        return new WorkDone(tip, [.. changed.Concat(added).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)], added.Count + open.Count > 0, OffMain: fork != tip);
     }
 
     /// <summary>
@@ -99,7 +100,7 @@ internal sealed class BacklogMain(TimeProvider? time = null)
         var (reference, _) = await MainOfAsync(folder, ct).ConfigureAwait(false);
         if (reference is null) return new WorkDone(tip, Everything, false);
         var fork = await ForkAsync(folder, tip, reference, ct).ConfigureAwait(false);
-        return new WorkDone(tip, fork is null ? Everything : fork == tip ? [] : await ChangedAsync(folder, fork, tip, ct).ConfigureAwait(false), false);
+        return new WorkDone(tip, fork is null ? Everything : fork == tip ? [] : await ChangedAsync(folder, fork, tip, ct).ConfigureAwait(false), false, OffMain: fork is not null && fork != tip);
     }
 
     /// <summary>

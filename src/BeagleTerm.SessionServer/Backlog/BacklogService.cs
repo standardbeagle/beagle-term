@@ -918,8 +918,9 @@ internal sealed partial class BacklogService : IDisposable
             else if (result.Wait is { } wait)
             {
                 after = current with { State = BackInLine, Attempts = Math.Max(0, current.Attempts - 1) };
-                // A pause says so itself on every item it holds (WaitOf), and is not what the other projects' items wait for.
-                if (wait is not (BacklogWaits.Paused or BacklogWaits.ProjectPaused)) SetBlocked(wait, result.Reason);
+                // A pause says so itself on every item it holds (WaitOf), and one whose files were taken says that when it is weighed
+                // again: neither is what the other items wait for.
+                if (!OnlyItsOwn(wait)) SetBlocked(wait, result.Reason);
             }
             else if (result.RetryIn is { } later)
             {
@@ -969,10 +970,15 @@ internal sealed partial class BacklogService : IDisposable
             if (!after.MayBeRunning) EndLease(after, false, $"it did not start: {result.Reason}");
         }
         Changed?.Invoke(after);
-        // A start keeps the loop going this tick, and so does an item that only waits on its source or was paused (others may
-        // go); a failure waits for the next one.
-        return result.ProcessId is not null || result.RetryIn is not null || result.Wait is BacklogWaits.Paused or BacklogWaits.ProjectPaused;
+        // Not listed as ready for a moment longer than it is, nor taken again by this loop.
+        if (result.Wait == BacklogWaits.Behind) Settle();
+        // A start keeps the loop going this tick, and so does an item that only waits on its source, was paused or lost its files (others
+        // may go); a failure waits for the next one.
+        return result.ProcessId is not null || result.RetryIn is not null || result.Wait is { } own && OnlyItsOwn(own);
     }
+
+    /// <summary>A wait that came up while an item was starting and says nothing about the others.</summary>
+    private static bool OnlyItsOwn(string wait) => wait is BacklogWaits.Paused or BacklogWaits.ProjectPaused or BacklogWaits.Behind;
 
     private BacklogRoom RoomFor(BacklogItem item)
     {

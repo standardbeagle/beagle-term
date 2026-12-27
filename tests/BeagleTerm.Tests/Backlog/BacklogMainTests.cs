@@ -448,13 +448,22 @@ public sealed class BacklogMainTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)] // it took main over
-    public async Task An_open_agent_with_nothing_to_show_holds_its_files_until_the_user_says_that_it_is_done(bool pulled)
+    [InlineData(false, false)]
+    [InlineData(true, false)] // it took main over
+    [InlineData(true, true)] // and had a file there for a while that it never committed
+    public async Task An_open_agent_with_nothing_to_show_holds_its_files_until_the_user_says_that_it_is_done(bool pulled, bool touched)
     {
         var first = await NewRepos();
         var facts = Finished();
         var (s, id, folder) = await OneAtWork(first, () => facts);
+        if (touched)
+        {
+            var scratch = Path.Combine(folder, "scratch.txt");
+            await File.WriteAllTextAsync(scratch, "x");
+            await Look(s, TimeSpan.Zero);
+            Assert.Contains("scratch.txt", s.Store.Get(id)!.ChangedPaths!);
+            File.Delete(scratch);
+        }
         await Save(Other, "src/two/b.cs", "2");
         await Save(Other, "src/two/c.cs", "3");
         await Git(Other, "push", "-q", "origin", "main~1:main");

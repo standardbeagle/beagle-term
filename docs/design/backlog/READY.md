@@ -64,7 +64,7 @@ When git gives no answer, nothing is taken for landed. A commit made while main 
 that depend on it. Its session, its place among the running ones and its source's lease stay as they are. It counts as resting when it said that its
 turn is over and nothing is left (`BacklogSlotRule`), or after 15 minutes at its prompt when it did not say, with nothing known to run, to be scheduled
 or to be asked. An open question keeps the files. There must be something to show: a commit of its own that came to main by a merge or a squash, or
-changes seen in its folder. An agent that has not begun, or worked in another repository, rests on a commit of main too; there only the user can say that
+one seen before it was on main. A file it changed and never committed does not count. An agent that has not begun, or worked in another repository, rests on a commit of main too; there only the user can say that
 it is done (`backlog.finish`, "It is on main").
 
 It holds its files again in the step that sees it go on: a new turn, something of its own that runs, a new commit or a changed file. Every start looks at

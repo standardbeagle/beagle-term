@@ -29,8 +29,20 @@ internal sealed partial class BacklogService
     /// </summary>
     private static bool MayBeFreed(BacklogSlot? slot) => slot is { MidTurn: false } && (slot.Kind != BacklogSlotKind.Waiting || slot.Asks);
 
-    /// <summary>It works, or something of its own does; or it did since the last look, and rests again.</summary>
-    private static bool GoesOn(BacklogSlot? was, BacklogSlot? now) => !MayBeFreed(now) || was is not null && was.Since != now!.Since;
+    /// <summary>Whether the user may say what became of its work: its agent has ended, or stopped, and nobody has said so yet.</summary>
+    public bool MaySettle(BacklogItem item)
+    {
+        if (item.Landing == BacklogLanding.Waiting) return true;
+        if (!PlansFirst || item is not { State: BacklogStates.Running, Landing: null }) return false;
+        lock (_gate) return !_displaced && MayBeFreed(_slots.GetValueOrDefault(item.Id));
+    }
+
+    /// <summary>
+    /// It works, or something of its own does; or it did since the last look, and rests again. A turn that was cut short says nothing of when
+    /// it ended, only that what the agent said of its last turn no longer holds.
+    /// </summary>
+    private static bool GoesOn(BacklogSlot? was, BacklogSlot? now) => !MayBeFreed(now)
+        || was is not null && (was.Since != now!.Since || now.Kind == BacklogSlotKind.Unsure && was.Kind != BacklogSlotKind.Unsure);
 
     private static BacklogItem HoldAgain(BacklogItem item) => item with { Landing = null, LandingSaid = null };
 
