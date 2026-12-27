@@ -78,7 +78,8 @@ it is done (`backlog.finish`, "It is on main").
 It holds its files again in the step that sees it go on: a new turn, something of its own that runs, a new commit or a changed file. Every start looks at
 the agents again when it takes the item, and once more before its terminal opens. An item that was only ready is Entered again. One that had already
 started is not stopped: both work, each in its own copy, so nothing is overwritten and the later one merges; nothing else starts there meanwhile. When the terminal
-ends, git is asked again. Where the user had said that it is done, its folder is looked at once more, and their word stands if nothing was done since.
+ends, git is asked again. Where the user had said that it is done, its folder is looked at once more, and their word stands if nothing was done since and
+no file is left uncommitted.
 An agent that stands at a prompt within a turn (a permission, a question) has not stopped: it holds its files, and nobody can say that it is done.
 
 Known limit: a daemon that takes over and can't read an open agent at once lets it hold its files again. What git shows frees them again after the
