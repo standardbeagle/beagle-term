@@ -228,9 +228,11 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
                 var unwritten = unread == 0 && settled != _numbered;
                 if (unwritten) unread = 1;
                 _drew |= drew;
+                var before = _echo.Shown;
                 _echo.Look(field, unread, echoed, _drew, clock.GetUtcNow().UtcDateTime);
-                // Its write may be over all the same, and this the program's answer: the draw counts in the next look too.
-                _drew &= unwritten;
+                // Its write may be over all the same, and this the program's answer: the draw counts in the next look too, unless
+                // it was the answer to a key before.
+                _drew &= unwritten && _echo.Pending && _echo.Shown == before;
                 _pending = _echo.Pending;
                 // Nobody has typed a numbered key here yet: what typing shows is news all the same.
                 if (_echo.Shown is { } s) shown = s;

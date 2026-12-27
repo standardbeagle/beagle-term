@@ -13,8 +13,9 @@ public sealed class TypedEchoWatchTests
     private sealed class StarvedAgent : ITypedTerminal
     {
         public int Bytes;
+        public string Text = "h";
         public long Through;
-        public TypingField? Field() => new("h", 2, 3, 2, 80, 24, "❯ h", Box: true, Inside: false) { Message = true };
+        public TypingField? Field() => new(Text, 2, 2 + Text.Length, 2, 80, 24, "❯ " + Text, Box: true, Inside: false) { Message = true };
         public int? Unread() => Bytes;
         public bool EchoesItself() => false;
         public string Shows() => "box";
@@ -78,6 +79,28 @@ public sealed class TypedEchoWatchTests
             await Task.Delay(5);
         }
         Assert.Equal(1, watch.ShownTo("page")!.Value.Through);
+        watch.End();
+    }
+
+    /// <summary>The draw that shows one letter is not the answer to the space behind it, which had its number and was not written yet.</summary>
+    [Fact]
+    public async Task ADrawThatShowedOneKey_IsNotTheAnswerToTheNext()
+    {
+        var agent = new StarvedAgent();
+        var watch = new TypedEchoWatch("answers-one", agent, new FakeTimeProvider());
+
+        watch.Typed(Name(1), "e"u8);
+        watch.Settled(Name(1));
+        watch.Typed(Name(2), " "u8);
+        agent.Text = "he";
+        await watch.LookAsync(drew: true);
+        Assert.Equal(1, agent.Through);
+        watch.Settled(Name(2));
+        await watch.LookAsync(drew: false);
+        Assert.Equal(1, agent.Through);
+
+        await watch.LookAsync(drew: true);
+        Assert.Equal(2, agent.Through);
         watch.End();
     }
 
