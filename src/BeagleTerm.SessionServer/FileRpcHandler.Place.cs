@@ -13,10 +13,19 @@ internal sealed class StagedUpload(string path, long bytes)
     /// <summary>Where it was put. Read and written under that path's write lock.</summary>
     public string? PlacedAt { get; set; }
 
+    /// <summary>Held while its files are unpacked: a second request waits, and finds them there.</summary>
+    public SemaphoreSlim Unpacking { get; } = new(1, 1);
+
+    /// <summary>How many of its entries are in place, and what they held. Read and written under <see cref="Unpacking"/>.</summary>
+    public TreePlaced Tree { get; set; }
+
     private volatile bool _givenUp;
     /// <summary>Its sender gave it up: it is not placed any more.</summary>
     public bool GivenUp { get => _givenUp; set => _givenUp = value; }
 }
+
+/// <summary>What has been unpacked so far.</summary>
+internal readonly record struct TreePlaced(int Entries, int Files, long Bytes);
 
 /// <summary>
 /// <c>file.place {path, name, size?, uploadId?, sessionManagerId?}</c>: puts an uploaded file of any size where the user said
@@ -100,6 +109,16 @@ internal sealed partial class FileRpcHandler
             }
             await client.WriteResponseAsync(request.Id, new { path = target, bytes = upload.Bytes }, cancellationToken);
         }
+        catch (Exception ex)
+        {
+            await WritePlaceErrorAsync(client, request, "file.place", ex, needed, cancellationToken);
+        }
+    }
+
+    private static async Task WritePlaceErrorAsync(ServerClient client, JsonRpcRequest request, string method, Exception failure, long needed,
+        CancellationToken cancellationToken)
+    {
+        try { System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure); }
         catch (SessionPathException gone)
         {
             await WriteSessionPathErrorAsync(client, request, gone, cancellationToken);
@@ -110,7 +129,7 @@ internal sealed partial class FileRpcHandler
         }
         catch (UnauthorizedAccessException ex)
         {
-            RpcErrorScrub.LogFault("file.place", ex);
+            RpcErrorScrub.LogFault(method, ex);
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, NotPermittedMessage, new { code = "not-permitted" }, cancellationToken);
         }
         catch (Exception ex) when (DiskRoom.IsDiskFull(ex))
@@ -119,7 +138,7 @@ internal sealed partial class FileRpcHandler
         }
         catch (Exception ex)
         {
-            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "file.place", ex, cancellationToken);
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, method, ex, cancellationToken);
         }
     }
 
@@ -208,30 +227,36 @@ internal sealed partial class FileRpcHandler
 
     private async Task CopyStagedAsync(string uploadId, StagedUpload upload, Stream target, CancellationToken cancellationToken)
     {
-        FileStream source;
+        await using var source = OpenStaged(upload);
+        await CopyWhileWantedAsync(uploadId, source, target, upload.Bytes, new byte[PlaceBufferBytes], cancellationToken);
+    }
+
+    private static FileStream OpenStaged(StagedUpload upload)
+    {
         // Delete is shared: giving the upload up must not wait for this copy.
         try
         {
-            source = new FileStream(upload.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 0,
+            return new FileStream(upload.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 0,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
             throw new PlaceRefusedException(UploadGoneMessage, "unknown-upload");
         }
-        await using (source)
+    }
+
+    /// <summary>Copies <paramref name="length"/> bytes, and ends when the upload is given up.</summary>
+    private async Task CopyWhileWantedAsync(string uploadId, Stream source, Stream target, long length, byte[] buffer, CancellationToken cancellationToken)
+    {
+        long copied = 0;
+        int read;
+        while ((read = await source.ReadAsync(buffer, cancellationToken)) > 0)
         {
-            var buffer = new byte[PlaceBufferBytes];
-            long copied = 0;
-            int read;
-            while ((read = await source.ReadAsync(buffer, cancellationToken)) > 0)
-            {
-                await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-                copied += read;
-                if (DuringPlaceForTest is { } during) await during();
-                Staged(uploadId);
-            }
-            if (copied != upload.Bytes) throw new IOException("the staged upload is not as long as it was");
+            await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+            copied += read;
+            if (DuringPlaceForTest is { } during) await during();
+            Staged(uploadId);
         }
+        if (copied != length) throw new IOException("the staged upload is not as long as it was");
     }
 }

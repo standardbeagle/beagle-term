@@ -26,8 +26,11 @@ public static class AtomicFile
     /// which shrinks the window in which another writer can slip in to the rename itself. If the
     /// callback throws, the temp file is removed and the destination is untouched.
     /// </summary>
+    /// <param name="flushToDisk">
+    /// False only where nothing is replaced and thousands of files are written: a power cut can then leave a new file empty.
+    /// </param>
     public static async Task WriteAsync(string path, Func<Stream, CancellationToken, Task> writer,
-        Func<CancellationToken, Task>? beforeReplace, CancellationToken cancellationToken = default)
+        Func<CancellationToken, Task>? beforeReplace, CancellationToken cancellationToken = default, bool flushToDisk = true)
     {
         // Write through a symlink rather than replacing the link itself.
         var target = path;
@@ -62,7 +65,7 @@ public static class AtomicFile
             {
                 await writer(stream, cancellationToken).ConfigureAwait(false);
                 await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                stream.Flush(flushToDisk: true);
+                if (flushToDisk) stream.Flush(flushToDisk: true);
             }
 
             if (beforeReplace is not null)

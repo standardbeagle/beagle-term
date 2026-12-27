@@ -127,6 +127,7 @@ internal sealed partial class FileRpcHandler : RpcHandlerBase
         Register("file.write", RpcWork.Plumbing, HandleFileWrite);
         Register("file.serve", RpcWork.Plumbing, HandleFileServe);
         Register("file.place", RpcWork.Plumbing, HandleFilePlace);
+        Register("file.placeTree", RpcWork.Plumbing, HandleFilePlaceTree);
     }
 
     /// <summary>
