@@ -412,8 +412,11 @@ public sealed class BacklogReadyServiceTests : IDisposable
         else s.ReadMain = (_, since, _) => { GoOn(); return Task.FromResult(new MainNow(since, [])); };
         var beside = Add(s);
         Give(s, beside, Plan("src/two"));
+        string? whenBesideStarts = null;
+        s.Changed = i => { if (i.Id == beside && i.State == BacklogStates.Starting) whenBesideStarts ??= State(s, next); };
         await s.TickAsync(CancellationToken.None);
         // The one that lost its files is Entered at once, and keeps nobody else from starting.
+        Assert.Equal(BacklogStates.Entered, whenBesideStarts);
         Assert.Equal([open, beside], _started);
         Assert.Equal((BacklogStates.Running, BacklogStates.Entered, NotReady.Overlaps), (State(s, open), State(s, next), Why(s, next)));
     }
