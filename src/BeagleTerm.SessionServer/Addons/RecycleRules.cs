@@ -33,6 +33,7 @@ internal sealed record RecycleRules(string? After = null, string? Mem = null, st
 
     private static readonly Regex DurationPattern = new(@"^([1-9][0-9]{0,3})([smhd])\z", RegexOptions.CultureInvariant);
     private static readonly Regex SizePattern = new(@"^[1-9][0-9]{0,5}[mg]\z", RegexOptions.CultureInvariant);
+    private static readonly Regex HoursPattern = new(@"^([01][0-9]|2[0-3]):([0-5][0-9])-([01][0-9]|2[0-3]):([0-5][0-9])\z", RegexOptions.CultureInvariant);
     private static readonly Regex GrowthPattern = new(@"^[1-9][0-9]{0,3}%\z", RegexOptions.CultureInvariant);
 
     /// <summary>What was said of each, by its word in services.kdl or in a request. (null, null) when nothing was.</summary>
@@ -59,7 +60,7 @@ internal sealed record RecycleRules(string? After = null, string? Mem = null, st
                 return (null, $"recycle health-fails is a whole number, 1 to {MaxHealthFails}");
             fails = n;
         }
-        if (Has("window") && !IsWindow(Of("window"))) return (null, "recycle window is two times of day at least 2 minutes apart, such as 02:00-05:00");
+        if (Has("window") && !AreHours(Of("window"))) return (null, "recycle window is two times of day at least 2 minutes apart, such as 02:00-05:00");
         if (Has("wait") && Of("wait") != "0" && Duration(Of("wait")) is null) return (null, "recycle wait is a time such as 1h, or 0");
         // One that could never act is refused, as tman does: whoever wrote it counts on it.
         if (!Has("health") && (Has("health-every") || Has("health-fails"))) return (null, "recycle health-every and health-fails go with health");
@@ -94,9 +95,14 @@ internal sealed record RecycleRules(string? After = null, string? Mem = null, st
         return m.Groups[2].Value switch { "s" => TimeSpan.FromSeconds(n), "m" => TimeSpan.FromMinutes(n), "h" => TimeSpan.FromHours(n), _ => TimeSpan.FromDays(n) };
     }
 
-    private static bool IsWindow(string? text) =>
-        text?.Split('-') is [var from, var to] && TimeOnly.TryParseExact(from, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var a)
-        && TimeOnly.TryParseExact(to, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var b) && b - a >= TimeSpan.FromMinutes(2);
+    /// <summary>Two times of day, the second at least 2 minutes after the first, over midnight too.</summary>
+    private static bool AreHours(string? text)
+    {
+        if (HoursPattern.Match(text ?? "") is not { Success: true } m) return false;
+        int Part(int group) => int.Parse(m.Groups[group].Value, CultureInfo.InvariantCulture);
+        const int day = 24 * 60;
+        return (Part(3) * 60 + Part(4) - Part(1) * 60 - Part(2) + day) % day >= 2;
+    }
 
     /// <summary>What <c>tman run --service</c> is given for them.</summary>
     internal IEnumerable<string> Flags() => Words.Where(w => w.Of(this) is not null).SelectMany(w => new[] { w.Flag, w.Of(this)! });

@@ -78,6 +78,8 @@ public sealed class ServiceRecycleTests : IDisposable
     [InlineData("recycle health-every=\"30s\"")]
     [InlineData("recycle mem=\"1g\" window=\"02:00-05:00\"")]
     [InlineData("recycle after=\"24h\" window=\"02:00-02:01\"")]
+    [InlineData("recycle after=\"24h\" window=\"23:59-00:00\"")]
+    [InlineData("recycle after=\"24h\" window=\"24:00-05:00\"")]
     [InlineData("recycle health=\"true\" health-fails=0")]
     [InlineData("recycle memory=\"1g\"")]
     [InlineData("recycle \"24h\"")]
