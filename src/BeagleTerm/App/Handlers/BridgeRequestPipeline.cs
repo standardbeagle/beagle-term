@@ -72,7 +72,7 @@ internal sealed class BridgeRequestPipeline
             if (route.IsLocal)
                 // The local route speaks for no particular manager: an unregistered id lands here.
                 scope.WithoutErrorContext("sessionManagerId")
-                    .Error($"Session bridge not available: {ErrorSanitizer.ForClient(ex)}");
+                    .Error($"Session bridge not available: {ErrorSanitizer.ForClient(ex)}", NamesUnreachable ? Unreachable : null);
             else
                 scope.Error($"Remote session bridge not available: {ErrorSanitizer.ForClient(ex)}", NamesUnreachable ? Unreachable : null);
             return null;

@@ -315,10 +315,11 @@ goes to the asking socket only:
 
 | Type | Rule |
 | --- | --- |
-| `files:uploadBegin` `{ name, size, sessionManagerId? }` | opens an upload of `size` bytes (≤ 50 MB) on the host; answers `{ uploadId, chunkBytes }` |
+| `files:uploadBegin` `{ name, size, sessionManagerId? }` | opens an upload of `size` bytes on the host, refused (`disk-full`) when its disk has no room; answers `{ uploadId, chunkBytes }` |
 | `files:uploadChunk` `{ uploadId, offset, data, sessionManagerId? }` | the next ≤ 192 KB (base64), at exactly the offset received so far |
+| `files:uploadStatus` `{ uploadId, sessionManagerId? }` | answers `{ received }`: where to go on after a lost connection |
 | `files:uploadEnd` `{ uploadId, sessionManagerId? }` | answers `{ path, insert, name, bytes }`; the device types `insert` with `screen:input` / `screen:inputAny`, judged like any key |
-| `files:uploadAbort` `{ uploadId, sessionManagerId? }` | gives the upload up; the host removes what arrived |
+| `files:uploadAbort` `{ uploadId, sessionManagerId? }` | gives the upload up; the host removes what arrived, the finished file included |
 | `files:download` `{ path, processId?, offset?, sessionManagerId? }` | a ≤ 1 MB slice `{ path, name, mimeType, offset, size, totalSize, data }` of a file of at most 50 MB; with `processId` a printed path is resolved by the host first, and the reply's `path` names the file for later slices |
 
 `process:input` itself is never a device's: the gate cannot tell an agent from a plain shell by type, so a device
