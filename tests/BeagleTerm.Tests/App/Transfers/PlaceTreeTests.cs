@@ -365,16 +365,40 @@ public sealed class PlaceTreeTests : IDisposable
     }
 
     [Fact]
-    public async Task ASizeInsideAnotherRecord_IsNotASize()
+    public async Task ALineBreakInsideARecord_IsRefused()
     {
-        var content = new string('x', 5000);
-        var entry = new PaxTarEntry(TarEntryType.RegularFile, "a.txt", new Dictionary<string, string> { ["note"] = "n\n9 size=3\n" })
-        {
-            DataStream = new MemoryStream(Encoding.UTF8.GetBytes(content)),
-        };
+        var entry = new PaxTarEntry(TarEntryType.RegularFile, "a.txt", new Dictionary<string, string> { ["note"] = "n\n9 size=3\n" });
 
-        Assert.Null((await PlaceAsync(await UploadAsync(Tar(entry)))).Error);
-        Assert.Equal(content, await File.ReadAllTextAsync(Path.Combine(_work, "a.txt")));
+        Assert.Equal("bad-archive", Code(await PlaceAsync(await UploadAsync(Tar(entry)))));
+        Assert.Empty(There());
+    }
+
+    /// <summary>.NET ends a number at its first NUL and an archive at a header without a sum: neither may hide or drop what follows.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AHeaderReadersDisagreeOn_IsRefused(bool isSize)
+    {
+        var tar = Tar(FileEntry("a.txt", "a"), FileEntry("b.txt", "b"));
+        // The second entry's own header: behind the first entry's three blocks and content, and its pax header and records.
+        var at = 6 * 512;
+        Assert.Equal((byte)'0', tar[at + 156]);
+        if (isSize)
+        {
+            "\0002000\0"u8.CopyTo(tar.AsSpan(at + 124));
+            SetSum(tar.AsSpan(at, 512));
+        }
+        else tar.AsSpan(at + 148, 8).Clear();
+
+        Assert.Equal("bad-archive", Code(await PlaceAsync(await UploadAsync(tar))));
+        Assert.Empty(There());
+    }
+
+    private static void SetSum(Span<byte> header)
+    {
+        var sum = 0;
+        for (var i = 0; i < 512; i++) sum += i is >= 148 and < 156 ? 32 : header[i];
+        Encoding.ASCII.GetBytes(Convert.ToString(sum, 8).PadLeft(6, '0') + "\0 ").CopyTo(header[148..]);
     }
 
     /// <summary>Somebody swaps a link in after the look and before the write: the file behind it stays as it is.</summary>

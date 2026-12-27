@@ -40,7 +40,7 @@ internal sealed partial class FileRpcHandler
     /// <summary>Every name is remembered while an archive is judged: this many take some 200 MB.</summary>
     internal static int MaxNames { get; set; } = 1_000_000;
 
-    private static readonly int MaxPathBytes = OperatingSystem.IsMacOS() ? 1000 : 4000;
+    private static readonly int MaxPathBytes = OperatingSystem.IsMacOS() ? 980 : 4000;
 
     private readonly record struct TreeEntry(string Relative, string Full, bool IsFolder);
 
@@ -187,9 +187,11 @@ internal sealed partial class FileRpcHandler
         {
             if (await archive.ReadAtLeastAsync(block, TarBlock, throwOnEndOfStream: false, cancellationToken) < TarBlock) throw new InvalidDataException("no end");
             if (block.AsSpan().IndexOfAnyExcept((byte)0) < 0) return;
-            long size = 0;
-            foreach (var digit in block.AsSpan(124, 12).Trim(" \0"u8))
-                size = digit is >= (byte)'0' and <= (byte)'7' ? size * 8 + (digit - '0') : throw new InvalidDataException("no size");
+            var size = Octal(block.AsSpan(124, 12));
+            // A reader may take a header without a sum for the end, and what follows would be missing.
+            var sum = 8L * ' ';
+            for (var i = 0; i < TarBlock; i++) if (i is < 148 or >= 156) sum += block[i];
+            if (Octal(block.AsSpan(148, 8)) != sum) throw new InvalidDataException("a damaged header");
             var type = block[156];
             if (type == 'x')
             {
@@ -212,9 +214,18 @@ internal sealed partial class FileRpcHandler
         }
     }
 
+    /// <summary>A number in a header. Stricter than <see cref="TarReader"/>, which ends it at the first NUL: digits after one are refused.</summary>
+    private static long Octal(ReadOnlySpan<byte> field)
+    {
+        long number = 0;
+        foreach (var digit in field.TrimEnd(" \0"u8).TrimStart((byte)' '))
+            number = digit is >= (byte)'0' and <= (byte)'7' ? number * 8 + (digit - '0') : throw new InvalidDataException("no number");
+        return number;
+    }
+
     /// <summary>
-    /// The size a pax header gives the next entry, if it gives one. Goes by each record's own length, as <see cref="TarReader"/> does: a
-    /// name may hold a line break, and the two have to find the same headers.
+    /// The size a pax header gives the next entry, if it gives one. A record's length and its line break have to agree:
+    /// <see cref="TarReader"/> goes by the line break, and the two have to find the same headers.
     /// </summary>
     private static long? SizeIn(ReadOnlySpan<byte> records)
     {
@@ -225,6 +236,7 @@ internal sealed partial class FileRpcHandler
             if (space <= 0 || !TryNumber(records[..space], out var length) || length <= space + 1 || length > records.Length || records[(int)length - 1] != '\n')
                 throw new InvalidDataException("no record");
             var record = records[(space + 1)..((int)length - 1)];
+            if (record.Contains((byte)'\n')) throw new InvalidDataException("a line break in a record");
             if (record.StartsWith("size="u8))
             {
                 if (size is not null || !TryNumber(record[5..], out var told)) throw new InvalidDataException("no size");
