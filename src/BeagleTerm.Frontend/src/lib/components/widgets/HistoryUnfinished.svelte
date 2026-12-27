@@ -51,7 +51,7 @@
     </p>
     <ul>
       <li><code>git restore --overlay --source={stash} -- FILE</code> for a file that git knew. It replaces the FILE that is there.</li>
-      <li><code>git restore --overlay --source='{stash}^3' -- FILE</code> for a file that was new to git. If one of the two does not find a file, try the other.</li>
+      <li><code>git restore --overlay --source="{stash}^3" -- FILE</code> for a file that was new to git. If one of the two does not find a file, try the other.</li>
     </ul>
     <p>When you have everything back, drop that stash in the Stash tab of the git status panel. This note goes when the preview is worked out again after that.</p>
   {/if}

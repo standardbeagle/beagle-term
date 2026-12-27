@@ -79,6 +79,7 @@
     return () => {
       view.stop();
       browser.stop();
+      files.close();
       closed = true;
       if (!composing) handBack();
     };
@@ -88,7 +89,8 @@
 
   // Files: attach (to the terminal's computer, its path typed at the prompt as any key the phone sends), send, save.
   const files = createFileTransfer(transport, () => view.target, () => scopes, {
-    type: (text, onTyped) => view.keys(text, onTyped, text.trim())
+    type: (text, onTyped) => view.keys(text, onTyped, text.trim()),
+    typingAnyway: () => anyway
   });
   let filesOpen = $state(false);
   let wholeDate = $state(false);
@@ -309,8 +311,15 @@
       if (closed) handBack(); // it closed meanwhile, not knowing yet
     }
   }
+  let anyway: Promise<void> | null = null;
   async function typeAnyway() {
-    if (!composing) await onItsWay(() => view.typeAnyway());
+    if (composing) return;
+    anyway = onItsWay(() => view.typeAnyway());
+    try {
+      await anyway;
+    } finally {
+      anyway = null;
+    }
   }
   function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -554,14 +563,19 @@
 
   {#if files.status && !filesOpen}
     <div class="status" data-kind={files.status.kind === 'error' ? 'refused' : 'sent'} role="status" data-testid="terminal-files-status">
-      <span>{files.status.text}</span>
+      <span>{files.status.text}{#each files.status.paths ?? [] as p (p)}{' '}<code class="path">{p}</code>{/each}</span>
       {#if files.status.cancel}
         <button type="button" class="link" onclick={files.status.cancel} data-testid="terminal-files-cancel">Cancel</button>
       {:else}
+        {#if files.status.retry}
+          <button type="button" class="link" onclick={files.status.retry} data-testid="terminal-files-retry">Retry</button>
+        {/if}
         {#if files.status.typePaths && view.canType}
           <button type="button" class="link" disabled={sending || composing} onclick={files.status.typePaths} data-testid="terminal-files-type">Type {(files.status.paths?.length ?? 0) > 1 ? 'their paths' : 'its path'}</button>
         {/if}
-        <button type="button" class="link" onclick={() => files.dismiss()} aria-label="Dismiss">✕</button>
+        {#if files.status.kind !== 'busy'}
+          <button type="button" class="link" onclick={() => files.dismiss()} aria-label="Dismiss">✕</button>
+        {/if}
       {/if}
     </div>
   {/if}

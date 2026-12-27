@@ -400,6 +400,21 @@ public sealed class GitRpcHandlerTests
         Assert.Equal("resolved", File.ReadAllText(file));
     }
 
+    [SkippableFact]
+    public void AnOpenFile_IsWhereItReallyIs_NotWhereTheLinkSays()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a link there needs a privilege");
+        using var tmp = TestTempDir.Create("git-final-path");
+        var real = Directory.CreateDirectory(Path.Combine(tmp.Path, "réal")).FullName;
+        File.WriteAllText(Path.Combine(real, "f.txt"), "");
+        Directory.CreateSymbolicLink(Path.Combine(tmp.Path, "link"), real);
+
+        using var handle = GitRpcHandler.OpenRegularFile(Path.Combine(tmp.Path, "link", "f.txt"), FileAccess.Read);
+
+        // The temp folder itself is behind a link on macOS.
+        Assert.EndsWith($"/{Path.GetFileName(tmp.Path)}/réal/f.txt", GitRpcHandler.GetFinalPath(handle));
+    }
+
     [Fact]
     public async Task WriteContainedFile_MissingTargetDoesNotCreateOutsideOrInsideAuthority()
     {
@@ -1384,7 +1399,7 @@ public sealed class GitRpcHandlerTests
     public async Task HistoryApply_DoesTheDraftOnScreen_ForgetsIt_AndGoesBack()
     {
         InstalledGit.SkipUnlessItPreviews();
-        Skip.IfNot(OperatingSystem.IsLinux(), "Apply is on for Linux only");
+        Skip.IfNot(GitHistoryApplyService.WorksOnThisHost, "Apply is not switched on here yet");
         using var rootTmp = TestTempDir.Create("git-history-apply");
         var root = rootTmp.Path;
         try
@@ -1474,7 +1489,7 @@ public sealed class GitRpcHandlerTests
     public async Task ARememberedAnswer_IsUsedFromApplyOn_UntilItIsForgotten()
     {
         InstalledGit.SkipUnlessItPreviews();
-        Skip.IfNot(OperatingSystem.IsLinux(), "Apply is on for Linux only");
+        Skip.IfNot(GitHistoryApplyService.WorksOnThisHost, "Apply is not switched on here yet");
         using var rootTmp = TestTempDir.Create("git-history-remember");
         var root = rootTmp.Path;
         try
@@ -1624,6 +1639,7 @@ public sealed class GitRpcHandlerTests
         {
             Root = root;
             InitGit(root);
+            RunGit(root, "config core.autocrlf false");
             Commit("base", ("a.txt", "a\n"));
             RunGit(root, "branch trunk");
             Commit("one", ("new", "ours\n"), ("f", "1\n"));
@@ -2041,7 +2057,7 @@ public sealed class GitRpcHandlerTests
     private static void SkipWithoutApply()
     {
         InstalledGit.SkipUnlessItPreviews();
-        Skip.IfNot(OperatingSystem.IsLinux(), "Apply is not switched on here yet");
+        Skip.IfNot(GitHistoryApplyService.WorksOnThisHost, "Apply is not switched on here yet");
     }
 
     [SkippableFact]

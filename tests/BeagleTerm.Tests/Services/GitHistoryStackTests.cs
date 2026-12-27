@@ -176,13 +176,12 @@ public sealed class GitHistoryStackTests
     [SkippableFact]
     public async Task ANoteAboutFilesPutAside_IsOnlyOnTheUsersOwnBranch()
     {
-        Skip.If(OperatingSystem.IsWindows(), "sh there cannot kill the git that started it");
         using var repo = Stack();
         repo.Git("checkout", "-q", "main");
         repo.Commit("New on main", ("n.txt", "theirs\n"), ("z.slow", "theirs\n"));
         repo.Git("checkout", "-q", "feature");
         File.WriteAllText(Path.Combine(repo.Path, ".git", "info", "attributes"), "*.slow filter=meanwhile\n");
-        repo.Git("config", "filter.meanwhile.smudge", "kill -9 $PPID; cat");
+        repo.Git("config", "filter.meanwhile.smudge", repo.KillsTheApply() + "; cat");
         Assert.Equal(HistoryApplyRefusal.StoppedHalfway, (await Apply(repo, "a b c")).Refusal);
         repo.Git("config", "--remove-section", "filter.meanwhile");
         File.Delete(Path.Combine(repo.Path, ".git", "index.lock"));

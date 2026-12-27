@@ -13,6 +13,8 @@ export interface Applied {
   notMoved: string[];
   /** The last commit somebody made in the instant before git moved the branch. It is on no branch now. */
   leftOut: string | null;
+  /** git could not say whether it has written every file. */
+  notChecked: boolean;
   /** Files that git did not write, although it moved the branch, and what it said. */
   notWritten: string[];
   message: string | null;
@@ -35,6 +37,7 @@ export function extractApplied(value: Record<string, unknown>): Applied | Refuse
       ? value.stack.filter((b) => typeof b?.name === 'string' && typeof b.after === 'string').map((b) => ({ name: b.name, after: b.after })) : [],
     notMoved: Array.isArray(value.notMoved) ? value.notMoved.filter((n) => typeof n === 'string') : [],
     leftOut: text('leftOut') || null,
+    notChecked: value.notChecked === true,
     notWritten: Array.isArray(value.notWritten) ? value.notWritten.filter((f) => typeof f === 'string') : [],
     message: text('message') || null, answersNotSaved: value.answersNotSaved === true,
     commitsBefore: number('commitsBefore'), commitsAfter: number('commitsAfter'),
@@ -84,6 +87,9 @@ export function applyRefusalText(refusal: string): string {
     case 'git-refused': return 'git did not do it, and nothing was changed. It said:';
     case 'submodule-goes': return 'Nothing was changed: a submodule would go, and git can delete its folder with your work in it. Do this with git in a terminal. It is about:';
     case 'brings-back': return 'Nothing was changed: git would bring back what you deleted and did not commit. Commit that or restore it first:';
+    case 'path-too-long': return 'Nothing was changed: a path is too long for git on Windows. Set core.longpaths to true, or put the repository in a shorter folder. It is about:';
+    case 'case-clash': return 'Nothing was changed: these names differ only in upper and lower case from another file or folder, and this disk can keep only one of the two. Rename one of them first:';
+    case 'branch-case': return 'Nothing was changed: you checked out this branch under a name with other upper or lower case. Run git checkout with its own name first:';
     case 'stopped-halfway': return 'git stopped while it changed files on disk. Your branch was not moved.';
     // From a session server older than this window.
     case 'changes-files': return 'This would change files on disk, which the session server of this host cannot do yet.';
@@ -110,7 +116,8 @@ export function yoursText(done: Applied): string {
   const lost = done.leftOut === null ? '' : `Something was committed at that very moment, and it is not on ${done.branch} now. To get it back: git cherry-pick ${done.before.slice(0, 10)}..${done.leftOut.slice(0, 10)}`;
   const wrong = done.notWritten.length === 0 ? '' : `But these files are not as the new version has them: ${done.notWritten.join(', ')}. Look at them before you commit. The folder of a submodule still has its earlier commit.${done.message ? ` git said: ${done.message}` : ''}`;
   const stayed = done.notMoved.length === 0 ? '' : `These branches did not move along, because somebody changed or opened them at that moment, or git was stopped: ${done.notMoved.join(', ')}. See where they are before you go on.`;
-  return [wrong, stayed, lost].filter(Boolean).join(' ') || 'Your uncommitted changes are as you left them.';
+  const unsure = done.notChecked ? 'git could not say whether it has written every file. Look at git status before you go on.' : '';
+  return [wrong, unsure, stayed, lost].filter(Boolean).join(' ') || 'Your uncommitted changes are as you left them.';
 }
 
 export function appliedText(done: Applied, wentBack: boolean): string {

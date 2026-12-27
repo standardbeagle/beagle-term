@@ -248,9 +248,8 @@ public sealed class GitHistoryApplyServiceTests
     [SkippableFact]
     public async Task AFileThatGitWroteAndNowIgnores_IsNotCalledUnchanged()
     {
-        Skip.If(OperatingSystem.IsWindows(), "sh there cannot kill the git that started it");
         using var repo = Feature();
-        WhileFilesChange(repo, "kill -9 $PPID");
+        WhileFilesChange(repo, repo.KillsTheApply());
         File.WriteAllText(Path.Combine(repo.Path, ".git", "info", "exclude"), "n.txt\n");
 
         Assert.Equal(HistoryApplyRefusal.StoppedHalfway, (await Apply(repo, "a b c")).Refusal);
@@ -386,10 +385,9 @@ public sealed class GitHistoryApplyServiceTests
     [SkippableFact]
     public async Task GitKilledHalfway_IsExplained_AndTheCommandsShownPutItRight()
     {
-        Skip.If(OperatingSystem.IsWindows(), "sh there cannot kill the git that started it");
         using var repo = Feature();
         var old = repo.Git("rev-parse", "feature");
-        WhileFilesChange(repo, "kill -9 $PPID", ("shared.txt", "theirs\n"));
+        WhileFilesChange(repo, repo.KillsTheApply(), ("shared.txt", "theirs\n"));
         repo.Write("a.txt", "mine\n");
         repo.Write("new.txt", "mine too\n");
 
@@ -508,6 +506,19 @@ public sealed class GitHistoryApplyServiceTests
 
         Assert.Equal("better\nChecked: yes", repo.Git("log", "-1", "--format=%B"));
         Assert.Equal($"rebase\n{old} {applied.After}\n", File.ReadAllText(Path.Combine(repo.Path, ".git", "heard")));
+    }
+
+    [SkippableFact]
+    public async Task AHookThatWritesWindowsLineEnds_LeavesNoneInTheCommit()
+    {
+        using var repo = Feature();
+        repo.Hook("commit-msg", """awk '{ printf "%s\r\n", $0 }' "$1" > "$1.new" && mv "$1.new" "$1" """);
+        var plan = Plan(repo, "a b c");
+
+        Assert.Null((await Apply(repo, plan with { Messages = [new(plan.Steps[2][0], "better\n\nwhy")] })).Refusal);
+
+        Assert.DoesNotContain('\r', repo.Git("cat-file", "commit", "feature"));
+        Assert.EndsWith("better\n\nwhy", repo.Git("cat-file", "commit", "feature"));
     }
 
     /// <summary>git killed right after it moved the branch, with and without a commit of another terminal on top.</summary>

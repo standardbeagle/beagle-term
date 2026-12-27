@@ -274,6 +274,22 @@
     return true;
   }
 
+  let folderReads = 0;
+  let folderShown = 0;
+
+  /** After an upload into the folder shown. A folder that can't be read now stays as it was, and an older answer hides nothing newer. */
+  async function readFolderAgain() {
+    if (destroyed) return;
+    const dir = resolvedPath;
+    const read = ++folderReads;
+    const listing = sessionId ? await fileTreeStore.list(sessionId, dir).catch(() => null) : null;
+    if (destroyed || !listing || listing.error || resolvedPath !== dir || read < folderShown) return;
+    folderShown = read;
+    folderRows = directoryObjects(listing.entries);
+    folderTruncated = listing.truncated;
+    flushSync();
+  }
+
   onMount(() => {
     const lifetime = new AbortController();
     // Captured so a late reply is only ever applied for the request that asked for it.
@@ -482,7 +498,7 @@
         {:else}
           <div class="folder-body">
             <FileListing objects={folderRows} sessionManagerId={sessionId ?? undefined} viewKey="viewer-folder:{resolvedPath}" inViewer
-              onView={onOpenFromFolder} />
+              onView={onOpenFromFolder} onUploaded={readFolderAgain} />
           </div>
         {/if}
       </div>
