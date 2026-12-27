@@ -184,6 +184,70 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
     }
 
     /// <summary>
+    /// An idle <c>/claude</c> chat, which ends with the daemon (no PTY host here), does not stand in the way of an upgrade and is
+    /// there for its window to resume, also when its init line lists more tools than one buffer holds.
+    /// </summary>
+    [SkippableFact]
+    public async Task AnIdleChatWithManyTools_IsNoImpact_AndCanBeResumedAfterTheUpgrade()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade by descriptors is Linux-only");
+        Skip.IfNot(File.Exists(ServerDll), "the session server was not built beside the tests");
+        if (!OperatingSystem.IsLinux()) return;
+        const string conversation = "f0e1d2c3-b4a5-4697-8877-665544332211";
+        foreach (var dir in new[] { "home", "tmp" }) _root.CreateSubdirectory(dir);
+        Directory.CreateDirectory(_runtime, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var program = Path.Combine(_root.CreateSubdirectory("chat").FullName, "claude");
+        await File.WriteAllTextAsync(program + ".init", $"{{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"/\",\"session_id\":\"{conversation}\","
+            + $"\"tools\":[\"{new string('t', 100_000)}\"]}}\n{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"done\"}}\n");
+        await File.WriteAllTextAsync(program, "#!/bin/bash\ncat \"$0.init\"\ncat > /dev/null\n");
+        File.SetUnixFileMode(program, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        using var first = Start("--daemon");
+        var successor = 0;
+        try
+        {
+            string chat;
+            await using (var client = await ConnectAsync(first))
+            {
+                var smId = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect", new { connectionKind = "local" }), "sm.connect")
+                    .GetProperty("sessionManagerId").GetString()!;
+                chat = LiveUpgradeTests.Result(await client.RequestAsync("process.spawn", new
+                {
+                    sessionManagerId = smId, command = program, usePty = false, cols = 80, rows = 24,
+                    args = new[] { "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose" },
+                }), "process.spawn").GetProperty("processId").GetString()!;
+                var preview = "";
+                await UntilAsync(async () => (preview = LiveUpgradeTests.Result(await client.RequestAsync("server.shutdownPreview",
+                    new { liveUpgrade = true }), "server.shutdownPreview").GetRawText()).Contains("\"resumes\":1"), "the chat to be one that resumes", () => preview);
+                Assert.Contains("\"noImpact\":true", preview);
+            }
+
+            using (var upgrade = Start("--upgrade-daemon", readOutput: true))
+            {
+                var said = await upgrade.StandardOutput.ReadToEndAsync().WaitAsync(TestTimeouts.Hang);
+                await upgrade.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+                var ok = System.Text.RegularExpressions.Regex.Match(said, @"BEAGLE_UPGRADE=OK pid=(\d+)");
+                Assert.True(ok.Success, $"the upgrade failed: {said}\n{Errors()}");
+                successor = int.Parse(ok.Groups[1].Value);
+            }
+
+            await using (var client = await ConnectAsync(null))
+            {
+                var connected = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect",
+                    new { connectionKind = "local", resumeFor = new[] { chat } }), "sm.connect");
+                var record = connected.GetProperty("resumable").GetProperty(chat).GetRawText();
+                Assert.Contains("--resume", record);
+                Assert.Contains(conversation, record);
+            }
+        }
+        finally
+        {
+            Stop(first.Id);
+            if (successor > 0) Stop(successor);
+        }
+    }
+
+    /// <summary>
     /// A program called <c>claude</c> that draws once and waits, and the token the daemon gave its terminal. One that is
     /// <paramref name="busy"/> draws Claude Code's busy marker, as a real one does for as long as its turn runs: without it
     /// the screen is a settled idle prompt, which ends a working report after <see cref="AgentLifecycle.StaleAfter"/>

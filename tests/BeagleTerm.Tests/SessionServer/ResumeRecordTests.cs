@@ -104,16 +104,47 @@ public class ResumeRecordTests
         Assert.Equal([Uuid], found);
     }
 
+    /// <summary>An init line as the CLI writes it with many plugins: the lists behind the id make it longer than what is kept of it.</summary>
+    private static byte[] LongInit(string id) => ClaudeInitScanner.Line(
+        $"{{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"/src\",\"session_id\":\"{id}\",\"tools\":[\"{new string('t', ClaudeInitScanner.MaxHeadBytes)}\"],\"model\":\"m\"}}");
+
+    [Theory]
+    [InlineData(7)]
+    [InlineData(4096)]
+    [InlineData(1 << 20)]
+    public void AnInitLineOfAnyLength_NamesTheConversation_AndTheNextLineIsRead(int chunk)
+    {
+        const string next = "11111111-2222-4333-8444-555555555555";
+        var found = new List<string>();
+        var scanner = new ClaudeInitScanner(found.Add);
+        byte[] stream = [.. LongInit(Uuid), .. LongInit(Uuid), .. LongInit(next)];
+        for (var i = 0; i < stream.Length; i += chunk) scanner.Feed(stream.AsSpan(i, Math.Min(chunk, stream.Length - i)));
+        Assert.Equal([Uuid, next], found);
+    }
+
     [Fact]
-    public void TheInitScannerIgnoresAnOverlongLine()
+    public void ALongLineThatOnlyQuotesAnInit_NamesNothing()
     {
         var found = new List<string>();
         var scanner = new ClaudeInitScanner(found.Add);
-        scanner.Feed(Encoding.UTF8.GetBytes(new string('x', ClaudeInitScanner.MaxLineBytes + 10)
-            + $"{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{Uuid}\"}}\n"));
+        var quoted = $"{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{Uuid}\"}}";
+        scanner.Feed(ClaudeInitScanner.Line($"{{\"type\":\"user\",\"message\":{quoted},\"rest\":\"{new string('x', ClaudeInitScanner.MaxHeadBytes)}\"}}"));
+        scanner.Feed(Encoding.UTF8.GetBytes(new string('x', ClaudeInitScanner.MaxHeadBytes + 10) + quoted + "\n"));
         Assert.Empty(found);
-        scanner.Feed(ClaudeInitScanner.Line($"{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{Uuid}\"}}"));
-        Assert.Equal([Uuid], found);
+    }
+
+    /// <summary>A <c>/clear</c> late in a long chat: under the old id it would be resumed as the conversation the user left.</summary>
+    [Fact]
+    public void AConversationBegunAfterMuchOutput_IsTheOneRecorded()
+    {
+        const string next = "11111111-2222-4333-8444-555555555555";
+        var found = new List<string>();
+        var scanner = new ClaudeInitScanner(found.Add);
+        scanner.Feed(LongInit(Uuid));
+        var output = ClaudeInitScanner.Line($"{{\"type\":\"assistant\",\"message\":\"{new string('x', 100_000)}\"}}");
+        for (var i = 0; i < 50; i++) scanner.Feed(output);
+        scanner.Feed(LongInit(next));
+        Assert.Equal([Uuid, next], found);
     }
 
     // ── Synthesised records in the tracker ──────────────────────────────────────────────
@@ -423,7 +454,7 @@ public class ResumeRecordTests
         proc.BindClaudeResume(tracker, spawn, "/home/u/proj");
         proc.AttachAndStartReading(null);
 
-        pipe.Feed(ClaudeInitScanner.Line($"{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{Uuid}\"}}"));
+        pipe.Feed(LongInit(Uuid));
         for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until && proc.ResumeCommandForTest is null;)
             await Task.Delay(10);
 
