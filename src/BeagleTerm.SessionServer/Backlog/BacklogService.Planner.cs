@@ -31,8 +31,9 @@ internal sealed partial class BacklogService
     {
         // Every look may ask the providers; what the user asked for is planned whatever they say.
         if (AskAccountShort is not { } ask || !PlanSettings.OnItsOwn) return;
-        var entered = _store.List().Where(i => i.State == BacklogStates.Entered).ToList();
-        if (entered.Count == 0 || entered.Exists(i => i.PlanAskedAt is not null)) return;
+        // A ready one whose plan is out of date may be so only because the account was short.
+        var toPlan = _store.List().Where(i => i.State == BacklogStates.Entered || i is { State: BacklogStates.Ready, Plan.ChangedSince.Count: > 0 }).ToList();
+        if (toPlan.Count == 0 || toPlan.Exists(i => i.PlanAskedAt is not null)) return;
         bool now;
         try { now = await ask(ct).ConfigureAwait(false); }
         catch (Exception ex) when (!ct.IsCancellationRequested)
