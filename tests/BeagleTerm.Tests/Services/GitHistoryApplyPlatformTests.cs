@@ -163,6 +163,7 @@ public sealed class GitHistoryApplyPlatformTests
         repo.Git("config", "core.ignorecase", "true");
         var head = repo.Commit("a", ("a.txt", "a\n"));
         OnMain(repo, theirs);
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(repo.Path, mine))!);
         repo.Write(mine, "mine\n");
         repo.Git("add", mine);
 
