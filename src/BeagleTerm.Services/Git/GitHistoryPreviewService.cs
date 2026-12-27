@@ -157,6 +157,35 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         HistoryRemembered? remembered = null) =>
         PreviewAsync(cwd, onto, draftOf, then: null, ct, remembered);
 
+    /// <summary>
+    /// Whether a preview onto this base would show commits: the checks it makes before it works anything out. False also
+    /// when there are none to put there.
+    /// </summary>
+    public async Task<bool> HasCommitsToShowAsync(string cwd, string onto, CancellationToken ct = default)
+    {
+        var version = AnswerAs ?? ParseVersion((await Git(cwd, ct, "--version").ConfigureAwait(false)).Stdout);
+        if (version is null || version < MinimumGit) return false;
+        if (await Resolve(cwd, "HEAD", ct).ConfigureAwait(false) is not { } head
+            || await Resolve(cwd, onto, ct).ConfigureAwait(false) is not { } ontoHash
+            || await OperationInProgress(cwd, ct).ConfigureAwait(false)
+            || await Line(cwd, ct, "merge-base", ontoHash, head).ConfigureAwait(false) is null) return false;
+        var range = $"{ontoHash}..{head}";
+        return await Count(cwd, ct, range).ConfigureAwait(false) is > 0 and <= MaxCommits
+            && await Count(cwd, ct, "--merges", range).ConfigureAwait(false) == 0;
+    }
+
+    /// <summary>
+    /// A base as a panel can keep it: a branch or tag by its name, anything else (<c>HEAD~5</c>) as the commit it is now,
+    /// because it would name another one once the branch has changed. Null when there is no such commit.
+    /// </summary>
+    public async Task<string?> LastingNameAsync(string cwd, string onto, CancellationToken ct = default)
+    {
+        if (onto.StartsWith('-') || await Resolve(cwd, onto, ct).ConfigureAwait(false) is not { } hash) return null;
+        var full = await Line(cwd, ct, "rev-parse", "--symbolic-full-name", onto).ConfigureAwait(false);
+        return full?.StartsWith("refs/", StringComparison.Ordinal) == true
+            ? await Line(cwd, ct, "rev-parse", "--abbrev-ref", onto).ConfigureAwait(false) ?? hash : hash;
+    }
+
     /// <summary>What answers are remembered under: the git directory that all worktrees of a repository share.</summary>
     public Task<string?> RepositoryOf(string cwd, CancellationToken ct = default) =>
         Line(cwd, ct, "rev-parse", "--path-format=absolute", "--git-common-dir");

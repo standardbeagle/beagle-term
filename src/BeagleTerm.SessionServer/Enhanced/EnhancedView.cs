@@ -16,6 +16,7 @@ internal sealed record EnhancedView(string Id, string Title, Func<IReadOnlyList<
         new("git-graph", "Commit graph", ReadLog),
         new("git-blame", "Blame view", ReadBlame),
         new("git-conflicts", "Conflicts view", args => args.Count == 0 ? new ViewCall("Get-GitMergeState") { NeedsConflicts = true } : null),
+        new("git-history", "Rebase preview", ReadRebase),
     ];
 
     internal static EnhancedView? Find(string id) => All.FirstOrDefault(v => v.Id == id);
@@ -43,6 +44,23 @@ internal sealed record EnhancedView(string Id, string Title, Func<IReadOnlyList<
             count = n;
         }
         return new ViewCall($"Show-GitDag -Count {count}{(all ? " -All" : "")}");
+    }
+
+    /// <summary>
+    /// <c>git rebase [-i] [upstream]</c>. <c>--update-refs</c> too: the view lists the other branches beside Apply.
+    /// </summary>
+    private static ViewCall? ReadRebase(IReadOnlyList<string> args)
+    {
+        string? onto = null;
+        foreach (var arg in args)
+        {
+            if (arg is "-i" or "--interactive" or "--update-refs") continue;
+            // A second word is the branch to switch to first.
+            if (onto is not null || arg.Length == 0 || arg[0] == '-') return null;
+            onto = arg;
+        }
+        onto ??= "@{upstream}";
+        return new ViewCall($"Show-GitHistory -Onto {TypedCommandWords.QuotePowerShell(onto)}") { RebaseOnto = onto };
     }
 
     /// <summary><c>git blame [-L from,to] [--] file</c>.</summary>
@@ -85,6 +103,9 @@ internal sealed record ViewCall(string Line)
     /// <summary>The view is about unresolved conflicts, so without any the rule does not apply.</summary>
     public bool NeedsConflicts { get; init; }
 
+    /// <summary>The view is about a rebase onto this, so where it could not show or apply one the rule does not apply.</summary>
+    public string? RebaseOnto { get; init; }
+
     /// <summary>What <c>git -C</c> named, in order; empty when it was not given.</summary>
     public IReadOnlyList<string> Directories { get; init; } = [];
 
@@ -107,18 +128,20 @@ internal sealed record ViewCall(string Line)
         }
     }
 
-    /// <summary>How long the question "are there conflicts?" may hold a line up. Unanswered, the standard command runs.</summary>
-    private static readonly TimeSpan ConflictsBudget = TimeSpan.FromSeconds(3);
+    /// <summary>How long the question to git may hold a line up. Unanswered, the standard command runs.</summary>
+    private static readonly TimeSpan GitBudget = TimeSpan.FromSeconds(3);
 
     /// <summary>Whether the view has something to show. Starts git, so only a rule that already matched asks.</summary>
     internal async Task<bool> AppliesAsync(string cwd, CancellationToken ct)
     {
-        if (!NeedsConflicts) return true;
+        if (!NeedsConflicts && RebaseOnto is null) return true;
+        if (RebaseOnto is not null && !GitHistoryApplyService.WorksOnThisHost) return false;
         if (Unavailable(cwd) is not null) return false;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        budget.CancelAfter(ConflictsBudget);
+        budget.CancelAfter(GitBudget);
         try
         {
+            if (RebaseOnto is { } onto) return await new GitHistoryPreviewService().HasCommitsToShowAsync(DirectoryIn(cwd), onto, budget.Token);
             return (await new GitService().GetMergeState(DirectoryIn(cwd), budget.Token)).ConflictedFiles is { Count: > 0 };
         }
         catch (Exception) when (!ct.IsCancellationRequested) { return false; }

@@ -28,11 +28,17 @@ the view stays one tab away.
 | `git log`, with `-n 20`, `-20`, `--max-count=20`, `--all`, `--graph`, `--oneline`, `--decorate` | The commit graph |
 | `git blame <file>`, with `-L from,to` | The blame view |
 | `git mergetool`, and `git merge`, `rebase`, `cherry-pick` or `revert` with `--continue` | The conflicts view, only while files are still in conflict |
+| `git rebase`, `git rebase <branch or commit>`, with `-i`, `--update-refs` | The [rebase preview](git-integration.md) on that base. Nothing changes until you press Apply there |
 
 `git -C <folder>` works with each of them. An option the view cannot honour always runs git: `git status --porcelain`,
 `git log --author=me`, `git blame HEAD~2 file`. So does a line with a pipe, a redirect, `;`, `&&` or a substitution.
 
-`git diff` and `git rebase` have no view to open, so they stay git's own.
+`git rebase` stays git's own when the preview has nothing to offer: with any other option (`--onto`, `--exec`, `--autosquash`,
+`--root`, `--rebase-merges`), with a branch to switch to first, when there are no commits to move, when some of them are
+merges, while another rebase or merge is in progress, and on a host where Apply does not work yet (Windows and macOS).
+Without a base it means the branch's upstream, as in git. A base like `HEAD~5` is kept as the commit it is when you press Enter.
+
+`git diff` has no view to open, so it stays git's own.
 
 ## What is never replaced
 

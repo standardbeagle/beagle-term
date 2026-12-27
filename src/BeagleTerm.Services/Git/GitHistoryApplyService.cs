@@ -143,7 +143,8 @@ public sealed class GitHistoryApplyService : GitServiceBase
     }
 
     /// <summary>Off where its tests have not passed yet.</summary>
-    internal bool WorksHere { get; init; } = OperatingSystem.IsLinux();
+    internal bool WorksHere { get; init; } = WorksOnThisHost;
+    public static bool WorksOnThisHost => OperatingSystem.IsLinux();
 
     /// <summary>Test seam: called after each step with the name the model gives it and the new tip.</summary>
     internal Func<string, string, Task>? After { get; init; }

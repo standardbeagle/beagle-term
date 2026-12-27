@@ -5,7 +5,7 @@
  * own daemon decides.
  */
 import { test, expect, type Page } from '@playwright/test';
-import { checkSshFixture, gotoApp, gotoAppWithConnection, openSettings, sshFixtureSkipReason, textarea } from '../fixtures';
+import { checkSshFixture, gotoApp, gotoAppWithConnection, openSettings, runCommand, sshFixtureSkipReason, textarea } from '../fixtures';
 import { cleanupGitRepository, seedGitRepository } from '../fixtures/git-capability';
 
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
@@ -76,6 +76,18 @@ test.describe('enhanced commands', () => {
     const block = await run(page, 'git status --porcelain', 'Enter', false);
     await expect(view(block)).toHaveCount(0);
     await expect(block).toContainText('?? untracked.txt');
+  });
+
+  test('git rebase opens the preview on the commit named, and leaves the branch alone', async ({ page }) => {
+    await runCommand(page, 'git commit --quiet -am second; git rev-parse HEAD~1');
+    const enhanced = await run(page, 'git rebase -i HEAD~1', 'Enter');
+    await expect(view(enhanced)).toHaveText('Rebase preview');
+    const preview = page.locator(active).getByRole('region', { name: 'Rebase preview', exact: true });
+    await expect(preview).toContainText('second', { timeout: 15_000 });
+    await page.screenshot({ path: test.info().outputPath('rebase-view.png') });
+
+    const standard = await run(page, 'git rebase --autosquash HEAD~1', 'Enter', false);
+    await expect(view(standard)).toHaveCount(0);
   });
 
   test('Run standard on the block runs the command itself; the block survives a reload with its mark', async ({ page }) => {
