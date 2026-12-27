@@ -4,9 +4,8 @@
 // The drop itself says that the transport comes back (`ComesBack`), so the reader is left alone. It is stopped only when
 // the attach is given up, and then the terminal says that it couldn't be verified. Retry starts a new reader.
 //
-// Safety: a terminal that is attached has a reader (`attached-is-read`). The unprotected variant
-// (unprotected/attached-terminal-reads.kdl) is the old rule, a drop stops the reader a second later: statewalk check finds
-// that the terminal is attached again and nothing reads it.
+// Safety: a terminal that is attached has a reader (`attached-is-read`). The variant "unprotected" is the old rule, the
+// drop stops the reader: statewalk check finds that the terminal is attached again and nothing reads it.
 //
 // Checked only: PtyReattachTests drives the drop, the reconnect and the refusal against the real session and transport.
 model "attached-terminal-reads"
@@ -46,3 +45,9 @@ machine "Reader" {
 }
 
 invariant "attached-is-read" "t is Attached => r is Reading"
+
+variant "unprotected" expect="attached-is-read" description="the drop stops the reader, whatever the connection does next" {
+    add "Terminal.drop" kind="action" {
+        effect instance="r" from="Reading" to="Stopped"
+    }
+}
