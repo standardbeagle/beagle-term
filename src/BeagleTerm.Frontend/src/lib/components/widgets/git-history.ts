@@ -55,6 +55,21 @@ export interface Proposal {
   reasons: { hash: string; text: string }[];
 }
 
+/** The branch of the same name on a remote, as it was at the last fetch, when it differs from the one here. */
+export interface RemoteCopy {
+  name: string;
+  remote: string;
+  tip: string;
+  adds: number;
+  replaces: number;
+  /** Of the replaced ones, those not known to have been in the branch here. */
+  unseen: number;
+  commits: { hash: string; subject: string; author: string; seen: boolean }[];
+  isDefault: boolean;
+  /** Shallow clone: there can be more commits than it can count. */
+  isShallow: boolean;
+}
+
 export interface HistoryPreview {
   refusal: string | null;
   branch: string | null;
@@ -83,6 +98,7 @@ export interface HistoryPreview {
   /** Null from a host that cannot keep an edited plan: the view is then read-only. */
   draft: HistoryDraft | null;
   proposal: Proposal | null;
+  remoteCopy: RemoteCopy | null;
 }
 
 const OUTCOMES: readonly string[] = ['same', 'replayed', 'known', 'already-there', 'dropped', 'empty', 'conflict', 'unknown'];
@@ -143,6 +159,7 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
     },
     draft: extractDraft(data.draft),
     proposal: extractProposal(data.proposal),
+    remoteCopy: extractCopy(data.remoteCopy, str(data.branch)),
     refusal: str(data.refusal) || null,
     branch: str(data.branch) || null,
     head: str(data.head) || null,
@@ -172,6 +189,18 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
     fileCount: num(data.fileCount),
     changedFiles: num(data.changedFiles),
     untrackedFiles: num(data.untrackedFiles),
+  };
+}
+
+function extractCopy(value: unknown, branch: string): RemoteCopy | null {
+  if (!value || typeof value !== 'object') return null;
+  const c = value as Record<string, unknown>;
+  const name = str(c.name);
+  if (!branch || !name.endsWith(`/${branch}`) || !str(c.tip)) return null;
+  return {
+    name, remote: name.slice(0, -branch.length - 1), tip: str(c.tip), adds: num(c.adds), replaces: num(c.replaces), unseen: num(c.unseen),
+    commits: records(c.commits).map((r) => ({ hash: str(r.hash), subject: str(r.subject), author: str(r.author), seen: r.seen === true })),
+    isDefault: c.isDefault === true, isShallow: c.isShallow === true,
   };
 }
 

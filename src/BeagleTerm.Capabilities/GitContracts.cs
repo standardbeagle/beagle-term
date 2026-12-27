@@ -63,6 +63,11 @@ public sealed record GitHistoryApplyRequest(string Cwd, string Head, string Onto
 /// <summary>Put the branch back on the commits of <c>RestorePoint</c>, if it is still at <c>Head</c>.</summary>
 public sealed record GitHistoryGoBackRequest(string Cwd, string RestorePoint, string Head) : GitCwdRequest(Cwd);
 /// <summary>
+/// Put <c>Head</c> on the remote branch <c>Name</c> (<c>origin/feature</c>). When <c>Branch</c> here is not at <c>Head</c>, or
+/// the remote branch not at <c>Tip</c>, nothing happens.
+/// </summary>
+public sealed record GitHistoryPushRequest(string Cwd, string Branch, string Head, string Name, string Tip) : GitCwdRequest(Cwd);
+/// <summary>
 /// Delete <c>RestorePoint</c>, if it still names the commit <c>Hash</c> and no more commits are on no branch or tag
 /// than <c>OnlyHere</c>, the number the user was shown; null when they were shown that it is not known.
 /// </summary>

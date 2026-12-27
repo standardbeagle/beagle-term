@@ -187,6 +187,12 @@ internal static class DispatchOrdering
     private static readonly Policy GitWrite = (r, _) => "git:" + (r.GetStringParam("cwd") ?? "<default>");
 
     /// <summary>
+    /// Pushes a named commit and touches no file, index or branch here, so a commit need not wait for a
+    /// <c>pre-push</c> hook that runs a test suite.
+    /// </summary>
+    private static readonly Policy GitLeasedPush = (r, _) => "git-push:" + (r.GetStringParam("cwd") ?? "<default>");
+
+    /// <summary>
     /// A write is a mutation of one file, so two of them to one path must land in the order they
     /// were sent: unordered, a quick save-then-save could run the older content last. Keyed by the
     /// RESOLVED path, exactly as file.write resolves it, so <c>a.txt</c> relative to /home/u and
@@ -511,6 +517,7 @@ internal static class DispatchOrdering
             G.ResolveFile, G.CheckoutConflict,
             G.WorktreeAdd, G.WorktreeRemove, G.BranchCreate, G.BranchDelete,
             G.HistoryApply, G.HistoryRequestApply, G.HistoryGoBack, G.HistoryForget);
+        Add(GitLeasedPush, G.HistoryPush);
         Add(Unordered,
             G.Version, G.Status, G.Diff, G.Blame, G.StashList, G.StashShow, G.Reflog, G.TagList,
             G.CommitDetail, G.BisectStatus, G.Branches, G.Log, G.MergeState, G.RebaseState,
