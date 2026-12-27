@@ -551,9 +551,10 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             .SelectMany(f => new (string Mode, string Hash)[] { (f[0][1..], f[2]), (f[1], f[3]) })
             .Where(b => b.Mode is not ("000000" or "160000")).Select(b => b.Hash + "\n");
         // In a partial clone this would fetch file by file what the diff then gets at once: those that are not here do not count.
+        // git 2.43 stops with an error at the first of them, so that is no reason to refuse: what cannot be read fails in the diff.
         var here = new Dictionary<string, string>(env, StringComparer.Ordinal) { ["GIT_NO_LAZY_FETCH"] = "1" };
         var sizes = await RunGitAsync(["cat-file", "--batch-check=%(objectsize)"], top, string.Concat(blobs), here, ct).ConfigureAwait(false);
-        if (sizes.ExitCode != 0 || sizes.StdoutTruncated
+        if (sizes.StdoutTruncated
             || sizes.Stdout.Split('\n').Sum(s => long.TryParse(s, out var size) ? size : 0) > MaxSplitFiles) return null;
         var diff = await RunGitAsync([.. HistoryChanges.DiffArguments, "--output=" + file, parent, commit], top, env, ct).ConfigureAwait(false);
         if (diff.ExitCode != 0 || new FileInfo(file).Length > MaxSplitDiff) return null;
