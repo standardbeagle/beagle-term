@@ -317,12 +317,15 @@ public class BeagleJobManagerTests : IDisposable
             var job = _manager.StartJob($"'job{i}'");
             await job.Finished.WaitAsync(TestTimeouts.Hang);
             finished.Add(job);
-        }
 
-        await EventWaiters.WaitForConditionAsync(
-            () => _manager.GetJobs().Count == 3,
-            timeout: TestTimeouts.Hang,
-            description: "finished jobs evicted down to the cap");
+            // Each finishing job evicts on its own thread, after Finished: without this wait two
+            // evictions overlap, and the order of their events says nothing about which job went first.
+            var expected = Math.Max(0, finished.Count - _manager.FinishedJobLimit);
+            await EventWaiters.WaitForConditionAsync(
+                () => removed.Count >= expected,
+                timeout: TestTimeouts.Hang,
+                description: $"{expected} finished job(s) evicted down to the cap");
+        }
 
         var kept = _manager.GetJobs().Select(j => j.Id).OrderBy(id => id).ToArray();
         Assert.Equal(new[] { running.Id, finished[2].Id, finished[3].Id }, kept);
