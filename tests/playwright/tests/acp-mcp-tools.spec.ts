@@ -2,6 +2,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea, acpChat, acpChatHeader, acpChatMessages, acpChatInput } from '../fixtures';
+import { putAllAway } from '../fixtures/questions';
 
 // An /acp agent is given BeagleTerm's own MCP server (docs/features/acp-mcp-servers.md): `bctl mcp`, acting
 // as the chat. The mock agent (Fixtures/mock-acp.js, BEAGLE_ACP_COMMAND) starts the stdio server it was offered and
@@ -30,6 +31,9 @@ async function ask(p: Page, prompt: string) {
 
 test.describe('/acp agents get BeagleTerm tools', () => {
   test.skip(!ACP_MOCK, 'ACP mock not wired (set BEAGLE_ACP_COMMAND on the backend)');
+
+  // The notice outlives the chat: left unread, it would open in place of the next spec's "All caught up".
+  test.afterEach(async ({ localPage }) => { await putAllAway(localPage); });
 
   test('the agent is offered the beagleterm server over stdio', async ({ localPage: page }) => {
     await openAcp(page);
