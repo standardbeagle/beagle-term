@@ -8,8 +8,9 @@
 // Safety: no question is cleared that the user did not see (`unseen-is-never-cleared`). Without it, statewalk check finds: presses,
 // asksAnew, landsLate.
 //
-// Driven (tests/Statewalk/Driver/Follow/PostClearDriver.cs): three questions go through each step together, as each is cleared in a
-// way of its own: "Clear" (post.read with clear), the dismissal of a question with options, and that of one asked in words.
+// Driven (tests/Statewalk/Driver/Follow/PostClearDriver.cs): four questions go through each step together, as each is cleared or
+// changed in a way of its own: "Clear" (post.read with clear), the dismissal of a question with options, that of one asked in words,
+// and "Clear" on a round of the open question protocol (ProgramQuestionService.Create).
 // Not modelled: a client from before `versions`, whose clear takes whatever stands there (PostTests).
 model "post-clear-race"
 fixture "a-question-cleared-while-it-changes"
