@@ -1624,6 +1624,7 @@ public sealed class GitRpcHandlerTests
         {
             Root = root;
             InitGit(root);
+            RunGit(root, "config core.autocrlf false");
             Commit("base", ("a.txt", "a\n"));
             RunGit(root, "branch trunk");
             Commit("one", ("new", "ours\n"), ("f", "1\n"));
@@ -1975,7 +1976,6 @@ public sealed class GitRpcHandlerTests
             RunGit(Repo.Root, "config user.name T");
             RunGit(Repo.Root, "config user.email t@example.com");
             RunGit(Repo.Root, "config commit.gpgsign false");
-            RunGit(Repo.Root, "config core.autocrlf false");
             Consent = new UserConsent(_store) { Time = Time };
             _callers = new CallerDirectory(new()) { NameOf = id => id == _process ? "Claude" : null, Consent = Consent };
         }
