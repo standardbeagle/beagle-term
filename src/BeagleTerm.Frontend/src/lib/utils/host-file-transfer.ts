@@ -94,6 +94,8 @@ export interface UploadOptions {
    * lost the connection. Without it the upload is given up when it fails.
    */
   resume?: { uploadId: string | null };
+  /** The question it is attached to (`question-files.svelte.ts`): only an answer to that one takes it. */
+  forQuestion?: string;
 }
 
 /** `ms` later, or at once when `signal` is aborted. */
@@ -181,8 +183,16 @@ export async function attachToHost(
   try {
     for (;;) {
       if (!upload.uploadId) {
-        if (!(await ask('files:uploadBegin', { name: name || 'file', size: file.size }))) continue;
+        const begun = await ask<{ forAnswer?: boolean }>('files:uploadBegin', {
+          name: name || 'file', size: file.size,
+          ...(options.forQuestion ? { for: options.forQuestion, ...(file.type ? { type: file.type } : {}) } : {})
+        });
+        if (!begun) continue;
         if (!upload.uploadId) throw new TransferError('The host did not open the upload.');
+        // An older session server takes the file, and then the answer without it.
+        if (options.forQuestion && begun.forAnswer !== true) {
+          throw new TransferError('BeagleTerm on that computer is older and takes no files with an answer. Update it to attach some.', 'too-old');
+        }
         offset = 0;
         unsure = false;
         continue;

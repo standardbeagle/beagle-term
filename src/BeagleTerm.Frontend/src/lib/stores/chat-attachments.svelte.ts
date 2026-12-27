@@ -1,12 +1,11 @@
 /**
- * The files attached to a chat's next message (docs/design/file-transfer.md; the states are
- * tests/Statewalk/models/window/chat-attachment.kdl). Each goes to the host the chat's agent runs on, one after the other, and
- * the message is sent only when all of them are complete.
+ * The files attached to a chat's next message, or to the answer to a question (docs/design/file-transfer.md; the states are
+ * tests/Statewalk/models/window/chat-attachment.kdl). Each goes to the host the agent runs on, one after the other, and the
+ * message or answer is sent only when all of them are complete.
  *
  * On the chat's session, not the component: a desktop switch or a move to another pane shows the same list, and an upload goes on.
  */
 import { flushSync } from 'svelte';
-import { tryRequest as rpcTryRequest } from '$lib/stores/rpc';
 import { attachToHost, giveUpUpload, TransferError, type AttachedFile, type TryRequest } from '$lib/utils/host-file-transfer';
 import { formatBytes } from '$lib/utils/format-bytes';
 
@@ -22,11 +21,22 @@ export interface ChatAttachment {
   file: AttachedFile | null;
 }
 
+/** The question the files are attached to, and the way to its host now: a reconnect can change it. */
+export interface QuestionTarget {
+  readonly for: string;
+  route(): Record<string, unknown>;
+  /** Told whether there are files on it now. */
+  held?(some: boolean): void;
+}
+
 interface Source {
   file: File;
   upload: { uploadId: string | null };
   stop: AbortController | null;
 }
+
+/** As many as an answer carries (`AnswerFiles.MaxFiles` in the session server). */
+const MAX_ANSWER_FILES = 32;
 
 export class ChatAttachments {
   items: ChatAttachment[] = $state([]);
@@ -36,16 +46,22 @@ export class ChatAttachments {
   note: string | null = $state(null);
   /** The session manager of the chat's agent; null is this computer's. Set by the chat; another one after a reconnect. */
   sessionManagerId: string | null = null;
+  /** Asked for every request, where nothing that is drawn keeps `sessionManagerId` right: a terminal's files go on without it. */
+  manager: (() => string | null | undefined) | null = null;
   /** The chat closes only to open again on the same agent (`restartChat`): `clear` leaves the files. */
   kept = false;
+  /** Told when no file is on its way any more: each is complete, failed or gone. */
+  settled: (() => void) | null = null;
 
   /** The page's own files, by item id. Not reactive: nothing draws them. */
   #sources = new Map<string, Source>();
   #sending = false;
   #tryRequest: TryRequest;
+  #question: QuestionTarget | null;
 
-  constructor(tryRequest: TryRequest = rpcTryRequest) {
+  constructor(tryRequest: TryRequest, question: QuestionTarget | null = null) {
     this.#tryRequest = tryRequest;
+    this.#question = question;
   }
 
   /** Why the message cannot go yet, or null. */
@@ -59,11 +75,14 @@ export class ChatAttachments {
 
   add(files: readonly File[], folders = 0): void {
     this.note = folders ? 'Folders cannot be attached. Drop a folder on a file listing to copy it.' : null;
-    for (const file of files) {
+    const room = this.#question ? MAX_ANSWER_FILES - this.items.length : files.length;
+    if (files.length > room) this.note = `An answer carries at most ${MAX_ANSWER_FILES} files. The others were not attached.`;
+    for (const file of files.slice(0, room)) {
       const id = crypto.randomUUID();
       this.#sources.set(id, { file, upload: { uploadId: null }, stop: null });
       this.items.push({ id, name: file.name || 'file', size: file.size, state: 'waiting', sent: 0, error: null, file: null });
     }
+    this.#told();
     void this.#sendAll();
   }
 
@@ -82,6 +101,7 @@ export class ChatAttachments {
     this.items = this.items.filter((i) => i.id !== id);
     this.note = null;
     this.#drop(id);
+    this.#told();
   }
 
   retry(id: string): void {
@@ -104,7 +124,34 @@ export class ChatAttachments {
     return files;
   }
 
-  /** The chat was closed: what was not sent is given up. */
+  /** Whether a file is on its way, or waits for its turn. */
+  get sending(): boolean {
+    return this.items.some((i) => i.state !== 'complete' && i.state !== 'failed');
+  }
+
+  /** The complete files, which are then the caller's. One that failed holds none of the others back, and stays with its Retry. */
+  takeComplete(): AttachedFile[] {
+    const whole = this.items.filter((i) => i.file);
+    for (const item of whole) this.#sources.delete(item.id);
+    this.items = this.items.filter((i) => !i.file);
+    return whole.map((i) => ({ ...i.file!, name: i.name }));
+  }
+
+  /** The uploads of the files that are complete, for an answer: it carries these, never a path. */
+  uploads(): string[] {
+    return this.items.flatMap((i) => (i.state === 'complete' ? [this.#sources.get(i.id)?.upload.uploadId ?? []].flat() : []));
+  }
+
+  /** An answer took these uploads: they are the agent's, and nothing here takes them away any more. */
+  given(uploadIds: readonly string[]): void {
+    const gone = new Set([...this.#sources].filter(([, s]) => uploadIds.includes(s.upload.uploadId ?? '')).map(([id]) => id));
+    for (const id of gone) this.#sources.delete(id);
+    this.items = this.items.filter((i) => !gone.has(i.id));
+    this.note = null;
+    this.#told();
+  }
+
+  /** The chat or the question was closed: what was not sent is given up. */
   clear(): void {
     if (this.kept) return;
     const ids = [...this.#sources.keys()];
@@ -112,10 +159,17 @@ export class ChatAttachments {
     this.offered = [];
     this.note = null;
     for (const id of ids) this.#drop(id);
+    this.#told();
+  }
+
+  #told(): void {
+    this.#question?.held?.(this.items.length > 0);
   }
 
   #route(): Record<string, unknown> {
-    return this.sessionManagerId ? { sessionManagerId: this.sessionManagerId } : {};
+    if (this.#question) return this.#question.route();
+    const sessionManagerId = this.manager?.() ?? this.sessionManagerId;
+    return sessionManagerId ? { sessionManagerId } : {};
   }
 
   #drop(id: string): void {
@@ -135,6 +189,7 @@ export class ChatAttachments {
     } finally {
       this.#sending = false;
     }
+    this.settled?.();
   }
 
   #next(): ChatAttachment | undefined {
@@ -156,6 +211,7 @@ export class ChatAttachments {
       const file = await attachToHost(source.file, item.name, () => this.#route(), this.#tryRequest, {
         signal: stop.signal,
         resume: source.upload,
+        ...(this.#question ? { forQuestion: this.#question.for } : {}),
         onProgress: (sent) => change(() => { item.sent = sent; }),
         onWaiting: (waiting) => change(() => { item.state = waiting ? 'reconnecting' : 'sending'; })
       });

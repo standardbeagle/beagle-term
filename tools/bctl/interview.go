@@ -716,6 +716,9 @@ func earlierAnswers(events []interviewEvent, asked map[string]any) []any {
 		if (*e.ActionID == "answer" || *e.ActionID == "end") && round == int(numOr(asked["round"], 0)) && asked["questions"] != nil {
 			answers, lines, _ := resolveAnswers(asked, e.Values, round, nil)
 			delete(a, "values")
+			if files := e.Values[attachedFilesKey]; files != nil {
+				a["files"] = files
+			}
 			a["answers"], a["text"] = answers, strings.Join(lines, "\n")
 			if note, _ := e.Values["note"].(string); note != "" {
 				a["note"] = clip(note, maxInterviewText)
@@ -938,6 +941,9 @@ func interviewOutcome(c caller, req interviewRequest, data map[string]any, round
 	out := map[string]any{"round": round}
 	if note, _ := values["note"].(string); note != "" {
 		out["note"] = clip(note, maxInterviewText)
+	}
+	if files := values[attachedFilesKey]; files != nil {
+		out["files"] = files
 	}
 	history, _ := data["history"].([]any)
 	// Another wait on the same round has taken it up already: the page and its log stand as that one left them.
@@ -1548,7 +1554,7 @@ func interviewMCPTools() []mcpTool {
 				"{status: answered | ended | revisit | dismissed | timeout | taken (another wait has the answer: the hint says where to read it), answers: [{id, title, choice|choices|text|value|order|" +
 				"buckets|confirmed+corrections|path+steps+outcome|verdict+annotations|sketch+audio+transcript, label(s), other?, " +
 				"note?, delegated?, acceptedRecommendation?, skipped?, leftEmpty? (an optional question they had nothing to say to: settled), seconds?}], note: what the user added in their own words at the " +
-				"end of the round (it can come alone, every question skipped: read it first; when your last question is itself an \"Anything else\" field, they are its text), skipped: [ids to ask " +
+				"end of the round (it can come alone, every question skipped: read it first; when your last question is itself an \"Anything else\" field, they are its text), files?: [{path, name, size, type?, question?}] (what the user attached, read them at path; they can come alone), skipped: [ids to ask " +
 				"again later], nextRoundHint: how many questions to ask next, text: one decision line per question}. Call again " +
 				"with new questions for the next round: the decision log carries over. With no questions it keeps waiting for " +
 				"the round already up. Finish with interview_summary (confirm what you understood) and interview_done.",

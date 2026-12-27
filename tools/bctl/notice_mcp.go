@@ -176,7 +176,7 @@ func noticeMCPTools() []mcpTool {
 		{
 			Name: "notice_wait",
 			Description: "Wait for the user to answer one of your notices (a question) or press one of its actions. " +
-				"Returns {actionId, answer: {choices, labels, text, via}} for an answer, {actionId} for a press (\"done\": the errand was done), " +
+				"Returns {actionId, answer: {choices, labels, text, via, files?: [{path, name, size, type?}]}} for an answer (files: what the user attached, read them at path; they can come without a choice or text), {actionId} for a press (\"done\": the errand was done), " +
 				"{timedOut: true} when the wait ran out (call it again; snoozedUntil: the user put it off until then), or an error when the user dismissed it, or an errand failed or ran out.",
 			InputSchema: schema(map[string]map[string]any{
 				"id":           str("The notice id notice_post returned."),

@@ -137,6 +137,10 @@ func TestSurfaceAskTimesOut(t *testing.T) {
 	if err != nil || text != `{"answer":"timeout"}` {
 		t.Fatalf("%q %v", text, err)
 	}
+	text, _ = askAnswer(json.RawMessage(`{"events":[{"type":"action","actionId":"ok","values":{"attachedFiles":[{"path":"/f/a.png"}]}}]}`), nil)
+	if !strings.Contains(text, `"files":[{"path":"/f/a.png"}]`) {
+		t.Fatalf("%q", text)
+	}
 	text, _ = askAnswer(json.RawMessage(`{"events":[{"type":"dismissed","surfaceId":"plan","actionId":null}]}`), nil)
 	if text != `{"answer":"dismissed"}` {
 		t.Fatalf("%q", text)

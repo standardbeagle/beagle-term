@@ -91,6 +91,9 @@ public sealed class FileTransferHandlerTests : IDisposable
         Assert.Equal("files:uploadBegin:result", type);
         Assert.Equal("c1", begun.GetProperty("correlationId").GetString());
         var id = begun.GetProperty("uploadId").GetString()!;
+        Assert.False(begun.GetProperty("forAnswer").GetBoolean());
+        var (_, attached) = await rig.SendAsync("files:uploadBegin", new { correlationId = "c0", sessionManagerId = "sm-1", name = "a.png", size = 1, @for = "post:n1", type = "image/png" });
+        Assert.True(attached.GetProperty("forAnswer").GetBoolean());
 
         for (var offset = 0; offset < bytes.Length; offset += 160 * 1024)
         {

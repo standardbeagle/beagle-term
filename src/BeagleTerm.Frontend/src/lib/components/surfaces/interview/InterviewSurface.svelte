@@ -22,6 +22,9 @@
   import InterviewQuestion from './InterviewQuestion.svelte';
   import InterviewMarkdown from './InterviewMarkdown.svelte';
   import OptionalMark from '$lib/components/OptionalMark.svelte';
+  import QuestionFiles from '$lib/components/posts/QuestionFiles.svelte';
+  import { createFileIntake } from '$lib/utils/file-intake.svelte';
+  import type { ChatAttachments } from '$lib/stores/chat-attachments.svelte';
 
   interface Props {
     surface: AppSurface;
@@ -32,11 +35,15 @@
      * the panel): the title is not said twice, only the round.
      */
     bare?: boolean;
+    /** The files that go with this round's answer: `act` sends them. Null where none can be attached. */
+    files?: ChatAttachments | null;
+    /** The files' button for a thumb. */
+    touch?: boolean;
     /** The holder draws the buttons in a row of its own, outside what scrolls: it is given them, and null when they are gone. */
     onacts?: (acts: Snippet | null) => void;
   }
 
-  let { surface, act, bare = false, onacts }: Props = $props();
+  let { surface, act, bare = false, files = null, touch = false, onacts }: Props = $props();
 
   const data = $derived(readInterview(surface.data));
   const key = $derived(surfaceKey(surface.sessionManagerId, surface.ownerProcessId, surface.id));
@@ -54,6 +61,14 @@
   const closed = $derived(surface.state === 'closed');
   const waiting = $derived(!!session && session.sentRound === data.round && (data.status === 'asking' || data.status === 'summary'));
   const locked = $derived(closed || waiting || busy);
+  /** A round that can still be answered takes files; its buttons wait until all of them are there. */
+  const filesHere = $derived(!closed && !waiting && (data.status === 'asking' || data.status === 'summary') ? files : null);
+  const filesWait = $derived(!!filesHere?.blocked);
+  const intake = createFileIntake({
+    takes: () => filesHere !== null && !busy,
+    attach: (list, folders) => filesHere?.add(list, folders),
+    offer: (list) => filesHere?.offer(list)
+  });
   const counts = $derived(session ? progress(data.questions, session.drafts) : { answered: 0, preselected: 0, total: 0, complete: false, partial: false });
   /** The asker's own "Anything else?", drawn as the round's last field; without one the page has its own. */
   const closing = $derived(closingField(data.questions));
@@ -74,6 +89,7 @@
    * another interview, and then this component's props (and what is derived from them) are that one's.
    */
   async function send(actionId: string, values: Record<string, unknown>): Promise<void> {
+    if (filesWait) return;
     const ticket = interviewState.beginSend(key);
     if (!ticket) return;
     const sent = ticket.session;
@@ -112,6 +128,8 @@
   const onlyWords = $derived(
     !counts.complete && !!(closing ? session?.drafts[closing.id]?.text?.trim() : roundNote)
       && !cards.some((q) => answeredByHand(q, session?.drafts[q.id] ?? {})));
+  /** Only files so far: they can go alone too. */
+  const onlyFiles = $derived(!counts.complete && !counts.partial && !onlyWords && !!filesHere?.items.length);
   const ownWords = () => (roundNote ? { note: roundNote } : {});
 
   function writeClosing(text: string) {
@@ -229,10 +247,10 @@
 <!-- In the holder's row the buttons have the holder's look, and its height is the holder's to keep clear. -->
 {#snippet acts()}
   {#if data.status === 'asking'}
-    <button type="button" data-interview-act class="primary" class:btn={!onacts} disabled={locked || !counts.complete} onclick={() => submit()} bind:this={mainAct}>Send answers</button>
-    {#if counts.partial || onlyWords}
-      <button type="button" data-interview-act class:btn={!onacts} disabled={locked} title="The questions still open go back as skipped, to be asked later"
-        onclick={() => submit(true)}>{onlyWords ? 'Send only my words' : "Send what I've answered"}</button>
+    <button type="button" data-interview-act class="primary" class:btn={!onacts} disabled={locked || filesWait || !counts.complete} onclick={() => submit()} bind:this={mainAct}>Send answers</button>
+    {#if counts.partial || onlyWords || onlyFiles}
+      <button type="button" data-interview-act class:btn={!onacts} disabled={locked || filesWait} title="The questions still open go back as skipped, to be asked later"
+        onclick={() => submit(true)}>{onlyFiles ? 'Send only my files' : onlyWords ? 'Send only my words' : "Send what I've answered"}</button>
     {/if}
     {#if anyRecommendation}
       <button type="button" data-interview-act class:btn={!onacts} disabled={locked} onclick={acceptAll}>Accept all recommendations</button>
@@ -241,10 +259,10 @@
     {#if !onacts}<span class="spacer"></span>{/if}
     {#if copied}<span class="hint">{copied}</span>{/if}
     <span class="hint keys" class:held={!!onacts} class:if-room={!!onacts}>Ctrl+Enter sends · 1–9 picks</span>
-    <button type="button" data-interview-act class:btn={!onacts} disabled={locked} onclick={end}>End interview</button>
+    <button type="button" data-interview-act class:btn={!onacts} disabled={locked || filesWait} onclick={end}>End interview</button>
   {:else if data.status === 'summary'}
-    <button type="button" data-interview-act class="primary" class:btn={!onacts} disabled={locked} onclick={() => summaryAct('confirm')} bind:this={mainAct}>Looks right</button>
-    <button type="button" data-interview-act class:btn={!onacts} disabled={locked} onclick={() => summaryAct('revise')}>Needs changes</button>
+    <button type="button" data-interview-act class="primary" class:btn={!onacts} disabled={locked || filesWait} onclick={() => summaryAct('confirm')} bind:this={mainAct}>Looks right</button>
+    <button type="button" data-interview-act class:btn={!onacts} disabled={locked || filesWait} onclick={() => summaryAct('revise')}>Needs changes</button>
     <span class="spacer" class:held={!!onacts}></span>
     {#if copied}<span class="hint">{copied}</span>{/if}
     <span class="hint keys" class:held={!!onacts}>Edit any line: Looks right confirms with your edits</span>
@@ -255,7 +273,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="iv" data-testid="interview" data-status={data.status} data-round={data.round} style:--iv-footer={onacts ? '0px' : `${footerHeight}px`}
   onkeydown={keydown} onfocusin={showWhole} bind:this={ivEl}
-  onpointerdowncapture={() => (pressed = true)}>
+  onpointerdowncapture={() => (pressed = true)} {...intake.on}>
   <header>
     {#if !bare}<h3>{data.title || 'Questions'}</h3>{/if}
     {#if data.round}
@@ -306,8 +324,12 @@
       disabled={locked} value={session.summaryNote} oninput={(e) => (session.summaryNote = e.currentTarget.value)}></textarea>
   {/if}
 
+  {#if session && filesHere}
+    <QuestionFiles files={filesHere} disabled={locked} dropping={intake.dropping} {touch} />
+  {/if}
+
   {#if data.history.length}
-    {@const canRevisit = data.status === 'asking' && !locked}
+    {@const canRevisit = data.status === 'asking' && !locked && !filesWait}
     <details class="log" open={data.status === 'done' || data.status === 'summary'}>
       <summary>Decisions so far ({data.history.length})</summary>
       <ol>

@@ -254,6 +254,56 @@ describe('processActivity cells', () => {
     expect(processActivity.statusCell('p1')).toEqual({ state: 'needs-input', since: 3000 });
   });
 
+  const HOUR = 3_600_000;
+  const NOW = 10 * HOUR;
+
+  it('a fresh page ages a state from the daemon\'s time, not from its own first sight of it', () => {
+    vi.setSystemTime(NOW);
+    processActivity.apply({ processId: 'p1', state: 'needs-input', stateSince: NOW - HOUR });
+    const first = processActivity.statusCell('p1');
+    expect(first).toEqual({ state: 'needs-input', since: NOW - HOUR });
+    const telemetry = processActivity.telemetryCell('p1');
+    expect(telemetry).not.toHaveProperty('stateSince');
+
+    // The same time again wakes nobody.
+    vi.setSystemTime(NOW + 1000);
+    processActivity.apply({ processId: 'p1', state: 'needs-input', stateSince: NOW - HOUR });
+    expect(processActivity.statusCell('p1')).toBe(first);
+
+    // The daemon gives another time for the same state: only the state cell follows.
+    processActivity.apply({ processId: 'p1', state: 'needs-input', stateSince: NOW - 1000 });
+    expect(processActivity.statusCell('p1')).toEqual({ state: 'needs-input', since: NOW - 1000 });
+    expect(processActivity.telemetryCell('p1')).toBe(telemetry);
+  });
+
+  it('a daemon that does not know the time leaves the one held for the same state, and a new state starts now', () => {
+    vi.setSystemTime(NOW);
+    processActivity.apply({ processId: 'p1', state: 'idle', stateSince: NOW - HOUR });
+    vi.setSystemTime(NOW + 1000);
+    for (const stateSince of [null, undefined, 0]) {
+      processActivity.apply({ processId: 'p1', state: 'idle', stateSince });
+      expect(processActivity.statusCell('p1')?.since).toBe(NOW - HOUR);
+    }
+    processActivity.apply({ processId: 'p1', state: 'working', stateSince: null });
+    expect(processActivity.statusCell('p1')).toEqual({ state: 'working', since: NOW + 1000 });
+    // It learns the time later.
+    processActivity.apply({ processId: 'p1', state: 'working', stateSince: NOW + 500 });
+    expect(processActivity.statusCell('p1')?.since).toBe(NOW + 500);
+  });
+
+  it('the window\'s own hold starts now, and its release shows the daemon\'s time again', () => {
+    clearedAsks.reset();
+    vi.setSystemTime(NOW);
+    processActivity.apply({ processId: 'p1', state: 'idle', stateSince: NOW - HOUR });
+    processActivity.hold('p1', 'Asking whether KEY may be used on this host', 'q1');
+    expect(processActivity.statusCell('p1')).toEqual({ state: 'needs-input', since: NOW });
+    vi.setSystemTime(NOW + 1000);
+    // A push under the hold that does not know the time keeps the daemon's earlier one.
+    processActivity.apply({ processId: 'p1', state: 'idle', stateSince: null });
+    processActivity.release('p1');
+    expect(processActivity.statusCell('p1')).toEqual({ state: 'idle', since: NOW - HOUR });
+  });
+
   it('the telemetry cell is replaced only when what it holds changes', () => {
     processActivity.apply({ processId: 'p1', state: 'working', status: 'compiling', progress: 10 });
     const first = processActivity.telemetryCell('p1');
