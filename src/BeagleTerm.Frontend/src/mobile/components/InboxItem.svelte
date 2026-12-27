@@ -343,8 +343,9 @@
       </label>
     {/if}
 
-    {#if (question && question.options.length && !actions.length) || canWrite}
-      {#if files && !actions.length}<QuestionFiles {files} disabled={busy} touch />{/if}
+    {#if (question && (question.options.length || question.files) && !actions.length) || canWrite}
+      {#if files && !actions.length}<QuestionFiles {files} disabled={busy} touch />
+      {:else if question?.files}<p data-testid="mobile-files-denied">It asks for a file. This phone may not send files: allow Transfer files for it on the computer, or answer there.</p>{/if}
       <div class="actions">
         <button type="button" class="act" data-style="primary" data-testid="mobile-send" disabled={busy || !!files?.blocked || (!picked.length && !text.trim() && !files?.items.length)}
           onclick={() => void send(post)}>Send</button>

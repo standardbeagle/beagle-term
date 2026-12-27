@@ -42,6 +42,8 @@ export interface PostQuestion {
   recommended: string[];
   multiple: boolean;
   freeText: boolean;
+  /** It asks for files, of these kinds (none: any). Absent: it asks for none, and still takes them. */
+  files?: string[];
 }
 
 /** How the user answered: the action (or `answer`), the chosen options, the text, the values sent. */
@@ -238,7 +240,10 @@ function parseQuestion(v: unknown): PostQuestion | null {
         }];
       })
     : [];
-  return { options, recommended: strings(q.recommended), multiple: q.multiple === true, freeText: q.freeText === true };
+  return {
+    options, recommended: strings(q.recommended), multiple: q.multiple === true, freeText: q.freeText === true,
+    ...(Array.isArray(q.files) ? { files: strings(q.files) } : {})
+  };
 }
 
 function parseAnswer(v: unknown): PostAnswer | null {

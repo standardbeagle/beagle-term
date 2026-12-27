@@ -5,6 +5,7 @@
    */
   import type { ChatAttachments } from '$lib/stores/chat-attachments.svelte';
   import ChatAttachmentList from '$lib/components/ai/ChatAttachmentList.svelte';
+  import { kindWords } from '$lib/utils/file-kinds';
 
   interface Props {
     files: ChatAttachments;
@@ -20,8 +21,11 @@
 
 <div class="question-files" class:touch class:dropping data-testid="question-files">
   <fieldset {disabled}>
+    {#if files.kinds}
+      <p class="asked" data-testid="question-files-asked">Asks for a file{files.kinds.length ? `: ${kindWords(files.kinds)}` : ''}</p>
+    {/if}
     <ChatAttachmentList attachments={files} />
-    <input bind:this={picker} type="file" multiple hidden data-testid="question-attach-input"
+    <input bind:this={picker} type="file" multiple hidden accept={files.kinds?.join(',') || undefined} data-testid="question-attach-input"
       onchange={() => { files.add([...(picker.files ?? [])]); picker.value = ''; }} />
     <button type="button" class="attach" data-testid="question-attach" title={touch ? undefined : 'Attach files, or paste or drop them here'}
       onclick={() => picker.click()}>{dropping ? 'Drop to attach to your answer' : 'Attach files'}</button>
@@ -45,6 +49,11 @@
     box-sizing: border-box;
     border-top: 0;
     background: transparent;
+  }
+
+  .asked {
+    margin: 0;
+    color: var(--fg-primary);
   }
 
   .attach {
@@ -80,6 +89,10 @@
     min-width: 44px;
     min-height: 44px;
     touch-action: manipulation;
+  }
+
+  .touch .asked {
+    color: var(--text-primary);
   }
 
   .touch .attach {

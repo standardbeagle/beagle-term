@@ -120,6 +120,25 @@ describe('files on a question', () => {
     expect(chip()?.getAttribute('data-state')).toBe('complete');
   });
 
+  it('a question that asks for a file says which kinds, and another kind is not sent', async () => {
+    show(PostCard, { post: card({ question: { multiple: false, freeText: false, options: [], recommended: [], files: ['.pdf'] } }) });
+    expect(root.querySelector('[data-testid="question-files-asked"]')!.textContent).toBe('Asks for a file: .pdf');
+    expect(root.querySelector<HTMLInputElement>('[data-testid="question-attach-input"]')!.accept).toBe('.pdf');
+    drop('.post-card');
+    expect(chip()).toBeNull();
+    expect(root.textContent).toContain('This question takes .pdf. Not attached: shot.png.');
+    expect(answers('files:uploadBegin')).toEqual([]);
+  });
+
+  it('a file of the kind asked for is the whole answer', async () => {
+    show(PostCard, { post: card({ question: { multiple: false, freeText: false, options: [], recommended: [], files: ['image/*'] } }) });
+    drop('.post-card');
+    await arrived();
+    root.querySelector<HTMLButtonElement>('[data-testid="post-send"]')!.click();
+    await vi.waitFor(() => { flushSync(); expect(chip()).toBeNull(); });
+    expect(answers('post:answer').concat(answers('notice:answer'))).toMatchObject([{ id: 'n1', files: [{ uploadId: 'u1' }] }]);
+  });
+
   it('a file dropped on a form goes with the button that is pressed', async () => {
     show(SurfaceCard, { surface: surface({ kind: 'form', data: { fields: [{ name: 'why' }] }, actions: [{ id: 'go', label: 'Go', effect: { type: 'event' } }] }) });
     expect(drop('.surface').defaultPrevented).toBe(true);

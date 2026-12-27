@@ -64,8 +64,10 @@ internal sealed record PostOption(string Id, string Label, string? Detail, strin
 /// <summary>
 /// A simple question a post asks (<c>notice.post {question}</c>): options, the poster's recommendation (option
 /// ids), whether several may be chosen, whether the user may write their own answer. No options: free text.
+/// <see cref="Files"/>: it asks for files, of these kinds (<see cref="FileKinds"/>; empty: any). Null: it asks for none, and still takes them.
 /// </summary>
-internal sealed record PostAsk(IReadOnlyList<PostOption> Options, IReadOnlyList<string> Recommended, bool Multiple, bool FreeText);
+internal sealed record PostAsk(IReadOnlyList<PostOption> Options, IReadOnlyList<string> Recommended, bool Multiple, bool FreeText,
+    IReadOnlyList<string>? Files = null);
 
 /// <summary>
 /// What a post shows when it came from a surface that asks (<c>surface_ask</c>, a form, an interview round): the

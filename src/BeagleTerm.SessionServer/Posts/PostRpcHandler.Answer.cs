@@ -234,7 +234,7 @@ internal sealed partial class PostRpcHandler
             return result == AnswerDelivery.Result.Delivered ? (new("event", recorded), !a.Partial && Store.Answers.IsDurable) : (Failed(result, recorded), false);
         }
 
-        var (picked, clean, invalid) = PostAsks.Check(post, a.Choices, a.Text, files.Count > 0);
+        var (picked, clean, invalid) = PostAsks.Check(post, a.Choices, a.Text, files);
         if (invalid is not null) return (Unfit(invalid), false);
         PostAnswer Answer(string via) => new("answer", post.Ask is null ? [] : picked, clean, AnswerFiles.Into(null, files), via, DateTime.UtcNow);
         (AnswerDelivery.Result, Post?) Deliver(PostAnswer answer) => Delivery.Deliver(poster, post.AnswerThread, "answer",
