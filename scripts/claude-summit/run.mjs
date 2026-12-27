@@ -1,0 +1,104 @@
+#!/usr/bin/env node
+// Runs the nine tasks of docs/design/claude-panel-summit/scoring-sheet.md in the /claude panel and in Claude Code in a
+// terminal. Started by run.sh, inside its sandbox. Evidence: out/task<N>-<side>/{log.md,*.png,recording.webm}.
+import {execFileSync, spawn} from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import {pathToFileURL, fileURLToPath} from 'node:url';
+import {openEvidence} from './lib/evidence.mjs';
+import {startMock} from './lib/mock-api.mjs';
+import {panelDriver, readPanel} from './lib/panel.mjs';
+import {seedProject, backdate, uuid} from './lib/seed.mjs';
+import {startTerminal, terminalDriver} from './lib/terminal.mjs';
+import {tasks} from './tasks.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.resolve(here, '../..');
+const flag = (name, dflt) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : dflt; };
+const sides = flag('--side', 'panel,terminal').split(',');
+const wanted = flag('--tasks', '1,2,3,4,5,6,7,8,9').split(',').map(Number);
+const model = flag('--model', 'haiku');
+const out = path.join(here, 'out');
+fs.mkdirSync(out, {recursive: true});
+
+const frontPort = process.env.BEAGLE_DEMO_FRONTEND_PORT || '5473';
+const backPort = process.env.BEAGLE_DEMO_BACKEND_PORT || '5480';
+const termPort = Number(process.env.SUMMIT_TERM_PORT || 5490);
+const base = `http://127.0.0.1:${frontPort}/`;
+const rootFile = path.join(out, '.root');
+fs.rmSync(rootFile, {force: true});
+
+// Real Claude Code for both sides. The mock file is empty unless task 9 fills it.
+const side = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'claude-summit-'));
+const bin = path.join(side, 'bin');
+fs.mkdirSync(bin);
+const mockFile = path.join(side, 'mock-url');
+const mockConfig = path.join(side, 'mock-config');
+fs.mkdirSync(mockConfig);
+fs.writeFileSync(path.join(mockConfig, '.claude.json'), JSON.stringify({hasCompletedOnboarding: true, theme: 'dark', numStartups: 5}));
+const vars = {SUMMIT_CLAUDE: process.env.SUMMIT_CLAUDE, SUMMIT_MODEL: model, SUMMIT_MOCK_FILE: mockFile, SUMMIT_MOCK_CONFIG: mockConfig, SUMMIT_MODE_FILE: path.join(side, 'mode')};
+const wrapper = path.join(bin, 'claude');
+fs.writeFileSync(wrapper, fs.readFileSync(path.join(here, 'claude-wrapper.sh'), 'utf8')
+  .replace('\n', '\n' + Object.entries(vars).map(([k, v]) => `export ${k}='${v}'`).join('\n') + '\n'), {mode: 0o755});
+
+const stack = spawn('node', [path.join(repo, 'scripts/demo-video/start-demo-stack.mjs')], {
+  stdio: ['ignore', fs.openSync(path.join(out, 'stack.log'), 'w'), 'inherit'],
+  env: {...process.env, BEAGLE_DEMO_CONTAINER: '0', BEAGLE_DEMO_ROOT_FILE: rootFile,
+    BEAGLE_DEMO_FRONTEND_PORT: frontPort, BEAGLE_DEMO_BACKEND_PORT: backPort},
+});
+let term, browser, mock, failed = 0;
+try {
+  const up = Date.now() + 180_000;
+  while (!(await new Promise((r) => http.get(base, (x) => { x.resume(); r(true); }).on('error', () => r(false))))) {
+    if (Date.now() > up || stack.exitCode !== null) throw new Error('the app never came up; see out/stack.log');
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  const root = fs.readFileSync(rootFile, 'utf8').trim();
+  // The demo stack installs a scripted stand-in as `claude`; this comparison needs the real one.
+  fs.copyFileSync(wrapper, path.join(root, 'bin', 'claude'));
+  const env = {PATH: process.env.PATH, HOME: '/home/demo', USER: 'demo', LOGNAME: 'demo', SHELL: '/bin/bash', LANG: 'C.UTF-8',
+    TERM: 'xterm-256color', COLORTERM: 'truecolor', TMPDIR: side, SUMMIT_TTYD: process.env.SUMMIT_TTYD, ...vars};
+  term = startTerminal({root: side, bin, env, port: termPort});
+  await term.up();
+  mock = await startMock();
+
+  const {chromium} = await import(pathToFileURL(path.join(process.env.SUMMIT_ENGINE, 'node_modules/playwright/index.mjs')).href);
+  browser = await chromium.launch({args: ['--disable-gpu']});
+  const claude = (cwd, args, input) => execFileSync(wrapper, args, {cwd, env, input, encoding: 'utf8', timeout: 180_000});
+  fs.writeFileSync(path.join(out, 'versions.txt'), [`BeagleTerm ${process.env.SUMMIT_COMMIT || 'see the report'}`,
+    `Claude Code ${claude(side, ['--version']).trim()}`, `model ${model}`, `viewport 1440x900`].join('\n') + '\n');
+
+  // Warm the page once, so no task pays for Vite's first load.
+  const warm = await browser.newPage(); await warm.goto(base, {timeout: 180_000}); await warm.waitForTimeout(8000); await warm.close();
+
+  for (const n of wanted) for (const s of sides) {
+    const cwd = seedProject(path.join(root, 'home', 'work', `task${n}-${s}`, 'paper-planes'));
+    const ev = await openEvidence(browser, {out, side: s, task: n, url: s === 'panel' ? base : term.url,
+      readText: s === 'panel' ? readPanel : async () => term.screen(), permissions: ['clipboard-read', 'clipboard-write']});
+    const ui = s === 'panel' ? panelDriver(ev, {url: base}) : terminalDriver(ev, term);
+    const ctx = {ev, ui, cwd, side: s, claude: (args, input) => claude(cwd, args, input), backdate, uuid, base, env,
+      pictures: path.join(root, 'home', 'pictures'),
+      mock: {on: (mode) => { mock.set(mode); fs.writeFileSync(mockFile, mock.url); }, off: () => fs.rmSync(mockFile, {force: true})}};
+    try {
+      await tasks[n][s](ctx);
+    } catch (e) {
+      failed++;
+      ev.note(`THE SCRIPT STOPPED: ${e.message.split('\n').slice(0, 12).join('\n')}`);
+      console.log(`task ${n} ${s} stopped: ${e.stack}`);
+      await ev.shot('stopped').catch(() => {});
+    } finally {
+      ctx.mock.off();
+      await ev.close();
+    }
+  }
+} finally {
+  await browser?.close().catch(() => {});
+  term?.stop();
+  mock?.close();
+  if (stack.exitCode === null) { const gone = new Promise((r) => stack.once('exit', r)); stack.kill('SIGTERM'); await gone; }
+  fs.rmSync(rootFile, {force: true});
+  fs.rmSync(side, {recursive: true, force: true});
+}
+console.log(`SUMMIT done, ${failed} stopped`);
+process.exit(failed ? 1 : 0);
