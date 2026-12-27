@@ -13,7 +13,7 @@ import { expect, type test as base } from './shared';
 import { isWindows, closeAllSessions, readXtermContentIn, textarea, unfoldActiveDesktop, waitForSession } from './index';
 import { installBackendSocketSeam } from './layout-signals';
 import { dockFromHeader } from './dock-acts';
-import { dockCards, dockOpen, unfoldDock } from './dock';
+import { dockCards, unfoldDock } from './dock';
 
 const ACTIVE = '.desktop-content:not(.hidden)';
 export const inFront = (page: Page) => page.locator(`${ACTIVE} .exec-slot:not(.parked)`);
@@ -97,7 +97,10 @@ export async function startRecorder(page: Page, sessionManagerId: string, posix:
   };
 }
 
-/** Drags these paths of this computer to the middle of `target` and lets go. */
+/**
+ * Drags these paths of this computer to the middle of `target` and lets go. A terminal is only as tall as what it shows, so the middle
+ * of one that printed a line is the empty pane below it, and the pane hands the files on; on a full-screen program it is the terminal.
+ */
 export async function dropPaths(page: Page, target: Locator, paths: string[]): Promise<void> {
   const box = (await target.boundingBox())!;
   const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -233,7 +236,8 @@ export function terminalTable(test: typeof base, name: string, uri: string, unav
       await dockFromHeader(inFront(page));
       await expect(dockCards(page)).toHaveCount(1);
       await unfoldDock(page);
-      await dockOpen(dockCards(page).first()).click();
+      // The card's name: its button lies under what the card shows, and takes the keyboard only.
+      await dockCards(page).first().locator('.dock-name').click({ timeout: 15_000 });
       await expect(plain.xterm).toBeVisible({ timeout: 15_000 });
       await everyContent(page, host, plain, files('dock'));
     });
