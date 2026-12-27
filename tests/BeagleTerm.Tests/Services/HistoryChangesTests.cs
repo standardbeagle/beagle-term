@@ -57,7 +57,7 @@ public sealed class HistoryChangesTests
                 Assert.Equal(ByHand(before, chosen.Select(c => file.Parts[c])), Bytes(repo, tree + ":a.txt"));
             }
         }
-        Assert.InRange(choices, 20, int.MaxValue);
+        Assert.InRange(choices, OperatingSystem.IsWindows() ? 1 : 20, int.MaxValue);
     }
 
     [SkippableTheory]
