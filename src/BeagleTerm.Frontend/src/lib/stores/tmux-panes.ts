@@ -123,6 +123,8 @@ export interface TmuxPanesDeps {
     tile: TileCommandSource,
     opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string }
   ): string | null;
+  /** Makes a program this page did not start known to it, with the session manager its requests go to. */
+  adoptProcess(processId: string, sessionManagerId: string, command: string): void;
   /** Connects a session for a tile that has none and attaches it to its running process (desktop-restore.ts). */
   bringUp(desktopId: string, tile: DesktopProcess): void;
   panes: Pick<DesktopPanes, 'addPane' | 'movePane' | 'replaceProcess' | 'selectLayout' | 'swap' | 'zoom' | 'resize' | 'setShare'
@@ -234,6 +236,7 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
     // the focus, and the teammate appears beside it (or as a tab).
     if (before) ctx.setForeground(desktopId, before);
     if (!tile.sessionManagerId) return deps.bringUp(desktopId, tile);
+    deps.adoptProcess(pane.processId, tile.sessionManagerId, tile.command);
     deps.createDesktopPtyTerminal(tile.id, { command: tile.command, args: tile.args }, {
       sessionManagerId: tile.sessionManagerId,
       attachSessionId: pane.processId,
