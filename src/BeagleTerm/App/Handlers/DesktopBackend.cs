@@ -289,6 +289,12 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     /// <summary>Told the host the user opened something on and the disconnects their window had heard of. Null: no host is ever held.</summary>
     public Action<string, IReadOnlyCollection<string>>? HostOpenedByUser { get; init; }
 
+    /// <summary>
+    /// Told another host's answer to a listing: the host, and whether it has any desktop. A host that could not be asked, or
+    /// whose answer names no list, is not told of. Must not block: the listing waits for it. Null: nobody asks.
+    /// </summary>
+    public Action<string, bool>? HostListed { get; init; }
+
     public void OpenedByUser(string? host, string? desktopId, IReadOnlyCollection<string> seenDisconnects)
     {
         if ((desktopId is null ? Normalize(host) : OwnerOfDesktop(desktopId)) is { } owner)
@@ -389,11 +395,12 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     private async Task<DesktopSnapshot[]> ListAsync(string? host)
     {
         var result = await CallAsync(host, "desktop.list", null, host is null ? null : _listBudget).ConfigureAwait(false);
-        var desktops = result.ValueKind == JsonValueKind.Object && result.TryGetProperty("desktops", out var arr)
-            ? arr.Deserialize<DesktopSnapshot[]>(Json) ?? []
-            : [];
+        var listed = result.ValueKind == JsonValueKind.Object && result.TryGetProperty("desktops", out var arr)
+            ? arr.Deserialize<DesktopSnapshot[]>(Json) : null;
+        var desktops = listed ?? [];
         Learn(host, desktops);
         ForgetUnlisted(host, desktops);
+        if (host is not null && listed is not null) HostListed?.Invoke(host, listed.Length > 0);
         return desktops;
     }
 

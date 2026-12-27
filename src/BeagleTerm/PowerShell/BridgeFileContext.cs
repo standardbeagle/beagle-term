@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.App;
+using BeagleTerm.App.Transfers;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
@@ -154,12 +155,14 @@ internal sealed class BridgeFileContext : ISessionFiles
     private static long Int64Of(JsonElement element, string name)
         => element.TryGetProperty(name, out var el) && el.TryGetInt64(out var value) ? value : 0L;
 
-    public Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
-        string path, string? cwd, byte[] content, CancellationToken ct = default)
-        => CallAsync<(bool, string?, string?)>("file.write",
-            new { path, cwd, sessionManagerId = SessionManagerId, content = Convert.ToBase64String(content), encoding = "base64" },
-            result => (IsTrue(result, "success"), StringOf(result, "path"), StringOf(result, "error")),
-            error => (false, null, error), ct);
+    public Task<string> UploadFileAsync(FileStream source, string name, string path, Action<long>? onSent, CancellationToken ct = default)
+        => new HostFileUpload(async (method, args, token) =>
+        {
+            // Every step names the session: its host is asked anew each time, and a session on a host reached for commands only is refused.
+            args["sessionManagerId"] = SessionManagerId;
+            var bridge = await _getBridge(token);
+            return await bridge.SendRequestAsync(method, args, token);
+        }).SendAsync(source, name, path, onSent, ct);
 
     /// <summary>
     /// Asks the host to describe the path. Uses <c>file.stat</c>, not <c>file.read</c>: reading is

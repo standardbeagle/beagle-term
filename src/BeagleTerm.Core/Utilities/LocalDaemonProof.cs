@@ -398,11 +398,7 @@ internal static class UnixStat
             }
             if (OperatingSystem.IsMacOS())
             {
-                var buf = new byte[256];
-                var rc = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
-                    ? (follow ? mac_stat(path, buf) : mac_lstat(path, buf))
-                    : (follow ? mac_stat64(path, buf) : mac_lstat64(path, buf));
-                if (rc != 0) return null;
+                if (Mac(path, follow) is not { } buf) return null;
                 return Make(BitConverter.ToUInt16(buf, 4), BitConverter.ToUInt32(buf, 16));
             }
         }
@@ -411,6 +407,19 @@ internal static class UnixStat
         }
         return null;
     }
+
+    private static byte[]? Mac(string path, bool follow)
+    {
+        var buf = new byte[256];
+        var rc = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+            ? (follow ? mac_stat(path, buf) : mac_lstat(path, buf))
+            : (follow ? mac_stat64(path, buf) : mac_lstat64(path, buf));
+        return rc == 0 ? buf : null;
+    }
+
+    /// <summary>macOS: the volume (<c>st_dev</c>) and the number on it (<c>st_ino</c>) of what is at this path, a link itself included.</summary>
+    public static (uint Volume, ulong Number)? MacFile(string path)
+        => OperatingSystem.IsMacOS() && Mac(path, follow: false) is { } buf ? (BitConverter.ToUInt32(buf, 0), BitConverter.ToUInt64(buf, 8)) : null;
 
     private static Info Make(int mode, uint uid)
     {

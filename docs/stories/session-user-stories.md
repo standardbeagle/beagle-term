@@ -725,9 +725,9 @@ State that must survive GUI restart:
 
 **Flow:**
 1. User drags file onto terminal or uses `/transfer` command
-2. Frontend sends `transfer:upload { path, data, sessionId }` or `transfer:download`
+2. Frontend sends `transfer:upload { localPath, remotePath?, sessionId }`, `transfer:uploadTree` for a folder, or `transfer:download`
 3. `TransferMessageHandler` routes through bridge
-4. For uploads: writes file to server filesystem
+4. For uploads: the host takes the file in slices and puts it in its place when it is whole; no size cap
 5. For downloads: reads from server, sends to GUI for local save
 6. Progress updates streamed via `transfer:progress`
 

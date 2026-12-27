@@ -220,7 +220,7 @@ export class ObjectRowActions {
     const smId = this.producingSessionManagerId();
     const eligibilityError = getDropEligibilityError(smId);
     if (eligibilityError) return void desktopStore.addSystemInfo('(file drop)', eligibilityError);
-    const result = validateDropFiles(event.dataTransfer, { enforceSizeLimit: false });
+    const result = validateDropFiles(event.dataTransfer);
     if (!result.ok) return void desktopStore.addSystemInfo('(file drop)', result.error);
     if (!targetDir) return void desktopStore.addSystemInfo('(file drop)', 'Could not tell which directory this listing shows');
     this.upload(result.files.map((f) => f.path), result.files.map((f) => f.name + (f.isDirectory ? '/' : '')), targetDir);
