@@ -1675,7 +1675,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
          // Is it stuck, and on what (the daemon's ActivityWhy), and the newest sign of life it is measured from.
          "why", "lastActivityAt",
          // What the user cleared or ignored of its wait (WaitAttention): without it a reload brings a cleared entry back.
-         "attention"];
+         "attention",
+         // A service's terminal: a client lists it with the services.
+         "service"];
 
     /// <summary>
     /// <c>process:messages {processId}</c> → <c>msg.waiting</c>: the messages that wait unread in a terminal's mailbox,

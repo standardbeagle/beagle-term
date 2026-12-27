@@ -88,6 +88,7 @@ line per question, `skipped` (the ids to ask again), `leftEmpty` (optional, left
 | `ended` | The user has heard enough: decide the rest yourself, then `interview_done` |
 | `revisit` | Ask `question` again in the next round, starting from `previous` |
 | `timeout` | The round is still up; call `interview_ask` with no questions to keep waiting |
+| `taken` | Another wait already has the answer: read it with `bctl surface archived <archiveId>` |
 | `dismissed` | The user closed the page; carry on in the terminal |
 
 Kinds: `choice` (one), `multi` (several), `text`, `confirm` (yes/no), `scale` (a slider: `min`,

@@ -105,6 +105,8 @@ export interface TerminalActivity {
   turnStartedAt?: number | null;
   /** The program's own one-line status. */
   status?: string | null;
+  /** A service's terminal: the Background line lists it (`MobileServices.svelte`). Absent for any other, and from an older daemon. */
+  service?: boolean;
   /** Messages its agent has not read, as its daemon counts them; 0 from a daemon too old to push the count. */
   unread?: number;
 }
@@ -340,6 +342,7 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
   }
 
   for (const a of input.activity) {
+    if (inBackground(a)) continue;
     const key = `term:${a.processId}`;
     if (a.state === 'needs-input') {
       if (!held.has(a.processId) && !open.some((p) => isWaitFor(p, a))) needs.push({ kind: 'terminal', key, section: 'needs', at: a.since, activity: a, stalled: false });
@@ -499,9 +502,14 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
     commandLine: str(p.commandLine) ?? prev?.commandLine ?? null,
     turnStartedAt: typeof p.turnStartedAt === 'number' && p.turnStartedAt > 0 ? p.turnStartedAt : state === 'working' ? prev?.turnStartedAt ?? null : null,
     status: str(p.status),
-    unread: unreadOf(p.mail) ?? 0
+    unread: unreadOf(p.mail) ?? 0,
+    // Absent: an older daemon, or a push that does not say; false takes it back.
+    ...((typeof p.service === 'boolean' ? p.service : prev?.service) ? { service: true } : {})
   };
 }
+
+/** A service that asks nothing of the user: one of the Background line's, never a row or a card of its own. */
+export const inBackground = (a: Pick<TerminalActivity, 'service' | 'state'>): boolean => !!a.service && a.state !== 'needs-input';
 
 function projectOf(v: unknown): { key: string; name: string; branch: string | null } | null {
   if (!v || typeof v !== 'object') return null;

@@ -470,7 +470,7 @@
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('agents') ?? false} disabled={busy !== null}
                         onchange={(e) => setOtherScope(h, w, d, 'agents', e.currentTarget)} data-testid="remote-other-start-agents" />
-                      Start agents: start or queue claude or agy in a project, through its host’s backlog, and change the order of what waits there
+                      Start agents: start or queue claude or agy in a project, through its host’s backlog, change the order of what waits there, and start, stop and restart add-ons and services
                     </label>
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('files') ?? false} disabled={busy !== null}
@@ -524,7 +524,7 @@
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('agents') ?? false} disabled={busy !== null}
                 onchange={(e) => setScope(d, 'agents', e.currentTarget)} data-testid="remote-start-agents" />
-              Start agents: start or queue claude or agy in a project, through its host’s backlog, and change the order of what waits there
+              Start agents: start or queue claude or agy in a project, through its host’s backlog, change the order of what waits there, and start, stop and restart add-ons and services
             </label>
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('files') ?? false} disabled={busy !== null}

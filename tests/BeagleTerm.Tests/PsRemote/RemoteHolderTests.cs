@@ -1,3 +1,4 @@
+using System.IO.Pipes;
 using System.Management.Automation;
 using System.Text;
 using BeagleTerm.Pty.Transport;
@@ -206,10 +207,23 @@ public sealed class RemoteHolderTests : IAsyncLifetime
         await Assert.ThrowsAnyAsync<Exception>(() => opening);
         await Task.Delay(TimeSpan.FromSeconds(2)); // longer than a holder without a terminal stays
         Assert.False(_running.IsCompleted);
+        // Before the start is let go: its terminal is ended, and the holder may leave at its next look, under a server that comes then.
+        await using var next = await ServerAsync();
         _target.Hold = null;
         answer.SetResult();
-        await using var next = await ServerAsync();
         await EventWaiters.WaitForConditionAsync(() => _target.Starts == 1, TestTimeouts.Hang);
+    }
+
+    /// <summary>The next one is started then; it was an error for whoever opened a terminal at that moment.</summary>
+    [Fact]
+    public async Task AHolderThatGoesAsAServerComes_IsNoHolder()
+    {
+        await using var leaving = new NamedPipeServerStream(_holder.Pipe, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        var finding = RemoteHolderLauncher.FindAsync(_holder.Pipe, CancellationToken.None);
+        await leaving.WaitForConnectionAsync().WaitAsync(TestTimeouts.Hang);
+        await leaving.DisposeAsync();
+        Assert.Null(await finding.WaitAsync(TestTimeouts.Hang));
     }
 
     [Fact]

@@ -30,6 +30,16 @@ const proj = (over: Partial<HostProject> = {}): HostProject => ({
 });
 const demo = { key: 'repo:/w/demo', name: 'demo' };
 
+describe('services', () => {
+  it('are no cards until one waits for the user', () => {
+    const cards = (over: Partial<TerminalActivity>) => buildTerminalGroups({ activity: [act({ service: true, ...over })], projects: [], now: NOW })
+      .flatMap((h) => h.projects.flatMap((p) => p.cards));
+    expect(cards({ state: 'working' })).toEqual([]);
+    expect(cards({ state: 'unknown' as TerminalActivity['state'] })).toEqual([]);
+    expect(cards({ state: 'needs-input' })).toHaveLength(1);
+  });
+});
+
 describe('terminal cards speak the shared activity vocabulary', () => {
   it('maps the daemon’s states onto needs-input / stalled / working / ready / disconnected', () => {
     expect(cardState(act({ state: 'needs-input' }), NOW)).toBe('needs-input');

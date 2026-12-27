@@ -28,6 +28,8 @@ There is no ring, motion or clock while they are well. The line opens the list: 
 when it last started, **Show** for its terminal, **Restart** and **Stop**, or **Start** for one you stopped. A service that an outside supervisor
 restarts has only **Show**, because that supervisor starts and stops it.
 
+A paired phone has the same line under its terminals. Start, Stop and Restart there need "Start agents" or "Full terminal".
+
 A service that keeps crashing, reports an error or waits for you is an entry under **Needs you** in the Inbox, like
 anything else that needs you.
 

@@ -59,6 +59,7 @@ func waitSurfaceEvents(c caller, params map[string]any) (*surfaceEvents, error) 
 		Events   []json.RawMessage `json:"events"`
 		NeedsAck bool              `json:"needsAck"`
 		Snoozed  string            `json:"snoozedUntil"`
+		Answered bool              `json:"answered"`
 	}
 	if json.Unmarshal(raw, &reply) != nil || !reply.NeedsAck {
 		return got, nil
@@ -78,6 +79,9 @@ func waitSurfaceEvents(c caller, params map[string]any) (*surfaceEvents, error) 
 	out := map[string]any{"events": reply.Events}
 	if reply.Snoozed != "" {
 		out["snoozedUntil"] = reply.Snoozed
+	}
+	if reply.Answered {
+		out["answered"] = true
 	}
 	got.raw, err = json.Marshal(out)
 	return got, err

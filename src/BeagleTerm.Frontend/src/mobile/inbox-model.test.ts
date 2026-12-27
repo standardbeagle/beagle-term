@@ -281,8 +281,16 @@ describe('postNeedsYou / postIsDone', () => {
 });
 
 describe('parseActivity', () => {
+  const row = (over: Record<string, unknown>) => ({ processId: 'p', state: 'idle', ...over });
+
+  it('reads whether it is a service, and lets the daemon take that back', () => {
+    const service = parseActivity(row({ service: true }), 5000)!;
+    expect(service.service).toBe(true);
+    expect(parseActivity(row({}), 6000, service)!.service).toBe(true);
+    expect(parseActivity(row({ service: false }), 6000, service)!.service).toBeUndefined();
+  });
+
   it('takes when a state began from the daemon, and keeps it when a later word does not know', () => {
-    const row = (over: Record<string, unknown>) => ({ processId: 'p', state: 'idle', ...over });
     const first = parseActivity(row({ stateSince: 100 }), 5000)!;
     expect([first.since, first.stateSince]).toEqual([100, 100]);
     const lost = parseActivity(row({ stateSince: null }), 6000, first)!;

@@ -74,27 +74,19 @@
    * another interview, and then this component's props (and what is derived from them) are that one's.
    */
   async function send(actionId: string, values: Record<string, unknown>): Promise<void> {
-    const sent = session;
-    if (!sent || sent.sending) return;
-    const sentKey = key;
+    const ticket = interviewState.beginSend(key);
+    if (!ticket) return;
+    const sent = ticket.session;
     const round = data.round;
     const title = data.title || 'Questions';
     const questions = data.questions;
     // As the user saw it: the agent may replace it while a drawing is still going up.
     const asked = surface;
-    const askedAbout = about;
-    const { roundIdentity, content } = sent;
     const press = act;
-    /**
-     * A refusal is kept on its own interview. One that comes after the agent moved on says what it was about, no more:
-     * it may be about any of the buttons, and when the host stayed silent nobody knows whether the answer arrived.
-     */
     function refuse(text: string) {
-      sent!.refused = { about: sent!.about, text: askedAbout === sent!.about ? text : `About the step before this one: ${text}` };
+      ticket!.refused(text);
       if (destroyed) void sayLater(title, text);
     }
-    sent.sending = true;
-    sent.refused = null;
     try {
       // A sketch's drawing and recording go up first, as `upload` actions; the answer then names them.
       const answers = values.answers as Record<string, Record<string, unknown>> | undefined;
@@ -108,12 +100,9 @@
       }
       const refusal = await press(asked, actionId, { round, sid: pressId(), ...values });
       if (refusal) return refuse(refusal);
-      // Sent is this interview at this round, and only while it still is what was answered.
-      if (interviewState.get(sentKey) === sent && sent.round === round && sent.roundIdentity === roundIdentity && sent.content === content)
-        sent.sentRound = round;
+      ticket.accepted();
     } finally {
-      sent.sending = false;
-      sent.uploading = false;
+      ticket.over();
     }
   }
 
