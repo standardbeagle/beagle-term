@@ -417,8 +417,10 @@ Host beagle-test-ssh-away
   UserKnownHostsFile $config_known_hosts
 
 # Reached only through another host: the name is the container's on the fixtures' own network. The jump names an address, not an
-# alias: the SSH library reads the config for the address, so an alias's own IdentityFile is not used for the jump.
-Host localhost
+# alias: the SSH library reads the config for the address, so an alias's own IdentityFile is not used for the jump. 127.1 is
+# 127.0.0.1 written so that this block matches the jump and no other fixture. Not localhost: Windows tries ::1 first, and with WSL's
+# mirrored network a port that WSL listens on never answers there.
+Host 127.1
   IdentityFile $rsa_key
   StrictHostKeyChecking no
   UserKnownHostsFile $config_known_hosts
@@ -428,7 +430,7 @@ Host beagle-test-ssh-behind
   HostName beagleterm-ssh-multiauth
   Port 22
   User testuser
-  ProxyJump testuser@localhost:2232
+  ProxyJump testuser@127.1:2232
   IdentityFile $rsa_key
   StrictHostKeyChecking no
   UserKnownHostsFile $config_known_hosts
