@@ -13,6 +13,8 @@ export interface RestorePoint {
   sameFiles: boolean;
   /** Commits that would leave the branch by going back, or null when the host could not tell. */
   leaving: number | null;
+  /** The other branches of the same Apply that go back along, each with the commit it is on now. */
+  with: { name: string; from: string }[];
   /** git cannot read the commit. */
   broken: boolean;
 }
@@ -38,6 +40,7 @@ export function parseRestorePoints(reply: unknown): RestorePoints | null {
       subject: text(p.subject) ?? '', made: text(p.made),
       onlyHere: typeof p.onlyHere === 'number' ? p.onlyHere : null, sameFiles: p.sameFiles === true,
       leaving: typeof p.leaving === 'number' ? p.leaving : null, broken: p.broken === true,
+      with: (Array.isArray(p.with) ? p.with : []).filter((b) => text(b?.name) && text(b.from)).map((b) => ({ name: b.name as string, from: b.from as string })),
     }));
   return {
     branch: text(r.branch), head: text(r.head), canGoBack: r.canGoBack === true, inProgress: r.inProgress === true,
@@ -58,10 +61,11 @@ export function goBackBlocked(list: RestorePoints, point: RestorePoint): string 
 /** What to confirm before going back. */
 export function goBackHint(point: RestorePoint): string {
   const files = point.sameFiles ? '' : ' git changes the files on disk to that version. If your own uncommitted work is in the way, git stops before it changes anything.';
+  const along = point.with.length ? ` ${point.with.map((b) => b.name).join(', ')} ${point.with.length === 1 ? 'goes' : 'go'} back too.` : '';
   // It can be ahead of the branch, after an earlier way back.
-  if (point.leaving === 0) return `No commit leaves ${point.branch}. A new restore point keeps where it is now.${files}`;
+  if (point.leaving === 0) return `No commit leaves ${point.branch}. A new restore point keeps where it is now.${along}${files}`;
   const leaving = point.leaving === null ? 'The commits it has now' : count(point.leaving, 'commit');
-  return `${leaving} will leave ${point.branch}. A new restore point keeps ${point.leaving === 1 ? 'it' : 'them'}.${files}`;
+  return `${leaving} will leave ${point.branch}. A new restore point keeps ${point.leaving === 1 ? 'it' : 'them'}.${along}${files}`;
 }
 
 export function goBackRefusalText(refusal: string): string {

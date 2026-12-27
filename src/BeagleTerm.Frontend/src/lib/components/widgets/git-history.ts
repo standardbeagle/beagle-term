@@ -33,6 +33,23 @@ export interface Unfinished {
   branch: string; restorePoint: string; fileCount: number; files: string[];
   /** What to call the stash that puts everything aside, and its commit while it is there. */
   stashName: string; stash: string | null;
+  /** Cut off between the branches of a stack: those left behind when this one moved, else those that moved alone. */
+  stack: string[];
+  branchMoved: boolean;
+}
+
+/** Another branch on a commit that changes, and what becomes of it when it moves along. */
+export interface StackBranch {
+  name: string;
+  from: string;
+  /** The commit whose new version it goes to; null when nothing is left of its commits. */
+  at: string | null;
+  /** Open in another worktree: it stays. */
+  elsewhere: boolean;
+  /** Moves unless the user chooses otherwise. */
+  moves: boolean;
+  gains: number;
+  loses: number;
 }
 
 /** A plan somebody else made for this branch, as it was worked out then. */
@@ -81,6 +98,8 @@ export interface HistoryPreview {
   canRemember: boolean;
   remembered: string | null;
   unfinished: Unfinished | null;
+  /** The other branches on commits that change; null while a conflict leaves it open, or from an older host. */
+  stack: StackBranch[] | null;
   onto: string | null;
   newOnBase: number;
   commitCount: number;
@@ -118,7 +137,8 @@ const answers = (v: unknown): Answer[] => records(v).map(extractAnswer).filter((
 function extractUnfinished(value: unknown): Unfinished | null {
   const [u] = records([value]);
   if (!u || !str(u.branch)) return null;
-  return { branch: str(u.branch), restorePoint: str(u.restorePoint), fileCount: num(u.fileCount), files: strings(u.files), stashName: str(u.stashName), stash: str(u.stash) || null };
+  return { branch: str(u.branch), restorePoint: str(u.restorePoint), fileCount: num(u.fileCount), files: strings(u.files), stashName: str(u.stashName), stash: str(u.stash) || null,
+    stack: strings(u.stack), branchMoved: u.branchMoved === true };
 }
 
 function extractProposal(value: unknown): Proposal | null {
@@ -168,6 +188,10 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
     canRemember: data.canRemember === true,
     remembered: str(data.remembered) || null,
     unfinished: extractUnfinished(data.unfinished),
+    stack: Array.isArray(data.stack) ? records(data.stack).filter((b) => str(b.name) && str(b.from)).map((b) => ({
+      name: str(b.name), from: str(b.from), at: str(b.at) || null, elsewhere: b.elsewhere === true, moves: b.moves === true,
+      gains: num(b.gains), loses: num(b.loses),
+    })) : null,
     onto: str(data.onto) || null,
     newOnBase: num(data.newOnBase),
     commitCount: num(data.commitCount),
@@ -293,7 +317,8 @@ export function barCells(p: HistoryPreview): Cell[] {
   const open = p.changedFiles + p.untrackedFiles;
   if (open) cells.push({ id: 'uncommitted', label: 'Not committed', value: count(open, 'file'), tone: 'plain' });
   const others = [...new Set(p.rows.filter((r) => r.outcome !== 'same').flatMap((r) => r.branches))];
-  if (others.length) cells.push({ id: 'branches', label: 'Also on these commits', value: others.join(', '), tone: 'plain' });
+  // With a draft they are listed beside Apply, each with what becomes of it.
+  if (others.length && (p.stack === null || !p.draft)) cells.push({ id: 'branches', label: 'Also on these commits', value: others.join(', '), tone: 'plain' });
   const pushed = p.rows.filter((r) => r.onRemote && r.outcome !== 'same').length;
   if (pushed) cells.push({ id: 'pushed', label: 'Already pushed', value: `${count(pushed, 'commit')}: would need a force push`, tone: 'warn' });
   return cells;

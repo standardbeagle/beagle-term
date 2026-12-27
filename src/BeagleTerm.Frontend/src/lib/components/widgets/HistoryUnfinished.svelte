@@ -8,6 +8,18 @@
 </script>
 
 <div class="unfinished" role="status">
+  {#if unfinished.stack.length}
+    <p><strong>git was stopped while it moved the branches of a stack.</strong></p>
+    <p>
+      {#if unfinished.branchMoved}
+        {unfinished.branch} has its new commits, but {unfinished.stack.join(', ')} did not move along and still
+        {unfinished.stack.length === 1 ? 'has its' : 'have their'} earlier ones.
+      {:else}
+        {unfinished.branch} still has its earlier commits, but {unfinished.stack.join(', ')} moved to the new ones.
+      {/if}
+      The restore points in the git status panel keep where each branch was. This note goes when that is put right, or after a day.
+    </p>
+  {:else}
   <p><strong>git was stopped while it changed files on disk.</strong></p>
   {#if unfinished.fileCount > 0}
     <p>
@@ -42,6 +54,7 @@
       <li><code>git restore --overlay --source='{stash}^3' -- FILE</code> for a file that was new to git. If one of the two does not find a file, try the other.</li>
     </ul>
     <p>When you have everything back, drop that stash in the Stash tab of the git status panel. This note goes when the preview is worked out again after that.</p>
+  {/if}
   {/if}
 </div>
 

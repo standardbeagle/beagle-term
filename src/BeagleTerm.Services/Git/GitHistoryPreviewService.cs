@@ -94,6 +94,8 @@ public sealed record HistoryPreview
     /// <summary>This host can apply a result (<see cref="GitHistoryApplyService"/>).</summary>
     public bool CanApply { get; init; }
     public HistoryUnfinished? Unfinished { get; init; }
+    /// <summary>The other branches on commits that change; null while a conflict leaves that open.</summary>
+    public IReadOnlyList<HistoryStackBranch>? Stack { get; init; }
     /// <summary>The copy on a remote, for as long as the draft has no edits: a push takes the branch as it is.</summary>
     public HistoryRemoteCopy? RemoteCopy { get; init; }
 }
@@ -198,7 +200,9 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
 
         var commits = await Commits(cwd, range, ct).ConfigureAwait(false);
         if (commits.Count != preview.CommitCount) return preview with { Refusal = HistoryPreviewRefusal.Failed };
-        var branches = await BranchesByCommit(cwd, branch, ct).ConfigureAwait(false);
+        var all = await OtherBranches(cwd, branch, ct).ConfigureAwait(false);
+        var branches = all.GroupBy(b => b.Hash, b => b.Name, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)[.. g], StringComparer.Ordinal);
         var unpushed = (await Git(cwd, ct, "rev-list", range, "--not", "--remotes").ConfigureAwait(false))
             .Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
 
@@ -224,9 +228,9 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         };
         var edited = !plan.ChangesNothing(hashes);
         if (mergeBase == ontoHash && !edited)
-            return preview with { Rows = [.. commits.Select(c => Row(c, HistoryRowOutcome.Same))], Files = [] };
+            return preview with { Rows = [.. commits.Select(c => Row(c, HistoryRowOutcome.Same))], Files = [], Stack = [] };
 
-        return await Replay(cwd, preview, commits, plan, edited, toReplay, Row, version, then, remembered, ct)
+        return await Replay(cwd, preview, commits, plan, edited, toReplay, all, Row, version, then, remembered, ct)
             .ConfigureAwait(false);
     }
 
@@ -247,6 +251,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
 
     private async Task<HistoryPreview> Replay(
         string cwd, HistoryPreview preview, List<Commit> commits, HistoryPlan plan, bool edited, HashSet<string> toReplay,
+        List<HistoryBranchAt> branches,
         Func<Commit, string, IReadOnlyList<string>?, HistoryPreviewRow> row, Version git,
         Func<HistoryPreview, HistoryResult, Task>? then, HistoryRemembered? remembered, CancellationToken ct)
     {
@@ -402,6 +407,8 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             var parts = diff.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
             var files = parts.Chunk(2).Where(p => p.Length == 2).Select(p => new HistoryPreviewFile(p[0], p[1])).ToList();
             var done = Done() with { FileCount = files.Count, Files = [.. files.Take(MaxFiles)] };
+            // Behind a conflict that changes nothing in the end, the commits are not known yet.
+            if (!asked) done = done with { Stack = HistoryStack.Place([.. commits.Select(c => c.Hash)], kept, [.. made.Select(m => m.From)], branches) };
             if (then is not null && !asked)
                 await then(done, new HistoryResult(
                     folder.FullName, kept == 0 ? preview.OntoHash! : commits[kept - 1].Hash, made)).ConfigureAwait(false);
@@ -591,14 +598,15 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
     internal static string Subject(string message) => string.Join(' ', message.Split('\n')
         .Select(l => l.TrimEnd()).SkipWhile(l => l.Length == 0).TakeWhile(l => l.Length > 0));
 
-    private async Task<Dictionary<string, IReadOnlyList<string>>> BranchesByCommit(string cwd, string? current, CancellationToken ct)
+    internal async Task<List<HistoryBranchAt>> OtherBranches(string cwd, string? current, CancellationToken ct)
     {
-        var refs = await Git(cwd, ct, "for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads").ConfigureAwait(false);
-        return refs.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            .Select(l => l.Split(' ', 2))
-            .Where(p => p.Length == 2 && p[1] != current)
-            .GroupBy(p => p[0], p => p[1], StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)[.. g], StringComparer.Ordinal);
+        var refs = await Git(cwd, ct, "for-each-ref",
+            $"--format=%(objectname){FieldSep}%(refname:lstrip=2){FieldSep}%(symref){FieldSep}%(worktreepath)", "refs/heads").ConfigureAwait(false);
+        return [.. refs.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Split(FieldSep))
+            // One that only points to another branch goes where that one goes.
+            .Where(p => p.Length >= 4 && p[1] != current && p[2].Length == 0)
+            .Select(p => new HistoryBranchAt(p[1], p[0], p[3].TrimEnd('\r').Length > 0))];
     }
 
     private async Task<(int Changed, int Untracked)> Uncommitted(string cwd, CancellationToken ct)
