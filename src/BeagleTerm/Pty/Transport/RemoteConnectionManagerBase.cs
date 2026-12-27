@@ -977,9 +977,15 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
 
     /// <inheritdoc cref="ISessionBridgeManager.OpenedByUser"/>
     public bool OpenedByUser(string connectionKey, IReadOnlyCollection<string> seenDisconnects)
-        => _userDetached.TryGetValue(connectionKey, out var held) && seenDisconnects.Contains(held)
+    {
+        HostOpened?.Invoke(connectionKey);
+        return _userDetached.TryGetValue(connectionKey, out var held) && seenDisconnects.Contains(held)
            // By value: a disconnect pressed since the read holds under another id, and stays.
            && _userDetached.TryRemove(new KeyValuePair<string, string>(connectionKey, held));
+    }
+
+    /// <inheritdoc cref="ISessionBridgeManager.HostOpened"/>
+    public Action<string>? HostOpened { get; set; }
 
     /// <inheritdoc cref="ISessionBridgeManager.ConnectAgain"/>
     public bool ConnectAgain(string connectionKey)

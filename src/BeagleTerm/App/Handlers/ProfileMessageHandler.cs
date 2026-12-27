@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.App.RemoteAccess;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Store;
 
@@ -23,15 +24,19 @@ internal sealed class ProfileMessageHandler : IMessageHandler
     private readonly MessageSender _sender;
     private readonly ConnectionProfileService _profileService;
     private readonly SessionStore _store;
+    private readonly RememberedHosts? _remembered;
 
+    /// <param name="remembered">What the web host is told of hosts with desktops of their own; null where it is not kept (the web host itself).</param>
     public ProfileMessageHandler(
         MessageSender sender,
         ConnectionProfileService profileService,
-        SessionStore store)
+        SessionStore store,
+        RememberedHosts? remembered = null)
     {
         _sender = sender;
         _profileService = profileService;
         _store = store;
+        _remembered = remembered;
     }
 
     // Profiles and connection history are sessions.db I/O: off the read thread, in arrival order (SerialChain).
@@ -226,6 +231,7 @@ internal sealed class ProfileMessageHandler : IMessageHandler
 
         try
         {
+            var before = _profileService.Get(id);
             var deleted = _profileService.Delete(id);
             if (!deleted)
             {
@@ -233,6 +239,7 @@ internal sealed class ProfileMessageHandler : IMessageHandler
                 return;
             }
 
+            ForgetWithoutProfile(before is null ? [] : [before], _profileService.GetAll());
             _sender.ReplyAs("profile:deleted", ids, new Dictionary<string, object?> { ["id"] = id });
         }
         catch (InvalidOperationException ex)
@@ -247,13 +254,22 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         }
     }
 
+    /// <summary>The profile is already gone, so a failure here is logged and does not report the delete as failed.</summary>
+    private void ForgetWithoutProfile(IReadOnlyList<ConnectionProfile> before, IReadOnlyList<ConnectionProfile> after)
+    {
+        try { _remembered?.ForgetWithoutProfile(before, after); }
+        catch (Exception ex) { DiagnosticLog.Log($"[ProfileMessageHandler] forgetting a deleted profile's host failed: {ex}"); }
+    }
+
     private void HandleProfileImportSsh(JsonElement payload)
     {
         var ids = RequestIds.From(payload);
         try
         {
+            var before = _profileService.GetAll();
             _profileService.SyncSshConfigProfiles();
             var profiles = _profileService.GetAll();
+            ForgetWithoutProfile(before, profiles);
             _sender.ReplyAs("profile:list:result", ids, ProfileWire.ListFields(profiles));
         }
         catch (Exception ex)
@@ -335,6 +351,7 @@ internal sealed class ProfileMessageHandler : IMessageHandler
                 SourceUri = sourceUri,
                 UsedAt = DateTime.UtcNow,
             });
+            _remembered?.Opened(profile);
 
             var reply = new Dictionary<string, object?>
             {
@@ -447,6 +464,7 @@ internal sealed class ProfileMessageHandler : IMessageHandler
                 SourceUri = uri,
                 UsedAt = DateTime.UtcNow,
             });
+            if (config.ConnectionKey is { } key) _remembered?.Opened(key);
             _sender.ReplyAs("history:added", ids, new Dictionary<string, object?> { ["success"] = true });
         }
         catch (Exception ex)
@@ -461,7 +479,8 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         var ids = RequestIds.From(payload);
         try
         {
-            _store.ClearHistory();
+            if (_remembered is { } remembered) remembered.ClearWithHistory();
+            else _store.ClearHistory();
             _sender.ReplyAs("history:cleared", ids, new Dictionary<string, object?> { ["success"] = true });
         }
         catch (Exception ex)

@@ -120,6 +120,144 @@ public sealed class RemoteHostWatchTests
         Assert.Equal((1, 1, 1), (found.FromDesktops, found.FromRecent, found.FromProfiles));
     }
 
+    [Fact]
+    public void SavedHosts_NameAHostWhoseDesktopsLiveOnIt_OnceItLeftRecent()
+    {
+        using var store = TempStore.Create();
+        store.AddHistoryEntry(new ConnectionHistoryEntry { SourceKind = "workspace", SourceUri = "workspace://me@box", UsedAt = DateTime.UnixEpoch });
+        for (var i = 1; i <= 50; i++)
+            store.AddHistoryEntry(new ConnectionHistoryEntry { SourceKind = "workspace", SourceUri = "workspace://me@busy", UsedAt = DateTime.UnixEpoch.AddDays(i) });
+
+        // Nothing else names it: this is what the web host saw before the window remembered such hosts.
+        Assert.DoesNotContain(Box.ConnectionKey, Keys(store, remembered: false));
+
+        new RememberedHosts(store).Listed(Box, hasDesktops: true);
+
+        Assert.Contains(Box.ConnectionKey, Keys(store));
+        Assert.Equal(1, Candidates(store).FromRemembered);
+    }
+
+    /// <summary>The web host's list, read from the store as MessageRouter reads it, with no desktop on this computer.</summary>
+    private static HostCandidates Candidates(SessionStore store, bool remembered = true) =>
+        RemoteHostWatch.SavedHosts([], store.GetRecentHistory(50).Select(h => h.SourceUri), store.GetAllConnectionProfiles(),
+            remembered: remembered ? new RememberedHosts(store).Uris() : null);
+
+    private static List<string?> Keys(SessionStore store, bool remembered = true) =>
+        Candidates(store, remembered).Hosts.Select(h => h.ConnectionKey).ToList();
+
+    private static Func<string, string, Task> ProfileMessages(SessionStore store)
+    {
+        var handlers = new Dictionary<string, Func<JsonElement, Task>>();
+        new ProfileMessageHandler(new MessageSender(new CreateSessionDispatchTests.RecordingTransport(), new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+            new ConnectionProfileService(store), store, new RememberedHosts(store)).Register((type, h) => handlers[type] = h);
+        return (type, payload) => handlers[type](JsonDocument.Parse(payload).RootElement.Clone());
+    }
+
+    [Fact]
+    public async Task AHostClearedFromRecent_StaysAway_UntilTheUserConnectsAgain()
+    {
+        using var store = TempStore.Create();
+        var send = ProfileMessages(store);
+        var hosts = new RememberedHosts(store);
+        store.AddHistoryEntry(new ConnectionHistoryEntry { SourceKind = "workspace", SourceUri = "workspace://me@unlisted", UsedAt = DateTime.UnixEpoch });
+        hosts.Listed(Box, hasDesktops: true);
+
+        await send("history:clear", "{}");
+        Assert.Empty(Keys(store));
+
+        // The window is still connected to both, and lists them again: now, and in its next run.
+        hosts.Listed(Box, hasDesktops: true);
+        new RememberedHosts(store).Listed(Box, hasDesktops: true);
+        hosts.Listed(TransportConfig.Parse("workspace://me@unlisted")!, hasDesktops: true);
+        Assert.Empty(Keys(store));
+
+        await send("history:add", """{ "sourceUri": "workspace://me@box" }""");
+        hosts.Listed(Box, hasDesktops: true);
+        Assert.Equal(["workspace://me@box"], hosts.Uris());
+    }
+
+    [Fact]
+    public async Task AHostWhoseLastProfileIsDeleted_StaysAway()
+    {
+        using var store = TempStore.Create();
+        var send = ProfileMessages(store);
+        var hosts = new RememberedHosts(store);
+        foreach (var id in new[] { "one", "two" })
+            store.UpsertConnectionProfile(new ConnectionProfile { Id = id, Name = id, TransportKind = "ssh", Hostname = "box", Username = "me" });
+        hosts.Listed(Box, hasDesktops: true);
+
+        await send("profile:delete", """{ "id": "one" }""");
+        Assert.Single(hosts.Uris()); // the other profile still names it
+
+        await send("profile:delete", """{ "id": "two" }""");
+        hosts.Listed(Box, hasDesktops: true);
+        Assert.Empty(Keys(store));
+    }
+
+    [Fact]
+    public void AnEmptyListing_DropsAHost_WhichComesBackWithItsNextDesktop()
+    {
+        using var store = TempStore.Create();
+        var hosts = new RememberedHosts(store);
+        hosts.Listed(Box, hasDesktops: false);
+        Assert.Null(store.GetUiPreference(RememberedHosts.PreferenceKey));
+
+        hosts.Listed(Box, hasDesktops: true);
+        hosts.Listed(Box, hasDesktops: false);
+        Assert.Empty(Keys(store));
+
+        hosts.Listed(Box, hasDesktops: true);
+        Assert.Single(Keys(store));
+    }
+
+    [Fact]
+    public async Task TheWindowTellsOfAHostThatAnswered_NeverOfOneThatFailed_NorOfThisComputer()
+    {
+        var told = new List<(string, bool)>();
+        var answer = """{"desktops":[]}""";
+        var backend = new DaemonDesktopBackend((host, _) => answer.Length == 0
+            ? throw new IOException("no route") : Task.FromResult<ISessionBridge>(new ListingBridge(answer)))
+        { HostListed = (host, any) => told.Add((host, any)) };
+
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@box");
+        answer = """{"desktops":[{"id":"d","name":"d","sortOrder":0,"isActive":false,"createdAt":"2026-10-23T00:00:00Z","processes":[]}]}""";
+        await backend.GetLayoutAsync("workspace://me@box");
+        answer = "{}"; // an answer that names no list is not "it has none"
+        await backend.GetLayoutAsync("workspace://me@box");
+        answer = "";
+        await Assert.ThrowsAsync<DesktopHostException>(() => backend.GetLayoutAsync("workspace://me@box"));
+
+        Assert.Equal([("workspace://me@box", false), ("workspace://me@box", true)], told);
+    }
+
+    private sealed class ListingBridge(string answer) : ISessionBridge
+    {
+        public string Host => "fake";
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
+        public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default) =>
+            Task.FromResult(new JsonRpcResponse(1, JsonDocument.Parse(answer).RootElement.Clone(), null));
+        public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default) => Task.CompletedTask;
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public void RememberedHosts_ComeLast_WithinTheSameBound()
+    {
+        using var store = TempStore.Create();
+        var hosts = new RememberedHosts(store);
+        for (var i = 0; i < RememberedHosts.MaxRemembered + 5; i++)
+            hosts.Listed(TransportConfig.Parse($"workspace://me@kept{i}")!, hasDesktops: true);
+        Assert.Equal(RememberedHosts.MaxRemembered, hosts.Uris().Count);
+
+        var found = RemoteHostWatch.SavedHosts(["workspace://me@tab"], [], [], remembered: hosts.Uris());
+
+        Assert.Equal(RemoteHostWatch.MaxHosts, found.Hosts.Count);
+        Assert.Equal(TransportConfig.Parse("workspace://me@tab")!.ConnectionKey, found.Hosts[0].ConnectionKey);
+        Assert.Equal(RemoteHostWatch.MaxHosts - 1, found.FromRemembered);
+    }
+
     private static DesktopSnapshot Desktop(string id, int order, bool detached, params ProcessSnapshot[] processes) =>
         new(id, id, order, false, null, DateTime.UnixEpoch, processes, DetachedAt: detached ? DateTime.UnixEpoch : null);
 

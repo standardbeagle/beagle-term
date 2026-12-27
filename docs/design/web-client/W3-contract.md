@@ -362,8 +362,8 @@ connects no session manager for it, and another window's connects happen in that
 #### 3.3.1 Remote hosts (view-only, attach-only)
 
 The web host also shows the user's **WSL and SSH hosts** — the ones the computer already uses — without ever
-changing one. `RemoteHostWatch` (`src/BeagleTerm/App/RemoteAccess/`) reads them from recent connections and
-saved connection profiles (one per connection key, most recent first, at most 16; this computer and transports
+changing one. `RemoteHostWatch` (`src/BeagleTerm/App/RemoteAccess/`) reads them from the four
+sources under "Which hosts" (one per connection key, in that order, at most 16; this computer and transports
 with no session server are skipped) and re-reads the list every 5 minutes.
 
 **Attach, never set up.** Before its router exists, the web host restricts its process's remote bridge managers to
@@ -386,7 +386,12 @@ request that names no host still goes to this computer.
 
 **Which hosts.** The ones the desktop window shows: first the hosts this computer's desktops run work on (the
 local daemon's `desktop.list` — each process's and attachment's recorded source URI, the record the window keys
-its host rows by), then recent connections and saved profiles from the GUI's store. `scan.state` is `pending`
+its host rows by), then recent connections and saved profiles from the GUI's store, then the hosts with desktops of
+their own that the window remembers there (`RememberedHosts`). The desktop window alone writes that last list: a host
+that answers a listing with desktops is on it, one that answers with none is dropped, and one that could not be asked
+stays as it was. Clearing Recent empties it, and deleting a host's last profile (an SSH-config import that drops the
+profile too) removes that host from it; one still under Recent is watched from there until it leaves Recent. A removed host is not written back while the window is still connected to it, only after
+the user connects to it or opens something on it again ([states](../../states/remembered-host.md)). `scan.state` is `pending`
 (not read yet), `done` or `failed` (could not be read at all); `scan.candidates` is how many hosts it named and
 `scan.unread` names a source that could not be read (`desktops`). So an empty `hosts` with `done` and
 `candidates: 0` means the user has no remote hosts, and never "not looked yet". `hosts:changed` carries the same
