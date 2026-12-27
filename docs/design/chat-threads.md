@@ -142,7 +142,7 @@ So every way a move can stop puts the message back where it was: a crash, a fold
 ### 4.1 Started by hand, as built
 
 - **Asking.** Alt+Enter, or "New thread" on a waiting message, sends the queue op `thread`. The other ops are `threadUndo`, `threadBack` ("Stop and send here") and `threadHide`. `/acp` chats refuse them.
-- **Folder.** `<repo>-thread-<id>` beside the project, on the branch `thread/<id>`, made as the backlog makes its own. The agent starts at the same place in it as the chat has in the project. Every request gets a new folder. A folder nobody used is removed if nothing in it would be lost.
+- **Folder.** `.worktrees/<repo>-thread-<id>` beside the project, on the branch `thread/<id>`, made as the backlog makes its own. The agent starts at the same place in it as the chat has in the project. Every request gets a new folder. A folder nobody used is removed if nothing in it would be lost.
 - **Not a git project.** Refused with a plain message for now; the wait in §3.6 comes with step 4.
 - **Starting.** The window that asked sends an ordinary `process.spawn` with `threadOf` and `threadItem`. The daemon picks the folder and builds the command line from the chat's own flags, at the model and permission level the chat has now, plus the note of §3.4. Two windows cannot both start it: the second gets `thread-gone`. If no window starts it within 2 minutes, the message goes back and the queue says why.
 - **Lists.** The chat keeps its threads in a small file (transcript kind `threads`). They ride on the queue the window already gets. The list is what the user sees; it never decides a send.

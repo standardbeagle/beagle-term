@@ -55,10 +55,14 @@ param(
     # (scripts/push-windows-commit.sh). Anything else installed by the time of the swap, and nothing is replaced: a
     # push's lock ends with the push, while the install it started here can go on and finish later.
     [string]$ExpectInstalled,
-    # The commit the caller put into -Source. A push replaces the package folder under its own lock, which an install
-    # that outlived its push does not have: a package that names another commit, or none, by the time it is staged was
-    # being replaced meanwhile, and what was staged may be a mix of two builds.
+    # The mark the caller wrote into -Source (its `push-mark` file), different for every push. A push replaces the
+    # package folder under its own lock, which an install that outlived its push does not have: a package with another
+    # mark, or none, by the time it is staged was being replaced meanwhile, and what was staged may be a mix of two
+    # builds. Not the commit: two builds with uncommitted changes can name the same one.
     [string]$ExpectSource,
+    # Installer tests only: a script run once the package is staged and before the staged copy is checked, so a test can
+    # replace the package at the point where the next push would.
+    [string]$AfterStageHook,
     # How long another install of the same directory is waited for.
     [int]$InstallLockWaitSec = 300
 )
@@ -418,6 +422,13 @@ function Get-BuildCommit([string]$Dir) {
     if ($line -cmatch '^[0-9a-f]{40}$') { $line } else { 'unreadable' }
 }
 
+# The mark of the push that filled a directory (-ExpectSource), or `none`.
+function Get-PushMark([string]$Dir) {
+    $file = Join-Path $Dir 'push-mark'
+    if (-not (Test-Path -LiteralPath $file)) { return 'none' }
+    "$(Get-Content -LiteralPath $file -TotalCount 1)"
+}
+
 Enter-InstallLock
 
 # An earlier run killed between its two renames leaves no install and a complete .old: put it back
@@ -447,6 +458,7 @@ try {
     }
     if (-not $linked) { Copy-Item -Path (Join-Path $Source '*') -Destination $stageDir -Recurse -Force }
     Get-ChildItem -Path $stageDir -Filter '*.pdb' -Recurse | Remove-Item -Force -ErrorAction SilentlyContinue
+    if ($AfterStageHook) { & $AfterStageHook }
 
     # A copy that returned without throwing is not proof it is complete: compare every source file
     # (pdbs excepted - stripped above) to what landed.
@@ -464,11 +476,17 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "the staged package failed verification (verify-package.ps1 exit $LASTEXITCODE)" }
     }
 
-    # Last: push-windows.sh takes the commit file away before it changes the folder and puts it back at the end.
+    # Last: push-windows.sh takes the mark away before it changes the folder and writes its own at the end. The staged
+    # mark says which push the copy began with, the source's that no other push has touched the folder since.
     if ($ExpectSource) {
-        $sourceNow = Get-BuildCommit $Source
-        if ($sourceNow -cne $ExpectSource) { throw "the package was replaced while it was staged: $sourceNow, where $ExpectSource was" }
+        foreach ($dir in $stageDir, $Source) {
+            $mark = Get-PushMark $dir
+            if ($mark -cne $ExpectSource) { throw "the package was replaced while it was staged: push mark $mark in $dir, where $ExpectSource was" }
+        }
     }
+    # It describes the folder it was pushed to, not the installed app. The source keeps its own for a retry.
+    $stagedMark = Join-Path $stageDir 'push-mark'
+    if (Test-Path -LiteralPath $stagedMark) { Remove-Item -LiteralPath $stagedMark -Force }
 }
 catch {
     Remove-Quietly $stageDir

@@ -47,7 +47,7 @@ cp "$here/../push-windows.sh" "$here/../push-windows-lock.sh" "$here/../push-win
     "$here/../deploy-steps.sh" "$here/../deploy-cache.sh" "$repo/scripts/"
 : > "$repo/publish/win-x64/BeagleTerm.exe"
 
-export LOG="$work/log" FAKE_HOME="$work/home" FAKE_PROFILE="$work/profile"
+export LOG="$work/log" MARKS="$work/marks" FAKE_HOME="$work/home" FAKE_PROFILE="$work/profile"
 app="$FAKE_PROFILE/.local/opt/beagle-term"
 cat > "$work/bin/ssh" <<'FAKE'
 #!/usr/bin/env bash
@@ -60,8 +60,10 @@ case "$cmd" in
         echo install >> "$LOG"
         case "$cmd" in *"-ExpectInstalled $(cut -d" " -f1 "$FAKE_PROFILE/.local/opt/beagle-term/build-commit" 2>/dev/null || echo "${FAKE_EXPECT:-none}")"*) ;;
             *) echo "the install was told something else: ${cmd##*-ExpectInstalled }"; exit 1 ;; esac
-        sent=$(cut -d" " -f1 "$FAKE_PROFILE/.local/opt/beagle-term.incoming/build-commit")
-        case "$cmd" in *"-ExpectSource $sent "*) ;; *) echo "the install was told of another package than $sent"; exit 1 ;; esac
+        mark=$(cat "$FAKE_PROFILE/.local/opt/beagle-term.incoming/push-mark")
+        [[ "$mark" =~ ^[0-9a-f]{32}$ ]] || { echo "not a push mark: $mark"; exit 1; }
+        case "$cmd" in *"-ExpectSource $mark "*) ;; *) echo "the install was told of another push than $mark"; exit 1 ;; esac
+        echo "$mark" >> "$MARKS"
         mkdir -p "$FAKE_PROFILE/.local/opt/beagle-term"
         cp "$FAKE_PROFILE/.local/opt/beagle-term.incoming/build-commit" "$FAKE_PROFILE/.local/opt/beagle-term/build-commit" ;;
     *INSTALLED*) [ -z "${FAKE_READ_FAILS:-}" ] || exit 255; exec bash -c "$cmd" ;;
@@ -72,14 +74,18 @@ cat > "$work/bin/rsync" <<'FAKE'
 #!/usr/bin/env bash
 echo rsync >> "$LOG"
 sleep "${FAKE_RSYNC_SECS:-0}"
-# The commit file is away while the folder changes, is not part of that sync, and comes last.
+# The commit file and the push's mark are away while the folder changes and are not part of that sync; the mark comes last.
 incoming="$FAKE_PROFILE/.local/opt/beagle-term.incoming"
 for a in "$@"; do
     case "$a" in
         */publish/win-x64/)
             [ ! -e "$incoming/build-commit" ] || { echo "the folder is changed while it names a commit"; exit 1; }
-            case " $* " in *" --exclude /build-commit "*) ;; *) echo "the commit file is not sent last"; exit 1 ;; esac ;;
-        */publish/win-x64/build-commit) cp "$a" "$incoming/" ;;
+            [ ! -e "$incoming/push-mark" ] || { echo "the folder is changed while it has a push's mark"; exit 1; }
+            case " $* " in *" --exclude /build-commit "*) ;; *) echo "the commit file is not sent last"; exit 1 ;; esac
+            case " $* " in *" --exclude /push-mark "*) ;; *) echo "a mark in the package would be sent"; exit 1 ;; esac ;;
+        */publish/win-x64/build-commit)
+            [ ! -e "$incoming/push-mark" ] || { echo "the mark is written before the commit file"; exit 1; }
+            cp "$a" "$incoming/" ;;
     esac
 done
 FAKE
@@ -110,6 +116,9 @@ push "$mid" || fail "a newer build was refused"
 now_installed "$mid" "a newer build"
 push "$mid" || fail "the same build was refused"
 ok "a first install, a newer build and the same build again go through"
+[ "$(wc -l < "$MARKS")" = 3 ] || fail "not every install was told its push's mark"
+[ -z "$(sort "$MARKS" | uniq -d)" ] || fail "two pushes have the same mark"
+ok "each push has a mark of its own, two of the same commit included"
 
 # --- going back ------------------------------------------------------------------------------------------
 refused "an older build" "is newer than this package" "$old"

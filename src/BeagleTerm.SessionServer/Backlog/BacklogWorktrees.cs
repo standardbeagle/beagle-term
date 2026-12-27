@@ -58,9 +58,10 @@ internal interface IBacklogWorktrees
 /// The real one, over the host's <c>git</c>.
 ///
 /// <list type="bullet">
-/// <item><b>Where.</b> Beside the checkout: <c>&lt;parent&gt;/&lt;repo&gt;-bl-&lt;id&gt;</c>, on a new branch
+/// <item><b>Where.</b> In one folder beside the checkout: <c>&lt;parent&gt;/.worktrees/&lt;repo&gt;-bl-&lt;id&gt;</c>, on a new branch
 /// <c>bl/&lt;id&gt;</c> from the checkout's <c>HEAD</c>; with <c>-2</c>, <c>-3</c>, … after both when a folder or a branch of an
-/// earlier start still has the name. Beside, not inside, so the checkout's own tooling never sees it.</item>
+/// earlier start still has the name. Not inside the checkout, so its own tooling never sees it; not
+/// loose beside it either, so the folder a person keeps their projects in lists projects only.</item>
 /// <item><b>Cleanup</b> (the user's rule: keep work, never keep clutter): a worktree with uncommitted changes
 /// (<c>status --porcelain</c>, untracked files included) or commits reachable from nothing else — not its base, not any
 /// remote-tracking ref — is KEPT and says why. Otherwise it is removed with <c>git worktree remove</c> and its branch
@@ -79,6 +80,16 @@ internal sealed class GitBacklogWorktrees(string prefix = "bl") : IBacklogWorktr
     /// <summary>Names tried for one item: far more starts than anyone leaves work behind in.</summary>
     private const int MaxNames = 100;
 
+    /// <summary>The folder all of them are in, beside the checkout.</summary>
+    internal const string FolderName = ".worktrees";
+
+    /// <summary>The folder for the worktrees of <paramref name="root"/>. A root that is in such a folder itself shares it.</summary>
+    internal static string FolderFor(string root)
+    {
+        var parent = System.IO.Path.GetDirectoryName(root) ?? root;
+        return System.IO.Path.GetFileName(parent) == FolderName ? parent : System.IO.Path.Combine(parent, FolderName);
+    }
+
     internal static bool IsThreadBranch(string? branch) => branch?.StartsWith(ThreadPrefix + "/", StringComparison.Ordinal) == true;
 
     public async Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null, string? at = null)
@@ -96,8 +107,8 @@ internal sealed class GitBacklogWorktrees(string prefix = "bl") : IBacklogWorktr
         if (head.ExitCode != 0) throw new InvalidOperationException(at is null ? "the repository has no commit to branch from" : "the commit its plan was checked against is not in the repository");
         var baseSha = head.Stdout.Trim();
         var shortId = itemId.StartsWith("bl_", StringComparison.Ordinal) ? itemId[3..] : itemId;
-        var parent = System.IO.Path.GetDirectoryName(root.TrimEnd('/', '\\')) ?? root;
-        var stem = System.IO.Path.Combine(parent, System.IO.Path.GetFileName(root.TrimEnd('/', '\\')) + "-" + prefix + "-" + shortId);
+        var trimmed = root.TrimEnd('/', '\\');
+        var stem = System.IO.Path.Combine(FolderFor(trimmed), System.IO.Path.GetFileName(trimmed) + "-" + prefix + "-" + shortId);
         BacklogWorktree? planned = null;
         for (var n = 1; planned is null; n++)
         {

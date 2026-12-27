@@ -17,11 +17,11 @@ param(
     [int]$DaemonWaitSec = 90,
     # What the push saw installed (install-windows.ps1 -ExpectInstalled).
     [string]$ExpectInstalled,
-    # The commit the push sent (install-windows.ps1 -ExpectSource).
+    # The mark this push wrote into -Source (install-windows.ps1 -ExpectSource).
     [string]$ExpectSource
 )
 $ErrorActionPreference = 'Stop'
-foreach ($c in $ExpectInstalled, $ExpectSource) { if ($c -and $c -cnotmatch '^[0-9a-z]+$') { throw "not a commit: $c" } }
+foreach ($c in $ExpectInstalled, $ExpectSource) { if ($c -and $c -cnotmatch '^[0-9a-z]+$') { throw "not a commit or a push mark: $c" } }
 if (-not $InstallScript) { $InstallScript = Join-Path $PSScriptRoot 'install-windows.ps1' }
 
 $appDir = Join-Path $env:USERPROFILE '.local\opt\beagle-term'

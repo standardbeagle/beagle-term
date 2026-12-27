@@ -9,9 +9,16 @@
 // refusal of that second save. Without the first (variant `unprotected`) statewalk check finds: press, written, answerLost,
 // pressUnchecked. Without the second (`refusal-shown`): press, answerLost, pressAgain, written, refusalShown.
 //
+// Save as (machines Copy and SaveAs) writes a file that is not there yet. Its answer can be lost too, and pressing Save
+// again reads the new path before anything is sent. Cancel during that read ends it: no write is sent after a Cancel
+// (`never-written-after-cancel`). Without the check after the read (variant `cancel-unchecked`) statewalk check finds:
+// pressSaveAs, copyAnswerLost, pressSaveAsAgain, cancelReading, sentAfterCancel. A write sent before the Cancel cannot be
+// recalled: the copy may still appear, and the editor stays on its own file.
+//
 // Checked only: file-editor.test.ts drives the mounted editor through these orders; the window driver draws no component.
 //
-// Not modelled: text typed after the press; Save as; which of two saves was written; a reload of the window, which
+// Not modelled: text typed after the press; the first look at the path of a Save as, and a file
+// already there; a Ctrl+S during a Save as; which of two saves was written; a reload of the window, which
 // forgets that an answer was lost.
 model "editor-save-reply"
 fixture "one-draft-one-file"
@@ -101,7 +108,78 @@ machine "Save" {
     }
 }
 
+// The path that Save as names. Apart from File: a Save as never touches the open file.
+machine "Copy" {
+    state "Absent" initial=#true terminal=#true observe="no file at the new path"
+    state "Written" terminal=#true observe="the new file has the text that was sent"
+    instance "copy"
+
+    action "copyWritten" description="the host writes the new file it was sent, also after a Cancel that came too late" {
+        move from="Absent" to="Written"
+        roles "daemon"
+        requires "not (saveAs is Naming)"
+    }
+}
+
+machine "SaveAs" {
+    state "Naming" initial=#true terminal=#true observe="the form asks for a path; nothing was sent"
+    state "Creating" observe="the button says Saving"
+    state "NoAnswer" terminal=#true observe="the form shows the failure, and the editor knows the copy may be written"
+    state "Rereading" observe="Save was pressed again, and the new path is being read"
+    state "Moved" terminal=#true observe="the editor is on the new file"
+    state "CancelledReading" observe="the form is gone, and the read has not ended"
+    state "Cancelled" terminal=#true observe="the form is gone, and the editor is on its own file"
+    state "SentAfterCancel" terminal=#true observe="a write for the cancelled path left the window"
+    instance "saveAs"
+
+    action "pressSaveAs" environment=#true description="the user saves under a new path" {
+        move from="Naming" to="Creating"
+        roles "user"
+    }
+    action "copyAnswered" description="the host says the new file is written" {
+        move from="Creating" to="Moved"
+        roles "daemon"
+        requires "copy is Written"
+    }
+    action "copyAnswerLost" environment=#true description="the link goes before the answer, and the read after it fails" {
+        move from="Creating" to="NoAnswer"
+        roles "os"
+    }
+    action "pressSaveAsAgain" environment=#true description="the user presses Save again: the new path is read first" {
+        move from="NoAnswer" to="Rereading"
+        roles "user"
+    }
+    action "copyFound" description="the new file has the text that was sent" {
+        move from="Rereading" to="Moved"
+        roles "daemon"
+        requires "copy is Written"
+    }
+    action "copyNotFound" description="nothing is there: the write is sent again" {
+        move from="Rereading" to="Creating"
+        roles "daemon"
+        requires "copy is Absent"
+    }
+    action "copyUnreadable" environment=#true description="the read fails too" {
+        move from="Rereading" to="NoAnswer"
+        roles "os"
+    }
+    action "cancel" environment=#true description="the user cancels after a write was sent, with no read running" {
+        move from="Creating" to="Cancelled"
+        move from="NoAnswer" to="Cancelled"
+        roles "user"
+    }
+    action "cancelReading" environment=#true description="the user cancels while the new path is read again" {
+        move from="Rereading" to="CancelledReading"
+        roles "user"
+    }
+    action "readAfterCancel" description="the read ends, whatever it found: nothing is sent" {
+        move from="CancelledReading" to="Cancelled"
+        roles "daemon"
+    }
+}
+
 invariant "never-asked-about-own-text" "not (save is AskedAboutOurs)"
+invariant "never-written-after-cancel" "not (saveAs is SentAfterCancel)"
 
 variant "unprotected" expect="never-asked-about-own-text" description="the next save goes out without a look at the file" {
     add "Save" {
@@ -120,6 +198,16 @@ variant "refusal-shown" expect="never-asked-about-own-text" description="a refus
             move from="SendingAgain" to="AskedAboutOurs"
             roles "daemon"
             requires "file is Ours"
+        }
+    }
+}
+
+variant "cancel-unchecked" expect="never-written-after-cancel" description="the end of the read is taken as leave to write, without asking whether Save as was cancelled" {
+    add "SaveAs" {
+        action "sentAfterCancel" description="nothing is there, and the write is sent" {
+            move from="CancelledReading" to="SentAfterCancel"
+            roles "daemon"
+            requires "copy is Absent"
         }
     }
 }
