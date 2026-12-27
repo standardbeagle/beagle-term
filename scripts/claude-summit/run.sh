@@ -31,7 +31,7 @@ fi
 # Claude Code: this version for every run, in a place of its own, so a round compares like with like on any runner.
 version="${SUMMIT_CLAUDE_VERSION:-2.1.358}"
 claude_dir="$HOME/.cache/claude-summit/claude-$version"
-claude="$claude_dir/node_modules/.bin/claude"
+claude="$claude_dir/node_modules/@anthropic-ai/claude-code-linux-x64/claude"   # the program itself: works where npm skips install scripts
 if [ ! -x "$claude" ]; then
   mkdir -p "$claude_dir"
   exec 9>"$claude_dir/.lock"; flock 9

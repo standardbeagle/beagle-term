@@ -4,7 +4,9 @@
 # to that mock with a made-up token and a throwaway config (task 9), never with the real sign-in.
 export HOME=/home/demo
 unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
-export DISABLE_AUTOUPDATER=1 CLAUDE_CODE_HIDE_ACCOUNT_INFO=1 IS_DEMO=1
+export DISABLE_AUTOUPDATER=1 CLAUDE_CODE_HIDE_ACCOUNT_INFO=1 IS_DEMO=1 TZ=UTC
+# Without this, task 6 passes without picking up any session: the notes Claude keeps by itself answer the question.
+export CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
 mode=real
 if [ -s "$SUMMIT_MOCK_FILE" ]; then
   mode=mock

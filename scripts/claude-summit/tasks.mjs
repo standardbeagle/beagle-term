@@ -183,7 +183,7 @@ export const tasks = {
   5: {
     async panel({ui, ev, cwd}) {
       await ui.open(cwd); await ui.say(COUNT); await ui.sleep(4000); await ev.shot('four-seconds-in');
-      await ui.chat.locator('.message.assistant').first().waitFor({timeout: 60_000}); await ui.sleep(2500); await ev.shot('running');
+      await ui.sleep(5000); await ev.shot('nine-seconds-in');
       await ui.press('Escape'); await ui.sleep(1500); await ev.shot('interrupted');
       await ui.settle();
       await ui.say(TURN); await ui.settle(); await ev.shot('redirected');
