@@ -256,13 +256,8 @@ puts back a file of yours itself.
   it open, the file is named, with git's message.
 - On Windows, Apply stops before anything changes when the result has a file name that Windows cannot have (`aux.txt`) or,
   unless `core.longpaths` is on, a path that is too long.
-<<<<<<< HEAD
 - On a disk that ignores upper and lower case, as on Windows and most Macs, Apply also stops when a file that changes has
-  a name like another one (`Readme` and `README`), because only one of the two can be there.
-=======
-- On a disk that ignores upper and lower case, as on Windows, Apply also stops when a file that changes has a name like
-  another one (`Readme` and `README`), also one you only staged, because only one of the two can be there.
->>>>>>> feat/history-apply-windows
+  a name like another one (`Readme` and `README`), also one you only staged, because only one of the two can be there.
 - If git is killed halfway, for example by a power cut, your branch and your commits are safe, but the folder can hold
   files of both versions. The preview then names those files and the restore point, and shows the git commands that help.
   BeagleTerm does not repair the folder, because your own changes can be among those files.
