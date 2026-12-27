@@ -1589,29 +1589,29 @@ internal sealed partial class BacklogService : IDisposable
             var item = _store.Get(id);
             if (item is null) return (Outcome.NotFound, null);
             if (item is not ({ IsWaiting: true } or { State: BacklogStates.Failed })) return (Outcome.NotQueued, item);
-            updated = item with
-            {
-                Priority = priority ?? item.Priority,
-                Title = title is { Length: > 0 } ? title.Trim() : item.Title,
-                Prompt = prompt is { Length: > 0 } ? prompt : item.Prompt,
-            };
+            updated = WithTask(item, priority ?? item.Priority, title is { Length: > 0 } ? title.Trim() : item.Title, prompt is { Length: > 0 } ? prompt : item.Prompt);
             if (updated.Prompt != item.Prompt && item.IsWaiting && item.Plan is { Questions.Count: > 0 } && !byUser) return (Outcome.AsksUser, item);
-            // Another task: what was planned, and is being planned now, is for the old one.
-            if (updated.Prompt != item.Prompt)
-                updated = updated with
-                {
-                    Plan = null, Overview = null, PlanRevision = item.PlanRevision + 1, PlanProblem = null, PlanLooks = null, PlanAnswers = null, StartAskedAt = null,
-                    State = item.State == BacklogStates.Ready ? BacklogStates.Entered : item.State,
-                };
             // The leave was given for the task as it was. An agent, which is asked itself, does not write what one that isn't asked does.
             if (updated.Prompt != item.Prompt && !byUser) updated = updated with { SkipPermissions = false };
-            if (updated != item) updated = updated with { Move = EditedIn(item) };
             if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(updated);
         Nudge();
         LookSoon();
         return (Outcome.Done, updated);
+    }
+
+    /// <summary>The item with its task as it is given. Another prompt is another task: what was planned, and is being planned now, is for the old one.</summary>
+    private static BacklogItem WithTask(BacklogItem item, string priority, string title, string prompt)
+    {
+        var updated = item with { Priority = priority, Title = title, Prompt = prompt };
+        if (updated.Prompt != item.Prompt)
+            updated = updated with
+            {
+                Plan = null, Overview = null, PlanRevision = item.PlanRevision + 1, PlanProblem = null, PlanLooks = null, PlanAnswers = null, StartAskedAt = null,
+                State = item.State == BacklogStates.Ready ? BacklogStates.Entered : item.State,
+            };
+        return updated == item ? item : updated with { Move = EditedIn(item) };
     }
 
     /// <summary>

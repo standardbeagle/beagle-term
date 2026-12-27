@@ -180,9 +180,7 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
             foreach (var row in rows.EnumerateArray())
             {
                 if (Str(row, "id") is not { } id || !HasTags(row, tags) || dismissed.Contains(id) || IsNotReady(id)) continue;
-                var title = Str(row, "title") ?? id;
-                var url = TaskUrl(source, id);
-                ready.Add(new SourceItem(id, title, PromptOf(source, id, title, Str(row, "body"), url), url, PriorityOf(Str(row, "priority")), TagsOf(row)));
+                ready.Add(ItemOf(source, id, row));
             }
             after = Str(body, "next");
             if (after is null) break;
@@ -190,6 +188,14 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
         // worktrack answers in id order, which is age; the most urgent are the ones to import when there is not room for all.
         var items = ready.OrderByDescending(i => BacklogPriority.Weight(i.Priority)).Take(PullLimit).ToList();
         return new SourcePull(items, Complete: after is null && ready.Count <= PullLimit);
+    }
+
+    /// <summary>A task as worktrack gives it, by a search or by itself.</summary>
+    private SourceItem ItemOf(BacklogSourceConfig source, string id, JsonElement task)
+    {
+        var title = Str(task, "title") ?? id;
+        var url = TaskUrl(source, id);
+        return new SourceItem(id, title, PromptOf(source, id, title, Str(task, "body"), url), url, PriorityOf(Str(task, "priority")), TagsOf(task));
     }
 
     private static bool HasTags(JsonElement row, List<string> wanted)
@@ -420,11 +426,16 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
 
     private async Task<TaskState> ReadAsync(string reference, CancellationToken ct)
     {
+        var t = await TaskAsync(reference, ct).ConfigureAwait(false);
+        return new TaskState(Str(t, "status") ?? "", t.TryGetProperty("version", out var v) && v.TryGetInt64(out var vv) ? vv : 0);
+    }
+
+    private async Task<JsonElement> TaskAsync(string reference, CancellationToken ct)
+    {
         var r = await CallAsync("task_get", new { id = reference }, ct).ConfigureAwait(false);
         if (r.IsError || r.Body is not { ValueKind: JsonValueKind.Object } body)
             throw new SourceUnreachableException($"worktrack could not read {reference}: {Short(r.Reason)}");
-        var t = body.TryGetProperty("task", out var inner) && inner.ValueKind == JsonValueKind.Object ? inner : body;
-        return new TaskState(Str(t, "status") ?? "", t.TryGetProperty("version", out var v) && v.TryGetInt64(out var vv) ? vv : 0);
+        return body.TryGetProperty("task", out var inner) && inner.ValueKind == JsonValueKind.Object ? inner : body;
     }
 
     /// <summary>
