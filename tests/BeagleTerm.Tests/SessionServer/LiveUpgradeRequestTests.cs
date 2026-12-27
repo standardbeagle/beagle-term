@@ -790,7 +790,8 @@ public sealed class LiveUpgradeRequestTests
                 return 0;
             }, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
 
-            Assert.Equal((upgraded, tries), (outcome.Upgraded, started));
+            Assert.True(upgraded == outcome.Upgraded, $"{outcome.Stage}: {outcome.Reason}");
+            Assert.Equal(tries, started);
             await Task.WhenAll(calledOff).WaitAsync(TestTimeouts.Hang);
             if (upgraded) await adoption!.WaitAsync(TestTimeouts.Hang);
             else Assert.Equal(("handles", "too many files are open to hand the running programs over"), (outcome.Stage, outcome.Reason));
