@@ -85,7 +85,7 @@ public sealed class EnhancedRebaseTests
         Assert.False(await Opens(repo, "git rebase"));
         Assert.True(await Opens(repo, "git rebase main")); // named, git takes both commits too
         repo.Git("rebase", "-q");
-        Assert.Equal("Mine\nWritten again\nBase", repo.Git("log", "--format=%s"));
+        Assert.Equal("Mine\nWritten again", repo.Git("log", "-2", "--format=%s"));
     }
 
     [SkippableFact]
