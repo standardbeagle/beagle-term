@@ -83,7 +83,7 @@ are first), or `not-saved`. A command refused as `not-saved` changed nothing; it
 
 An item runs in its `cwd`, else the project's checkout on that host. If another backlog item or
 any agent (a terminal's, a chat's) is still working in that checkout, the new one gets its own git
-worktree beside it, on branch `bl/<id>` (`worktree` in the list); outside git it waits until the folder is free. When the item ends, a worktree with nothing uncommitted or
+worktree in `.worktrees` beside it, on branch `bl/<id>` (`worktree` in the list); outside git it waits until the folder is free. When the item ends, a worktree with nothing uncommitted or
 unpushed is removed; one that holds work is kept and its state says why (`kept: 2 unpushed commits`).
 
 ## See and change the queue
