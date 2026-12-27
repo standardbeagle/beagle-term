@@ -126,4 +126,5 @@ Dropped files and folders, and `/sync up`, go through the transport (`ITreeUploa
 - [`file-place`](../states/file-place.md): an uploaded file takes the place the user named.
 - [`chat-attachment`](../states/chat-attachment.md): one file in a chat, from the drop to the message.
 - [`terminal-file`](../states/terminal-file.md): one file on a terminal, from the drop until its path is typed.
+- [`phone-send`](../states/phone-send.md): files sent from the phone as one send, with Cancel and Retry.
 - [`question-file`](../states/question-file.md): one file on an answer, until the question is over.
