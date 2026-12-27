@@ -152,6 +152,28 @@ public sealed class GitHistoryApplyPlatformTests
         Assert.Equal("", repo.Git("for-each-ref", "refs/beagle/"));
     }
 
+    /// <summary>It is in no commit, and git writes over it without a word where the two names are one file.</summary>
+    [SkippableTheory]
+    [InlineData("notes.txt", "NOTES.txt")]
+    [InlineData("docs/a.txt", "DOCS")]
+    [InlineData("docs", "DOCS/a.txt")]
+    public async Task ANewFileThatIsStagedOnly_IsNotWrittenOver(string mine, string theirs)
+    {
+        using var repo = new ScratchRepo("history-apply-staged-case");
+        repo.Git("config", "core.ignorecase", "true");
+        var head = repo.Commit("a", ("a.txt", "a\n"));
+        OnMain(repo, theirs);
+        repo.Write(mine, "mine\n");
+        repo.Git("add", mine);
+
+        var applied = await Apply(repo);
+
+        Assert.Equal((HistoryApplyRefusal.CaseClash, theirs), (applied.Refusal, applied.Message));
+        Assert.Equal(head, repo.Git("rev-parse", "feature"));
+        Assert.Equal("mine\n", File.ReadAllText(Path.Combine(repo.Path, mine)));
+        Assert.Equal("A  " + mine, repo.Git("status", "--porcelain"));
+    }
+
     [SkippableFact]
     public async Task ABranchCheckedOutWithOtherCase_IsNotMoved()
     {

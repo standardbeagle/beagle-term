@@ -359,10 +359,15 @@ public sealed class GitHistoryApplyService : GitServiceBase
                 return await Undo(HistoryApplyRefusal.PathTooLong).ConfigureAwait(false) with { Message = string.Join('\n', tooLong.Take(MaxNamed)) };
             if (ignoresCase)
             {
-                if (await CaseClashes(cwd, from, [.. differ.Where(d => d.Old != Nothing).Select(d => d.Path)], ct).ConfigureAwait(false) is not { } old
-                    || await CaseClashes(cwd, to, [.. differ.Where(d => d.New != Nothing).Select(d => d.Path)], ct).ConfigureAwait(false) is not { } @new)
+                Task<string[]?> In(string commit) => Names(cwd, ct, "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit);
+                if (await In(from).ConfigureAwait(false) is not { } old || await In(to).ConfigureAwait(false) is not { } @new
+                    || await Names(cwd, ct, "ls-files", "-z").ConfigureAwait(false) is not { } index)
                     return await Undo(HistoryPreviewRefusal.Failed).ConfigureAwait(false);
-                if (old.Union(@new).Take(MaxNamed).ToList() is { Count: > 0 } clash)
+                // git writes over a new file of the user that is staged under such a name: it is in no commit.
+                string[] added = [.. index.Distinct().Except(old)];
+                if (CaseClashes([.. old, .. added], differ.Where(d => d.Old != Nothing).Select(d => d.Path))
+                    .Union(CaseClashes([.. @new.Union(added)], differ.Where(d => d.New != Nothing).Select(d => d.Path)))
+                    .Take(MaxNamed).ToList() is { Count: > 0 } clash)
                     return await Undo(HistoryApplyRefusal.CaseClash).ConfigureAwait(false) with { Message = string.Join('\n', clash) };
             }
             var (before, staged) = (OnDisk(cwd, differ), await Staged(cwd, from, ct).ConfigureAwait(false));
@@ -479,22 +484,26 @@ public sealed class GitHistoryApplyService : GitServiceBase
     /// <summary>One name to a disk that ignores case, as those of Windows and macOS do.</summary>
     private static bool SameOnDisk(string one, string other) => string.Equals(one.Normalize(), other.Normalize(), StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// Those of <paramref name="paths"/> that such a disk takes for another file or folder of <paramref name="commit"/>. git
-    /// would write the one over the other, or delete both, and call it done. Null when git cannot say.
-    /// </summary>
-    private async Task<List<string>?> CaseClashes(string cwd, string commit, string[] paths, CancellationToken ct)
+    /// <summary>The names git lists, or null when it cannot list them all.</summary>
+    private async Task<string[]?> Names(string top, CancellationToken ct, params string[] args)
     {
-        if (paths.Length == 0) return [];
-        var tree = await RunGitAsync(["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit], cwd, ct).ConfigureAwait(false);
-        if (tree.ExitCode != 0 || tree.StdoutTruncated) return null;
+        var list = await RunGitAsync(args, top, ct).ConfigureAwait(false);
+        return list.ExitCode != 0 || list.StdoutTruncated ? null : list.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+    }
+
+    /// <summary>
+    /// Those of <paramref name="paths"/> that such a disk takes for another file or folder of <paramref name="all"/>. git
+    /// would write the one over the other, or delete both, and call it done.
+    /// </summary>
+    private static List<string> CaseClashes(string[] all, IEnumerable<string> paths)
+    {
         var files = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         static IEnumerable<string> Above(string path)
         {
             for (var slash = path.LastIndexOf('/'); slash > 0; slash = path.LastIndexOf('/', slash - 1)) yield return path[..slash];
         }
-        foreach (var path in tree.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries).Select(p => p.Normalize()))
+        foreach (var path in all.Select(p => p.Normalize()))
         {
             files[path] = files.GetValueOrDefault(path) + 1;
             foreach (var folder in Above(path))
