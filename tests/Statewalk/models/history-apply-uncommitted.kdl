@@ -1,0 +1,119 @@
+// Applying a rebase draft that puts a changed file into a commit (GitHistoryApplyService), raced by a commit in another terminal,
+// the user saving the file again, and the session server dying.
+//
+// The file is staged first, then a commit with exactly its text goes on top of the branch, and from there the branch moves as in
+// history-apply-race. When it cannot, that commit is taken off again and the index is as before.
+//
+// The protections: the branch moves only from the commit the last step left, and a commit on top that could not be taken off
+// is told.
+//
+// Safety: a commit made in another terminal is never dropped (`other-commit-kept`), when the user is told that nothing changed
+// the index is as before (`refused-as-before`), and what the user saved last is on disk (observed with every state of `Disk`).
+//
+// Driven with two pause points, `staged` and `on-top`. The way back has the same two steps in the other order; its kills are in
+// GitHistoryApplyServiceTests. Not modelled: files that git has to change (history-apply-files-race).
+model "history-apply-uncommitted"
+fixture "a-draft-with-a-changed-file"
+
+actor "daemon" role="daemon"
+
+machine "Apply" {
+    state "Ready" initial=#true terminal=#true observe="the result is on screen"
+    state "Staged" observe="the index has the text that the user saw"
+    state "OnTop" observe="a commit with that text is at the end of the branch"
+    state "Applied" terminal=#true observe="the user is told that it is applied"
+    state "Refused" terminal=#true observe="the user is told that nothing changed"
+    state "RefusedTold" terminal=#true observe="the user is told that nothing was applied, and which commit is still on the branch"
+    state "Died" terminal=#true observe="the session server died before it could answer"
+    instance "apply"
+
+    action "stage" environment=#true description="put the text into the index" {
+        move from="Ready" to="Staged"
+        roles "daemon"
+        requires "branch is AtOld" bound=#true
+        effect instance="index" from="AsBefore" to="Taken"
+    }
+    action "stageRefused" environment=#true description="the branch has moved: do nothing" {
+        move from="Ready" to="Refused"
+        roles "daemon"
+        requires "branch is OtherOnOld" bound=#true
+    }
+    action "putOnTop" environment=#true description="the branch is where it was: put the commit on top" {
+        move from="Staged" to="OnTop"
+        roles "daemon"
+        requires "branch is AtOld" bound=#true
+        effect instance="branch" from="AtOld" to="OnTop"
+    }
+    action "putOnTopRefused" environment=#true description="the branch has moved: put the index back" {
+        move from="Staged" to="Refused"
+        roles "daemon"
+        requires "branch is OtherOnOld" bound=#true
+        effect instance="index" from="Taken" to="AsBefore"
+    }
+    action "go" environment=#true description="the branch goes to the new commits" {
+        move from="OnTop" to="Applied"
+        roles "daemon"
+        requires "branch is OnTop" bound=#true
+        effect instance="branch" from="OnTop" to="AtNew"
+    }
+    action "goRefused" environment=#true description="somebody committed on top of ours, so neither step can be done" {
+        move from="OnTop" to="RefusedTold"
+        roles "daemon"
+        requires "branch is OtherOnTop" bound=#true
+    }
+    action "dies" environment=#true description="the session server is killed" {
+        move from="Staged" to="Died"
+        move from="OnTop" to="Died"
+        roles "daemon"
+    }
+}
+
+machine "Branch" {
+    state "AtOld" initial=#true terminal=#true observe="the branch is where the draft saw it"
+    state "OtherOnOld" terminal=#true observe="another terminal's commit is on the old history"
+    state "OnTop" terminal=#true observe="it ends with the commit that holds the file; once Apply is over, the preview says so"
+    state "OtherOnTop" terminal=#true observe="another terminal's commit is on that one"
+    state "AtNew" terminal=#true observe="the new history"
+    state "OtherOnNew" terminal=#true observe="another terminal's commit is on the new history"
+    state "OtherLost" terminal=#true observe="another terminal's commit is on no branch"
+    instance "branch"
+
+    action "otherCommits" environment=#true description="a commit from another terminal" {
+        move from="AtOld" to="OtherOnOld"
+        move from="OnTop" to="OtherOnTop"
+        move from="AtNew" to="OtherOnNew"
+        roles "daemon"
+    }
+}
+
+machine "Index" {
+    state "AsBefore" initial=#true terminal=#true observe="the index has the file as the old history does"
+    state "Taken" terminal=#true observe="the index has the text that the user saw"
+    instance "index"
+}
+
+machine "Disk" {
+    state "Seen" initial=#true terminal=#true observe="the file is as the user saw it"
+    state "SavedAgain" terminal=#true observe="the file is as the user saved it last"
+    instance "disk"
+
+    action "save" environment=#true description="the user saves the file again" {
+        move from="Seen" to="SavedAgain"
+        roles "daemon"
+        requires "apply in (Staged, OnTop)" bound=#true
+    }
+}
+
+invariant "other-commit-kept" "branch in (AtOld, OtherOnOld, OnTop, OtherOnTop, AtNew, OtherOnNew)"
+invariant "refused-as-before" "apply is Refused => index is AsBefore"
+
+variant "no-old-value" expect="other-commit-kept" description="the branch is moved without its old value, so another terminal's commit is dropped" {
+    change "Apply.goRefused" "move" from="OnTop" to="Applied"
+    add "Apply.goRefused" {
+        effect instance="branch" from="OtherOnTop" to="OtherLost"
+    }
+}
+
+variant "index-left" expect="refused-as-before" description="the index is not put back when the branch has moved" {
+    remove "Apply.putOnTopRefused" "effect" instance="index" from="Taken"
+}
