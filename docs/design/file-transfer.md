@@ -134,14 +134,17 @@ together while it is sent (`lib/utils/dropped-tree.ts`). One upload goes on afte
 
 - **Asked first without an upload**, as `file.place`. The folder has to exist.
 - **The whole archive is judged before anything is written.** One bad entry refuses all of it: something that is no plain file or folder,
-  a name that leaves the folder or that this disk can't hold, two entries of one name (also `a` and `A` on Windows and macOS), a
-  link on the way, or a folder where a file should go.
+  a name that leaves the folder or that this disk can't hold, two entries of one name (also `a` and `A` where the folder's disk takes them for one),
+  a link on the way, or a folder where a file should go.
 - **Nothing is written through a link below the folder.** Each path is looked at again right before it is written. Known limit: someone else
   who may write to the folder can still win the instant between that look and the write.
 - **Each file is replaced in one step**, and one that is there keeps its permissions. A new file gets the usual ones: a page does not see
   what may be run. Files that are there and were not dropped stay.
-- **A cancel or a fault in the middle** leaves the files that are whole by then. Retry goes on after the last one.
-- **Asked again, it does not write again**, as `file.place`. An upload goes into one folder only.
+- **A cancel or a fault in the middle** leaves the files that are whole by then, and a fault says how many. The upload stays on the host, and Retry
+  goes on after the last one.
+- **Asked again, it does not write again**, as `file.place`. Once the host was asked to unpack, the window never sends the files again by itself:
+  when the session server was replaced meanwhile, it says that it doesn't know what is in place. Retry after that, or after a cancel, sends all of it. An upload goes into one folder only.
+- **That computer or none.** After a reconnect the upload goes on only through a session on the same host.
 - **Only the desktop window can ask.** A phone has no such request.
 
 ## 8. Steps
