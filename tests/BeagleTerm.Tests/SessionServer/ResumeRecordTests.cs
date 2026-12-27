@@ -454,7 +454,7 @@ public class ResumeRecordTests
         proc.BindClaudeResume(tracker, spawn, "/home/u/proj");
         proc.AttachAndStartReading(null);
 
-        pipe.Feed(LongInit(Uuid));
+        foreach (var part in LongInit(Uuid).Chunk(4096)) pipe.Feed(part); // as a pipe hands it over: never more than the reader's buffer
         for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until && proc.ResumeCommandForTest is null;)
             await Task.Delay(10);
 
