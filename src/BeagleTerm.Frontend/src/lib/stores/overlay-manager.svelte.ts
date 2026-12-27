@@ -17,6 +17,7 @@ import {
 import type { PendingAgentRestore, PendingOverlayRestore } from './desktop-shared';
 import { desktopStore } from './desktop.svelte';
 import { viewerSourceOf } from './viewer-host-lookup';
+import { consoleStore } from './console.svelte';
 import { centerFocus } from './center-focus.svelte';
 import { on, send } from './messages';
 import { tryRequest } from './rpc';
@@ -495,7 +496,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   function hostKeyFor(desktopId: string | undefined, pid: string | null): string | null {
     if (pid == null) return null;
     const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
-    const proc = desktop?.processes.find((p) => p.id === pid);
+    const proc = desktop?.processes.find((p) => p.id === pid) ?? consoleStore.shellRow(pid);
     const src = proc?.source;
     if (src?.kind) return src.kind === 'local' ? 'local' : `${src.kind}:${src.uri ?? ''}`;
     // A process with no recorded source (tests, legacy rows) is named by its session.
@@ -660,7 +661,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
         const owner = desktop?.processes.find((p) =>
           event.sessionManagerId ? p.sessionManagerId === event.sessionManagerId
             : event.psSessionId ? p.sessionId === event.psSessionId : p.id === desktop.foregroundProcessId);
-        openEditor(overlay, event.args[0], { ownerProcessId: owner?.id ?? null, focus: opts.focus });
+        openEditor(overlay, event.args[0], { ownerProcessId: event.ownerProcessId ?? owner?.id ?? null, focus: opts.focus });
       }
     } else if (event.type === 'claude' || event.type === 'acp') {
       // Always a NEW chat beside any already open of the kind — never `open()` on the one on
@@ -1059,7 +1060,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     // else — the same owner as now — the host already known. What the viewer reads through when its
     // owner is gone or has not connected (viewer-owner.ts), never this machine for a remote file.
     const owner = ownerProcessId
-      ? desktopStore.desktops.flatMap((d) => d.processes).find((p) => p.id === ownerProcessId)
+      ? desktopStore.desktops.flatMap((d) => d.processes).find((p) => p.id === ownerProcessId) ?? consoleStore.shellRow(ownerProcessId)
       : undefined;
     const named = host?.uri && host.kind !== 'local' ? { kind: host.kind, uri: host.uri } : undefined;
     const fromOwner = viewerSourceOf(owner);

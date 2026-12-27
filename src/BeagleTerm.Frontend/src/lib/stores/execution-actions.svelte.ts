@@ -167,8 +167,10 @@ export interface ExecutionTarget {
    * The CLI's machine this command runs on (docs/features/cli.md), when it is not the process's own: the
    * machine shell's session manager, the machine's key, and the command's place in the CLI's order. The
    * execution still belongs to `processId` (its list), but runs in this shell. Absent: the process's own shell.
+   * No session manager: that machine is not connected, so nothing can run there, and it runs nowhere else.
+   * Read it through `promptPlace` (prompt-place.ts), never the process's own session beside it.
    */
-  shell?: { sessionManagerId: string; hostKey: string };
+  shell?: { sessionManagerId?: string; hostKey: string; processId?: string };
   consoleSeq?: number;
   acceptId?: string;
 }
@@ -455,13 +457,15 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
    * The tab a command typed NOW is for: the active desktop's foreground process. Captured
    * synchronously at the keypress and carried through every await that follows — routing a
    * command can wait up to 30s behind a running one, and "whatever is active when the reply
-   * lands" may be another tab on another host.
+   * lands" may be another tab on another host. The machine is part of it: a console's lines run on
+   * the machine its prompt names, which after a `cd` to another host is not the tab's own.
    */
   function captureTarget(): ExecutionTarget | null {
     const desktop = ctx.getActiveDesktop();
     const processId = ctx.getForegroundProcessId();
     if (!desktop || !processId) return null;
-    return { desktopId: desktop.id, processId };
+    const shell = ctx.shellAt(desktop.processes.find((p) => p.id === processId));
+    return { desktopId: desktop.id, processId, ...(shell ? { shell } : {}) };
   }
 
   /** The process a target names, or undefined once its tab (or its desktop's tab) is gone. */
@@ -491,12 +495,10 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   }
 
   function execute(command: string, bashMode = true) {
-    const foregroundProcessId = ctx.getForegroundProcessId();
-    if (!command.trim() || !foregroundProcessId) return;
-    const desktop = ctx.getActiveDesktop();
-    const proc = desktop?.processes.find((p) => p.id === foregroundProcessId);
-    if (!proc) return;
-    if (submit(proc, command, bashMode)) setInput('');
+    const target = captureTarget();
+    const proc = target ? resolveTarget(target) : undefined;
+    if (!command.trim() || !target || !proc) return;
+    if (submit(proc, command, bashMode, undefined, undefined, { shell: target.shell })) setInput('');
   }
 
   /**
@@ -542,12 +544,12 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     // legacy attach, a connect that never finished binding) has nowhere to send `sm:exec`; this
     // used to throw after the block was queued, leaving a "Running..." block nothing would ever
     // settle and nothing could cancel.
-    if (!proc.sessionManagerId && !opts?.shell) {
+    // A CLI command for another machine runs in that machine's shell, and stays in the CLI's list.
+    const sessionManagerId = opts?.shell ? opts.shell.sessionManagerId : proc.sessionManagerId;
+    if (!sessionManagerId) {
       reportDroppedCommand(command, 'no-session-manager');
       return false;
     }
-    // A CLI command for another machine runs in that machine's shell, and stays in the CLI's list.
-    const sessionManagerId = opts?.shell?.sessionManagerId ?? proc.sessionManagerId!;
     const foregroundProcessId = proc.id;
 
     const trimmed = command.trim();

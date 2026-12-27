@@ -24,6 +24,7 @@ vi.mock('$lib/stores/messages', () => ({
     return () => handlers.get(type)?.delete(handler);
   },
   onConnectionChange: () => () => {},
+  getConnectionStatus: () => 'connected',
   discardQueued: () => {}
 }));
 vi.mock('$lib/stores/desktop.svelte', () => ({ desktopStore: { activeSessionId: 'ACTIVE-TAB-SESSION' } }));
