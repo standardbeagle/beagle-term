@@ -1,15 +1,15 @@
 name: Apply on macOS
 
-# Only while Apply is being tried on macOS: started by a push to that branch, and removed before it merges.
+# The history preview, Apply and the git handler on GitHub's Macs, with Homebrew's git and Apple's own. No other workflow runs the
+# .NET tests on macOS. Started by hand, about 20 minutes: `gh workflow run apply-macos.yml --ref <branch>` after a change to them.
 on:
-  push:
-    branches: [feat/history-apply-macos]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: apply-macos
+  group: apply-macos-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
