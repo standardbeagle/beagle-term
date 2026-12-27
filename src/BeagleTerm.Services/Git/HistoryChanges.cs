@@ -17,7 +17,7 @@ internal sealed record HistoryFileChange(string Path, string Header, IReadOnlyLi
 /// <summary>What a commit or a changed file changes, to choose from, or why that cannot be listed (<see cref="HistoryPreviewRefusal"/>).</summary>
 public sealed record HistoryCommitChanges(string? Refusal, IReadOnlyList<HistoryChangedFile> Files)
 {
-    /// <summary>For a file that is not committed: names the texts these are the changes of, for <see cref="HistoryUncommitted.Diff"/>.</summary>
+    /// <summary>For a file that is not committed: names the texts these are the changes of, for <see cref="HistoryChosen.Diff"/>.</summary>
     public string? Diff { get; init; }
 }
 

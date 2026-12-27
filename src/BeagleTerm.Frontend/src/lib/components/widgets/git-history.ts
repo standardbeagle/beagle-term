@@ -91,7 +91,7 @@ export interface RemoteCopy {
 }
 
 /** `into`: the commit the draft puts it in. `problem`: why it cannot go into one. */
-export interface OpenFile extends Partial<Chosen> { status: string; path: string; into: string | null; problem: string | null }
+export interface OpenFile extends Partial<Chosen> { status: string; path: string; into: string | null; problem: string | null; /** `parts` are all it has. */ all?: boolean }
 
 export interface HistoryPreview {
   refusal: string | null;
@@ -182,7 +182,7 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
   const steps = Array.isArray(data.steps) ? data.steps.map(strings).filter((s) => s.length) : rows.map((r) => [str(r.hash)]);
   const kept = new Set(steps.flat());
   const openFiles = records(data.openFiles).filter((f) => str(f.path))
-    .map((f) => ({ status: str(f.status), path: str(f.path), into: str(f.into) || null, problem: str(f.problem) || null, ...choiceOf(f) }));
+    .map((f) => ({ status: str(f.status), path: str(f.path), into: str(f.into) || null, problem: str(f.problem) || null, ...choiceOf(f), all: f.all === true }));
   const splits = extractSplits(data.splits);
   const uncommitted = openFiles.flatMap((f) => (f.into ? [{ path: f.path, into: f.into, ...choiceOf(f) }] : []));
   return {

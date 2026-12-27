@@ -287,6 +287,7 @@ To put in only some of its changes, press **Choose changes…**, tick them, and 
 - If the new version also has other changes in a file of which you chose only some, Apply names it and does nothing: git would
   have to write the file while the rest of your work in it is not committed. Commit the rest first, or put the whole file in.
 - The chosen changes of a file go into one commit. For another commit, apply first and then choose again.
+- If the staged text of such a file is not what is on disk, which git hides for files marked `assume-unchanged`, Apply names it and does nothing.
 - If all of a file was staged and you chose only some of its changes, the file is changed but not staged after Apply and after Go back.
 - Files that are new, deleted, not text, or whose type or mode changed go in whole. The list says why a file cannot go in: it is staged in part,
   is in conflict, is a submodule or another repository, took the place of a folder, is outside a sparse checkout, or git cannot read it.
@@ -295,7 +296,7 @@ To put in only some of its changes, press **Choose changes…**, tick them, and 
 - Other changed and staged files stay as they are.
 - On the way, your branch has one more commit for a moment, called "Not committed: …", so that your text is never only in one
   place. If BeagleTerm or git is stopped just then, the preview says so for as long as that commit is the last one, and names the
-  command that takes it off: `git reset --soft HEAD~1`. It changes no file, and what was staged stays staged. In the moments
+  command that takes it off: `git reset --soft HEAD~1`. It changes no file, and what was staged stays staged. Of a file with chosen changes only those are staged then; the rest is on disk. In the moments
   before and after, the files can be left staged. The restore point of such an Apply is that commit.
 - Only you can do this so far: a plan that an agent proposes has commits only.
 

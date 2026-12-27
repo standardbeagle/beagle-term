@@ -15,7 +15,7 @@ public static class HistoryApplyRefusal
     /// <summary>A changed file that goes into a commit was saved or staged after the user looked at the result.</summary>
     public const string FilesChanged = "files-changed";
     /// <summary>
-    /// Going back would lose a version that is only staged, in no commit and not on disk. <see cref="HistoryApplied.Message"/> names the files.
+    /// Going back, or Apply when only a part goes in, would lose a version that is only staged, in no commit and not on disk. <see cref="HistoryApplied.Message"/> names the files.
     /// </summary>
     public const string StagedInPart = "staged-in-part";
     /// <summary>
@@ -338,7 +338,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
         HistoryApplied No(string reason) => Refused(reason) with { Branch = p.Branch };
         if (await Between(cwd, p.Head!, onTop, ct).ConfigureAwait(false) is not { } changes) return No(HistoryPreviewRefusal.Failed);
         // Of these the commit on top has only some changes, and the rest is on disk.
-        var inPart = p.OpenFiles.Where(f => f.Parts is not null && changes.Any(c => c.Path == f.Path)).ToDictionary(f => f.Path, f => f.Staged, StringComparer.Ordinal);
+        var inPart = p.OpenFiles.Where(f => f.Parts is not null && !f.All && changes.Any(c => c.Path == f.Path)).ToDictionary(f => f.Path, f => f.Staged, StringComparer.Ordinal);
         if (changesFiles)
         {
             if (inPart.Count > 0)
@@ -358,6 +358,13 @@ public sealed class GitHistoryApplyService : GitServiceBase
         // All of a file can be staged while only a part goes in: that text is on disk too.
         if (changes.Any(c => staged.TryGetValue(c.Path, out var e) && e.Index != c.New && e.Index != inPart.GetValueOrDefault(c.Path)
             || PushesOut(staged, c.Path, c.New))) return No(HistoryApplyRefusal.FilesChanged);
+        // git status does not look at the disk for a file that is marked assume-unchanged or skip-worktree.
+        foreach (var (path, full) in inPart)
+        {
+            if (full is null) continue;
+            var onDisk = await RunGitAsync(["hash-object", "--path=" + path, "--", path], cwd, ct).ConfigureAwait(false);
+            if (onDisk.ExitCode != 0 || onDisk.Stdout.Trim() != full[(full.IndexOf(' ') + 1)..]) return No(HistoryApplyRefusal.StagedInPart) with { Message = path };
+        }
         List<Entry> entries = [.. changes.Select(c => new Entry(c.Path, c.New, staged.TryGetValue(c.Path, out var e) ? e.Index : null))];
 
         // The index first: cut off here, the files are staged and nothing else.

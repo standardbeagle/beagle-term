@@ -325,6 +325,7 @@
       status: f.status, path: f.path, into: put?.into ?? null, parts: put?.parts, diff: put?.diff,
       // It was about an earlier choice.
       problem: f.problem === 'saved-again' && put?.diff !== f.diff ? null : f.problem,
+      all: f.all && put?.diff === f.diff && `${put?.parts}` === `${f.parts}`,
     };
   }));
 

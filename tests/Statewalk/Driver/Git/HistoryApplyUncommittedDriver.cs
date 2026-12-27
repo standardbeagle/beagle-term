@@ -64,7 +64,7 @@ sealed class HistoryApplyUncommittedDriver(string directory) : IScenarioDriver
         File.WriteAllText(Half, _savedHalf);
         Git("add", "half");
         var diff = (await _preview.OpenChangesAsync(directory, "half")).Diff;
-        _draft = new HistoryDraft(1, 1, [new HistoryVersion("Put", new HistoryPlan([[mine]], [], Uncommitted: [new("mine", mine), new("half", mine, [0], diff)]))]);
+        _draft = new HistoryDraft(1, 1, [new HistoryVersion("Put", new HistoryPlan([[mine]], [], Uncommitted: [new("mine", mine)], Chosen: [new("half", mine, [0], diff!)]))]);
         var shown = await _preview.PreviewAsync(directory, "main", draftOf: _ => _draft);
         if (shown.Refusal is { } refusal) return Reply.Fault($"no preview: {refusal}");
         _seen = new HistorySeen(shown.Head!, shown.OntoHash!, _draft.Version, Uncommitted: shown.Uncommitted);

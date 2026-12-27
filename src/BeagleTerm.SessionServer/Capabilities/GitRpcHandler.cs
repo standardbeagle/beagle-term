@@ -1212,20 +1212,22 @@ internal sealed class GitRpcHandler : CapabilityHandler
             throw new GitRequestValidationException($"the message for {inside} would not be used: give it for the first commit of a step");
     }
 
-    /// <summary>What goes into the draft for one file: see <see cref="GitHistoryUncommitted"/>.</summary>
-    private static HistoryUncommitted Put(GitHistoryUncommitted u, HistoryPlan? now) =>
-        u.Parts is null && !u.Whole && now?.Uncommitted.LastOrDefault(e => e.Path == u.Path) is { Parts: not null } chosen
-            ? chosen with { Into = u.Into } : new(u.Path, u.Into, u.Parts, u.Diff);
-
-    private object HistoryEdit(GitHistoryEditRequest p) =>
-        DraftReply(_drafts.Edit(p.Cwd, p.Branch, p.Version, new HistoryVersion(p.Name,
+    private object HistoryEdit(GitHistoryEditRequest p)
+    {
+        var now = _drafts.Get(p.Cwd, p.Branch).Plan;
+        // See GitHistoryUncommitted.
+        HistoryChosen[]? chosen = p.Uncommitted is null ? null : [.. p.Uncommitted.Select(u => u.Parts is not null ? new HistoryChosen(u.Path, u.Into, u.Parts, u.Diff!)
+            : u.Whole || now?.Chosen.LastOrDefault(c => c.Path == u.Path) is not { } kept ? null : kept with { Into = u.Into }).OfType<HistoryChosen>()];
+        return DraftReply(_drafts.Edit(p.Cwd, p.Branch, p.Version, new HistoryVersion(p.Name,
             new HistoryPlan(p.Steps, p.Dropped, MessagesOf(p.Messages),
-                p.Answers is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Answers : AnswersOf(p.Answers),
-                p.Uncommitted is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Uncommitted
-                    : [.. p.Uncommitted.Select(u => Put(u, _drafts.Get(p.Cwd, p.Branch).Plan))],
-                p.Splits is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Splits
+                p.Answers is null ? now?.Answers : AnswersOf(p.Answers),
+                p.Uncommitted is null ? now?.Uncommitted
+                    : [.. p.Uncommitted.Where(u => !chosen!.Any(c => c.Path == u.Path)).Select(u => new HistoryUncommitted(u.Path, u.Into))],
+                p.Splits is null ? now?.Splits
                     : [.. p.Splits.Select(s => new HistorySplit(s.Hash, [.. s.Pieces.Select(piece =>
-                        (IReadOnlyList<HistoryChoice>)[.. piece.Select(c => new HistoryChoice(c.Path, c.Parts))])]))]))));
+                        (IReadOnlyList<HistoryChoice>)[.. piece.Select(c => new HistoryChoice(c.Path, c.Parts))])]))],
+                chosen ?? now?.Chosen))));
+    }
 
     private static HistoryMessage[] MessagesOf(IReadOnlyList<GitHistoryMessage>? messages) =>
         [.. (messages ?? []).Select(m => new HistoryMessage(m.Hash, m.Text))];

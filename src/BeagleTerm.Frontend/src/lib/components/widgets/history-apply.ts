@@ -82,7 +82,7 @@ export function stackText(b: StackBranch, moves: boolean): string {
 /** What a click would do. */
 export function applyHint(p: HistoryPreview): string {
   const put = p.uncommitted === null ? [] : p.openFiles.filter((f) => f.into && !f.problem && !p.plan.dropped.includes(f.into));
-  const inPart = put.filter((f) => f.parts);
+  const inPart = put.filter((f) => f.parts && !f.all);
   const files = put.length - inPart.length;
   const what = [files ? count(files, 'changed file') : '', inPart.length ? `the chosen changes of ${count(inPart.length, 'file')}` : ''].filter(Boolean).join(' and ');
   const inTheWay = inPart.filter((f) => p.files?.some((c) => c.path === f.path)).map((f) => f.path);

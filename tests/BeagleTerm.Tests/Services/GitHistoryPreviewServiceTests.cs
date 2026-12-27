@@ -173,9 +173,13 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         var mine = Lines(20, (3, "chosen"), (15, "rest"));
         Write("a.txt", mine);
         Write("b.txt", "b2\n");
+        // The preview's own index must leave nothing in the repository.
+        Git("config", "core.splitIndex", "true");
         var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
         var changes = await new GitHistoryPreviewService().OpenChangesAsync(Repo, "a.txt");
-        var plan = Into(commits) with { Uncommitted = [new("b.txt", commits[0]), new("a.txt", commits[0], [0], changes.Diff)] };
+        var plan = Into(commits) with { Uncommitted = [new("b.txt", commits[0])], Chosen = [new("a.txt", commits[0], [0], changes.Diff!)] };
+        // A session server from before there were chosen changes reads only this, and must not take the whole file.
+        Assert.DoesNotContain("a.txt", System.Text.Json.JsonSerializer.Serialize(plan.Uncommitted));
         var before = Snapshot();
 
         var preview = await Preview(plan: plan);
@@ -198,7 +202,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Write("a.txt", mine);
         Assert.Equal(preview.Uncommitted, (await Preview(plan: plan)).Uncommitted);
         // A place that is not there, and a file that now goes.
-        var wrong = plan with { Uncommitted = [new("a.txt", commits[0], [2], changes.Diff)] };
+        var wrong = plan with { Uncommitted = [], Chosen = [new("a.txt", commits[0], [2], changes.Diff!)] };
         Assert.Equal(HistoryOpenProblem.SavedAgain, (await Preview(plan: wrong)).OpenFiles.Single(f => f.Path == "a.txt").Problem);
         File.Delete(Path.Combine(Repo, "a.txt"));
         Assert.Equal(HistoryOpenProblem.SavedAgain, (await Preview(plan: plan)).OpenFiles.Single(f => f.Path == "a.txt").Problem);

@@ -65,9 +65,11 @@ public sealed record HistoryOpenFile(string Status, string Path, string? Into = 
 {
     /// <summary>"&lt;mode&gt; &lt;hash&gt;" of a file that is staged as it is on disk. Its executable bit can be only there.</summary>
     internal string? Staged { get; init; }
-    /// <summary>Only these of its changes go into the commit (<see cref="HistoryUncommitted.Parts"/>); null for the whole file.</summary>
+    /// <summary>Only these of its changes go into the commit (<see cref="HistoryChosen"/>); null for the whole file.</summary>
     public IReadOnlyList<int>? Parts { get; init; }
     public string? Diff { get; init; }
+    /// <summary><see cref="Parts"/> are all the changes it has, so nothing of it stays uncommitted.</summary>
+    public bool All { get; init; }
 }
 
 public static class HistoryOpenProblem
@@ -323,8 +325,9 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             Messages = plan.Messages,
             Splits = plan.Splits,
             Answers = plan.Answers,
-            OpenFiles = [.. open.Files.Select(f => f.Problem is null && plan.Uncommitted.LastOrDefault(u => u.Path == f.Path) is { } put
-                    ? f with { Into = put.Into, Parts = put.Parts, Diff = put.Diff } : f)
+            OpenFiles = [.. open.Files.Select(f => f.Problem is not null ? f
+                    : plan.Chosen.LastOrDefault(u => u.Path == f.Path) is { } some ? f with { Into = some.Into, Parts = some.Parts, Diff = some.Diff }
+                    : f with { Into = plan.Uncommitted.LastOrDefault(u => u.Path == f.Path)?.Into })
                 .OrderBy(f => f.Into is null).Take(MaxFiles)],
             Draft = draft.State with { Gone = await Gone(cwd, draft.Plan, hashes, head, ct).ConfigureAwait(false) },
         };
@@ -401,7 +404,8 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             {
                 Uncommitted = putIn.Tree,
                 OpenFiles = [.. preview.OpenFiles.Select(f => putIn.Unreadable.Contains(f.Path) ? f with { Into = null, Problem = HistoryOpenProblem.Unreadable }
-                    : putIn.SavedAgain.Contains(f.Path) ? f with { Problem = HistoryOpenProblem.SavedAgain } : f)],
+                    : putIn.SavedAgain.Contains(f.Path) ? f with { Problem = HistoryOpenProblem.SavedAgain }
+                    : f with { All = putIn.All.Contains(f.Path) })],
             };
             // On its own base the branch keeps every commit below the first edit, as git does.
             // A new message makes a new commit, and so new commits of all above it.
@@ -630,8 +634,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         if (await Line(cwd, ct, "rev-parse", "--show-toplevel").ConfigureAwait(false) is not { } top) return null;
         var (diff, patch) = (Path.Combine(folder, "split.diff"), Path.Combine(folder, "split.patch"));
         var own = new Dictionary<string, string>(env, StringComparer.Ordinal) { ["GIT_INDEX_FILE"] = Path.Combine(folder, "split.index") };
-        // The index is ours: nothing of it in the repository, and no hook that hears of it.
-        string[] apart = ["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + Path.Combine(folder, "no-hooks")];
+        string[] apart = Apart(folder);
         async Task<bool> Done(params string[] args) => (await RunGitAsync([.. apart, .. args], top, own, ct).ConfigureAwait(false)).ExitCode == 0;
 
         var units = new List<Commit>();
@@ -668,20 +671,29 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         return units;
     }
 
+    /// <param name="All">Files of which every change was chosen.</param>
+    private sealed record PutInFiles(
+        string? Tree, Dictionary<string, Commit> Changes, HashSet<string> Unreadable, HashSet<string> SavedAgain, HashSet<string> All);
+
+    /// <summary>For an index of ours: nothing of it in the repository, and no hook that hears of it.</summary>
+    private static string[] Apart(string folder) =>
+        ["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + Path.Combine(folder, "no-hooks")];
+
     /// <summary>
     /// The changed files of the plan as they are on disk, through the repository's filters: for each commit they go into, a
     /// commit on top of the branch with only those, and the tree with all of them. In an index and objects of our own.
     /// Of a file with chosen changes only those are in it. Files that git cannot read stay out, and so do those whose changes were
     /// chosen from another text. Null when git fails in another way.
     /// </summary>
-    private async Task<(string? Tree, Dictionary<string, Commit> Changes, HashSet<string> Unreadable, HashSet<string> SavedAgain)?> PutIn(
+    private async Task<PutInFiles?> PutIn(
         string cwd, string folder, HistoryPreview preview, HistoryPlan plan, Dictionary<string, string> env, CancellationToken ct)
     {
         var changes = new Dictionary<string, Commit>(StringComparer.Ordinal);
         var unreadable = new HashSet<string>(StringComparer.Ordinal);
         var savedAgain = new HashSet<string>(StringComparer.Ordinal);
+        var every = new HashSet<string>(StringComparer.Ordinal);
         List<HistoryOpenFile> files = [.. preview.OpenFiles.Where(f => f.Into is not null && !plan.Dropped.Contains(f.Into))];
-        if (files.Count == 0) return (null, changes, unreadable, savedAgain);
+        if (files.Count == 0) return new(null, changes, unreadable, savedAgain, every);
         // update-index takes names from the folder it runs in, and status gives them from the top.
         if (await Line(cwd, ct, "rev-parse", "--show-toplevel").ConfigureAwait(false) is not { } top) return null;
         var patches = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -690,7 +702,11 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             if (await With(top, folder, preview.Head!, [file], [], unreadable, env, ct).ConfigureAwait(false) is not { } now) return null;
             if (unreadable.Contains(file.Path)) continue;
             if (await ReadChanges(top, Path.Combine(folder, "open.diff"), preview.Head!, now, env, ct).ConfigureAwait(false) is [{ } change]
-                && change.Diff == file.Diff && HistoryChanges.Patch(change, [.. file.Parts!]) is { } patch) patches[file.Path] = patch;
+                && change.Diff == file.Diff && HistoryChanges.Patch(change, [.. file.Parts!]) is { } patch)
+            {
+                patches[file.Path] = patch;
+                if (file.Parts!.Distinct().Count() == change.Parts.Count) every.Add(file.Path);
+            }
             else savedAgain.Add(file.Path);
         }
         files.RemoveAll(f => savedAgain.Contains(f.Path) || unreadable.Contains(f.Path));
@@ -701,7 +717,8 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             if (group.Any(f => !unreadable.Contains(f.Path)))
                 changes[group.Key] = new Commit(commit, preview.Head!, tree, "", "", "", "", WasEmpty: false);
         }
-        if (changes.Count == 0) return (null, changes, unreadable, savedAgain);
+        if (changes.Count == 0) return new(null, changes, unreadable, savedAgain, every);
+        string[] apart = Apart(folder);
         var own = new Dictionary<string, string>(env, StringComparer.Ordinal) { ["GIT_INDEX_FILE"] = Path.Combine(folder, "index") };
         // From one reading: a file saved in between must not be old in the commit and new in what Apply compares.
         string? all = null;
@@ -716,13 +733,13 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                 read.AddRange(diff.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries).Chunk(2)
                     .Select(d => d[0].Split(' ') is var f ? $"{f[1]} {f[3]}\t{d[1]}\0" : ""));
             }
-            if ((await RunGitAsync(["read-tree", preview.Head!], cwd, own, ct).ConfigureAwait(false)).ExitCode != 0
-                || (await RunGitAsync(["update-index", "-z", "--index-info"], cwd, string.Concat(read), own, ct).ConfigureAwait(false)).ExitCode != 0) return null;
-            var tree = await RunGitAsync(["write-tree"], cwd, own, ct).ConfigureAwait(false);
+            if ((await RunGitAsync([.. apart, "read-tree", preview.Head!], cwd, own, ct).ConfigureAwait(false)).ExitCode != 0
+                || (await RunGitAsync([.. apart, "update-index", "-z", "--index-info"], cwd, string.Concat(read), own, ct).ConfigureAwait(false)).ExitCode != 0) return null;
+            var tree = await RunGitAsync([.. apart, "write-tree"], cwd, own, ct).ConfigureAwait(false);
             all = tree.ExitCode == 0 ? NullIfEmpty(tree.Stdout) : null;
             if (all is null) return null;
         }
-        return (all, changes, unreadable, savedAgain);
+        return new(all, changes, unreadable, savedAgain, every);
     }
 
     /// <summary>
@@ -734,14 +751,15 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         HashSet<string> unreadable, Dictionary<string, string> env, CancellationToken ct)
     {
         var own = new Dictionary<string, string>(env, StringComparer.Ordinal) { ["GIT_INDEX_FILE"] = Path.Combine(folder, "index") };
+        string[] apart = Apart(folder);
         // Not `git add`: its pathspec for a file also takes what is in a folder of that name, ignored files too.
         async Task<bool> Add(IEnumerable<HistoryOpenFile> files) =>
-            (await RunGitAsync(["update-index", "-z", "--add", "--stdin"], top, string.Concat(files.Select(f => f.Path + "\0")), own, ct).ConfigureAwait(false)).ExitCode == 0;
-        if ((await RunGitAsync(["read-tree", head], top, own, ct).ConfigureAwait(false)).ExitCode != 0) return null;
+            (await RunGitAsync([.. apart, "update-index", "-z", "--add", "--stdin"], top, string.Concat(files.Select(f => f.Path + "\0")), own, ct).ConfigureAwait(false)).ExitCode == 0;
+        if ((await RunGitAsync([.. apart, "read-tree", head], top, own, ct).ConfigureAwait(false)).ExitCode != 0) return null;
         var whole = some.Where(f => !patches.ContainsKey(f.Path)).ToLookup(f => f.Status == "D" || f.Staged is not null);
         // By what git said of it, not by what is on disk now: after `git rm --cached` the file is still there.
         var known = string.Concat(whole[true].Select(f => $"{(f.Status == "D" ? "0 " + new string('0', head.Length) : f.Staged)}\t{f.Path}\0"));
-        if (known.Length > 0 && (await RunGitAsync(["update-index", "-z", "--index-info"], top, known, own, ct).ConfigureAwait(false)).ExitCode != 0) return null;
+        if (known.Length > 0 && (await RunGitAsync([.. apart, "update-index", "-z", "--index-info"], top, known, own, ct).ConfigureAwait(false)).ExitCode != 0) return null;
         // It takes all of them or none.
         if (whole[false].Any() && !await Add(whole[false]).ConfigureAwait(false))
             foreach (var file in whole[false])
@@ -751,9 +769,9 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         {
             var at = Path.Combine(folder, "open.patch");
             await File.WriteAllTextAsync(at, patch, System.Text.Encoding.Latin1, ct).ConfigureAwait(false);
-            if ((await RunGitAsync([.. HistoryChanges.ApplyArguments, at], top, own, ct).ConfigureAwait(false)).ExitCode != 0) return null;
+            if ((await RunGitAsync([.. apart, .. HistoryChanges.ApplyArguments, at], top, own, ct).ConfigureAwait(false)).ExitCode != 0) return null;
         }
-        var tree = await RunGitAsync(["write-tree"], top, own, ct).ConfigureAwait(false);
+        var tree = await RunGitAsync([.. apart, "write-tree"], top, own, ct).ConfigureAwait(false);
         return tree.ExitCode == 0 ? NullIfEmpty(tree.Stdout.Trim()) : null;
     }
 
@@ -797,7 +815,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         var index = Path.Combine(folder, "answer-index");
         var own = new Dictionary<string, string>(env, StringComparer.Ordinal) { ["GIT_INDEX_FILE"] = index };
         // A split index would put its other half in the repository, and any change of an index runs a hook.
-        string[] apart = ["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + Path.Combine(folder, "no-hooks")];
+        string[] apart = Apart(folder);
         try
         {
             if ((await RunGitAsync([.. apart, "read-tree", tree], cwd, own, ct).ConfigureAwait(false)).ExitCode != 0) return null;

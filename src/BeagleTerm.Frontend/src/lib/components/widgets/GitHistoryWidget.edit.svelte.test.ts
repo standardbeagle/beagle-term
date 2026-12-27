@@ -266,7 +266,7 @@ describe('changed files in GitHistoryWidget', () => {
     expect(list()).toContain('None of it goes in until you choose again.');
     expect(host!.querySelector('.apply')!.textContent).not.toContain('chosen changes');
 
-    // All of them are the whole file, whatever is in it later.
+    // All of them, but only of the text that was read.
     h.changes = { ...texts, diff: 't1..t3' };
     await open();
     expect(box(3).checked).toBe(false);
@@ -274,7 +274,12 @@ describe('changed files in GitHistoryWidget', () => {
     await tick();
     put().click();
     await settled();
-    expect(h.state.versions.at(-1)!.uncommitted).toEqual([{ path: 'a.ts', into: A, whole: true }]);
+    expect(h.state.versions.at(-1)!.uncommitted).toEqual([{ path: 'a.ts', into: A, parts: [0, 1, 2], diff: 't1..t3' }]);
+    h.open = [{ status: 'M', path: 'a.ts', all: true }];
+    props.data = h.preview();
+    await tick();
+    expect(list()).toContain('goes into “Add filter”');
+    expect(list()).not.toContain('the rest stays');
   });
 
   it('offers no single changes on a host that would take the whole file', () => {

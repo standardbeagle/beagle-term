@@ -979,7 +979,7 @@ public sealed class GitHistoryApplyServiceTests
         var changes = await new GitHistoryPreviewService().OpenChangesAsync(repo.Path, "p.txt");
         Assert.Equal([3, 15], Assert.Single(changes.Files).Parts.Select(p => p.Line));
         var plan = Plan(repo, "p later");
-        return (repo, plan with { Uncommitted = [new("p.txt", plan.Steps[0][0], [0], changes.Diff)] });
+        return (repo, plan with { Chosen = [new("p.txt", plan.Steps[0][0], [0], changes.Diff!)] });
     }
 
     [SkippableTheory]
@@ -1027,7 +1027,7 @@ public sealed class GitHistoryApplyServiceTests
         repo.Commit("Upstream", ("p.txt", Lines((20, "main"))));
         repo.Git("checkout", "-q", "feature");
         repo.Git("stash", "pop", "-q", "--index");
-        plan = Plan(repo, "later") with { Uncommitted = [plan.Uncommitted[0] with { Into = plan.Steps[1][0] }] };
+        plan = Plan(repo, "later") with { Chosen = [plan.Chosen[0] with { Into = plan.Steps[1][0] }] };
         var (before, old) = (Work(repo), repo.Git("rev-parse", "HEAD"));
 
         var applied = await Apply(repo, plan);
@@ -1035,6 +1035,46 @@ public sealed class GitHistoryApplyServiceTests
         Assert.Equal((HistoryApplyRefusal.RestInTheWay, "p.txt"), (applied.Refusal, applied.Message));
         Assert.Equal((before, old), (Work(repo), repo.Git("rev-parse", "feature")));
         Assert.Empty(Refs(repo, "refs/beagle/"));
+    }
+
+    [SkippableFact]
+    public async Task AChosenChange_OfAFileWhoseStagedTextIsNotOnDisk_StopsApply()
+    {
+        var (repo, plan) = await WithChosenChange(staged: true);
+        using var _ = repo;
+        // git status then says that the disk has what is staged.
+        repo.Git("update-index", "--assume-unchanged", "p.txt");
+        repo.Write("p.txt", "something else\n");
+        var before = Work(repo);
+
+        var applied = await Apply(repo, plan);
+
+        Assert.Equal((HistoryApplyRefusal.StagedInPart, "p.txt"), (applied.Refusal, applied.Message));
+        Assert.Equal(before, Work(repo));
+        Assert.Equal(Lines((3, "chosen"), (15, "rest")).TrimEnd(), repo.Git("show", ":p.txt"));
+    }
+
+    [SkippableFact]
+    public async Task AllChangesChosen_IsLikeTheWholeFile_AlsoWhenMainChangedItToo()
+    {
+        var (repo, plan) = await WithChosenChange(staged: false);
+        using var _ = repo;
+        repo.Git("stash", "-q");
+        repo.Git("branch", "-f", "main", "feature~1");
+        repo.Git("checkout", "-q", "main");
+        repo.Commit("Upstream", ("p.txt", Lines((20, "main"))));
+        repo.Git("checkout", "-q", "feature");
+        repo.Git("stash", "pop", "-q");
+        plan = Plan(repo, "later") with { Chosen = [plan.Chosen[0] with { Into = plan.Steps[1][0], Parts = [0, 1] }] };
+        var before = Work(repo);
+
+        var applied = await Apply(repo, plan);
+
+        Assert.Null(applied.Refusal);
+        Assert.Equal(Lines((3, "chosen"), (15, "rest"), (20, "main")), File.ReadAllText(Path.Combine(repo.Path, "p.txt")));
+        Assert.Equal("", repo.Git("status", "--porcelain"));
+        Assert.Null((await Service().GoBackAsync(repo.Path, applied.RestorePoint!, applied.After!)).Refusal);
+        Assert.Equal(before, Work(repo));
     }
 
     [SkippableTheory]

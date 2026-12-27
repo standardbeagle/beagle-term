@@ -13,8 +13,7 @@
     /** What the selected commit is called, or null without one that can take a change. */
     target: string | null;
     disabled: boolean;
-    /** Null: all of them, so the whole file. */
-    onPut: (chosen: Chosen | null) => void;
+    onPut: (chosen: Chosen) => void;
     onClose: () => void;
   }
 
@@ -48,7 +47,8 @@
 
   function put(): void {
     if (!read || !canPut) return;
-    onPut(chosen.size === ids.length ? null : { parts: [...chosen].map(Number).sort((a, b) => a - b), diff: read.diff });
+    // Also when it is all of them: the file can have more by now.
+    onPut({ parts: [...chosen].map(Number).sort((a, b) => a - b), diff: read.diff });
   }
 
   function onkeydown(event: KeyboardEvent): void {
@@ -81,7 +81,7 @@
   <div class="actions">
     {#if read}
       <button type="button" title="Put into this commit (Ctrl+Enter)" disabled={!canPut} onclick={put}>Put chosen changes into this commit</button>
-      <span class="muted" aria-live="polite">{chosen.size} of {count(ids.length, 'change')} chosen. {target === null ? 'Choose a commit for them.' : `They go into “${target}”; the rest stays uncommitted.`}</span>
+      <span class="muted" aria-live="polite">{chosen.size} of {count(ids.length, 'change')} chosen. {target === null ? 'Choose a commit for them.' : `They go into “${target}”${chosen.size === ids.length ? '' : '; the rest stays uncommitted'}.`}</span>
     {/if}
     <button type="button" title="Cancel (Escape)" onclick={onClose}>Cancel</button>
   </div>

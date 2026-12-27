@@ -59,13 +59,13 @@
           {#if file.problem}
             <span role="alert">was saved again, or committed in part, since you chose {count(file.parts?.length ?? 0, 'of its changes', 'of its changes')}. None of it goes in until you choose again.</span>
           {:else if file.into}
-            <span>{!into ? 'stays uncommitted, because its commit is dropped' : file.parts ? `${count(file.parts.length, 'change goes', 'changes go')} into “${into}”, the rest stays uncommitted` : `goes into “${into}”`}</span>
+            <span>{!into ? 'stays uncommitted, because its commit is dropped' : file.parts && !file.all ? `${count(file.parts.length, 'change goes', 'changes go')} into “${into}”, the rest stays uncommitted` : `goes into “${into}”`}</span>
           {/if}
           {#if canChoose && file.status === 'M'}
             <button type="button" {disabled} aria-expanded={open === file.path} aria-label="Choose changes of {file.path}" onclick={() => (open = open === file.path ? null : file.path)}>Choose changes…</button>
           {/if}
-          {#if target && (target !== file.into || file.parts)}
-            <button type="button" class="put" class:next={!file.into} {disabled} aria-label="Put {file.path} into {subject(target)}" title="U goes to the first file" onclick={() => onPut(file.path, target)}>{file.parts ? 'Put all of it into this commit' : 'Put into this commit'}</button>
+          {#if target && (target !== file.into || (file.parts && !file.all))}
+            <button type="button" class="put" class:next={!file.into} {disabled} aria-label="Put {file.parts ? 'all of ' : ''}{file.path} into {subject(target)}" title="U goes to the first file" onclick={() => onPut(file.path, target)}>{file.parts ? 'Put all of it into this commit' : 'Put into this commit'}</button>
           {/if}
           {#if file.into}
             <button type="button" {disabled} aria-label="Leave {file.path} uncommitted" onclick={() => onPut(file.path, null)}>Leave uncommitted</button>
@@ -76,7 +76,7 @@
               {file}
               target={target && subject(target)}
               {disabled}
-              onPut={(chosen) => { open = null; onPut(file.path, target, chosen); }}
+              onPut={(chosen) => { close(file.path); onPut(file.path, target, chosen); }}
               onClose={() => close(file.path)}
             />
           {/if}
