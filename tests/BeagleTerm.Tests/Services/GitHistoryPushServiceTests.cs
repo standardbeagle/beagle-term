@@ -138,6 +138,73 @@ public sealed class GitHistoryPushServiceTests
         Assert.Equal(before, There(repo));
     }
 
+    [SkippableFact]
+    public async Task TheRemoteTookIt_AndGitFailed_IsNotCalledNothing()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "the hook ends its parent with kill");
+        using var repo = Pushed();
+        var hook = Path.Combine(repo.Beside("origin.git"), "hooks", "post-receive");
+        Directory.CreateDirectory(Path.GetDirectoryName(hook)!);
+        File.WriteAllText(hook, "#!/bin/sh\nkill -9 $PPID\n");
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        repo.Commit("c", ("c.txt", "c\n"));
+
+        var pushed = await Push(repo, (await Copy(repo))!);
+
+        Assert.Equal(repo.Git("rev-parse", "HEAD"), There(repo));
+        Assert.Equal(HistoryPushRefusal.PushedWithProblem, pushed.Refusal);
+    }
+
+    [SkippableFact]
+    public async Task ARemoteThatCannotBeReached_IsNotCalledNothing()
+    {
+        using var repo = Pushed();
+        repo.Commit("c", ("c.txt", "c\n"));
+        var copy = (await Copy(repo))!;
+        repo.Git("remote", "set-url", "origin", repo.Beside("gone.git"));
+
+        Assert.Equal(HistoryPushRefusal.OutcomeUnknown, (await Push(repo, copy)).Refusal);
+    }
+
+    [SkippableFact]
+    public async Task TagsStayHere_WhateverTheSettingSays()
+    {
+        using var repo = Pushed();
+        repo.Commit("c", ("c.txt", "c\n"));
+        repo.Git("tag", "-a", "mine", "-m", "mine");
+        repo.Git("config", "push.followTags", "true");
+
+        Assert.Null((await Push(repo, (await Copy(repo))!)).Refusal);
+
+        Assert.Equal("", repo.Git("--git-dir", repo.Beside("origin.git"), "tag"));
+    }
+
+    [SkippableFact]
+    public async Task ARemoteWithTwoAddresses_IsNotOffered()
+    {
+        using var repo = Pushed();
+        repo.Commit("c", ("c.txt", "c\n"));
+        repo.Git("remote", "set-url", "--add", "--push", "origin", repo.Beside("origin.git"));
+        repo.Git("remote", "set-url", "--add", "--push", "origin", repo.Beside("second.git"));
+
+        Assert.Null(await Copy(repo));
+    }
+
+    [SkippableFact]
+    public async Task TheMainBranch_IsKnownWithoutAClone_AndAShallowOneSaysSo()
+    {
+        using var repo = Pushed();
+        repo.Git("switch", "-q", "main");
+        repo.Commit("On main", ("m.txt", "m\n"));
+        var copy = (await _push.CopyAsync(repo.Path, "main", repo.Git("rev-parse", "HEAD")))!;
+        Assert.Equal((true, false), (copy.IsDefault, copy.IsShallow));
+
+        repo.Git("switch", "-q", "feature");
+        repo.Git("commit", "-q", "--amend", "-m", "b, said better");
+        File.WriteAllText(Path.Combine(repo.Path, ".git", "shallow"), repo.Git("rev-parse", "main~1") + "\n");
+        Assert.True((await Copy(repo))!.IsShallow);
+    }
+
     private Task<HistoryRemoteCopy?> Copy(ScratchRepo repo) => _push.CopyAsync(repo.Path, "feature", repo.Git("rev-parse", "HEAD"));
 
     private Task<HistoryPushed> Push(ScratchRepo repo, HistoryRemoteCopy copy) =>

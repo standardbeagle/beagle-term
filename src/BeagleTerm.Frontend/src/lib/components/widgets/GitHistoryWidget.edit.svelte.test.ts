@@ -1036,8 +1036,8 @@ describe('pushing from GitHistoryWidget', () => {
     button('Push, and replace 1 commit on fork/x/feature').click();
     await tick();
     expect(pushes(h)).toEqual([]);
-    expect(text()).toContain('1 of the commits was never in your branch here.');
-    expect(text()).toContain('Theirs by Bo, never in your branch here');
+    expect(text()).toContain('BeagleTerm does not know 1 of the commits from your branch here.');
+    expect(text()).toContain('Theirs by Bo, not known from your branch here');
     h.copy = copy({ tip: 'e'.repeat(40), unseen: 1 });
     h.refuse = 'remote-moved';
     button('Push all the same').click();
@@ -1070,7 +1070,38 @@ describe('pushing from GitHistoryWidget', () => {
     expect(text()).toContain('Nothing was pushed: fork/x/feature is not where you saw it.');
     button('Fetch').click();
     await waitFor(() => h.sent.some(([m]) => m === 'git:fetch'), 'the fetch');
-    expect(h.sent.find(([m]) => m === 'git:fetch')![1]).toEqual({ remote: 'fork', prune: true });
+    expect(h.sent.find(([m]) => m === 'git:fetch')![1]).toEqual({ remote: 'fork' });
+  });
+
+  it('keeps what became of a push when an edit takes the offer away meanwhile, and shows it only for that branch', async () => {
+    const h = withCopy();
+    h.refuse = 'pushed-with-problem';
+    h.message = 'the remote end hung up';
+    const release = h.hold();
+    button('Push, and replace 1 commit on fork/x/feature').click();
+    await tick();
+    after()[2].click();
+    await tick();
+    button('Drop').click();
+    await tick();
+    h.gate = null;
+    release();
+    await settled();
+    await waitFor(() => text().includes('It was pushed to fork/x/feature, but'), 'the outcome');
+    expect(text()).toContain('the remote end hung up');
+    expect(text()).not.toContain('Nothing was pushed');
+    h.head = 'h9';
+    button('Undo').click();
+    await settled();
+    await waitFor(() => !text().includes('It was pushed to'), 'another commit on the branch');
+  });
+
+  it('asks in a shallow clone, where it cannot count them all', async () => {
+    const h = withCopy({ isShallow: true });
+    button('Push, and replace at least 1 commit on fork/x/feature').click();
+    await tick();
+    expect(text()).toContain('can have more commits than you see here');
+    expect(pushes(h)).toEqual([]);
   });
 
   it('is not offered while the draft has edits: they are not what would be pushed', async () => {

@@ -1057,7 +1057,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             if (result.Head is { } now && _drafts.Proposal(p.Cwd, result.Branch) is { } waiting
                 && await _history.IsAboutAsync(p.Cwd, waiting, now, ct).ConfigureAwait(false))
                 result = result with { Proposal = await _history.OfferAsync(p.Cwd, waiting, now, shown: false, ct).ConfigureAwait(false) };
-            if (result is { Branch: { } branch, Head: { } head, Draft: null or { At: 0 } })
+            if (result is { Branch: { } branch, Head: { } head, Draft.At: 0 })
                 result = result with { RemoteCopy = await _push.CopyAsync(p.Cwd, branch, head, ct).ConfigureAwait(false) };
         }
         return result with { CanApply = _apply.WorksHere, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct).ConfigureAwait(false) };

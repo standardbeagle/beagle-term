@@ -62,10 +62,12 @@ export interface RemoteCopy {
   tip: string;
   adds: number;
   replaces: number;
-  /** Of the replaced ones, those that were never in the branch here. */
+  /** Of the replaced ones, those not known to have been in the branch here. */
   unseen: number;
   commits: { hash: string; subject: string; author: string; seen: boolean }[];
   isDefault: boolean;
+  /** Shallow clone: there can be more commits than it can count. */
+  isShallow: boolean;
 }
 
 export interface HistoryPreview {
@@ -198,7 +200,7 @@ function extractCopy(value: unknown, branch: string): RemoteCopy | null {
   return {
     name, remote: name.slice(0, -branch.length - 1), tip: str(c.tip), adds: num(c.adds), replaces: num(c.replaces), unseen: num(c.unseen),
     commits: records(c.commits).map((r) => ({ hash: str(r.hash), subject: str(r.subject), author: str(r.author), seen: r.seen === true })),
-    isDefault: c.isDefault === true,
+    isDefault: c.isDefault === true, isShallow: c.isShallow === true,
   };
 }
 

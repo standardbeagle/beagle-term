@@ -29,6 +29,8 @@ internal sealed class GitProxy
         GitCapabilityMethods.CherryPick, GitCapabilityMethods.CherryPickContinue, GitCapabilityMethods.CherryPickAbort,
         GitCapabilityMethods.Merge, GitCapabilityMethods.MergeContinue, GitCapabilityMethods.MergeAbort,
         GitCapabilityMethods.HistoryApply, GitCapabilityMethods.HistoryGoBack,
+        // The session server has its limit; giving up first would leave the user without the answer.
+        GitCapabilityMethods.HistoryPush,
     };
 
     private readonly ISessionBridge _bridge;

@@ -280,8 +280,11 @@ offers to push, for as long as your draft has no edits.
 - The remote accepts the push only if its branch is still at the commit you saw
   (`git push --force-with-lease=<branch>:<commit>`). If somebody pushed in the meantime, nothing happens, also when a
   fetch in the background already brought their commits here.
-- Commits that were never in your branch here, so perhaps somebody else's, are marked, and you are asked once more. You
-  are also asked before commits of the project's main branch are replaced.
+- Commits that BeagleTerm does not know from your branch here (from its reflog), so perhaps somebody else's, are marked,
+  and you are asked once more. You are also asked before commits of the project's main branch are replaced, and in a
+  shallow clone, where git cannot count what the remote has.
+- Tags are not pushed, also with `push.followTags`. A remote with several push addresses is not offered.
+- When git fails, the view says whether the remote took the commits, or that it is not certain.
 - It goes only to the branch of the same name, never to an upstream with another name. A branch that was not pushed yet
   is not offered here; use **Push** in the git status panel or `git push -u`.
 - What the view knows of the remote is from the last fetch.

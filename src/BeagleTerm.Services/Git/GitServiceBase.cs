@@ -21,6 +21,8 @@ public abstract class GitServiceBase
     /// <summary>Network operations traverse a remote that may be unreachable; local reads do not.</summary>
     internal static readonly TimeSpan LocalTimeout = TimeSpan.FromSeconds(60);
     internal static readonly TimeSpan NetworkTimeout = TimeSpan.FromSeconds(120);
+    /// <summary>Killed, nobody knows whether the remote took it, and a <c>pre-push</c> hook can run a test suite.</summary>
+    internal static readonly TimeSpan LeasedPushTimeout = TimeSpan.FromMinutes(15);
 
     /// <summary>
     /// Git must never wait on a human. An editor invoked by <c>rebase --continue</c> /
@@ -62,6 +64,7 @@ public abstract class GitServiceBase
         // Killed, it leaves a folder with files of two versions.
         if (args[0] == "checkout" && args.Contains("-B")) return null;
         if (ReplayCommands.Contains(args[0]) || (args[0] == "pull" && args.Contains("--rebase"))) return null;
+        if (args[0] == "push" && args.Any(a => a.StartsWith("--force-with-lease=", StringComparison.Ordinal))) return LeasedPushTimeout;
         return NetworkCommands.Contains(args[0]) ? NetworkTimeout : LocalTimeout;
     }
 
