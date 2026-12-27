@@ -5,13 +5,15 @@
 // history-apply-race. When it cannot, that commit is taken off again and the index is as before.
 //
 // The protections: the branch moves only from the commit the last step left, and a commit on top that could not be taken off
-// is told.
+// is told. An index entry that the branch has by now stays: the other terminal's commit took it.
 //
 // Safety: a commit made in another terminal is never dropped (`other-commit-kept`), when the user is told that nothing changed
-// the index is as before (`refused-as-before`), and what the user saved last is on disk (observed with every state of `Disk`).
+// the index is as before (`refused-as-before`), it never undoes the other commit (`theirs-not-undone`), and what the user saved last is on disk (observed with every state of `Disk`).
+//
+// The other terminal uses `git commit`, which takes what we staged.
 //
 // Driven with two pause points, `staged` and `on-top`. The way back has the same two steps in the other order; its kills are in
-// GitHistoryApplyServiceTests. Not modelled: files that git has to change (history-apply-files-race).
+// GitHistoryApplyServiceTests, and so is a version staged in between. Not modelled: files that git has to change (history-apply-files-race).
 model "history-apply-uncommitted"
 fixture "a-draft-with-a-changed-file"
 
@@ -44,11 +46,11 @@ machine "Apply" {
         requires "branch is AtOld" bound=#true
         effect instance="branch" from="AtOld" to="OnTop"
     }
-    action "putOnTopRefused" environment=#true description="the branch has moved: put the index back" {
+    action "putOnTopRefused" environment=#true description="the branch has moved: leave the index, because their commit has what we staged" {
         move from="Staged" to="Refused"
         roles "daemon"
         requires "branch is OtherOnOld" bound=#true
-        effect instance="index" from="Taken" to="AsBefore"
+        requires "index is InTheirs" bound=#true
     }
     action "go" environment=#true description="the branch goes to the new commits" {
         move from="OnTop" to="Applied"
@@ -79,16 +81,28 @@ machine "Branch" {
     instance "branch"
 
     action "otherCommits" environment=#true description="a commit from another terminal" {
-        move from="AtOld" to="OtherOnOld"
         move from="OnTop" to="OtherOnTop"
         move from="AtNew" to="OtherOnNew"
         roles "daemon"
+    }
+    action "otherCommitsFirst" environment=#true description="a commit from another terminal, before anything is staged" {
+        move from="AtOld" to="OtherOnOld"
+        roles "daemon"
+        requires "index is AsBefore" bound=#true
+    }
+    action "otherCommitsOurs" environment=#true description="a commit from another terminal, with what we staged" {
+        move from="AtOld" to="OtherOnOld"
+        roles "daemon"
+        requires "index is Taken" bound=#true
+        effect instance="index" from="Taken" to="InTheirs"
     }
 }
 
 machine "Index" {
     state "AsBefore" initial=#true terminal=#true observe="the index has the file as the old history does"
     state "Taken" terminal=#true observe="the index has the text that the user saw"
+    state "InTheirs" terminal=#true observe="it has that text, and so has the other terminal's commit on the old history"
+    state "Undoes" terminal=#true observe="it has the earlier text, and the next commit would undo the other terminal's"
     instance "index"
 }
 
@@ -105,7 +119,8 @@ machine "Disk" {
 }
 
 invariant "other-commit-kept" "branch in (AtOld, OtherOnOld, OnTop, OtherOnTop, AtNew, OtherOnNew)"
-invariant "refused-as-before" "apply is Refused => index is AsBefore"
+invariant "refused-as-before" "apply is Refused => index in (AsBefore, InTheirs)"
+invariant "theirs-not-undone" "index in (AsBefore, Taken, InTheirs)"
 
 variant "no-old-value" expect="other-commit-kept" description="the branch is moved without its old value, so another terminal's commit is dropped" {
     change "Apply.goRefused" "move" from="OnTop" to="Applied"
@@ -114,6 +129,8 @@ variant "no-old-value" expect="other-commit-kept" description="the branch is mov
     }
 }
 
-variant "index-left" expect="refused-as-before" description="the index is not put back when the branch has moved" {
-    remove "Apply.putOnTopRefused" "effect" instance="index" from="Taken"
+variant "index-put-back" expect="theirs-not-undone" description="the index is put back without a look at what the branch has by now" {
+    add "Apply.putOnTopRefused" {
+        effect instance="index" from="InTheirs" to="Undoes"
+    }
 }

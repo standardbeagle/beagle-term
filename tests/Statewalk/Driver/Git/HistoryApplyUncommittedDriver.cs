@@ -82,8 +82,10 @@ sealed class HistoryApplyUncommittedDriver(string directory) : IScenarioDriver
                 else at.Go.SetResult();
                 return await RunOnAsync();
             case "otherCommits":
-                _theirs = Git("commit-tree", "-p", "feature", "-m", "theirs", "feature^{tree}");
-                Git("update-ref", "refs/heads/feature", _theirs);
+            case "otherCommitsFirst":
+            case "otherCommitsOurs":
+                Git("commit", "-q", "--allow-empty", "-m", "theirs");
+                _theirs = Git("rev-parse", "HEAD");
                 return Reply.Done();
             case "save":
                 File.WriteAllText(Mine, _saved = "saved again\n");
@@ -141,7 +143,11 @@ sealed class HistoryApplyUncommittedDriver(string directory) : IScenarioDriver
                 return Reply.Ok(told == (_stop is null ? tip : null) ? "OnTop" : $"OnTopTold({told})");
             case "Index":
                 var text = Git("show", ":mine");
-                return Reply.Ok(text == "mine" ? "AsBefore" : text == "seen" ? "Taken" : $"Other({text})");
+                var onOld = _theirs is not null && Run("merge-base", "--is-ancestor", _seen.Head, _theirs).Code == 0
+                    && (_onTop is null || Run("merge-base", "--is-ancestor", _onTop, _theirs).Code != 0);
+                var committed = Git("show", "HEAD:mine");
+                return Reply.Ok(onOld && committed == "seen" ? text == "seen" ? "InTheirs" : text == "mine" ? "Undoes" : $"Other({text})"
+                    : text == "mine" ? "AsBefore" : text == "seen" ? "Taken" : $"Other({text})");
             case "Disk":
                 return Reply.Ok(File.ReadAllText(Mine) != _saved ? "Lost" : _saved == "seen\n" ? "Seen" : "SavedAgain");
         }

@@ -14,6 +14,15 @@ public static class HistoryApplyRefusal
     public const string DraftChanged = "draft-changed";
     /// <summary>A changed file that goes into a commit was saved or staged after the user looked at the result.</summary>
     public const string FilesChanged = "files-changed";
+    /// <summary>
+    /// Going back would lose a version that is only staged, in no commit and not on disk. <see cref="HistoryApplied.Message"/> names the files.
+    /// </summary>
+    public const string StagedInPart = "staged-in-part";
+    /// <summary>
+    /// git has to write a file that goes into a commit, and a filter of the repository leaves something of it out, which is then
+    /// nowhere. <see cref="HistoryApplied.Message"/> names them.
+    /// </summary>
+    public const string FilterChanges = "filter-changes";
     public const string NothingToApply = "nothing-to-apply";
     /// <summary>A conflict has no answer yet.</summary>
     public const string OpenQuestion = "open-question";
@@ -73,6 +82,12 @@ public sealed record HistoryApplied
     public string? Message { get; init; }
     /// <summary>The commit that holds the changed files for the time of an Apply or a way back, when it could not be taken off the branch again.</summary>
     public string? StillOnTop { get; init; }
+    /// <summary>The changed files are staged now, because git could not put its index back.</summary>
+    public bool StillStaged { get; init; }
+    /// <summary>Files that went into the commit somebody made at that moment, because they were staged just then.</summary>
+    public IReadOnlyList<string> TakenAlong { get; init; } = [];
+    /// <summary>The commit below the first of those up to <see cref="LeftOut"/>, when that is not <see cref="Before"/>.</summary>
+    public string? LeftOutAfter { get; init; }
     /// <summary>The last of the commits somebody made in the instant before git moved the branch. They are on no branch now.</summary>
     public string? LeftOut { get; init; }
     /// <summary>Files that differ between the two versions and are not as the new one has them, although git moved the branch.</summary>
@@ -104,7 +119,7 @@ public sealed record HistoryUnfinished(
     public bool BranchMoved { get; init; }
     /// <summary>
     /// The branch ends with the commit that holds the user's changed files for the time of an Apply or a way back:
-    /// this one. <c>git reset HEAD~1</c> takes it off, and the files stay as they are.
+    /// this one. <c>git reset --soft HEAD~1</c> takes it off: the files stay as they are, and everything staged stays staged.
     /// </summary>
     public string? OnTop { get; init; }
 }
@@ -276,15 +291,29 @@ public sealed class GitHistoryApplyService : GitServiceBase
         await RemoveLeftBehind(cwd, ct).ConfigureAwait(false);
         if (await UnderOnTop(cwd, to, ct).ConfigureAwait(false) is not { } under)
             return await Move(cwd, name, head, to, changesFiles, others).ConfigureAwait(false);
+        if (await Between(cwd, under, to, ct).ConfigureAwait(false) is not { } changes
+            || await _preview.Uncommitted(cwd, ct).ConfigureAwait(false) is not { } open) return No(HistoryPreviewRefusal.Failed);
+        if (Half(open.Files, changes) is { Length: > 0 } half) return No(HistoryApplyRefusal.StagedInPart) with { Message = Named(half) };
+        // Where the disk has no executable bit, one that was staged is nowhere else, so that file stays staged.
+        var bitOnDisk = (await RunGitAsync(["config", "--type=bool", "core.fileMode"], cwd, ct).ConfigureAwait(false)).Stdout.Trim() != "false";
+        bool OnlyStaged((string Old, string New, string Path) c) => !bitOnDisk && c.New.StartsWith("100", StringComparison.Ordinal)
+            && c.New[..6] != (c.Old.StartsWith('0') ? "100644" : c.Old[..6]);
         return await WhileOnTop(to, async () =>
         {
             var moved = await Move(cwd, name, head, to, changesFiles, others).ConfigureAwait(false);
             if (moved.Refusal is not null) return moved;
             await Reached("back", to).ConfigureAwait(false);
-            return await TakeOff(cwd, name, to, under, before: null).ConfigureAwait(false)
-                ? moved with { After = under } : moved with { StillOnTop = to };
+            return await TakeOff(cwd, name, to, under, [.. changes.Select(c => new Entry(c.Path, c.New, OnlyStaged(c) ? c.New : null))]).ConfigureAwait(false) switch
+            {
+                null => moved with { StillOnTop = to },
+                var back => moved with { After = under, StillStaged = !back.Value },
+            };
         }).ConfigureAwait(false);
     }
+
+    /// <summary>Those of these files that have a staged version that is nowhere else, or that git has no single version of.</summary>
+    private static string[] Half(IEnumerable<HistoryOpenFile> open, IEnumerable<(string Old, string New, string Path)> changes) =>
+        [.. open.Where(f => f.Problem is not null && changes.Any(c => c.Path == f.Path || Crosses(c.Path, f.Path))).Select(f => f.Path).Distinct()];
 
     private static async Task<HistoryApplied> WhileOnTop(string commit, Func<Task<HistoryApplied>> move)
     {
@@ -303,55 +332,152 @@ public sealed class GitHistoryApplyService : GitServiceBase
         var ct = CancellationToken.None;
         HistoryApplied No(string reason) => Refused(reason) with { Branch = p.Branch };
         if (await Between(cwd, p.Head!, onTop, ct).ConfigureAwait(false) is not { } changes) return No(HistoryPreviewRefusal.Failed);
-        var paths = changes.Select(c => c.Path).ToHashSet(StringComparer.Ordinal);
-        // A version staged since then is nowhere else.
+        if (changesFiles)
+        {
+            if (await FilteredOut(cwd, onTop, tip, changes, ct).ConfigureAwait(false) is not { } filtered) return No(HistoryPreviewRefusal.Failed);
+            if (filtered.Count > 0) return No(HistoryApplyRefusal.FilterChanges) with { Message = Named(filtered) };
+        }
+        // A version staged since then is nowhere else. git compares nothing when it writes an entry, so look as late as possible.
         if (await _preview.Uncommitted(cwd, ct).ConfigureAwait(false) is not { } open) return No(HistoryPreviewRefusal.Failed);
-        if (open.Any(f => f.Problem is not null && paths.Contains(f.Path))) return No(HistoryApplyRefusal.FilesChanged);
+        if (Half(open.Files, changes).Length > 0) return No(HistoryApplyRefusal.FilesChanged);
         if (await _preview.BranchHere(cwd, ct).ConfigureAwait(false) != p.Branch) return No(HistoryApplyRefusal.BranchMoved);
-        var index = await RunGitAsync(["ls-files", "-s", "-z"], cwd, ct).ConfigureAwait(false);
-        if (index.ExitCode != 0 || index.StdoutTruncated) return No(HistoryPreviewRefusal.Failed);
-        // "<mode> <hash> <stage>\t<path>"
-        var staged = index.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Split('\t', 2))
-            .Where(l => paths.Contains(l[1])).ToDictionary(l => l[1], l => l[0], StringComparer.Ordinal);
-        List<(string Entry, string Path)> before = [.. changes.Select(c => (staged.GetValueOrDefault(c.Path) ?? "0 " + new string('0', p.Head!.Length), c.Path))];
+        if (await InIndex(cwd, p.Head!, ct).ConfigureAwait(false) is not { } staged) return No(HistoryPreviewRefusal.Failed);
+        if (changes.Any(c => staged.TryGetValue(c.Path, out var e) && e.Index != c.New || PushesOut(staged, c.Path, c.New))) return No(HistoryApplyRefusal.FilesChanged);
+        List<Entry> entries = [.. changes.Select(c => new Entry(c.Path, c.New, staged.ContainsKey(c.Path) ? c.New : null))];
 
         // The index first: cut off here, the files are staged and nothing else.
-        var git = await SetIndex(cwd, [.. changes.Select(c => (c.New, c.Path))], ct).ConfigureAwait(false);
+        var git = await SetIndex(cwd, changes.Select(c => (c.New, c.Path)), ct).ConfigureAwait(false);
         if (git.ExitCode != 0) return No(HistoryApplyRefusal.GitRefused) with { Message = Said(git) };
         await Reached("staged", onTop).ConfigureAwait(false);
         if (!await Refs(cwd, ct, $"update refs/heads/{p.Branch} {onTop} {p.Head}").ConfigureAwait(false))
         {
-            await SetIndex(cwd, before, ct).ConfigureAwait(false);
-            return No(HistoryApplyRefusal.BranchMoved);
+            var back = await PutBack(cwd, entries, ct).ConfigureAwait(false);
+            var theirs = await Between(cwd, p.Head!, "HEAD", ct).ConfigureAwait(false) ?? [];
+            return No(HistoryApplyRefusal.BranchMoved) with
+            {
+                StillStaged = !back,
+                TakenAlong = [.. theirs.Where(t => entries.Any(e => e.Path == t.Path && e.Ours == t.New)).Select(t => t.Path).Take(MaxNamed)],
+            };
         }
         await Reached("on-top", onTop).ConfigureAwait(false);
         var moved = await AllThere(cwd, onTop, [p.Head!], ct).ConfigureAwait(false)
             ? await Move(cwd, p.Branch, onTop, tip, changesFiles, others, p.OntoHash!).ConfigureAwait(false)
             : No(HistoryPreviewRefusal.Failed);
-        if (moved.Refusal is null) return moved with { Before = p.Head };
+        if (moved.Refusal is null) return moved with { Before = p.Head, LeftOutAfter = moved.LeftOut is null ? null : onTop };
         // With a restore point it is not known, or not true, that nothing has changed.
-        return moved.RestorePoint is null && await TakeOff(cwd, p.Branch!, onTop, p.Head!, before).ConfigureAwait(false)
-            ? moved : moved with { StillOnTop = onTop };
+        if (moved.RestorePoint is not null) return moved with { StillOnTop = onTop };
+        return await TakeOff(cwd, p.Branch!, onTop, p.Head!, entries).ConfigureAwait(false) switch
+        {
+            null => moved with { StillOnTop = onTop },
+            var back => moved with { StillStaged = !back.Value },
+        };
     }
 
     /// <summary>
     /// Takes the commit with the changed files off the branch: they are uncommitted again. No file is touched. The branch
     /// first, so cut off after it the files are staged and nothing else.
     /// </summary>
-    /// <param name="before">What the index had for them; null: what <paramref name="under"/> has.</param>
-    private async Task<bool> TakeOff(string cwd, string name, string onTop, string under, IReadOnlyList<(string Entry, string Path)>? before)
+    /// <returns>Null when the commit is still there, else whether the index is as before too.</returns>
+    private async Task<bool?> TakeOff(string cwd, string name, string onTop, string under, IReadOnlyList<Entry> entries)
     {
         var ct = CancellationToken.None;
-        if (before is null)
-        {
-            if (await Between(cwd, under, onTop, ct).ConfigureAwait(false) is not { } changes) return false;
-            before = [.. changes.Select(c => (c.Old, c.Path))];
-        }
         if (await _preview.BranchHere(cwd, ct).ConfigureAwait(false) != name
-            || !await Refs(cwd, ct, $"update refs/heads/{name} {under} {onTop}").ConfigureAwait(false)) return false;
+            || !await Refs(cwd, ct, $"update refs/heads/{name} {under} {onTop}").ConfigureAwait(false)) return null;
         await Reached("taken-off", onTop).ConfigureAwait(false);
-        await SetIndex(cwd, before, ct).ConfigureAwait(false);
-        return true;
+        return await PutBack(cwd, entries, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>A path we staged: what we wrote for it, and what was staged before; null when nothing was.</summary>
+    private sealed record Entry(string Path, string Ours, string? Before);
+
+    /// <summary>
+    /// Unstages what we staged. What somebody staged since stays, and so does an entry that the branch has by now: they
+    /// committed it, and the earlier one would undo that in their next commit. False when not everything could go back.
+    /// </summary>
+    private async Task<bool> PutBack(string cwd, IReadOnlyList<Entry> entries, CancellationToken ct)
+    {
+        if (await InIndex(cwd, "HEAD", ct).ConfigureAwait(false) is not { } now) return false;
+        List<(string Entry, string Path)> back = [.. entries
+            .Where(e => now.TryGetValue(e.Path, out var at) && at.Index == e.Ours && e.Before != e.Ours)
+            .Select(e => (e.Before ?? now[e.Path].Commit, e.Path))];
+        var room = back.RemoveAll(b => PushesOut(now, b.Path, b.Entry)) == 0;
+        return (back.Count == 0 || (await SetIndex(cwd, back, ct).ConfigureAwait(false)).ExitCode == 0) && room;
+    }
+
+    /// <summary>git drops what is staged in a folder, without a word, when a file of that name is written to the index, and the reverse.</summary>
+    private static bool PushesOut(Dictionary<string, (string Commit, string Index)> staged, string path, string entry) =>
+        !entry.StartsWith('0') && staged.Any(s => !s.Value.Index.StartsWith('0') && Crosses(s.Key, path));
+
+    private static bool Crosses(string one, string other) =>
+        one.StartsWith(other + "/", StringComparison.Ordinal) || other.StartsWith(one + "/", StringComparison.Ordinal);
+
+    /// <summary>
+    /// What is staged: for each path that <paramref name="commit"/> has otherwise, the entry of both. A file that is only
+    /// announced (<c>git add -N</c>) is not staged. Null when git cannot say.
+    /// </summary>
+    private async Task<Dictionary<string, (string Commit, string Index)>?> InIndex(string cwd, string commit, CancellationToken ct)
+    {
+        var diff = await RunGitAsync(["diff-index", "--cached", "-z", "--raw", "--no-abbrev", "--no-renames", "--ita-invisible-in-index", commit, "--"], cwd, ct).ConfigureAwait(false);
+        return diff.ExitCode != 0 || diff.StdoutTruncated ? null
+            : Entries(diff.Stdout).ToDictionary(d => d.Path, d => (d.Old, d.New), StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// The files among <paramref name="changes"/> that git has to write on the way to <paramref name="tip"/>, and that would not come back from
+    /// <paramref name="onTop"/> as they are on disk: a filter left something out, and disk is the only place that has it. Line ends do not
+    /// count. Null when git cannot say.
+    /// </summary>
+    private async Task<List<string>?> FilteredOut(
+        string cwd, string onTop, string tip, List<(string Old, string New, string Path)> changes, CancellationToken ct)
+    {
+        if (await Differ(cwd, onTop, tip, ct).ConfigureAwait(false) is not { } differ) return null;
+        var written = differ.Select(d => d.Path).ToHashSet(StringComparer.Ordinal);
+        string[] files = [.. changes.Where(c => c.New.StartsWith("100", StringComparison.Ordinal) && written.Contains(c.Path)).Select(c => c.Path)];
+        if (files.Length == 0) return [];
+        var folder = Directory.CreateTempSubdirectory("beagle-history-");
+        try
+        {
+            var own = new Dictionary<string, string>(StringComparer.Ordinal) { ["GIT_INDEX_FILE"] = Path.Combine(folder.FullName, "index") };
+            var there = Path.Combine(folder.FullName, "files");
+            if ((await RunGitAsync(["read-tree", onTop], cwd, own, ct).ConfigureAwait(false)).ExitCode != 0
+                || (await RunGitAsync(["checkout-index", "-q", "-z", "--stdin", $"--prefix={there.Replace('\\', '/')}/"], cwd,
+                    string.Concat(files.Select(f => f + "\0")), own, ct).ConfigureAwait(false)).ExitCode != 0) return null;
+            return [.. files.Where(f => File.Exists(Path.Combine(cwd, f)) && !SameText(Path.Combine(cwd, f), Path.Combine(there, f)))];
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+        finally
+        {
+            try { folder.Delete(recursive: true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>The same bytes, where a line can end in CR LF in one and in LF in the other.</summary>
+    private static bool SameText(string one, string other)
+    {
+        using var a = new BufferedStream(File.OpenRead(one), 1 << 16);
+        using var b = new BufferedStream(File.OpenRead(other), 1 << 16);
+        // A CR that was read too far is kept: what follows it decides.
+        static int Next(Stream s, ref int ahead)
+        {
+            var at = ahead >= -1 ? ahead : s.ReadByte();
+            ahead = -2;
+            if (at != '\r') return at;
+            var after = s.ReadByte();
+            if (after == '\n') return after;
+            ahead = after;
+            return at;
+        }
+        var (aheadA, aheadB) = (-2, -2);
+        while (true)
+        {
+            var (x, y) = (Next(a, ref aheadA), Next(b, ref aheadB));
+            if (x != y) return false;
+            if (x < 0) return true;
+        }
     }
 
     /// <summary>What <c>update-index --index-info</c> takes for each path that differs, for the one commit and the other.</summary>
@@ -359,19 +485,22 @@ public sealed class GitHistoryApplyService : GitServiceBase
     {
         var diff = await RunGitAsync(["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", from, to], cwd, ct).ConfigureAwait(false);
         if (diff.ExitCode != 0 || diff.StdoutTruncated) return null;
-        // ":<mode> <mode> <hash> <hash> <letter>"
-        return [.. diff.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries).Chunk(2)
-            .Select(d => (d[0][1..].Split(' '), d[1])).Select(d => ($"{d.Item1[0]} {d.Item1[2]}", $"{d.Item1[1]} {d.Item1[3]}", d.Item2))];
+        return [.. Entries(diff.Stdout)];
     }
 
-    private Task<GitCommandResult> SetIndex(string cwd, IReadOnlyList<(string Entry, string Path)> entries, CancellationToken ct) =>
-        // Those that go first: a file can make room for a folder of its name.
-        RunGitAsync(["update-index", "-z", "--add", "--replace", "--index-info"], cwd, string.Concat(entries
-            .OrderBy(e => e.Entry.StartsWith('0') ? 0 : 1).Select(e => $"{(e.Entry.StartsWith('0') ? "0" + e.Entry[e.Entry.IndexOf(' ')..] : e.Entry)}\t{e.Path}\0")), ct);
+    /// <summary>git's raw list of differences: ":&lt;mode&gt; &lt;mode&gt; &lt;hash&gt; &lt;hash&gt; &lt;letter&gt;", and then the path.</summary>
+    private static IEnumerable<(string Old, string New, string Path)> Entries(string raw) =>
+        raw.Split('\0', StringSplitOptions.RemoveEmptyEntries).Chunk(2)
+            .Select(d => (Is: d[0][1..].Split(' '), Path: d[1])).Select(d => ($"{d.Is[0]} {d.Is[2]}", $"{d.Is[1]} {d.Is[3]}", d.Path));
+
+    private Task<GitCommandResult> SetIndex(string cwd, IEnumerable<(string Entry, string Path)> entries, CancellationToken ct) =>
+        RunGitAsync(["update-index", "-z", "--add", "--index-info"], cwd, string.Concat(entries
+            .Select(e => $"{(e.Entry.StartsWith('0') ? "0" + e.Entry[e.Entry.IndexOf(' ')..] : e.Entry)}\t{e.Path}\0")), ct);
 
     private async Task<string?> MakeOnTop(string cwd, HistoryPreview p, string files, string objects, CancellationToken ct)
     {
-        string[] names = [.. p.OpenFiles.Where(f => f.Into is not null).Select(f => f.Path[(f.Path.LastIndexOf('/') + 1)..])];
+        var dropped = p.Rows.Where(r => r.Outcome == HistoryRowOutcome.Dropped).Select(r => r.Hash).ToHashSet(StringComparer.Ordinal);
+        string[] names = [.. p.OpenFiles.Where(f => f.Into is not null && !dropped.Contains(f.Into)).Select(f => f.Path[(f.Path.LastIndexOf('/') + 1)..])];
         var title = names.Length == 1 ? "Not committed: " + new string([.. names[0].Where(c => !char.IsControl(c)).Take(50)])
             : string.Create(CultureInfo.InvariantCulture, $"Not committed: {names.Length} files");
         var made = await RunGitAsync(["-c", "i18n.commitEncoding=UTF-8", "commit-tree", "--no-gpg-sign", "-p", p.Head!, "-F", "-", files], cwd,

@@ -59,7 +59,11 @@ public sealed record HistoryPreviewFile(string Status, string Path);
 /// A file that is not as the branch has it. <c>Status</c> is git's letter, <c>?</c> for a new file. <c>Into</c>: the commit
 /// the draft puts it in. <c>Problem</c> (<see cref="HistoryOpenProblem"/>): why it cannot go into one.
 /// </summary>
-public sealed record HistoryOpenFile(string Status, string Path, string? Into = null, string? Problem = null);
+public sealed record HistoryOpenFile(string Status, string Path, string? Into = null, string? Problem = null)
+{
+    /// <summary>"&lt;mode&gt; &lt;hash&gt;" of a file that is staged as it is on disk. Its executable bit can be only there.</summary>
+    internal string? Staged { get; init; }
+}
 
 public static class HistoryOpenProblem
 {
@@ -67,6 +71,12 @@ public static class HistoryOpenProblem
     public const string StagedInPart = "staged-in-part";
     public const string Conflict = "conflict";
     public const string Submodule = "submodule";
+    /// <summary>A file is where a folder was, or the reverse. git's index has room for one of them.</summary>
+    public const string FileAndFolder = "file-and-folder";
+    /// <summary>Outside a sparse checkout, git takes the file off the disk in its next checkout.</summary>
+    public const string OutsideSparse = "outside-sparse";
+    /// <summary>git could not read the file, or a filter of the repository failed on it.</summary>
+    public const string Unreadable = "unreadable";
 }
 
 /// <summary>
@@ -257,8 +267,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         if (preview.CommitCount > MaxCommits) return preview with { Refusal = HistoryPreviewRefusal.TooLong };
 
         if (await Uncommitted(cwd, ct).ConfigureAwait(false) is not { } open) return preview with { Refusal = HistoryPreviewRefusal.Failed };
-        var untracked = open.Count(f => f.Status == "?");
-        preview = preview with { ChangedFiles = open.Count - untracked, UntrackedFiles = untracked };
+        preview = preview with { ChangedFiles = open.Files.Count(f => f.Status != "?"), UntrackedFiles = open.Untracked };
 
         var commits = await Commits(cwd, range, ct).ConfigureAwait(false);
         if (commits.Count != preview.CommitCount) return preview with { Refusal = HistoryPreviewRefusal.Failed };
@@ -286,7 +295,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             Steps = plan.Steps,
             Messages = plan.Messages,
             Answers = plan.Answers,
-            OpenFiles = [.. open.Select(f => f with { Into = f.Problem is null ? plan.Uncommitted.LastOrDefault(u => u.Path == f.Path)?.Into : null })
+            OpenFiles = [.. open.Files.Select(f => f with { Into = f.Problem is null ? plan.Uncommitted.LastOrDefault(u => u.Path == f.Path)?.Into : null })
                 .OrderBy(f => f.Into is null).Take(MaxFiles)],
             Draft = draft.State with { Gone = await Gone(cwd, draft.Plan, hashes, head, ct).ConfigureAwait(false) },
         };
@@ -364,7 +373,11 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                 return preview with { Refusal = HistoryPreviewRefusal.Failed };
             if (await PutIn(cwd, folder.FullName, preview, plan, env, ct).ConfigureAwait(false) is not { } putIn)
                 return preview with { Refusal = HistoryPreviewRefusal.Failed };
-            preview = preview with { Uncommitted = putIn.Tree };
+            preview = preview with
+            {
+                Uncommitted = putIn.Tree,
+                OpenFiles = [.. preview.OpenFiles.Select(f => putIn.Unreadable.Contains(f.Path) ? f with { Into = null, Problem = HistoryOpenProblem.Unreadable } : f)],
+            };
             // On its own base the branch keeps every commit below the first edit, as git does.
             // A new message makes a new commit, and so new commits of all above it.
             var kept = 0;
@@ -497,30 +510,44 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
     /// <summary>
     /// The changed files of the plan as they are on disk, through the repository's filters: for each commit they go into, a
     /// commit on top of the branch with only those, and the tree with all of them. In an index and objects of our own.
-    /// Null when git cannot read them.
+    /// Files that git cannot read stay out. Null when git fails in another way.
     /// </summary>
-    private async Task<(string? Tree, Dictionary<string, Commit> Changes)?> PutIn(
+    private async Task<(string? Tree, Dictionary<string, Commit> Changes, HashSet<string> Unreadable)?> PutIn(
         string cwd, string folder, HistoryPreview preview, HistoryPlan plan, Dictionary<string, string> env, CancellationToken ct)
     {
         var changes = new Dictionary<string, Commit>(StringComparer.Ordinal);
+        var unreadable = new HashSet<string>(StringComparer.Ordinal);
         List<HistoryOpenFile> files = [.. preview.OpenFiles.Where(f => f.Into is not null && !plan.Dropped.Contains(f.Into))];
-        if (files.Count == 0) return (null, changes);
+        if (files.Count == 0) return (null, changes, unreadable);
         var own = new Dictionary<string, string>(env, StringComparer.Ordinal) { ["GIT_INDEX_FILE"] = Path.Combine(folder, "index") };
-        async Task<string?> With(IEnumerable<HistoryOpenFile> some)
+        // update-index takes names from the folder it runs in, and status gives them from the top.
+        if (await Line(cwd, ct, "rev-parse", "--show-toplevel").ConfigureAwait(false) is not { } top) return null;
+        // Not `git add`: its pathspec for a file also takes what is in a folder of that name, ignored files too.
+        async Task<bool> Add(IEnumerable<HistoryOpenFile> some) =>
+            (await RunGitAsync(["update-index", "-z", "--add", "--stdin"], top, string.Concat(some.Select(f => f.Path + "\0")), own, ct).ConfigureAwait(false)).ExitCode == 0;
+        async Task<string?> With(IReadOnlyList<HistoryOpenFile> some)
         {
             if ((await RunGitAsync(["read-tree", preview.Head!], cwd, own, ct).ConfigureAwait(false)).ExitCode != 0) return null;
-            var add = await RunGitAsync(["add", "-A", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"], cwd,
-                string.Concat(some.Select(f => $":(top,literal){f.Path}\0")), own, ct).ConfigureAwait(false);
-            if (add.ExitCode != 0) return null;
+            // By what git said of it, not by what is on disk now: after `git rm --cached` the file is still there.
+            var known = string.Concat(some.Where(f => f.Status == "D" || f.Staged is not null)
+                .Select(f => $"{(f.Status == "D" ? "0 " + new string('0', preview.Head!.Length) : f.Staged)}\t{f.Path}\0"));
+            if (known.Length > 0 && (await RunGitAsync(["update-index", "-z", "--index-info"], top, known, own, ct).ConfigureAwait(false)).ExitCode != 0) return null;
+            List<HistoryOpenFile> there = [.. some.Where(f => f.Status != "D" && f.Staged is null)];
+            // It takes all of them or none.
+            if (there.Count > 0 && !await Add(there).ConfigureAwait(false))
+                foreach (var file in there)
+                    if (!await Add([file]).ConfigureAwait(false)) unreadable.Add(file.Path);
             var tree = await RunGitAsync(["write-tree"], cwd, own, ct).ConfigureAwait(false);
             return tree.ExitCode == 0 ? NullIfEmpty(tree.Stdout) : null;
         }
         foreach (var group in files.GroupBy(f => f.Into!, StringComparer.Ordinal))
         {
-            if (await With(group).ConfigureAwait(false) is not { } tree
+            if (await With([.. group]).ConfigureAwait(false) is not { } tree
                 || await CommitTree(cwd, tree, preview.Head, env, ct).ConfigureAwait(false) is not { } commit) return null;
-            changes[group.Key] = new Commit(commit, preview.Head!, tree, "", "", "", "", WasEmpty: false);
+            if (group.Any(f => !unreadable.Contains(f.Path)))
+                changes[group.Key] = new Commit(commit, preview.Head!, tree, "", "", "", "", WasEmpty: false);
         }
+        if (changes.Count == 0) return (null, changes, unreadable);
         // From one reading: a file saved in between must not be old in the commit and new in what Apply compares.
         string? all = null;
         if (changes.Count == 1) all = changes.Values.Single().Tree;
@@ -540,7 +567,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             all = tree.ExitCode == 0 ? NullIfEmpty(tree.Stdout) : null;
             if (all is null) return null;
         }
-        return (all, changes);
+        return (all, changes, unreadable);
     }
 
     /// <summary>The same for the same answers to the same questions, whenever they were remembered.</summary>
@@ -732,24 +759,51 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             .Select(p => new HistoryBranchAt(p[1], p[0], p[3].TrimEnd('\r').Length > 0))];
     }
 
-    /// <summary>What is not as the branch has it, each new file by its own name. Null when git cannot say.</summary>
-    internal async Task<List<HistoryOpenFile>?> Uncommitted(string cwd, CancellationToken ct)
+    /// <summary>
+    /// What is not as the branch has it, each new file by its own name. With more new files than git's answer has room for,
+    /// they are only counted, a folder as one. Null when git cannot say.
+    /// </summary>
+    internal async Task<(List<HistoryOpenFile> Files, int Untracked)?> Uncommitted(string cwd, CancellationToken ct)
     {
         var status = await Git(cwd, ct, "status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all").ConfigureAwait(false);
+        var tooMany = status.StdoutTruncated;
+        if (tooMany) status = await Git(cwd, ct, "status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=normal").ConfigureAwait(false);
         if (status.ExitCode != 0 || status.StdoutTruncated) return null;
         var files = new List<HistoryOpenFile>();
         foreach (var line in status.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries))
         {
-            if (line[0] == '?') files.Add(new("?", line[2..]));
+            // A folder is listed by its name only when it is a repository of its own.
+            if (line[0] == '?') files.Add(new("?", line[2..], Problem: line[^1] == '/' ? HistoryOpenProblem.Submodule : null));
             // "u XY sub m1 m2 m3 mW h1 h2 h3 path" and "1 XY sub mH mI mW hH hI path".
             else if (line[0] == 'u') files.Add(new("U", line.Split(' ', 11)[^1], Problem: HistoryOpenProblem.Conflict));
-            else if (line[0] == '1' && line.Split(' ', 9) is [_, [var staged, var changed], var sub, .., var path])
+            else if (line[0] == '1' && line.Split(' ', 9) is [_, [var staged, var changed], var sub, _, var mode, _, _, var hash, var path])
                 files.Add(new((changed == '.' ? staged : changed).ToString(), path, Problem:
-                    sub[0] == 'S' ? HistoryOpenProblem.Submodule : staged != '.' && changed != '.' ? HistoryOpenProblem.StagedInPart : null));
+                    sub[0] == 'S' ? HistoryOpenProblem.Submodule : staged != '.' && changed != '.' ? HistoryOpenProblem.StagedInPart : null)
+                    { Staged = staged is not ('.' or 'D') && changed == '.' ? $"{mode} {hash}" : null });
         }
         // Staged as deleted, and there again: git names it twice.
         var twice = files.GroupBy(f => f.Path, StringComparer.Ordinal).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
-        return [.. files.Select(f => twice.Contains(f.Path) ? f with { Problem = HistoryOpenProblem.StagedInPart } : f)];
+        static IEnumerable<string> Above(string path)
+        {
+            for (var at = path.TrimEnd('/').LastIndexOf('/'); at > 0; at = path.LastIndexOf('/', at - 1)) yield return path[..at];
+        }
+        var names = files.Select(f => f.Path.TrimEnd('/')).ToHashSet(StringComparer.Ordinal);
+        var folders = files.SelectMany(f => Above(f.Path)).ToHashSet(StringComparer.Ordinal);
+        HashSet<string>? inside = null;
+        if (files.Count > 0 && await Line(cwd, ct, "config", "--type=bool", "core.sparseCheckout").ConfigureAwait(false) == "true")
+        {
+            // A git without this command (before 2.41) takes none.
+            var rules = await RunGitAsync(["sparse-checkout", "check-rules", "-z"], cwd, string.Concat(names.Select(n => n + "\0")), ct).ConfigureAwait(false);
+            inside = rules.ExitCode == 0 && !rules.StdoutTruncated ? rules.Stdout.Split('\0').ToHashSet(StringComparer.Ordinal) : [];
+        }
+        string? Why(HistoryOpenFile f) => f.Problem
+            ?? (twice.Contains(f.Path) ? HistoryOpenProblem.StagedInPart
+                : folders.Contains(f.Path) || Above(f.Path).Any(names.Contains) ? HistoryOpenProblem.FileAndFolder
+                : inside?.Contains(f.Path) == false ? HistoryOpenProblem.OutsideSparse
+                // A name that is not UTF-8 cannot be given back to git.
+                : f.Path.Contains('\uFFFD') ? HistoryOpenProblem.Unreadable : null);
+        var untracked = files.Count(f => f.Status == "?");
+        return ([.. files.Where(f => !tooMany || f.Status != "?").Select(f => f with { Problem = Why(f) })], untracked);
     }
 
     private async Task<string?> DefaultBase(string cwd, string? branch, CancellationToken ct)
