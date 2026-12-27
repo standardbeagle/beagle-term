@@ -120,6 +120,12 @@ public static class GitCapabilityMethods
     public const string HistoryPreview = "git.history.preview";
     /// <summary>What a plan given with the request would do. For an agent: keeps nothing, and leaves the user's draft out of it.</summary>
     public const string HistoryTry = "git.history.try";
+    /// <summary>Keeps such a plan as a proposal, beside the user's draft and never in it.</summary>
+    public const string HistoryPropose = "git.history.propose";
+    /// <summary>The user takes a proposal over into their draft, or dismisses it.</summary>
+    public const string HistorySettle = "git.history.settle";
+    /// <summary>The notification to every window that there is a new proposal in some repository.</summary>
+    public const string HistoryProposed = "git.history.proposed";
     /// <summary>Saves an edit to the draft the preview shows. Changes nothing in the repository.</summary>
     public const string HistoryEdit = "git.history.edit";
     /// <summary>Goes back or forward to a version of the draft.</summary>
@@ -130,11 +136,12 @@ public static class GitCapabilityMethods
     public const string HistoryForget = "git.history.forget";
 
     /// <summary>
-    /// What only the user does, in a window: change the draft, make it real, go back, delete a restore point. The
-    /// session server refuses these to every other caller; looking (preview, restore points) and trying a plan out are anyone's.
+    /// What only the user does, in a window: change the draft, make it real, go back, delete a restore point,
+    /// settle a proposal. The session server refuses these to every other caller; looking (preview, restore points),
+    /// trying a plan out and proposing one are anyone's.
     /// </summary>
     public static bool IsTheUsers(string method) =>
-        method is HistoryEdit or HistoryGoTo or HistoryApply or HistoryGoBack or HistoryForget;
+        method is HistoryEdit or HistoryGoTo or HistoryApply or HistoryGoBack or HistoryForget or HistorySettle;
     public const string ConflictFile = "git.conflictFile";
     public const string Merge = "git.merge";
     public const string MergeAbort = "git.merge.abort";

@@ -52,6 +52,12 @@ describe('gitHistory', () => {
     expect(panelArgs('gitHistory', normalizeRefill('gitHistory', { onto: 'dev' }, { onto: 'dev' }))).toEqual({ onto: 'dev' });
     expect(panelArgs('gitHistory', normalizeRefill('gitHistory', { onto: 'main' }, null))).toBeNull();
   });
+
+  it('keeps a proposal on screen through a refresh', () => {
+    const args = { onto: 'dev', proposal: 'p1' };
+    expect(refillRequest('gitHistory', args)?.params).toEqual({ remembers: true, onto: 'dev', proposal: 'p1' });
+    expect(panelArgs('gitHistory', normalizeRefill('gitHistory', { onto: 'dev' }, args))).toEqual(args);
+  });
 });
 
 describe('normalizeRefill', () => {

@@ -35,6 +35,26 @@ export interface Unfinished {
   stashName: string; stash: string | null;
 }
 
+/** A plan somebody else made for this branch, as it was worked out then. */
+export interface Proposal {
+  id: string;
+  /** The terminal it came from; null when that is not known. */
+  by: string | null;
+  title: string;
+  onto: string;
+  commits: number;
+  becomes: number;
+  conflicts: boolean;
+  /** Files that would end up different; null when a conflict leaves that open. */
+  fileCount: number | null;
+  answers: number;
+  /** False once the branch or its new base moved. */
+  current: boolean;
+  /** This preview is the proposal's, to look at only. */
+  shown: boolean;
+  reasons: { hash: string; text: string }[];
+}
+
 export interface HistoryPreview {
   refusal: string | null;
   branch: string | null;
@@ -62,6 +82,7 @@ export interface HistoryPreview {
   plan: Plan;
   /** Null from a host that cannot keep an edited plan: the view is then read-only. */
   draft: HistoryDraft | null;
+  proposal: Proposal | null;
 }
 
 const OUTCOMES: readonly string[] = ['same', 'replayed', 'known', 'already-there', 'dropped', 'empty', 'conflict', 'unknown'];
@@ -84,6 +105,27 @@ function extractUnfinished(value: unknown): Unfinished | null {
   return { branch: str(u.branch), restorePoint: str(u.restorePoint), fileCount: num(u.fileCount), files: strings(u.files), stashName: str(u.stashName), stash: str(u.stash) || null };
 }
 
+function extractProposal(value: unknown): Proposal | null {
+  const [offer] = records([value]);
+  const [s] = records([offer?.summary]);
+  if (!s || !str(s.id)) return null;
+  return {
+    id: str(s.id), by: str(s.by) || null, title: str(s.title), onto: str(s.onto), commits: num(s.commits), becomes: num(s.becomes),
+    conflicts: s.conflicts === true, fileCount: typeof s.fileCount === 'number' ? s.fileCount : null, answers: num(s.answers),
+    current: offer.current === true, shown: offer.shown === true,
+    reasons: records(offer.reasons).map((r) => ({ hash: str(r.hash), text: str(r.text) })),
+  };
+}
+
+/** What a proposal comes to, in one line, with its base when that is not the one of the preview on screen. */
+export function proposalText(p: Proposal, preview: HistoryPreview): string {
+  const base = p.onto === preview.onto ? '' : ` on ${baseName({ ...preview, onto: p.onto })}`;
+  const files = p.conflicts ? 'It stops at a conflict.'
+    : p.fileCount === null ? '' : `Final files: ${p.fileCount === 0 ? 'the same' : `${count(p.fileCount, 'file')} different`}.`;
+  const becomes = p.becomes === p.commits ? `${count(p.commits, 'commit')}, changed` : `${count(p.commits, 'commit becomes', 'commits become')} ${p.becomes || 'none'}`;
+  return [`${becomes}${base}.`, files, p.answers ? `${count(p.answers, 'conflict')} answered.` : ''].filter(Boolean).join(' ');
+}
+
 /** The reply as the view reads it, or null before the first one arrived. */
 export function extractHistory(data: Record<string, unknown>): HistoryPreview | null {
   if (!Array.isArray(data.rows) && !data.refusal) return null;
@@ -100,6 +142,7 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
       answers: answers(data.answers).filter((a) => a.take !== 'ask' || data.canRemember === true),
     },
     draft: extractDraft(data.draft),
+    proposal: extractProposal(data.proposal),
     refusal: str(data.refusal) || null,
     branch: str(data.branch) || null,
     head: str(data.head) || null,
@@ -170,7 +213,7 @@ export function baseName(p: HistoryPreview): string {
 }
 
 /** There is something to show beside the branch as it is, or something to edit. */
-export const hasColumns = (p: HistoryPreview): boolean => p.commitCount > 0 && (p.newOnBase > 0 || p.draft !== null);
+export const hasColumns = (p: HistoryPreview): boolean => p.commitCount > 0 && (p.newOnBase > 0 || p.draft !== null || p.proposal?.shown === true);
 
 export function title(p: HistoryPreview, plan: Plan = p.plan): string {
   const base = baseName(p);
@@ -336,21 +379,22 @@ export function findCommits(p: HistoryPreview, texts: Texts, query: string): str
 
 export const rowMiddle = (index: number): number => index * (ROW + GAP) + ROW / 2;
 
-/** For a commit that an answer took everything from: it is not on the base, the user's answer leaves it out. */
-const LEFT_OUT = 'nothing left of it after your answer, left out';
+/** For a commit that an answer took everything from: it is not on the base, the answer leaves it out. */
+const leftOut = (whose: string): string => `nothing left of it after ${whose} answer, left out`;
+export const whoseAnswers = (p: HistoryPreview | null): string => (p?.proposal?.shown ? 'its' : 'your');
 
-export function outcomeText(r: { outcome: ResultOutcome; conflictFiles: string[]; sources?: HistoryRow[]; answered?: Answer[] }, base: string): string {
+export function outcomeText(r: { outcome: ResultOutcome; conflictFiles: string[]; sources?: HistoryRow[]; answered?: Answer[] }, base: string, whose = 'your'): string {
   switch (r.outcome) {
     case 'same': return 'not changed';
     case 'replayed': {
       const used = (r.sources ?? [r]).flatMap((s) => s.answered ?? []);
       if (!used.length) return 'no conflict';
-      return used.every((a) => a.rememberedAt) ? 'answered as before' : 'with your answer';
+      return used.every((a) => a.rememberedAt) ? 'answered as before' : `with ${whose} answer`;
     }
     case 'known': return 'no question: files as in your history now';
-    case 'already-there': return r.answered?.length ? LEFT_OUT : `already in ${base}, left out`;
+    case 'already-there': return r.answered?.length ? leftOut(whose) : `already in ${base}, left out`;
     case 'dropped': return 'dropped';
-    case 'empty': return r.answered?.length ? LEFT_OUT : 'nothing left of it, so no commit';
+    case 'empty': return r.answered?.length ? leftOut(whose) : 'nothing left of it, so no commit';
     case 'conflict': return r.conflictFiles.length === 1 ? `Conflict in ${r.conflictFiles[0]}` : `Conflict in ${r.conflictFiles.length} files`;
     case 'unknown': return 'depends on the conflict';
     case 'updating': return 'working it out…';
@@ -362,7 +406,7 @@ export function fateText(p: HistoryPreview, plan: Plan, row: HistoryRow): string
   if (plan.dropped.includes(row.hash)) return 'dropped';
   const lead = plan.steps.find((s) => s.includes(row.hash))?.[0];
   if (lead !== undefined && lead !== row.hash) return `folded into ${textsOf(p, plan).subject(lead) || 'another commit'}`;
-  return plan === p.plan && (row.outcome === 'already-there' || row.outcome === 'empty') ? outcomeText(row, baseName(p)) : null;
+  return plan === p.plan && (row.outcome === 'already-there' || row.outcome === 'empty') ? outcomeText(row, baseName(p), whoseAnswers(p)) : null;
 }
 
 const FILE_STATUS: Record<string, string> = { A: 'added', D: 'removed', M: 'changed', T: 'changed' };

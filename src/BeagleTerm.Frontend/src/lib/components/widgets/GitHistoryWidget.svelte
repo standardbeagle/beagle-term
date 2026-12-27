@@ -16,13 +16,14 @@
   import { foldAll, suggest, type Suggestion } from './history-suggest';
   import HistoryUnfinished from './HistoryUnfinished.svelte';
   import HistoryFind from './HistoryFind.svelte';
+  import HistoryProposal from './HistoryProposal.svelte';
   import HistoryQuestion from './HistoryQuestion.svelte';
   import { dateText } from '$lib/utils/formats.svelte';
   import { type Answer, answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
   import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import {
     asItIs, barCells, baseName, count, extractHistory, fateText, fileStatus, findCommits, foldRuns, hasColumns, inPlace, isRun, layout,
-    outcomeText, refusalText, requestedOnto, rowMiddle, textsOf, title, GAP, ROW, type HistoryRow, type ResultRow, type Run,
+    outcomeText, refusalText, requestedOnto, rowMiddle, textsOf, title, whoseAnswers, GAP, ROW, type HistoryRow, type ResultRow, type Run,
   } from './git-history';
 
   interface Props {
@@ -38,6 +39,8 @@
 
   /** The base asked for last; replies for an earlier one are dropped. Null = the host picks. */
   let wanted = $state<string | null>(untrack(() => requestedOnto(data)));
+  /** The proposal asked for last, in the same way. */
+  let looking: string | null = untrack(() => (extractHistory(data)?.proposal?.shown ? String(data.requestedProposal) : null));
   let typed = $state('');
   let loading = $state(false);
   let loadError = $state<string | null>(null);
@@ -96,32 +99,71 @@
       run++;
       loading = false;
       wanted = next;
+      looking = null;
     });
   });
 
   $effect(() => {
     if (!connected || !onData) return;
     const push = onData;
-    return refillOnChange('gitHistory', client, () => ({ ...data, requestedOnto: wanted }), (next, read) => {
-      if (requestedOnto(next) === wanted && draft.accepts(extractHistory(next))) push(next, read);
+    return refillOnChange('gitHistory', client, () => ({ requestedOnto: wanted, requestedProposal: looking }), (next, read) => {
+      if (requestedOnto(next) === wanted && (next.requestedProposal ?? null) === looking && draft.accepts(extractHistory(next))) push(next, read);
     });
   });
 
-  async function load(onto: string | null): Promise<void> {
+  const GONE = 'That proposal is no longer there. A newer one may have taken its place.';
+  /** The host sends a text once, with the plan, not again with each commit it is used in. */
+  const answerTexts = $derived(new Map(preview?.plan.answers?.map((a) => [keyOf(a), a.text])));
+
+  /** The base of the user's own preview, from before a proposal was looked at. */
+  let ownBase: string | null = null;
+
+  async function look(id: string): Promise<void> {
+    ownBase = preview?.onto ?? null;
+    selected = anchor = folding = null;
+    await load(wanted, id);
+    root?.querySelector<HTMLElement>('.proposal button:not(.commit)')?.focus();
+  }
+
+  async function settle(take: boolean): Promise<void> {
+    const offer = preview?.proposal;
+    if (!offer || loading) return;
+    const mine = ++run;
+    loading = true;
+    loadError = null;
+    const outcome = await client.call<{ accepted?: boolean }>('git:historySettle', { proposal: offer.id, take });
+    if (mine !== run) return;
+    loading = false;
+    if (!outcome.ok) { loadError = outcome.error.message; return; }
+    // On the base the proposal was made for, so that what was looked at is what the draft now shows.
+    const accepted = outcome.value.accepted === true;
+    await load(accepted && take && offer.onto !== ownBase ? offer.onto : wanted);
+    if (!accepted) loadError ??= GONE;
+  }
+
+  async function load(onto: string | null, proposal: string | null = null): Promise<void> {
     const mine = ++run;
     const asked = nextRead();
     wanted = onto;
+    looking = proposal;
     loading = true;
     loadError = null;
-    const args = panelArgs('gitHistory', { requestedOnto: onto });
+    const args = panelArgs('gitHistory', { requestedOnto: onto, requestedProposal: proposal });
     const request = refillRequest('gitHistory', args)!;
     const outcome = await client.call<Record<string, unknown>>(request.method, request.params);
     if (mine !== run) return;
     loading = false;
-    if (outcome.ok) onData?.(normalizeRefill('gitHistory', outcome.value, args), { asked });
+    if (outcome.ok) {
+      onData?.(normalizeRefill('gitHistory', outcome.value, args), { asked });
+      if (proposal && !extractHistory(outcome.value)?.proposal?.shown) {
+        looking = null;
+        loadError = GONE;
+      }
+    }
     else {
       // Still showing the earlier base, so that is the one to follow.
       wanted = requestedOnto(data);
+      looking = preview?.proposal?.shown ? preview.proposal.id : null;
       if (outcome.error.code !== 'aborted') loadError = outcome.error.message;
     }
   }
@@ -525,7 +567,7 @@
     <span class="meta">
       {#if row.sources.length > 1}<span>{row.sources.length - 1} folded in</span>{/if}
       {#if row.reworded}<span>new message</span>{/if}
-      <span class="outcome">{outcomeText(row, base)}</span>
+      <span class="outcome">{outcomeText(row, base, whoseAnswers(preview))}</span>
     </span>
   </button>
 {/snippet}
@@ -545,7 +587,7 @@
   >
     <span class="subject">{count(run.hashes.length, 'commit')}</span>
     <span class="meta">
-      {#if side === 'after'}<span class="outcome">{outcomeText({ ...run, conflictFiles: [] }, base)}</span>
+      {#if side === 'after'}<span class="outcome">{outcomeText({ ...run, conflictFiles: [] }, base, whoseAnswers(preview))}</span>
       {:else}<span class="fate">from “{short(run.oldest)}” to “{short(run.newest)}”</span>{/if}
     </span>
   </button>
@@ -636,6 +678,18 @@
   {/if}
 
   {#if preview?.unfinished}<HistoryUnfinished unfinished={preview.unfinished} />{/if}
+  {#if preview?.proposal}
+    <HistoryProposal
+      proposal={preview.proposal}
+      {preview}
+      disabled={!connected || loading || draft.updating}
+      subject={(hash) => texts.subject(hash)}
+      onLook={() => void look(preview.proposal!.id)}
+      onBack={() => void load(wanted)}
+      onSettle={(take) => void settle(take)}
+      onSelect={(hash) => { selected = hash; anchor = null; }}
+    />
+  {/if}
   {#if !preview}
     <div class="empty">Working out the result…</div>
   {:else if preview.refusal}
@@ -654,7 +708,9 @@
           </div>
         {/each}
       </div>
-      {#if preview.draft && result}
+      {#if result && (preview.draft || preview.proposal?.shown)}
+        <!-- Kept while a proposal is looked at: it has what Apply answered, and the way back. -->
+        <div hidden={!preview.draft}>
         <HistoryApply
           {preview}
           {client}
@@ -664,7 +720,9 @@
           writing={writingNow}
           onSettled={(applied) => { if (applied) ticked.clear(); void load(wanted); }}
         />
-      {:else}
+        </div>
+      {/if}
+      {#if !preview.draft}
         <p class="note">Preview only: nothing has been changed.</p>
       {/if}
       {#if preview.draft?.gone}
@@ -762,7 +820,7 @@
           <strong>{texts.subject(selectedRow.hash)}</strong>
           <span>
             {selectedRow.author}, <code>{selectedRow.hash.slice(0, 7)}</code>:
-            {fate ?? outcomeText(selectedResult ?? selectedRow, base)}
+            {fate ?? outcomeText(selectedResult ?? selectedRow, base, whoseAnswers(preview))}
           </span>
           {#if texts.message(selectedRow.hash)?.includes('\n')}<pre>{texts.message(selectedRow.hash)}</pre>{/if}
           {#if selectedResult?.conflictFiles.length}
@@ -785,11 +843,16 @@
                   <span>
                     {#if given.rememberedAt}
                       The conflict in <code>{given.path}</code> is answered as on {dateText(Date.parse(given.rememberedAt))}.
+                    {:else if preview.proposal?.shown}
+                      The proposal answers the conflict in <code>{given.path}</code>{given.take === 'below' ? ' with the file as it was before this commit' : given.take === 'commit' ? ' with the file of this commit' : ', with this text:'}
+                      {#if given.take === 'text'}<pre>{answerTexts.get(keyOf(given))}</pre>{/if}
                     {:else}
                       You answered the conflict in <code>{given.path}</code>.{given.remember ? ' Apply remembers the answer.' : given.remember === false ? ' Apply forgets the earlier answer.' : ''}
                     {/if}
                   </span>
-                  <button type="button" disabled={!canEdit} onclick={() => askAgain(given)}>{given.rememberedAt ? 'Change' : 'Ask again'}</button>
+                  {#if preview.draft}
+                    <button type="button" disabled={!canEdit} onclick={() => askAgain(given)}>{given.rememberedAt ? 'Change' : 'Ask again'}</button>
+                  {/if}
                 </div>
               {/each}
             {/each}

@@ -51,6 +51,7 @@ internal sealed class GitMessageHandler : IMessageHandler
             ["git:rebaseState"] = GitCapabilityMethods.RebaseState,
             ["git:historyPreview"] = GitCapabilityMethods.HistoryPreview,
             ["git:historyEdit"] = GitCapabilityMethods.HistoryEdit,
+            ["git:historySettle"] = GitCapabilityMethods.HistorySettle,
             ["git:historyGoTo"] = GitCapabilityMethods.HistoryGoTo,
             ["git:historyApply"] = GitCapabilityMethods.HistoryApply,
             ["git:historyGoBack"] = GitCapabilityMethods.HistoryGoBack,

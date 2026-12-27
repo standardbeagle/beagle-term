@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.Capabilities;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Layout;
 using BeagleTerm.Pty.Transport;
@@ -113,6 +114,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // result, sent by the daemon to the one window the run belongs to.
             ["action.changed"] = "action:changed",
             ["action.resulted"] = "action:resulted",
+            // Somebody proposed a rebase in some repository of the host; an open history view looks again.
+            [GitCapabilityMethods.HistoryProposed] = "git:historyProposed",
             // The daemon announcing its own deliberate stop (`server.shutdown` → a
             // `server.shuttingDown` broadcast to every attached client, carrying
             // { reason, instanceId, pid }). Nothing consumed it before, so a `tman stop-daemon`,
@@ -139,7 +142,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // the daemon's, not one manager's: with two tabs on a host the bridge is ambiguous, nothing was
         // injected, and the page dropped every surface frame for naming no host — an interview asked
         // from a tile never drew. Each tab's copy is kept; the page shows one (surfaces.svelte.ts).
-        hostWideMethods: new HashSet<string> { "server.shuttingDown", "server.shutdownPending", "server.shutdownCancelled", "server.shutdownProceeding", "surface.changed", "surface.removed", "surface.archived", "surface.archiveRemoved", "check.changed", "project.changed", "project.removed", "backlog.changed", "backlog.removed", "backlog.state", "backlog.sources", "notice.changed", "notice.removed", "post.changed", "post.removed", "delivery.givenChanged", "status.changed", "action.changed", "action.resulted" },
+        hostWideMethods: new HashSet<string> { "server.shuttingDown", "server.shutdownPending", "server.shutdownCancelled", "server.shutdownProceeding", "surface.changed", "surface.removed", "surface.archived", "surface.archiveRemoved", "check.changed", "project.changed", "project.removed", "backlog.changed", "backlog.removed", "backlog.state", "backlog.sources", "notice.changed", "notice.removed", "post.changed", "post.removed", "delivery.givenChanged", "status.changed", "action.changed", "action.resulted", GitCapabilityMethods.HistoryProposed },
         isLive: id => _registry.TryGet(id, out _),
         registry: _registry);
 

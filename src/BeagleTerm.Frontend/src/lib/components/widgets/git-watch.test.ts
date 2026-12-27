@@ -164,6 +164,21 @@ describe('watchGitRepo', () => {
     }
   });
 
+  it('also reacts to the message it was given', async () => {
+    vi.useFakeTimers();
+    try {
+      const onChange = vi.fn();
+      const stop = watchGitRepo({ sessionManagerId: 'sm1', repoPath: '/repo' }, onChange, 'git:historyProposed');
+      handlers.get('git:historyProposed')!({});
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(onChange).toHaveBeenCalledTimes(1);
+      stop();
+      expect(handlers.has('git:historyProposed')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not watch for an unbound panel', () => {
     watchGitRepo({ sessionManagerId: '', repoPath: '/repo' }, () => {});
     expect(watch).not.toHaveBeenCalled();
