@@ -397,6 +397,23 @@ public sealed class BacklogPlannerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_ready_item_with_an_old_plan_is_looked_at_once_the_AI_account_has_enough_again()
+    {
+        var writer = new Writer(_ => new(Plan("src/a")));
+        var s = NewService(writer);
+        var id = Add(s);
+        await s.PlanNextAsync(CancellationToken.None);
+        _time.Advance(s.PlanChecks.Apart);
+        s.MainMoved("a", new string('b', 40), _ => ["src/a/x.cs"]);
+        s.AskAccountShort = _ => Task.FromResult(true);
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal(BacklogStates.Ready, s.Store.Get(id)!.State);
+        s.AskAccountShort = _ => Task.FromResult(false);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([id, id], writer.Asked);
+    }
+
+    [Fact]
     public async Task An_item_that_starts_while_main_is_compared_keeps_the_commit_it_was_taken_with()
     {
         var s = NewService(new Writer(_ => new(Plan("src/a"))));
