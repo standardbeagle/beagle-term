@@ -42,6 +42,19 @@ func TestBacklogReadyVerbsSendTheirParams(t *testing.T) {
 	}
 }
 
+func TestBacklogShowSaysWhatIsRefactoredFirst(t *testing.T) {
+	for first, want := range map[string]string{
+		`{"what":"One reader","serves":["bl_a","bl_b"]}`: "Refactored first: One reader\nIt serves: bl_a, bl_b\n",
+		`{"what":"The code is ready","serves":[]}`:       "Nothing is refactored first: The code is ready\n",
+	} {
+		list := strings.Replace(readyListJSON, `"plan":{`, `"plan":{"refactorFirst":`+first+`,`, 1)
+		c := &fakeCaller{answers: map[string][]string{"backlog.list": {list}}}
+		if code, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "show", "bl_a"); code != 0 || !strings.Contains(out, want) {
+			t.Errorf("exit %d, no %q in %q", code, want, out)
+		}
+	}
+}
+
 func TestBacklogReadyRefusesBadUsageUnsent(t *testing.T) {
 	for _, args := range [][]string{{"show"}, {"plan-now", "a", "b"}, {"start", "--x"}, {"done"}, {"set-plan", "bl_a", "--revision", "x"},
 		{"set-plan", "bl_a"}, {"plans", "--on", "--off"}, {"plans", "--shared", "a=b"}, {"plans", "--project", "p", "--shared", "a"}} {

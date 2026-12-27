@@ -102,6 +102,8 @@ internal sealed record BacklogItem
 
     /// <summary>What it is going to change, compared with the code (docs/design/backlog/READY.md); null until somebody wrote it.</summary>
     public WorkPlan? Plan { get; init; }
+    /// <summary>What the last overview of its repository said of it; null: none was given its task as it is now.</summary>
+    public OverviewNote? Overview { get; init; }
     /// <summary>When an agent looked again at the plan because main had changed there; the count outlives a rewritten plan (<see cref="PlanChecks"/>).</summary>
     public IReadOnlyList<DateTime>? PlanLooks { get; init; }
     /// <summary>The user asked for its plan: it goes first, and past every limit.</summary>

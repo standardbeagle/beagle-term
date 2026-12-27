@@ -1556,7 +1556,7 @@ internal sealed partial class BacklogService : IDisposable
             if (updated.Prompt != item.Prompt)
                 updated = updated with
                 {
-                    Plan = null, PlanRevision = item.PlanRevision + 1, PlanProblem = null, PlanLooks = null, PlanAnswers = null, StartAskedAt = null,
+                    Plan = null, Overview = null, PlanRevision = item.PlanRevision + 1, PlanProblem = null, PlanLooks = null, PlanAnswers = null, StartAskedAt = null,
                     State = item.State == BacklogStates.Ready ? BacklogStates.Entered : item.State,
                 };
             if (updated != item) updated = updated with { Move = EditedIn(item) };

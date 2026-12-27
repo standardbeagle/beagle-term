@@ -12,7 +12,7 @@ internal static class NotReady
     public const string Question = "question";
     /// <summary>Main has changed in the plan's area, and an agent may look. Nothing else keeps the item from being ready.</summary>
     public const string CodeChanged = "code-changed";
-    /// <summary>It needs another item's work on main first.</summary>
+    /// <summary>It needs another item's work on main first: its plan says so, or, before it has one, the overview.</summary>
     public const string WaitsFor = "waits-for";
     /// <summary>The item it needs is no longer in the backlog, so nobody can say whether its work landed; or its work was given up.</summary>
     public const string NeedsMissing = "needs-missing";
@@ -39,8 +39,10 @@ internal sealed record ReadyVerdict(string? Why, string? ItemId = null, string? 
 /// <param name="PlanAsked">The user asked for its plan, and it is not written yet.</param>
 /// <param name="GivenUp">Its work will not get to main.</param>
 /// <param name="Claims">It is ready but for a look at its plan, which is due: those behind it leave its files to it.</param>
+/// <param name="Needs">What the overview says must be on main before this one is planned (<see cref="OverviewNote"/>).</param>
 internal sealed record PlannedItem(string Id, string Repository, WorkPlan? Plan, bool Holds, IReadOnlyList<string> Changed, bool Landed,
-    bool ChecksSpent = false, bool Held = false, bool PlanAsked = false, bool GivenUp = false, bool Claims = false);
+    bool ChecksSpent = false, bool Held = false, bool PlanAsked = false, bool GivenUp = false, bool Claims = false,
+    IReadOnlyList<string>? Needs = null);
 
 /// <summary>
 /// How often an agent looks again at one item's plan because main changed there. Each look costs AI usage, and an item in a
@@ -76,7 +78,7 @@ internal static class BacklogReadiness
     public static ReadyVerdict Weigh(PlannedItem item, IEnumerable<PlannedItem> items, SharedFiles shared)
     {
         if (item.Held) return new(NotReady.Held);
-        if (item.Plan is not { } plan) return new(NotReady.NoPlan);
+        if (item.Plan is not { } plan) return !item.PlanAsked && NeededFirst(item, items) is { } first ? new(NotReady.WaitsFor, first) : new(NotReady.NoPlan);
         if (plan.Questions.Count > 0) return new(NotReady.Question, About: plan.Questions[0]);
         if (item.PlanAsked) return new(NotReady.PlannedAgain);
         var others = items.Where(i => i.Id != item.Id).ToList();
@@ -93,6 +95,30 @@ internal static class BacklogReadiness
         // Last: a look at a plan that could not start anyway would be out of date by the time it can.
         if (plan.ChangedSince.Count > 0 && !item.ChecksSpent) return new(NotReady.CodeChanged, About: plan.ChangedSince[0]);
         return ReadyVerdict.Ready;
+    }
+
+    /// <summary>
+    /// The item whose work this one is planned after. The overview only read what the items ask for, so its word keeps nobody waiting for one
+    /// that is gone, given up or held back, nor for one that waits for this item itself.
+    /// </summary>
+    private static string? NeededFirst(PlannedItem item, IEnumerable<PlannedItem> items)
+    {
+        if (item.Needs is not { Count: > 0 } needs) return null;
+        var byId = items.ToDictionary(i => i.Id, StringComparer.Ordinal);
+        return needs.FirstOrDefault(id => byId.GetValueOrDefault(id) is { Landed: false, GivenUp: false, Held: false } && !WaitsForThis(id));
+
+        bool WaitsForThis(string from)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var open = new Stack<string>([from]);
+            while (open.TryPop(out var next))
+            {
+                if (next == item.Id) return true;
+                if (!seen.Add(next) || byId.GetValueOrDefault(next) is not { Landed: false } i) continue;
+                foreach (var d in i.Plan?.DependsOn ?? i.Needs ?? []) open.Push(d);
+            }
+            return false;
+        }
     }
 
     /// <summary>A path one of them changes and the other changes or relies on; null when they can go side by side.</summary>

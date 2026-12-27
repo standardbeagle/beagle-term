@@ -63,7 +63,9 @@ internal sealed partial class BacklogService
     private PlannedItem AsPlanned(BacklogItem i) => new(i.Id, RepositoryOf(i), i.Plan, i.HoldsFiles, i.ChangedPaths ?? [],
         i.Landing == BacklogLanding.Landed, MayNotLook(i), i.HeldAt is not null,
         // Without anybody to write it, the plan it has is the one that counts.
-        i.PlanAskedAt is not null && PlanWriter is not null, i.Landing == BacklogLanding.GivenUp);
+        i.PlanAskedAt is not null && PlanWriter is not null, i.Landing == BacklogLanding.GivenUp,
+        // Not one that is over without work that could still land, such as one whose start failed, though its agent may be running.
+        Needs: i.Overview?.Needs.Where(n => _store.Get(n) is { } needed && (needed.IsWaiting || needed.HoldsFiles && !needed.MayBeRunning)).ToList());
 
     /// <summary>
     /// No agent looks at its plan again for now: by the limit, because the last try did not reach one, or because planning is off or the AI account
@@ -348,7 +350,10 @@ internal sealed partial class BacklogService
             if (!item.IsWaiting) return (Outcome.NotQueued, item, null);
             if (item.PlanRevision != revision) return (Outcome.Changed, item, "another plan was written meanwhile");
             clean = clean with { DependsOn = [.. clean.DependsOn.Where(d => !_landedAndGone.Contains(d))] };
-            if (WrongNeed(item.Id, clean, _store.List()) is { } wrong) return (Outcome.Refused, item, wrong);
+            var items = _store.List();
+            if (WrongNeed(item.Id, clean, items) is { } wrong) return (Outcome.Refused, item, wrong);
+            if (clean.RefactorFirst is { Serves.Count: > 0 } first)
+                clean = clean with { RefactorFirst = first with { Serves = [item.Id, .. first.Serves.Where(s => s != item.Id && items.Any(i => i.Id == s)).Distinct(StringComparer.Ordinal)] } };
             updated = item with { Plan = clean with { Revision = revision + 1 }, PlanRevision = revision + 1, PlanProblem = null, PlanAskedAt = null, StartAskedAt = null };
             // Whatever the last plan allowed, this one is weighed first.
             if (updated.State == BacklogStates.Ready) updated = updated with { State = BacklogStates.Entered };
@@ -400,12 +405,15 @@ internal sealed partial class BacklogService
         if (!CommitName().IsMatch(plan.CheckedCommit ?? "")) return (null, "the plan names no commit it was checked against");
         if (plan.Touches.Count == 0) return (null, "the plan names no file it changes");
         if (plan.Touches.Count + plan.ReliesOn.Count > MaxPlanPaths) return (null, $"the plan names more than {MaxPlanPaths} paths; name folders");
-        if (plan.DependsOn.Count > MaxPlanItems) return (null, $"the plan names more than {MaxPlanItems} items");
+        if (Math.Max(plan.DependsOn.Count, plan.RefactorFirst?.Serves.Count ?? 0) > MaxPlanItems) return (null, $"the plan names more than {MaxPlanItems} items");
         plan = plan with { Questions = [.. plan.Questions.Distinct(StringComparer.Ordinal)] };
         // With more, it could never be answered in full.
         if (plan.Questions.Count > MaxAnswers) return (null, $"the plan asks more than {MaxAnswers} questions");
         if (plan.Questions.Any(q => q.Length > MaxAnswerText)) return (null, $"a question of the plan is longer than {MaxAnswerText} characters");
-        if (plan.Summary.Length + (plan.TestedBy?.Length ?? 0) + plan.Questions.Sum(q => q.Length) > MaxPlanText) return (null, $"the plan is longer than {MaxPlanText} characters");
+        if (plan.Size is not null && !WorkPlan.Sizes.Contains(plan.Size)) return (null, "the plan's size is none of " + string.Join(", ", WorkPlan.Sizes));
+        if (plan.IsMajor && string.IsNullOrWhiteSpace(plan.RefactorFirst?.What)) return (null, "a plan of size l or xl says which refactoring comes first, or why none is worth it");
+        if (string.IsNullOrWhiteSpace(plan.RefactorFirst?.What)) plan = plan with { RefactorFirst = null };
+        if (plan.Summary.Length + (plan.TestedBy?.Length ?? 0) + (plan.RefactorFirst?.What.Length ?? 0) + plan.Questions.Sum(q => q.Length) > MaxPlanText) return (null, $"the plan is longer than {MaxPlanText} characters");
         if (plan.Touches.Concat(plan.ReliesOn).Concat(plan.DependsOn).Sum(p => (long)p.Length) > MaxPlanPathText) return (null, $"the plan's paths are longer than {MaxPlanPathText} characters; name folders");
         foreach (var p in plan.Touches.Concat(plan.ReliesOn))
             if (WorkArea.Normalize(p) is null) return (null, $"not a path in the repository: {(p.Length > 200 ? p[..200] : p)}");

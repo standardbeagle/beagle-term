@@ -156,6 +156,7 @@
         {#if plan.reliesOn.length > 0}<dt>Relies on</dt>{@render files(plan.reliesOn, plan.reliesOnTotal)}{/if}
         {#if plan.changedSince.length > 0}<dt>Changed on main since</dt>{@render files(plan.changedSince, plan.changedSinceTotal)}{/if}
         {#if plan.checkedAt !== null}<dt>Checked</dt><dd>{plan.commit ? 'against main, ' : ''}{dayTime(plan.checkedAt, now)}</dd>{/if}
+        {#if plan.refactorFirst}<dt>Refactored first</dt><dd>{plan.refactorFirst.serves.length > 0 ? plan.refactorFirst.what : `Nothing. ${plan.refactorFirst.what}`}</dd>{/if}
         {#if plan.testedBy}<dt>Tested by</dt><dd>{plan.testedBy}</dd>{/if}
         {#if needsWords(plan.needs)}<dt>Needs</dt><dd>{needsWords(plan.needs)}</dd>{/if}
       {/if}
