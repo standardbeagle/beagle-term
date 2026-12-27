@@ -114,7 +114,7 @@ export function applyRefusalText(refusal: string): string {
     case 'base-moved': return 'The new base has changed since this was worked out. Look at the new result, then apply it.';
     case 'draft-changed': return 'This draft, or an answer it uses, was changed in another window. Look at the new result, then apply it.';
     case 'files-changed': return 'Nothing was changed: a file that goes into a commit was saved or staged since this was worked out. Look at what it is now, then try again.';
-    case 'staged-in-part': return 'Nothing was changed: going back would lose something of these files, such as a version that is only staged. Commit them, or stage them as they are now, then try again:';
+    case 'staged-in-part': return 'Nothing was changed: this could lose something of these files, such as a version that is only staged. Commit them, or stage them as they are now, then try again:';
     case 'filter-changes': return 'Nothing was changed: git would write these files anew, and a filter or the ident setting of this repository makes them different from what you have on disk. Leave them uncommitted:';
     case 'rest-in-the-way': return 'Nothing was changed: only some changes of these files go into a commit, and git would have to write the files, where the rest is not committed. Commit the rest first, or put the whole file in:';
     case 'in-progress': return 'A merge, rebase, cherry-pick or revert is in progress. Finish or abort it first.';

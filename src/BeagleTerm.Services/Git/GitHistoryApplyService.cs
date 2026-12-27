@@ -358,12 +358,12 @@ public sealed class GitHistoryApplyService : GitServiceBase
         // All of a file can be staged while only a part goes in: that text is on disk too.
         if (changes.Any(c => staged.TryGetValue(c.Path, out var e) && e.Index != c.New && e.Index != inPart.GetValueOrDefault(c.Path)
             || PushesOut(staged, c.Path, c.New))) return No(HistoryApplyRefusal.FilesChanged);
-        // git status does not look at the disk for a file that is marked assume-unchanged or skip-worktree.
+        // For a file marked assume-unchanged or skip-worktree git status does not look at the disk, so the staged text may be nowhere else.
         foreach (var (path, full) in inPart)
         {
             if (full is null) continue;
-            var onDisk = await RunGitAsync(["hash-object", "--path=" + path, "--", path], cwd, ct).ConfigureAwait(false);
-            if (onDisk.ExitCode != 0 || onDisk.Stdout.Trim() != full[(full.IndexOf(' ') + 1)..]) return No(HistoryApplyRefusal.StagedInPart) with { Message = path };
+            var mark = await RunGitAsync(["--literal-pathspecs", "ls-files", "-v", "-z", "--", path], cwd, ct).ConfigureAwait(false);
+            if (mark.ExitCode != 0 || !mark.Stdout.StartsWith("H ", StringComparison.Ordinal)) return No(HistoryApplyRefusal.StagedInPart) with { Message = path };
         }
         List<Entry> entries = [.. changes.Select(c => new Entry(c.Path, c.New, staged.TryGetValue(c.Path, out var e) ? e.Index : null))];
 

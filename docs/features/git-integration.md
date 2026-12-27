@@ -287,7 +287,8 @@ To put in only some of its changes, press **Choose changes…**, tick them, and 
 - If the new version also has other changes in a file of which you chose only some, Apply names it and does nothing: git would
   have to write the file while the rest of your work in it is not committed. Commit the rest first, or put the whole file in.
 - The chosen changes of a file go into one commit. For another commit, apply first and then choose again.
-- If the staged text of such a file is not what is on disk, which git hides for files marked `assume-unchanged`, Apply names it and does nothing.
+- If all of such a file is staged and it is marked `assume-unchanged` or `skip-worktree`, git does not say whether the disk has the
+  same text. Apply then names it and does nothing.
 - If all of a file was staged and you chose only some of its changes, the file is changed but not staged after Apply and after Go back.
 - Files that are new, deleted, not text, or whose type or mode changed go in whole. The list says why a file cannot go in: it is staged in part,
   is in conflict, is a submodule or another repository, took the place of a folder, is outside a sparse checkout, or git cannot read it.

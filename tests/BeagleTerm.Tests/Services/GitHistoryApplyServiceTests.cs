@@ -1055,6 +1055,27 @@ public sealed class GitHistoryApplyServiceTests
     }
 
     [SkippableFact]
+    public async Task AChosenChange_OfAStagedFileThatIsCommittedWithCrLf_GoesIn()
+    {
+        using var repo = new ScratchRepo("history-apply");
+        repo.Commit("p", ("p.txt", Lines().ReplaceLineEndings("\r\n")));
+        // git keeps CR LF in a file that is committed with it.
+        repo.Git("config", "core.autocrlf", "true");
+        var text = Lines((3, "chosen"), (15, "rest")).ReplaceLineEndings("\r\n");
+        repo.Write("p.txt", text);
+        repo.Git("add", "p.txt");
+        var changes = await new GitHistoryPreviewService().OpenChangesAsync(repo.Path, "p.txt");
+        var plan = Plan(repo, "p");
+
+        var applied = await Apply(repo, plan with { Chosen = [new("p.txt", plan.Steps[0][0], [0], changes.Diff!)] });
+
+        Assert.Null(applied.Refusal);
+        Assert.Equal(Lines((3, "chosen")).ReplaceLineEndings("\r\n").TrimEnd(), repo.Git("show", "feature:p.txt").TrimEnd());
+        Assert.Equal(text, File.ReadAllText(Path.Combine(repo.Path, "p.txt")));
+        Assert.Equal("M p.txt", repo.Git("status", "--porcelain").Trim());
+    }
+
+    [SkippableFact]
     public async Task AllChangesChosen_IsLikeTheWholeFile_AlsoWhenMainChangedItToo()
     {
         var (repo, plan) = await WithChosenChange(staged: false);
