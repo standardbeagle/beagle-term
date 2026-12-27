@@ -284,7 +284,8 @@ func TestNoticeQuestion_AFieldItDoesNotHaveIsRefused_NamingTheRightOne(t *testin
 		`{"Free_Text":false}`:  `use "free_text"`,
 		`{"recomended":"a"}`:   `use "recommended"`,
 		`{"title":"Ship it?"}`: "the notice's own title",
-		`{"colour":"red"}`:     "it takes options, recommended, multiple, free_text",
+		`{"colour":"red"}`:     "it takes options, recommended, multiple, free_text, files",
+		`{"accept":[".pdf"]}`:  `use "files"`,
 	} {
 		var q map[string]any
 		if err := json.Unmarshal([]byte(bad), &q); err != nil {

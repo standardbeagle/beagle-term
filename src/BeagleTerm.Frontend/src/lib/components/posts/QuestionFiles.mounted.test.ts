@@ -65,8 +65,8 @@ const chip = () => root.querySelector('[data-testid="chat-attachment"]');
 const press = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === label)!;
 const answers = (method: string) => host.calls.filter((c) => c.method === method).map((c) => c.payload);
 
-function drop(on: string) {
-  const event = Object.assign(new Event('drop', { bubbles: true, cancelable: true }), { dataTransfer: { types: ['Files'], files: [shot()], items: [] } });
+function drop(on: string, files = [shot()]) {
+  const event = Object.assign(new Event('drop', { bubbles: true, cancelable: true }), { dataTransfer: { types: ['Files'], files, items: [] } });
   root.querySelector(on)!.dispatchEvent(event);
   flushSync();
   return event;
@@ -118,6 +118,32 @@ describe('files on a question', () => {
     await unmount(mounted!);
     show(PostCard, { post: card() });
     expect(chip()?.getAttribute('data-state')).toBe('complete');
+  });
+
+  it('a question that asks for a file says which kinds, and another kind is not sent', async () => {
+    show(PostCard, { post: card({ question: { multiple: false, freeText: false, options: [], recommended: [], files: ['.pdf'] } }) });
+    expect(root.querySelector('[data-testid="question-files-asked"]')!.textContent).toBe('Asks for a file: .pdf');
+    expect(root.querySelector<HTMLInputElement>('[data-testid="question-attach-input"]')!.accept).toBe('.pdf');
+    drop('.post-card');
+    expect(chip()).toBeNull();
+    expect(root.textContent).toContain('This question takes .pdf. Not attached: shot.png.');
+    expect(answers('files:uploadBegin')).toEqual([]);
+  });
+
+  it('a file left out is still named once the others have arrived', async () => {
+    show(PostCard, { post: card({ question: { multiple: false, freeText: false, options: [], recommended: [], files: ['image/*'] } }) });
+    drop('.post-card', [shot(), new File(['x'], 'notes.txt', { type: 'text/plain' })]);
+    await arrived();
+    expect(root.querySelector('[data-testid="chat-attachment-note"]')?.textContent).toBe('This question takes pictures. Not attached: notes.txt.');
+  });
+
+  it('a file of the kind asked for is the whole answer', async () => {
+    show(PostCard, { post: card({ question: { multiple: false, freeText: false, options: [], recommended: [], files: ['image/*'] } }) });
+    drop('.post-card');
+    await arrived();
+    root.querySelector<HTMLButtonElement>('[data-testid="post-send"]')!.click();
+    await vi.waitFor(() => { flushSync(); expect(chip()).toBeNull(); });
+    expect(answers('post:answer').concat(answers('notice:answer'))).toMatchObject([{ id: 'n1', files: [{ uploadId: 'u1' }] }]);
   });
 
   it('a file dropped on a form goes with the button that is pressed', async () => {

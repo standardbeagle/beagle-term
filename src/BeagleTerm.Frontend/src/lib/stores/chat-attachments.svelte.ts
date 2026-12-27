@@ -8,6 +8,7 @@
 import { flushSync } from 'svelte';
 import { attachToHost, giveUpUpload, TransferError, type AttachedFile, type TryRequest } from '$lib/utils/host-file-transfer';
 import { formatBytes } from '$lib/utils/format-bytes';
+import { isOfKind, kindWords } from '$lib/utils/file-kinds';
 
 export interface ChatAttachment {
   readonly id: string;
@@ -24,6 +25,8 @@ export interface ChatAttachment {
 /** The question the files are attached to, and the way to its host now: a reconnect can change it. */
 export interface QuestionTarget {
   readonly for: string;
+  /** The kinds of file it asks for (none: any); absent when it asks for none. */
+  readonly kinds?: readonly string[];
   route(): Record<string, unknown>;
   /** Told whether there are files on it now. */
   held?(some: boolean): void;
@@ -44,6 +47,8 @@ export class ChatAttachments {
   offered: File[] = $state.raw([]);
   /** Why something was not taken, or why the message waits. */
   note: string | null = $state(null);
+  /** The note of the last {@link add}: what it did not take. */
+  #leftOut: string | null = null;
   /** The session manager of the chat's agent; null is this computer's. Set by the chat; another one after a reconnect. */
   sessionManagerId: string | null = null;
   /** Asked for every request, where nothing that is drawn keeps `sessionManagerId` right: a terminal's files go on without it. */
@@ -73,10 +78,20 @@ export class ChatAttachments {
     return null;
   }
 
-  add(files: readonly File[], folders = 0): void {
-    this.note = folders ? 'Folders cannot be attached. Drop a folder on a file listing to copy it.' : null;
+  /** The kinds of file the question asks for (none: any), or undefined when it asks for none. */
+  get kinds(): readonly string[] | undefined {
+    return this.#question?.kinds;
+  }
+
+  add(dropped: readonly File[], folders = 0): void {
+    const kinds = this.kinds ?? [];
+    const files = dropped.filter((f) => isOfKind(kinds, f));
+    const left = folders ? ['Folders cannot be attached. Drop a folder on a file listing to copy it.'] : [];
     const room = this.#question ? MAX_ANSWER_FILES - this.items.length : files.length;
-    if (files.length > room) this.note = `An answer carries at most ${MAX_ANSWER_FILES} files. The others were not attached.`;
+    if (files.length > room) left.push(`An answer carries at most ${MAX_ANSWER_FILES} files. The others were not attached.`);
+    const other = dropped.filter((f) => !files.includes(f)).map((f) => f.name || 'file');
+    if (other.length) left.push(`This question takes ${kindWords(kinds)}. Not attached: ${other.join(', ')}.`);
+    this.note = this.#leftOut = left.join(' ') || null;
     for (const file of files.slice(0, room)) {
       const id = crypto.randomUUID();
       this.#sources.set(id, { file, upload: { uploadId: null }, stop: null });
@@ -225,7 +240,8 @@ export class ChatAttachments {
         item.file = file;
         item.sent = item.size;
         item.state = 'complete';
-        if (!this.blocked) this.note = null;
+        // What was not taken stays said; that the message waits is over.
+        if (!this.blocked && this.note !== this.#leftOut) this.note = null;
       });
     } catch (err) {
       source.stop = null;

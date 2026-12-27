@@ -20,6 +20,8 @@ export interface FileQuestion {
   sessionManagerId: string;
   /** A question posted again under its id is another one. */
   posted?: string;
+  /** The kinds of file it asks for (none: any). Absent: it asks for none, and still takes them. */
+  kinds?: readonly string[];
 }
 
 /** One file of an answer. `question`: the one it is on, in a round of several. */
@@ -40,7 +42,8 @@ export function postQuestion(p: Post): FileQuestion {
   if (p.surface && p.from.processId) {
     return surfaceQuestion({ ownerProcessId: p.from.processId, id: p.surface.id, data: p.surface.data, sessionManagerId: p.sessionManagerId }, p.hostKey);
   }
-  return { hostKey: p.hostKey, for: `post:${p.id}`, sessionManagerId: p.sessionManagerId, posted: p.postedAt };
+  return { hostKey: p.hostKey, for: `post:${p.id}`, sessionManagerId: p.sessionManagerId, posted: p.postedAt,
+    ...(p.question?.files ? { kinds: p.question.files } : {}) };
 }
 
 /** Which of a program's questions the files go with: the protocol knows text only, so it is one that takes some. */
@@ -95,6 +98,7 @@ export function createQuestionFiles(tryRequest: TryRequest, routeTo: (q: FileQue
         const named = { q };
         const files = new ChatAttachments(tryRequest, {
           get for() { return named.q.for; },
+          get kinds() { return named.q.kinds; },
           route: () => routeTo(named.q),
           held(some) {
             if (some) return void (release ??= hold?.() ?? null);

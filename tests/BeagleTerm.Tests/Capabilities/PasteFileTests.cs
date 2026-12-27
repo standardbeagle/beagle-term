@@ -284,6 +284,7 @@ public sealed class PasteFileTests : IDisposable
         var name = PasteRpcHandler.SafeName(new string('a', 300) + ".tar.gz");
         Assert.Equal(PasteRpcHandler.MaxNameChars, name.Length);
         Assert.EndsWith(".gz", name);
+        Assert.EndsWith(".abcdefghijklmnop", PasteRpcHandler.SafeName(new string('a', 300) + ".abcdefghijklmnop"));
         var wide = PasteRpcHandler.SafeName(new string('名', 200) + ".txt");
         Assert.True(Encoding.UTF8.GetByteCount(wide) <= PasteRpcHandler.MaxNameBytes);
         Assert.EndsWith("名.txt", wide);

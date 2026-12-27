@@ -84,6 +84,13 @@ has on the host (section 4), not the original one. The type comes from the sende
 
 On a phone, attaching needs the Transfer files permission as well as the permission to answer.
 
+**An agent can ask for a file:** a notice's `question.files` is `true`, or the kinds it can use (`.pdf`, `image/*`, `application/pdf`; at most
+16). The card says so, and the file picker offers those kinds. A file of another kind is not uploaded, and the session server refuses an
+answer that has one; the draft keeps its files. A file whose type nobody knows is not refused for its type. The kind goes by the name and the
+type the sender gives, so it helps the user and proves nothing. With no options and `freeText: false`, only a file answers. An older session
+server ignores `files`, or refuses a question that only a file answers; `bctl` then says why. An interview and a program's own question
+cannot name kinds yet; they take files all the same.
+
 ## 6. A file for a place the user names (`/upload`)
 
 This is no attachment: the user says where the file goes. It takes the same way to the host (`paste.file*`), sent by the window's backend

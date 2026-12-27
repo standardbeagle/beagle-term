@@ -86,6 +86,35 @@ public sealed partial class PostTests
     }
 
     [Fact]
+    public async Task A_question_that_asks_for_a_file_takes_its_kinds_only_and_the_others_stay_with_the_draft()
+    {
+        var (rig, paste) = FilesRig();
+        var id = await AskedAsync(rig, new { cwd = Repo("app"), title = "Which plan?", question = new { freeText = false, files = new[] { ".pdf" } } });
+        Assert.Equal([".pdf"], rig.Handler.Store.Get(id)!.Ask!.Files);
+        var picture = Uploaded(paste, "plan.png", AnswerFiles.PostKey(id));
+        var plan = Uploaded(paste, "plan.pdf", AnswerFiles.PostKey(id), "application/pdf");
+
+        var refused = await CallAsync(rig, rig.Window, "post.answer", new { id, files = new[] { new { uploadId = plan }, new { uploadId = picture } } });
+        Assert.Equal("bad-request", Reason(refused));
+        Assert.Contains("This question takes .pdf, not plan.png", refused.ToString());
+        Assert.Equal("bad-request", Reason(await CallAsync(rig, rig.Window, "post.answer", new { id, text = "in the wiki" })));
+        Assert.Equal(Post.Open, rig.Handler.Store.Get(id)!.State);
+
+        Result(await CallAsync(rig, rig.Window, "post.answer", new { id, files = new[] { new { uploadId = plan } } }));
+        Assert.Equal("plan.pdf", Assert.Single(AnswerFiles.In(rig.Handler.Store.Get(id)!.Answer!.Values)).Name);
+    }
+
+    [Fact]
+    public async Task A_file_asked_for_by_a_name_with_a_leading_dot_is_taken_as_it_is_stored()
+    {
+        var (rig, paste) = FilesRig();
+        var id = await AskedAsync(rig, new { cwd = Repo("app"), title = "Your settings?", question = new { freeText = false, files = new[] { ".env" } } });
+        var upload = Uploaded(paste, ".env", AnswerFiles.PostKey(id), null);
+        Result(await CallAsync(rig, rig.Window, "post.answer", new { id, files = new[] { new { uploadId = upload } } }));
+        Assert.Equal("env", Assert.Single(AnswerFiles.In(rig.Handler.Store.Get(id)!.Answer!.Values)).Name);
+    }
+
+    [Fact]
     public async Task No_window_can_name_a_path_itself()
     {
         var (rig, _) = FilesRig();
