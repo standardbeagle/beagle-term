@@ -125,6 +125,7 @@ internal sealed partial class FileTransferHandler : IMessageHandler
         {
             ["uploadId"] = StrOf(result, "uploadId"),
             ["chunkBytes"] = result.TryGetProperty("chunkBytes", out var c) && c.TryGetInt32(out var n) ? n : null,
+            ["forAnswer"] = result.TryGetProperty("forAnswer", out var a) && a.ValueKind == JsonValueKind.True,
         });
     }
 

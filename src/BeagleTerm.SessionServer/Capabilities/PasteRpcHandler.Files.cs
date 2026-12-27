@@ -121,8 +121,9 @@ internal sealed partial class PasteRpcHandler
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, BusyMessage, new { code = "busy" }, ct);
                 return;
             }
-            // An empty file has nothing to append: it is finished at once.
-            await client.WriteResponseAsync(request.Id, new { uploadId = upload, chunkBytes = MaxChunkBytes }, ct);
+            // An empty file has nothing to append: it is finished at once. `forAnswer`: a window attaches a file to a question only on a
+            // session server that says so; an older one would take the answer and drop its files.
+            await client.WriteResponseAsync(request.Id, new { uploadId = upload, chunkBytes = MaxChunkBytes, forAnswer = question is not null }, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
