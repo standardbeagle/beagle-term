@@ -49,7 +49,13 @@ public class BacklogReadinessTests
         Assert.Equal(new ReadyVerdict(NotReady.Question, null, "Which?"), Weigh(Item("a", Plan(["src"], questions: ["Which?"]))));
         var changed = Item("a", Plan(["src"]) with { ChangedSince = ["src/a.cs"] });
         Assert.Equal(new ReadyVerdict(NotReady.CodeChanged, null, "src/a.cs"), Weigh(changed));
-        Assert.Equal(NotReady.KeepsChanging, Weigh(changed with { ChecksSpent = true }).Why);
+        // Where nobody may look for now, it goes all the same; whoever starts it tells its agent.
+        Assert.True(Weigh(changed with { ChecksSpent = true }).IsReady);
+        // What else is in the way is said first: a look would be out of date by the time that is gone.
+        Assert.Equal(NotReady.Overlaps, Weigh(changed, Item("b", Plan(["src"]), holds: true)).Why);
+        Assert.Equal(NotReady.WaitsFor, Weigh(changed with { Plan = changed.Plan! with { DependsOn = ["b"] } }, Item("b", Plan(["lib"]))).Why);
+        // One about to be looked at again keeps its files from those behind it.
+        Assert.Equal(new ReadyVerdict(NotReady.Overlaps, "b", "src"), Weigh(Item("a", Plan(["src"])), Item("b", Plan(["src"])) with { Claims = true }));
     }
 
     [Fact]
@@ -117,6 +123,7 @@ public class BacklogReadinessTests
         var wrong = BacklogReadiness.Against(plan, "c2", ["docs/a.md", "config.json"], Shared, Now);
         Assert.Equal("c1", wrong.CheckedCommit);
         Assert.Equal(["config.json"], wrong.ChangedSince);
+        Assert.Equal(["config.json", "src/a.cs"], BacklogReadiness.Against(wrong, "c3", ["src/a.cs"], Shared, Now).ChangedSince);
         // Nothing but a look clears the mark, whatever main does next.
         Assert.Equal(wrong, BacklogReadiness.Against(wrong, "c3", ["docs/b.md"], Shared, Now));
     }
@@ -128,8 +135,7 @@ public class BacklogReadinessTests
         Assert.Equal(Now, checks.NextAt([], Now));
         Assert.Equal(Now.AddMinutes(20), checks.NextAt([Now.AddMinutes(-10)], Now));
         DateTime[] three = [Now.AddHours(-20), Now.AddHours(-5), Now.AddHours(-1)];
-        Assert.True(checks.Spent(three, Now));
         Assert.Equal(Now.AddHours(4), checks.NextAt(three, Now));
-        Assert.False(checks.Spent(three, Now.AddHours(4)));
+        Assert.True(checks.NextAt(three, Now.AddHours(4)) <= Now.AddHours(4));
     }
 }

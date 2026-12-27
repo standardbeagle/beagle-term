@@ -426,6 +426,27 @@ public sealed class BacklogReadyServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Where_main_changes_more_often_than_a_plan_may_be_looked_at_the_item_starts_and_its_agent_is_told()
+    {
+        var s = NewService();
+        string? told = null;
+        var start = s.Start!;
+        s.Start = (item, name, folder, ct) => { told = item.Prompt; return start(item, name, folder, ct); };
+        var id = Add(s);
+        Give(s, id, Plan("src/one"));
+        s.Store.Put(s.Store.Get(id)! with { PlanLooks = [_time.GetUtcNow().UtcDateTime] });
+        s.MainMoved("a", Commit('b'), _ => ["src/one/x.cs"]);
+        Assert.Equal(BacklogStates.Ready, State(s, id));
+        // And once more, between the last look at main and the start.
+        s.ReadMain = (_, _, _) => Task.FromResult(new MainNow(Commit('c'), ["src/one/x.cs", "src/one/y.cs", "docs/z.md"]));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([id], _started);
+        Assert.Equal(Commit('c'), _worktrees.At[id]);
+        Assert.Contains("src/one/x.cs, src/one/y.cs.", told);
+        Assert.DoesNotContain("docs/z.md", told);
+    }
+
+    [Fact]
     public async Task A_plan_written_while_main_was_read_is_looked_at_itself()
     {
         var s = NewService();

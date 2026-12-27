@@ -56,16 +56,44 @@ internal sealed partial class BacklogService
         : plan.CheckedCommit == BacklogMain.NoGit ? BacklogLanding.Landed : BacklogLanding.Waiting;
 
     private PlannedItem AsPlanned(BacklogItem i) => new(i.Id, RepositoryOf(i), i.Plan, i.HoldsFiles, i.ChangedPaths ?? [],
-        i.Landing == BacklogLanding.Landed, PlanChecks.Spent(i.PlanLooks ?? [], Now), i.HeldAt is not null,
+        i.Landing == BacklogLanding.Landed, MayNotLook(i), i.HeldAt is not null,
         // Without anybody to write it, the plan it has is the one that counts.
         i.PlanAskedAt is not null && PlanWriter is not null, i.Landing == BacklogLanding.GivenUp);
+
+    /// <summary>
+    /// No agent may look at its plan again for now, by the limit or because the last try did not reach one. Not while one is looking: that
+    /// answer is waited for.
+    /// </summary>
+    private bool MayNotLook(BacklogItem i)
+    {
+        lock (_gate)
+            return !_planning.Contains(i.Id) && (PlanChecks.NextAt(i.PlanLooks ?? [], Now) > Now || _planAgain.TryGetValue(i.Id, out var at) && at > Now);
+    }
+
+    /// <summary>Every item as the rule sees it, and who among them claims files for the look it waits for (<see cref="Claims"/>).</summary>
+    private IReadOnlyCollection<PlannedItem> Facts(IReadOnlyList<BacklogItem> items)
+    {
+        var facts = items.ToDictionary(i => i.Id, AsPlanned, StringComparer.Ordinal);
+        foreach (var i in BacklogOrder.WithinProject(items.Where(i => i is { State: BacklogStates.Entered, Plan.ChangedSince.Count: > 0 })))
+            if (Claims(i, facts.Values)) facts[i.Id] = facts[i.Id] with { Claims = true };
+        return facts.Values;
+    }
+
+    /// <summary>
+    /// Its plan is about to be looked at, and nothing else keeps it from being ready: an item behind it does not get those files first. It would
+    /// change them once more, and so on for ever. Where nobody is going to look, the item keeps nobody waiting.
+    /// </summary>
+    private bool Claims(BacklogItem item, IEnumerable<PlannedItem> all) =>
+        item.Plan is { ChangedSince.Count: > 0 } && PlanWriter is not null
+        && (IsPlanning(item.Id) || PlanSettings.OnItsOwn && !_accountShort && !_store.Pause.Blocks(item.Project))
+        && Weigh(item, all).Why == NotReady.CodeChanged;
 
     private ReadyVerdict Weigh(BacklogItem item, IEnumerable<PlannedItem> all) =>
         BacklogReadiness.Weigh(AsPlanned(item), all, SharedIn(RepositoryOf(item)));
 
     /// <summary>Why an entered item is not ready, for every client alike; null for an item that is not Entered.</summary>
     public ReadyVerdict? NotReadyBecause(BacklogItem item, IReadOnlyList<BacklogItem>? all = null) =>
-        item.State != BacklogStates.Entered ? null : Weigh(item, (all ?? _store.List()).Select(AsPlanned));
+        item.State != BacklogStates.Entered ? null : Weigh(item, Facts(all ?? _store.List()));
 
     /// <summary>
     /// Nothing is asked of the user: the plan's questions are answered, and the plan that follows is still to be written. Where the
@@ -106,7 +134,7 @@ internal sealed partial class BacklogService
         var facts = now.Values.ToDictionary(i => i.Id, AsPlanned, StringComparer.Ordinal);
 
         // The one that starts last gives way: the others stay as they were seen.
-        foreach (var i in InStartOrder(now.Values.Where(i => i.State == BacklogStates.Ready)).Reverse().ToList())
+        foreach (var i in BacklogOrder.WithinProject(now.Values.Where(i => i.State == BacklogStates.Ready)).Reverse().ToList())
         {
             if (Weigh(i, facts.Values).IsReady) continue;
             var back = i with { State = BacklogStates.Entered, StartAskedAt = null };
@@ -115,9 +143,13 @@ internal sealed partial class BacklogService
             facts[i.Id] = AsPlanned(now[i.Id] = back);
             changed.Add(back);
         }
-        foreach (var i in InStartOrder(now.Values.Where(i => i.State == BacklogStates.Entered)).ToList())
+        foreach (var i in BacklogOrder.WithinProject(now.Values.Where(i => i.State == BacklogStates.Entered)).ToList())
         {
-            if (GivingWayTo(i, facts, now) is not { } others) continue;
+            if (GivingWayTo(i, facts, now) is not { } others)
+            {
+                if (Claims(i, facts.Values)) facts[i.Id] = facts[i.Id] with { Claims = true };
+                continue;
+            }
             BacklogItem[] both = [i with { State = BacklogStates.Ready, Reason = null }, .. others];
             if (!_store.Commit(put: both)) break;
             foreach (var one in both) facts[one.Id] = AsPlanned(now[one.Id] = one);
@@ -145,9 +177,6 @@ internal sealed partial class BacklogService
             trial[other.Id] = AsPlanned(back);
         }
     }
-
-    private static IEnumerable<BacklogItem> InStartOrder(IEnumerable<BacklogItem> items) => items
-        .OrderByDescending(i => BacklogPriority.Weight(i.Priority)).ThenBy(i => i.Rank).ThenBy(i => i.CreatedAt).ThenBy(i => i.Id, StringComparer.Ordinal);
 
     // ---- the start ------------------------------------------------------------------------------------------------
 
@@ -188,7 +217,9 @@ internal sealed partial class BacklogService
             if (i.State != BacklogStates.Ready || i.Plan is not { } now || now.Revision != plan.Revision || now.CheckedCommit != plan.CheckedCommit) return i;
             if (main.Head is not { } head) return i with { NotBefore = Now + MainRetry, Reason = main.Error ?? "The project's main branch can't be read" };
             var compared = BacklogReadiness.Against(now, head, main.Changed, SharedIn(RepositoryOf(i)), Now);
-            (fits, commit) = (compared.ChangedSince.Count == 0, compared.CheckedCommit);
+            // It goes all the same when nobody may look: on main as it is now, with what changed named to its agent.
+            if (compared.ChangedSince.Count > 0 && MayNotLook(i) && compared.CheckedCommit != head) compared = compared with { CheckedCommit = head, CheckedAt = Now };
+            (fits, commit) = (compared.ChangedSince.Count == 0 || MayNotLook(i), compared.CheckedCommit);
             return ReferenceEquals(compared, now) ? i : i with { Plan = compared };
         });
         Settle();

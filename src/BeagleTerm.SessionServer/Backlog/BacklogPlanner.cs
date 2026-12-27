@@ -22,27 +22,43 @@ internal sealed record PlanUse(int Tries, double Seconds, long InputTokens, long
 }
 
 /// <summary>
-/// Which item's plan is written next. Pure. There is no limit per day or on how many are ready ahead: every entered item is
-/// planned while there is room and the AI account lasts. Only the same item is not planned over and over (<see cref="PlanChecks"/>).
+/// Which item's plan is written next. Pure. Only the next few to start are planned, so that a plan meets the code it was written for: of 27
+/// plans written ahead, 14 had to be written again. Counted per project, as projects take turns. There is no limit per day, and the same item
+/// is not planned over and over (<see cref="PlanChecks"/>).
 /// </summary>
 internal static class PlanTurn
 {
+    /// <summary>How many are planned ahead of the free places, so that the next place finds an item ready.</summary>
+    internal const int Ahead = 2;
+
     /// <param name="why">The rule's word on an entered item (<see cref="BacklogReadiness"/>).</param>
     /// <param name="accountShort">The AI account would run out before it refills.</param>
     /// <param name="room">There is spare room for planning that nobody waits for.</param>
+    /// <param name="places">How many more items could start now.</param>
+    /// <param name="planningIn">How many of a project's items are being planned now; <paramref name="items"/> does not have them.</param>
     public static BacklogItem? Next(IReadOnlyList<BacklogItem> items, Func<BacklogItem, ReadyVerdict?> why, BacklogPause pause,
-        PlanSettings settings, PlanChecks checks, bool accountShort, bool room, DateTime now)
+        PlanSettings settings, PlanChecks checks, bool accountShort, bool room, int places, Func<string, int> planningIn, DateTime now)
     {
         var entered = items.Where(i => i.State == BacklogStates.Entered).ToList();
         if (entered.Where(i => i.PlanAskedAt is not null).MinBy(i => i.PlanAskedAt) is { } asked) return asked;
         if (!settings.OnItsOwn || accountShort) return null;
-        return entered
-            .Where(i => (room || i.Priority == BacklogPriority.Urgent) && !pause.Blocks(i.Project) && checks.NextAt(i.PlanLooks ?? [], now) <= now
+        return BacklogOrder.WithinProject(entered.Where(i => (room || i.Priority == BacklogPriority.Urgent) && !pause.Blocks(i.Project) && checks.NextAt(i.PlanLooks ?? [], now) <= now
                 // An agent can do something about these; the others wait for the user or for another item.
-                && why(i)?.Why is (NotReady.NoPlan or NotReady.CodeChanged or NotReady.KeepsChanging or NotReady.NeedsMissing))
-            .OrderByDescending(i => BacklogPriority.Weight(i.Priority)).ThenBy(i => i.Rank).ThenBy(i => i.CreatedAt).ThenBy(i => i.Id, StringComparer.Ordinal)
-            .FirstOrDefault();
+                && (why(i)?.Why is (NotReady.NoPlan or NotReady.CodeChanged or NotReady.NeedsMissing) || IsUrgentAndChanged(i))))
+            .FirstOrDefault(i => i.Priority == BacklogPriority.Urgent || AheadOf(i) + planningIn(i.Project) < Math.Max(0, places) + Ahead);
+
+        // Ready ones count. One that has a plan and waits for another item counts only while no place is free: with a free place somebody has to
+        // be found who can use it. So whoever comes first in line is planned as soon as a place is free, whatever the others wait for.
+        int AheadOf(BacklogItem item) => BacklogOrder.WithinProject(items.Where(i => i.IsWaiting && i.Project == item.Project)).TakeWhile(i => i.Id != item.Id)
+            .Count(i => i.State == BacklogStates.Ready ? BacklogOrder.IsEligible(i, pause, now)
+                : places <= 0 && i is { HeldAt: null, Plan.Questions.Count: 0 });
     }
+
+    /// <summary>
+    /// Ready items give way to an urgent one only when that is ready but for them, so its plan is looked at first, whatever it overlaps with.
+    /// </summary>
+    private static bool IsUrgentAndChanged(BacklogItem i) =>
+        i is { HeldAt: null, Plan: { Questions.Count: 0, ChangedSince.Count: > 0 } } && i.Priority == BacklogPriority.Urgent;
 }
 
 /// <summary>What the planner is asked to plan, and what it must fit beside.</summary>

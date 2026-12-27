@@ -806,7 +806,9 @@ internal sealed partial class BacklogService : IDisposable
                     {
                         if (MayNotBegin(next) is { } heldNow) throw new BacklogHeldException(heldNow);
                         // Nor beside an agent that went on in the same files while this one got ready. Its files are free no more.
-                        if (PlansFirst && !Weigh(_store.Get(next.Id) ?? next, _store.List().Select(AsPlanned)).IsReady)
+                        // Whether its plan may be looked at again is settled: it has the commit it was taken with, and is told what changed.
+                        if (PlansFirst && !BacklogReadiness.Weigh(AsPlanned(_store.Get(next.Id) ?? next) with { ChecksSpent = true },
+                                _store.List().Select(AsPlanned), SharedIn(RepositoryOf(next))).IsReady)
                             throw new BacklogHeldException((BacklogWaits.Behind, "An agent went on in the same files"));
                         next = (_store.Get(next.Id) ?? next) with
                         {

@@ -10,10 +10,8 @@ internal static class NotReady
     public const string PlannedAgain = "planned-again";
     /// <summary>The plan has a question only the user can answer.</summary>
     public const string Question = "question";
-    /// <summary>Main has changed in the plan's area; somebody has to look.</summary>
+    /// <summary>Main has changed in the plan's area, and an agent may look. Nothing else keeps the item from being ready.</summary>
     public const string CodeChanged = "code-changed";
-    /// <summary>Main keeps changing there, and an agent has looked as often as it may for now (<see cref="PlanChecks"/>).</summary>
-    public const string KeepsChanging = "keeps-changing";
     /// <summary>It needs another item's work on main first.</summary>
     public const string WaitsFor = "waits-for";
     /// <summary>The item it needs is no longer in the backlog, so nobody can say whether its work landed; or its work was given up.</summary>
@@ -36,25 +34,25 @@ internal sealed record ReadyVerdict(string? Why, string? ItemId = null, string? 
 /// <param name="Holds">It is ready, starts, runs, or its work is not on main yet (and was not given up).</param>
 /// <param name="Changed">What it really changed so far, which counts beside what its plan names.</param>
 /// <param name="Landed">Its work is on main.</param>
-/// <param name="ChecksSpent">An agent has looked at its plan again as often as it may for now.</param>
+/// <param name="ChecksSpent">No agent may look at its plan again for now, so it goes with what changed named in it.</param>
 /// <param name="Held">The user put it back.</param>
 /// <param name="PlanAsked">The user asked for its plan, and it is not written yet.</param>
 /// <param name="GivenUp">Its work will not get to main.</param>
+/// <param name="Claims">It is ready but for a look at its plan, which is due: those behind it leave its files to it.</param>
 internal sealed record PlannedItem(string Id, string Repository, WorkPlan? Plan, bool Holds, IReadOnlyList<string> Changed, bool Landed,
-    bool ChecksSpent = false, bool Held = false, bool PlanAsked = false, bool GivenUp = false);
+    bool ChecksSpent = false, bool Held = false, bool PlanAsked = false, bool GivenUp = false, bool Claims = false);
 
 /// <summary>
 /// How often an agent looks again at one item's plan because main changed there. Each look costs AI usage, and an item in a
 /// busy place would ask for one with every merge. The looks are kept on the item, not the plan, so a rewritten plan does
-/// not start the count anew. A user who asks for a look gets it.
+/// not start the count anew. A user who asks for a look gets it. No item waits for this limit: one that may not be looked at starts, and
+/// its agent is told what changed (statewalk model <c>backlog-moving-main</c>).
 /// </summary>
 /// <param name="AtMost">Looks within <paramref name="Within"/>.</param>
 /// <param name="Apart">After a look, the next waits this long, so one look covers a run of merges.</param>
 internal sealed record PlanChecks(int AtMost, TimeSpan Within, TimeSpan Apart)
 {
     public static readonly PlanChecks Default = new(3, TimeSpan.FromHours(24), TimeSpan.FromMinutes(30));
-
-    public bool Spent(IEnumerable<DateTime> looks, DateTime now) => looks.Count(l => l > now - Within) >= AtMost;
 
     /// <summary>When an agent may look again; <paramref name="now"/> or earlier means at once.</summary>
     public DateTime NextAt(IReadOnlyList<DateTime> looks, DateTime now)
@@ -80,7 +78,6 @@ internal static class BacklogReadiness
         if (item.Held) return new(NotReady.Held);
         if (item.Plan is not { } plan) return new(NotReady.NoPlan);
         if (plan.Questions.Count > 0) return new(NotReady.Question, About: plan.Questions[0]);
-        if (plan.ChangedSince.Count > 0) return new(item.ChecksSpent ? NotReady.KeepsChanging : NotReady.CodeChanged, About: plan.ChangedSince[0]);
         if (item.PlanAsked) return new(NotReady.PlannedAgain);
         var others = items.Where(i => i.Id != item.Id).ToList();
         foreach (var id in plan.DependsOn)
@@ -88,11 +85,13 @@ internal static class BacklogReadiness
             if (others.FirstOrDefault(i => i.Id == id) is not { GivenUp: false } needed) return new(NotReady.NeedsMissing, id);
             if (!needed.Landed) return new(NotReady.WaitsFor, id);
         }
-        foreach (var other in others.Where(i => i.Holds && i.Repository == item.Repository))
+        foreach (var other in others.Where(i => (i.Holds || i.Claims) && i.Repository == item.Repository))
         {
             if (other.Plan is null) return new(NotReady.UnplannedWork, other.Id);
             if (Overlap(item, other, shared) is { } path) return new(NotReady.Overlaps, other.Id, path);
         }
+        // Last: a look at a plan that could not start anyway would be out of date by the time it can.
+        if (plan.ChangedSince.Count > 0 && !item.ChecksSpent) return new(NotReady.CodeChanged, About: plan.ChangedSince[0]);
         return ReadyVerdict.Ready;
     }
 
@@ -108,7 +107,7 @@ internal static class BacklogReadiness
     /// <summary>
     /// The plan against a newer main: <paramref name="changed"/> are the paths that differ between the commit it was
     /// checked against and <paramref name="head"/>. None of them in its area: it holds for the new commit too. Otherwise
-    /// it keeps the commit it was checked against, and says what changed, until somebody has looked. A shared file
+    /// it keeps the commit it was checked against, and says what changed, until somebody has looked or it starts so. A shared file
     /// (<see cref="SharedFiles"/>) never makes a plan wrong.
     /// </summary>
     public static WorkPlan Against(WorkPlan plan, string head, IEnumerable<string> changed, SharedFiles shared, DateTime now)
@@ -117,7 +116,7 @@ internal static class BacklogReadiness
         string[] area = [.. plan.Touches, .. plan.ReliesOn];
         var hits = shared.Without(changed).Where(c => area.Any(a => WorkArea.Meets(a, c))).ToList();
         return hits.Count > 0
-            ? plan with { ChangedSince = hits }
+            ? plan with { ChangedSince = [.. plan.ChangedSince.Union(hits)] }
             : plan.ChangedSince.Count > 0 ? plan : plan with { CheckedCommit = head, CheckedAt = now };
     }
 }

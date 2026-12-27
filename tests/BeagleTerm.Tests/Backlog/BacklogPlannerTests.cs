@@ -290,22 +290,40 @@ public sealed class BacklogPlannerTests : IDisposable
     }
 
     [Fact]
-    public void Every_entered_item_is_planned_while_there_is_room_and_the_account_lasts_and_urgent_ones_go_first()
+    public void The_next_to_start_are_planned_while_there_is_room_and_the_account_lasts_and_urgent_ones_go_first()
     {
         BacklogItem Item(string id, string state = BacklogStates.Entered, string priority = BacklogPriority.Normal) => new()
         {
             Id = id, Project = "a", ProjectName = "a", Agent = BacklogAgents.Claude, Prompt = "x", Title = id, Priority = priority, State = state, CreatedAt = Now,
         };
-        string? Next(IReadOnlyList<BacklogItem> items, bool onItsOwn = true, bool accountShort = false, bool room = true, string why = NotReady.NoPlan) =>
-            PlanTurn.Next(items, _ => new ReadyVerdict(why), BacklogPause.None, PlanSettings.Default with { OnItsOwn = onItsOwn }, PlanChecks.Default, accountShort, room, Now)?.Id;
+        string? Next(IReadOnlyList<BacklogItem> items, bool onItsOwn = true, bool accountShort = false, bool room = true, string why = NotReady.NoPlan, int places = 0, int planning = 0) =>
+            PlanTurn.Next(items, _ => new ReadyVerdict(why), BacklogPause.None, PlanSettings.Default with { OnItsOwn = onItsOwn }, PlanChecks.Default, accountShort, room, places, _ => planning, Now)?.Id;
 
         var normal = Item("normal");
         var urgent = Item("urgent", priority: BacklogPriority.Urgent);
         var asked = Item("asked", priority: BacklogPriority.Low) with { PlanAskedAt = Now };
         Assert.Equal("asked", Next([normal, urgent, asked]));
         Assert.Equal("urgent", Next([normal, urgent]));
-        // However many are ready, and however many were planned today.
-        Assert.Equal("normal", Next([normal, .. Enumerable.Range(0, 40).Select(n => Item("r" + n, BacklogStates.Ready) with { PlanLooks = [Now] })]));
+
+        // Not more than the next few: two ahead of the free places, those being planned included.
+        BacklogItem[] Before(int n, string state = BacklogStates.Ready) =>
+            [.. Enumerable.Range(0, n).Select(k => Item("a" + k, state) with { Plan = state == BacklogStates.Ready ? null : Plan("src/a" + k) })];
+        Assert.Equal("normal", Next([normal, .. Before(1)]));
+        Assert.Null(Next([normal, .. Before(2)]));
+        Assert.Null(Next([normal, .. Before(1)], planning: 1));
+        Assert.Equal("normal", Next([normal, .. Before(2)], places: 1));
+        Assert.Equal("urgent", Next([urgent, .. Before(9)]));
+        // Projects take turns, so one with many ready items doesn't keep another's from being planned.
+        Assert.Equal("other", Next([normal, Item("other") with { Project = "b" }, .. Before(9)]));
+        // Those behind it in line, and those that can't start for now, don't keep it from being planned.
+        Assert.Equal("normal", Next([normal, .. Before(9).Select(i => i with { Priority = BacklogPriority.Low })]));
+        Assert.Equal("normal", Next([normal, .. Before(9).Select(i => i with { NotBefore = Now.AddMinutes(1) })]));
+        // Those with a plan that wait for another item count while no place is free. With one, somebody who can use it is looked for.
+        BacklogItem[] waiting = [.. Before(2, BacklogStates.Entered)];
+        string? Behind(int places) => PlanTurn.Next([normal, .. waiting], i => new ReadyVerdict(i.Plan is null ? NotReady.NoPlan : NotReady.Overlaps), BacklogPause.None,
+            PlanSettings.Default, PlanChecks.Default, false, true, places, _ => 0, Now)?.Id;
+        Assert.Null(Behind(0));
+        Assert.Equal("normal", Behind(1));
         Assert.Null(Next([normal], room: false));
         Assert.Equal("urgent", Next([normal, urgent], room: false));
         Assert.Null(Next([normal, urgent], accountShort: true));
@@ -315,6 +333,81 @@ public sealed class BacklogPlannerTests : IDisposable
         Assert.Null(Next([normal, urgent], why: NotReady.Overlaps));
         Assert.Equal("urgent", Next([normal, urgent], why: NotReady.NeedsMissing));
         Assert.Null(Next([normal with { PlanLooks = [Now] }]));
+    }
+
+    [Fact]
+    public async Task While_a_plan_is_looked_at_again_the_next_item_leaves_the_files_to_it_and_not_where_nobody_will_look()
+    {
+        BacklogService? s = null;
+        string? first = null, second = null;
+        var seen = 0;
+        s = NewService(new Writer(r =>
+        {
+            if (r.Item.Plan is null) return new(Plan(r.Item.Id == first ? "src/one" : "src/two", "src/both"));
+            // The look goes on, and whatever happens elsewhere has everything weighed.
+            s!.Settle();
+            Assert.Equal((BacklogStates.Entered, BacklogStates.Entered), (s.Store.Get(first!)!.State, s.Store.Get(second!)!.State));
+            Assert.Contains("src/one/x.cs", r.Item.Plan.ChangedSince);
+            seen++;
+            return new(Plan("src/one", "src/both"));
+        }));
+        (first, second) = (Add(s), Add(s));
+        await s.PlanNextAsync(CancellationToken.None);
+        await s.PlanNextAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Ready, BacklogStates.Entered), (s.Store.Get(first)!.State, s.Store.Get(second)!.State));
+
+        _time.Advance(s.PlanChecks.Apart);
+        s.MainMoved("a", new string('b', 40), _ => ["src/one/x.cs"]);
+        Assert.Equal(NotReady.CodeChanged, s.NotReadyBecause(s.Store.Get(first)!)!.Why);
+        Assert.Equal(new ReadyVerdict(NotReady.Overlaps, first, "src/both"), s.NotReadyBecause(s.Store.Get(second)!));
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal((1, BacklogStates.Ready, BacklogStates.Entered), (seen, s.Store.Get(first)!.State, s.Store.Get(second)!.State));
+
+        _time.Advance(s.PlanChecks.Apart);
+        s.MainMoved("a", new string('c', 40), _ => ["src/one/x.cs"]);
+        Assert.Equal((BacklogStates.Entered, BacklogStates.Entered), (s.Store.Get(first)!.State, s.Store.Get(second)!.State));
+        s.SetPlanSettings(onItsOwn: false);
+        Assert.Equal((BacklogStates.Entered, BacklogStates.Ready), (s.Store.Get(first)!.State, s.Store.Get(second)!.State));
+    }
+
+    [Fact]
+    public async Task A_look_that_gives_no_plan_does_not_keep_the_item_waiting()
+    {
+        PlanAnswer next = new(Plan("src/a"));
+        var writer = new Writer(_ => next);
+        var s = NewService(writer);
+        var id = Add(s);
+        await s.PlanNextAsync(CancellationToken.None);
+        // Too soon after the plan for another look: it stays ready, and its plan says what changed.
+        s.MainMoved("a", new string('b', 40), _ => ["src/a/x.cs"]);
+        Assert.Equal(BacklogStates.Ready, s.Store.Get(id)!.State);
+        Assert.Equal(["src/a/x.cs"], s.Store.Get(id)!.Plan!.ChangedSince);
+
+        _time.Advance(s.PlanChecks.Apart);
+        s.Settle();
+        Assert.Equal(NotReady.CodeChanged, s.NotReadyBecause(s.Store.Get(id)!)?.Why);
+        next = new(null, "The planning agent gave no answer");
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal(2, writer.Asked.Count);
+        Assert.Equal((BacklogStates.Ready, 1), (s.Store.Get(id)!.State, s.Store.Get(id)!.Plan!.ChangedSince.Count));
+    }
+
+    [Fact]
+    public async Task An_urgent_item_whose_plan_is_out_of_date_is_looked_at_though_a_ready_one_has_its_files()
+    {
+        var s = NewService(new Writer(_ => new(Plan("src/a"))));
+        var urgent = Add(s, BacklogPriority.Urgent);
+        await s.PlanNextAsync(CancellationToken.None);
+        _time.Advance(s.PlanChecks.Apart);
+        s.SetHeld(urgent, true);
+        var normal = Add(s);
+        await s.PlanNextAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Ready, s.Store.Get(normal)!.State);
+        s.Store.Put(s.Store.Get(urgent)! with { Plan = s.Store.Get(urgent)!.Plan! with { ChangedSince = ["src/a/x.cs"] } });
+        s.SetHeld(urgent, false);
+        Assert.Equal((BacklogStates.Entered, BacklogStates.Ready), (s.Store.Get(urgent)!.State, s.Store.Get(normal)!.State));
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal((BacklogStates.Ready, BacklogStates.Entered), (s.Store.Get(urgent)!.State, s.Store.Get(normal)!.State));
     }
 
     [Fact]
