@@ -346,8 +346,8 @@ service booking where tman runs work, restarts it after a crash (5 s up to 5 min
 ten minutes with an Inbox notice. `bctl addon list` shows state and last error; `enable`, `disable`, `restart`,
 `remove` do the rest; every one takes `--host`. What runs with the server is the user's to choose, so add, remove, enable
 and disable ask them in the window, wait up to 10 minutes (stderr says so) and fail on anything but Allow: `user-declined`
-(they said no: do not ask again), `user-no-answer` (nobody answered: ask them before you repeat it) or `user-no-window`
-(BeagleTerm is not open, nobody was asked). Say why in your terminal first and add `--about "what it does"`. Never put a key on the command line;
+(they said no: do not ask again), `user-no-answer` (nobody answered: ask them before you repeat it), `user-no-window`
+(BeagleTerm is not open, nobody was asked) or `user-not-asked` (too many open questions: try later). Say why in your terminal first and add `--about "what it does"`. Never put a key on the command line;
 name a stored one with `--secret NAME`. `bctl addon list --all` lists everything hooked up on the host.
 
 ## Services: a program of your work that should stay on

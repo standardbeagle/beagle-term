@@ -35,6 +35,8 @@ internal sealed class UserConsent
     internal const string AllowAction = "allow";
     internal const string DenyAction = "deny";
     internal const int MaxPending = 16;
+    /// <summary>Of those, how many on one terminal: a program that asks in a loop does not keep the others from asking.</summary>
+    internal const int MaxPendingPerTerminal = 4;
     /// <summary>Answers remembered for the record (<see cref="Recent"/>).</summary>
     internal const int MaxRecent = 64;
     /// <summary>Long enough to come back to the window.</summary>
@@ -60,6 +62,7 @@ internal sealed class UserConsent
     {
         Outcome.Declined => "user-declined",
         Outcome.NoWindow => "user-no-window",
+        Outcome.NotAsked => "user-not-asked",
         _ => "user-no-answer",
     };
 
@@ -90,7 +93,9 @@ internal sealed class UserConsent
     /// <summary>An open question: its answer, and who gave it.</summary>
     private sealed class Pending
     {
-        public TaskCompletionSource<bool> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<Outcome> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        /// <summary>Whose request waits on it; null when what was asked for goes on without its sender (a message).</summary>
+        public string? CallerClientId { get; init; }
         /// <summary>Who answered; claimed once (compare-and-set), so the record names the answer that won.</summary>
         public string? By;
     }
@@ -101,7 +106,8 @@ internal sealed class UserConsent
     private readonly ConcurrentDictionary<string, Pending> _pending = new(StringComparer.Ordinal);
     private readonly Queue<Answer> _recent = new();
     private readonly ConcurrentDictionary<Grant, byte> _grants = new();
-    private long _seq;
+    // Not from 1: a window may still show what an earlier daemon asked on the same terminal, and its answer names only the id.
+    private long _seq = Random.Shared.NextInt64(1_000_000_000, 1_000_000_000_000);
 
     public UserConsent(SurfaceStore store) => _store = store;
 
@@ -125,10 +131,11 @@ internal sealed class UserConsent
 
     /// <summary>
     /// Asks the user whether <paramref name="callerClientId"/> may <paramref name="verb"/> the terminal
-    /// <paramref name="processId"/>, which <paramref name="holderClientId"/> (a window) holds.
+    /// <paramref name="processId"/>, which <paramref name="holderClientId"/> (a window) holds. The question goes when the caller
+    /// disconnects, unless what it asked for <paramref name="outlivesCaller"/>.
     /// </summary>
     public async Task<Outcome> AskAsync(string callerClientId, string holderClientId, string processId,
-        string who, string verb, string what, CancellationToken ct)
+        string who, string verb, string what, CancellationToken ct, bool outlivesCaller = false)
     {
         var grant = new Grant(callerClientId, processId, holderClientId);
         if (_grants.ContainsKey(grant)) return Outcome.Allowed;
@@ -137,7 +144,7 @@ internal sealed class UserConsent
         var outcome = await AskCoreAsync(callerClientId, processId, verb,
             "Allow another client to " + verb + " this terminal?", markdown, ct,
             // Its window is on its way back after a live upgrade, and is shown what waits when it is there.
-            windowComing: holderClientId == OwnershipGuard.ReturningWindow).ConfigureAwait(false);
+            windowComing: holderClientId == OwnershipGuard.ReturningWindow, outlivesCaller).ConfigureAwait(false);
         if (outcome == Outcome.Allowed) _grants[grant] = 0;
         return outcome;
     }
@@ -155,7 +162,7 @@ internal sealed class UserConsent
             detail + "\n\nAllow it only if you asked for this. Deny, dismiss, or leave it to decline.", ct);
 
     private async Task<Outcome> AskCoreAsync(string callerClientId, string processId, string verb, string title,
-        string markdown, CancellationToken ct, bool windowComing = false)
+        string markdown, CancellationToken ct, bool windowComing = false, bool outlivesCaller = false)
     {
         var wait = Timeout;
         if (!windowComing && !HasWindow())
@@ -163,9 +170,10 @@ internal sealed class UserConsent
             ServerLog.Log($"consent: {processId} not asked, no window is open");
             return Outcome.NoWindow;
         }
-        if (_pending.Count >= MaxPending)
+        var ofTerminal = SurfaceStore.KeyOf(processId, "");
+        if (_pending.Count >= MaxPending || _pending.Keys.Count(k => k.StartsWith(ofTerminal, StringComparison.Ordinal)) >= MaxPendingPerTerminal)
         {
-            ServerLog.Log($"consent: {processId} not asked, {MaxPending} questions already open");
+            ServerLog.Log($"consent: {processId} not asked, too many questions already open");
             return Outcome.NotAsked;
         }
 
@@ -180,7 +188,7 @@ internal sealed class UserConsent
             "markdown", title, "panel", data, actions, "fresh",
             _store.NextSeq(), DateTime.UtcNow, markdown.Length + 256);
 
-        var pending = new Pending();
+        var pending = new Pending { CallerClientId = outlivesCaller ? null : callerClientId };
         var key = SurfaceStore.KeyOf(processId, id);
         _pending[key] = pending;
         try
@@ -192,8 +200,8 @@ internal sealed class UserConsent
             }
             ServerLog.Log($"consent: asked {id} for {processId} verb={verb} caller={Short(callerClientId)}");
             Waiting?.Invoke(callerClientId, wait);
-            bool allowed;
-            try { allowed = await pending.Answer.Task.WaitAsync(wait, Time, ct).ConfigureAwait(false); }
+            Outcome answer;
+            try { answer = await pending.Answer.Task.WaitAsync(wait, Time, ct).ConfigureAwait(false); }
             catch (TimeoutException)
             {
 #if STATEWALK_SEAMS
@@ -219,7 +227,7 @@ internal sealed class UserConsent
                 Record(id, processId, verb, Outcome.NoAnswer, "nobody");
                 throw;
             }
-            return Settled(allowed);
+            return Settled(answer);
         }
         finally
         {
@@ -227,11 +235,10 @@ internal sealed class UserConsent
             _store.Remove(processId, id, "answered");
         }
 
-        Outcome Settled(bool allowed)
+        Outcome Settled(Outcome outcome)
         {
             var by = Volatile.Read(ref pending.By) ?? "window";
-            var outcome = allowed ? Outcome.Allowed : Outcome.Declined;
-            ServerLog.Log($"consent: {id} for {processId} {(allowed ? "allowed" : "declined")} by {by}");
+            ServerLog.Log($"consent: {id} for {processId} {outcome} by {by}");
             Record(id, processId, verb, outcome, by);
             return outcome;
         }
@@ -245,7 +252,7 @@ internal sealed class UserConsent
     {
         if (!_pending.TryGetValue(SurfaceStore.KeyOf(ownerProcessId, id), out var pending)) return false;
         if (Interlocked.CompareExchange(ref pending.By, by ?? "window", null) is not null) return false;
-        return pending.Answer.TrySetResult(allow);
+        return pending.Answer.TrySetResult(allow ? Outcome.Allowed : Outcome.Declined);
     }
 
     /// <summary>The last <see cref="MaxRecent"/> outcomes, oldest first: who answered which question, how.</summary>
@@ -269,14 +276,20 @@ internal sealed class UserConsent
         var prefix = SurfaceStore.KeyOf(processId, "");
         foreach (var (key, pending) in _pending)
             if (key.StartsWith(prefix, StringComparison.Ordinal))
-                if (Interlocked.CompareExchange(ref pending.By, "terminal gone", null) is null) pending.Answer.TrySetResult(false);
+                if (Interlocked.CompareExchange(ref pending.By, "terminal gone", null) is null) pending.Answer.TrySetResult(Outcome.Declined);
         foreach (var g in _grants.Keys)
             if (g.ProcessId == processId) _grants.TryRemove(g, out _);
     }
 
-    /// <summary>A client left: no grant it was given, or that named it as the holder, survives it.</summary>
+    /// <summary>
+    /// A client left: no grant it was given, or that named it as the holder, survives it, and what it asked is taken back.
+    /// An Allow that was taken before that still counts.
+    /// </summary>
     public void ForgetClient(string clientId)
     {
+        foreach (var pending in _pending.Values)
+            if (pending.CallerClientId == clientId && Interlocked.CompareExchange(ref pending.By, "nobody", null) is null)
+                pending.Answer.TrySetResult(Outcome.NoAnswer);
         foreach (var g in _grants.Keys)
             if (g.CallerClientId == clientId || g.HolderClientId == clientId) _grants.TryRemove(g, out _);
     }

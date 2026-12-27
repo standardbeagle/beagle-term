@@ -789,7 +789,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             InputOutcome.ReadOnly => new(peer.Address, peer.Id, false, mode, InputOutcome.ReadOnly),
             InputOutcome.Busy => new(peer.Address, peer.Id, false, mode, "busy", o.State, WaitedForDraftMs: waitedMs),
             InputOutcome.Held => new(peer.Address, peer.Id, false, mode, "held", o.State, o.HolderClientId),
-            InputOutcome.UserHeld or "user-declined" or "user-no-answer" or "user-no-window" => new(peer.Address, peer.Id, false, mode, o.Reason, o.State),
+            InputOutcome.UserHeld or "user-declined" or "user-no-answer" or "user-no-window" or "user-not-asked" => new(peer.Address, peer.Id, false, mode, o.Reason, o.State),
             InputOutcome.NotAnAgent or InputOutcome.SecretPrompt => new(peer.Address, peer.Id, false, mode, o.Reason, o.State),
             InputOutcome.TimedOut or InputOutcome.DraftPresent =>
                 new(peer.Address, peer.Id, false, mode, o.Reason, o.State, WaitedForDraftMs: waitedMs),
@@ -968,6 +968,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                        "in the window, and have 10 minutes to answer), or send it to the mailbox",
         "user-declined" => "the user declined",
         "user-no-answer" => "the user did not answer the Allow question in time",
+        "user-not-asked" => "the user could not be asked: too many questions are open; try later, or send it to the mailbox",
         "user-no-window" => "no BeagleTerm window is open to ask the user in; send it to the mailbox",
         "no-terminal" => "it has no terminal to type into; send it to the mailbox",
         InputOutcome.NotAnAgent => "it is not running an agent (a paired device types into a shell only with the Full terminal scope)",

@@ -437,6 +437,13 @@ public class CallerIdentityTests
         Assert.Contains("no BeagleTerm window is open", reply.GetProperty("error").GetProperty("message").GetString());
         Assert.False(rig.HeldPty.Killed);
         Assert.Empty(rig.Surfaces.Consent.Recent);
+
+        // The window a live upgrade cut off is on its way back: the user is asked.
+        rig.Surfaces.Store.ExpectWindow();
+        var kill = CallAsync(rig, rig.Agent, "process.kill", new { processId = rig.Held.Model.Id, force = "user" });
+        var q = await QuestionAsync(rig, rig.Held.Model.Id);
+        Assert.True(rig.Surfaces.Consent.TryAnswer(q.OwnerProcessId, q.Id, allow: false));
+        Assert.Equal("user-declined", ErrorData(await kill).GetProperty("reason").GetString());
     }
 
     [Fact]

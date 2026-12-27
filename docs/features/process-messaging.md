@@ -311,7 +311,7 @@ With `whenReady` the daemon holds the line instead and types it when the target 
   daemon (`queue-full`). Messages to one target are typed in the order sent, one at a time. Every held
   message ends in exactly one `message.typed` event (`docs/features/events.md`) with its outcome:
   `typed`, `not-submitted`, `timed-out`, `exited`, `draft-present`, `held`, `user-held`, `user-declined`,
-  `user-no-answer`, `user-no-window`, `no-terminal`. When the sender was answered `queued` and the outcome is anything but
+  `user-no-answer`, `user-no-window`, `user-not-asked`, `no-terminal`. When the sender was answered `queued` and the outcome is anything but
   `typed`, the sender's terminal also gets a note in its mailbox from `beagleterm`, which the idle ping
   announces. A held message lives in the daemon's memory, unlike a mailbox message, and does not survive its restart.
 

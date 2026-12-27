@@ -36,7 +36,20 @@
     return () => centerFocus.releaseDialog(asked);
   });
 
+  /**
+   * A question is answered only once it has stood there a moment: a click on its way to the one before it, or to whatever was
+   * under the dialog as it came, must not answer it.
+   */
+  const SETTLES_MS = 700;
+  let settled = $state<string | null>(null);
+  $effect(() => {
+    const shown = key;
+    const timer = setTimeout(() => (settled = shown), SETTLES_MS);
+    return () => clearTimeout(timer);
+  });
+
   async function answer(s: Surface, action: 'allow' | 'deny') {
+    if (settled !== consentQuestions.keyOf(s)) return;
     const asked = consentQuestions.keyOf(s);
     if (sending === asked) return;
     sending = asked;
@@ -64,7 +77,7 @@
   {@const q = current}
   {@const end = endOf(q)}
   {@const terminal = processActivity.nameOf(q.ownerProcessId)?.name}
-  {@const busy = sending === key}
+  {@const busy = sending === key || settled !== key}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="overlay" onkeydown={handleKeyDown} data-testid="consent-dialog" data-question={q.id}>
     {#key key}

@@ -53,6 +53,8 @@ const gone = async (n: number) => {
 };
 const at = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 const press = async (id: string) => { at(id)!.click(); await tick(); };
+/** The question has stood there long enough to be answered. */
+const settle = async () => { await vi.waitFor(() => expect((at('consent-allow') as HTMLButtonElement).disabled).toBe(false), 3000); };
 
 describe('ConsentDialog', () => {
   it('shows what a program asks, and nothing that is not such a question', async () => {
@@ -68,6 +70,7 @@ describe('ConsentDialog', () => {
     let done!: (v: unknown) => void;
     mockTryRequest.mockReturnValue(new Promise((r) => { done = r; }));
     await ask(1);
+    await settle();
     await press(`consent-${action}`);
     await press('consent-allow');
     await vi.waitFor(() => expect(mockTryRequest).toHaveBeenCalled());
@@ -76,6 +79,19 @@ describe('ConsentDialog', () => {
     done({ ok: true, value: {} });
     await gone(1);
     expect(at('consent-dialog')).toBeNull();
+  });
+
+  it('a click meant for one question does not answer the one that takes its place', async () => {
+    await ask(1);
+    await ask(2);
+    await settle();
+    await press('consent-allow');
+    await gone(1);
+    expect(host.textContent).toContain('Question 2?');
+    await press('consent-allow');
+    await press('consent-deny');
+    const answered = mockTryRequest.mock.calls.filter(([type]) => type === 'surface:action').map(([, p]) => (p as { id: string }).id);
+    expect(answered).toEqual(['beagle-consent-1']);
   });
 
   it('Later and Escape answer nothing, and the question can be brought back', async () => {
@@ -105,6 +121,7 @@ describe('ConsentDialog', () => {
   it('says why an answer was not taken', async () => {
     mockTryRequest.mockResolvedValue({ ok: false, error: { message: 'That question has ended', payload: {} } });
     await ask(1);
+    await settle();
     await press('consent-allow');
     await vi.waitFor(() => expect(at('consent-refused')?.textContent).toContain('That question has ended'));
   });

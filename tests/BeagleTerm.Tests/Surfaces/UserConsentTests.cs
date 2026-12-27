@@ -52,6 +52,55 @@ public sealed class UserConsentTests
         Assert.Equal(UserConsent.Outcome.Allowed, await asked.WaitAsync(TestTimeouts.Hang));
     }
 
+    [Fact]
+    public async Task AnAskerThatDisconnects_TakesItsQuestionBack_ButNotAMessagesOrAnAnswerThatWasTaken()
+    {
+        var (asked, id) = Ask();
+        _consent.ForgetClient("somebody-else");
+        Assert.False(asked.IsCompleted);
+        _consent.ForgetClient("agent");
+        Assert.Equal(UserConsent.Outcome.NoAnswer, await asked.WaitAsync(TestTimeouts.Hang));
+        Assert.False(_consent.TryAnswer("terminal", id, allow: true));
+        Assert.Empty(_store.List());
+
+        var message = _consent.AskAsync("agent", "window", "terminal", "An agent", "type into", "a shell", default, outlivesCaller: true);
+        _consent.ForgetClient("agent");
+        Assert.False(message.IsCompleted);
+        Assert.True(_consent.TryAnswer("terminal", _store.List().Single(UserConsent.IsConsent).Id, allow: true));
+        _consent.ForgetClient("agent");
+        Assert.Equal(UserConsent.Outcome.Allowed, await message.WaitAsync(TestTimeouts.Hang));
+    }
+
+    [Fact]
+    public async Task OneTerminal_CannotTakeEveryPlace()
+    {
+        using var gone = new CancellationTokenSource();
+        Task<UserConsent.Outcome> On(string terminal) => _consent.AskOnceAsync("agent", terminal, "add", "Add?", "It runs", gone.Token);
+        List<Task<UserConsent.Outcome>> open = [];
+        for (var i = 0; i < UserConsent.MaxPendingPerTerminal; i++) open.Add(On("loop"));
+        Assert.Equal(UserConsent.Outcome.NotAsked, await On("loop"));
+        open.Add(On("another"));
+        Assert.All(open, t => Assert.False(t.IsCompleted));
+        gone.Cancel();
+        foreach (var one in open) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => one.WaitAsync(TestTimeouts.Hang));
+    }
+
+    [Fact]
+    public async Task TwoDaemons_DoNotGiveTheirFirstQuestionsOneId()
+    {
+        var (asked, id) = Ask();
+        var store = new SurfaceStore();
+        var other = new UserConsent(store) { Time = _time };
+        var second = other.AskAsync("agent", "window", "terminal", "An agent", "end", "a shell", default);
+        var otherId = store.List().Single(UserConsent.IsConsent).Id;
+        Assert.NotEqual(id, otherId);
+        // The phone and its web host take digits only.
+        Assert.All(otherId[UserConsent.IdPrefix.Length..], c => Assert.True(char.IsAsciiDigit(c)));
+        _consent.TryAnswer("terminal", id, allow: false);
+        other.TryAnswer("terminal", otherId, allow: false);
+        await Task.WhenAll(asked, second).WaitAsync(TestTimeouts.Hang);
+    }
+
     [Theory]
     [InlineData("45", 45)]
     [InlineData("600", 600)]
@@ -85,7 +134,7 @@ public sealed class UserConsentTests
     {
         UserConsent.Outcome[] refusals = [UserConsent.Outcome.Declined, UserConsent.Outcome.NoAnswer, UserConsent.Outcome.NoWindow, UserConsent.Outcome.NotAsked];
         Assert.Equal(refusals.Length, refusals.Select(UserConsent.Why).Distinct().Count());
-        Assert.Equal(["user-declined", "user-no-answer", "user-no-window", "user-no-answer"], refusals.Select(UserConsent.ReasonOf));
+        Assert.Equal(["user-declined", "user-no-answer", "user-no-window", "user-not-asked"], refusals.Select(UserConsent.ReasonOf));
     }
 
     [Fact]

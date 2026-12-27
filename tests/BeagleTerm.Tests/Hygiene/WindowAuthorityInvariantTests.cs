@@ -174,7 +174,7 @@ public class WindowAuthorityInvariantTests
         [Ss + "AcpRpcHandler.Watch.cs::if (client.IsWindow && _surface.IsWatching(client.Id, sessionId)) return Task.FromResult(false);"] =
             (Needs.Any, "a window watching an /acp chat prompts, stops, answers and sets it as the user, whichever window holds it: " +
                         "the same standing as the phone typing into an agent's terminal; the web host gates it on the device's chats scope"),
-        [Ss + "Surfaces/SurfaceRpcHandler.cs::Consent = new UserConsent(Store) { HasWindow = () => _subscribers.Values.Any(c => c.IsWindow) };"] =
+        [Ss + "Surfaces/SurfaceRpcHandler.cs::Consent = new UserConsent(Store) { HasWindow = () => Store.HasWindow || _subscribers.Values.Any(c => c.IsWindow) };"] =
             (Needs.Any, "whether there is a window to show a consent question: a phone shows it too; who may answer is surface.action's"),
         [Ss + "Surfaces/SurfaceRpcHandler.cs::if (!client.IsWindow) { await WindowOnlyAsync(client, request, ct); return; }"] =
             (Needs.Any, "surface.action and close by:\"user\": answering an agent's question is what a phone is for; " +

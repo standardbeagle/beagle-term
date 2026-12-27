@@ -694,7 +694,7 @@ public sealed class AddonSupervisorTests : IDisposable
     [InlineData((int)UserConsent.Outcome.Declined, "user-declined", "the user declined")]
     [InlineData((int)UserConsent.Outcome.NoAnswer, "user-no-answer", "the user did not answer")]
     [InlineData((int)UserConsent.Outcome.NoWindow, "user-no-window", "no BeagleTerm window is open")]
-    [InlineData((int)UserConsent.Outcome.NotAsked, "user-no-answer", "the user could not be asked")]
+    [InlineData((int)UserConsent.Outcome.NotAsked, "user-not-asked", "the user could not be asked")]
     public async Task A_refusal_says_whether_the_user_declined_did_not_answer_or_was_not_there(int outcome, string reason, string words)
     {
         using var s = NewSupervisor();

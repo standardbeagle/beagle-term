@@ -125,7 +125,7 @@ next idle or waiting on input and the user has no unsent line there:
   and submitted you get a note in your own mailbox from `beagleterm` saying what happened: typed but
   not submitted (do not resend it), or not typed because `timed-out`, `exited` (the target ended
   first), `draft-present` (the user's unsent line was there the whole time), `held`, `user-held`,
-  `user-declined`, `user-no-answer`, `user-no-window`, `no-terminal`.
+  `user-declined`, `user-no-answer`, `user-no-window`, `user-not-asked`, `no-terminal`.
 - It lives in the session server's memory, unlike a mailbox message: a restart of the server drops it.
 
 ## The idle ping: "[beagleterm] N unread messages"

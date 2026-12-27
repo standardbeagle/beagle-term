@@ -891,7 +891,7 @@ internal sealed record InputOutcome(bool Written, string? Reason = null, string?
     public static InputOutcome Refused(string reason, string? state = null) => new(false, reason, state);
 
     /// <summary>Refused by the holder rule (held, user-held, or the user's answer).</summary>
-    public bool IsOwnershipRefusal => Reason is Held or UserHeld or "user-declined" or "user-no-answer" or "user-no-window";
+    public bool IsOwnershipRefusal => Reason is Held or UserHeld or "user-declined" or "user-no-answer" or "user-no-window" or "user-not-asked";
 }
 
 /// <summary>The chat is being stopped as a finished thread, and nothing was written.</summary>

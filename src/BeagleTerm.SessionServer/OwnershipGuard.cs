@@ -133,7 +133,7 @@ internal static class OwnershipGuard
 
     /// <summary>
     /// The standard refusal for <paramref name="reason"/> — <c>held</c>, <c>user-held</c>,
-    /// <c>user-declined</c>, <c>user-no-answer</c> or <c>user-no-window</c> — as <see cref="RefuseIfForeignAsync"/> writes it.
+    /// <c>user-declined</c>, <c>user-no-answer</c>, <c>user-no-window</c> or <c>user-not-asked</c> — as <see cref="RefuseIfForeignAsync"/> writes it.
     /// Nothing for a notification.
     /// </summary>
     public static Task WriteRefusalAsync(ServerClient client, JsonRpcRequest request, string? holder, string reason,
@@ -148,6 +148,8 @@ internal static class OwnershipGuard
                 DeclinedMessage(UserConsent.Outcome.NoAnswer), HolderData(holder, client, reason), ct),
             "user-no-window" => client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                 DeclinedMessage(UserConsent.Outcome.NoWindow), HolderData(holder, client, reason), ct),
+            "user-not-asked" => client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                DeclinedMessage(UserConsent.Outcome.NotAsked), HolderData(holder, client, reason), ct),
             _ => client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                 IsUserHeld(holder, client) ? UserHeldMessage : RefusedMessage, HolderData(holder, client), ct),
         };
@@ -165,7 +167,9 @@ internal static class OwnershipGuard
         var who = caller.ProcessId is { } pid && client.Callers.NameOf?.Invoke(pid) is { } name
             ? $"The terminal \"{name}\""
             : "A client outside BeagleTerm's terminals";
-        return await consent.AskAsync(client.Id, holder, subject.ProcessId, who, VerbOf(request.Method), subject.Name, ct)
+        return await consent.AskAsync(client.Id, holder, subject.ProcessId, who, VerbOf(request.Method), subject.Name, ct,
+            // A message waits for its terminal, and for the user, after its sender has gone.
+            outlivesCaller: request.Method == "msg.send")
             .ConfigureAwait(false);
     }
 
