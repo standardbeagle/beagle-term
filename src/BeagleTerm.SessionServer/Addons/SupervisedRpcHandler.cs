@@ -50,11 +50,11 @@ internal abstract class SupervisedRpcHandler(AddonSupervisor? addons, HookedSour
                 ? ("not-here", "Only the BeagleTerm window on your computer adds or removes these")
                 : (CallerIdentity.NoIdentity.Reason, CallerIdentity.NoIdentity.Message);
         }
-        var allowed = false;
+        var outcome = UserConsent.Outcome.NotAsked;
         if (_sources.AskUser is { } ask)
-            try { allowed = await ask(client.Id, asker, title, markdown($"The terminal **{UserConsent.Clean(_sources.NameOf(asker) ?? "(unnamed)")}**"), ct).ConfigureAwait(false); }
+            try { outcome = await ask(client.Id, asker, title, markdown($"The terminal **{UserConsent.Clean(_sources.NameOf(asker) ?? "(unnamed)")}**"), ct).ConfigureAwait(false); }
             catch (Exception ex) when (ex is not OperationCanceledException) { ServerLog.Log($"{Kind.Log}: consent question failed ({ex.GetType().Name})"); }
-        return allowed ? null : ("user-declined", "The user did not allow this change");
+        return outcome == UserConsent.Outcome.Allowed ? null : (UserConsent.ReasonOf(outcome), "Nothing was changed: " + UserConsent.Why(outcome));
     }
 
     /// <summary>What JSON for a web page escapes and a shell line is full of (' &amp; &lt; &gt; +). A backslash of the text itself is passed over whole.</summary>

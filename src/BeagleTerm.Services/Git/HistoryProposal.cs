@@ -29,6 +29,8 @@ public static class HistoryRequestRefusal
     public const string NoAnswer = "no-answer";
     /// <summary>Too many questions were open, so the user has not seen this one.</summary>
     public const string CouldNotAsk = "could-not-ask";
+    /// <summary>No window was open to ask the user in.</summary>
+    public const string NoWindow = "no-window";
     /// <summary>The same plan on the same commits now gives something else than the question showed.</summary>
     public const string ResultChanged = "result-changed";
     /// <summary>The user took it over or dismissed it, or a newer one took its place.</summary>

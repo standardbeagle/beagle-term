@@ -40,6 +40,55 @@ public sealed class UserConsentTests
     }
 
     [Fact]
+    public async Task TheUserHasTenMinutes()
+    {
+        var (unanswered, _) = Ask();
+        _time.Advance(TimeSpan.FromMinutes(10));
+        Assert.Equal(UserConsent.Outcome.NoAnswer, await unanswered.WaitAsync(TestTimeouts.Hang));
+
+        var (asked, id) = Ask();
+        _time.Advance(TimeSpan.FromMinutes(9.9));
+        Assert.True(_consent.TryAnswer("terminal", id, allow: true));
+        Assert.Equal(UserConsent.Outcome.Allowed, await asked.WaitAsync(TestTimeouts.Hang));
+    }
+
+    [Theory]
+    [InlineData("45", 45)]
+    [InlineData("600", 600)]
+    [InlineData("86400", 600)]
+    [InlineData("0", 600)]
+    [InlineData("-5", 600)]
+    [InlineData("soon", 600)]
+    [InlineData(null, 600)]
+    public void TheEnvironmentShortensTheWait_AndNeverLengthensIt(string? value, int seconds) =>
+        Assert.Equal(TimeSpan.FromSeconds(seconds), UserConsent.TimeoutFrom(value));
+
+    [Fact]
+    public async Task WithNoWindow_NothingIsAsked_AndTheAskerIsNotToldToWait()
+    {
+        List<string> told = [];
+        _consent.HasWindow = () => false;
+        _consent.Waiting = (client, _) => told.Add(client);
+        Assert.Equal(UserConsent.Outcome.NoWindow, await _consent.AskAsync("agent", "window", "terminal", "An agent", "end", "a shell", default));
+        Assert.Empty(_store.List());
+        Assert.Empty(told);
+
+        // After a live upgrade the window that holds the terminal is on its way back: it is asked when it is there.
+        var asked = _consent.AskAsync("agent", OwnershipGuard.ReturningWindow, "terminal", "An agent", "end", "a shell", default);
+        Assert.Equal(["agent"], told);
+        Assert.True(_consent.TryAnswer("terminal", _store.List().Single(UserConsent.IsConsent).Id, allow: true));
+        Assert.Equal(UserConsent.Outcome.Allowed, await asked.WaitAsync(TestTimeouts.Hang));
+    }
+
+    [Fact]
+    public void EachRefusal_SaysWhatHappened()
+    {
+        UserConsent.Outcome[] refusals = [UserConsent.Outcome.Declined, UserConsent.Outcome.NoAnswer, UserConsent.Outcome.NoWindow, UserConsent.Outcome.NotAsked];
+        Assert.Equal(refusals.Length, refusals.Select(UserConsent.Why).Distinct().Count());
+        Assert.Equal(["user-declined", "user-no-answer", "user-no-window", "user-no-answer"], refusals.Select(UserConsent.ReasonOf));
+    }
+
+    [Fact]
     public async Task AQuestionWhoseAskerHasGone_IsRecordedAsAnsweredByNobody()
     {
         using var gone = new CancellationTokenSource();

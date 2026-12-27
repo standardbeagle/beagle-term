@@ -116,7 +116,7 @@ happens next:
 - **The user's window** (the error says the user's window holds it, and names no id): only the user
   can allow it. Ask the user. If they agree, repeat the command with `--force user` (MCP:
   `force: "user"`); that only shows them an Allow / Deny question in the window, and the command
-  goes ahead on Allow. Deny, dismissing it or a minute of silence refuses it — do not ask again
+  goes ahead on Allow. Deny, dismissing it or 10 minutes of silence refuses it, and so does having no window open — do not ask again
   unless they tell you to.
 - **Another agent's client** (the error names its client id): tell the user before retrying with
   `--force <clientId>`; that client is another agent's work.

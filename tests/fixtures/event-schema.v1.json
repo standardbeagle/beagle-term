@@ -71,7 +71,7 @@
     "message.typed": { "type": "object", "required": ["messageId", "outcome", "queued", "waitedMs"], "properties": {
       "messageId": { "type": "string" }, "from": { "type": ["string", "null"] },
       "outcome": { "enum": ["typed", "not-submitted", "timed-out", "exited", "draft-present", "held", "user-held",
-                            "user-declined", "user-no-answer", "no-terminal", "busy", "queue-full", "failed"] },
+                            "user-declined", "user-no-answer", "user-no-window", "no-terminal", "busy", "queue-full", "failed"] },
       "state": { "type": ["string", "null"] }, "queued": { "type": "boolean" },
       "waitedMs": { "type": "integer", "minimum": 0 }, "enterPresses": { "type": ["integer", "null"] },
       "submitted": { "type": ["boolean", "null"] } } },

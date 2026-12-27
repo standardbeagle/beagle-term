@@ -140,7 +140,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
         Store = store ?? new SurfaceStore();
         Delivery = new Posts.AnswerDelivery(Store, posts ?? new Posts.PostStore(null)) { SurfacePostClosed = Archived, QuestionSettled = SettleUserWait };
         Delivery.CwdOf = CwdOfOwner;
-        Consent = new UserConsent(Store);
+        Consent = new UserConsent(Store) { HasWindow = () => _subscribers.Values.Any(c => c.IsWindow) };
         Store.AnsweredOver = () => Delivery.CloseAnswered();
         Store.Changed = r =>
         {

@@ -125,7 +125,7 @@ next idle or waiting on input and the user has no unsent line there:
   and submitted you get a note in your own mailbox from `beagleterm` saying what happened: typed but
   not submitted (do not resend it), or not typed because `timed-out`, `exited` (the target ended
   first), `draft-present` (the user's unsent line was there the whole time), `held`, `user-held`,
-  `user-declined`, `user-no-answer`, `no-terminal`.
+  `user-declined`, `user-no-answer`, `user-no-window`, `no-terminal`.
 - It lives in the session server's memory, unlike a mailbox message: a restart of the server drops it.
 
 ## The idle ping: "[beagleterm] N unread messages"
@@ -194,8 +194,8 @@ whoever holds it. Anything else that another client holds is refused, never retr
 - `held` names another agent's client id. Tell the user before repeating with
   `--force <clientId>` (MCP: `force`), or use the mailbox.
 - `user-held` means the user's window holds it. Use the mailbox, or resend with `--force user`
-  (MCP: `force: "user"`), which only shows them an Allow / Deny question in the window (60s to
-  answer). Every typed result carries a `note` saying this, in words.
+  (MCP: `force: "user"`), which only shows them an Allow / Deny question in the window (10 minutes to
+  answer; `user-no-window` when none is open). Every typed result carries a `note` saying this, in words.
 
 ## In tmux
 

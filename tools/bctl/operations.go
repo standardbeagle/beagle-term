@@ -243,6 +243,8 @@ func userHeldText(err error, force string) string {
 			return errText(err) + ". The user said no in the window; do not ask again unless they tell you to."
 		case "user-no-answer":
 			return errText(err) + ". Nobody answered in the window; ask the user before trying again."
+		case "user-no-window":
+			return errText(err) + ". Nobody was asked; try again when the user has BeagleTerm open."
 		}
 	}
 	if force != "" {

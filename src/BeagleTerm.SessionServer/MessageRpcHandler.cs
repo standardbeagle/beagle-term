@@ -789,7 +789,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             InputOutcome.ReadOnly => new(peer.Address, peer.Id, false, mode, InputOutcome.ReadOnly),
             InputOutcome.Busy => new(peer.Address, peer.Id, false, mode, "busy", o.State, WaitedForDraftMs: waitedMs),
             InputOutcome.Held => new(peer.Address, peer.Id, false, mode, "held", o.State, o.HolderClientId),
-            InputOutcome.UserHeld or "user-declined" or "user-no-answer" => new(peer.Address, peer.Id, false, mode, o.Reason, o.State),
+            InputOutcome.UserHeld or "user-declined" or "user-no-answer" or "user-no-window" => new(peer.Address, peer.Id, false, mode, o.Reason, o.State),
             InputOutcome.NotAnAgent or InputOutcome.SecretPrompt => new(peer.Address, peer.Id, false, mode, o.Reason, o.State),
             InputOutcome.TimedOut or InputOutcome.DraftPresent =>
                 new(peer.Address, peer.Id, false, mode, o.Reason, o.State, WaitedForDraftMs: waitedMs),
@@ -965,9 +965,10 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             : "the user has an unsent line in it",
         "held" => $"another client holds it ({d.HolderClientId}); --force {d.HolderClientId} to type anyway",
         "user-held" => $"the user's window holds {to}; resend with force \"user\" to ask the user to allow it (they are asked " +
-                       "in the window, and have 60s to answer), or send it to the mailbox",
+                       "in the window, and have 10 minutes to answer), or send it to the mailbox",
         "user-declined" => "the user declined",
         "user-no-answer" => "the user did not answer the Allow question in time",
+        "user-no-window" => "no BeagleTerm window is open to ask the user in; send it to the mailbox",
         "no-terminal" => "it has no terminal to type into; send it to the mailbox",
         InputOutcome.NotAnAgent => "it is not running an agent (a paired device types into a shell only with the Full terminal scope)",
         InputOutcome.SecretPrompt => "it is asking for a password or secret, which is answered at the computer",

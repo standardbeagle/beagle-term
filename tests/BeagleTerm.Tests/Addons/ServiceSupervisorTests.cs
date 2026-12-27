@@ -667,7 +667,7 @@ public sealed class ServiceSupervisorTests : IDisposable
         string terminal = "t-" + Guid.NewGuid().ToString("N"), other = "t-" + Guid.NewGuid().ToString("N");
         var handler = new ServiceRpcHandler(s, new HookedSources
         {
-            AskUser = (_, _, title, md, _) => { asked.Add(title + "\n" + md); return Task.FromResult(false); },
+            AskUser = (_, _, title, md, _) => { asked.Add(title + "\n" + md); return Task.FromResult(UserConsent.Outcome.Declined); },
             IsStartedBy = (pid, by) => started.Contains((pid, by)),
             LocateTerminal = who => who == "%7" ? new(new BeagleTerm.SessionServer.Posts.PostTerminal(other, "lane")) : TerminalReference.Answer.Unknown(who),
             MarkOutside = (pid, tag) => { _host.Live(tag); return true; },

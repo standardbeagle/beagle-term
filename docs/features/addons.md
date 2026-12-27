@@ -100,7 +100,7 @@ An add-on runs as you, with every server from now on, so the list is yours to ch
 | Who | May |
 |---|---|
 | The BeagleTerm window on your computer | everything |
-| A terminal, or an agent in one (`bctl addon add/remove/enable/disable`) | ask: a card on that terminal shows every word that would run (and, for a replacement, what runs now). Allow does it. Deny, dismissing it or 60 s of silence refuses with `user-declined`. It may restart what is on without asking: that runs what you already chose |
+| A terminal, or an agent in one (`bctl addon add/remove/enable/disable`) | ask: a dialog in the window, wherever you are in it, and a card on that terminal show every word that would run (and, for a replacement, what runs now). Allow does it. Deny or dismissing the card refuses with `user-declined`, 10 minutes of silence with `user-no-answer`; with no window open it is refused at once with `user-no-window`. The command says on stderr that it waits. It may restart what is on without asking: that runs what you already chose |
 | A paired phone | turn on and off, and restart, what is already there, with its "Start agents" or "Full terminal" permission; never add, change or remove, or edit an agent's own settings |
 | A client that proves no terminal | list (`no-identity` for the rest) |
 
@@ -153,5 +153,5 @@ service?, cores?, mem?, secrets?, about?, replace?, takeOver?}`, `addon.enable|d
 `addon.remove {name}`; `addon.hooked` → `{items, problems, path, host}`, the page's list; `addon.switch {id, on | restart}`
 for anything on it; `addon.offers` → `{offers, secrets}`. A refusal
 carries `data.reason`: `bad-name`, `bad-command`, `bad-args`, `bad-booking`, `exists`, `too-many`, `too-large`, `not-found`, `disabled`, `unreadable`, `unsupported`,
-`user-declined`, `no-identity`, `not-here` (a phone), `literal-secret`, `bad-secrets`, `changed`. The window relays them as
+`user-declined`, `user-no-answer`, `user-no-window`, `no-identity`, `not-here` (a phone), `literal-secret`, `bad-secrets`, `changed`. The window relays them as
 `addon:*`.
