@@ -10,7 +10,7 @@ namespace BeagleTerm.SessionServer;
 /// <summary>
 /// Handles all file.* RPC methods: stat, read, write, serve.
 /// </summary>
-internal sealed class FileRpcHandler : RpcHandlerBase
+internal sealed partial class FileRpcHandler : RpcHandlerBase
 {
     /// <summary>
     /// Upper bound on the bytes any single file.* call will materialize. The daemon runs with the
@@ -126,6 +126,7 @@ internal sealed class FileRpcHandler : RpcHandlerBase
         Register("file.read", RpcWork.Plumbing, HandleFileRead);
         Register("file.write", RpcWork.Plumbing, HandleFileWrite);
         Register("file.serve", RpcWork.Plumbing, HandleFileServe);
+        Register("file.place", RpcWork.Plumbing, HandleFilePlace);
     }
 
     /// <summary>

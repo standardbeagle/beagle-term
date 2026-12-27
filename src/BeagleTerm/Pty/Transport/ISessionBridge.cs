@@ -181,6 +181,12 @@ public interface ISessionBridgeManager
     /// </summary>
     bool OpenedByUser(string connectionKey, IReadOnlyCollection<string> seenDisconnects) => false;
 
+    /// <summary>
+    /// Told the connection key of every host the user opens something on (<see cref="OpenedByUser"/>), whether or not a
+    /// disconnect held it. Must not block. Assigned once, by the composition root.
+    /// </summary>
+    Action<string>? HostOpened { get => null; set { } }
+
     /// <summary>The hosts the user disconnected and has not come back to: connection key → the id of the disconnect.</summary>
     IReadOnlyDictionary<string, string> DisconnectedByUser => System.Collections.Immutable.ImmutableDictionary<string, string>.Empty;
 

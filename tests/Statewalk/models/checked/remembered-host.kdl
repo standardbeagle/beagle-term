@@ -1,0 +1,62 @@
+// A remote host whose desktops live on it, as the desktop window keeps it for the web host (RememberedHosts). The web host
+// watches the hosts it finds there, so that a phone shows a computer that no desktop, recent connection or profile of this
+// computer names.
+//
+// One host, which the window stays connected to and lists again at any time: the user removes it (clears Recent, or deletes
+// its last profile) and may open it again.
+//
+// Safety: a host the user removed is not in the list until they open it again (`a-removed-host-stays-away`). The window lists
+// a host it is still connected to moments after the removal, so the removal is kept and refuses that listing.
+// The unprotected variant keeps no removal: statewalk check finds
+// the listing after the removal, and the web host connects to a computer the user removed.
+//
+// Not covered: a listing that failed (it changes nothing), and the other sources of the web host's list.
+// Checked only: RemoteHostWatchTests drives it.
+model "remembered-host"
+fixture "one-host-with-desktops"
+
+actor "window" role="window"
+actor "user" role="user"
+
+machine "Wish" {
+    state "Wanted" initial=#true terminal=#true observe="the user has not removed the host since they last opened it"
+    state "Removed" terminal=#true observe="the user removed the host and has not opened it since"
+    instance "wish"
+}
+
+machine "Entry" {
+    state "Unknown" initial=#true terminal=#true observe="not in the web host's list; a listing with desktops puts it there"
+    state "Remembered" terminal=#true observe="in the web host's list"
+    state "Forgotten" terminal=#true observe="not in the web host's list, and a listing does not put it there"
+    instance "entry"
+
+    action "listWithDesktops" description="the host answers a listing with desktops" {
+        move from="Unknown" to="Remembered"
+        roles "window"
+    }
+    action "listEmpty" description="the host answers that it has none" {
+        move from="Remembered" to="Unknown"
+        roles "window"
+    }
+    action "remove" description="Recent is cleared, or the host's last profile deleted" {
+        move from="Remembered" to="Forgotten"
+        roles "user"
+        effect instance="wish" from="Wanted" to="Removed"
+    }
+    action "removeUnlisted" description="the same, for a host that has not been listed yet" {
+        move from="Unknown" to="Forgotten"
+        roles "user"
+        effect instance="wish" from="Wanted" to="Removed"
+    }
+    action "open" description="the user connects to the host or opens something on it" {
+        move from="Forgotten" to="Unknown"
+        roles "user"
+        effect instance="wish" from="Removed" to="Wanted"
+    }
+}
+
+invariant "a-removed-host-stays-away" "not (wish is Removed and entry is Remembered)"
+
+variant "unprotected" expect="a-removed-host-stays-away" description="the host is taken off the list and the removal is not kept" {
+    change "Entry.remove" "move" from="Remembered" to="Unknown"
+}

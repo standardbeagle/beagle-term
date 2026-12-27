@@ -160,10 +160,12 @@ choose folders. Other ways to start an upload:
 - Drag them onto the terminal. They go to the session's current working directory.
 - Use the **Upload files** and **Upload folder** buttons on a remote directory listing.
 
-For file transfers, only `/upload local-path` is limited to 50 MiB per file; files that are
-dropped, chosen with the Upload buttons, chosen in the file dialog (`/upload` with no path), sent with `/sync up`, or downloaded
-have no size limit. A folder has no total limit, because it is copied as a tree
-rather than read into memory:
+If `remote-path` is a folder, or ends in `/`, the file keeps its name in it. A file that is already
+there is replaced only when the whole new one has arrived, and keeps its permissions. If the
+connection drops during `/upload local-path`, BeagleTerm waits about two minutes for it and goes on
+where it stopped. BeagleTerm on the host must be up to date for this command.
+
+No transfer has a size limit. A folder is copied as a tree:
 
 | Session | How the folder is copied |
 | --- | --- |
