@@ -79,6 +79,14 @@ public sealed record WslHealthReport(
 /// is noticed quickly and a hung service is asked at most once per <see cref="BadFor"/>.
 /// </para>
 /// <para>
+/// <b>What a user sees or acts on is fresh.</b> The connection picker and a connect's own check
+/// (<see cref="GetFreshAsync"/>, <see cref="CheckDistroAsync"/> with <c>fresh</c>) accept a WORKING answer only while
+/// it is <see cref="FreshFor"/> old; background callers keep <see cref="GoodFor"/>. A service that hung seconds after
+/// a good probe used to be listed as available for the rest of the 30s, and a connect went on into it until its
+/// 10s-quiet watchdog noticed. A broken answer keeps <see cref="BadFor"/> for everyone, so freshness never adds a
+/// probe of a hung service — and a healthy probe answers in well under a second.
+/// </para>
+/// <para>
 /// The probe is <c>wsl --list --quiet</c>: it needs the WSL service and nothing else — it starts no VM and boots no
 /// distro — so its answer is about WSL itself, and its output is the distribution list the callers wanted anyway.
 /// </para>
@@ -93,6 +101,9 @@ public static class WslHealth
 
     /// <summary>How long a broken WSL is believed. Short: a restarted service should be noticed by the next retry.</summary>
     public static TimeSpan BadFor { get; internal set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>How old a working answer may be when a user is shown it or acts on it (<see cref="GetFreshAsync"/>).</summary>
+    public static TimeSpan FreshFor { get; internal set; } = TimeSpan.FromSeconds(3);
 
     /// <summary>Runs <c>wsl.exe</c>; tests substitute a fake that hangs, fails or is missing.</summary>
     internal static Func<IReadOnlyList<string>, TimeSpan, CancellationToken, Task<WslCli.Captured>> Runner { get; set; }
@@ -127,7 +138,14 @@ public static class WslHealth
         ProbeTimeout = TimeSpan.FromSeconds(10);
         GoodFor = TimeSpan.FromSeconds(30);
         BadFor = TimeSpan.FromSeconds(10);
+        FreshFor = TimeSpan.FromSeconds(3);
     }
+
+    /// <summary>
+    /// WSL's health for something a user sees or acts on: like <see cref="GetAsync"/>, but a working answer older than
+    /// <see cref="FreshFor"/> is asked again. A broken answer is kept for <see cref="BadFor"/> as everywhere.
+    /// </summary>
+    public static Task<WslHealthReport> GetFreshAsync(CancellationToken ct = default) => GetCoreAsync(false, FreshFor, ct);
 
     /// <summary>
     /// WSL's health: the cached answer while it is fresh, else one probe shared by every caller waiting for it.
@@ -135,11 +153,14 @@ public static class WslHealth
     /// <paramref name="ct"/> ends only its own wait, never the shared probe.
     /// </summary>
     public static Task<WslHealthReport> GetAsync(bool force = false, CancellationToken ct = default)
+        => GetCoreAsync(force, GoodFor, ct);
+
+    private static Task<WslHealthReport> GetCoreAsync(bool force, TimeSpan goodFor, CancellationToken ct)
     {
         Task<WslHealthReport> probe;
         lock (Gate)
         {
-            if (!force && _last is { } last && Clock.GetUtcNow() - last.At < (last.IsUsable ? GoodFor : BadFor))
+            if (!force && _last is { } last && Clock.GetUtcNow() - last.At < (last.IsUsable ? goodFor : BadFor))
                 return Task.FromResult(last);
             probe = _inFlight ??= Task.Run(ProbeAndPublishAsync);
         }
@@ -149,10 +170,12 @@ public static class WslHealth
     /// <summary>
     /// WSL's health for one distribution (null: the default one). A working WSL without that distribution is
     /// <see cref="WslHealthState.DistroMissing"/>; one with none at all is <see cref="WslHealthState.NoDistros"/>.
+    /// <paramref name="fresh"/>: a connect about to use WSL, which takes a working answer only while it is fresh.
     /// </summary>
-    public static async Task<WslHealthReport> CheckDistroAsync(string? distro, bool force = false, CancellationToken ct = default)
+    public static async Task<WslHealthReport> CheckDistroAsync(string? distro, bool force = false, CancellationToken ct = default,
+        bool fresh = false)
     {
-        var report = await GetAsync(force, ct).ConfigureAwait(false);
+        var report = await GetCoreAsync(force, fresh ? FreshFor : GoodFor, ct).ConfigureAwait(false);
         if (!report.IsUsable) return report with { Distro = distro };
         if (report.Distros.Count == 0)
             return report with { State = WslHealthState.NoDistros, Distro = distro };

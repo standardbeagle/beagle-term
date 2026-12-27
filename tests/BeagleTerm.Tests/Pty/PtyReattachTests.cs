@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.App;
@@ -56,6 +57,9 @@ public sealed class PtyReattachTests : IDisposable
         /// <summary>Set to answer <c>session.attach</c> with an error reply.</summary>
         public string? AttachError { get; set; }
 
+        /// <summary>Set to answer <c>session.attach</c> with a session whose program has ended.</summary>
+        public int? EndedWith { get; set; }
+
         /// <summary>Params of the last <c>session.attach</c>, so `takeover` can be asserted.</summary>
         public IReadOnlyDictionary<string, object?>? LastAttachParams { get; private set; }
 
@@ -81,7 +85,9 @@ public sealed class PtyReattachTests : IDisposable
                     return Task.FromResult(new JsonRpcResponse(1L, null, new JsonRpcError(-32000, error)));
             }
 
-            using var doc = JsonDocument.Parse("{\"sessionId\":\"s1\",\"pid\":5,\"alive\":true}");
+            using var doc = JsonDocument.Parse(method == "session.attach" && EndedWith is { } exitCode
+                ? $"{{\"sessionId\":\"s1\",\"pid\":5,\"alive\":false,\"exitCode\":{exitCode}}}"
+                : "{\"sessionId\":\"s1\",\"pid\":5,\"alive\":true}");
             return Task.FromResult(new JsonRpcResponse(1L, doc.RootElement.Clone(), null));
         }
 
@@ -121,9 +127,8 @@ public sealed class PtyReattachTests : IDisposable
             => BridgeReconnectFailed?.Invoke(this,
                 new SessionBridgeReconnectFailedEventArgs(key, new IOException("gave up")));
 
-        /// <summary>Silences the unused-event warning for the reconnect event this test never raises.</summary>
-        public void Touch()
-            => BridgeReconnected?.Invoke(this, new SessionBridgeReconnectedEventArgs("k", bridge));
+        public void RaiseReconnected(string key)
+            => BridgeReconnected?.Invoke(this, new SessionBridgeReconnectedEventArgs(key, bridge));
     }
 
     /// <summary>Drives a live transport into the exhausted-reconnect state the freeze reports.</summary>
@@ -143,6 +148,69 @@ public sealed class PtyReattachTests : IDisposable
 
         Assert.Single(unverified);
         return (transport, bridge, manager, unverified);
+    }
+
+    /// <summary>A terminal the window attached to by its id on the host (`workspace:attach`, the attach dialog).</summary>
+    private static async Task<(PtySession session, ReattachBridge bridge, ReattachManager manager,
+        ConcurrentQueue<int?> exits, SemaphoreSlim output)> AttachedAsync(int? endedWith = null)
+    {
+        var bridge = new ReattachBridge { EndedWith = endedWith };
+        var manager = new ReattachManager(bridge);
+        PtySession.TransportOverrideForTest = config => new WorkspacePtyTransport(manager, config);
+        var session = new PtySession("attached-1");
+        var exits = new ConcurrentQueue<int?>();
+        var output = new SemaphoreSlim(0);
+        session.Exited += (_, e) => exits.Enqueue(e.ExitCode);
+        session.OutputReceived += (_, _) => output.Release();
+        await session.StartAttachedAsync(AnyConfig, "s1", 80, 24);
+        return (session, bridge, manager, exits, output);
+    }
+
+    [Fact]
+    public async Task AttachedTerminal_WhoseConnectionCameBack_ReadsOn()
+    {
+        var (session, bridge, manager, exits, output) = await AttachedAsync();
+        using var _ = session;
+
+        bridge.RaiseDisconnected();
+        // The reader was stopped a second after the drop, however soon the connection was back.
+        await Task.WhenAny(session.ReadLoopTask!, Task.Delay(TimeSpan.FromSeconds(1.5)));
+        Assert.False(session.ReadLoopTask!.IsCompleted, "nothing reads the terminal any more");
+
+        manager.RaiseReconnected(ConnectionKey);
+        bridge.RaiseOutput("s1", "back again");
+
+        Assert.True(await output.WaitAsync(TestTimeouts.Hang), "output after the reconnect did not arrive");
+        Assert.True(session.IsRunning);
+        Assert.Empty(exits);
+    }
+
+    [Fact]
+    public async Task AttachedTerminal_WhoseConnectionDidNotComeBack_IsUnverified_AndItsReaderStops()
+    {
+        var (session, bridge, manager, exits, _) = await AttachedAsync();
+        using var _1 = session;
+        var unverified = new ConcurrentQueue<string>();
+        session.Unverified += (_, e) => unverified.Enqueue(e.Reason);
+
+        bridge.RaiseDisconnected();
+        manager.RaiseReconnectFailed(ConnectionKey);
+
+        await session.ReadLoopTask!.WaitAsync(TestTimeouts.Hang);
+        Assert.Single(unverified);
+        Assert.Empty(exits);
+    }
+
+    [Fact]
+    public async Task ATerminalWhoseProgramHadEnded_SaysSo_WhenItIsAttached()
+    {
+        var (session, _, _, exits, _) = await AttachedAsync(endedWith: 3);
+        using var _1 = session;
+
+        await session.ReadLoopTask!.WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(new int?[] { 3 }, exits);
+        Assert.False(session.IsRunning);
     }
 
     [Fact]
