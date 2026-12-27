@@ -400,6 +400,21 @@ public sealed class GitRpcHandlerTests
         Assert.Equal("resolved", File.ReadAllText(file));
     }
 
+    [SkippableFact]
+    public void AnOpenFile_IsWhereItReallyIs_NotWhereTheLinkSays()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a link there needs a privilege");
+        using var tmp = TestTempDir.Create("git-final-path");
+        var real = Directory.CreateDirectory(Path.Combine(tmp.Path, "réal")).FullName;
+        File.WriteAllText(Path.Combine(real, "f.txt"), "");
+        Directory.CreateSymbolicLink(Path.Combine(tmp.Path, "link"), real);
+
+        using var handle = GitRpcHandler.OpenRegularFile(Path.Combine(tmp.Path, "link", "f.txt"), FileAccess.Read);
+
+        // The temp folder itself is behind a link on macOS.
+        Assert.EndsWith($"/{Path.GetFileName(tmp.Path)}/réal/f.txt", GitRpcHandler.GetFinalPath(handle));
+    }
+
     [Fact]
     public async Task WriteContainedFile_MissingTargetDoesNotCreateOutsideOrInsideAuthority()
     {
