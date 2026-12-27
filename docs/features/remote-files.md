@@ -160,6 +160,9 @@ choose folders. Other ways to start an upload:
 - Drag them onto the terminal. They go to the session's current working directory.
 - Use the **Upload files** and **Upload folder** buttons on a remote directory listing.
 
+The console you started an upload from says how it ended. A listing you uploaded from shows the new files. It does not run its
+command again, so other changes in the directory appear only when you list it again.
+
 If `remote-path` is a folder, or ends in `/`, the file keeps its name in it. A file that is already
 there is replaced only when the whole new one has arrived, and keeps its permissions. If the
 connection drops during `/upload local-path`, BeagleTerm waits about two minutes for it and goes on

@@ -1,6 +1,6 @@
 # Files into every agent window and every question
 
-Status: design of 2026-12-26. Built so far: steps 1 and 2, and the terminals and consoles of step 3.
+Status: design of 2026-12-26. Built so far: steps 1 to 3.
 
 ## 1. One path
 
@@ -115,7 +115,8 @@ Dropped files and folders, and `/sync up`, go through the transport (`ITreeUploa
 2. Questions: cards, interviews and pages, in the window and on the phone.
 3. Terminals, listings, docked and split panes move to this path, and the old copies go. `/upload` lost its 50 MB cap (section 6).
    Nothing in the window sends `paste.saveImage` any more; the session server keeps it for windows older than 11 December 2026.
-   The end of each transfer is shown where it was started, and a listing shows the new file.
+   The end of each transfer is shown where it was started. A listing shows what was uploaded from it: those rows join the output of a
+   command that has ended, which is not run again.
 4. Files stay as long as the agent they were given to runs.
 5. The table window x host x content, run on Linux and Windows.
 

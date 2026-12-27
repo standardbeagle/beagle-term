@@ -5,9 +5,10 @@
  */
 import { flushSync } from 'svelte';
 import type { ChildrenResultPayload, ObjectData } from '$lib/types';
-import { tryRequest } from '$lib/stores/rpc';
+import { tryRequest, type RpcOutcome } from '$lib/stores/rpc';
 import { viewerFormats } from '$lib/utils/formats.svelte';
-import { sortEntries, toFileEntry, type FileEntry, type SortSpec } from './file-entry';
+import { rowPath, sortEntries, toFileEntry, type FileEntry, type SortSpec } from './file-entry';
+import { forgetUploaded, rememberUploaded, rowsNamed, withUploaded } from './uploaded-rows.svelte';
 
 export interface VisibleRow {
   entry: FileEntry;
@@ -58,8 +59,11 @@ export class FileListingState {
      * half the bytes of a full row). The viewer's file tree asks for them; a `Get-ChildItem` listing in a block keeps
      * full rows, because its info panel shows every member.
      */
-    getChildRows: () => 'listing' | undefined = () => undefined
+    getChildRows: () => 'listing' | undefined = () => undefined,
+    /** Stable identity of this listing: what was uploaded from it is kept under it across a desktop switch. */
+    getViewKey: () => string | undefined = () => undefined
   ) {
+    this.#getViewKey = getViewKey;
     this.#getObjects = getObjects;
     this.#getSessionManagerId = getSessionManagerId;
     this.#getMarked = getMarked;
@@ -67,6 +71,12 @@ export class FileListingState {
   }
 
   readonly #getChildRows: () => 'listing' | undefined;
+  readonly #getViewKey: () => string | undefined;
+  /** For a listing without a view key. */
+  readonly #ownKey = Symbol('listing');
+  /** The last ask of each directory: an answer to an earlier one may be older than an upload. */
+  #lastAsk = new Map<string, number>();
+  #asks = 0;
 
   /**
    * A row drawn struck through (an X-ray stage's samples the next stage dropped), in every mode: the listing
@@ -111,7 +121,7 @@ export class FileListingState {
 
   /** The listing's own rows, each converted once. */
   readonly baseEntries = $derived.by(() => {
-    const objects = this.#getObjects();
+    const objects = withUploaded(this.#getObjects(), this.#getViewKey() ?? this.#ownKey);
     const out = new Array<FileEntry>(objects.length);
     for (let i = 0; i < objects.length; i++) out[i] = this.#entry(objects[i]);
     return out;
@@ -171,19 +181,7 @@ export class FileListingState {
     if (this.loading.has(entry.id)) return null;
 
     this.loading = new Set(this.loading).add(entry.id);
-    const smId = this.#getSessionManagerId();
-    const rows = this.#getChildRows();
-    // Route to the session that PRODUCED the listing: the backend defaults a missing id to the
-    // LOCAL session, which listed a WSL/SSH folder's children on this machine.
-    const outcome = await tryRequest<ChildrenResultPayload>(
-      'sm:children',
-      {
-        path: entry.listPath,
-        ...(smId ? { sessionManagerId: smId } : {}),
-        ...(rows ? { rows } : {})
-      },
-      { resultTypes: ['children:result'] }
-    );
+    const { outcome, last } = await this.#askChildren(entry.listPath);
     if (this.#destroyed) return null;
     const loading = new Set(this.loading);
     loading.delete(entry.id);
@@ -200,12 +198,69 @@ export class FileListingState {
       next.delete(entry.id);
       this.childErrors = next;
     }
+    const newer = last ? undefined : this.children.get(entry.listPath);
+    if (newer) {
+      flushSync();
+      return newer;
+    }
     const kids = outcome.value.children.map((o) => this.#entry(o));
     // Keyed by the path ASKED for, which is what `childrenOf` looks up: the host may answer with a
     // normalised spelling of it.
     this.children = new Map(this.children).set(entry.listPath, kids);
     flushSync();
     return kids;
+  }
+
+  /** `last`: no later ask of this directory was made meanwhile. */
+  async #askChildren(path: string): Promise<{ outcome: RpcOutcome<ChildrenResultPayload>; last: boolean }> {
+    const ask = ++this.#asks;
+    this.#lastAsk.set(path, ask);
+    const smId = this.#getSessionManagerId();
+    const rows = this.#getChildRows();
+    // Route to the session that PRODUCED the listing: the backend defaults a missing id to the
+    // LOCAL session, which listed a WSL/SSH folder's children on this machine.
+    const outcome = await tryRequest<ChildrenResultPayload>(
+      'sm:children',
+      {
+        path,
+        ...(smId ? { sessionManagerId: smId } : {}),
+        ...(rows ? { rows } : {})
+      },
+      { resultTypes: ['children:result'] }
+    );
+    return { outcome, last: this.#lastAsk.get(path) === ask };
+  }
+
+  /**
+   * Shows what an upload put into `dir`. `names` are the files and folders sent; `listed` says that `dir` is the directory the
+   * listing itself shows, not a folder opened in it. When the host does not answer, the listing stays as it was: the console says
+   * how the upload ended.
+   */
+  async showUploaded(dir: string, names: readonly string[], listed: boolean): Promise<void> {
+    // Taken now: the listing may be gone when the host answers, and is rebuilt under the same key.
+    const key = this.#getViewKey() ?? this.#ownKey;
+    const { outcome, last } = await this.#askChildren(dir);
+    if (!outcome.ok) return;
+    const rows = rowsNamed(outcome.value.children, names);
+    if (listed && !(this.#destroyed && key === this.#ownKey)) rememberUploaded(key, rows);
+    if (this.#destroyed) return;
+    if (last && this.children.has(dir)) this.#replaceChildren(dir, outcome.value.children);
+    flushSync();
+    // A folder that was there already is merged into: what is open of it shows the new files too.
+    const sent = rows.map(rowPath);
+    const open = [...this.children.keys()].filter((path) => sent.some((s) => path === s || path.startsWith(`${s}/`) || path.startsWith(`${s}\\`)));
+    await Promise.all(open.map(async (path) => {
+      const inner = await this.#askChildren(path);
+      if (this.#destroyed || !inner.last || !inner.outcome.ok) return;
+      this.#replaceChildren(path, inner.outcome.value.children);
+      flushSync();
+    }));
+  }
+
+  /** New rows for a loaded directory. A row keeps its id by its path: what is expanded, chosen or focused goes by it. */
+  #replaceChildren(dir: string, objects: readonly ObjectData[]): void {
+    const ids = new Map((this.children.get(dir) ?? []).map((e) => [e.fullPath, e.id]));
+    this.children = new Map(this.children).set(dir, objects.map((o) => this.#entry({ ...o, id: ids.get(rowPath(o)) ?? o.id })));
   }
 
   async toggleExpand(entry: FileEntry): Promise<void> {
@@ -303,6 +358,7 @@ export class FileListingState {
 
   destroy(): void {
     this.#destroyed = true;
+    forgetUploaded(this.#ownKey);
     if (this.#growTimer !== null) clearTimeout(this.#growTimer);
     this.#growTimer = null;
   }
