@@ -403,6 +403,23 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Equal((await Preview(plan: plan)).Files, below.Files);
     }
 
+    [SkippableFact]
+    public async Task ASplit_LeavesNothingInTheRepository_AndRunsNoHook()
+    {
+        var commits = await TwoThingsInOneCommit();
+        Run("config", "core.splitIndex", "true");
+        var hooks = Directory.CreateDirectory(Path.Combine(Repo, ".git", "hooks")).FullName;
+        var hook = Path.Combine(hooks, "post-index-change");
+        File.WriteAllText(hook, "#!/bin/sh\necho ran >> \"$(git rev-parse --absolute-git-dir)/heard\"\n");
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        string[] There() => [.. Directory.GetFileSystemEntries(Path.Combine(Repo, ".git")).Select(f => Path.GetFileName(f)!).Order(StringComparer.Ordinal)];
+        var before = There();
+
+        Assert.Null((await Preview(plan: Split(commits, "1 2/1 2/2 3", "", [new("new.txt")]))).Refusal);
+
+        Assert.Equal(before, There());
+    }
+
     [SkippableTheory]
     [InlineData("other.txt", 0)]
     [InlineData("shared.txt", 2)]

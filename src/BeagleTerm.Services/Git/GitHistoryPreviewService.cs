@@ -165,6 +165,8 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
     internal const int MaxFiles = 500;
     /// <summary>In bytes: the diff of a commit that is split is read whole.</summary>
     internal const int MaxSplitDiff = 16 * 1024 * 1024;
+    /// <summary>All files a commit changes, before and after: git would write their whole difference before it can be measured.</summary>
+    internal const long MaxSplitFiles = 256L * 1024 * 1024;
     /// <summary>All pieces of a draft but the last ones: each takes git a few calls.</summary>
     public const int MaxPieces = 50;
     /// <summary>The changes a draft can choose. Bounded because every version of it keeps its own copy.</summary>
@@ -540,12 +542,21 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
     private async Task<IReadOnlyList<HistoryFileChange>?> ReadChanges(
         string top, string file, string parent, string commit, IReadOnlyDictionary<string, string> env, CancellationToken ct)
     {
-        var names = await RunGitAsync(["diff-tree", "-r", "-z", "--name-only", "--no-renames", parent, commit], top, env, ct).ConfigureAwait(false);
-        if (names.ExitCode != 0 || names.StdoutTruncated) return null;
+        var raw = await RunGitAsync(["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none", parent, commit], top, env, ct).ConfigureAwait(false);
+        if (raw.ExitCode != 0 || raw.StdoutTruncated) return null;
+        // For each file ":<mode> <mode> <hash> <hash> <letter>" and its path.
+        var fields = raw.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        string[] paths = [.. fields.Where((_, i) => i % 2 == 1)];
+        var blobs = fields.Where((_, i) => i % 2 == 0).Select(f => f.Split(' ')).Where(f => f.Length > 3)
+            .SelectMany(f => new (string Mode, string Hash)[] { (f[0][1..], f[2]), (f[1], f[3]) })
+            .Where(b => b.Mode is not ("000000" or "160000")).Select(b => b.Hash + "\n");
+        var sizes = await RunGitAsync(["cat-file", "--batch-check=%(objectsize)"], top, string.Concat(blobs), env, ct).ConfigureAwait(false);
+        if (sizes.ExitCode != 0 || sizes.StdoutTruncated
+            || sizes.Stdout.Split('\n').Sum(s => long.TryParse(s, out var size) ? size : 0) > MaxSplitFiles) return null;
         var diff = await RunGitAsync([.. HistoryChanges.DiffArguments, "--output=" + file, parent, commit], top, env, ct).ConfigureAwait(false);
         if (diff.ExitCode != 0 || new FileInfo(file).Length > MaxSplitDiff) return null;
         return HistoryChanges.Read(await File.ReadAllTextAsync(file, System.Text.Encoding.Latin1, ct).ConfigureAwait(false),
-            names.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries));
+            paths);
     }
 
     /// <summary>What a commit changes, to choose from. Not for a merge or a first commit, which no plan can split.</summary>
@@ -575,7 +586,9 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         if (await Line(cwd, ct, "rev-parse", "--show-toplevel").ConfigureAwait(false) is not { } top) return null;
         var (diff, patch) = (Path.Combine(folder, "split.diff"), Path.Combine(folder, "split.patch"));
         var own = new Dictionary<string, string>(env, StringComparer.Ordinal) { ["GIT_INDEX_FILE"] = Path.Combine(folder, "split.index") };
-        async Task<bool> Done(params string[] args) => (await RunGitAsync(args, top, own, ct).ConfigureAwait(false)).ExitCode == 0;
+        // The index is ours: nothing of it in the repository, and no hook that hears of it.
+        string[] apart = ["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + Path.Combine(folder, "no-hooks")];
+        async Task<bool> Done(params string[] args) => (await RunGitAsync([.. apart, .. args], top, own, ct).ConfigureAwait(false)).ExitCode == 0;
 
         var units = new List<Commit>();
         foreach (var commit in commits)
@@ -599,7 +612,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                     await File.WriteAllTextAsync(patch, text, System.Text.Encoding.Latin1, ct).ConfigureAwait(false);
                     if (!await Done("read-tree", commit.Parent).ConfigureAwait(false)
                         || !await Done([.. HistoryChanges.ApplyArguments, patch]).ConfigureAwait(false)) return null;
-                    var written = await RunGitAsync(["write-tree"], top, own, ct).ConfigureAwait(false);
+                    var written = await RunGitAsync([.. apart, "write-tree"], top, own, ct).ConfigureAwait(false);
                     if (written.ExitCode != 0) return null;
                     tree = written.Stdout.Trim();
                 }

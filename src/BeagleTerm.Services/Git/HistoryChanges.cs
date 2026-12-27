@@ -6,7 +6,7 @@ namespace BeagleTerm.PowerShell.Git;
 
 /// <summary>
 /// One file in a commit's diff. <see cref="Parts"/> are its changes, in order; none for a file that only goes whole: a new,
-/// deleted or binary one, or one that changed its kind.
+/// deleted or binary one, or one that changed its kind or its mode: no choice of lines could say where the mode goes.
 /// </summary>
 internal sealed record HistoryFileChange(string Path, string Header, IReadOnlyList<string> Parts, string Whole);
 
@@ -41,13 +41,15 @@ internal static partial class HistoryChanges
     ];
 
     /// <summary>Patches without context. git would otherwise look at line ends and blanks the way the user set it up.</summary>
-    public static readonly string[] ApplyArguments = ["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn"];
+    public static readonly string[] ApplyArguments = ["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "--no-ignore-whitespace"];
 
     /// <param name="diff">The output of <see cref="DiffArguments"/>, as Latin-1.</param>
     /// <param name="paths">The files of the same diff in git's order, from <c>--name-only -z</c>.</param>
     /// <returns>Null when the two do not fit each other.</returns>
     public static IReadOnlyList<HistoryFileChange>? Read(string diff, IReadOnlyList<string> paths)
     {
+        // Names that are not UTF-8 read as the same one: a choice could then mean another file.
+        if (paths.Any(p => p.Contains('\uFFFD'))) return null;
         // Every line of a file's text starts with a blank, + or -, and a binary line has no blank: this is always a header.
         var files = new List<(string First, string Text)>();
         foreach (var text in FileStart().Split(diff).Where(t => t.Length > 0))
@@ -62,8 +64,9 @@ internal static partial class HistoryChanges
         return [.. files.Select((f, i) =>
         {
             var parts = PartStart().Split(f.Text);
-            var whole = parts.Length == 1 || WholeOnly().IsMatch(parts[0]) || FileStart().Count(f.Text) > 1;
-            return new HistoryFileChange(paths[i], parts[0], whole ? [] : parts[1..], f.Text);
+            var hasLines = parts.Length > 1 && !WholeOnly().IsMatch(parts[0]) && FileStart().Count(f.Text) == 1;
+            return new HistoryFileChange(paths[i], parts[0], hasLines && !NewMode().IsMatch(parts[0]) ? parts[1..] : [],
+                hasLines ? parts[0] + string.Concat(Renumbered(parts[1..])) : f.Text);
         })];
     }
 
@@ -106,8 +109,9 @@ internal static partial class HistoryChanges
     }
 
     /// <summary>
-    /// git looks for a change at its new line. That line is wrong once an earlier change is left out, and without context git
-    /// then writes the text on another line and reports nothing. So the new lines are counted again for what is chosen.
+    /// git looks for a change at its new line, and without context it takes the first place that fits and reports nothing. That
+    /// line is wrong once an earlier change is left out, so the new lines are counted again for what is chosen. For a change that
+    /// only removes lines a diff names the line before, where a line that looks the same can be: here it is always the line itself.
     /// </summary>
     private static IEnumerable<string> Renumbered(IEnumerable<string> parts)
     {
@@ -117,8 +121,8 @@ internal static partial class HistoryChanges
             var at = Lines().Match(part);
             int Number(int group, int missing) => at.Groups[group].Success ? int.Parse(at.Groups[group].ValueSpan, CultureInfo.InvariantCulture) : missing;
             var (from, removed, added) = (Number(1, 0), Number(2, 1), Number(4, 1));
-            // Without lines on one side, git names the line before.
-            var to = from + shift + (removed == 0 ? 1 : 0) - (added == 0 ? 1 : 0);
+            // A change that only adds is after the line it names.
+            var to = from + shift + (removed == 0 ? 1 : 0);
             yield return string.Create(CultureInfo.InvariantCulture, $"@@ -{from},{removed} +{to},{added} @@{part[at.Length..]}");
             shift += added - removed;
         }
@@ -138,6 +142,9 @@ internal static partial class HistoryChanges
 
     [GeneratedRegex(@"^(GIT binary patch|Binary files )", RegexOptions.Multiline)]
     private static partial Regex BinaryStart();
+
+    [GeneratedRegex(@"^old mode ", RegexOptions.Multiline)]
+    private static partial Regex NewMode();
 
     [GeneratedRegex(@"\A@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")]
     private static partial Regex Lines();

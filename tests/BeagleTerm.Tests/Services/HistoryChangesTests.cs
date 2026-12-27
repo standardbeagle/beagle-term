@@ -17,16 +17,21 @@ public sealed class HistoryChangesTests
     /// expected text is put together here, without git.
     /// </summary>
     [SkippableTheory]
-    [InlineData("\n")]
-    [InlineData("\r\n")]
-    public void AnyChoice_IsExact(string eol)
+    [InlineData("\n", false)]
+    [InlineData("\r\n", false)]
+    // Short files whose lines are nearly the same: one line further there is nearly always one that fits too.
+    [InlineData("\n", true)]
+    [InlineData("\r\n", true)]
+    public void AnyChoice_IsExact(string eol, bool alike)
     {
         using var repo = new ScratchRepo("history-changes");
+        if (alike) repo.Git("config", "apply.ignoreWhitespace", "change");
+        string[] words = alike ? ["}", "\t}", "  }"] : Words;
         var random = new Random(15);
         var choices = 0;
-        for (var round = 0; round < 15; round++)
+        for (var round = 0; round < (alike ? 40 : 15); round++)
         {
-            List<string> old = [.. Enumerable.Range(0, random.Next(4, 30)).Select(_ => Words[random.Next(Words.Length)])];
+            List<string> old = [.. Enumerable.Range(0, alike ? random.Next(2, 7) : random.Next(4, 30)).Select(_ => words[random.Next(words.Length)])];
             var now = new List<string>();
             foreach (var line in old)
             {
@@ -39,6 +44,7 @@ public sealed class HistoryChangesTests
             repo.Commit("Old", ("a.txt", before));
             var commit = repo.Commit("New", ("a.txt", Text(now)));
             if (Changes(repo, commit) is not [{ Parts.Count: > 0 } file]) continue;
+            Assert.Equal(repo.Git("rev-parse", commit + "^{tree}"), Applied(repo, commit, HistoryChanges.Patch(file, null)!));
 
             for (var i = 0; i < 3; i++)
             {
@@ -55,6 +61,7 @@ public sealed class HistoryChangesTests
     [SkippableTheory]
     [InlineData("core.autocrlf", "true")]
     [InlineData("apply.whitespace", "fix")]
+    [InlineData("apply.ignoreWhitespace", "change")]
     [InlineData("diff.noprefix", "true")]
     [InlineData("diff.algorithm", "histogram")]
     [InlineData("diff.interHunkContext", "9")]
@@ -110,6 +117,22 @@ public sealed class HistoryChangesTests
     }
 
     [SkippableFact]
+    public void AFileWithANewMode_GoesWhole()
+    {
+        using var repo = new ScratchRepo("history-changes");
+        repo.Commit("Old", ("run.sh", "1\n2\n3\n"));
+        repo.Write("run.sh", "one\n2\nthree\n");
+        repo.Git("add", "run.sh");
+        repo.Git("update-index", "--chmod=+x", "run.sh");
+        repo.Git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "New");
+
+        var file = Assert.Single(Changes(repo, "HEAD")!);
+
+        Assert.Empty(file.Parts);
+        Assert.Equal(repo.Git("rev-parse", "HEAD^{tree}"), Applied(repo, "HEAD", HistoryChanges.Patch(file, null)!));
+    }
+
+    [SkippableFact]
     public void AChangeTheCommitDoesNotHave_GivesNoPatch()
     {
         using var repo = new ScratchRepo("history-changes");
@@ -118,6 +141,7 @@ public sealed class HistoryChangesTests
         Assert.NotNull(HistoryChanges.Patch(file, [0]));
         foreach (int[] none in new int[][] { [], [1], [-1], [0, 1] }) Assert.Null(HistoryChanges.Patch(file, none));
         Assert.Null(HistoryChanges.Read(file.Whole, []));
+        Assert.Null(HistoryChanges.Read(file.Whole, ["not UTF-8 \uFFFD.txt"]));
         Assert.Null(HistoryChanges.Read("something else\n", ["shared.txt"]));
     }
 
