@@ -60,7 +60,7 @@ function mountChat(session: AiChatSession) {
     target: host,
     props: {
       session,
-      provider: { title: 'Test', icon: '*', assistantLabel: 'Agent', accentColor: 'accent', emptyStateText: '' },
+      provider: { title: 'Test', agent: 'acp', assistantLabel: 'Agent', emptyStateText: '' },
       onSetup: () => () => {},
       onSendMessage: () => {}
     }

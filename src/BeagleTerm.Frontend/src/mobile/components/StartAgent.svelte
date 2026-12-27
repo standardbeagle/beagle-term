@@ -15,7 +15,7 @@
   import { BACKLOG_AGENTS, MAX_PROMPT_CHARS, backlogDetail, backlogStateWord, hasTerminal, type BacklogAgent } from '$lib/utils/backlog';
   import { cardAgent } from '$lib/utils/card-identity';
   import { START_AGENTS_OFF, type ProjectAgents, type StartWhen } from '../project-agents.svelte';
-  import { CHAT_AGENTS, CHAT_AGENT_LABEL, type ChatAgent } from '../chats.svelte';
+  import { CHAT_AGENTS, chatAgentLabel, type ChatAgent } from '../chats.svelte';
   import ChatsOff from './ChatsOff.svelte';
   import type { Approvals } from '../approvals';
 
@@ -118,7 +118,7 @@
           {#each CHAT_AGENTS as a (a)}
             <label class="agent" class:chosen={chatAgent === a}>
               <input type="radio" name="chat-agent" value={a} bind:group={chatAgent} data-testid={`mobile-start-chat-${a}`} />
-              {CHAT_AGENT_LABEL[a]}
+              {chatAgentLabel(a)}
             </label>
           {/each}
         </fieldset>

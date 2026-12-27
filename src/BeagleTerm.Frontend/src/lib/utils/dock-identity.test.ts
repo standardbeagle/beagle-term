@@ -38,6 +38,18 @@ describe('the mark and colour say which agent runs', () => {
     expect(dockIdentity(pty({ daemonAgent: 'Codex' })).agent).toBe('codex');
   });
 
+  it('names an ACP chat by the agent its command really starts', () => {
+    const chat = (chatCommand: string, chatCommandIsLabel = false) =>
+      dockIdentity({ type: 'agent', agentKind: 'acp', command: 'acp', displayName: 'ACP', chatCommand, chatCommandIsLabel }).who;
+    expect(chat('agy --yolo')).toBe('Antigravity');
+    expect(chat('/usr/local/bin/codex-acp')).toBe('Codex');
+    expect(chat('cursor')).toBe('Cursor Agent');
+    expect(chat('frobnicator --serve')).toBe('frobnicator');
+    // A label may be the prompt the chat was named from: its first word is no agent.
+    expect(chat('fix the build', true)).toBe('ACP agent');
+    expect(chat('codex', true)).toBe('Codex');
+  });
+
   it('names an agent chat by its provider', () => {
     expect(dockIdentity({ type: 'agent', agentKind: 'copilot', command: 'copilot', displayName: 'Copilot' }).mark).toBe('Co');
     expect(dockIdentity({ type: 'agent', agentKind: 'claude', command: 'claude', displayName: 'Claude' }).agent).toBe('claude');

@@ -523,9 +523,8 @@
 
   const providerConfig: AiChatProviderConfig = {
     title: 'Claude Chat',
-    icon: '\u{1F916}',
+    agent: 'claude',
     assistantLabel: 'Claude',
-    accentColor: 'accent-purple',
     emptyStateText: 'Start a conversation with Claude.',
   };
 

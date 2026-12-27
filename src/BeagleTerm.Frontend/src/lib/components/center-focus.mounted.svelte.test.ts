@@ -92,7 +92,7 @@ function mountChat(root: HTMLElement, processId: string) {
     target: host,
     props: {
       session,
-      provider: { title: 'Claude', icon: '*', assistantLabel: 'Claude', accentColor: 'accent', emptyStateText: '' },
+      provider: { title: 'Claude', agent: 'claude', assistantLabel: 'Claude', emptyStateText: '' },
       onSetup: () => () => {},
       onSendMessage: () => {}
     }
