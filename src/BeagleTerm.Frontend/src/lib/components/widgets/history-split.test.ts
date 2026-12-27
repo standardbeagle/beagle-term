@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Plan } from './history-edit';
-import { changesIn, partText, rowsInPieces, splitOff, wholeRows, type ChangedFile } from './history-split';
+import { changesIn, moveInto, partText, rowsInPieces, splitOff, wholeRows, type ChangedFile } from './history-split';
 
 const part = { line: 1, removed: 1, added: 1, text: '' };
 /** Three changes in a, one in b, and c only whole. */
@@ -54,6 +54,23 @@ describe('splitting a commit', () => {
     expect(off(plan(), 'y', '9')).toBeNull();
     expect(off(plan(), 'y', '0:0 0:1 0:2 1:0 2')).toBeNull();
     expect(off(plan({ steps: [['x']], dropped: ['y'] }), 'y', '2')).toBeNull();
+  });
+
+  it('moves a part into another commit, older, newer or of the same split', () => {
+    const into = (p: Plan, name: string, ids: string, target: string) => moveInto(p, name, files, new Set(ids.split(' ')), target)!;
+    const { plan: next, into: x } = into(plan(), 'y', '0:1', 'x');
+    expect([x, next.steps]).toEqual(['x', [['x', 'y/1'], ['y/2'], ['z']]]);
+    expect(changesIn(next, 'y/1', files)).toEqual(['0:1']);
+    expect(into(plan(), 'y', '2', 'z').plan.steps).toEqual([['x'], ['y/2'], ['z', 'y/1']]);
+    const twice = into(next, 'y/2', '2', 'x').plan;
+    expect(twice.steps).toEqual([['x', 'y/1', 'y/2'], ['y/3'], ['z']]);
+    const apart = off(plan(), 'y', '0:0 0:1').plan;
+    const last = into(apart, 'y/1', '0:0', 'y/2');
+    expect([last.into, last.plan.steps]).toEqual(['y/3', [['x'], ['y/2'], ['y/3', 'y/1'], ['z']]]);
+    expect(into(plan(), 'y', '0:1', 'y')).toBeNull();
+    expect(into(plan({ steps: [['x', 'y'], ['z']] }), 'y', '0:1', 'x')).toBeNull();
+    expect(into(plan({ steps: [['x'], ['y']], dropped: ['z'] }), 'y', '0:1', 'z')).toBeNull();
+    expect(into(plan(), 'y', '0:0 0:1 0:2 1:0 2', 'x')).toBeNull();
   });
 
   /** Every change is in exactly one piece, whatever is split in whatever order. */

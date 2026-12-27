@@ -425,11 +425,11 @@ test('A commit is split, a part of it goes into another commit, and Go back puts
 
   // The help goes to where it belongs.
   await after.getByRole('button', { name: /Sort the list/ }).click();
-  await page.keyboard.press('x');
+  await page.keyboard.press('m');
   await split.getByRole('checkbox', { name: 'help.txt', exact: true }).check();
-  await split.getByRole('button', { name: 'Split', exact: true }).click();
-  await expect(after.getByRole('button')).toHaveCount(4);
-  await page.keyboard.press('Shift+F');
+  await page.keyboard.press('m');
+  await expect(view).toContainText('Move 1 change from “Sort the list” into which commit?');
+  await picture('rebase-move');
   await after.getByRole('button', { name: /Add help/ }).click();
   await expect(after.getByRole('button')).toHaveText([/Sort the list/, /Shout at the end/, /Add help.*1 folded in/s]);
   await expect(view.locator('[data-cell=files]')).toContainText('The same as now');

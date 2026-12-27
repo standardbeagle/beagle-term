@@ -22,7 +22,7 @@
   import { Pusher } from './history-push.svelte';
   import HistoryQuestion from './HistoryQuestion.svelte';
   import HistorySplit from './HistorySplit.svelte';
-  import { commitOf, partText, pieceKey, splitOff, type ChangedFile } from './history-split';
+  import { commitOf, moveInto, partText, pieceKey, splitOff, type ChangedFile } from './history-split';
   import { dateText } from '$lib/utils/formats.svelte';
   import { type Answer, answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
   import { nextRead, type OnPanelData } from '$lib/utils/read-order';
@@ -211,7 +211,7 @@
   function select(event: MouseEvent, hash: string): void {
     // Not every engine focuses a clicked button, and the keys act on the focused commit.
     (event.currentTarget as HTMLElement).focus();
-    if (picking) { foldTo(hash); return; }
+    if (choosing) { goesInto(hash); return; }
     const end = event.shiftKey ? resultWith(hash)?.hash : undefined;
     const from = resultWith(selected)?.hash;
     if (end !== undefined && from !== undefined) { extend(from, end); return; }
@@ -391,6 +391,9 @@
   const splittingNow = $derived(splitting !== null && canSplit(splitting) && pieceKey(plan, splitting) === splittingAs ? splitting : null);
   let splitChosen = $state.raw<ReadonlySet<string>>(new Set());
   let splitMessage = $state('');
+  /** What was chosen there, while the commit it goes into is being chosen. */
+  let moving = $state.raw<{ files: ChangedFile[]; changes: ReadonlySet<string> } | null>(null);
+  const movingNow = $derived(canEdit && splittingNow ? moving : null);
 
   async function startSplit(hash: string): Promise<void> {
     if (!canEdit || writingNow || !canSplit(hash)) return;
@@ -401,14 +404,35 @@
       anchor = null;
       splitChosen = new Set();
       splitMessage = '';
+      moving = null;
     }
+    await toSplit();
+  }
+
+  async function toSplit(): Promise<void> {
     await tick();
     root?.querySelector<HTMLElement>('.split')?.focus();
   }
 
+  function pickPlace(files: ChangedFile[], changes: ReadonlySet<string>): void {
+    if (!canEdit || !splittingNow) return;
+    folding = null;
+    moving = { files, changes };
+    void focusRow('after', resultWith(splittingNow)?.hash ?? splittingNow);
+  }
+
+  function moveTo(target: string): void {
+    const made = movingNow && moveInto(plan, splittingNow!, movingNow.files, movingNow.changes, target);
+    // The commit they are in, or one that is dropped: still choosing.
+    if (!made) return;
+    const name = `Moved ${count(movingNow!.changes.size, 'change')} from ${quoted(splittingNow!)} into ${quoted(target)}`;
+    splitting = moving = null;
+    make({ name, plan: made.plan }, made.into);
+  }
+
   function stopSplit(): void {
     const hash = splitting;
-    splitting = null;
+    splitting = moving = null;
     if (hash) void focusRow(resultWith(hash) ? 'after' : 'before', resultWith(hash)?.hash ?? hash);
   }
 
@@ -424,19 +448,24 @@
   let folding = $state.raw<string[] | null>(null);
   const picking = $derived(folding && canEdit && folding.every((h) => leads(plan, h)) ? folding : null);
 
+  /** The next commit that is chosen is where something goes, so nothing else can be done to one. */
+  const choosing = $derived(!!picking || !!movingNow);
+
   function pickTarget(hash: string): void {
     folding = targets(hash);
     void focusRow('after', hash);
   }
 
   function stopPicking(): void {
+    if (movingNow) { moving = null; void toSplit(); return; }
     // Back to where the choosing began, which need not be the selected commit.
     const hash = selected && folding?.includes(selected) ? selected : folding?.[0];
     folding = null;
     if (hash) void focusRow('after', hash);
   }
 
-  function foldTo(target: string): void {
+  function goesInto(target: string): void {
+    if (movingNow) { moveTo(target); return; }
     const made = picking && foldAllInto(plan, picking, target, texts);
     // One of them, or one that is dropped: still choosing.
     if (!made) return;
@@ -460,7 +489,7 @@
   });
 
   function press(event: PointerEvent, hash: string): void {
-    if (!canEdit || picking) return;
+    if (!canEdit || choosing) return;
     endDrag?.();
     const el = event.currentTarget as HTMLElement;
     // The list, not the row: a refresh can take the row away while it is dragged.
@@ -513,11 +542,11 @@
       draft.go(key === 'y' || event.shiftKey ? 1 : -1);
       return true;
     }
-    if (picking && event.key === 'Escape') { stopPicking(); return true; }
+    if (choosing && event.key === 'Escape') { stopPicking(); return true; }
     const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
     if (all && plain && event.key === '/') { finding = true; return true; }
     if (all && plain && !event.shiftKey && key === 'b') { peek(row); return true; }
-    if (plain && key === 'a' && !picking && suggestions.length) {
+    if (plain && key === 'a' && !choosing && suggestions.length) {
       if (event.shiftKey) take(null);
       else root?.querySelector<HTMLElement>('.suggestions button')?.focus();
       return true;
@@ -529,15 +558,15 @@
     if (plain && by) { step(side, hash, by, event.shiftKey); return true; }
     // A line of several commits is only passed or opened.
     if (row.classList.contains('run')) return false;
-    if (picking && plain && event.key === 'Enter') { foldTo(hash); return true; }
-    if (!picking && plain && key === 'r' && !event.shiftKey) { void write(hash); return true; }
-    if (!picking && plain && key === 'u' && !event.shiftKey) { void chooseFile(hash); return true; }
-    if (!picking && plain && key === 'x' && !event.shiftKey) { void startSplit(hash); return true; }
-    if (!picking && plain && key === 'f' && event.shiftKey) {
+    if (choosing && plain && event.key === 'Enter') { goesInto(hash); return true; }
+    if (!choosing && plain && key === 'r' && !event.shiftKey) { void write(hash); return true; }
+    if (!choosing && plain && key === 'u' && !event.shiftKey) { void chooseFile(hash); return true; }
+    if (!choosing && plain && (key === 'x' || key === 'm') && !event.shiftKey) { void startSplit(hash); return true; }
+    if (!choosing && plain && key === 'f' && event.shiftKey) {
       if (canEdit && leads(plan, hash)) pickTarget(hash);
       return true;
     }
-    const action = picking ? null : actionForKey(event);
+    const action = choosing ? null : actionForKey(event);
     // Taken even where there is nothing to do, so the page does not scroll at the end of the list.
     if (action) act(action, hash, true);
     return action !== null;
@@ -550,13 +579,13 @@
     const next = list[here + by];
     if (!next) return;
     let to = next.hash;
-    if (more && side === 'after' && !picking && !isRun(list[here])) {
+    if (more && side === 'after' && !choosing && !isRun(list[here])) {
       if (isRun(next)) {
         opened = new Set([...opened, ...next.hashes]);
         if (by < 0) to = next.hashes.at(-1)!;
       }
       extend(hash, to);
-    } else if (!picking && !isRun(next)) {
+    } else if (!choosing && !isRun(next)) {
       selected = to;
       anchor = null;
     }
@@ -648,7 +677,7 @@
     type="button"
     class="commit {row.outcome}"
     class:selected={isSelected}
-    class:dragged={drag?.hashes.includes(row.hash) || picking?.includes(row.hash)}
+    class:dragged={drag?.hashes.includes(row.hash) || picking?.includes(row.hash) || (movingNow && row.hash === splittingNow)}
     data-side="after"
     data-hash={row.hash}
     aria-pressed={isSelected}
@@ -937,7 +966,7 @@
 
       {#if splittingNow}
         {#key splittingNow}
-          <div hidden={peeking}>
+          <div hidden={peeking || !!movingNow}>
             <HistorySplit
               {client}
               {plan}
@@ -947,13 +976,19 @@
               bind:chosen={splitChosen}
               bind:message={splitMessage}
               onSplit={split}
+              onMove={pickPlace}
               onClose={stopSplit}
             />
           </div>
         {/key}
       {/if}
 
-      {#if picking}
+      {#if movingNow}
+        <div class="detail" role="status">
+          <span>Move {count(movingNow.changes.size, 'change')} from {quoted(splittingNow!)} into which commit? Click it, or go to it with J and K and press Enter. It keeps its own message.</span>
+          <div class="actions"><button type="button" title="Back to the changes (Escape)" onclick={stopPicking}>Back</button></div>
+        </div>
+      {:else if picking}
         <div class="detail" role="status">
           <span>Fold {picking.length > 1 ? `these ${picking.length} commits` : quoted(picking[0])} into which commit? Click it, or go to it with J and K and press Enter. It keeps its own message.</span>
           <div class="actions"><button type="button" title="Cancel (Escape)" onclick={stopPicking}>Cancel</button></div>

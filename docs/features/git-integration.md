@@ -248,7 +248,8 @@ commit comes right before the one it was in. That one keeps its message and ever
 no change can get lost.
 
 - The parts are commits like the others: move, fold, reword or drop them, or split one again. Both columns say "part 1 of 2".
-- To move a change to another commit, split it off and fold it into that commit with `F` or `Shift+F`.
+- To move a change to another commit, tick it and press `M`, or **Move to another commit…**, then choose the commit. `M` on a
+  commit opens its changes too.
 - Changes with an unchanged line between them can be told apart; lines changed directly under each other are one change.
 - A new, deleted, renamed or binary file goes as a whole, and so does one that was made executable. A renamed file shows as
   one deleted and one new file: tick both. The same goes for a file that took the place of a folder, or the reverse.
