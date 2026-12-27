@@ -131,8 +131,18 @@ internal sealed record BacklogItem
     public BacklogWorktree? PlanWorktree { get; init; }
     /// <summary>What its agent really changed so far, beside what the plan names; without what it changed in commits that are on main.</summary>
     public IReadOnlyList<string>? ChangedPaths { get; init; }
-    /// <summary>What became of a planned item's work after its agent ended (<see cref="BacklogLanding"/>); null before that.</summary>
+    /// <summary>
+    /// What became of a planned item's work (<see cref="BacklogLanding"/>): after its agent ended, or while that rests with its
+    /// terminal open (<see cref="IsFreed"/>); null before that, and again once such an agent goes on.
+    /// </summary>
     public string? Landing { get; init; }
+    /// <summary>
+    /// What the user said of an agent whose terminal is open. It stands when that ends, once a look at the folder shows that nothing was done since;
+    /// null: nobody said anything, and git is asked again.
+    /// </summary>
+    public string? LandingSaid { get; init; }
+    /// <summary>Its agent was seen on commits that were not on main: one that rests has done something. A file it only touched is no sign of that.</summary>
+    public bool Worked { get; init; }
     /// <summary>The newest commit seen in its folder: what must get to main.</summary>
     public string? Tip { get; init; }
     /// <summary>The newest commit seen on each branch its agent made itself: what must get to main too, also when the branch is gone.</summary>
@@ -148,7 +158,11 @@ internal sealed record BacklogItem
 
     /// <summary>Its files are taken: it is ready, at work or may be, or its work is not on main yet.</summary>
     [JsonIgnore]
-    public bool HoldsFiles => State == BacklogStates.Ready || IsActive || MayBeRunning || Landing == BacklogLanding.Waiting;
+    public bool HoldsFiles => State == BacklogStates.Ready || (IsActive && !IsFreed) || MayBeRunning || Landing == BacklogLanding.Waiting;
+
+    /// <summary>Its agent rests with its terminal open, and all it did is on main or was given up: it holds nothing until it goes on.</summary>
+    [JsonIgnore]
+    public bool IsFreed => State == BacklogStates.Running && Landing is (BacklogLanding.Landed or BacklogLanding.GivenUp);
 
     /// <summary>The configured source that imported it, when one did.</summary>
     [JsonIgnore]
@@ -178,7 +192,7 @@ internal static class BacklogStates
     public const string Failed = "failed";
 }
 
-/// <summary>Whether the work of an ended item is on main: until then it holds its files.</summary>
+/// <summary>Whether the work of an ended item, or of one whose agent rests, is on main: until then it holds its files.</summary>
 internal static class BacklogLanding
 {
     public const string Waiting = "waiting";

@@ -66,6 +66,8 @@ export interface ItemPlanning {
   used: PlanUsage | null;
   /** `waiting`: the agent is done, and its work is not on main yet. */
   landing: string | null;
+  /** Its agent has ended or stopped: the user may say that its work is on main, or was given up. */
+  maySettle: boolean;
 }
 
 /** What a host does about plans as a whole. */
@@ -142,7 +144,9 @@ export function parsePlanning(raw: unknown): ItemPlanning | null {
       return question ? [{ question, answer: str(x?.answer) ?? '' }] : [];
     }),
     used: parseUsage(r.used),
-    landing: str(r.landing)
+    landing: str(r.landing),
+    // An older daemon says it only of an agent that has ended.
+    maySettle: r.maySettle === true || r.landing === 'waiting'
   };
 }
 

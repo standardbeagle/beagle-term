@@ -381,4 +381,133 @@ public sealed class BacklogMainTests : IDisposable
         // What it waited for changed the very files its plan is about: it is checked again first.
         Assert.Equal((BacklogStates.Entered, NotReady.CodeChanged), (State(two), s.NotReadyBecause(s.Store.Get(two)!)!.Why));
     }
+
+    /// <summary>A service with one item at work in a copy of <paramref name="first"/>, whose agent does what <paramref name="facts"/> says.</summary>
+    private async Task<(BacklogService Service, string Id, string Folder)> OneAtWork(string first, Func<BacklogAgentFacts?> facts)
+    {
+        var folder = "";
+        var s = new BacklogService(new BacklogStore(null), _time, 5, plansFirst: true)
+        {
+            NudgeOnChange = false, InstanceId = "daemon-1", IsLive = _ => true, Worktrees = new GitBacklogWorktrees(), Main = _main,
+            ProjectRoot = _ => Checkout, FactsOf = _ => facts(),
+            Start = (item, _, cwd, _) =>
+            {
+                folder = cwd;
+                return Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+            },
+        };
+        var id = s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        var now = _time.GetUtcNow().UtcDateTime;
+        Assert.Null(s.SetPlan(id, new WorkPlan { Revision = 0, Summary = "x", Touches = ["src/one"], CheckedCommit = first, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+        await s.TickAsync(CancellationToken.None);
+        return (s, id, folder);
+    }
+
+    private BacklogAgentFacts Finished() => new("ready", OwnWord: true, TurnEnded: true, WakeUps: 0, Asked: false, IdleSince: _time.GetUtcNow().UtcDateTime);
+
+    /// <summary>A look at the agents, and one at git, with main read anew.</summary>
+    private async Task Look(BacklogService s, TimeSpan after)
+    {
+        _time.Advance(after);
+        await s.TickAsync(CancellationToken.None);
+        await s.WatchAsync(CancellationToken.None);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)] // its agent never said how its turn ended
+    public async Task An_open_agent_that_rests_holds_nothing_once_its_work_is_on_main_and_until_something_changes(bool squash, bool said)
+    {
+        var first = await NewRepos();
+        BacklogAgentFacts? facts = new("working", OwnWord: true);
+        var (s, id, folder) = await OneAtWork(first, () => facts);
+        var wait = said ? BacklogService.IdleGrace : BacklogSlot.AnswerGrace;
+        await Save(folder, "src/one/a.cs", "better");
+        await Git(folder, "push", "-q", "origin", "HEAD:topic");
+        facts = said ? Finished() : new("ready");
+        await Look(s, TimeSpan.Zero);
+        await Look(s, wait);
+        Assert.Null(s.Store.Get(id)!.Landing);
+
+        await Git(Other, "fetch", "-q");
+        await Git(Other, "merge", "-q", squash ? "--squash" : "--no-ff", "origin/topic");
+        if (squash) await Git(Other, "commit", "-q", "-m", "squashed");
+        await Git(Other, "push", "-q", "origin", "main");
+        await Look(s, BacklogMain.FetchEvery);
+        var item = s.Store.Get(id)!;
+        Assert.Equal((BacklogStates.Running, BacklogLanding.Landed, false), (item.State, item.Landing, item.HoldsFiles));
+        await Look(s, BacklogMain.FetchEvery);
+        Assert.False(s.Store.Get(id)!.HoldsFiles);
+
+        // Changed by hand, without a word from the agent.
+        await File.WriteAllTextAsync(Path.Combine(folder, "src/one/a.cs"), "better still");
+        await Look(s, BacklogMain.FetchEvery);
+        await Look(s, BacklogMain.FetchEvery);
+        Assert.Equal((null, true), (s.Store.Get(id)!.Landing, s.Store.Get(id)!.HoldsFiles));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)] // it took main over
+    [InlineData(true, true)] // and had a file there for a while that it never committed
+    public async Task An_open_agent_with_nothing_to_show_holds_its_files_until_the_user_says_that_it_is_done(bool pulled, bool touched)
+    {
+        var first = await NewRepos();
+        var facts = Finished();
+        var (s, id, folder) = await OneAtWork(first, () => facts);
+        if (touched)
+        {
+            var scratch = Path.Combine(folder, "scratch.txt");
+            await File.WriteAllTextAsync(scratch, "x");
+            await Look(s, TimeSpan.Zero);
+            Assert.Contains("scratch.txt", s.Store.Get(id)!.ChangedPaths!);
+            File.Delete(scratch);
+        }
+        await Save(Other, "src/two/b.cs", "2");
+        await Save(Other, "src/two/c.cs", "3");
+        await Git(Other, "push", "-q", "origin", "main~1:main");
+        if (pulled) await Git(folder, "pull", "-q", "--ff-only", "origin", "main");
+        await Git(Other, "push", "-q", "origin", "main");
+        await Look(s, TimeSpan.Zero);
+        await Look(s, BacklogService.IdleGrace);
+        await Look(s, BacklogSlot.AnswerGrace);
+        Assert.Equal((null, true), (s.Store.Get(id)!.Landing, s.Store.Get(id)!.HoldsFiles));
+
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(id, BacklogLanding.Landed));
+        await Look(s, BacklogMain.FetchEvery);
+        Assert.False(s.Store.Get(id)!.HoldsFiles);
+        // It committed something after that.
+        await Save(folder, "src/one/a.cs", "more");
+        await Look(s, BacklogMain.FetchEvery);
+        Assert.True(s.Store.Get(id)!.HoldsFiles);
+    }
+
+    [Theory]
+    [InlineData("nothing")]
+    // It did something after the user spoke, and its terminal ended before anybody saw that.
+    [InlineData("commits")]
+    [InlineData("edits")] // a file it had changed before
+    public async Task What_the_user_said_of_an_open_agent_stands_at_its_end_only_if_nothing_was_done_since(string then)
+    {
+        var first = await NewRepos();
+        var facts = Finished();
+        var (s, id, folder) = await OneAtWork(first, () => facts);
+        var wentOn = then != "nothing";
+        await Save(folder, "src/one/a.cs", "better");
+        await Look(s, TimeSpan.Zero);
+        await Look(s, BacklogService.IdleGrace);
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(id, BacklogLanding.Landed));
+        await Look(s, BacklogMain.FetchEvery);
+        Assert.False(s.Store.Get(id)!.HoldsFiles);
+        if (then == "commits") await Save(folder, "src/one/a.cs", "more");
+        if (then == "edits") await File.WriteAllTextAsync(Path.Combine(folder, "src/one/a.cs"), "more");
+        s.OnExited("p-" + id, 0);
+        using var hang = TestTimeouts.HangToken();
+        // Held until its folder was looked at; that is where it is cleaned up.
+        while (s.Store.Get(id)!.WorktreeState == "active") await Task.Delay(10, hang.Token);
+        Assert.Equal((BacklogStates.Finished, wentOn ? BacklogLanding.Waiting : BacklogLanding.Landed), (s.Store.Get(id)!.State, s.Store.Get(id)!.Landing));
+        await Look(s, BacklogMain.FetchEvery);
+        Assert.Equal(wentOn, s.Store.Get(id)!.HoldsFiles);
+    }
 }

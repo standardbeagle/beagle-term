@@ -7,8 +7,9 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <summary>
 /// What an item's agent left in its folder: the newest commit, the paths that differ from main, and whether any of it is not
 /// committed. Of a branch (<see cref="BacklogMain.BranchAsync"/>) without a <paramref name="Tip"/>: it could not be read now.
+/// <paramref name="OffMain"/>: that commit is not one of main's.
 /// </summary>
-internal sealed record WorkDone(string? Tip, IReadOnlyList<string> Paths, bool Uncommitted);
+internal sealed record WorkDone(string? Tip, IReadOnlyList<string> Paths, bool Uncommitted, bool OffMain = false);
 
 /// <summary>
 /// Reads a repository for the backlog's plans, over the host's <c>git</c>: what main is now, what changed there since a
@@ -74,8 +75,8 @@ internal sealed class BacklogMain(TimeProvider? time = null)
         var changed = await PathsAsync(folder, ["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", fork, "--"], ct).ConfigureAwait(false);
         var added = await PathsAsync(folder, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", ":/"], ct).ConfigureAwait(false);
         var open = await PathsAsync(folder, ["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", "HEAD", "--"], ct).ConfigureAwait(false);
-        if (changed is null || added is null || open is null) return new WorkDone(tip, Everything, Uncommitted: true);
-        return new WorkDone(tip, [.. changed.Concat(added).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)], added.Count + open.Count > 0);
+        if (changed is null || added is null || open is null) return new WorkDone(tip, Everything, Uncommitted: true, OffMain: fork != tip);
+        return new WorkDone(tip, [.. changed.Concat(added).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)], added.Count + open.Count > 0, OffMain: fork != tip);
     }
 
     /// <summary>
@@ -99,7 +100,7 @@ internal sealed class BacklogMain(TimeProvider? time = null)
         var (reference, _) = await MainOfAsync(folder, ct).ConfigureAwait(false);
         if (reference is null) return new WorkDone(tip, Everything, false);
         var fork = await ForkAsync(folder, tip, reference, ct).ConfigureAwait(false);
-        return new WorkDone(tip, fork is null ? Everything : fork == tip ? [] : await ChangedAsync(folder, fork, tip, ct).ConfigureAwait(false), false);
+        return new WorkDone(tip, fork is null ? Everything : fork == tip ? [] : await ChangedAsync(folder, fork, tip, ct).ConfigureAwait(false), false, OffMain: fork is not null && fork != tip);
     }
 
     /// <summary>
@@ -123,6 +124,22 @@ internal sealed class BacklogMain(TimeProvider? time = null)
             if (same.ExitCode == 0 && !same.TimedOut) return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// Whether a commit that has landed was made beside main: it came in by a merge, or as another commit (a squash). One of main's
+    /// own line, which a folder also stands on that only took main over, was not. False when it cannot be told.
+    /// </summary>
+    public async Task<bool> WasOffMainAsync(string folder, string tip, CancellationToken ct)
+    {
+        var (reference, _) = await MainOfAsync(folder, ct).ConfigureAwait(false);
+        if (reference is null || await ForkAsync(folder, tip, reference, ct).ConfigureAwait(false) is not { } fork) return false;
+        if (fork != tip) return true;
+        var since = await GitAsync(folder, ["rev-list", "--first-parent", $"{tip}..{reference}"], ReadTimeout, ct).ConfigureAwait(false);
+        if (since.ExitCode != 0 || since.TimedOut || since.Truncated) return false;
+        // The oldest of main's commits that does not hold it follows it directly, when it is one of main's own.
+        return since.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries) is [.., var next]
+            && await ShaAsync(folder, next.Trim() + "^1", ct).ConfigureAwait(false) is { } before && before != tip;
     }
 
     /// <summary>The branch work ends up on: <c>origin</c>'s own default, else its main or master; without a remote the local one, else what is checked out.</summary>

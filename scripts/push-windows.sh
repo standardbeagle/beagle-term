@@ -34,9 +34,10 @@
 # built as committed. A commit this checkout does not know is looked for once in main as it is now; if that does not
 # settle it, nothing is sent. --allow-older is for doing any of this on purpose. The install checks again, right
 # before it replaces anything, that what the push compared is still what is there (install-windows.ps1
-# -ExpectInstalled): the lock ends with this script, and an install it started can outlive it. For the same reason the
-# package's commit file is taken away before the folder changes and sent last: an install still staging from the
-# folder then sees that its package was replaced (-ExpectSource), and installs no mix of two builds.
+# -ExpectInstalled): the lock ends with this script, and an install it started can outlive it. For the same reason each
+# push writes a random mark of its own (push-mark) into the folder last, and the mark is taken away before the folder
+# changes: an install still staging from the folder then sees that its package was replaced (-ExpectSource), and
+# installs no mix of two builds. The commit would not do: two builds with uncommitted changes can name the same one.
 # An install that carries no commit is let through; it carries one from then on. A checkout from before this rule
 # compares nothing and installs a package without a commit, so the push after it is let through as well.
 set -euo pipefail
@@ -65,7 +66,7 @@ for arg in "$@"; do
         --build-only) push=0 ;;
         --allow-older) allow_older=1 ;;
         --here) here=1 ;;
-        -h|--help) sed -n '2,41p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,42p' "$0"; exit 0 ;;
         -*) echo "unknown option: $arg" >&2; exit 2 ;;
         *) host="$arg" ;;
     esac
@@ -158,11 +159,14 @@ deploy_stamp_content_times "$pkg"
 # Each write is let through on the target only while this push has its lock, and the next push waits for one that has
 # begun (push_lock_guard): this push's own look at the lock, below, is too late for what an rsync does meanwhile.
 guard="$(push_lock_guard)"
+PUSH_MARK_FILE="push-mark"
+push_mark="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+[[ "$push_mark" =~ ^[0-9a-f]{32}$ ]] || { echo "ERROR: could not make this push's mark; nothing was sent" >&2; exit 1; }
 # sent <command...>: one write; when it fails because the lock is gone, says that instead of rsync's protocol error.
 lost_lock() { echo "ERROR: lost $host's push lock during the sync; nothing was installed. Push again" >&2; exit 1; }
 sent() { local rc=0; "$@" || rc=$?; [ "$rc" = 0 ] || { push_lock_held || lost_lock; exit "$rc"; }; }
-sent "${PUSH_SSH[@]}" "$host" "$guard && mkdir -p '$incoming' '$tools' && rm -f '$incoming/$PUSH_COMMIT_FILE'"
-sent rsync --rsync-path="$guard && rsync" -rltz --delete --no-perms --no-owner --no-group --exclude '*.pdb' --exclude "/$PUSH_COMMIT_FILE" --info=stats1 \
+sent "${PUSH_SSH[@]}" "$host" "$guard && mkdir -p '$incoming' '$tools' && rm -f '$incoming/$PUSH_MARK_FILE' '$incoming/$PUSH_COMMIT_FILE'"
+sent rsync --rsync-path="$guard && rsync" -rltz --delete --no-perms --no-owner --no-group --exclude '*.pdb' --exclude "/$PUSH_COMMIT_FILE" --exclude "/$PUSH_MARK_FILE" --info=stats1 \
     "$pkg/" "$host:$incoming/"
 sent rsync --rsync-path="$guard && rsync" -rt --no-perms --no-owner --no-group \
     "$REPO_ROOT/scripts/install-windows.ps1" "$REPO_ROOT/scripts/verify-package.ps1" \
@@ -170,10 +174,13 @@ sent rsync --rsync-path="$guard && rsync" -rt --no-perms --no-owner --no-group \
     "$REPO_ROOT/scripts/windows-appdir-processes.ps1" "$host:$tools/"
 
 sent rsync --rsync-path="$guard && rsync" -t --no-perms --no-owner --no-group "$pkg/$PUSH_COMMIT_FILE" "$host:$incoming/"
+# Last of all: the mark says that everything before it is this push's. A new file (the old one was removed above), so an
+# install that hard-linked the old one keeps what it staged.
+sent "${PUSH_SSH[@]}" "$host" "$guard && printf '%s\n' $push_mark > '$incoming/$PUSH_MARK_FILE'"
 
 # Without the lock another push may have the folder by now. The install starts with the guard too: it takes the files
 # from the folder, so a push that has the lock next waits until it is done.
 push_lock_held || lost_lock
 step "Installing and restarting on $host"
-"${PUSH_SSH[@]}" "$host" "$guard || exit 1; $interop; \$PS -NoProfile -ExecutionPolicy Bypass -File \"\$(wslpath -w '$tools/push-windows-apply.ps1')\" -Source \"\$(wslpath -w '$incoming')\" -ExpectInstalled $PC_INSTALLED -ExpectSource $PC_COMMIT 2>&1 | tr -d '\r'; exit \${PIPESTATUS[0]}" |
+"${PUSH_SSH[@]}" "$host" "$guard || exit 1; $interop; \$PS -NoProfile -ExecutionPolicy Bypass -File \"\$(wslpath -w '$tools/push-windows-apply.ps1')\" -Source \"\$(wslpath -w '$incoming')\" -ExpectInstalled $PC_INSTALLED -ExpectSource $push_mark 2>&1 | tr -d '\r'; exit \${PIPESTATUS[0]}" |
     while IFS= read -r line; do printf '[%ss] %s\n' "$(step_elapsed)" "$line"; done
