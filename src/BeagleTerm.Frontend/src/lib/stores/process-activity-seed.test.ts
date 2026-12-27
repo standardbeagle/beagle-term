@@ -49,6 +49,13 @@ describe('processActivity seeding from process:listActivity', () => {
     expect(processActivity.statusCell('p-agnt')?.state).toBe('idle');
   });
 
+  it('a reloaded page ages a terminal from the daemon\'s time, not from the load', async () => {
+    const hourAgo = Date.now() - 3_600_000;
+    tryRequest.mockResolvedValue({ ok: true, value: { processes: [claudeRow('p1', { state: 'needs-input', stateSince: hourAgo })] } });
+    await processActivity.seed('sm-buildhost2');
+    expect(processActivity.statusCell('p1')).toEqual({ state: 'needs-input', since: hourAgo });
+  });
+
   it('never replaces what a push already said', async () => {
     processActivity.apply({ processId: 'p1', state: 'needs-input', agent: 'claude', evidence: 'Allow?' });
     tryRequest.mockResolvedValue({ ok: true, value: { processes: [claudeRow('p1', { state: 'working' })] } });
