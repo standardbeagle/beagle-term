@@ -18,7 +18,7 @@ public sealed class GitRpcHandlerTests
     {
         // 45 migrated legacy operations, the version probe, the 7 worktree/branch methods, the
         // task review inventory (changesSinceBase), and the rebase preview with its draft (history.*).
-        Assert.Equal(66, GitRpcHandler.AllMethods.Count);
+        Assert.Equal(67, GitRpcHandler.AllMethods.Count);
         Assert.Contains(GitCapabilityMethods.Dag, GitRpcHandler.AllMethods);
         Assert.Equal(GitRpcHandler.AllMethods.Count, GitRpcHandler.AllMethods.Distinct().Count());
         Assert.Contains(GitCapabilityMethods.Status, GitRpcHandler.AllMethods);
@@ -1435,6 +1435,36 @@ public sealed class GitRpcHandlerTests
     }
 
     [SkippableFact]
+    public async Task HistoryPush_IsOfferedWhileTheDraftHasNoEdits_AndPushesThat()
+    {
+        using var repo = new ScratchRepo("git-history-push");
+        repo.Commit("One", ("one.txt", "1\n"));
+        repo.Commit("Two", ("two.txt", "2\n"));
+        repo.Git("init", "-q", "--bare", repo.Beside("origin.git"));
+        repo.Git("remote", "add", "origin", repo.Beside("origin.git"));
+        repo.Git("push", "-q", "origin", "main", "feature");
+        repo.Git("commit", "-q", "--amend", "-m", "Two, said better");
+        var handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
+        async Task<JsonElement> Look() => await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(repo.Path, "main"));
+
+        var look = await Look();
+        var copy = look.GetProperty("remoteCopy");
+        var push = new GitHistoryPushRequest(repo.Path, "feature", look.GetProperty("head").GetString()!,
+            copy.GetProperty("name").GetString()!, copy.GetProperty("tip").GetString()!);
+        var hashes = look.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("hash").GetString()!).ToArray();
+        await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, new GitHistoryEditRequest(repo.Path, 0, "Fold", [hashes], [], "feature"));
+        Assert.Equal(JsonValueKind.Null, (await Look()).GetProperty("remoteCopy").ValueKind);
+
+        foreach (var bad in new[] { push with { Branch = "+feature" }, push with { Head = "HEAD" }, push with { Tip = "" } })
+        {
+            var refused = await DispatchAsync(handler, GitCapabilityMethods.HistoryPush, bad, CancellationToken.None);
+            Assert.Equal(-32602, refused.GetProperty("error").GetProperty("code").GetInt32());
+        }
+        Assert.Equal(JsonValueKind.Null, (await InvokeAsync(handler, GitCapabilityMethods.HistoryPush, push)).GetProperty("refusal").ValueKind);
+        Assert.Equal(push.Head, repo.Git("--git-dir", repo.Beside("origin.git"), "rev-parse", "refs/heads/feature"));
+    }
+
+    [SkippableFact]
     public async Task ARememberedAnswer_IsUsedFromApplyOn_UntilItIsForgotten()
     {
         InstalledGit.SkipUnlessItPreviews();
@@ -1549,6 +1579,7 @@ public sealed class GitRpcHandlerTests
     [InlineData(GitCapabilityMethods.HistoryGoBack)]
     [InlineData(GitCapabilityMethods.HistoryForget)]
     [InlineData(GitCapabilityMethods.HistorySettle)]
+    [InlineData(GitCapabilityMethods.HistoryPush)]
     public async Task WhatIsTheUsers_IsRefusedToEveryoneButAWindow(string method)
     {
         var handler = new GitRpcHandler(new GitService((_, _, _, _) => throw new InvalidOperationException("git must not run")));

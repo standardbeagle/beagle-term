@@ -305,7 +305,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
     /// <summary>A path that differs between two versions, with git's mode for it in each.</summary>
     private sealed record Difference(string Path, string Old, string New);
 
-    private static string Said(GitCommandResult git) =>
+    internal static string Said(GitCommandResult git) =>
         git.Stderr.Trim() is { Length: > MaxMessage } all ? all[..MaxMessage] + "…" : git.Stderr.Trim();
 
     private async Task<List<Difference>?> Differ(string cwd, string from, string to, CancellationToken ct)

@@ -74,6 +74,8 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     kept: null as Record<string, unknown> | null,
     /** What an agent proposes, on the base it names. */
     proposal: null as (Version & { onto: string; answers?: Record<string, unknown>[] }) | null,
+    /** The branch on the remote, as the last fetch left it. */
+    copy: null as Record<string, unknown> | null,
     failNext: false,
     /** Hold every answer until `go`, or the answers up to the next `hold` until the function it returns. */
     hold() { h.gate = new Promise<void>((r) => { release = r; }); return release!; },
@@ -111,7 +113,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
           ...(i !== 1 || !h.question ? {} : given ? { answered: [{ ...given, text: null }], ...(given.take === 'below' ? { outcome: 'already-there' } : {}) }
             : { outcome: 'conflict', conflictFiles: [h.question.path], questions: [{ ...h.question, remembered: !!h.kept }] }),
         })),
-        steps: now.steps, messages: now.messages, draft: h.draft(), proposal: h.offer(false),
+        steps: now.steps, messages: now.messages, draft: h.draft(), proposal: h.offer(false), remoteCopy: state.at ? null : h.copy,
       };
     },
     async call(method: string, p: Record<string, any>) {
@@ -120,6 +122,12 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
       await h.gate;
       if (h.failNext) { h.failNext = false; return { ok: false, error: { code: 'x', message: 'Git command failed' } }; }
       if (method === 'git:historyPreview') return { ok: true, value: h.preview(p.proposal) };
+      if (method === 'git:fetch') return { ok: true, value: { success: true } };
+      if (method === 'git:historyPush') {
+        if (h.refuse) return { ok: true, value: { name: p.name, refusal: h.refuse, message: h.message } };
+        h.copy = null;
+        return { ok: true, value: { name: p.name } };
+      }
       if (method === 'git:historySettle') {
         const offered = h.proposal;
         h.proposal = null;
@@ -997,5 +1005,80 @@ describe('a proposal in GitHistoryWidget', () => {
     await click('Look at it');
     await click('Back to mine');
     expect(button('Go back to the earlier commits').closest('[hidden]')).toBeNull();
+  });
+});
+
+describe('pushing from GitHistoryWidget', () => {
+  const copy = (more: Record<string, unknown> = {}) => ({
+    name: 'fork/x/feature', tip: 'd'.repeat(40), adds: 2, replaces: 1, unseen: 0, isDefault: false,
+    commits: [{ hash: 'd'.repeat(40), subject: 'Earlier', author: 'A', seen: true }], ...more,
+  });
+  const withCopy = (more?: Record<string, unknown>) => {
+    const h = fakeHost();
+    h.copy = copy(more);
+    const preview = h.preview;
+    h.preview = (proposal?: string) => ({ ...preview(proposal), branch: 'x/feature' });
+    render(h);
+    return h;
+  };
+  const pushes = (h: ReturnType<typeof fakeHost>) => h.sent.filter(([m]) => m === 'git:historyPush').map(([, p]) => p);
+
+  it('replaces the user’s own earlier commits with one press, naming exactly what was on screen', async () => {
+    const h = withCopy();
+    expect(text()).toContain('Your branch has 2 commits that fork/x/feature does not have. fork/x/feature still has 1 commit');
+    button('Push, and replace 1 commit on fork/x/feature').click();
+    await waitFor(() => text().includes('Pushed to fork/x/feature.'), 'the push');
+    expect(pushes(h)).toEqual([{ branch: 'x/feature', head: 'h1', name: 'fork/x/feature', tip: 'd'.repeat(40) }]);
+  });
+
+  it('asks first when commits were never in the branch here, and again when there are others', async () => {
+    const h = withCopy({ unseen: 1, commits: [{ hash: 'd'.repeat(40), subject: 'Theirs', author: 'Bo', seen: false }] });
+    button('Push, and replace 1 commit on fork/x/feature').click();
+    await tick();
+    expect(pushes(h)).toEqual([]);
+    expect(text()).toContain('1 of the commits was never in your branch here.');
+    expect(text()).toContain('Theirs by Bo, never in your branch here');
+    h.copy = copy({ tip: 'e'.repeat(40), unseen: 1 });
+    h.refuse = 'remote-moved';
+    button('Push all the same').click();
+    await waitFor(() => !!button('Fetch') && !button('Fetch').disabled, 'the other commits');
+    h.refuse = null;
+    expect(button('Push all the same')).toBeUndefined();
+    button('Push, and replace 1 commit on fork/x/feature').click();
+    await tick();
+    button('Push all the same').click();
+    await waitFor(() => text().includes('Pushed to'), 'the push');
+    expect(pushes(h).map((p) => p.tip)).toEqual(['d'.repeat(40), 'e'.repeat(40)]);
+  });
+
+  it('asks before it replaces commits of the main branch', async () => {
+    const h = withCopy({ isDefault: true });
+    button('Push, and replace 1 commit on fork/x/feature').click();
+    await tick();
+    expect(text()).toContain('is the main branch of this project');
+    button('Cancel').click();
+    await tick();
+    expect(button('Push all the same')).toBeUndefined();
+    expect(pushes(h)).toEqual([]);
+  });
+
+  it('says that the remote moved, and offers to fetch', async () => {
+    const h = withCopy();
+    h.refuse = 'remote-moved';
+    button('Push, and replace 1 commit on fork/x/feature').click();
+    await waitFor(() => !!button('Fetch') && !button('Fetch').disabled, 'the refusal');
+    expect(text()).toContain('Nothing was pushed: fork/x/feature is not where you saw it.');
+    button('Fetch').click();
+    await waitFor(() => h.sent.some(([m]) => m === 'git:fetch'), 'the fetch');
+    expect(h.sent.find(([m]) => m === 'git:fetch')![1]).toEqual({ remote: 'fork', prune: true });
+  });
+
+  it('is not offered while the draft has edits: they are not what would be pushed', async () => {
+    withCopy();
+    after()[2].click();
+    await tick();
+    button('Drop').click();
+    await settled();
+    expect(host!.querySelector('.push')).toBeNull();
   });
 });

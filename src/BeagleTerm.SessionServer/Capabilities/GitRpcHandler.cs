@@ -32,6 +32,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private readonly GitWorktreeOps _worktrees;
     private readonly GitHistoryPreviewService _history = new();
     private readonly GitHistoryApplyService _apply;
+    private readonly GitHistoryPushService _push = new();
     private readonly GitRestorePointService _restorePoints;
     private readonly TaskWorktreeRegistry _taskWorktrees;
     private readonly HistoryDraftStore _drafts;
@@ -134,7 +135,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         GitCapabilityMethods.BranchCreate, GitCapabilityMethods.BranchDelete, GitCapabilityMethods.Dag,
         GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryTry, GitCapabilityMethods.HistoryEdit, GitCapabilityMethods.HistoryGoTo,
         GitCapabilityMethods.HistoryPropose, GitCapabilityMethods.HistorySettle, GitCapabilityMethods.HistoryRequestApply,
-        GitCapabilityMethods.HistoryApply, GitCapabilityMethods.HistoryGoBack,
+        GitCapabilityMethods.HistoryApply, GitCapabilityMethods.HistoryGoBack, GitCapabilityMethods.HistoryPush,
         GitCapabilityMethods.HistoryRestorePoints, GitCapabilityMethods.HistoryForget
     ];
 
@@ -253,6 +254,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.HistoryEdit => HistoryEdit(P<GitHistoryEditRequest>(parameters)),
             var m when m == GitCapabilityMethods.HistoryGoTo => HistoryGoTo(P<GitHistoryGoToRequest>(parameters)),
             var m when m == GitCapabilityMethods.HistoryApply => await HistoryApply(P<GitHistoryApplyRequest>(parameters), ct).ConfigureAwait(false),
+            var m when m == GitCapabilityMethods.HistoryPush => await HistoryPush(P<GitHistoryPushRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryGoBack => await HistoryGoBack(P<GitHistoryGoBackRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryRestorePoints => await RestorePoints(P<GitCwdRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryForget => await ForgetRestorePoint(P<GitHistoryForgetRequest>(parameters), ct).ConfigureAwait(false),
@@ -432,6 +434,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.HistoryEdit => P<GitHistoryEditRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryGoTo => P<GitHistoryGoToRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryApply => P<GitHistoryApplyRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryPush => P<GitHistoryPushRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryGoBack => P<GitHistoryGoBackRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryRestorePoints => P<GitCwdRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryForget => P<GitHistoryForgetRequest>(parameters),
@@ -816,6 +819,10 @@ internal sealed class GitRpcHandler : CapabilityHandler
             case GitBranchDeleteRequest p: Required(p.Cwd, "cwd"); Required(p.Name, "name"); break;
             case GitHistoryApplyRequest p: Required(p.Cwd, "cwd"); FullHash(p.Head, "head"); FullHash(p.OntoHash, "ontoHash"); break;
             case GitHistoryGoBackRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Head, "head"); break;
+            case GitHistoryPushRequest p:
+                Required(p.Cwd, "cwd"); Required(p.Branch, "branch"); OptionalBranchName(p.Branch, "branch");
+                Required(p.Name, "name"); FullHash(p.Head, "head"); FullHash(p.Tip, "tip");
+                break;
             case GitHistoryForgetRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Hash, "hash"); break;
             case GitHistoryEditRequest p:
                 Required(p.Cwd, "cwd");
@@ -1050,6 +1057,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
             if (result.Head is { } now && _drafts.Proposal(p.Cwd, result.Branch) is { } waiting
                 && await _history.IsAboutAsync(p.Cwd, waiting, now, ct).ConfigureAwait(false))
                 result = result with { Proposal = await _history.OfferAsync(p.Cwd, waiting, now, shown: false, ct).ConfigureAwait(false) };
+            if (result is { Branch: { } branch, Head: { } head, Draft: null or { At: 0 } })
+                result = result with { RemoteCopy = await _push.CopyAsync(p.Cwd, branch, head, ct).ConfigureAwait(false) };
         }
         return result with { CanApply = _apply.WorksHere, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct).ConfigureAwait(false) };
     }
@@ -1202,6 +1211,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
 
     private async Task<object> HistoryGoBack(GitHistoryGoBackRequest p, CancellationToken ct) =>
         await _apply.GoBackAsync(p.Cwd, p.RestorePoint, p.Head, ct).ConfigureAwait(false);
+
+    private async Task<object> HistoryPush(GitHistoryPushRequest p, CancellationToken ct) =>
+        await _push.PushAsync(p.Cwd, p.Branch, p.Head, p.Name, p.Tip, ct).ConfigureAwait(false);
 
     private async Task<object> RestorePoints(GitCwdRequest p, CancellationToken ct) =>
         await _restorePoints.ListAsync(p.Cwd, ct).ConfigureAwait(false) with { CanGoBack = _apply.WorksHere };

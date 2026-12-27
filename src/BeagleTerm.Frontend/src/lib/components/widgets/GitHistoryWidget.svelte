@@ -17,6 +17,7 @@
   import HistoryUnfinished from './HistoryUnfinished.svelte';
   import HistoryFind from './HistoryFind.svelte';
   import HistoryProposal from './HistoryProposal.svelte';
+  import HistoryPush from './HistoryPush.svelte';
   import HistoryQuestion from './HistoryQuestion.svelte';
   import { dateText } from '$lib/utils/formats.svelte';
   import { type Answer, answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
@@ -51,6 +52,8 @@
   let peeking = $state(false);
   /** The commits of the lines that were opened: they stay open. */
   let opened = $state.raw<ReadonlySet<string>>(new Set());
+  /** The last push from this view, said for as long as the branch is what was pushed. */
+  let pushed = $state<{ name: string; head: string | null } | null>(null);
   let filesOpen = $state(false);
   let branchNames = $state<string[]>([]);
   let run = 0;
@@ -721,6 +724,18 @@
           onSettled={(applied) => { if (applied) ticked.clear(); void load(wanted); }}
         />
         </div>
+      {/if}
+      {#if preview.draft && preview.remoteCopy}
+        <HistoryPush
+          {preview}
+          copy={preview.remoteCopy}
+          {client}
+          {connected}
+          busy={loading || draft.updating || writingNow}
+          onSettled={(name) => { if (name) pushed = { name, head: preview?.head ?? null }; void load(wanted); }}
+        />
+      {:else if pushed && pushed.head === preview.head}
+        <p class="note" role="status">Pushed to {pushed.name}.</p>
       {/if}
       {#if !preview.draft}
         <p class="note">Preview only: nothing has been changed.</p>

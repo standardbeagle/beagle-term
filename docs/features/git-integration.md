@@ -273,6 +273,19 @@ puts back a file of yours itself.
   draft, to apply it, to go back, to settle a proposal or to delete a restore point. That does not stop a program from
   changing the branch in another way, for example by running `git` itself.
 
+**Push afterwards.** Apply pushes nothing. When the branch of the same name on the remote differs from yours, the view
+offers to push, for as long as your draft has no edits.
+
+- The button says how many commits the push takes off the remote branch, and the list under it names them.
+- The remote accepts the push only if its branch is still at the commit you saw
+  (`git push --force-with-lease=<branch>:<commit>`). If somebody pushed in the meantime, nothing happens, also when a
+  fetch in the background already brought their commits here.
+- Commits that were never in your branch here, so perhaps somebody else's, are marked, and you are asked once more. You
+  are also asked before commits of the project's main branch are replaced.
+- It goes only to the branch of the same name, never to an upstream with another name. A branch that was not pushed yet
+  is not offered here; use **Push** in the git status panel or `git push -u`.
+- What the view knows of the remote is from the last fetch.
+
 Apply is grey, with the reason beside it, when a conflict has no answer, or when you are not on a
 branch. It works on Linux hosts, WSL and SSH included. On Windows and macOS use `git rebase` for now.
 
