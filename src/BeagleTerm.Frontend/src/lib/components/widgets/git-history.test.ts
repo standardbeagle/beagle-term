@@ -40,6 +40,11 @@ it('names what became of a branch with a commit in parts', () => {
   expect(said([['a', 'b/1'], ['b/2'], ['c']])).toBe('3 commits with changes moved between them on top of main');
   expect(said([['a'], ['b/2'], ['c']])).toBe('3 commits with some changes left out on top of main');
   expect(said([['a'], ['b/1', 'b/2'], ['c']])).toBe('3 commits on top of main');
+  const onMain = (there: string[], steps: string[][]) => title(make({
+    rows: ['a', 'b/1', 'b/2', 'c'].map((n) => row(n, there.includes(n) ? 'already-there' : 'replayed')), steps, splits: [{ hash: 'b', pieces: [[{ path: 'x' }]] }],
+  }));
+  expect(onMain(['a'], [['a'], ['b/1'], ['b/2'], ['c']])).toBe('3 commits with some changes left out on top of main');
+  expect(onMain(['b/1', 'b/2'], [['a'], ['b/1', 'b/2'], ['c']])).toBe('2 commits on top of main, 1 left out');
 });
 
 describe('the bar', () => {

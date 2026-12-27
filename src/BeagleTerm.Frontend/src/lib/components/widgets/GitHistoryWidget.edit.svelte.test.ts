@@ -378,7 +378,7 @@ describe('splitting a commit in GitHistoryWidget', () => {
     const props = render(h);
     after()[1].focus();
     press('x');
-    await waitFor(() => !!panel()?.textContent!.includes('too large to split'), 'the reason');
+    await waitFor(() => !!panel()?.textContent!.includes('cannot be split here'), 'the reason');
     h.save({ name: 'x', steps: [[A], [B], [C]], dropped: [] });
     props.data = { refusal: 'cannot-split', branch: 'feature', draft: h.draft(), rows: [] };
     await tick();

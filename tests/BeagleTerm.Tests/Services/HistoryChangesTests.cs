@@ -145,6 +145,28 @@ public sealed class HistoryChangesTests
         Assert.Null(HistoryChanges.Read("something else\n", ["shared.txt"]));
     }
 
+    /// <summary>A partial clone gets the texts it does not have when they are needed, and all of them at once.</summary>
+    [SkippableFact]
+    public async Task InAPartialClone_TheTextsAreFetchedTogether()
+    {
+        InstalledGit.SkipUnlessItPreviews();
+        using var repo = new ScratchRepo("history-changes");
+        (string, string)[] Files(string text) => [.. Enumerable.Range(0, 5).Select(i => ($"{i}.txt", $"{i} {text}\n"))];
+        repo.Commit("Old", Files("old"));
+        var commit = repo.Commit("New", Files("new"));
+        repo.Git("config", "uploadpack.allowFilter", "true");
+        var clone = repo.Beside("partial");
+        repo.Git("clone", "-q", "--no-checkout", "--filter=blob:none", new Uri(repo.Path).AbsoluteUri, clone);
+        int Packs() => Directory.GetFiles(Path.Combine(clone, ".git", "objects", "pack"), "*.pack").Length;
+        var before = Packs();
+
+        var changes = await new GitHistoryPreviewService().ChangesAsync(clone, commit);
+
+        Assert.Null(changes.Refusal);
+        Assert.Equal("-0 old\n+0 new\n", changes.Files[0].Parts[0].Text);
+        Assert.InRange(Packs() - before, 0, 1);
+    }
+
     private IReadOnlyList<HistoryFileChange>? Changes(ScratchRepo repo, string commit)
     {
         var output = repo.Beside($"{_files++}.diff");

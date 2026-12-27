@@ -101,7 +101,7 @@ function messageOf(step: readonly string[], branch: Branch): string | null {
     const ask = branch.ask(hash);
     if (message === null || !ask || ask.kind === 'fixup') continue;
     const body = bodyOf(branch.texts.message(hash));
-    if (body && (ask.kind === 'squash' || ask.target === step[0])) {
+    if (body && (ask.kind === 'squash' || commitOf(ask.target) === commitOf(step[0]))) {
       message = ask.kind === 'amend' && !joined ? body : joinMessages(message, body, true);
     }
     joined ||= ask.kind === 'squash';
@@ -143,7 +143,7 @@ function fold(plan: Plan, hash: string, branch: Branch): Suggestion | null {
     } else if (ask.kind === 'squash') {
       messages = { ...messages, [into]: ours ? messageOf(step, branch)! : joinMessages(now!, body, true) };
       how = 'the messages are joined';
-    } else if (ours && ask.target === into) {
+    } else if (ours && commitOf(ask.target) === commitOf(into)) {
       messages = { ...messages, [into]: messageOf(step, branch)! };
       how = step.slice(0, step.indexOf(hash)).some((h) => branch.ask(h)?.kind === 'squash') ? 'its message is added' : 'its message replaces the earlier one';
     } else {

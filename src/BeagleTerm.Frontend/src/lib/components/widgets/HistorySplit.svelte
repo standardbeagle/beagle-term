@@ -48,7 +48,7 @@
       if (gone) return;
       const read = outcome.ok ? extractChanges(outcome.value) : null;
       if (read) files = read;
-      else problem = outcome.ok ? 'This commit is too large to split here, or git could not read it.' : outcome.error.message;
+      else problem = outcome.ok ? 'This commit cannot be split here: it is too large, a file name in it is not UTF-8, or git could not read it.' : outcome.error.message;
     });
     return () => { gone = true; };
   });

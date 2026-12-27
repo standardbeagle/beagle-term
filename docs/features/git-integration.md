@@ -254,8 +254,8 @@ no change can get lost.
   one deleted and one new file: tick both. The same goes for a file that took the place of a folder, or the reverse.
 - Taking a change away from the ones it builds on can give a conflict. The preview shows it, as for every other change.
 - Another branch on a commit that you split goes to its last part.
-- One draft can split off up to 50 parts, with up to 10,000 changes chosen one by one. A commit cannot be split here with more than
-  16 MB of changes, files of more than 256 MB together, or a file name that is not UTF-8.
+- One draft can split off up to 50 parts, with up to 10,000 chosen changes and files. A commit cannot be split here with more than
+  16 MB of changes, files of more than 256 MB (before and after counted together), or a file name that is not UTF-8.
 - Agents cannot split commits in the plans they propose.
 
 ### Put a changed file into an older commit

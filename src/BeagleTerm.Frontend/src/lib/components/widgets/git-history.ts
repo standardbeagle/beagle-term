@@ -319,12 +319,13 @@ export function title(p: HistoryPreview, plan: Plan = p.plan): string {
   const words = written ? `, ${written} with a new message` : '';
   if (!sameOrder(p, plan)) {
     const after = resultRows(p, plan).length;
-    if (after === p.commitCount) return `${count(after, 'commit')} ${!plan.splits?.length ? 'in a new order' : plan.dropped.length ? 'with some changes left out' : 'with changes moved between them'}${where}${words}`;
+    if (after === p.commitCount) return `${count(after, 'commit')} ${!plan.splits?.length ? 'in a new order' : plan.dropped.length || p.rows.some((r) => r.outcome === 'already-there' || r.outcome === 'empty') ? 'with some changes left out' : 'with changes moved between them'}${where}${words}`;
     return `${count(p.commitCount, 'commit becomes', 'commits become')} ${after || 'none'}${after ? where + words : ''}`;
   }
   if (inPlace(p)) return `${count(p.commitCount, 'commit')}, on the base they have now${words}`;
   if (p.newOnBase === 0) return words ? `${count(p.commitCount, 'commit')}${words}` : `Your branch is already on the latest ${base}`;
-  const left = p.rows.filter((r) => r.outcome === 'already-there').length;
+  const stays = new Set(p.rows.filter((r) => r.outcome !== 'already-there').map((r) => commitOf(r.hash)));
+  const left = wholeRows(p.rows).filter((r) => !stays.has(r.hash)).length;
   const moved = `${count(p.commitCount - left, 'commit')}${where}`;
   return `${moved}${left ? `, ${left} left out` : ''}${words}`;
 }
