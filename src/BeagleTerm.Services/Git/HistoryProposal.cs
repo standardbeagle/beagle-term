@@ -27,6 +27,10 @@ public static class HistoryRequestRefusal
 {
     public const string Declined = "declined";
     public const string NoAnswer = "no-answer";
+    /// <summary>Too many questions were open, so the user has not seen this one.</summary>
+    public const string CouldNotAsk = "could-not-ask";
+    /// <summary>The same plan on the same commits now gives something else than the question showed.</summary>
+    public const string ResultChanged = "result-changed";
     /// <summary>The user took it over or dismissed it, or a newer one took its place.</summary>
     public const string ProposalGone = "proposal-gone";
     /// <summary>The question could not show everything it is about.</summary>

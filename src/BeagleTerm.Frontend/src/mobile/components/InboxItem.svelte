@@ -246,7 +246,7 @@
     return line && line !== identity.headline ? line : null;
   });
   const stateWord = $derived(
-    consent ? 'Asks to use a terminal'
+    consent ? 'Asks for your permission'
       : post ? (post.snoozedUntil ? 'Snoozed' : row.section === 'needs' ? 'Asks you' : row.section === 'notice' ? (postIsToReview(post) && postSection(post) === 'needs' ? 'Something to do' : toAnswer ? 'Not answered' : post.readAt === null ? 'Unread' : 'Read') : 'Answered')
       : terminalWord
   );
@@ -367,7 +367,7 @@
     <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} trailingAt={row.at} /></div>
     <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{consent.title ?? 'Allow another client to use this terminal?'}</h3>
     {#if consent.markdown}
-      <RichBody class="body" markdown={consent.markdown} maxDiagrams={0} />
+      <RichBody class="body consent-body" markdown={consent.markdown} maxDiagrams={0} />
     {/if}
     {#if consent.via || !store.canApprove}
       <p class="note" data-testid="mobile-consent-elsewhere">Answer this one on {consent.via ? 'that computer' : 'your computer'}.</p>
@@ -775,5 +775,10 @@
     .item :global(.body) { max-height: 48px; }
     .options { flex-direction: row; flex-wrap: wrap; }
     .option { flex: 1 1 30%; padding: 6px 12px; }
+  }
+  /* What is allowed must be in sight: a long line wraps, it does not run off the side. */
+  .item :global(.consent-body pre) {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 </style>

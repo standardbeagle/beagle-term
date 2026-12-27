@@ -645,9 +645,10 @@ internal static class DispatchOrdering
 
     /// <summary>
     /// Waits that only look: when their connection ends, they end too. Never add a method that takes or changes something
-    /// (a message, a surface's answer): it would be lost between the two.
+    /// (a message, a surface's answer): it would be lost between the two. <see cref="G.HistoryRequestApply"/> waits for the
+    /// user, and a question nobody waits for must go; once it is allowed, the Apply no longer looks at the connection.
     /// </summary>
-    public static bool EndsWithItsConnection(string method) => method is "operation.wait" or "process.waitActivity";
+    public static bool EndsWithItsConnection(string method) => method is "operation.wait" or "process.waitActivity" or G.HistoryRequestApply;
 
     /// <summary>
     /// Requests a client may abandon with <c>$/cancelRequest</c> (<see cref="ClientRequestCancellations"/>):

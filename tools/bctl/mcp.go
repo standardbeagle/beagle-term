@@ -41,6 +41,10 @@ type mcpServer struct {
 	outMu sync.Mutex
 	out   io.Writer
 	wg    sync.WaitGroup
+
+	// calls: what to close when the agent gives up a call, by request id (mcpTool.waits).
+	callsMu sync.Mutex
+	calls   map[string]chan struct{}
 }
 
 type mcpTool struct {
@@ -55,6 +59,9 @@ type mcpTool struct {
 	// handed, when set, answers instead of handler and also returns what to do once the answer was written
 	// to the agent (message_read's ack); nil for nothing.
 	handed func(s *mcpServer, args map[string]any) (string, func(), error)
+	// waits, when set, answers instead of handler, for a call that holds a question to the user open: gone is closed
+	// when the agent cancels the call or leaves, and the question must go then.
+	waits func(s *mcpServer, args map[string]any, gone <-chan struct{}) (string, error)
 }
 
 func cmdMCP(args []string) {
@@ -101,7 +108,40 @@ func (s *mcpServer) serve(in io.Reader) {
 			break
 		}
 	}
+	s.callsMu.Lock()
+	for id, gone := range s.calls {
+		close(gone)
+		delete(s.calls, id)
+	}
+	s.callsMu.Unlock()
 	s.wg.Wait()
+}
+
+// begin returns what is closed when the agent gives this call up, and what to call at its end.
+func (s *mcpServer) begin(id string) (<-chan struct{}, func()) {
+	gone := make(chan struct{})
+	s.callsMu.Lock()
+	defer s.callsMu.Unlock()
+	if s.calls == nil {
+		s.calls = map[string]chan struct{}{}
+	}
+	s.calls[id] = gone
+	return gone, func() {
+		s.callsMu.Lock()
+		defer s.callsMu.Unlock()
+		if s.calls[id] == gone {
+			delete(s.calls, id)
+		}
+	}
+}
+
+func (s *mcpServer) cancel(id string) {
+	s.callsMu.Lock()
+	defer s.callsMu.Unlock()
+	if gone, ok := s.calls[id]; ok {
+		close(gone)
+		delete(s.calls, id)
+	}
 }
 
 type rpcRequest struct {
@@ -156,12 +196,21 @@ func (s *mcpServer) handleLine(line []byte) {
 		s.writeResult(req.ID, map[string]any{"tools": s.tools})
 	case "tools/call":
 		s.wg.Add(1)
+		gone, end := s.begin(string(req.ID))
 		go func() {
 			defer s.wg.Done()
-			result, written := s.callToolThen(req.Params)
+			defer end()
+			result, written := s.callToolThen(req.Params, gone)
 			s.writeResult(req.ID, result)
 			written()
 		}()
+	case "notifications/cancelled":
+		var p struct {
+			RequestID json.RawMessage `json:"requestId"`
+		}
+		if json.Unmarshal(req.Params, &p) == nil {
+			s.cancel(string(p.RequestID))
+		}
 	default:
 		if !isNotification {
 			s.writeError(req.ID, -32601, "method not found: "+req.Method)
@@ -174,19 +223,19 @@ func version0() string { return version }
 // callTool runs one tool and shapes the MCP result. A failing tool is a result with isError, not a
 // JSON-RPC error: the protocol reserves those for malformed requests, and the model needs the message.
 func (s *mcpServer) callTool(params json.RawMessage) map[string]any {
-	result, written := s.callToolThen(params)
+	result, written := s.callToolThen(params, nil)
 	written()
 	return result
 }
 
 // callToolThen is callTool with what is to happen once the result was written (mcpTool.handed); never nil.
-func (s *mcpServer) callToolThen(params json.RawMessage) (map[string]any, func()) {
+func (s *mcpServer) callToolThen(params json.RawMessage, gone <-chan struct{}) (map[string]any, func()) {
 	then := func() {}
-	result := s.runTool(params, &then)
+	result := s.runTool(params, &then, gone)
 	return result, then
 }
 
-func (s *mcpServer) runTool(params json.RawMessage, then *func()) map[string]any {
+func (s *mcpServer) runTool(params json.RawMessage, then *func(), gone <-chan struct{}) map[string]any {
 	var p struct {
 		Name      string         `json:"name"`
 		Arguments map[string]any `json:"arguments"`
@@ -213,7 +262,9 @@ func (s *mcpServer) runTool(params json.RawMessage, then *func()) map[string]any
 	}
 	var text string
 	var err error
-	if t.handed != nil {
+	if t.waits != nil {
+		text, err = t.waits(s, p.Arguments, gone)
+	} else if t.handed != nil {
 		var written func()
 		if text, written, err = t.handed(s, p.Arguments); written != nil {
 			*then = written

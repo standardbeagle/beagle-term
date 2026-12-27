@@ -9,7 +9,7 @@ public sealed class HistoryApplyQuestionTests
     private static readonly string[] Hashes = [.. "abcd".Select(c => new string(c, 40))];
 
     private static HistoryPreviewRow Row(int i, string outcome, bool onRemote = false, params HistoryAnswer[] answered) =>
-        new(Hashes[i], $"Commit {i}", $"Commit {i}\n\nBody {i}.\n", "Ann", outcome, [], [], onRemote) { Answered = answered };
+        new(Hashes[i], $"Commit {i}", $"Commit {i}\n\nBody {i}.\n", i == 2 ? "Bob" : "Ann", outcome, [], [], onRemote) { Answered = answered };
 
     private static HistoryPreview Preview(string answerText = "both\n") => new()
     {
@@ -27,9 +27,13 @@ public sealed class HistoryApplyQuestionTests
         Answers = [new HistoryAnswer("a.txt", "1", "2", "3", HistoryAnswer.Written, answerText)],
     };
 
-    private static (string Title, string Detail)? For(HistoryPreview p, bool ownDraft = false) => HistoryApplyQuestion.For(
-        new HistoryProposal(new("id", "Claude", "Tidy up", "main", 4, 2, false, 32, 2), "feature", "h", "o", new HistoryPlan([], [], [], []), []),
-        p, "Claude", ownDraft);
+    private static HistoryResult Result(string message = "New title\n\nNew body.") => new("folder", Hashes[0],
+        [new HistoryNewCommit("tree", message, Reworded: true, "Ann", "ann@example.com", "1 +0000", [Hashes[1], Hashes[2]])]);
+
+    private static (string Title, string Detail)? For(HistoryPreview p, HistoryResult? result = null, bool ownDraft = false, string terminal = "Claude", string title = "Tidy up") =>
+        HistoryApplyQuestion.For(
+            new HistoryProposal(new("id", "Claude", title, "main", 4, 2, false, 32, 2), "feature", "h", "o", new HistoryPlan([], [], [], []), []),
+            p, result ?? Result(), terminal, ownDraft);
 
     [Fact]
     public void SaysEverythingThatAllowCovers()
@@ -39,12 +43,23 @@ public sealed class HistoryApplyQuestionTests
         foreach (var part in new[]
         {
             "4 commits become 2.", "Final files: 32 files different.", "2 commits it does not have yet", "**1 commit of these is already on a remote.**",
-            "a draft of your own", "Commit 0\n    not changed", "New title\n\nNew body.\n    from bbbbbbb Commit 1\n    from ccccccc Commit 2",
-            "ddddddd Commit 3 (dropped)", "M file29\nand 2 more", "a.txt, in bbbbbbb Commit 1", "both", "b.txt, in ccccccc Commit 2",
-            "with the file as it was before this commit.",
+            "a draft of your own", "1 commit not changed:\n\n```commits\naaaaaaa Commit 0\n```", "**New commit 2 of 2**\n\n```message\nNew title\n\nNew body.\n```",
+            "```commits\nAnn <ann@example.com>\nbbbbbbb Commit 1\nccccccc Commit 2 (by Bob)\n```", "commit-msg hook",
+            "dropped: ddddddd Commit 3", "M file29\n```\n\n**And 2 more**", "a.txt\nbbbbbbb Commit 1", "```file\nboth\n", "b.txt\nccccccc Commit 2",
+            "The file stays as it was before this commit.",
         })
             Assert.Contains(part, detail);
         Assert.DoesNotContain("a draft of your own", For(Preview())!.Value.Detail);
+    }
+
+    [Theory]
+    [InlineData(HistoryAnswer.Below, null, "3")]
+    [InlineData(HistoryAnswer.Commit, "2", null)]
+    public void AnAnswerThatRemovesTheFile_SaysSo(string take, string? below, string? commit)
+    {
+        var p = Preview();
+        var detail = For(p with { Rows = [.. p.Rows.Select((r, i) => i == 2 ? r with { Answered = [new HistoryAnswer("b.txt", "1", below, commit, take)] } : r)] })!.Value.Detail;
+        Assert.Contains("**The file is removed.**", detail);
     }
 
     [Fact]
@@ -54,9 +69,34 @@ public sealed class HistoryApplyQuestionTests
         Assert.Null(For(Preview(new string('x', HistoryApplyQuestion.MaxBytes))));
     }
 
+    /// <summary>What a commit, a branch or a terminal is called can only ever be inside a block, on its own line.</summary>
+    [Fact]
+    public void NobodyElsesTextIsOutsideABlock()
+    {
+        const string bad = "x $$ **y**\u2028    not changed `z`";
+        var p = Preview(bad);
+        var (title, detail) = For(p with
+        {
+            Branch = bad, Onto = bad, Files = [new HistoryPreviewFile("M", bad)],
+            Rows = [.. p.Rows.Select(r => r with { Subject = bad, Author = bad, Answered = [.. r.Answered.Select(a => a with { Path = bad })] })],
+            Answers = [.. p.Answers.Select(a => a with { Path = bad })],
+        }, Result(bad), terminal: bad, title: bad)!.Value;
+        Assert.DoesNotContain('\u2028', title);
+        string? fence = null;
+        foreach (var line in detail.Split('\n'))
+        {
+            if (fence is null && line.StartsWith("```", StringComparison.Ordinal)) fence = new string('`', line.Length - line.TrimStart('`').Length);
+            else if (line == fence) fence = null;
+            else if (fence is null) Assert.DoesNotContain("$$", line);
+        }
+        Assert.Null(fence);
+    }
+
     [Theory]
-    [InlineData("plain", "```text\nplain\n```\n")]
-    [InlineData("a\n````\n**b**", "`````text\na\n````\n**b**\n`````\n")]
-    [InlineData("a\u202Eb\u200Bc\u001B[2J\r\nd\te", "```text\na\uFFFDb\uFFFDc\uFFFD[2J\nd\te\n```\n")]
-    public void TextFromOutsideStaysText(string text, string shown) => Assert.Equal(shown, HistoryApplyQuestion.Fenced(text));
+    [InlineData("plain", "```message\nplain\n```\n")]
+    [InlineData("a\n````\n**b**", "`````message\na\n````\n**b**\n`````\n")]
+    [InlineData("a\u202Eb\u200Bc\u001B[2J\r\nd\te", "```message\na\uFFFDb\uFFFDc\uFFFD[2J\nd\te\n```\n")]
+    [InlineData("a\U000E0041b\u3164c\u2800d\uFE00", "```message\na\uFFFDb\uFFFDc\uFFFDd\uFFFD\n```\n")]
+    [InlineData("caf\u00E9 \u2764\uFE0F \U0001F680", "```message\ncaf\u00E9 \u2764\uFE0F \U0001F680\n```\n")]
+    public void TextFromOutsideStaysText(string text, string shown) => Assert.Equal(shown, HistoryApplyQuestion.Fenced("message", text));
 }

@@ -176,9 +176,10 @@ internal sealed class GitRpcHandler : CapabilityHandler
                         : null)
                 : null;
             var result = await Dispatch(request.Method, request.Params, asker, ct).ConfigureAwait(false);
-            await client.WriteResponseAsync(request.Id, result, ct).ConfigureAwait(false);
+            // First, because the caller may have gone and the windows still have to know.
             if (request.Method is GitCapabilityMethods.HistoryPropose or GitCapabilityMethods.HistoryRequestApply)
                 client.Callers?.TellWindows(JsonRpcProtocol.SerializeNotification(GitCapabilityMethods.HistoryProposed, new { }));
+            await client.WriteResponseAsync(request.Id, result, ct).ConfigureAwait(false);
         }
         catch (GitRequestValidationException ex)
         {
@@ -1106,22 +1107,33 @@ internal sealed class GitRpcHandler : CapabilityHandler
         // An unknown version is refused, and so is another branch that is on the same commit.
         HistoryDraft Plan(string? branch) => Once(proposal.Plan) is var plan && branch == proposal.Branch ? plan : plan with { Version = -1 };
 
-        var preview = await _history.PreviewAsync(p.Cwd, proposal.Summary.Onto, ct, Plan).ConfigureAwait(false);
+        HistoryResult? result = null;
+        var preview = await _history.PreviewAsync(p.Cwd, proposal.Summary.Onto, Plan, (_, now) =>
+        {
+            result = now;
+            return Task.CompletedTask;
+        }, ct).ConfigureAwait(false);
         if (preview.Refusal is not null) return No(preview.Refusal);
         if (preview.Branch != proposal.Branch || preview.Head != proposal.Head) return No(HistoryApplyRefusal.BranchMoved);
         if (preview.OntoHash != proposal.OntoHash) return No(HistoryApplyRefusal.BaseMoved);
         if (preview.Rows.Any(r => r.Outcome == HistoryRowOutcome.Conflict)) return No(HistoryApplyRefusal.OpenQuestion);
-        if (HistoryApplyQuestion.For(proposal, preview, asker.Name, _drafts.Get(p.Cwd, preview.Branch).Plan is not null) is not { } question)
+        if (result is null || preview.Rows.All(r => r.Outcome == HistoryRowOutcome.Same)) return No(HistoryApplyRefusal.NothingToApply);
+        if (HistoryApplyQuestion.For(proposal, preview, result, asker.Name, _drafts.Get(p.Cwd, preview.Branch).Plan is not null) is not { } question)
             return No(HistoryRequestRefusal.TooLongToAsk);
 
         var answer = await ask(question.Title, question.Detail).ConfigureAwait(false);
         if (answer != UserConsent.Outcome.Allowed)
-            return No(answer == UserConsent.Outcome.Declined ? HistoryRequestRefusal.Declined : HistoryRequestRefusal.NoAnswer);
+            return No(answer switch
+            {
+                UserConsent.Outcome.Declined => HistoryRequestRefusal.Declined,
+                UserConsent.Outcome.NotAsked => HistoryRequestRefusal.CouldNotAsk,
+                _ => HistoryRequestRefusal.NoAnswer,
+            });
         if (_drafts.ProposalById(p.Cwd, p.Proposal) is null) return No(HistoryRequestRefusal.ProposalGone);
 
         // The user has said yes: an agent that leaves now does not take that back.
         var applied = await _apply.ApplyAsync(p.Cwd, proposal.Summary.Onto, new HistorySeen(proposal.Head, proposal.OntoHash, 0), Plan,
-            CancellationToken.None).ConfigureAwait(false);
+            CancellationToken.None, result: result.Name).ConfigureAwait(false);
         if (applied.Refusal is null)
         {
             try { _drafts.Settle(p.Cwd, p.Proposal, take: false); }

@@ -1958,7 +1958,7 @@ public sealed class GitRpcHandlerTests
             messages = new[] { new { hash = Repo.One, text = "Add both\n\nThe whole reason." } },
         });
 
-        public async Task<JsonElement> Request(string proposal, bool fromTerminal = true)
+        public async Task<JsonElement> Request(string proposal, bool fromTerminal = true, CancellationToken connection = default)
         {
             var output = new MemoryStream();
             var client = new ServerClient(new StreamReader(new MemoryStream()),
@@ -1967,14 +1967,14 @@ public sealed class GitRpcHandlerTests
             if (fromTerminal) parameters["callerToken"] = ProcessTokens.Issue(_process);
             var request = JsonRpcProtocol.TryParseRequest(JsonSerializer.Serialize(
                 new { jsonrpc = "2.0", id = 1, method = GitCapabilityMethods.HistoryRequestApply, @params = parameters }))!;
-            await Repo.Handler.HandleAsync(request.Method, client, request, CancellationToken.None);
+            await Repo.Handler.HandleAsync(request.Method, client, request, connection);
             return JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray()).Split('\n')[0]).RootElement.Clone();
         }
 
         /// <summary>The request, once its question is on the terminal.</summary>
-        public async Task<(Task<JsonElement> Reply, BeagleTerm.SessionServer.Surfaces.SurfaceRecord Question)> Ask(string proposal)
+        public async Task<(Task<JsonElement> Reply, BeagleTerm.SessionServer.Surfaces.SurfaceRecord Question)> Ask(string proposal, CancellationToken connection = default)
         {
-            var reply = Request(proposal);
+            var reply = Request(proposal, connection: connection);
             using var hang = TestTimeouts.HangToken();
             while (Consent.PendingCount == 0)
             {
@@ -1986,6 +1986,9 @@ public sealed class GitRpcHandlerTests
 
         public void Answer(BeagleTerm.SessionServer.Surfaces.SurfaceRecord question, bool allow) =>
             Assert.True(Consent.TryAnswer(_process, question.Id, allow));
+
+        public void AnswerTheOther(BeagleTerm.SessionServer.Surfaces.SurfaceRecord question, bool allow) =>
+            Answer(_store.List().Single(r => r.Id != question.Id), allow);
 
         public static string Refusal(JsonElement reply) => reply.GetProperty("result").GetProperty("refusal").GetString()!;
 
@@ -2013,7 +2016,7 @@ public sealed class GitRpcHandlerTests
         var (reply, question) = await asker.Ask(id);
         Assert.Equal(before, asker.Tip);
         var text = question.Data.GetProperty("markdown").GetString()!;
-        foreach (var part in new[] { "\"Claude\"", "Tidy up", "2 commits become 1.", "Final files: the same.", "Add both\n\nThe whole reason.", $"from {asker.Repo.Two[..7]} two" })
+        foreach (var part in new[] { "terminal: Claude", "Tidy up", "2 commits become 1.", "Final files: the same.", "Add both\n\nThe whole reason.", $"{asker.Repo.Two[..7]} two" })
             Assert.Contains(part, text);
 
         asker.Answer(question, allow: true);
@@ -2050,6 +2053,7 @@ public sealed class GitRpcHandlerTests
     [InlineData("commit", HistoryApplyRefusal.BranchMoved)]
     [InlineData("other-branch", HistoryApplyRefusal.DraftChanged)]
     [InlineData("base", HistoryApplyRefusal.BaseMoved)]
+    [InlineData("result", HistoryRequestRefusal.ResultChanged)]
     [InlineData("dismiss", HistoryRequestRefusal.ProposalGone)]
     [InlineData("replace", HistoryRequestRefusal.ProposalGone)]
     public async Task HistoryRequestApply_IsNotAppliedToAnythingElseThanTheQuestionSaid(string meanwhile, string refusal)
@@ -2065,6 +2069,10 @@ public sealed class GitRpcHandlerTests
             case "commit": asker.Repo.CommitMore("three"); break;
             case "other-branch": RunGit(asker.Repo.Root, "checkout -q -b other"); break;
             case "base": RunGit(asker.Repo.Root, "branch -f base trunk"); break;
+            case "result": // the same commits by name, but git now reads other files in one of them
+                var other = ReadGit(asker.Repo.Root, "commit-tree HEAD~1^{tree} -p HEAD~1 -m two").Trim();
+                RunGit(asker.Repo.Root, $"replace {asker.Repo.Two} {other}");
+                break;
             case "dismiss": await asker.Repo.Window(GitCapabilityMethods.HistorySettle, new GitHistorySettleRequest(asker.Repo.Root, id, false)); break;
             case "replace": await asker.Propose(plan, "base"); break;
         }
@@ -2077,6 +2085,55 @@ public sealed class GitRpcHandlerTests
             Assert.Equal(refusal, ApplyAsker.Refusal(await asker.Request(id))); // and not asked about again
             Assert.Equal(0, asker.Consent.PendingCount);
         }
+    }
+
+    [SkippableFact]
+    public async Task HistoryRequestApply_ChangesFiles_AsTheQuestionSaid()
+    {
+        SkipWithoutApply();
+        using var asker = new ApplyAsker();
+        var (reply, question) = await asker.Ask(await asker.Propose(new { title = "T", steps = new[] { new[] { asker.Repo.One } }, dropped = new[] { asker.Repo.Two } }));
+        var text = question.Data.GetProperty("markdown").GetString()!;
+        Assert.Contains("Final files: 1 file different.", text);
+        Assert.Contains("M f\n", text);
+        Assert.Contains($"dropped: {asker.Repo.Two[..7]} two", text);
+        asker.Answer(question, allow: true);
+        Assert.False((await reply.WaitAsync(TestTimeouts.Hang)).GetProperty("result").TryGetProperty("refusal", out _));
+        Assert.Equal("1\n", File.ReadAllText(Path.Combine(asker.Repo.Root, "f")));
+    }
+
+    [SkippableFact]
+    public async Task HistoryRequestApply_TakesItsQuestionBack_WhenTheAgentLeaves()
+    {
+        SkipWithoutApply();
+        Assert.True(DispatchOrdering.EndsWithItsConnection(GitCapabilityMethods.HistoryRequestApply));
+        using var asker = new ApplyAsker();
+        var id = await asker.ProposeFold();
+        var state = asker.Repo.State();
+        using var connection = new CancellationTokenSource();
+        var (reply, question) = await asker.Ask(id, connection.Token);
+        connection.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reply.WaitAsync(TestTimeouts.Hang));
+        Assert.False(asker.Consent.TryAnswer(question.OwnerProcessId, question.Id, allow: true));
+        Assert.Equal(state, asker.Repo.State());
+    }
+
+    [SkippableFact]
+    public async Task HistoryRequestApply_TwoAtOnce_ApplyOnce()
+    {
+        SkipWithoutApply();
+        using var asker = new ApplyAsker();
+        var id = await asker.ProposeFold();
+        var (first, question) = await asker.Ask(id);
+        var second = asker.Request(id);
+        using var hang = TestTimeouts.HangToken();
+        while (asker.Consent.PendingCount < 2) await Task.Delay(5, hang.Token);
+        asker.Answer(question, allow: true);
+        Assert.False((await first.WaitAsync(TestTimeouts.Hang)).GetProperty("result").TryGetProperty("refusal", out _));
+        var tip = asker.Tip;
+        asker.AnswerTheOther(question, allow: true);
+        Assert.Equal(HistoryRequestRefusal.ProposalGone, ApplyAsker.Refusal(await second.WaitAsync(TestTimeouts.Hang)));
+        Assert.Equal(tip, asker.Tip);
     }
 
     [SkippableFact]
@@ -2097,7 +2154,8 @@ public sealed class GitRpcHandlerTests
         var tool = File.ReadAllText(Path.Combine(folder!.FullName, "tools", "bctl", "history_mcp.go"));
         static IEnumerable<string> Words(Type type) => type.GetFields().Select(f => (string)f.GetRawConstantValue()!);
         string[] parts = [.. typeof(HistoryTryResult).GetProperties().Select(p => JsonNamingPolicy.CamelCase.ConvertName(p.Name)),
-            .. Words(typeof(HistoryRowOutcome)), .. Words(typeof(HistoryPreviewRefusal)), .. Words(typeof(HistoryRequestRefusal))];
+            .. Words(typeof(HistoryRowOutcome)), .. Words(typeof(HistoryPreviewRefusal)), .. Words(typeof(HistoryRequestRefusal)),
+            .. Words(typeof(HistoryApplyRefusal)).Except([HistoryApplyRefusal.NoRestorePoint])];
         Assert.Empty(parts.Where(part => !System.Text.RegularExpressions.Regex.IsMatch(tool, $@"(?<![\w-]){part}(?![\w-])")));
     }
 
