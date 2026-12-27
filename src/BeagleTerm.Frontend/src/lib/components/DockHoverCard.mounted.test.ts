@@ -12,7 +12,7 @@ vi.mock('svelte', async () => {
 
 import { mount, unmount, tick } from 'svelte';
 import DockHoverCard from './DockHoverCard.svelte';
-import { dockIdentity } from '$lib/utils/dock-identity';
+import { agentFace, dockIdentity } from '$lib/utils/dock-identity';
 import { dockHoverRows } from '$lib/utils/dock-hover';
 
 let mounted: Record<string, unknown> | null = null;
@@ -59,7 +59,7 @@ describe('DockHoverCard', () => {
     expect(value('desktop')).toBe('Desktop 1');
     expect(value('reviews')).toBe('1 waiting · oldest 1m');
     expect(tip.querySelector('[data-row="reviews"] li')?.textContent).toBe('Plan');
-    expect(tip.style.getPropertyValue('--agent-color')).toBe('#10a37f');
+    expect(tip.style.getPropertyValue('--agent-color')).toBe(agentFace('codex').color);
   });
 
   it('sits to the left of a card on the right rail, and nothing in it is focusable', async () => {

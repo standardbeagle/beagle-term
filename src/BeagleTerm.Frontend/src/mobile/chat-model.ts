@@ -10,6 +10,7 @@
  * when the turn ends — the agent takes one prompt at a time (`AcpService.StartTurn` refuses a second), so the queue
  * is the client's, as on the desktop.
  */
+import { acpAgent, agentFace } from '$lib/utils/dock-identity';
 import { compareNames } from '$lib/utils/formats.svelte';
 import { readElicitation, type AcpElicitation } from '$lib/utils/acp-elicitation';
 import type { AcpConfigOption } from '$lib/stores/acp-chat-state.svelte';
@@ -543,14 +544,7 @@ export function summaryActivity(c: ChatSummary): ActivityState {
 
 /** The agent's display name. */
 export function agentName(agent: string | null): string {
-  switch (agent) {
-    case 'agy': return 'Antigravity';
-    case 'opencode': return 'opencode';
-    case 'codex': return 'Codex';
-    case 'cursor': return 'Cursor';
-    case 'copilot': return 'Copilot';
-    default: return agent ?? 'Agent';
-  }
+  return agent ? agentFace(acpAgent(agent)).label : 'Agent';
 }
 
 /** A chat's title in a list: its project (and folder when it is not the project's own), else its agent. */
