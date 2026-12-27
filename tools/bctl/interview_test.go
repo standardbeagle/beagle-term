@@ -680,3 +680,19 @@ func TestClip_CountsCharacters_AndNeverCutsOne(t *testing.T) {
 		t.Fatal("clip")
 	}
 }
+
+func TestInterview_FilesOnAnAnswerComeBackWithIt(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p1")
+	c := &fakeCaller{answers: map[string][]string{
+		"surface.list": {`{"surfaces":[]}`},
+		"surface.waitEvent": {`{"events":[]}`,
+			`{"events":[{"eventId":"e1","type":"action","actionId":"answer","values":{"round":1,"answers":{},"attachedFiles":[{"path":"/f/a.png","question":"store"}]}}]}`},
+	}}
+	res, err := runInterview(c, interviewRequest{Title: "Event log", Questions: mustJSON(t, twoQuestions)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(res["files"]); string(b) != `[{"path":"/f/a.png","question":"store"}]` {
+		t.Fatalf("files %s in %v", b, res)
+	}
+}

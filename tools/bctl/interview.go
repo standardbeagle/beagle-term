@@ -716,6 +716,9 @@ func earlierAnswers(events []interviewEvent, asked map[string]any) []any {
 		if (*e.ActionID == "answer" || *e.ActionID == "end") && round == int(numOr(asked["round"], 0)) && asked["questions"] != nil {
 			answers, lines, _ := resolveAnswers(asked, e.Values, round, nil)
 			delete(a, "values")
+			if files := e.Values[attachedFilesKey]; files != nil {
+				a["files"] = files
+			}
 			a["answers"], a["text"] = answers, strings.Join(lines, "\n")
 			if note, _ := e.Values["note"].(string); note != "" {
 				a["note"] = clip(note, maxInterviewText)
@@ -938,6 +941,9 @@ func interviewOutcome(c caller, req interviewRequest, data map[string]any, round
 	out := map[string]any{"round": round}
 	if note, _ := values["note"].(string); note != "" {
 		out["note"] = clip(note, maxInterviewText)
+	}
+	if files := values[attachedFilesKey]; files != nil {
+		out["files"] = files
 	}
 	history, _ := data["history"].([]any)
 	// Another wait on the same round has taken it up already: the page and its log stand as that one left them.

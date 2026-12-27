@@ -1,0 +1,112 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using BeagleTerm.SessionServer.Posts;
+
+namespace BeagleTerm.SessionServer.Capabilities;
+
+/// <summary>
+/// Files the user attaches to an answer (docs/design/file-transfer.md, section 5). Such an upload names its question when it begins
+/// (<c>paste.fileBegin {for, type}</c>), and only an answer to that question takes it (<see cref="TakeForAnswer"/>). A draft can be older
+/// than <see cref="SavedKept"/> and than this daemon, so what the upload was for is also written beside its file, under a hash of its id:
+/// the id itself is never stored.
+/// </summary>
+internal sealed partial class PasteRpcHandler : IAnswerFileSource
+{
+    /// <summary>The longest name of a question an upload is for (<see cref="AnswerFiles.PostKey"/>, <see cref="AnswerFiles.SurfaceKey"/>).</summary>
+    internal const int MaxForChars = 400;
+
+    private const string RecordName = ".upload.json";
+
+    /// <summary>What is written beside a finished file that is attached to a question.</summary>
+    private sealed record AnswerRecord(string Key, string For, string Name, long Bytes, string? Type);
+
+    /// <summary>Uploads an answer is taking now: nobody gives one up under it.</summary>
+    private readonly HashSet<string> _taking = new(StringComparer.Ordinal);
+
+    [GeneratedRegex(@"^[a-z0-9][a-z0-9.+-]{0,60}/[a-z0-9][a-z0-9.+-]{0,90}\z")]
+    private static partial Regex MediaType();
+
+    /// <summary>The type the sender gave, when it is one: it is only ever shown.</summary>
+    internal static string? CleanType(string? type) => type?.Trim().ToLowerInvariant() is { } t && MediaType().IsMatch(t) ? t : null;
+
+    private static string KeyOf(string uploadId) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(uploadId))).ToLowerInvariant();
+
+    private static void WriteRecord(PendingUpload upload)
+    {
+        if (upload.For is null) return;
+        var json = JsonSerializer.Serialize(new AnswerRecord(KeyOf(upload.Id), upload.For, upload.Name, upload.Size, upload.Type));
+        File.WriteAllText(Path.Combine(upload.Directory, RecordName), json);
+    }
+
+    /// <summary>Makes a finished upload for a question known again after it was forgotten: a day passed, or another daemon took it in.</summary>
+    private void Recall(string? uploadId)
+    {
+        if (uploadId is not { Length: 32 } || !uploadId.All(char.IsAsciiHexDigitLower)) return;
+        lock (_uploadsLock)
+        {
+            if (_uploads.ContainsKey(uploadId) || _saved.ContainsKey(uploadId)) return;
+        }
+        var key = KeyOf(uploadId);
+        try
+        {
+            if (!Directory.Exists(_filesDirectory)) return;
+            foreach (var dir in Directory.EnumerateDirectories(_filesDirectory, $"*-{key[..8]}"))
+            {
+                var record = Path.Combine(dir, RecordName);
+                if (!File.Exists(record) || JsonSerializer.Deserialize<AnswerRecord>(File.ReadAllText(record)) is not { For: not null, Name: not null } r) continue;
+                // The folder can be written by the agents of this user: the name is made safe again, never followed as it stands.
+                var path = Path.GetFullPath(Path.Combine(dir, SafeName(r.Name)));
+                if (r.Key != key || new FileInfo(path) is not { Exists: true, LinkTarget: null } file) continue;
+                var saved = new SavedUpload(new(path, file.Length, InsertText(path), SafeName(r.Name)), dir, _time.GetUtcNow(), r.For, CleanType(r.Type));
+                lock (_uploadsLock) _saved.TryAdd(uploadId, saved);
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            ServerLog.Log($"attached file: a record could not be read ({ex.GetType().Name})");
+        }
+    }
+
+    /// <inheritdoc/>
+    public AnswerFiles.Taking? TakeForAnswer(IReadOnlyList<AnswerFiles.Reference> references, IReadOnlyCollection<string> questions)
+    {
+        foreach (var r in references) Recall(r.UploadId);
+        var files = new List<AnswerFile>();
+        lock (_uploadsLock)
+        {
+            foreach (var r in references)
+            {
+                if (_taking.Contains(r.UploadId) || !_saved.TryGetValue(r.UploadId, out var saved)
+                    || saved.For is null || !questions.Contains(saved.For) || !File.Exists(saved.File.Path)) return null;
+                files.Add(new(saved.File.Path, saved.File.Name, saved.File.Bytes, saved.Type, r.Question));
+            }
+            foreach (var r in references) _taking.Add(r.UploadId);
+        }
+        return new(files, given => Taken(references, given));
+    }
+
+    /// <summary>The answer was given, and its files are the agent's; or it was refused, and they are the draft's again.</summary>
+    private void Taken(IReadOnlyList<AnswerFiles.Reference> references, bool given)
+    {
+        List<string> records = [];
+        lock (_uploadsLock)
+        {
+            foreach (var r in references)
+            {
+                _taking.Remove(r.UploadId);
+                if (given && _saved.Remove(r.UploadId, out var saved)) records.Add(Path.Combine(saved.Directory, RecordName));
+            }
+        }
+        foreach (var record in records)
+        {
+            try { File.Delete(record); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ServerLog.Log($"attached file: the record of a file that was given stays ({ex.GetType().Name})");
+            }
+        }
+    }
+}

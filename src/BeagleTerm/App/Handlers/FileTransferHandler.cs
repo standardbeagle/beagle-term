@@ -34,6 +34,8 @@ internal sealed partial class FileTransferHandler : IMessageHandler
 {
     private const int MaxIdChars = 128;
     private const int MaxNameChars = 512;
+    private const int MaxForChars = 400;
+    private const int MaxTypeChars = 160;
     private const int MaxPathChars = 4096;
     /// <summary>One download slice. Outbound frames are not bounded like a device's inbound ones; this keeps each modest.</summary>
     internal const int DownloadSliceBytes = 1024 * 1024;
@@ -108,7 +110,11 @@ internal sealed partial class FileTransferHandler : IMessageHandler
             scope.Error("Missing 'name' or 'size'", "bad-request");
             return;
         }
-        var reply = await SendUploadAsync(sm, PasteFileMethods.Begin, new Dictionary<string, object?> { ["name"] = name, ["size"] = size }, scope);
+        var args = new Dictionary<string, object?> { ["name"] = name, ["size"] = size };
+        // The question it is attached to, and its type: only a file for an answer has them.
+        if (Str(payload, "for", MaxForChars) is { } question) args["for"] = question;
+        if (Str(payload, "type", MaxTypeChars) is { } type) args["type"] = type;
+        var reply = await SendUploadAsync(sm, PasteFileMethods.Begin, args, scope);
         if (Refused(reply, scope, PasteFileMethods.Begin)) return;
         if (!reply.TryGetResult(out var result))
         {

@@ -450,6 +450,9 @@ func askAnswer(raw json.RawMessage, earlier []any) (string, error) {
 		}
 		if len(e.Values) > 0 && !strings.EqualFold(string(e.Values), "null") {
 			out["values"] = e.Values
+			if files := attachedFiles(e.Values); files != nil {
+				out["files"] = files
+			}
 		}
 	}
 	if len(earlier) > 0 {

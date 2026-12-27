@@ -78,14 +78,14 @@ internal static class AnswerMail
                 if (choices.Count > 0) b.Append($" chose {string.Join(", ", labels.Select(l => $"\"{Short(l, 80)}\""))} ({string.Join(", ", choices)})");
                 var text = given.TryGetProperty("text", out var tx) && tx.ValueKind == JsonValueKind.String ? tx.GetString() : null;
                 if (text is { Length: > 0 }) b.Append(choices.Count > 0 ? " and wrote:\n" : " they wrote:\n").Append(Short(text, 4000));
-                else if (choices.Count == 0) b.Append(" without choosing or writing anything");
+                else if (choices.Count == 0 && FilesOf(e).Count == 0) b.Append(" without choosing or writing anything");
                 break;
             case "action":
                 var press = shown?.Chosen is { } kept && kept.EventId == e.EventId ? kept : null;
                 var label = post?.Answer?.Label ?? (post is null ? press?.Label : AnswerDelivery.LabelOf(post, e.ActionId));
                 var before = press?.Before is { } was && was != e.ActionId ? was : null;
                 b.Append($"The user {(before is null ? "answered" : "changed their answer on")} {asked}{Ago(e.At, now)}: {(label is null ? $"action {e.ActionId}" : $"\"{Short(label, 80)}\" ({e.ActionId})")}{(before is null ? "" : $", not {(press?.BeforeLabel is { } words ? $"\"{Short(words, 80)}\" ({before})" : before)} any more")}.");
-                if (e.Values is { ValueKind: JsonValueKind.Object } v && v.EnumerateObject().Any())
+                if (e.Values is { ValueKind: JsonValueKind.Object } v && v.EnumerateObject().Any(p => p.Name != AnswerFiles.ValuesKey))
                     b.Append($" It carries values: read them with {wait}.");
                 break;
             // Errands (PostStore.ErrandEnded).
@@ -102,6 +102,7 @@ internal static class AnswerMail
                 b.Append($"The user acted on {asked}{Ago(e.At, now)} ({e.Type}): read it with {wait}.");
                 break;
         }
+        if (e.Type == "action" && FilesOf(e) is { Count: > 0 } files) b.Append('\n').Append(AnswerFiles.Lines(files));
         if (masked is { Count: > 0 })
             b.Append($"\nMasked fields ({string.Join(", ", masked.Select(m => Short(m, 40)))}) are not in this message: read them with {wait} within an hour, while this terminal runs.");
         if (post is null) return b.ToString();
@@ -114,6 +115,11 @@ internal static class AnswerMail
             b.Append("\nThat card was asked again since (same key) and is open: this answers the earlier one.");
         return b.ToString();
     }
+
+    /// <summary>The files on an act: a surface's values hold them, a notice's answer has them inside its own (<see cref="PostAsks.AnswerWire"/>).</summary>
+    private static IReadOnlyList<AnswerFile> FilesOf(SurfaceEvent e) =>
+        AnswerFiles.In(e.Values) is { Count: > 0 } files ? files
+        : e.ActionId == "answer" && e.Values is { ValueKind: JsonValueKind.Object } v && v.TryGetProperty("values", out var inner) ? AnswerFiles.In(inner) : [];
 
     private static string Ago(DateTime at, DateTime now)
     {

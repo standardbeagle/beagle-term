@@ -711,7 +711,7 @@ public sealed partial class PostTests : IDisposable
             new PostFrom(Agent, null, null), default, default, null, null,
             Round: new PostRound(PostRound.EditKind, "e_1", PostRound.BindProcess, "ship"))).Post.Id;
         var given = 0;
-        rig.Handler.AnswerRound = (p, _) => { given++; return (p, null, null); };
+        rig.Handler.AnswerRound = (p, _, _) => { given++; return (p, null, null); };
         var answer = CallAsync(rig, rig.Window, "post.answer", new { id });
         Assert.False(answer.IsCompleted);
         if (another) Assert.NotNull(rig.Handler.Store.Update(id, old => old with { Title = "Delete it?" }));

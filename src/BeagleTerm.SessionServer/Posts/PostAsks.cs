@@ -144,9 +144,10 @@ internal static partial class PostAsks
 
     /// <summary>
     /// Checks an answer against the notice: the choices it may name and how many, the text it may carry.
+    /// A file is an answer by itself (<paramref name="files"/>), also to a question that takes no text.
     /// Returns the cleaned answer's parts, or an error saying what is wrong.
     /// </summary>
-    internal static (IReadOnlyList<string> Choices, string? Text, string? Error) Check(Post n, IReadOnlyList<string> choices, string? text)
+    internal static (IReadOnlyList<string> Choices, string? Text, string? Error) Check(Post n, IReadOnlyList<string> choices, string? text, bool files = false)
     {
         var clean = text?.Trim();
         if (clean is { Length: 0 }) clean = null;
@@ -155,13 +156,13 @@ internal static partial class PostAsks
         if (n.Ask is not { } q)
         {
             if (choices.Count > 0) return ([], null, "This notice has no options to choose");
-            return clean is null ? ([], null, "Write a reply") : ([], clean, null);
+            return clean is null && !files ? ([], null, "Write a reply") : ([], clean, null);
         }
         var distinct = choices.Distinct(StringComparer.Ordinal).ToList();
         if (distinct.Any(c => q.Options.All(o => o.Id != c))) return ([], null, "That is not one of the question's options");
         if (!q.Multiple && distinct.Count > 1) return ([], null, "Choose one option");
         if (clean is not null && !q.FreeText) return ([], null, "This question takes one of its options, not text");
-        if (distinct.Count == 0 && clean is null)
+        if (distinct.Count == 0 && clean is null && !files)
             return ([], null, q.Options.Count == 0 ? "Write an answer" : "Choose an option");
         return (distinct, clean, null);
     }
@@ -177,6 +178,9 @@ internal static partial class PostAsks
         choices = a.Choices,
         labels = a.Choices.Select(c => n.Ask?.Options.FirstOrDefault(o => o.Id == c)?.Label ?? c).ToArray(),
         text = a.Text,
+        // Where the files the user attached are, on this host.
+        files = AnswerFiles.In(a.Values) is { Count: > 0 } files
+            ? files.Select(f => new { path = f.Path, name = f.Name, size = f.Size, type = f.Type, question = f.Question }).ToArray() : null,
         via = a.Via,
         at = a.At,
         // The surface action's label when it was one ("Request changes").

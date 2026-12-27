@@ -135,6 +135,11 @@ internal sealed class ProjectMessageHandler : IMessageHandler
             if (values.GetRawText().Length > MaxValuesChars) return null;
             args["values"] = values.Clone();
         }
+        if (p.TryGetProperty("files", out var files) && files.ValueKind == JsonValueKind.Array)
+        {
+            if (files.GetRawText().Length > MaxValuesChars) return null;
+            args["files"] = files.Clone();   // upload ids: the daemon that has them makes them files
+        }
         if (p.TryGetProperty("partial", out var partial) && partial.ValueKind == JsonValueKind.True) args["partial"] = true;
         // A Program Question round's answers ({questionId: {choices, text}}) and an edit round's outcome: bounded here,
         // judged by the daemon (ProgramQuestionService), which validates them against the round whole.

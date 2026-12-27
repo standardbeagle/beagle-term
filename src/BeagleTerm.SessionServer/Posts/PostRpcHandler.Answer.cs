@@ -4,7 +4,7 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.SessionServer.Posts;
 
 /// <summary>
-/// <c>post.answer {id, actionId?, values?, choices?, text?}</c> (and <c>notice.answer</c>) — the user answers a post
+/// <c>post.answer {id, actionId?, values?, choices?, text?, files?}</c> (and <c>notice.answer</c>) — the user answers a post
 /// in place, from the window. <see cref="PostAsks"/> decides what may be answered and how; the answer travels the one
 /// path, <see cref="AnswerDelivery"/>:
 ///
@@ -58,10 +58,11 @@ internal sealed partial class PostRpcHandler
             await RefuseAsync(client, request, "No such notice", new { reason = "not-found" }, ct);
             return;
         }
+        if (AnswerFiles.Parse(request.GetParam("files")) is not { } files) { await BadAsync(client, request, AnswerFiles.BadMessage, ct); return; }
         var given = request.GetStringParam("answerId");
         var answer = new UserAnswer(post.Id, request.GetStringParam("actionId"), request.GetParam("values"), choices, request.GetStringParam("text"), SeenOf(request),
-            Partial: request.GetParam("partial") is { ValueKind: JsonValueKind.True }, Round: p => AnswerRound?.Invoke(p, request),
-            Id: DeliveryStore.IsItemId(given) ? given : null);
+            Partial: request.GetParam("partial") is { ValueKind: JsonValueKind.True }, Round: (p, attached) => AnswerRound?.Invoke(p, request, attached),
+            Id: DeliveryStore.IsItemId(given) ? given : null) { Files = files };
         await AnswerAsync(client, request, answer, post, ct);
     }
 
@@ -98,8 +99,15 @@ internal sealed partial class PostRpcHandler
     /// <param name="Starting">This daemon may not have every terminal yet: one that is not here is not "ended".</param>
     /// <param name="HeldRound">The round as it was when an answer to it that was held came in: another one asked in its place is not answered.</param>
     internal sealed record UserAnswer(string PostId, string? ActionId, JsonElement? Values, IReadOnlyList<string> Choices, string? Text, DateTime? Seen,
-        bool Partial = false, Func<Post, (Post? Recorded, string? Error, string? Reason)?>? Round = null, string? Id = null, string Origin = Live, long Seq = 0,
-        bool Starting = false, Post? HeldRound = null);
+        bool Partial = false, Func<Post, IReadOnlyList<AnswerFile>, (Post? Recorded, string? Error, string? Reason)?>? Round = null, string? Id = null, string Origin = Live, long Seq = 0,
+        bool Starting = false, Post? HeldRound = null)
+    {
+        /// <summary>The uploads that go with it; only from a window, since they are on this host.</summary>
+        public IReadOnlyList<AnswerFiles.Reference> Files { get; init; } = [];
+    }
+
+    /// <summary>Who keeps the files attached to answers; null: this daemon takes none.</summary>
+    internal IAnswerFileSource? FileSource { get; set; }
 
     /// <param name="Via">How it was given; null when it was not, and then <paramref name="Message"/> says why.</param>
     /// <param name="Data">With a refusal, its reason for the client; null when the answer did not fit the question.</param>
@@ -168,6 +176,23 @@ internal sealed partial class PostRpcHandler
     /// <returns>The result, and whether the answer's id was saved with it.</returns>
     private async Task<(AnswerResult Result, bool Saved)> AnswerLockedAsync(UserAnswer a, MailboxStore.Taken? taken, CancellationToken ct)
     {
+        // Here, because an answer comes from a window, a button and another host alike.
+        if (AnswerFiles.Forged(a.Values)) return (Unfit(AnswerFiles.ReservedMessage), false);
+        if (a.Files.Count == 0) return await AnswerWithAsync(a, [], taken, ct);
+        if (a.Partial) return (Unfit("A part of an answer carries no files"), false);
+        if (Store.Get(a.PostId) is not { } post) return (No("not-found", "No such notice"), false);
+        List<string> questions = [AnswerFiles.PostKey(post.Id)];
+        // A page's card may have been the live page when the file was attached.
+        if (post.Surface is { } page && post.From.ProcessId is { } poster) questions.Add(AnswerFiles.SurfaceKey(poster, page.Id, AnswerFiles.RoundOf(a.Values)));
+        using var files = FileSource?.TakeForAnswer(a.Files, questions);
+        if (files is null) return (No(AnswerFiles.GoneReason, AnswerFiles.GoneMessage), false);
+        var result = await AnswerWithAsync(a, files.Files, taken, ct);
+        if (result.Result.Via is not null) files.Given();
+        return result;
+    }
+
+    private async Task<(AnswerResult Result, bool Saved)> AnswerWithAsync(UserAnswer a, IReadOnlyList<AnswerFile> files, MailboxStore.Taken? taken, CancellationToken ct)
+    {
         if (a.Values is { } v && Utf8(v.GetRawText()) > Surfaces.SurfaceStore.MaxValuesBytes)
             return (new(null, null, "Values are too large", new { reason = "too-large", maxBytes = Surfaces.SurfaceStore.MaxValuesBytes }, "too-large"), false);
         if (Store.Get(a.PostId) is not { } post) return (No("not-found", "No such notice"), false);
@@ -193,7 +218,7 @@ internal sealed partial class PostRpcHandler
 
         if (post.Round is not null)
         {
-            if (a.Round?.Invoke(post) is not { } round) return (No("not-a-question", "This does not take an answer"), false);
+            if (a.Round?.Invoke(post, files) is not { } round) return (No("not-a-question", "This does not take an answer"), false);
             if (round.Recorded is null)
                 return (round.Reason is null ? Unfit(round.Error) : No(round.Reason, round.Error ?? "Not answered"), false);
             try { Delivery.Answered?.Invoke(poster); }
@@ -205,13 +230,13 @@ internal sealed partial class PostRpcHandler
             // A program decides what its own page shows and which actions it takes, so only the one on screen now is answered.
             if (a.Origin != Live && surface.Kind == "frame") return (No(OnlyLive, "A page that a program draws takes an answer only while its computer is connected"), false);
             if (a.ActionId is null || !AnswerDelivery.IsSurfaceEvent(surface, a.ActionId)) return (No("no-action", "No such action"), false);
-            var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, a.ActionId, a.Values, partial: a.Partial, postId: post.Id, taken: a.Partial ? null : taken, asked: post);
+            var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, a.ActionId, AnswerFiles.Into(a.Values, files), partial: a.Partial, postId: post.Id, taken: a.Partial ? null : taken, asked: post);
             return result == AnswerDelivery.Result.Delivered ? (new("event", recorded), !a.Partial && Store.Answers.IsDurable) : (Failed(result, recorded), false);
         }
 
-        var (picked, clean, invalid) = PostAsks.Check(post, a.Choices, a.Text);
+        var (picked, clean, invalid) = PostAsks.Check(post, a.Choices, a.Text, files.Count > 0);
         if (invalid is not null) return (Unfit(invalid), false);
-        PostAnswer Answer(string via) => new("answer", post.Ask is null ? [] : picked, clean, null, via, DateTime.UtcNow);
+        PostAnswer Answer(string via) => new("answer", post.Ask is null ? [] : picked, clean, AnswerFiles.Into(null, files), via, DateTime.UtcNow);
         (AnswerDelivery.Result, Post?) Deliver(PostAnswer answer) => Delivery.Deliver(poster, post.AnswerThread, "answer",
             JsonSerializer.SerializeToElement(PostAsks.AnswerWire(post, answer), JsonRpcProtocol.SerializerOptions), answer, postId: post.Id, taken: taken, asked: post);
         if (post.Ask is not null)
@@ -228,9 +253,10 @@ internal sealed partial class PostRpcHandler
         // between the two is one message.
         var about = post.Title ?? post.Summary ?? "your notice";
         var delivered = false;
+        var said = string.Join("\n\n", new[] { clean, AnswerFiles.Lines(files) }.Where(s => !string.IsNullOrEmpty(s)));
         while (MailReply is not null)
         {
-            delivered = await MailReply(poster, ReplySenderName, $"Reply to your notice \"{about}\" ({post.Id}):\n{clean}", a.Id is null ? null : "a" + a.Id, ct);
+            delivered = await MailReply(poster, ReplySenderName, $"Reply to your notice \"{about}\" ({post.Id}):\n{said}", a.Id is null ? null : "a" + a.Id, ct);
             // Not taken because its agent was resumed meanwhile: the notice is the resumed one's now.
             if (delivered || Store.Get(post.Id)?.From.ProcessId is not { } now || now == poster) break;
             poster = now;

@@ -78,6 +78,9 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
     /// </summary>
     internal Posts.AnswerDelivery Delivery { get; set; }
 
+    /// <summary>Who keeps the files attached to answers; null: this daemon takes none.</summary>
+    internal Posts.IAnswerFileSource? FileSource { get; set; }
+
     /// <summary>
     /// Questions a part of the daemon asks the user on a surface, besides consent's own: posted with the consent
     /// carrier, so no emitter can update or close them, and registered here by an id PREFIX with the code that
@@ -926,6 +929,16 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
                 new { reason = "too-large", maxBytes = SurfaceStore.MaxValuesBytes }), ct);
             return;
         }
+        if (Posts.AnswerFiles.Parse(request.GetParam("files")) is not { } references)
+        {
+            await RefuseAsync(client, request, new(Posts.AnswerFiles.BadMessage, new { reason = "bad-request" }), ct);
+            return;
+        }
+        if (Posts.AnswerFiles.Forged(values))
+        {
+            await RefuseAsync(client, request, new(Posts.AnswerFiles.ReservedMessage, new { reason = "bad-request" }), ct);
+            return;
+        }
         // The answer is the emitter's now, through the one answer path: queued, its review submitted, its post
         // answered. A PART of an answer still being sent (an interview sketch's upload, `partial`) completes nothing.
         var partial = request.GetParam("partial") is { ValueKind: JsonValueKind.True };
@@ -934,6 +947,21 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
 #endif
         // Another press after one was given is the user changing their mind, and the window says so; without that it is a press too many.
         var change = request.GetParam("change") is { ValueKind: JsonValueKind.True } && declared is not null;
+        Posts.AnswerFiles.Taking? files = null;
+        if (references.Count > 0)
+        {
+            var round = Posts.AnswerFiles.RoundOf(values);
+            List<string> questions = [Posts.AnswerFiles.SurfaceKey(ownerId, id!, round)];
+            if (Delivery.Posts.OpenIn(ownerId, id!) is { } asked) questions.Add(Posts.AnswerFiles.PostKey(asked.Id));
+            files = partial ? null : FileSource?.TakeForAnswer(references, questions);
+            if (files is null)
+            {
+                await RefuseAsync(client, request, new(Posts.AnswerFiles.GoneMessage, new { reason = Posts.AnswerFiles.GoneReason }), ct);
+                return;
+            }
+            values = Posts.AnswerFiles.Into(values, files.Files);
+        }
+        using var held = files;
         var (result, answered) = Delivery.Deliver(ownerId, id!, actionId!, values, partial: partial, shown: surface, change: change);
         if (result == Posts.AnswerDelivery.Result.Changed)
         {
@@ -974,6 +1002,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
                 new { reason = "queue-full" }), ct);
             return;
         }
+        files?.Given();
         ServerLog.Log($"surface.action: {ownerId}/{id} action={actionId}");
         var archiveId = answered?.Id;
         await client.ReplyAsync(request, new { delivered = true, archiveId }, ct);
