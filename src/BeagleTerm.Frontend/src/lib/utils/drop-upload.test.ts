@@ -16,6 +16,7 @@ const { hosts, routes, tryRequest } = vi.hoisted(() => ({
 vi.mock('$lib/stores/host-recovery.svelte', () => ({ hostKeyOfSessionManager: (id?: string) => (id ? hosts[id] : undefined) }));
 vi.mock('$lib/stores/rpc', () => ({ tryRequest }));
 
+import { transferStore } from '$lib/stores/transfer.svelte';
 import {
   uploadDropped,
   getDropEligibilityError,
@@ -88,5 +89,51 @@ describe('uploadDropped', () => {
     expect(outcome.ok).toBe(true);
     // Asked, begun, sent, ended, unpacked, given up.
     expect(routes).toEqual(['sm-a', 'sm-a2', 'sm-a2', 'sm-a2', 'sm-a2', 'sm-a2']);
+  });
+
+  const one = { names: ['a'], labels: ['a'], read: async () => [{ path: 'a', file: new File(['a'], 'a') }] };
+  /** A host that takes the upload; `place` answers each request to unpack it. */
+  function answers(place: () => unknown) {
+    const methods: string[] = [];
+    tryRequest.mockImplementation(async (method: string, payload: { sessionManagerId?: string; uploadId?: string }) => {
+      methods.push(method);
+      routes.push(payload.sessionManagerId);
+      if (method === 'files:uploadBegin') return { ok: true, value: { uploadId: 'u1' } };
+      if (method === 'files:uploadEnd') return { ok: true, value: { path: '/x' } };
+      if (method === 'files:placeTree' && payload.uploadId) return place();
+      return { ok: true, value: { path: '/w' } };
+    });
+    return methods;
+  }
+
+  it('learns the host of a session it did not know at the drop, and follows its reconnect', async () => {
+    delete hosts['sm-late'];
+    Object.assign(hosts, { 'sm-late2': 'host-late' });
+    routes.length = 0;
+    let now = 'sm-late';
+    answers(() => ({ ok: true, value: { path: '/w', files: 1, bytes: 1 } }));
+    const read = async () => { hosts['sm-late'] = 'host-late'; now = 'sm-late2'; return one.read(); };
+    expect((await uploadDropped({ ...one, read }, '/w', () => now)).ok).toBe(true);
+    expect(new Set(routes)).toEqual(new Set(['sm-late2']));
+  });
+
+  it('takes the upload off the host when a stopped transfer is dismissed', async () => {
+    const methods = answers(() => ({ ok: false, error: { message: 'full', code: 'backend', payload: { code: 'disk-full' } } }));
+    const outcome = await uploadDropped(one, '/w', () => 'sm-a');
+    expect(outcome).toMatchObject({ ok: false, error: 'full' });
+    expect(methods).not.toContain('files:uploadAbort');
+    transferStore.dismiss(outcome.transferId!);
+    await vi.waitFor(() => expect(methods.at(-1)).toBe('files:uploadAbort'));
+  });
+
+  it('says after a cancel that files may be in place, once the host was asked to unpack', async () => {
+    answers(() => {
+      const active = [...transferStore.transfers.values()].find((t) => t.status === 'active')!;
+      transferStore.cancel(active.transferId);
+      return { ok: false, error: { message: 'gone', code: 'cancelled' } };
+    });
+    const outcome = await uploadDropped(one, '/w', () => 'sm-a');
+    expect(outcome).toMatchObject({ ok: false, error: 'Cancelled', note: expect.stringContaining('may already be in place') });
+    expect(transferStore.get(outcome.transferId!)?.error).toContain('may already be in place');
   });
 });

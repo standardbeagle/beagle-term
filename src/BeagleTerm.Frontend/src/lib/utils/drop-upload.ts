@@ -1,8 +1,8 @@
 import { isUploadEligible } from '$lib/utils/source';
 import { tryRequest } from '$lib/stores/rpc';
-import { transferStore, type TransferOutcome } from '$lib/stores/transfer.svelte';
+import { CancelledWithNote, transferStore, type TransferOutcome } from '$lib/stores/transfer.svelte';
 import { hostKeyOfSessionManager } from '$lib/stores/host-recovery.svelte';
-import { askForPlace, placeOnHost, type ByteSource, type PlaceResume } from '$lib/utils/host-file-transfer';
+import { askForPlace, giveUpUpload, placeOnHost, type ByteSource, type PlaceResume } from '$lib/utils/host-file-transfer';
 import { tarOf, type DroppedItems } from '$lib/utils/dropped-tree';
 
 /**
@@ -26,8 +26,9 @@ export function getDropEligibilityError(sessionManagerId?: string): string | nul
  */
 export function uploadDropped(dropped: DroppedItems, targetDir: string, manager: () => string | null | undefined): Promise<TransferOutcome> {
   let last = manager();
-  const host = hostKeyOfSessionManager(last);
+  let host = hostKeyOfSessionManager(last);
   const route = () => {
+    host ??= hostKeyOfSessionManager(last);
     const now = manager();
     if (now && now !== last && host !== undefined && hostKeyOfSessionManager(now) === host) last = now;
     return { sessionManagerId: last };
@@ -42,14 +43,21 @@ export function uploadDropped(dropped: DroppedItems, targetDir: string, manager:
         const tar = tarOf(await dropped.read(signal));
         ready = { tar, folder: await askForPlace(targetDir, tar.size, route(), tryRequest) };
       }
+      let unpacked = resume.unpacking;
+      const onUnpack = () => { unpacked = true; };
       try {
-        const placed = await placeOnHost(ready.tar, ready.folder, route, tryRequest, { signal, resume, onProgress: progress });
+        const placed = await placeOnHost(ready.tar, ready.folder, route, tryRequest, { signal, resume, onProgress: progress, onUnpack });
         return { files: placed.files, bytes: placed.bytes };
       } catch (err) {
         // The upload is gone: Retry looks at the files anew.
         if (!resume.uploadId) ready = null;
+        if (signal.aborted && unpacked) throw new CancelledWithNote('Some files may already be in place; Retry replaces them.');
         throw err;
       }
+    },
+    discard() {
+      if (resume.uploadId) giveUpUpload(resume.uploadId, route(), tryRequest);
+      resume.uploadId = null;
     },
   });
 }

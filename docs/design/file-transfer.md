@@ -141,7 +141,7 @@ together while it is sent (`lib/utils/dropped-tree.ts`). One upload goes on afte
 - **Each file is replaced in one step**, and one that is there keeps its permissions. A new file gets the usual ones: a page does not see
   what may be run. Files that are there and were not dropped stay.
 - **A cancel or a fault in the middle** leaves the files that are whole by then, and a fault says how many. The upload stays on the host, and Retry
-  goes on after the last one.
+  goes on after the last one; dismissing the transfer removes the upload. After a cancel the console says that files may be in place.
 - **Asked again, it does not write again**, as `file.place`. Once the host was asked to unpack, the window never sends the files again by itself:
   when the session server was replaced meanwhile, it says that it doesn't know what is in place. Retry after that, or after a cancel, sends all of it. An upload goes into one folder only.
 - **That computer or none.** After a reconnect the upload goes on only through a session on the same host.

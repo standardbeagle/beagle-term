@@ -243,6 +243,8 @@ export async function attachToHost(
 export interface PlaceOptions extends Pick<UploadOptions, 'onProgress' | 'signal'> {
   /** As for {@link attachToHost}: with the same object a later call goes on, also in the middle of the unpacking. */
   resume: PlaceResume;
+  /** Called right before the host is asked to unpack: from then on files may be in place. */
+  onUnpack?: () => void;
 }
 
 export interface PlaceResume {
@@ -251,8 +253,8 @@ export interface PlaceResume {
   unpacking: boolean;
 }
 
-/** The host will never unpack it, or did all it could: Retry has nothing to go on with. */
-const UPLOAD_USELESS: ReadonlySet<string> = new Set(['cancelled', 'unknown', 'unknown-upload', 'bad-archive']);
+/** The host will never unpack it, or did all it could: Retry has nothing to go on with, and reads the files anew. */
+const UPLOAD_USELESS: ReadonlySet<string> = new Set(['cancelled', 'unknown', 'unknown-upload', 'bad-archive', 'bad-name', 'same-name', 'too-many']);
 
 export interface PlacedOnHost {
   /** The folder, as the host names it. */
@@ -283,7 +285,9 @@ export async function placeOnHost(tar: ByteSource, folder: string, route: () => 
   let asked = resume.unpacking;
   try {
     if (!resume.unpacking) await attachToHost(tar, 'dropped.tar', route, tryRequest, { ...options, toPlace: true });
+    if (signal?.aborted) throw new TransferError('Cancelled', 'cancelled');
     resume.unpacking = true;
+    options.onUnpack?.();
     for (let misses = 0; ; misses++) {
       const outcome = await tryRequest<Partial<PlacedOnHost>>('files:placeTree', { ...route(), targetDir: folder, uploadId: resume.uploadId },
         { timeoutMs: PLACE_TIMEOUT_MS, signal });

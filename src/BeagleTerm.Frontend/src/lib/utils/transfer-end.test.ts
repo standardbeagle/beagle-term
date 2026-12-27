@@ -14,6 +14,7 @@ describe('transferEnd', () => {
 
   it('tells a cancel from a failure, and names the folder when it is given', () => {
     expect(transferEnd('Upload', { ok: false, error: 'Cancelled' }, '/srv')).toEqual({ failed: false, text: 'Upload to /srv cancelled' });
+    expect(transferEnd('Upload', { ok: false, error: 'Cancelled', note: 'Look there.' }, '/srv').text).toBe('Upload to /srv cancelled. Look there.');
     expect(transferEnd('Sync', { ok: false, error: 'disk full' })).toEqual({ failed: true, text: 'Sync failed: disk full' });
   });
 });

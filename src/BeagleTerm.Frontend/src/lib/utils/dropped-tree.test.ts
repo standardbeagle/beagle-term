@@ -184,6 +184,14 @@ describe('placeOnHost', () => {
     expect(h.methods()).toEqual(['files:uploadBegin', 'files:uploadChunk', 'files:uploadEnd', 'files:placeTree', 'files:placeTree', 'files:uploadAbort']);
   });
 
+  it.each(['same-name', 'bad-name', 'too-many'])('gives up an upload the host can never unpack: %s', async (code) => {
+    const h = host([refused(code)]);
+    const resume: PlaceResume = { uploadId: null, unpacking: false };
+    await expect(placeOnHost(tar, '/w', route, h.tryRequest, { resume })).rejects.toMatchObject({ code });
+    expect(h.methods().at(-1)).toBe('files:uploadAbort');
+    expect(resume).toEqual({ uploadId: null, unpacking: false });
+  });
+
   it('ends at a cancel during the unpacking, and gives the upload up', async () => {
     const stop = new AbortController();
     const h = host([() => { stop.abort(); return refused('unknown-upload')(); }]);

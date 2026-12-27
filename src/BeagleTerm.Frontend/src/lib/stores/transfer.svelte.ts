@@ -99,13 +99,18 @@ interface TransferErrorPayload {
 /** How a transfer started with {@link TransferStore.run} ended. */
 export type TransferOutcome =
   | { ok: true; transferId: string; entry: TransferEntry; localPath?: string; filesTransferred?: number }
-  | { ok: false; transferId?: string; error: string };
+  | { ok: false; transferId?: string; error: string; note?: string };
 
 /** A transfer this page sends itself. `work` runs again, from where it stopped if it can, on Retry. */
 export interface PageTransfer {
   filename: string;
   work(run: { signal: AbortSignal; progress(bytes: number, total: number): void }): Promise<{ files: number; bytes: number; localPath?: string }>;
+  /** It will not run again: gives up what it keeps elsewhere for a Retry. */
+  discard?(): void;
 }
+
+/** Thrown by a cancelled {@link PageTransfer} that has something to tell the user. */
+export class CancelledWithNote extends Error {}
 
 /** Marks an entry whose Retry is this page's own work, not a request to send again. */
 const PAGE_RETRY: TransferRetryDescriptor = { type: 'page', payload: {} };
@@ -200,8 +205,7 @@ class TransferStore {
         };
         const next = new Map(this.transfers);
         next.set(payload.transferId, updated);
-        retireFinished(next);
-        this.transfers = next;
+        this._show(next);
         flushSync();
       }),
 
@@ -231,8 +235,7 @@ class TransferStore {
             };
         const next = new Map(this.transfers);
         next.set(transferId, updated);
-        retireFinished(next);
-        this.transfers = next;
+        this._show(next);
         flushSync();
       }),
 
@@ -249,8 +252,7 @@ class TransferStore {
           next.set(id, { ...entry, status: 'error', error: TRANSFER_LINK_LOST, completedAt: Date.now() });
         }
         if (next) {
-          retireFinished(next);
-          this.transfers = next;
+          this._show(next);
           flushSync();
         }
       })
@@ -281,14 +283,23 @@ class TransferStore {
     return (own.ended = this._runJob(transferId, job, stop, after));
   }
 
+  /** Shows `next` without the oldest ended ones. A page's transfer that is gone from the list has no Retry any more. */
+  private _show(next: Map<string, TransferEntry>): void {
+    retireFinished(next);
+    this.transfers = next;
+    for (const [id, own] of this._pageJobs) {
+      if (next.has(id)) continue;
+      this._pageJobs.delete(id);
+      void own.ended.then(() => own.job.discard?.());
+    }
+  }
+
   private _put(transferId: string, change: Partial<TransferEntry>): TransferEntry | undefined {
     const entry = this.transfers.get(transferId);
     if (!entry) return undefined;
     const updated = { ...entry, ...change };
     const next = new Map(this.transfers).set(transferId, updated);
-    if (updated.status !== 'active') retireFinished(next);
-    this.transfers = next;
-    for (const id of this._pageJobs.keys()) if (!next.has(id)) this._pageJobs.delete(id);
+    this._show(next);
     flushSync();
     return updated;
   }
@@ -300,7 +311,7 @@ class TransferStore {
     });
     flushSync();
     try {
-      await after;
+      if (after) await after;
       if (stop.signal.aborted) return { ok: false, transferId, error: 'Cancelled' };
       const done = await job.work({
         signal: stop.signal,
@@ -316,7 +327,12 @@ class TransferStore {
       if (!entry) return { ok: false, transferId, error: 'The transfer is no longer tracked' };
       return { ok: true, transferId, entry, localPath: done.localPath, filesTransferred: done.files };
     } catch (err) {
-      if (stop.signal.aborted) return { ok: false, transferId, error: 'Cancelled' };
+      if (stop.signal.aborted) {
+        if (!(err instanceof CancelledWithNote)) return { ok: false, transferId, error: 'Cancelled' };
+        // Unless it runs again already.
+        if (this.transfers.get(transferId)?.status === 'cancelled') this._put(transferId, { error: err.message });
+        return { ok: false, transferId, error: 'Cancelled', note: err.message };
+      }
       const error = err instanceof Error ? err.message : String(err);
       this._put(transferId, { status: 'error', error, completedAt: Date.now() });
       return { ok: false, transferId, error };
@@ -422,8 +438,7 @@ class TransferStore {
     if (entry && entry.status === 'active') {
       const next = new Map(this.transfers);
       next.set(transferId, { ...entry, status: 'cancelled', completedAt: Date.now() });
-      retireFinished(next);
-      this.transfers = next;
+      this._show(next);
     }
     this._waiters.get(transferId)?.({ ok: false, transferId, error: 'Cancelled' });
   }
@@ -443,8 +458,7 @@ class TransferStore {
     if (!entry || entry.status === 'active') return;
     const next = new Map(this.transfers);
     next.delete(transferId);
-    this.transfers = next;
-    this._pageJobs.delete(transferId);
+    this._show(next);
   }
 
   destroy() {
