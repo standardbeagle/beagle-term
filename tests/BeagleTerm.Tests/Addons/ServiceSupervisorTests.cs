@@ -65,6 +65,241 @@ public sealed class ServiceSupervisorTests : IDisposable
         Assert.Equal(0, Raised);
     }
 
+    /// <summary>A pass that has seen the end of every process asked to leave.</summary>
+    private static async Task PassAsync(AddonSupervisor s, Func<bool> until)
+    {
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+        while (!until())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "it did not come to that");
+            await Task.Delay(10);
+            await s.ReconcileAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_server_about_to_stop_asks_it_to_leave_and_the_next_one_starts_it()
+    {
+        using (var s = NewServer())
+        {
+            await s.AddAsync(Lane(), replace: false);
+            await s.LeaveAsync();
+            Assert.Equal(AddonSupervisor.LeaveGrace, Assert.Single(_host.AskedToLeave).Grace);
+            _time.Advance(TimeSpan.FromMinutes(1));
+            await PassAsync(s, () => s.PendingExitsForTests == 0 && _host.AllTagged().Count == 0);
+            await s.RestartAsync("lane"); // also when somebody asks for it
+            Assert.Single(_host.Spawns);
+        }
+        using var next = NewServer();
+        await next.ReconcileAsync();
+        Assert.Equal(AddonStates.Running, (await ViewAsync(next)).State);
+        Assert.Equal(2, _host.Spawns.Count);
+        Assert.Equal(0, Raised);
+    }
+
+    [Fact]
+    public async Task A_server_that_goes_on_after_all_starts_it_again_once_the_old_copy_is_gone()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        _host.LeavesLate = true;
+        _host.Draining = true; // the plan waits for idle again
+        var leaving = s.LeaveAsync();
+        await PassAsync(s, () => _host.AskedToLeave.Count == 1);
+        s.Stay();
+        // Asked again before it has gone: it still has its time, and the ask waits for it.
+        var again = s.LeaveAsync();
+        s.Stay();
+        await s.ReconcileAsync();
+        Assert.Single(_host.Spawns);
+        _host.Exit(_host.Spawns[0].ProcessId, null, null);
+        await leaving.WaitAsync(TestTimeouts.Hang);
+        await again.WaitAsync(TestTimeouts.Hang);
+        Assert.Single(_host.AskedToLeave);
+        await PassAsync(s, () => _host.Spawns.Count == 2);
+        var view = await ViewAsync(s);
+        Assert.Equal(AddonStates.Running, view.State);
+        Assert.Equal(0, view.RecentCrashes);
+    }
+
+    [Fact]
+    public async Task A_stop_taken_back_before_anyone_was_asked_ends_nothing()
+    {
+        using var s = NewServer();
+        _host.SpawnGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var adding = s.AddAsync(Lane(), replace: false); // holds the supervisor
+        var leaving = s.LeaveAsync();
+        s.Stay();
+        _host.SpawnGate.SetResult();
+        await adding.WaitAsync(TestTimeouts.Hang);
+        await leaving.WaitAsync(TestTimeouts.Hang);
+        await s.ReconcileAsync();
+        Assert.Empty(_host.AskedToLeave);
+        Assert.Equal(AddonStates.Running, (await ViewAsync(s)).State);
+    }
+
+    [Fact]
+    public async Task A_stop_with_nobody_to_ask_goes_on_at_once()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(RestartRules.Never), replace: false);
+        await s.AddAsync(Lane() with { Name = "off", Enabled = false }, replace: false);
+        Assert.True(s.LeaveAsync().IsCompleted);
+    }
+
+    [Fact]
+    public async Task A_slow_start_costs_the_others_no_time_to_leave()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        _host.SpawnGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var adding = s.AddAsync(Lane() with { Name = "slow" }, replace: false);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+        while (_host.Folders.Count < 2)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the slow one was not started");
+            await Task.Delay(10);
+        }
+        var leaving = s.LeaveAsync();
+        while (_host.AskedToLeave.Count == 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the running one was not asked");
+            await Task.Delay(10);
+        }
+        _host.SpawnGate.SetResult();
+        await adding.WaitAsync(TestTimeouts.Hang);
+        await leaving.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(2, _host.AskedToLeave.Count); // and the one that came late
+    }
+
+    [Fact]
+    public async Task One_run_only_and_one_that_others_restart_are_not_asked_to_leave()
+    {
+        using var s = NewServer();
+        var once = (await s.AddAsync(Lane(RestartRules.Never), replace: false)).ProcessId!;
+        await s.AddAsync(Lane() with { Name = "theirs", Outside = true }, replace: false);
+        var theirs = _host.Live(SupervisedKind.OutsideTag("theirs"));
+        var ours = (await s.AddAsync(Lane() with { Name = "ours" }, replace: false)).ProcessId!;
+        await s.LeaveAsync();
+        Assert.Equal(ours, Assert.Single(_host.AskedToLeave).ProcessId);
+        Assert.Equal((false, false), (s.ComesBack(once), s.ComesBack(theirs)));
+    }
+
+    [Fact]
+    public async Task A_changed_one_is_not_continued_as_what_it_was()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        _host.Resumes[_host.Spawns[0].ProcessId] = Resume("watcher", "--resume", "42");
+        await s.AddAsync(Lane() with { Args = ["--other"] }, replace: true);
+        await s.ReconcileAsync();
+        if (_host.Spawns.Count == 1) await s.RestartAsync("lane");
+        Assert.Equal(["--other"], _host.Spawns[1].Args);
+    }
+
+    [Fact]
+    public async Task One_whose_start_took_long_is_continued_too()
+    {
+        using var s = NewServer();
+        _host.Slow = "";
+        await s.AddAsync(Lane(), replace: false);
+        var id = _host.Live("service:lane");
+        _host.Resumes[id] = Resume("watcher", "--resume", "42");
+        _host.Slow = null;
+        _time.Advance(AddonRules.DrainRetry);
+        await s.ReconcileAsync(); // taken back
+        await s.ReconcileAsync();
+        _host.Exit(id, 1, null);
+        await PassAsync(s, () => s.PendingExitsForTests == 0 && _host.AllTagged().Count == 0);
+        _time.Advance(AddonRules.Backoff(1));
+        await PassAsync(s, () => _host.Spawns.Count == 1);
+        Assert.Equal(["--resume", "42"], _host.Spawns[0].Args);
+    }
+
+    [Fact]
+    public async Task One_that_reports_the_same_command_and_fails_again_is_started_as_declared()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        _host.Resumes[_host.Spawns[0].ProcessId] = Resume("watcher", "--resume", "42");
+        await s.ReconcileAsync();
+        await EndsAsync(s, 1);
+        _host.Defer = true; // put off: the command is still there for the start that is made
+        _time.Advance(AddonRules.Backoff(1));
+        await s.ReconcileAsync();
+        _host.Defer = false;
+        _time.Advance(AddonRules.DrainRetry);
+        await s.ReconcileAsync();
+        Assert.Equal(["--resume", "42"], _host.Spawns[1].Args);
+        _host.Resumes[_host.Spawns[1].ProcessId] = Resume("watcher", "--resume", "42");
+        await s.ReconcileAsync();
+        await EndsAsync(s, 1);
+        _time.Advance(AddonRules.Backoff(2));
+        await s.ReconcileAsync();
+        Assert.Equal(["--on"], _host.Spawns[2].Args);
+    }
+
+    private static ResumeCommand Resume(params string[] argv) => new(argv, "/work/lane");
+
+    [Fact]
+    public async Task One_that_failed_is_continued_with_the_command_it_reported_and_only_once()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        _host.Resumes[_host.Spawns[0].ProcessId] = Resume("watcher", "--resume", "42");
+        await s.ReconcileAsync();
+        await EndsAsync(s, 1);
+        _time.Advance(AddonRules.Backoff(1));
+        await s.ReconcileAsync();
+        Assert.Equal(["--resume", "42"], _host.Spawns[1].Args);
+        Assert.Equal("/work/lane", _host.Folders[1]);
+        await EndsAsync(s, 1); // it could not be continued, and reported nothing
+        _time.Advance(AddonRules.Backoff(2));
+        await s.ReconcileAsync();
+        Assert.Equal(["--on"], _host.Spawns[2].Args);
+    }
+
+    [Fact]
+    public async Task The_next_server_continues_it_with_the_command_it_reported()
+    {
+        using (var s = NewServer())
+        {
+            await s.AddAsync(Lane(), replace: false);
+            _host.Resumes[_host.Spawns[0].ProcessId] = Resume("watcher", "--resume", "42");
+            await s.LeaveAsync();
+        }
+        using var next = NewServer();
+        await next.ReconcileAsync();
+        Assert.Equal(["--resume", "42"], _host.Spawns[1].Args);
+    }
+
+    [Theory]
+    [InlineData("done")]
+    [InlineData("stopped")]
+    [InlineData("taken back")]
+    [InlineData("not here")]
+    public async Task It_starts_as_declared_when_there_is_nothing_to_continue(string why)
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        var first = _host.Spawns[0].ProcessId;
+        _host.Resumes[first] = Resume(why == "not here" ? "gone" : "watcher", "--resume", "42");
+        await s.ReconcileAsync();
+        if (why == "stopped")
+        {
+            await s.SetEnabledAsync("lane", false);
+            await s.SetEnabledAsync("lane", true);
+        }
+        else
+        {
+            if (why == "taken back") { _host.Resumes.Clear(); await s.ReconcileAsync(); }
+            await EndsAsync(s, why == "done" ? 0 : 1);
+            _time.Advance(AddonRules.Backoff(1));
+        }
+        await s.ReconcileAsync();
+        Assert.Equal(["--on"], _host.Spawns[1].Args);
+    }
+
     [Fact]
     public async Task Three_quick_crashes_stop_it_with_one_notice_also_for_the_next_server()
     {

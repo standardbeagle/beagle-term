@@ -18,6 +18,8 @@ internal sealed class FakeAddonHost(FakeTimeProvider time) : IAddonHost
     private int _next;
 
     public bool Defer;
+    /// <summary>The server drains for a plan: only what comes back by its rule is started.</summary>
+    public bool Draining;
     /// <summary>Nobody can tell whether a start came to anything.</summary>
     public bool Unsure;
     public int Asked;
@@ -40,6 +42,20 @@ internal sealed class FakeAddonHost(FakeTimeProvider time) : IAddonHost
     }
     public IReadOnlySet<string>? OutsideKept;
     public void KeepOutside(IReadOnlySet<string> tags) => OutsideKept = tags;
+
+    /// <summary>What the programs report to be continued with, by process.</summary>
+    public readonly Dictionary<string, ResumeCommand> Resumes = [];
+    public ResumeCommand? ResumeOf(string processId) => Resumes.GetValueOrDefault(processId);
+
+    public readonly List<(string ProcessId, TimeSpan Grace)> AskedToLeave = [];
+    /// <summary>One asked to leave goes on until the test ends it.</summary>
+    public bool LeavesLate;
+    public async Task LeaveAsync(string processId, TimeSpan grace)
+    {
+        lock (AskedToLeave) AskedToLeave.Add((processId, grace));
+        if (!LeavesLate) Exit(processId, null, null);
+        await WaitForExitAsync(processId, CancellationToken.None);
+    }
 
     public string Live(string tag)
     {
@@ -84,8 +100,9 @@ internal sealed class FakeAddonHost(FakeTimeProvider time) : IAddonHost
     public void AddedOutside(string name, string commandLine) => Outside.Add(name);
 
     public Task<string> SpawnAsync(string name, string program, string[] args, string? cwd, string tag, AddonBooking? booking,
-        IReadOnlyList<string> secrets, CancellationToken ct, bool once = false)
+        IReadOnlyList<string> secrets, CancellationToken ct, bool once = false, bool comesBack = false)
     {
+        if (Draining && !comesBack) throw new AddonStartDeferred("draining");
         Folders.Add(cwd);
         if (Slow is { } slow)
         {

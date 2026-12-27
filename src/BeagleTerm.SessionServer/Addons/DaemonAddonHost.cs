@@ -13,7 +13,7 @@ internal sealed class DaemonAddonHost(
     OperationStore operations,
     Func<Func<Func<string, object, Task<JsonElement>>, Task<string>>, Task<string>> withSelfClient,
     Func<bool> stopping,
-    Func<bool> draining,
+    Func<string?> draining,
     Posts.HostNotices notices,
     Shutdown.ShutdownLedger? ledger,
     StatusItems.StatusItemStore statusItems,
@@ -87,19 +87,20 @@ internal sealed class DaemonAddonHost(
             Environment.GetEnvironmentVariable("PATHEXT"));
 
     public Task<string> SpawnAsync(string name, string program, string[] args, string? cwd, string tag, AddonBooking? booking,
-        IReadOnlyList<string> secrets, CancellationToken ct, bool once = false) =>
-        _starts.RunAsync(tag, () => draining()
+        IReadOnlyList<string> secrets, CancellationToken ct, bool once = false,
+        bool comesBack = false) =>
+        _starts.RunAsync(tag, () => draining() is var plan && plan is not null && !comesBack
                 ? throw new AddonStartDeferred("the session server is draining for a replace")
-                : StartAsync(name, program, args, cwd, tag, booking, secrets),
+                : StartAsync(name, program, args, cwd, tag, booking, secrets, plan),
             pid => processes.TryGetLiveProcess(pid, out _), StartWait, ct, once);
 
-    private Task<string> StartAsync(string name, string program, string[] args, string? cwd, string tag, AddonBooking? booking, IReadOnlyList<string> secrets) =>
+    private Task<string> StartAsync(string name, string program, string[] args, string? cwd, string tag, AddonBooking? booking, IReadOnlyList<string> secrets, string? plan) =>
         // One daemon client for the connect and the spawn, let go of afterwards (released, not ended).
         withSelfClient(async call =>
         {
             // Said here: a terminal opened for a folder that is not there would run it somewhere else.
             if (cwd is not null && !Directory.Exists(cwd)) throw new InvalidOperationException("its folder is not on this host");
-            var connected = await call("sm.connect", new { connectionKind = "local", sessionKey = SessionKey }).ConfigureAwait(false);
+            var connected = await call("sm.connect", new { connectionKind = "local", sessionKey = SessionKey, drainOverride = plan }).ConfigureAwait(false);
             var sessionManagerId = connected.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
             if (string.IsNullOrEmpty(sessionManagerId)) throw new InvalidOperationException("no session manager");
             var request = new Dictionary<string, object?>
@@ -114,6 +115,7 @@ internal sealed class DaemonAddonHost(
                 // Not under a job-control parent: a stop nobody resumes would freeze it (as for bctl op start).
                 ["jobControl"] = false,
             };
+            if (plan is not null) request[DrainPolicy.OverrideParam] = plan;
             if (secrets.Count > 0) request["secrets"] = secrets;
             if (booking is not null)
             {
@@ -158,6 +160,18 @@ internal sealed class DaemonAddonHost(
         while (processes.TryGetLiveProcess(processId, out _) && DateTime.UtcNow < deadline)
             await Task.Delay(100).ConfigureAwait(false);
         return !processes.TryGetLiveProcess(processId, out _);
+    }
+
+    /// <summary>Only the terminal's first program is the service. Under tman that is tman, which starts the program again itself.</summary>
+    public ResumeCommand? ResumeOf(string processId) =>
+        processes.TryGetLiveProcess(processId, out var managed) && managed.CurrentResumeOwner is { } owner && owner.Pid == managed.Model.Pid
+            ? managed.CurrentResume : null;
+
+    public async Task LeaveAsync(string processId, TimeSpan grace)
+    {
+        if (!processes.TryGetLiveProcess(processId, out var managed)) return;
+        operations.RequestCancel(OperationStore.IdForProcess(processId));
+        await managed.TerminateAsync(grace: grace).ConfigureAwait(false);
     }
 
     public void Notice(string name, string? title, string body, bool amend = false) => notices.Addon(name, title, body, prefix: NoticePrefix, amend: amend);
