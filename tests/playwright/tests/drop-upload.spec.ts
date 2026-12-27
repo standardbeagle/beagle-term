@@ -16,7 +16,7 @@
  * the seam between them, per host. Fixture gates are visible skips, never silent passes.
  */
 
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { execSync } from 'child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
@@ -28,6 +28,7 @@ import {
   checkWslSessionServer,
   getDefaultWslDistro,
   checkSshFixture,
+  runCommand,
 } from '../fixtures';
 import { installDbSocketCapture } from '../fixtures/database-capability';
 import { e2eTmpdir } from '../fixtures/temp';
@@ -189,6 +190,68 @@ test.describe('drop upload lands on the host', () => {
     } finally {
       await context.close();
       dockerExec(`rm -rf ${target}`);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+/**
+ * A drop on a listing, as the window's web view hands it over: each file with its path on this computer. The event is made by hand
+ * (see above); everything behind it is the product.
+ */
+async function dropOnListing(listing: Locator, paths: string[]): Promise<void> {
+  await listing.evaluate((el, dropped) => {
+    const files = dropped.map((path) => ({ path, name: path.split(/[\\/]/).pop()!, size: 1 }));
+    const event = new Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'dataTransfer', { value: { files, types: ['Files'], items: [] } });
+    el.dispatchEvent(event);
+  }, paths);
+}
+
+test.describe('drop upload on a listing shows what was sent', () => {
+  test.setTimeout(240_000);
+
+  async function check(page: Page, target: string, lone: string): Promise<void> {
+    await runCommand(page, `Get-ChildItem '${target}'`);
+    const listing = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) [data-testid="file-listing"]').last();
+    await expect(listing).toContainText('there.txt', { timeout: 30_000 });
+    await expect(listing).not.toContainText('lone.txt');
+    await dropOnListing(listing, [lone]);
+    await expect(listing).toContainText('lone.txt', { timeout: 60_000 });
+    await expect(listing).toContainText('there.txt');
+    await expect(page.getByText(/Upload complete: lone\.txt/).first()).toBeVisible();
+  }
+
+  test('local', async ({ browser }) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const { root, lone } = seedLocalTree();
+    const target = join(root, 'dest');
+    mkdirSync(target);
+    writeFileSync(join(target, 'there.txt'), 'there');
+    try {
+      await gotoApp(page);
+      await check(page, target, lone);
+      expect(readFileSync(join(target, 'lone.txt'), 'utf8')).toBe('lone');
+    } finally {
+      await context.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('SSH', async ({ browser }) => {
+    test.skip(!(await checkSshFixture()), 'SSH fixture not available');
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const { root, lone } = seedLocalTree();
+    const target = `/tmp/beagle-list-${Date.now()}`;
+    try {
+      execSync(`${docker} exec -u testuser ${SSH_CONTAINER} sh -c "mkdir ${target} && echo there > ${target}/there.txt"`);
+      await gotoAppWithConnection(page, SSH_URI);
+      await check(page, target, lone);
+    } finally {
+      await context.close();
+      execSync(`${docker} exec ${SSH_CONTAINER} rm -rf ${target}`);
       rmSync(root, { recursive: true, force: true });
     }
   });

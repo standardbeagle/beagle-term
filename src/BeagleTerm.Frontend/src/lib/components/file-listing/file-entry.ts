@@ -198,6 +198,11 @@ export function isDirectoryObject(obj: ObjectData): boolean {
     || perms.startsWith('d') || mode.startsWith('d');
 }
 
+/** A row's path on its host. */
+export function rowPath(obj: ObjectData): string {
+  return obj.path || (obj.properties?.FullName as string) || (obj.properties?.FullPath as string) || obj.displayName || '';
+}
+
 /**
  * Converts one host row. `now` is passed in so a whole listing is dated against one instant
  * (and tests are deterministic).
