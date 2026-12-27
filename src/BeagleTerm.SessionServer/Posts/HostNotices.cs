@@ -28,7 +28,7 @@ internal sealed class HostNotices
     /// <summary>The same for a service.</summary>
     internal const string ServiceKeyPrefix = "beagleterm.server.service.";
     /// <summary>What an add-on's notice is about, before its name in the key: a name can never be read as another kind.</summary>
-    internal const string AddonState = "state.", AddonAdded = "added.";
+    internal const string AddonState = "state.", AddonAdded = "added.", ServiceLeak = "leak.";
 
     internal const string TerminalHostKey = "beagleterm.server.terminal-host";
     internal const string DesktopsReplacedKeyPrefix = "beagleterm.server.desktops.replaced.";
@@ -435,7 +435,7 @@ internal sealed class HostNotices
         var key = prefix + about + Addons.AddonRules.Key(name);
         if (title is null) { Withdraw(key); return; }
         if (amend) { Amend(key, title, body); return; }
-        Write(key, "error", "outcome", title, body, []);
+        Write(key, about == ServiceLeak ? "warning" : "error", "outcome", title, body, []);
     }
 
     /// <summary>What the notice says now; null when it could not be written, so that the next report writes it.</summary>

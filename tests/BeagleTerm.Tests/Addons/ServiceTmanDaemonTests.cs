@@ -29,14 +29,14 @@ public sealed class ServiceTmanDaemonTests
         try
         {
             using var alloc = await FleetAllocationRpcTests.NewAllocations(new FleetAllocationRpcTests.FakeLauncher(),
-                queueJson: """{"schema":2,"features":["stop-grace","restart"],"host":{"cores":8,"memMb":16384},"queues":[{"name":"default","budget":{"cores":8,"memMb":16384},"booked":{"cores":0,"memMb":0},"free":{"cores":8,"memMb":16384}}]}""",
+                queueJson: """{"schema":2,"features":["stop-grace","restart","recycle"],"host":{"cores":8,"memMb":16384},"queues":[{"name":"default","budget":{"cores":8,"memMb":16384},"booked":{"cores":0,"memMb":0},"free":{"cores":8,"memMb":16384}}]}""",
                 help: "tman run ... --service  a run that never ends\n  --cores N  floor\n  --mem M  floor");
             alloc.Poller(alloc.LocalMachine)!.Run = (_, args, _, _) => Task.FromResult(
                 new TmanResult(0, args[0] == "list" ? """{"runs":[]}""" : "", "", false, false));
             await using var server = Daemon.CreateIsolatedForTests();
             server.ProcessHandlerForTests.Allocations = alloc;
 
-            var added = await server.ServicesForTests!.AddAsync(new AddonEntry("lane", "/bin/sh", ["-c", "exec sleep 600"], Restart: RestartRules.Always), replace: false)
+            var added = await server.ServicesForTests!.AddAsync(new AddonEntry("lane", "/bin/sh", ["-c", "exec sleep 600"], Restart: RestartRules.Always, Recycle: new RecycleRules(Mem: "1g", Health: "true")), replace: false)
                 .WaitAsync(TestTimeouts.Hang);
             Assert.Equal((AddonStates.Running, null), (added.State, added.LastError));
 
@@ -50,7 +50,7 @@ public sealed class ServiceTmanDaemonTests
             }
             var words = File.ReadAllText(said);
             Assert.StartsWith("1|run ", words);
-            Assert.Contains("--restart always --stop-grace 10s -- /bin/sh -c", words);
+            Assert.Contains("--restart always --stop-grace 10s --recycle-mem 1g --health true -- /bin/sh -c", words);
             server.ProcessHandlerForTests.Allocations = null;
         }
         finally { Environment.SetEnvironmentVariable("BEAGLE_TMAN", before); }

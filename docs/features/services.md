@@ -45,6 +45,7 @@ service "lane-docs" {
     cwd "~/work/docs"          // a full path or one under ~; left out: your home
     restart "on-failure"       // always (the default), on-failure or never
     booking cores=0.5 mem=512  // what tman books for it; #false starts it without a booking
+    recycle after="24h" mem="1g"  // ended and started anew, where tman can
     secrets "OPENAI_API_KEY"   // names from Settings > Secrets, never values
     host "local"               // or a machine's name, when the file is shared
 }
@@ -108,6 +109,33 @@ A service with `booking #false`, one whose command books its own work (`fleet-ru
 do not run under tman, so the session server restarts them. So it does for every service on a host with an older tman or none. The states are drawn in
 [states/service-under-tman](../states/service-under-tman.md).
 
+## Recycling: a fresh start before it does harm
+
+A service that leaks or gets stuck can be ended and started anew while it still runs. tman does this, with the grace of any stop.
+On a host whose tman does not name the feature `recycle`, and for a service that does not run under tman, the
+rules are kept and nothing recycles the service. The list then says "not recycled: needs tman".
+
+```sh
+bctl service add feed --recycle-mem 1g --recycle-after 24h --recycle-window 02:00-05:00 -- feed --watch
+```
+
+| In `recycle` | Flag | It is recycled when |
+|---|---|---|
+| `after="24h"` | `--recycle-after` | it has run that long, at least `1m` |
+| `growth="50%"` | `--recycle-growth` | the least memory it holds has grown by that much, and by 32 MB or more |
+| `mem="1g"` | `--recycle-mem` | it holds more memory than that |
+| `stall="10m"` | `--recycle-stall` | it had no output and did no work for that long |
+| `health="curl -fs localhost:8080/up"` | `--health` | this shell line failed 3 times in a row (`health-fails=3`), asked every 30 seconds (`health-every="30s"`) |
+
+- Age and growth wait for a quiet minute, at most an hour (`wait="1h"`), and for the hours in `window="02:00-05:00"`. The
+  others act at once.
+- A recycling is no crash. One for memory, stall or health in the first 10 minutes counts as one, and three of those are a crash
+  loop as above. So are three starts in a row whose health command never passed. Both stop the service also under `never`.
+- `service.list` and the list in the window say when it was last recycled, and why. After three recyclings for its memory in a day, one
+  notice says that it seems to leak. It is taken back when tman no longer says so, and when the service ends or is restarted.
+- The health command runs as you, in the service's folder. A terminal that declares one has you asked about it, as about the program.
+- When you change the rules, or tman is updated, the copy that runs goes on without the new rules until you restart it.
+
 ## One that something else restarts
 
 With `supervised-by "outside"` the server never starts, stops or takes over the program. It shows the terminal that the
@@ -146,7 +174,7 @@ When parts of a program report (`id=`), one that is `blocked` counts first, then
 | Request | Does |
 |---|---|
 | `service.list` | every service with its state, terminal, last error and next try |
-| `service.add {name, command, args?, cwd?, restart?, supervisedBy?, booking?, cores?, mem?, secrets?, about?, host?, enabled?, replace?}` | declares one and starts it |
+| `service.add {name, command, args?, cwd?, restart?, supervisedBy?, booking?, cores?, mem?, recycle?, secrets?, about?, host?, enabled?, replace?}` | declares one and starts it |
 | `service.stop {name}`, `service.start {name}` | your stop, and the end of it |
 | `service.restart {name}` | ends the running copy and starts it again, also after a crash loop |
 | `service.remove {name}` | ends it and forgets it |
@@ -155,6 +183,10 @@ When parts of a program report (`id=`), one that is `blocked` counts first, then
 The window on your computer changes services directly. When a terminal adds, replaces, removes, stops or starts one, you are
 asked first and shown every word that would run. Restarting one that is already on asks nothing, and neither does declaring
 one that is supervised outside, because nothing runs by it here.
+
+`recycle` is an object with the words of the table above, `health-every` and `health-fails` as `healthEvery` and `healthFails`. Each service in an answer has
+`recycling {state, count, last, leak}`, or null when there is nothing to say. Its `state` is `on` (also while none runs: the next start gets the rules), `next-start` (the copy that runs was started without the
+rules), `needs-tman`, or null when it has no rules.
 
 States: `pending`, `running`, `backoff` (waiting to restart, see `retryAt`), `waiting` (for a secret, or a server that is
 about to be replaced), `crash-loop`, `missing` (its command is not on this host), `unsure` (it may be running; restart it to

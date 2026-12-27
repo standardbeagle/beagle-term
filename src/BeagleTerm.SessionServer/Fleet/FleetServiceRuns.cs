@@ -17,6 +17,7 @@ internal sealed class FleetServiceRuns(FleetAllocations fleet, TimeProvider? tim
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private volatile bool _restarts;
+    private volatile bool _recycles;
     private DateTimeOffset? _listed;
 
     private TmanCaps? Caps => fleet.Poller(fleet.LocalMachine)?.Last?.Caps;
@@ -30,6 +31,19 @@ internal sealed class FleetServiceRuns(FleetAllocations fleet, TimeProvider? tim
             return _restarts;
         }
     }
+
+    public bool Recycles
+    {
+        get
+        {
+            if (!Restarts) return false;
+            if (Caps is { HasTman: true } caps) _recycles = CanRecycle(caps);
+            return _recycles;
+        }
+    }
+
+    /// <summary>The same for the rules it is recycled by.</summary>
+    internal static bool CanRecycle(TmanCaps caps) => CanRestart(caps) && caps.Recycle;
 
     /// <summary>Whether a service's command line may carry a restart rule: the one place that says so.</summary>
     internal static bool CanRestart(TmanCaps caps) => caps.RunService && caps.Restart;
@@ -87,12 +101,28 @@ internal sealed class FleetServiceRuns(FleetAllocations fleet, TimeProvider? tim
                 list.Add(new ServiceRun(id, name, live, started, When(r, "endedAt"), Whole(r, "exitCode"),
                     CrashLoop: Text(r, "endReason") == "crash-loop", Cut: Text(r, "killReason") is not null,
                     s is not { } v || Text(v, "state") is not { } state ? null : new SupervisedRun(state, When(v, "restartAt"), Whole(v, "crashes") ?? 0,
-                        exit is { } x1 ? When(x1, "at") : null, exit is { } x2 ? Whole(x2, "exitCode") : null, exit is { } x3 ? Text(x3, "output") : null)));
+                        exit is { } x1 ? When(x1, "at") : null, exit is { } x2 ? Whole(x2, "exitCode") : null, exit is { } x3 ? Text(x3, "output") : null,
+                        exit is { } x4 ? Text(x4, "reason") : null, Whole(v, "recycles") ?? 0, RecycledOf(v), LeakOf(v)),
+                    When(r, "restartedAt")));
             }
             return list;
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return null; } // the latter: text that is no Unicode
     }
+
+    private static Recycled? RecycledOf(JsonElement v) =>
+        v.TryGetProperty("lastRecycle", out var r) && r.ValueKind == JsonValueKind.Object && When(r, "at") is { } at
+            ? new Recycled(at, Reason(r), Mb(r, "memBeforeMb"), Mb(r, "memAfterMb")) : null;
+
+    private static ServiceLeak? LeakOf(JsonElement v) =>
+        v.TryGetProperty("leak", out var l) && l.ValueKind == JsonValueKind.Object && When(l, "at") is { } at
+            ? new ServiceLeak(at, Reason(l), l.TryGetProperty("mbPerHour", out var m) && m.ValueKind == JsonValueKind.Number && m.TryGetDouble(out var d) && d is > 0 and < 1e9 ? d : null) : null;
+
+    /// <summary>One of tman's words, never a text of somebody else's.</summary>
+    private static string Reason(JsonElement o) => Text(o, "reason") is "age" or "memory" or "growth" or "stall" or "health" ? Text(o, "reason")! : "unknown";
+
+    private static long? Mb(JsonElement o, string n) =>
+        o.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var mb) && mb >= 0 ? mb : null;
 
     private static string? Text(JsonElement o, string n) => o.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
     private static int? Whole(JsonElement o, string n) => o.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) ? i : null;

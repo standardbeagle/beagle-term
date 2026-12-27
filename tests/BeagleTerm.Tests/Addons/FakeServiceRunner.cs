@@ -13,6 +13,7 @@ internal sealed class FakeServiceRunner(FakeAddonHost host, FakeTimeProvider tim
     private int _next;
 
     public bool Restarts { get; set; } = true;
+    public bool Recycles { get; set; }
     public bool RestartsSoon { get; set; }
     public bool Missing { get; set; }
     /// <summary>A start with a booking becomes one of its runs.</summary>

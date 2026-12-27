@@ -7,7 +7,7 @@
   import { onMount, tick } from 'svelte';
   import { portal } from '$lib/actions/portal';
   import { services, type PlacedService, type ServiceAction } from '$lib/stores/services.svelte';
-  import { inTrouble, lastStartWords, serviceActions, servicesLine, serviceWords } from '$lib/utils/services';
+  import { inTrouble, lastStartWords, recycleWords, serviceActions, servicesLine, serviceWords } from '$lib/utils/services';
   import { pressShowTerminal, showTerminal } from '$lib/stores/show-terminal';
   import { hostLabelOf } from '$lib/utils/host-name';
 
@@ -49,7 +49,7 @@
   }
 
   const facts = (s: PlacedService): string => [
-    lastStartWords(s), manyHosts ? hostLabelOf(s.host, s.hostLabel) : null, s.outside ? 'run by its own supervisor' : null,
+    lastStartWords(s), recycleWords(s), manyHosts ? hostLabelOf(s.host, s.hostLabel) : null, s.outside ? 'run by its own supervisor' : null,
   ].filter(Boolean).join(' · ');
 
   const GAP = 14;
