@@ -12,7 +12,6 @@ vi.mock('$lib/stores/rpc', async (original) => ({
 
 import './leader-entry';
 import '$lib/components/rail/leader-entry';
-import '$lib/components/fleet/leader-entry';
 import { layoutTree } from '$lib/leader/assign';
 import { contributedRun, leaderGroups } from '$lib/leader/tree';
 import { browserProfile, browserProfiles } from '$lib/stores/browser-profile.svelte';
