@@ -146,6 +146,11 @@ export function readOnlyMessage(reason: string | null | undefined): string {
   return `Read-only: ${reason || 'this file cannot be edited as text'}. Saving is disabled so the file cannot be damaged.`;
 }
 
+const lines = (text: string) => text.replace(/\r\n?/g, '\n');
+
+/** The same text, whatever its line endings: the editor holds LF, the host writes the file's own. */
+export const sameText = (a: string, b: string): boolean => lines(a) === lines(b);
+
 export interface DiffLine {
   /** `same` in both; `disk` only in the file on disk; `draft` only in the unsaved buffer. */
   kind: 'same' | 'disk' | 'draft';
@@ -162,8 +167,8 @@ const MAX_DIFF_CELLS = 1_000_000;
  * Null when the differing middle is too large to diff cheaply.
  */
 export function diffLines(disk: string, draft: string): DiffLine[] | null {
-  const a = disk.replace(/\r\n?/g, '\n').split('\n');
-  const b = draft.replace(/\r\n?/g, '\n').split('\n');
+  const a = lines(disk).split('\n');
+  const b = lines(draft).split('\n');
   let start = 0;
   while (start < a.length && start < b.length && a[start] === b[start]) start++;
   let endA = a.length;
