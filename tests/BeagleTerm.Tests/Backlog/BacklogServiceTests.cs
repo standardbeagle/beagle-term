@@ -1165,6 +1165,23 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal(skip ? true : null, now.PermissionsSkipped);
     }
 
+    [Fact]
+    public async Task An_agent_that_writes_another_task_for_it_has_it_asked_again()
+    {
+        var s = NewService();
+        s.Worktrees = new FakeWorktrees(_root);
+        var (byUser, byAgent) = (AddAgy(s), AddAgy(s));
+        s.Update(byUser.Id, null, null, "do that", byUser: true);
+        s.Update(byAgent.Id, BacklogPriority.High, null, null, byUser: false);
+        Assert.True(s.Store.Get(byAgent.Id)!.SkipPermissions);
+        s.Update(byAgent.Id, null, null, "do that", byUser: false);
+
+        await s.TickAsync(CancellationToken.None);
+
+        Assert.Null(s.Store.Get(byAgent.Id)!.PermissionsSkipped);
+        Assert.True(s.Store.Get(byUser.Id)!.SkipPermissions);
+    }
+
     [Theory]
     [InlineData(true, "removed", 0)]
     [InlineData(true, "kept: its state could not be read", 1)]

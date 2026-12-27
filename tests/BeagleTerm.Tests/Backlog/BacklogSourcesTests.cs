@@ -1245,16 +1245,38 @@ public sealed class BacklogSourcesTests : IDisposable
         _fake.Ready.Add(("T-1", "first", "normal"));
         await sources.PullAsync(CancellationToken.None);
 
-        Assert.Null(sources.Update(src.Id, now => now with { Rules = HeliumThenNeon }).Reason);
+        Assert.Null(sources.Update(src.Id, now => now with { Rules = HeliumThenNeon }, byUser: false).Reason);
         _fake.Ready.Add(("T-2", "second", "normal"));
         _fake.Tags["T-1"] = _fake.Tags["T-2"] = ["helium"];
         await sources.PullAsync(CancellationToken.None);
 
         Assert.Equal("claude", Only(service, "T-1").Agent);
         Assert.Equal("gemini-helium-high", Only(service, "T-2").Model);
-        Assert.Equal("not-found", sources.Update("src_nope", now => now).Reason);
-        Assert.Equal("bad-model", sources.Update(src.Id, now => now with { Model = "gemini-helium-high" }).Reason);
+        Assert.Equal("not-found", sources.Update("src_nope", now => now, byUser: true).Reason);
+        Assert.Equal("bad-model", sources.Update(src.Id, now => now with { Model = "gemini-helium-high" }, byUser: true).Reason);
         Assert.Equal(2, Assert.Single(sources.List()).Rules.Count);
+    }
+
+    [Fact]
+    public async Task TheLeaveToSkipPermissions_IsWidenedByTheUserOnly_AndTakenBackForWhatIsImportedToo()
+    {
+        var (service, sources) = NewBacklog();
+        var src = sources.Add("fake", "web", "WEB", new Dictionary<string, string> { ["board"] = "main" }, new(Rules: HeliumThenNeon, SkipPermissions: true)).Source!;
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        _fake.Tags["T-1"] = ["neon"];
+        await sources.PullAsync(CancellationToken.None);
+        Assert.True(service.MaySkipPermissions(Only(service, "T-1")));
+
+        string? Change(Func<SourceStart, SourceStart> to, bool byUser = false) => sources.Update(src.Id, to, byUser).Reason;
+        Assert.Equal("window-only", Change(now => now with { Agent = "agy" }));
+        Assert.Equal("window-only", Change(now => now with { Rules = [.. HeliumThenNeon, new("bug", "agy")] }));
+        Assert.Null(Change(now => now with { Rules = [HeliumThenNeon[0] with { Model = "gemini-helium-low" }, HeliumThenNeon[1]] }));
+        Assert.Null(Change(now => now with { Agent = "agy" }, byUser: true));
+        // With the leave given back, anyone may.
+        Assert.Null(Change(now => now with { Rules = [], SkipPermissions = false }));
+
+        Assert.True(Only(service, "T-1").SkipPermissions);
+        Assert.False(service.MaySkipPermissions(Only(service, "T-1")));
     }
 
     [Theory]

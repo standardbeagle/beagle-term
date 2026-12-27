@@ -120,10 +120,10 @@ public sealed class BacklogSlotRuleTests
     [Fact]
     public void An_agent_that_leaves_only_open_whether_it_asked_frees_its_slot_like_one_that_did_and_is_not_called_finished()
     {
-        var agy = Done with { Asked = null };
+        var agy = Done with { Asked = null, NeverSaysAsked = true };
         Assert.Equal((false, "idle, keeps its slot: its turn is over, and it may have asked you something"), (After(14.9, agy).Free, After(14.9, agy).Text));
         Assert.Equal((true, false, "its turn is over, and it may have asked you something; its slot is free"), (After(15, agy).Free, After(15, agy).Finished, After(15, agy).Text));
-        foreach (var keeps in new[] { agy with { OwnWord = false }, agy with { WakeUps = null }, agy with { TurnEnded = false }, agy with { Children = 1, Behind = true }, agy with { Subtasks = 1 } })
+        foreach (var keeps in new[] { agy with { OwnWord = false }, agy with { WakeUps = null }, agy with { TurnEnded = false }, agy with { NeverSaysAsked = false }, agy with { Children = 1, Behind = true }, agy with { Subtasks = 1 } })
             Assert.False(After(12 * 60, keeps).Free);
         // The user prompted it in between, and that turn ended too: it is measured afresh.
         Assert.False(BacklogSlot.Next(After(15, agy with { IdleSince = T0 }), agy with { IdleSince = T0.AddMinutes(16) }, T0.AddMinutes(17), TimeSpan.FromMinutes(2))!.Free);

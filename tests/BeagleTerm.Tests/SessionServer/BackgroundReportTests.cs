@@ -229,6 +229,12 @@ public class BackgroundReportTests
         Assert.Equal(("needs-input", false), (blocked.Activity, blocked.TurnEnded));
         Assert.False((await Says("idle")).TurnEnded);
         Assert.False((await Says("done", "Merged.", app: "something-else")).TurnEnded);
+
+        // Reported at work after it said so: that is the newer word.
+        Assert.True((await Says("done", "Merged.")) is { TurnEnded: true, NeverSaysAsked: true });
+        rig.Proc.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow.AddSeconds(1));
+        var later = rig.Handler.BacklogFactsOf(rig.Id)!;
+        Assert.Equal(("working", false), (later.Activity, later.TurnEnded));
     }
 
     /// <summary>What the backlog needs to tell a job elsewhere from work here: what runs, whether agents do it, and what it uses.</summary>

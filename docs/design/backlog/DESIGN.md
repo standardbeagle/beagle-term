@@ -335,7 +335,10 @@ says that its turn is over`.
 A source can be set to start agy with `--dangerously-skip-permissions`. It is off unless the user turns it on.
 
 - **Only a window can turn it on** (`window-only`): an agent that could would free the next agents from being asked. `bctl` and
-  MCP show it and can turn it off.
+  MCP show it and can turn it off. While it is on, only a window changes which tasks the source gives to agy (its agent and the
+  tags and agents of its rules), and an item whose task an agent rewrites is asked again.
+- **Taken back, it is taken back for all**: what the source imported before and has not started asks too.
+- Who can write the tracker's tasks decides what such an agent does. Turn it on for a tracker whose writers you trust.
 - **Only in a worktree of its own.** Such an item gets one even when nobody works in the checkout. Where none can be made (no git,
   a failure), it starts in the checkout **without** the flag, and `permissions` says so to every client.
 - A worktree limits what it changes by habit, not what it can reach: agy then runs any command as the user. The window says that

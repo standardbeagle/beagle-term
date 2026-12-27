@@ -163,7 +163,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             model = i.Model,
             effort = i.Effort,
             // Only for an item that is to run without permission questions: whether its last start did, in words to show.
-            permissions = i.SkipPermissions ? new { skipped = i.PermissionsSkipped, text = PermissionsText(i.PermissionsSkipped) } : null,
+            permissions = i.PermissionsSkipped is not null || Service.MaySkipPermissions(i) ? new { skipped = i.PermissionsSkipped, text = PermissionsText(i.PermissionsSkipped) } : null,
             prompt = i.Prompt,
             title = i.Title,
             cwd = i.Cwd,
@@ -200,9 +200,9 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
 
     private static string PermissionsText(bool? skipped) => skipped switch
     {
-        true => "agy runs without permission questions, in a worktree of its own",
-        false => "agy asks for permission: no worktree of its own could be made",
-        null => "agy will run without permission questions if it can have a worktree of its own",
+        true => "Antigravity runs without permission questions, in a worktree of its own",
+        false => "Antigravity asks for permission: no worktree of its own could be made",
+        null => "Antigravity will run without permission questions if it can have a worktree of its own",
     };
 
     /// <summary>What each agent can be started with, so that no client keeps a list of its own.</summary>
@@ -657,7 +657,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             return;
         }
         if (await ReadStartAsync(client, request, ct) is not { } change) return;
-        var outcome = sources.Update(id, change);
+        var outcome = sources.Update(id, change, client.IsWindow);
         if (outcome.Source is { } changed) await client.ReplyAsync(request, new { source = SourceWire(changed, Service.List()) }, ct);
         else await RefuseAsync(client, request, outcome.Message ?? "The change was refused", outcome.Reason ?? "bad-request", ct);
     }

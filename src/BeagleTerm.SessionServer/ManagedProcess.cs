@@ -1410,7 +1410,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// Only its <c>hook:Stop</c> lifecycle report makes one (<see cref="ReportLifecycle"/>), never a background report alone;
     /// for agy, its program status does (<see cref="AgyAccountLocked"/>).
     /// </summary>
-    internal sealed record StopAccount(int? WakeUps, bool? Asked, DateTime At);
+    internal sealed record StopAccount(int? WakeUps, bool? Asked, DateTime At, bool NeverSaysAsked = false);
 
     /// <summary>The agent's Stop account in force and what its hooks say still runs (<see cref="Backlog.BacklogSlotRule"/>).</summary>
     internal (StopAccount? Stop, int Subtasks, int Subagents) RestAccount
@@ -1432,8 +1432,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (_programStatus.Count == 0) return null;
         foreach (var v in _programStatus.Snapshot)
             if (v.Record is { State: ProgramStatusProtocol.Done, Source: ProgramStatusProtocol.SourceOsc7501 } r
-                && string.IsNullOrEmpty(r.Id) && v.EffectiveApp == AgyApp)
-                return new StopAccount(WakeUps: 0, Asked: Posts.TextQuestion.Find(r.Msg) is null ? null : true, r.UpdatedAt);
+                && string.IsNullOrEmpty(r.Id) && v.EffectiveApp == AgyApp
+                // Reported to be at work since, by whatever means.
+                && !(_reported is { } later && later.State != ActivityClassifier.Idle && later.At > r.UpdatedAt))
+                return new StopAccount(WakeUps: 0, Asked: Posts.TextQuestion.Find(r.Msg) is null ? null : true, r.UpdatedAt, NeverSaysAsked: true);
         return null;
     }
 

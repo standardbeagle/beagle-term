@@ -137,8 +137,9 @@ the source's agent (`--agent`, default claude; `--model`, `--effort`), or with t
 `source set` (`backlog_source_update`) changes these for later imports: `--rule` replaces all rules, `--no-rules` removes them,
 `--model default` goes back to the CLI's own. The user can let agy run without permission questions for a source, in the window
 only; it then always works in a worktree of its own, and asks as ever where none can be made (`permissions` on the item says
-which). You can only take that back (`--ask-permissions`). In the list an imported item carries `source` (kind, ref, url)
-and, once it starts, `lease`. Pause, priority and removal work on imported items as on any other.
+which). You can only take that back (`--ask-permissions`), for what it imported already too; until then only the user changes
+which tasks the source gives to agy (`window-only`). In the list an imported item carries `source` (kind, ref, url) and, once
+it starts, `lease`. Pause, priority and removal work on imported items as on any other.
 Removing a queued import keeps it from coming back; a task closed or taken in the tracker leaves
 the queue at the next pull.
 

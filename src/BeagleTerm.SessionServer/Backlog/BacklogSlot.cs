@@ -22,11 +22,12 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// uses the host, or that cannot be told.</param>
 /// <param name="WaitsFor">What its background job is, in the agent's words, or null.</param>
 /// <param name="Unmeasured">This host never says what processes use (macOS).</param>
+/// <param name="NeverSaysAsked">Its account can't say whether it asked something (agy's), as opposed to one that left it out.</param>
 internal sealed record BacklogAgentFacts(string? Activity, bool InBackground = false, bool OwnWord = false,
     bool TurnEnded = false, int? WakeUps = null, bool? Asked = null, int Subtasks = 0, int Children = 0,
     bool OpenQuestion = false, bool AutoContinue = false, DateTime? IdleSince = null,
     bool Behind = false, bool Helpers = false, DateTime? QuietSince = null, string? WaitsFor = null,
-    bool Unmeasured = false);
+    bool Unmeasured = false, bool NeverSaysAsked = false);
 
 /// <summary>What a running item's agent is doing, as far as its slot goes.</summary>
 internal enum BacklogSlotKind
@@ -74,7 +75,7 @@ internal static class BacklogSlotRule
     /// It says that its turn is over and that nothing goes on, and not whether it asked something: all that agy ever says. It
     /// gets the time a question gets.
     /// </summary>
-    internal static bool EndedUntold(BacklogAgentFacts f) => f is { OwnWord: true, TurnEnded: true, WakeUps: 0, Asked: null };
+    internal static bool EndedUntold(BacklogAgentFacts f) => f is { OwnWord: true, TurnEnded: true, WakeUps: 0, Asked: null, NeverSaysAsked: true };
 
     /// <summary>
     /// How long an agent that waits like this keeps its slot, or null for one that keeps it: a slot counts work that uses this

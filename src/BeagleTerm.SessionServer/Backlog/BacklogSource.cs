@@ -48,6 +48,11 @@ internal sealed record SourceStart(string? Agent = null, string? Model = null, s
     internal const int MaxRules = 20;
     internal const int MaxTagChars = 64;
 
+    /// <summary>Whether every task goes to the same agent as by <paramref name="other"/>, whatever the model.</summary>
+    public bool StartsTheSameAgentsAs(SourceStart other) =>
+        (Agent ?? BacklogAgents.Claude) == (other.Agent ?? BacklogAgents.Claude)
+        && (Rules ?? []).Select(r => (r.Tag, r.Agent)).SequenceEqual((other.Rules ?? []).Select(r => (r.Tag, r.Agent)));
+
     /// <summary>Why it can't be kept like this, or null.</summary>
     public (string Reason, string Message)? Problem()
     {

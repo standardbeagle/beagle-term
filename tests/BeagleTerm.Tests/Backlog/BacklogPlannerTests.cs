@@ -131,6 +131,28 @@ public sealed class BacklogPlannerTests : IDisposable
     }
 
     [Fact]
+    public async Task What_the_user_asked_for_is_written_by_the_usual_planner_when_the_spare_one_cannot_work_here()
+    {
+        var (usual, spare) = (new Writer(r => new(Plan("src/" + r.Item.Id))), new Writer(_ => new(null, "too old", Begun: false)));
+        var s = NewService(usual);
+        s.SparePlanWriter = spare;
+        s.AskAccountShort = _ => Task.FromResult(true);
+        s.AskSpareShort = _ => Task.FromResult(false);
+        var (asked, other) = (Add(s), Add(s));
+        s.AskForPlan(asked);
+
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([asked], spare.Asked);
+        Assert.Equal([asked], usual.Asked);
+        Assert.NotNull(s.Store.Get(asked)!.Plan);
+
+        // Nobody waits for this one: it is not worth the account that is short.
+        await s.PlanNextAsync(CancellationToken.None);
+        Assert.Equal([asked], usual.Asked);
+        Assert.Null(s.Store.Get(other)!.Plan);
+    }
+
+    [Fact]
     public async Task Entered_items_are_planned_one_after_the_other_and_become_ready_when_they_fit()
     {
         var n = 0;

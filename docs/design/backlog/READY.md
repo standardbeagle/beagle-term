@@ -136,7 +136,8 @@ Claude planner: a host without one plans nothing with agy.
 - agy has no switch that keeps it to reading, so it is started in an empty folder of its own as an agent with one tool,
   `read_file`, whose permission rules name that folder and the copy of the code. Tried with 1.6.4 against a repository made to
   break out: it ran no command, wrote nothing, fetched nothing, and followed no link or `..` out. Hooks, MCP servers and
-  instructions of the project were not used. An older agy writes no plans, and neither does one on Windows, where this was not tried.
+  instructions of the project were not used, and what the user's own agy settings allow did not count: with every read allowed
+  there, it still read nothing outside. An older agy writes no plans, and neither does one on Windows, where this was not tried.
 - It can't search, so it gets the list of the files, and is told to read at most 25. Without that budget it read until its time was up.
 - A plan it wrote says so (`writtenBy`). The task and the files it reads go to Google, as with any agy session.
 

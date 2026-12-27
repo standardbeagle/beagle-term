@@ -207,9 +207,9 @@ internal sealed partial class BacklogService
     /// <summary>Has the next plan written, when one is due. False: none was, or as many as may be are being written.</summary>
     public async Task<bool> PlanNextAsync(CancellationToken ct)
     {
-        if (!PlansFirst || PlanWriter is not { } writer || IsFrozen || ServerEnds() || _store.SaveError is not null) return false;
+        if (!PlansFirst || PlanWriter is not { } usual || IsFrozen || ServerEnds() || _store.SaveError is not null) return false;
         await LookAtAccountAsync(ct).ConfigureAwait(false);
-        if (_spareWrites && SparePlanWriter is { } spare) writer = spare;
+        var writer = _spareWrites && SparePlanWriter is { } spare ? spare : usual;
         BacklogItem item;
         bool lookFirst;
         lock (_gate)
@@ -242,6 +242,10 @@ internal sealed partial class BacklogService
         try
         {
             (problem, use) = await WritePlanAsync(writer, item, b => begun = b, ct).ConfigureAwait(false);
+            // The spare one can't work here (too old, a folder it can't be held to). Whoever asked for the plan gets it from the usual
+            // one, short or not, as without a spare.
+            if (!begun && writer != usual && item.PlanAskedAt is not null)
+                (problem, use) = await WritePlanAsync(usual, item, b => begun = b, ct).ConfigureAwait(false);
             ended = true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

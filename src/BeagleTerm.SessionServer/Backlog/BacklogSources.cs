@@ -175,13 +175,17 @@ internal sealed class BacklogSources : IDisposable
     /// it again, the only way before this, dropped them and their plans.
     /// </summary>
     /// <param name="change">Given what they start now, what they are to start.</param>
-    public AddOutcome Update(string id, Func<SourceStart, SourceStart> change)
+    /// <param name="byUser">Only the user widens what runs without permission questions.</param>
+    public AddOutcome Update(string id, Func<SourceStart, SourceStart> change, bool byUser)
     {
         (string Reason, string Message)? wrong = null;
         var (outcome, source) = _service.ChangeSource(id, now =>
         {
-            var start = change(new SourceStart(now.Agent, now.Model, now.Effort, now.Rules, now.SkipPermissions));
+            var was = new SourceStart(now.Agent, now.Model, now.Effort, now.Rules, now.SkipPermissions);
+            var start = change(was);
             wrong = start.Problem();
+            if (wrong is null && !byUser && was.SkipPermissions && start.SkipPermissions && !start.StartsTheSameAgentsAs(was))
+                wrong = ("window-only", "The user lets agy run without permission questions here, so only they can change which tasks it gets, in the window; or have it ask again in the same change");
             return wrong is null ? With(now, start) : null;
         });
         if (wrong is { } why) return new(null, why.Reason, why.Message);

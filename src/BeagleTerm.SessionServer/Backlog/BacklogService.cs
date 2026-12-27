@@ -776,7 +776,7 @@ internal sealed partial class BacklogService : IDisposable
                 // be had it may still work in the checkout, and is asked.
                 bool MustBeApart() => PlansFirst && RepoIdentityResolver.Locate(checkout) is not null || Taken(checkout, next.Id);
                 var apart = MustBeApart();
-                if (Worktrees is { } worktrees && (apart || next.SkipPermissions))
+                if (Worktrees is { } worktrees && (apart || MaySkipPermissions(next)))
                 {
                     bool Record(BacklogWorktree planned)
                     {
@@ -820,7 +820,7 @@ internal sealed partial class BacklogService : IDisposable
                         {
                             ProcessId = SessionManagerInstance.NewProcessId(), DaemonInstanceId = InstanceId, StartedAt = Now,
                             RanIn = worktree?.Path ?? checkout,
-                            PermissionsSkipped = next.SkipPermissions ? worktree is not null : null,
+                            PermissionsSkipped = MaySkipPermissions(next) ? worktree is not null : null,
                         };
                         recorded = _store.Commit(put: [next]);
                     }
@@ -1603,6 +1603,8 @@ internal sealed partial class BacklogService : IDisposable
                     Plan = null, Overview = null, PlanRevision = item.PlanRevision + 1, PlanProblem = null, PlanLooks = null, PlanAnswers = null, StartAskedAt = null,
                     State = item.State == BacklogStates.Ready ? BacklogStates.Entered : item.State,
                 };
+            // The leave was given for the task as it was. An agent, which is asked itself, does not write what one that isn't asked does.
+            if (updated.Prompt != item.Prompt && !byUser) updated = updated with { SkipPermissions = false };
             if (updated != item) updated = updated with { Move = EditedIn(item) };
             if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
         }
@@ -1611,6 +1613,13 @@ internal sealed partial class BacklogService : IDisposable
         LookSoon();
         return (Outcome.Done, updated);
     }
+
+    /// <summary>
+    /// Whether the item may run without permission questions now: the leave is its source's, so one taken back there holds for what
+    /// was imported before too.
+    /// </summary>
+    internal bool MaySkipPermissions(BacklogItem item) =>
+        item.SkipPermissions && (item.SourceId is null || _store.Source(item.SourceId) is { SkipPermissions: true });
 
     private static BacklogMove? EditedIn(BacklogItem item) => item.Move is { } move ? move with { Edited = true } : null;
 
