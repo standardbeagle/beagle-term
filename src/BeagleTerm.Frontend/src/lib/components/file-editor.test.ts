@@ -25,18 +25,26 @@ vi.mock('svelte/reactivity', async () => {
   return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
 });
 
-const { request, unsubscribeTheme } = vi.hoisted(() => ({
+const { request, unsubscribeTheme, linkListeners } = vi.hoisted(() => ({
   request: vi.fn(),
+  linkListeners: new Set<(change: { status: string; reconnected: boolean }) => void>(),
   unsubscribeTheme: vi.fn()
 }));
 vi.mock('$lib/stores/rpc', () => ({ tryRequest: request }));
+vi.mock('$lib/stores/messages', async (original) => ({
+  ...await original<typeof import('$lib/stores/messages')>(),
+  onConnectionChange: (listener: (change: { status: string; reconnected: boolean }) => void) => {
+    linkListeners.add(listener);
+    return () => linkListeners.delete(listener);
+  }
+}));
 vi.mock('$lib/theme/theme.svelte', () => ({
   themeStore: { current: {}, onChange: () => unsubscribeTheme }
 }));
 vi.mock('$lib/theme/codemirror-theme', () => ({ editorThemeFor: () => [] }));
 
 type Reply = { ok: true; value: Record<string, unknown> & { content?: string; success?: boolean } }
-  | { ok: false; error: { message: string } };
+  | { ok: false; error: { message: string; code?: string; payload?: unknown } };
 
 function deferredReply() {
   let resolve!: (reply: Reply) => void;
@@ -218,10 +226,13 @@ describe('a save asked for while the editor is busy', () => {
     const again = deferredReply();
     request.mockResolvedValueOnce({ ok: true, value: { content: 'one', version: 'v1' } })
       .mockResolvedValueOnce({ ok: false, error: { message: 'gone' } })
-      .mockReturnValueOnce(again.promise);
+      .mockResolvedValueOnce({ ok: false, error: { message: 'gone' } })
+      .mockReturnValueOnce(again.promise)
+      .mockResolvedValueOnce({ ok: true, value: { content: 'theirs', version: 'v2' } });
     await render();
     edit('mine');
     ctrlS();
+    await settle();
     await settle();
     button('.retry-btn').click();
     flushSync();
@@ -339,14 +350,12 @@ describe('mounted FileEditor draft recovery', () => {
     ['success: false', { ok: false, error: { message: 'file:write failed' } } as Reply, 'file:write failed']
   ])('shows an error, keeps the draft and keeps Save enabled on %s', async (_label, outcome, shown) => {
     request.mockResolvedValueOnce({ ok: true, value: { content: 'disk' } })
-      .mockResolvedValueOnce(outcome);
+      .mockResolvedValueOnce(outcome)
+      .mockResolvedValue({ ok: true, value: { content: 'disk' } });
     await render();
     edit('unsaved');
-    button('.save-btn').click();
-    await tick();
-    flushSync();
-    await tick();
-    flushSync();
+    await click('.save-btn');
+    await settle();
 
     expect(target.querySelector('.error-message')?.textContent).toContain(shown);
     expect(view().state.doc.toString()).toBe('unsaved');
@@ -632,6 +641,277 @@ describe('FileEditor external-change protection (B04)', () => {
     expect(calls('file:write')).toHaveLength(0);
     expect(calls('file:read')).toHaveLength(2);
     expect(target.querySelector('.editor-conflict')?.getAttribute('data-reason')).toBe('modified');
+  });
+});
+
+describe('a save whose answer is lost', () => {
+  const lost: Reply = { ok: false, error: { code: 'disconnected', message: 'the connection dropped' } };
+  const mine = { ...DISK, content: 'mine', version: 'sha256:mine' };
+  const file = { filePath: DISK.resolvedPath };
+  const errorText = () => target.querySelector('.error-message')?.textContent;
+  const unsaved = () => target.querySelector('.modified-indicator') !== null;
+  const linkReturns = async () => {
+    for (const listener of linkListeners) listener({ status: 'connected', reconnected: true });
+    await settle();
+  };
+
+  /** The file is open and `mine` was sent; the host's answer to it is lost. The read after it is held. */
+  async function loseTheAnswer() {
+    const [write, check] = [deferredReply(), deferredReply()];
+    request.mockResolvedValueOnce(ok(DISK)).mockReturnValueOnce(write.promise).mockReturnValueOnce(check.promise);
+    await render(undefined, file);
+    edit('mine');
+    await click('.save-btn');
+    await reply(write, lost);
+    await settle();
+    return check;
+  }
+
+  it('is saved when the file has the text that was sent, and the next save builds on it', async () => {
+    const check = await loseTheAnswer();
+    expect(calls('file:read')[1]).toMatchObject({ path: DISK.resolvedPath });
+    expect(unsaved()).toBe(true);
+    await reply(check, ok(mine));
+    await settle();
+
+    expect(unsaved()).toBe(false);
+    expect(errorText()).toBeUndefined();
+    expect(onBufferChange).toHaveBeenLastCalledWith('mine', false);
+    expect(onIdentity).toHaveBeenLastCalledWith(expect.objectContaining({ baseVersion: 'sha256:mine' }));
+    expect(onSave).toHaveBeenCalledOnce();
+
+    request.mockResolvedValueOnce(ok({ success: true, version: 'sha256:v3' }));
+    edit('mine, more');
+    await click('.save-btn');
+    expect(calls('file:write')[1]).toMatchObject({ content: 'mine, more', expectedVersion: 'sha256:mine' });
+  });
+
+  it('compares the text, not its line endings', async () => {
+    const write = deferredReply();
+    request.mockResolvedValueOnce(ok({ ...DISK, content: 'a\r\nb', newline: 'crlf' })).mockReturnValueOnce(write.promise)
+      .mockResolvedValueOnce(ok({ ...DISK, content: 'a\r\nmine', newline: 'crlf', version: 'sha256:mine' }));
+    await render(undefined, file);
+    edit('a\nmine');
+    await click('.save-btn');
+    await reply(write, lost);
+    await settle();
+    expect(unsaved()).toBe(false);
+  });
+
+  it('what was typed since stays unsaved, and a Ctrl+S pressed meanwhile is written on top', async () => {
+    const check = await loseTheAnswer();
+    edit('mine, more');
+    runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 's', ctrlKey: true }), 'editor');
+    edit('mine, more, not saved');
+    expect(calls('file:write')).toHaveLength(1);
+    request.mockResolvedValueOnce(ok({ success: true, version: 'sha256:v3' }));
+    await reply(check, ok(mine));
+    await settle();
+
+    expect(calls('file:write')[1]).toMatchObject({ content: 'mine, more', expectedVersion: 'sha256:mine' });
+    expect(view().state.doc.toString()).toBe('mine, more, not saved');
+    expect(unsaved()).toBe(true);
+  });
+
+  it('is not saved when the file has another text: the next save still meets the conflict', async () => {
+    const check = await loseTheAnswer();
+    await reply(check, ok({ ...DISK, content: 'theirs', version: 'sha256:theirs' }));
+    await settle();
+    expect(errorText()).toBe('the connection dropped');
+    expect(unsaved()).toBe(true);
+
+    request.mockResolvedValueOnce(ok({ conflict: { reason: 'modified', currentVersion: 'sha256:theirs' } }));
+    await click('.save-btn');
+    expect(calls('file:write')[1]).toMatchObject({ content: 'mine', expectedVersion: 'sha256:v1' });
+    expect(target.querySelector('.editor-conflict')?.getAttribute('data-reason')).toBe('modified');
+  });
+
+  it('a file still as it was is read once more before the next save: the write may have arrived since', async () => {
+    const check = await loseTheAnswer();
+    await reply(check, ok(DISK));
+    await settle();
+    expect(errorText()).toBe('the connection dropped');
+
+    request.mockResolvedValueOnce(ok(mine));
+    await click('.save-btn');
+    expect(calls('file:write')).toHaveLength(1);
+    expect(unsaved()).toBe(false);
+  });
+
+  it('is checked when the link returns, if the file could not be read before', async () => {
+    const check = await loseTheAnswer();
+    await reply(check, lost);
+    await settle();
+    expect(errorText()).toBe('the connection dropped');
+
+    request.mockResolvedValueOnce(ok(mine));
+    await linkReturns();
+    expect(unsaved()).toBe(false);
+    expect(errorText()).toBeUndefined();
+
+    await linkReturns();
+    expect(calls('file:read')).toHaveLength(3);
+  });
+
+  it('nothing is written while the file still cannot be read', async () => {
+    const check = await loseTheAnswer();
+    await reply(check, lost);
+    await settle();
+    request.mockResolvedValueOnce({ ok: false, error: { message: 'still away' } });
+    await click('.save-btn');
+    expect(errorText()).toBe('still away');
+    expect(calls('file:write')).toHaveLength(1);
+  });
+
+  it('Retry, after more typing, does not ask about the text this editor wrote', async () => {
+    const check = await loseTheAnswer();
+    await reply(check, lost);
+    await settle();
+    edit('mine, more');
+    request.mockResolvedValueOnce({ ok: false, error: { message: 'still away' } });
+    await click('.retry-btn');
+    expect(errorText()).toBe('still away');
+    expect(calls('file:read')).toHaveLength(3);
+    request.mockResolvedValueOnce(ok(mine));
+    await click('.retry-btn');
+    expect(target.querySelector('.editor-conflict')).toBeNull();
+    expect(onIdentity).toHaveBeenLastCalledWith(expect.objectContaining({ baseVersion: 'sha256:mine' }));
+    expect(unsaved()).toBe(true);
+  });
+
+  const ctrlS = () => runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 's', ctrlKey: true }), 'editor');
+
+  it('a save said to have failed is not written later, when the link returns', async () => {
+    const check = await loseTheAnswer();
+    await reply(check, lost);
+    await settle();
+    edit('abandoned');
+    request.mockResolvedValueOnce(lost);
+    ctrlS();
+    await settle();
+    edit('mine');
+    request.mockResolvedValueOnce(ok(mine));
+    await linkReturns();
+    expect(calls('file:write')).toHaveLength(1);
+    expect(unsaved()).toBe(false);
+  });
+
+  it.each([['the link returned', linkReturns], ['Retry', () => click('.retry-btn')]])(
+    'a Ctrl+S while the file is read again after %s is a save of its own when nothing was written', async (_label, again) => {
+      const check = await loseTheAnswer();
+      await reply(check, lost);
+      await settle();
+      const second = deferredReply();
+      request.mockReturnValueOnce(second.promise).mockResolvedValueOnce(ok({ success: true, version: 'sha256:v2' }));
+      await again();
+      edit('mine, more');
+      ctrlS();
+      await reply(second, ok(DISK));
+      await settle();
+      expect(calls('file:write')[1]).toMatchObject({ content: 'mine, more', expectedVersion: 'sha256:v1' });
+      expect(unsaved()).toBe(false);
+    });
+
+  it('a first write that arrives before the second one is no conflict: the second goes on top', async () => {
+    const check = await loseTheAnswer();
+    await reply(check, ok(DISK));
+    await settle();
+    edit('mine, more');
+    request.mockResolvedValueOnce(ok(DISK))
+      .mockResolvedValueOnce(ok({ conflict: { reason: 'modified', currentVersion: 'sha256:mine' } }))
+      .mockResolvedValueOnce(ok(mine))
+      .mockResolvedValueOnce(ok({ success: true, version: 'sha256:v3' }));
+    await click('.save-btn');
+    await settle();
+    expect(target.querySelector('.editor-conflict')).toBeNull();
+    expect(calls('file:write')[2]).toMatchObject({ content: 'mine, more', expectedVersion: 'sha256:mine' });
+    expect(unsaved()).toBe(false);
+  });
+
+  it('the first of two saves without an answer is still known as this editor\'s own', async () => {
+    const check = await loseTheAnswer();
+    await reply(check, ok(DISK));
+    await settle();
+    edit('mine, more');
+    request.mockResolvedValueOnce(ok(DISK)).mockResolvedValueOnce(lost).mockResolvedValueOnce(ok(mine))
+      .mockResolvedValueOnce(ok({ success: true, version: 'sha256:v3' }));
+    await click('.save-btn');
+    await settle();
+    expect(calls('file:write')[2]).toMatchObject({ content: 'mine, more', expectedVersion: 'sha256:mine' });
+    expect(unsaved()).toBe(false);
+  });
+
+  it('is not looked for when it never left this window', async () => {
+    request.mockResolvedValueOnce(ok(DISK))
+      .mockResolvedValueOnce({ ok: false, error: { message: 'not sent', payload: { code: 'link-down' } } });
+    await render(undefined, file);
+    edit('mine');
+    await click('.save-btn');
+    expect(errorText()).toBe('not sent');
+    expect(calls('file:read')).toHaveLength(1);
+  });
+
+  describe('Save as', () => {
+    const copy = { ...mine, resolvedPath: '/home/u/b/copy.txt' };
+
+    async function loseTheCopy(check: Reply) {
+      request.mockResolvedValueOnce(ok(DISK)).mockResolvedValueOnce(lost).mockResolvedValueOnce(check);
+      await render(undefined, file);
+      edit('mine');
+      runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 'S', code: 'KeyS', keyCode: 83, ctrlKey: true, shiftKey: true }), 'editor');
+      await settle();
+      const input = target.querySelector<HTMLInputElement>('.save-as-input')!;
+      input.value = copy.resolvedPath;
+      input.dispatchEvent(new Event('input'));
+      await settle();
+      await click('.save-as-confirm');
+    }
+
+    const onTheCopy = () => {
+      expect(onIdentity).toHaveBeenLastCalledWith(expect.objectContaining({
+        resolvedPath: copy.resolvedPath, baseVersion: 'sha256:mine', savedAs: true
+      }));
+      expect(target.querySelector('.save-as-form')).toBeNull();
+      expect(unsaved()).toBe(false);
+    };
+
+    it('looks at the new path, and the editor moves there', async () => {
+      await loseTheCopy(ok(copy));
+      expect(calls('file:read')[1]).toMatchObject({ path: copy.resolvedPath });
+      onTheCopy();
+    });
+
+    it('stays on the old file when nothing is there', async () => {
+      await loseTheCopy(ok({ ...copy, content: '', isNew: true, version: 'absent' }));
+      expect(target.querySelector('.save-as-error')?.textContent).toBe('the connection dropped');
+      expect(target.querySelector('.file-path-full')?.textContent).toBe(DISK.resolvedPath);
+      expect(unsaved()).toBe(true);
+    });
+
+    it('cancelled, leaves the editor and its next save on the old file', async () => {
+      await loseTheCopy(lost);
+      await click('.save-as-cancel');
+      await linkReturns();
+      expect(calls('file:read')).toHaveLength(2);
+      request.mockResolvedValueOnce(ok({ success: true, version: 'sha256:v2' }));
+      await click('.save-btn');
+      expect(calls('file:write')[1]).toMatchObject({ path: DISK.resolvedPath, expectedVersion: 'sha256:v1' });
+    });
+
+    it('pressed again, does not refuse the file this editor wrote', async () => {
+      await loseTheCopy(lost);
+      request.mockResolvedValueOnce(ok(copy));
+      await click('.save-as-confirm');
+      expect(calls('file:write')).toHaveLength(1);
+      onTheCopy();
+    });
+  });
+
+  it('a draft kept over a reload is clean when the file has it, in the line endings of the file', async () => {
+    request.mockResolvedValueOnce(ok({ ...DISK, content: 'a\r\nmine', newline: 'crlf', version: 'sha256:mine' }));
+    await render('a\nmine', { ...file, identity: { resolvedPath: DISK.resolvedPath, baseVersion: 'sha256:v1', textEncoding: 'utf-8', newline: 'crlf' } });
+    expect(target.querySelector('.editor-conflict')).toBeNull();
+    expect(unsaved()).toBe(false);
   });
 });
 

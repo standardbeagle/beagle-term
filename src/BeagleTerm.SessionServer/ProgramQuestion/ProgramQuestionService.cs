@@ -299,6 +299,8 @@ internal sealed class ProgramQuestionService : IDisposable
                     return old with
                     {
                         Title = title, Body = body, Thread = thread, Round = round,
+                        // Another version, so a clear of the one before leaves it (PostStore.IsVersion).
+                        PostedAt = same ? old.PostedAt : _posts.Store.UtcNow,
                         ReadAt = same || _posts.Store.Snoozed(old) ? old.ReadAt : null, ClearedAt = same ? old.ClearedAt : null,
                     };
                 }) ?? throw new PqException(new PqError(PqError.Unavailable, "The round closed while it was being updated"));

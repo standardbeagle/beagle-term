@@ -5,6 +5,7 @@
  * OverlayStack and its children read overlay state from context instead of props.
  */
 
+import { ChatAttachments } from './chat-attachments.svelte';
 import { telemetryStore } from './telemetry.svelte';
 import { userOpened } from './user-open';
 import { getContext, setContext, tick } from 'svelte';
@@ -86,7 +87,7 @@ export interface PtyRequestEvent {
 
 /** Null session used when no desktop is active (brief initialization window). */
 const nullAiChatSession: AiChatSession = {
-  active: false, backgrounded: false, status: '', lastResponse: '',
+  active: false, backgrounded: false, status: '', lastResponse: '', attachments: new ChatAttachments(),
   init: null, isForeground: false,
   messages: [], sessionId: null, correlationId: '', inputValue: '',
   isConnected: false, isProcessing: false, backgroundWork: 0, initialPromptSent: false, pendingStart: null, replacedAttempts: new Set(), resumeRefused: false, startingCli: null, daemonRestarted: null,

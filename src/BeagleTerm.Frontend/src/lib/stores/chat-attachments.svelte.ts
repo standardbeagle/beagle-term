@@ -1,0 +1,203 @@
+/**
+ * The files attached to a chat's next message (docs/design/file-transfer.md; the states are
+ * tests/Statewalk/models/window/chat-attachment.kdl). Each goes to the host the chat's agent runs on, one after the other, and
+ * the message is sent only when all of them are complete.
+ *
+ * On the chat's session, not the component: a desktop switch or a move to another pane shows the same list, and an upload goes on.
+ */
+import { flushSync } from 'svelte';
+import { tryRequest as rpcTryRequest } from '$lib/stores/rpc';
+import { attachToHost, giveUpUpload, TransferError, type AttachedFile, type TryRequest } from '$lib/utils/host-file-transfer';
+import { formatBytes } from '$lib/utils/format-bytes';
+
+export interface ChatAttachment {
+  readonly id: string;
+  readonly name: string;
+  readonly size: number;
+  /** `reconnecting`: the host does not answer, and the upload goes on when it does. */
+  state: 'waiting' | 'sending' | 'reconnecting' | 'complete' | 'failed';
+  sent: number;
+  error: string | null;
+  /** Where it is on the agent's host, once complete. */
+  file: AttachedFile | null;
+}
+
+interface Source {
+  file: File;
+  upload: { uploadId: string | null };
+  stop: AbortController | null;
+}
+
+export class ChatAttachments {
+  items: ChatAttachment[] = $state([]);
+  /** Files that lay on the clipboard beside a pasted text: offered, not taken. */
+  offered: File[] = $state.raw([]);
+  /** Why something was not taken, or why the message waits. */
+  note: string | null = $state(null);
+  /** The session manager of the chat's agent; null is this computer's. Set by the chat; another one after a reconnect. */
+  sessionManagerId: string | null = null;
+  /** The chat closes only to open again on the same agent (`restartChat`): `clear` leaves the files. */
+  kept = false;
+
+  /** The page's own files, by item id. Not reactive: nothing draws them. */
+  #sources = new Map<string, Source>();
+  #sending = false;
+  #tryRequest: TryRequest;
+
+  constructor(tryRequest: TryRequest = rpcTryRequest) {
+    this.#tryRequest = tryRequest;
+  }
+
+  /** Why the message cannot go yet, or null. */
+  get blocked(): string | null {
+    const failed = this.items.filter((i) => i.state === 'failed').length;
+    if (failed) return failed === 1 ? 'A file was not sent. Retry or remove it first.' : `${failed} files were not sent. Retry or remove them first.`;
+    const going = this.items.filter((i) => i.state !== 'complete').length;
+    if (going) return going === 1 ? 'Waiting for a file to arrive.' : `Waiting for ${going} files to arrive.`;
+    return null;
+  }
+
+  add(files: readonly File[], folders = 0): void {
+    this.note = folders ? 'Folders cannot be attached. Drop a folder on a file listing to copy it.' : null;
+    for (const file of files) {
+      const id = crypto.randomUUID();
+      this.#sources.set(id, { file, upload: { uploadId: null }, stop: null });
+      this.items.push({ id, name: file.name || 'file', size: file.size, state: 'waiting', sent: 0, error: null, file: null });
+    }
+    void this.#sendAll();
+  }
+
+  offer(files: readonly File[]): void {
+    this.offered = [...files];
+  }
+
+  takeOffer(): void {
+    const files = this.offered;
+    this.offered = [];
+    this.add(files);
+  }
+
+  /** Cancels a file on its way, or takes a complete one off the message and off the host. */
+  remove(id: string): void {
+    this.items = this.items.filter((i) => i.id !== id);
+    this.note = null;
+    this.#drop(id);
+  }
+
+  retry(id: string): void {
+    const item = this.items.find((i) => i.id === id);
+    if (item?.state !== 'failed') return;
+    item.state = 'waiting';
+    item.error = null;
+    this.note = null;
+    void this.#sendAll();
+  }
+
+  /** The files for the message that is sent now, which are then the message's; null while one of them is not complete. */
+  take(): AttachedFile[] | null {
+    if (this.blocked) return null;
+    const files = this.items.flatMap((i) => (i.file ? [{ ...i.file, name: i.name }] : []));
+    this.items = [];
+    this.offered = [];
+    this.note = null;
+    this.#sources.clear();
+    return files;
+  }
+
+  /** The chat was closed: what was not sent is given up. */
+  clear(): void {
+    if (this.kept) return;
+    const ids = [...this.#sources.keys()];
+    this.items = [];
+    this.offered = [];
+    this.note = null;
+    for (const id of ids) this.#drop(id);
+  }
+
+  #route(): Record<string, unknown> {
+    return this.sessionManagerId ? { sessionManagerId: this.sessionManagerId } : {};
+  }
+
+  #drop(id: string): void {
+    const source = this.#sources.get(id);
+    this.#sources.delete(id);
+    if (!source) return;
+    // A running upload gives itself up when it is stopped.
+    if (source.stop) source.stop.abort();
+    else if (source.upload.uploadId) giveUpUpload(source.upload.uploadId, this.#route(), this.#tryRequest);
+  }
+
+  async #sendAll(): Promise<void> {
+    if (this.#sending) return;
+    this.#sending = true;
+    try {
+      for (let next = this.#next(); next; next = this.#next()) await this.#send(next);
+    } finally {
+      this.#sending = false;
+    }
+  }
+
+  #next(): ChatAttachment | undefined {
+    return this.items.find((i) => i.state === 'waiting');
+  }
+
+  async #send(item: ChatAttachment): Promise<void> {
+    const source = this.#sources.get(item.id);
+    if (!source) return;
+    const stop = (source.stop = new AbortController());
+    // Removed meanwhile: nothing here is shown any more.
+    const change = (apply: () => void) => {
+      if (this.#sources.get(item.id) !== source) return;
+      apply();
+      flushSync();
+    };
+    item.state = 'sending';
+    try {
+      const file = await attachToHost(source.file, item.name, () => this.#route(), this.#tryRequest, {
+        signal: stop.signal,
+        resume: source.upload,
+        onProgress: (sent) => change(() => { item.sent = sent; }),
+        onWaiting: (waiting) => change(() => { item.state = waiting ? 'reconnecting' : 'sending'; })
+      });
+      source.stop = null;
+      if (this.#sources.get(item.id) !== source) {
+        // Removed as the last answer came in.
+        if (source.upload.uploadId) giveUpUpload(source.upload.uploadId, this.#route(), this.#tryRequest);
+        return;
+      }
+      change(() => {
+        item.file = file;
+        item.sent = item.size;
+        item.state = 'complete';
+        if (!this.blocked) this.note = null;
+      });
+    } catch (err) {
+      source.stop = null;
+      change(() => {
+        item.state = 'failed';
+        item.error = failureText(err);
+      });
+    }
+  }
+}
+
+function failureText(err: unknown): string {
+  if (err instanceof TransferError && err.code === 'too-large') {
+    return 'BeagleTerm on that computer is older and takes files up to 50 MB. Update it to send larger ones.';
+  }
+  return err instanceof Error && err.message ? err.message : 'It could not be sent.';
+}
+
+/** A file's own name for a line of a message: one line, without what would end the quotes around it. */
+function quotedName(name: string): string {
+  const plain = name.replace(/[\p{C}\p{Zl}\p{Zp}"]/gu, ' ').trim();
+  const signs = [...plain];   // whole characters: half of one is no text any more
+  return `"${signs.length > 120 ? `${signs.slice(0, 119).join('')}…` : plain}"`;
+}
+
+/** The message as the agent gets it: what the user wrote, then where each attached file is on the agent's host. */
+export function messageWithFiles(text: string, files: readonly AttachedFile[]): string {
+  if (!files.length) return text;
+  const list = ['Attached files:', ...files.map((f) => `- ${f.path} (${quotedName(f.name)}, ${formatBytes(f.bytes)})`)].join('\n');
+  return text ? `${text}\n\n${list}` : list;
+}

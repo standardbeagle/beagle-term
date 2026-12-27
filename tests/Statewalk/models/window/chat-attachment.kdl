@@ -1,0 +1,134 @@
+// One file on a chat's next message, from the drop until the message goes (chat-attachments.svelte.ts, attachToHost;
+// docs/design/file-transfer.md). The host can stop answering, answer again, or have no room, and the user can press Send, take the file off
+// or close the chat at any point.
+//
+// Safety: a message that names a file names one that is whole on the agent's host, and it stays there
+// (`a-sent-file-is-whole-on-the-host`); a file that was taken off leaves nothing on the host (`nothing-is-left-behind`).
+// Each protection has a variant without it, and statewalk check finds the break in each:
+//   variant `unprotected`  Send does not wait for the file
+//   variant `takenback`    closing the chat also gives up the files of the message that went
+//   variant `leftover`     taking a file off only takes it off the screen
+//
+// Driven against the window's own code by the window driver; the host is played, and file-upload drives the real one. No component is
+// driven: that a drop, a paste and the button reach this list, and that Send asks it, is tested in
+// AiChat.attachments.mounted.test.ts.
+//
+// Not modelled: several files (one after the other, each its own; the message waits for all); a session server that was replaced
+// and has forgotten the upload; a host that is out of reach when a file is taken off, which clears it away itself (file-upload).
+model "chat-attachment"
+fixture "one-file-on-a-message"
+
+actor "daemon" role="daemon"
+
+machine "File" {
+    state "None" initial=#true terminal=#true observe="no file on the message"
+    state "Sending" observe="it is on its way"
+    state "Reconnecting" observe="the host does not answer, and it is tried again"
+    state "Complete" terminal=#true observe="it can go with the message"
+    state "Failed" terminal=#true observe="it says why, and offers Retry"
+    instance "file"
+
+    action "attach" environment=#true description="the user drops, pastes or chooses a file" {
+        move from="None" to="Sending"
+        roles "daemon"
+        requires "message is Draft" bound=#true
+        effect instance="copy" from="None" to="Part"
+    }
+    action "arrives" environment=#true description="the host has every byte, and says where the file is" {
+        move from="Sending" to="Complete"
+        roles "daemon"
+        effect instance="copy" from="Part" to="Whole"
+    }
+    action "hostSilent" environment=#true description="the host does not answer" {
+        move from="Sending" to="Reconnecting"
+        roles "daemon"
+    }
+    action "hostBack" environment=#true description="it answers again, says how far the upload is, and it goes on" {
+        move from="Reconnecting" to="Sending"
+        roles "daemon"
+    }
+    action "staysSilent" environment=#true description="it does not answer for two minutes" {
+        move from="Reconnecting" to="Failed"
+        roles "daemon"
+    }
+    action "noRoom" environment=#true description="the host has no room, and gave the upload up" {
+        move from="Sending" to="Failed"
+        roles "daemon"
+        effect instance="copy" from="Part" to="None"
+    }
+    action "retry" environment=#true description="Retry: goes on with the upload that is there, or starts another" {
+        move from="Failed" to="Sending"
+        roles "daemon"
+        effect instance="copy" from="None" to="Part"
+    }
+    action "remove" environment=#true description="the user takes it off the message" {
+        move from="Sending" to="None"
+        move from="Reconnecting" to="None"
+        move from="Complete" to="None"
+        move from="Failed" to="None"
+        roles "daemon"
+        effect instance="copy" from="Part" to="None"
+        effect instance="copy" from="Whole" to="None"
+    }
+}
+
+machine "Copy" {
+    state "None" initial=#true terminal=#true observe="nothing on the host"
+    state "Part" terminal=#true observe="an unfinished upload"
+    state "Whole" terminal=#true observe="the file, not sent to the agent yet"
+    state "Given" terminal=#true observe="the file, and the agent was told of it"
+    instance "copy"
+}
+
+machine "Message" {
+    state "Draft" initial=#true terminal=#true observe="it is in the composer"
+    state "SentWithFile" terminal=#true observe="it went to the agent, with the path of the file"
+    state "Closed" terminal=#true observe="the chat was closed and the message never went"
+    state "ClosedAfter" terminal=#true observe="the chat was closed after the message went"
+    instance "message"
+
+    action "sendTooEarly" environment=#true description="Send while the file is not complete: nothing goes" {
+        move from="Draft" to="Draft"
+        roles "daemon"
+        requires "file in (Sending, Reconnecting, Failed)" bound=#true
+    }
+    action "send" environment=#true description="Send" {
+        move from="Draft" to="SentWithFile"
+        roles "daemon"
+        requires "file is Complete" bound=#true
+        effect instance="file" from="Complete" to="None"
+        effect instance="copy" from="Whole" to="Given"
+    }
+    action "close" environment=#true description="the chat is closed: what was not sent is given up" {
+        move from="Draft" to="Closed"
+        roles "daemon"
+        effect instance="file" from="Sending" to="None"
+        effect instance="file" from="Reconnecting" to="None"
+        effect instance="file" from="Complete" to="None"
+        effect instance="file" from="Failed" to="None"
+        effect instance="copy" from="Part" to="None"
+        effect instance="copy" from="Whole" to="None"
+    }
+    action "closeAfter" environment=#true description="the chat is closed after the message went" {
+        move from="SentWithFile" to="ClosedAfter"
+        roles "daemon"
+    }
+}
+
+invariant "a-sent-file-is-whole-on-the-host" "message in (SentWithFile, ClosedAfter) => copy is Given"
+invariant "nothing-is-left-behind" "file is None => copy in (None, Given)"
+
+variant "unprotected" expect="a-sent-file-is-whole-on-the-host" description="Send does not wait for the file" {
+    change "Message.sendTooEarly" "move" from="Draft" to="SentWithFile"
+}
+
+variant "takenback" expect="a-sent-file-is-whole-on-the-host" description="closing the chat gives up every file it ever had" {
+    add "Message.closeAfter" {
+        effect instance="copy" from="Given" to="None"
+    }
+}
+
+variant "leftover" expect="nothing-is-left-behind" description="a file is only taken off the screen" {
+    remove "File.remove" "effect" instance="copy" from="Part"
+    remove "File.remove" "effect" instance="copy" from="Whole"
+}

@@ -569,6 +569,7 @@ internal static class DispatchOrdering
         Add(Unordered, BeagleTerm.Capabilities.PasteFileMethods.Begin);
         Add((r, _) => Scoped("paste-file", r.GetStringParam("uploadId")),
             BeagleTerm.Capabilities.PasteFileMethods.Append,
+            BeagleTerm.Capabilities.PasteFileMethods.Status,
             BeagleTerm.Capabilities.PasteFileMethods.End,
             BeagleTerm.Capabilities.PasteFileMethods.Abort);
 

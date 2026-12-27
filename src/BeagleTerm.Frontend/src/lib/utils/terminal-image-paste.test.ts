@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pastedFiles, type ClipboardLike } from './terminal-image-paste';
+import { filesBesideText, pastedFiles, type ClipboardLike } from './terminal-image-paste';
 
 function clipboard(text: string, items: { kind: string; type: string; file?: File | null }[]): ClipboardLike {
   return {
@@ -31,5 +31,13 @@ describe('pastedFiles', () => {
     expect(pastedFiles(clipboard('', [{ kind: 'string', type: 'image/png' }]))).toEqual([]);
     expect(pastedFiles(clipboard('', []))).toEqual([]);
     expect(pastedFiles(null)).toEqual([]);
+  });
+});
+
+describe('filesBesideText', () => {
+  it('names the files a paste of text leaves behind, and none when the paste takes them', () => {
+    expect(filesBesideText(clipboard('words', [{ kind: 'file', type: 'image/png', file: png }]))).toEqual([png]);
+    expect(filesBesideText(clipboard('', [{ kind: 'file', type: 'image/png', file: png }]))).toEqual([]);
+    expect(filesBesideText(clipboard('words', []))).toEqual([]);
   });
 });
