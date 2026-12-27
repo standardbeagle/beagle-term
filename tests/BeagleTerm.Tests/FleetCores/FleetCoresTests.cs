@@ -126,11 +126,22 @@ public class FleetCoresTests
     [Fact]
     public void Script_UnderABooking_HoldsMsBuildXunitAndTheProcessorCountToIt()
     {
-        Assert.Equal("args=-m:6 xunit=xUnit.MaxParallelThreads=6 pc=6",
+        Assert.Equal("args=-m:6 xunit=xUnit.MaxParallelThreads=8 pc=6",
             PwshFleetCores(new Dictionary<string, string?> { ["FLEET_RUN_CORES"] = "6", ["DOTNET_PROCESSOR_COUNT"] = "12" }));
         // Lowered, never raised.
-        Assert.Equal("args=-m:6 xunit=xUnit.MaxParallelThreads=6 pc=4",
+        Assert.Equal("args=-m:6 xunit=xUnit.MaxParallelThreads=8 pc=4",
             PwshFleetCores(new Dictionary<string, string?> { ["FLEET_RUN_CORES"] = "6", ["DOTNET_PROCESSOR_COUNT"] = "4" }));
+    }
+
+    [Theory]
+    [InlineData("1", "2")]
+    [InlineData("4", "8")]
+    [InlineData("8", "8")]
+    [InlineData("12", "12")] // never fewer than the booking
+    public void Script_RunsTwoTestsPerBookedCore_UpToEight(string cores, string threads)
+    {
+        Assert.StartsWith($"args=-m:{cores} xunit=xUnit.MaxParallelThreads={threads} ",
+            PwshFleetCores(new Dictionary<string, string?> { ["FLEET_RUN_CORES"] = cores }));
     }
 
     [Fact]

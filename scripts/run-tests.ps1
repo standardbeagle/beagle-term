@@ -244,12 +244,12 @@ if ($Runner -eq 'dotnet') {
     }
 
     # The booking, when a fleet runner gave one (scripts/fleet-cores.ps1): -m:N holds the build's MSBuild
-    # nodes to it, xUnit runs at most N tests at once, and every .NET process below sees N processors.
+    # nodes to it, xUnit runs two tests per core (up to 8), and every .NET process below sees N processors.
     # Nothing when unset: a developer's machine runs exactly as before.
     . (Join-Path $PSScriptRoot 'fleet-cores.ps1')
 
     # Parallelism: xunit.runner.json pins maxParallelThreads (0.5x) for everyone. A fleet booking replaces
-    # it with the booked count; BEAGLE_TEST_THREADS (same forms: "6", "0.75x") is the measurement override
+    # it with a count of its own; BEAGLE_TEST_THREADS (same forms: "6", "0.75x") is the measurement override
     # and wins over both, through runsettings.
     $runSettings = @(Get-FleetXunitSettings)
     if ($env:BEAGLE_TEST_THREADS) { $runSettings = @("xUnit.MaxParallelThreads=$($env:BEAGLE_TEST_THREADS)") }
