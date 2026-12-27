@@ -155,7 +155,7 @@ describe('mobile file transfer', () => {
       const { files, type, begun } = host((method, name) => method === 'files:uploadBegin' && name === 'b.txt' && full ? new TransferError('The disk is full.', 'disk-full') : null);
       expect(await files.attach(named('a.txt', 'b.txt', 'c.txt'))).toBe(false);
       expect(type).not.toHaveBeenCalled();
-      expect(files.status).toMatchObject({ kind: 'error', text: 'b.txt was not sent. The disk is full. Already on the computer:', paths: ['/up/a.txt'] });
+      expect(files.status).toMatchObject({ kind: 'error', text: 'b.txt and 1 more were not sent. The disk is full. Already on the computer:', paths: ['/up/a.txt'] });
 
       full = false;
       files.status!.retry!();
@@ -173,7 +173,7 @@ describe('mobile file transfer', () => {
       expect(files.status?.text).toBe('Waiting for the connection to send a.txt…');
       await vi.advanceTimersByTimeAsync(10 * 60_000);
       expect(await first).toBe(false);
-      expect(files.status).toMatchObject({ kind: 'error', text: 'The connection was lost. Retry goes on where it stopped.' });
+      expect(files.status).toMatchObject({ kind: 'error', text: 'a.txt was not sent. The connection was lost. Retry goes on where it stopped.' });
 
       files.status!.retry!();
       await vi.advanceTimersByTimeAsync(10 * 60_000);

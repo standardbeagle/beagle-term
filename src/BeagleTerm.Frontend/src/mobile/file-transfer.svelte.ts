@@ -66,6 +66,10 @@ interface Sending {
   sent: AttachedFile[];
   /** The current file's upload on the host: a retry goes on with it. */
   upload: { uploadId: string | null };
+  /** How much of the current file is there, as the status line says it, or ''. */
+  share: string;
+  /** The host does not answer at the moment. */
+  waiting: boolean;
   /** Whether their paths are typed at the prompt once all are there. */
   type: boolean;
   stop: AbortController;
@@ -136,18 +140,26 @@ export function createFileTransfer(
     return false;
   };
 
-  /** Sends files. Chosen while others are on their way, they join them; a send that stopped is given up for the new one. */
+  /**
+   * Sends files. Chosen while others are on their way, they join them, but never a send that is being cancelled. After a send that
+   * stopped they take the place of what it did not send, and what it did send is typed or shown with them.
+   */
   function send(files: readonly File[], type: boolean): Promise<boolean> {
-    if (sending?.running) {
+    if (sending?.running && !sending.stop.signal.aborted) {
       sending.left.push(...files);
+      tell(sending);
       return sending.running;
     }
+    const sent = sending && !sending.running ? [...sending.sent] : [];
     forgetStopped();
-    return start((sending = { left: [...files], sent: [], upload: { uploadId: null }, type, stop: new AbortController(), running: null }));
+    sending = { left: [...files], sent, upload: { uploadId: null }, share: '', waiting: false, type, stop: new AbortController(), running: null };
+    return start(sending);
   }
 
   function start(job: Sending): Promise<boolean> {
     job.stop = new AbortController();
+    job.share = '';
+    job.waiting = false;
     return (job.running = run(job));
   }
 
@@ -158,29 +170,46 @@ export function createFileTransfer(
     sending = null;
   }
 
+  /** Says how a send is doing. A save that is started meanwhile has the status line until it ends. */
+  function tell(job: Sending): void {
+    if (getting || sending !== job) return;
+    // The host's answer to what is on its way can take a while.
+    if (job.stop.signal.aborted) return set({ kind: 'busy', text: 'Cancelling…' });
+    const all = job.sent.length + job.left.length;
+    const name = all > 1 ? `${job.left[0].name} (${job.sent.length + 1} of ${all})` : job.left[0].name;
+    set({
+      kind: 'busy',
+      text: job.waiting ? `Waiting for the connection to send ${name}…` : `Sending ${name}…${job.share}`,
+      cancel: () => {
+        job.stop.abort();
+        tell(job);
+      }
+    });
+  }
+
   async function run(job: Sending): Promise<boolean> {
-    // A save that is started meanwhile has the status line until it ends.
-    const busy = (text: string) => { if (!getting) set({ kind: 'busy', text, cancel: () => job.stop.abort() }); };
-    const current = () => {
-      const all = job.sent.length + job.left.length;
-      return all > 1 ? `${job.left[0].name} (${job.sent.length + 1} of ${all})` : job.left[0].name;
-    };
     running++;
     try {
       while (job.left.length) {
         const file = job.left[0];
-        busy(`Sending ${current()}…`);
+        tell(job);
         const attached = await attachToHost(file, file.name, route, tryRequest, {
           signal: job.stop.signal,
           resume: job.upload,
           onProgress: (sent, total) => {
-            if (total > 512 * 1024) busy(`Sending ${current()}… ${Math.floor((sent / total) * 100)}%`);
+            if (total <= 512 * 1024) return;
+            job.share = ` ${Math.floor((sent / total) * 100)}%`;
+            tell(job);
           },
-          onWaiting: (waiting) => busy(waiting ? `Waiting for the connection to send ${current()}…` : `Sending ${current()}…`)
+          onWaiting: (waiting) => {
+            job.waiting = waiting;
+            tell(job);
+          }
         });
         job.sent.push(attached);
         job.left.shift();
         job.upload = { uploadId: null };
+        job.share = '';
       }
     } catch (err) {
       stopped(job, err);
@@ -198,6 +227,8 @@ export function createFileTransfer(
   /** Cancelled or failed: says so, and what is on the computer already. */
   function stopped(job: Sending, err: unknown): void {
     job.running = null;
+    // Cancelled, and other files were chosen since: the line is theirs.
+    if (sending !== job) return;
     const there = job.sent.length
       ? { paths: job.sent.map((a) => a.path), ...(job.type ? { typePaths: () => { forgetStopped(); void typePaths(job.sent); } } : {}) }
       : {};
@@ -209,13 +240,13 @@ export function createFileTransfer(
       return;
     }
     const failed = job.left[0].name;
-    const several = job.sent.length + job.left.length > 1;
+    const notSent = job.left.length > 1 ? `${failed} and ${job.left.length - 1} more were not sent.` : `${failed} was not sent.`;
     // The browser can't read this one any more: only the others can still be sent.
     if (code === 'changed') job.left.shift();
     if (!job.left.length) sending = null;
     set({
       kind: 'error',
-      text: `${several ? `${failed} was not sent. ` : ''}${transferRefusalText(err)}${already}`,
+      text: `${notSent} ${transferRefusalText(err)}${already}`,
       ...there,
       ...(job.left.length ? { retry: () => { if (sending === job && !job.running) void start(job); } } : {})
     });
