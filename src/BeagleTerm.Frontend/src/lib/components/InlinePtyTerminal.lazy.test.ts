@@ -97,6 +97,7 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
       this.written.push(typeof data === 'string' ? data : new TextDecoder().decode(data));
       callback?.();
     }
+    paste(text: string) { this.written.push(`paste:${text}`); }
     writeln(text: string) { this.written.push(`${text}\n`); }
     /** What the user types, to the block. */
     type: (data: string) => void = () => {};
@@ -164,6 +165,7 @@ vi.mock('../terminal/xterm', async () => {
 import InlinePtyTerminal from './InlinePtyTerminal.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
+import { terminalFiles } from '$lib/stores/terminal-files.svelte';
 import { unreadTyping } from '$lib/stores/unread-typing.svelte';
 import type { ExecutionRenderState } from '$lib/types';
 
@@ -1036,5 +1038,49 @@ describe('an inline terminal whose first fit had to estimate the cell size', () 
     term.render();
     expect(sent('process:resize')).toHaveLength(1);
     expect(term.renderListeners.size).toBe(0);
+  });
+});
+
+describe('files for a terminal that is attached again', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      { x: 0, y: 0, top: 0, left: 0, right: 808, bottom: 300, width: 808, height: 300, toJSON: () => ({}) } as DOMRect);
+    FakeTerminal.screen = null;
+  });
+
+  it('are pasted once its screen is painted: only then does it know that its program takes pastes', async () => {
+    const shown = vi.spyOn(terminalFiles, 'shown');
+    FakeTerminal.screen = ['> ready'];
+    mountBlock({ executionId: 'exec-files', attachSessionId: 'proc-files' });
+    await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
+    await tick();
+    expect(shown).not.toHaveBeenCalled();
+
+    deliver('process:output', { processId: 'proc-files', data: btoa('> ready') });
+    await vi.waitFor(() => expect(shown).toHaveBeenCalledWith('proc-files', expect.any(Function)));
+    shown.mock.calls[0][1]('/h/a ');
+    expect(FakeTerminal.instances.at(-1)!.written.join('')).toBe('> readypaste:/h/a ');
+  });
+
+  it('are pasted into a program that draws nothing when the wait for its paint is over', async () => {
+    const shown = vi.spyOn(terminalFiles, 'shown');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    mountBlock({ executionId: 'exec-blank', attachSessionId: 'proc-blank' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sent('process:attach').length).toBeGreaterThan(0);
+    expect(shown).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(4000);
+    await tick();
+    expect(shown).toHaveBeenCalledWith('proc-blank', expect.any(Function));
+  });
+
+  it('are given up when its host says that it no longer runs', async () => {
+    const ended = vi.spyOn(terminalFiles, 'ended');
+    mountBlock({ executionId: 'exec-lost', attachSessionId: 'proc-lost' });
+    await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
+    deliver('process:error', { correlationId: sent('process:attach')[0].correlationId, processId: 'proc-lost', code: 'not-found', error: 'not found' });
+    expect(ended).toHaveBeenCalledWith('proc-lost');
   });
 });

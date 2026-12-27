@@ -77,7 +77,6 @@ export function start(): Scenario {
     show,
     showWithFile: show,
     end() {
-      // The store listens from the first file on: before that there is nothing to give up.
       end(TERMINAL);
       ended = true;
       answerSlice(yes());

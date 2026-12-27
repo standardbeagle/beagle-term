@@ -1,10 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 
+const handlers = vi.hoisted(() => new Map<string, Set<(payload: unknown) => void>>());
 vi.mock('$lib/stores/messages', () => ({
-  send: vi.fn(), on: () => () => {}, onConnectionChange: () => () => {}, discardQueued: () => {}
+  send: vi.fn(),
+  on: (type: string, handler: (payload: unknown) => void) => {
+    handlers.set(type, (handlers.get(type) ?? new Set()).add(handler));
+    return () => {};
+  },
+  onConnectionChange: () => () => {}, discardQueued: () => {}
 }));
 
-import { createTerminalFiles } from './terminal-files.svelte';
+import { createTerminalFiles, terminalFiles } from './terminal-files.svelte';
 import type { TryRequest } from '$lib/utils/host-file-transfer';
 
 function setUp() {
@@ -93,6 +99,54 @@ describe('files on a terminal', () => {
     arrive();
     await vi.waitFor(() => expect(t.calls.at(-1)).toMatchObject({ method: 'files:uploadAbort', payload: { uploadId: 'u1' } }));
     expect(t.typed).toEqual([]);
+  });
+
+  it('are given up too when the first of them was an offered picture', async () => {
+    const t = setUp();
+    t.holdSlices();
+    t.files.shown('p1', t.type);
+    t.files.offer('p1', 'sm', [file('image.png')]);
+    const list = t.files.of('p1');
+    list.takeOffer();
+    await vi.waitFor(() => expect(t.calls.some((c) => c.method === 'files:uploadChunk')).toBe(true));
+    t.end('p1');
+    expect(list.items).toEqual([]);
+  });
+
+  it.each([
+    ['process:exited', { processId: 'p1' }],
+    ['process:killed', { processId: 'p1' }],
+    ['process:activity', { processId: 'p1', gone: true }],
+    ['process:interrupted', { processIds: ['p0', 'p1'], reason: 'daemon-restarted' }]
+  ])('are given up when %s tells of the end', (type, payload) => {
+    terminalFiles.attach('p1', 'sm', [file('a')]);
+    const list = terminalFiles.of('p1');
+    expect(list.items).toHaveLength(1);
+    for (const hear of handlers.get('process:activity')!) hear({ processId: 'p1', state: 'idle' });
+    for (const hear of handlers.get('process:interrupted')!) hear({ processIds: ['p1'], reason: 'unverified' });
+    expect(list.items).toHaveLength(1);
+    for (const hear of handlers.get(type)!) hear(payload);
+    expect(list.items).toEqual([]);
+  });
+
+  it('reach the terminal that is still drawn when a later view of it goes', async () => {
+    const t = setUp();
+    t.files.shown('p1', t.type);
+    t.files.shown('p1', () => { throw new Error('gone'); })();
+    t.files.attach('p1', 'sm', [file('a')]);
+    await vi.waitFor(() => expect(t.typed).toHaveLength(1));
+  });
+
+  it('go on by the way that reaches the host now', async () => {
+    const t = setUp();
+    const arrive = t.holdSlices();
+    t.files.shown('p1', t.type);
+    t.files.attach('p1', 'sm-old', [file('a')]);
+    await vi.waitFor(() => expect(t.calls.some((c) => c.method === 'files:uploadChunk')).toBe(true));
+    t.files.routed('p1', 'sm-new');
+    arrive();
+    await vi.waitFor(() => expect(t.typed).toHaveLength(1));
+    expect(t.calls.at(-1)).toMatchObject({ method: 'files:uploadEnd', payload: { sessionManagerId: 'sm-new' } });
   });
 
   it('are sent nowhere while the host of the terminal is not known, and folders are named', () => {

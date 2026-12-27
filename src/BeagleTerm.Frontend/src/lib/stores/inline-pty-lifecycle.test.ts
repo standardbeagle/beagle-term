@@ -45,6 +45,7 @@ import { processConnectionKey } from './connection.svelte';
 import { frontKindOf } from '$lib/utils/placeholder';
 import { processSuspension } from './process-suspension.svelte';
 import { interruptions } from './interruptions.svelte';
+import { terminalFiles } from './terminal-files.svelte';
 import { noteExitScreen, resetExitResumeHints } from './exit-resume-hints.svelte';
 
 function emit(type: string, payload: unknown) {
@@ -2023,5 +2024,29 @@ describe('resuming an exited tile', () => {
     expect(tileOf('tile-1')?.state).toBe('exited');
     expect(desktopStore.dismissProcess('d1', 'tile-1')).toBe(true);
     expect(tileOf('tile-1')).toBeUndefined();
+  });
+});
+
+describe('files on their way', () => {
+  const onTheWay = (id: string) => {
+    terminalFiles.attach(id, 'sm-1', [new File(['ab'], 'a')]);
+    const list = terminalFiles.of(id);
+    expect(list.items).toHaveLength(1);
+    return list;
+  };
+
+  it('to a console are given up when it is closed, and only its own', () => {
+    restoreTwoDesktops();
+    const [closed, other] = [onTheWay('d1-p0'), onTheWay('d2-p0')];
+    desktopStore.killProcess('d1', 'd1-p0');
+    expect(closed.items).toEqual([]);
+    expect(other.items).toHaveLength(1);
+  });
+
+  it('to a terminal are given up when its daemon was replaced', () => {
+    restoreTwoDesktops();
+    const list = onTheWay('process:lost');
+    desktopStore.reportProcessesLostWithDaemon(['process:lost']);
+    expect(list.items).toEqual([]);
   });
 });

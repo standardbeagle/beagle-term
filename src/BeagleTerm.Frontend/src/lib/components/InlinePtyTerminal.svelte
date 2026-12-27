@@ -1040,9 +1040,18 @@
 
   /** What the files dropped here are kept under: a reattached terminal knows only the process it attaches to. */
   const filesTerminal = $derived(processId ?? attachSessionId ?? null);
-  const filesOwner = () => sessionManagerId ?? (filesTerminal ? desktopStore.sessionManagerOfSource(filesTerminal) : undefined);
+  const filesOwner = () => routeManager(filesTerminal) ?? (filesTerminal ? desktopStore.sessionManagerOfSource(filesTerminal) : undefined);
   $effect(() => {
-    if (!filesTerminal || !boundTerminal || exited) return;
+    const [id, manager] = [filesTerminal, filesOwner()];
+    if (id && manager) untrack(() => terminalFiles.routed(id, manager));
+  });
+  /*
+   * A path is pasted, and a terminal attached again knows only from the daemon's paint that its program takes pastes: before
+   * that, the path would arrive as typed keys. A program that draws nothing gets it when the wait for its paint is over.
+   */
+  const takesPaths = $derived(painted || waitSlow);
+  $effect(() => {
+    if (!filesTerminal || !boundTerminal || !takesPaths || exited) return;
     const [id, terminal] = [filesTerminal, boundTerminal];
     return untrack(() => terminalFiles.shown(id, (text) => terminal.paste(text)));
   });
@@ -1355,6 +1364,7 @@
         if (outputGate?.end()) writeNotice('\x1b[90m[output while hidden was skipped]\x1b[0m');
         exited = true;
         if (processId) typingQueues.ended(processId);
+        if (filesTerminal) terminalFiles.ended(filesTerminal);
         // The program is gone: no reader left to free, and nothing more streams in.
         outputFlow?.end(false);
         outputFlow = null;

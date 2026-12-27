@@ -92,6 +92,7 @@
   import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
   import { droppedFiles, isClaimedDrop } from '$lib/utils/host-file-transfer';
   import { terminalFiles } from '$lib/stores/terminal-files.svelte';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
   import ChatAttachmentList from './ai/ChatAttachmentList.svelte';
   import { appendToInput } from '$lib/utils/append-to-input';
   import { createFileIntake } from '$lib/utils/file-intake.svelte';
@@ -1119,13 +1120,13 @@ import type { Execution } from '$lib/types';
   $effect(() => {
     const id = consoleFiles;
     if (!id) return;
-    const hide = untrack(() => terminalFiles.shown(id, (text) => desktopStore.setInputOf(id, appendToInput(desktopStore.inputOf(id), text))));
-    return () => {
-      hide();
-      if (!desktopStore.commandBoxOf(id)) terminalFiles.ended(id);
-    };
+    return untrack(() => terminalFiles.shown(id, (text) => desktopStore.setInputOf(id, appendToInput(desktopStore.inputOf(id), text))));
   });
   const consoleOwner = () => desktopForSplit?.processes.find((p) => p.id === consoleFiles)?.sessionManagerId;
+  $effect(() => {
+    const [id, manager] = [consoleFiles, consoleOwner()];
+    if (id && manager) untrack(() => terminalFiles.routed(id, manager));
+  });
   const consoleIntake = createFileIntake({
     takes: () => consoleFiles !== null,
     attach: (files, folders) => terminalFiles.attach(consoleFiles, consoleOwner(), files, folders),
@@ -2768,8 +2769,14 @@ import type { Execution } from '$lib/types';
     // be read in the page, so a drop that holds one is copied whole into the session's directory, as before.
     const dropped = droppedFiles(event.dataTransfer);
     if (dropped.files.length && !dropped.folders && proc) {
-      terminalFiles.attach(proc.id, proc.sessionManagerId, dropped.files);
-      commandInputRef?.focus();
+      // Beside a terminal tile, on its pane: the tile's program gets them, under the id its terminal draws them by.
+      const taker = proc.type === 'pty' ? proc.daemonProcessId : desktopStore.commandBoxOf(proc.id) ? proc.id : null;
+      if (taker === null) {
+        notificationStore.showToast('Nothing here takes files', 'Drop them on a terminal, a chat or a command input.', 'error');
+        return;
+      }
+      terminalFiles.attach(taker, proc.sessionManagerId, dropped.files);
+      if (proc.type !== 'pty') commandInputRef?.focus();
       return;
     }
 
