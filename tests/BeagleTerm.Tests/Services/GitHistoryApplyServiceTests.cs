@@ -508,6 +508,100 @@ public sealed class GitHistoryApplyServiceTests
         Assert.Equal($"rebase\n{old} {applied.After}\n", File.ReadAllText(Path.Combine(repo.Path, ".git", "heard")));
     }
 
+    /// <summary>The middle one of three commits, with two changes, in two pieces. The names are those of <see cref="Plan"/>.</summary>
+    private static (ScratchRepo Repo, string Old, Func<string, HistoryPlan> Plan) TwoThings()
+    {
+        var repo = new ScratchRepo("history-apply");
+        repo.Commit("a", ("a.txt", "1\n2\n3\n"));
+        var both = repo.Commit("b", ("a.txt", "one\n2\nthree\n"));
+        repo.Commit("c", ("c.txt", "c\n"));
+        var hashes = Plan(repo, "a b c").Steps.Select(s => s[0]).ToArray();
+        return (repo, both, steps => new HistoryPlan(
+            [.. steps.Split(' ').Select(s => (IReadOnlyList<string>)[.. s.Split('+').Select(n => hashes[n[0] - 'a'] + n[1..])])], [],
+            Splits: [new HistorySplit(both, [[new HistoryChoice("a.txt", [1])]])]));
+    }
+
+    [SkippableFact]
+    public async Task ASplitCommit_BecomesTwo_WithTheirOwnMessages_AndGoingBackPutsItTogether()
+    {
+        var (repo, both, plan) = TwoThings();
+        using var _ = repo;
+        repo.Git("branch", "below", both);
+        repo.Write("a.txt", "not committed\n");
+        repo.Write("staged.txt", "staged\n");
+        repo.Git("add", "staged.txt");
+        var (old, before) = (repo.Git("rev-parse", "feature"), Files(repo));
+
+        var applied = await Apply(repo, plan("a b/1 b/2 c") with { Messages = [new(both + "/1", "third line"), new(both + "/2", "first line")] });
+
+        Assert.Null(applied.Refusal);
+        Assert.Equal((3, 4), (applied.CommitsBefore, applied.CommitsAfter));
+        Assert.Equal("c\nfirst line\nthird line\na", repo.Git("log", "--format=%s", "main..feature"));
+        Assert.Equal("1\n2\nthree", repo.Git("show", "feature~2:a.txt"));
+        Assert.Equal("one\n2\nthree", repo.Git("show", "feature~1:a.txt"));
+        Assert.Equal(repo.Git("rev-parse", old + "^{tree}"), repo.Git("rev-parse", "feature^{tree}"));
+        Assert.Equal(both, repo.Git("rev-parse", "below"));
+        Assert.Equal(before, Files(repo));
+
+        Assert.Null((await Service().GoBackAsync(repo.Path, applied.RestorePoint!, applied.After!)).Refusal);
+        Assert.Equal((old, before), (repo.Git("rev-parse", "feature"), Files(repo)));
+    }
+
+    [SkippableFact]
+    public async Task APartOfACommit_MovesIntoAnotherOne()
+    {
+        var (repo, _, plan) = TwoThings();
+        using var _ = repo;
+
+        Assert.Null((await Apply(repo, plan("a b/2 c+b/1"))).Refusal);
+
+        Assert.Equal("c\nb\na", repo.Git("log", "--format=%s", "main..feature"));
+        Assert.Equal("one\n2\n3", repo.Git("show", "feature~1:a.txt"));
+        Assert.Equal("a.txt\nc.txt", repo.Git("diff-tree", "-r", "--name-only", "feature~1", "feature"));
+    }
+
+    /// <summary>What git itself tells the hook when a rebase stops at a commit and the user makes two of it.</summary>
+    [SkippableFact]
+    public async Task TheHook_HearsOfASplitCommit_WhatGitWouldTellIt()
+    {
+        Skip.If(InstalledGit.Version < new Version(2, 40), "git hook run --to-stdin came with 2.40");
+        var (repo, both, plan) = TwoThings();
+        using var _ = repo;
+        repo.Hook("post-rewrite", "echo \"$1\" > .git/heard; cat >> .git/heard");
+        var last = repo.Git("rev-parse", "feature");
+        string Heard() => File.ReadAllText(Path.Combine(repo.Path, ".git", "heard"));
+
+        repo.Git("checkout", "-q", "-b", "by-hand");
+        repo.Git("-c", "sequence.editor=sed -i.bak 2s/^pick/edit/", "rebase", "-q", "-i", "main");
+        repo.Git("reset", "-q", "HEAD^");
+        repo.Commit("third", ("a.txt", "1\n2\nthree\n"));
+        repo.Commit("first", ("a.txt", "one\n2\nthree\n"));
+        repo.Git("rebase", "--continue");
+        Assert.Equal($"rebase\n{both} {repo.Git("rev-parse", "by-hand~1")}\n{last} {repo.Git("rev-parse", "by-hand")}\n", Heard());
+
+        repo.Git("checkout", "-q", "feature");
+        Assert.Null((await Apply(repo, plan("a b/1 b/2 c"))).Refusal);
+        Assert.Equal($"rebase\n{both} {repo.Git("rev-parse", "feature~1")}\n{last} {repo.Git("rev-parse", "feature")}\n", Heard());
+    }
+
+    [SkippableFact]
+    public async Task AChangedFile_GoesIntoAPieceOfASplitCommit()
+    {
+        var (repo, both, plan) = TwoThings();
+        using var _ = repo;
+        repo.Write("c.txt", "fixed\n");
+        repo.Write("new.txt", "new\n");
+        var old = repo.Git("rev-parse", "feature");
+
+        var applied = await Apply(repo, plan("a b/1 b/2 c") with { Uncommitted = [new("new.txt", both + "/1")] });
+
+        Assert.Null(applied.Refusal);
+        Assert.Equal("a.txt\nnew.txt", repo.Git("diff-tree", "-r", "--name-only", "feature~3", "feature~2"));
+        Assert.Equal("M c.txt", repo.Git("status", "--porcelain"));
+        Assert.Null((await Service().GoBackAsync(repo.Path, applied.RestorePoint!, applied.After!)).Refusal);
+        Assert.Equal((old, "M c.txt\n?? new.txt"), (repo.Git("rev-parse", "feature"), repo.Git("status", "--porcelain")));
+    }
+
     [SkippableFact]
     public async Task AHookThatWritesWindowsLineEnds_LeavesNoneInTheCommit()
     {
