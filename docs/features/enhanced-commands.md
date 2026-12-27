@@ -35,9 +35,9 @@ the view stays one tab away.
 
 `git rebase` stays git's own when the preview has nothing to offer: with any other option (`--onto`, `--exec`, `--autosquash`,
 `--root`, `--rebase-merges`), with a branch to switch to first, when there are no commits to move, when some of them are
-merges, while another rebase or merge is in progress, when no branch is checked out, and on a host where Apply does not
-work yet (macOS). Two more are git's own because it would choose or join commits in another way: `git rebase`
-without a base after the upstream was rewritten, and `-i` with `rebase.autoSquash` on and `fixup!` commits to fold.
+merges, while another rebase or merge is in progress, and when no branch is checked out. Two more are git's own because it
+would choose or join commits in another way: `git rebase` without a base after the upstream was rewritten, and `-i` with
+`rebase.autoSquash` on and `fixup!` commits to fold.
 
 Other branches on your commits are listed in the preview with a checkbox each, with or without `--update-refs`. A branch
 on your newest commit starts unticked, while git with `--update-refs` would move it.

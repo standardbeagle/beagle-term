@@ -81,7 +81,8 @@ export function applyHint(p: HistoryPreview): string {
 
 export function applyRefusalText(refusal: string): string {
   switch (refusal) {
-    case 'not-on-this-host-yet': return 'Apply does not work on this host yet. You can still use git for the rebase.';
+    // From an older session server only.
+    case 'not-on-this-host-yet': return 'The BeagleTerm session server on this host is too old to change the branch here. Update it, or use git for the rebase.';
     case 'no-branch': return 'You are not on a branch, so there is no branch to change.';
     case 'open-question': return 'A commit has a conflict, so this cannot be applied.';
     case 'git-refused': return 'git did not do it, and nothing was changed. It said:';

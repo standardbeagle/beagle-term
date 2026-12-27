@@ -1052,7 +1052,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         {
             result = await _history.PreviewAsync(p.Cwd, p.Onto, ct, branch => _drafts.Get(p.Cwd, branch),
                 // An older window could neither say that an answer was remembered nor change it.
-                p.Remembers && _apply.WorksHere ? _drafts.Remembered : null).ConfigureAwait(false);
+                p.Remembers ? _drafts.Remembered : null).ConfigureAwait(false);
             // Also beside a refusal: the proposal can be for another base, where there is a result.
             if (result.Head is { } now && _drafts.Proposal(p.Cwd, result.Branch) is { } waiting
                 && await _history.IsAboutAsync(p.Cwd, waiting, now, ct).ConfigureAwait(false))
@@ -1060,7 +1060,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             if (result is { Branch: { } branch, Head: { } head, Draft.At: 0 })
                 result = result with { RemoteCopy = await _push.CopyAsync(p.Cwd, branch, head, ct).ConfigureAwait(false) };
         }
-        return result with { CanApply = _apply.WorksHere, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct).ConfigureAwait(false) };
+        return result with { CanApply = true, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct).ConfigureAwait(false) };
     }
 
     /// <summary>A plan that is nobody's draft.</summary>
@@ -1111,7 +1111,6 @@ internal sealed class GitRpcHandler : CapabilityHandler
     {
         if (asker?.Ask is not { } ask)
             throw new GitRequestValidationException("the user is asked on the terminal this comes from: call it from an agent in a BeagleTerm terminal");
-        if (!_apply.WorksHere) return No(HistoryApplyRefusal.NotOnThisHostYet);
         if (_drafts.ProposalById(p.Cwd, p.Proposal) is not { } proposal) return No(HistoryRequestRefusal.ProposalGone);
         // An unknown version is refused, and so is another branch that is on the same commit.
         HistoryDraft Plan(string? branch) => Once(proposal.Plan) is var plan && branch == proposal.Branch ? plan : plan with { Version = -1 };
@@ -1234,7 +1233,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         await _push.PushAsync(p.Cwd, p.Branch, p.Head, p.Name, p.Tip, ct).ConfigureAwait(false);
 
     private async Task<object> RestorePoints(GitCwdRequest p, CancellationToken ct) =>
-        await _restorePoints.ListAsync(p.Cwd, ct).ConfigureAwait(false) with { CanGoBack = _apply.WorksHere };
+        await _restorePoints.ListAsync(p.Cwd, ct).ConfigureAwait(false) with { CanGoBack = true };
 
     private async Task<object> ForgetRestorePoint(GitHistoryForgetRequest p, CancellationToken ct) =>
         await _restorePoints.DeleteAsync(p.Cwd, p.RestorePoint, p.Hash, p.OnlyHere, ct).ConfigureAwait(false)

@@ -400,7 +400,6 @@ public sealed class GitHistoryStackTests
     private static GitHistoryApplyService Service(int days = 0, Action<string>? after = null) =>
         new(new GitHistoryPreviewService(), new FakeTimeProvider(DateTimeOffset.UtcNow.AddDays(days)))
         {
-            WorksHere = true,
             After = (at, _) => { after?.Invoke(at); return Task.CompletedTask; },
         };
 }

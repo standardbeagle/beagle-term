@@ -45,7 +45,6 @@ public static class HistoryApplyRefusal
     public const string OutcomeUnknown = "outcome-unknown";
     public const string HookRefused = "hook-refused";
     public const string NoRestorePoint = "no-restore-point";
-    public const string NotOnThisHostYet = "not-on-this-host-yet";
 }
 
 /// <summary>The result on screen. Apply does this one or nothing.</summary>
@@ -150,10 +149,6 @@ public sealed class GitHistoryApplyService : GitServiceBase
         _time = time ?? TimeProvider.System;
     }
 
-    /// <summary>Off where its tests have not passed yet.</summary>
-    internal bool WorksHere { get; init; } = WorksOnThisHost;
-    public static bool WorksOnThisHost => OperatingSystem.IsLinux() || OperatingSystem.IsWindows() || OperatingSystem.IsMacOS();
-
     /// <summary>Test seam: called after each step with the name the model gives it and the new tip.</summary>
     internal Func<string, string, Task>? After { get; init; }
 
@@ -164,7 +159,6 @@ public sealed class GitHistoryApplyService : GitServiceBase
         string cwd, string? onto, HistorySeen seen, Func<string?, HistoryDraft>? draftOf = null, CancellationToken ct = default,
         HistoryRemembered? remembered = null, string? result = null, IReadOnlyList<HistoryStackMove>? stack = null)
     {
-        if (!WorksHere) return Refused(HistoryApplyRefusal.NotOnThisHostYet);
         cwd = await TopOf(cwd, ct).ConfigureAwait(false);
         HistoryApplied? applied = null;
         var preview = await _preview.PreviewAsync(cwd, onto, draftOf, async (p, now) =>
@@ -234,7 +228,6 @@ public sealed class GitHistoryApplyService : GitServiceBase
     public async Task<HistoryApplied> GoBackAsync(
         string cwd, string restorePoint, string head, CancellationToken ct = default, IReadOnlyList<HistoryStackMove>? stack = null)
     {
-        if (!WorksHere) return Refused(HistoryApplyRefusal.NotOnThisHostYet);
         cwd = await TopOf(cwd, ct).ConfigureAwait(false);
         if (await _preview.BranchHere(cwd, ct).ConfigureAwait(false) is not { } name) return Refused(HistoryApplyRefusal.NoBranch);
         HistoryApplied No(string reason) => Refused(reason) with { Branch = name };
@@ -529,7 +522,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
     /// <remarks>Once the files are in order the first part is over: the same files edited later are the user's own work.</remarks>
     public async Task<HistoryUnfinished?> UnfinishedAsync(string cwd, CancellationToken ct = default)
     {
-        if (!WorksHere || await _preview.BranchHere(cwd, ct).ConfigureAwait(false) is not { } name) return null;
+        if (await _preview.BranchHere(cwd, ct).ConfigureAwait(false) is not { } name) return null;
         cwd = await TopOf(cwd, ct).ConfigureAwait(false);
         var stashes = await Stashes(cwd, ct).ConfigureAwait(false);
         var refs = await RunGitAsync(["for-each-ref", "--format=%(objectname) %(refname)", ApplyingRefs], cwd, ct).ConfigureAwait(false);

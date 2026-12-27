@@ -31,7 +31,7 @@ public sealed class GitHistoryApplyPlatformTests
         repo.Commit("a", ("Readme.txt", "one\n"));
         repo.Git("mv", "Readme.txt", "README.txt");
         repo.Commit("b", ("README.txt", "two\n"));
-        var service = new GitHistoryApplyService(new GitHistoryPreviewService()) { WorksHere = true };
+        var service = new GitHistoryApplyService(new GitHistoryPreviewService());
         var applied = await Apply(repo, drop: "b");
 
         var back = await service.GoBackAsync(repo.Path, applied.RestorePoint!, applied.After!);
@@ -214,7 +214,7 @@ public sealed class GitHistoryApplyPlatformTests
         var draft = new HistoryDraft(7, 1, [new HistoryVersion("Edit", plan)]);
         var preview = new GitHistoryPreviewService();
         var shown = await preview.PreviewAsync(repo.Path, "main", hang.Token, _ => draft);
-        return await new GitHistoryApplyService(preview) { WorksHere = true }
+        return await new GitHistoryApplyService(preview)
             .ApplyAsync(repo.Path, "main", new HistorySeen(shown.Head!, shown.OntoHash!, draft.Version), _ => draft, hang.Token);
     }
 }

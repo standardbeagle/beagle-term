@@ -1399,7 +1399,6 @@ public sealed class GitRpcHandlerTests
     public async Task HistoryApply_DoesTheDraftOnScreen_ForgetsIt_AndGoesBack()
     {
         InstalledGit.SkipUnlessItPreviews();
-        Skip.IfNot(GitHistoryApplyService.WorksOnThisHost, "Apply is not switched on here yet");
         using var rootTmp = TestTempDir.Create("git-history-apply");
         var root = rootTmp.Path;
         try
@@ -1489,7 +1488,6 @@ public sealed class GitRpcHandlerTests
     public async Task ARememberedAnswer_IsUsedFromApplyOn_UntilItIsForgotten()
     {
         InstalledGit.SkipUnlessItPreviews();
-        Skip.IfNot(GitHistoryApplyService.WorksOnThisHost, "Apply is not switched on here yet");
         using var rootTmp = TestTempDir.Create("git-history-remember");
         var root = rootTmp.Path;
         try
@@ -2056,7 +2054,6 @@ public sealed class GitRpcHandlerTests
     private static void SkipWithoutApply()
     {
         InstalledGit.SkipUnlessItPreviews();
-        Skip.IfNot(GitHistoryApplyService.WorksOnThisHost, "Apply is not switched on here yet");
     }
 
     [SkippableFact]

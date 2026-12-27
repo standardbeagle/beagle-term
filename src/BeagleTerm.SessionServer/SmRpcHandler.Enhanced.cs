@@ -46,7 +46,7 @@ internal sealed partial class SmRpcHandler
         // Off the client's read loop: reading the aliases can wait for the session's runspace host.
         var match = await Task.Run(() => EnhancedCommands.Match(command, bashMode, EnhancedRules.Read(rules), () => sm.CommandAliases(ct)), ct);
         // `git checkout topic` may still be running: judged now, the rebase after it would be about the branch before.
-        if (starts && match?.View?.Rebase is not null && GitHistoryApplyService.WorksOnThisHost && !sm.ExecQueue.IsIdle) return match with { AskInTurn = true };
+        if (starts && match?.View?.Rebase is not null && !sm.ExecQueue.IsIdle) return match with { AskInTurn = true };
         return match?.View is { } view ? Fitted(match, await view.AppliesAsync(string.IsNullOrEmpty(cwd) ? sm.Cwd : cwd, ct)) : match;
     }
 

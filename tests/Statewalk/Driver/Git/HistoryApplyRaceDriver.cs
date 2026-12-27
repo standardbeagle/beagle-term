@@ -69,7 +69,7 @@ sealed class HistoryApplyRaceDriver(string directory) : IScenarioDriver
             case "store":
             case "storeRefused":
             case "storeRefusedStacked":
-                var service = new GitHistoryApplyService(_preview) { WorksHere = true, After = ReachedAsync };
+                var service = new GitHistoryApplyService(_preview) { After = ReachedAsync };
                 _apply = Task.Run(() => service.ApplyAsync(directory, "main", _seen, _ => _draft, stack: [new("stacked", _first)]));
                 return await RunOnAsync();
             case "hold":
