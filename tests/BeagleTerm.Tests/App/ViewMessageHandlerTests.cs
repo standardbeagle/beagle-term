@@ -514,8 +514,6 @@ public class ViewMessageHandlerTests
         public ISessionEnvironmentVariables EnvironmentVariables => throw new NotSupportedException();
         public Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
             string path, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
-            string path, string? cwd, byte[] content, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<(string Stdout, string Stderr, int ExitCode)> RunProcessAsync(
             string command, string arguments, string? workingDirectory = null,
             CancellationToken ct = default) =>

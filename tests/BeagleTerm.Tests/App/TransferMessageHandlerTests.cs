@@ -457,82 +457,37 @@ public class TransferMessageHandlerTests
     }
 
     [Fact]
-    public async Task Upload_UnsuccessfulByteWrite_DoesNotReportCompletion()
+    public async Task Upload_ThatTheHostRefuses_ReportsItsWords_AndNoCompletion()
     {
-        var context = new LocalFileContext { RejectWrites = true };
-        new TransferMessageHandler(_sender, _ => context).Register((type, handler) => _routes[type] = handler);
-        using var rootTmp = TestTempDir.Create("rejected-upload");
-        var root = rootTmp.Path;
-        var source = Path.Combine(root, "source.bin");
-        var target = Path.Combine(root, "target.bin");
-        await File.WriteAllBytesAsync(source, new byte[] { 0, 255 });
-        await Dispatch("transfer:upload", new { localPath = source, remotePath = target });
-        Assert.Single(GetMessages(), m => m.Type == "transfer:error");
+        using var tmp = TestTempDir.Create("rejected-upload");
+        var source = tmp.File("source.bin");
+        await File.WriteAllBytesAsync(source, [0, 255]);
+
+        // A folder has the name the file would get.
+        Directory.CreateDirectory(Path.Combine(tmp.File("target"), "source.bin"));
+        await Dispatch("transfer:upload", new { localPath = source, remotePath = tmp.File("target") });
+
+        var error = Assert.Single(GetMessages(), m => m.Type == "transfer:error").Payload;
+        Assert.Equal(BeagleTerm.SessionServer.FileRpcHandler.NotRegularFileMessage, error.GetProperty("error").GetString());
+        Assert.Equal("transfer:upload", error.GetProperty("retry").GetProperty("type").GetString());
         Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:complete");
-        Assert.False(File.Exists(target));
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Upload_OverCapOrGrowth_RejectsBeforeBridgeWrite(bool growAfterSizeCheck)
-    {
-        var context = new LocalFileContext();
-        new TransferMessageHandler(_sender, _ => context).Register((type, handler) => _routes[type] = handler);
-        using var rootTmp = TestTempDir.Create("upload-cap");
-        var root = rootTmp.Path;
-        try
-        {
-            var source = Path.Combine(root, "source.bin");
-            using var writer = new FileStream(source, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
-            writer.SetLength(TransferMessageHandler.MaxUploadBytes + (growAfterSizeCheck ? 0 : 1));
-            _transport.OnSend = raw =>
-            {
-                using var message = JsonDocument.Parse(raw);
-                if (growAfterSizeCheck && message.RootElement.GetProperty("type").GetString() == "transfer:started")
-                    writer.SetLength(TransferMessageHandler.MaxUploadBytes + 1L);
-            };
-
-            await Dispatch("transfer:upload", new { localPath = source, remotePath = Path.Combine(root, "target.bin") });
-
-            var error = Assert.Single(GetMessages(), m => m.Type == "transfer:error");
-            Assert.Contains("50 MiB", error.Payload.GetProperty("error").GetString());
-            Assert.Equal(0, context.ByteWriteCalls);
-            Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:complete");
-            if (!growAfterSizeCheck)
-                Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:started");
-        }
-        finally
-        {
-            _transport.OnSend = null;
-        }
     }
 
     [Fact]
-    public async Task Upload_ExactlyFiftyMiB_ReachesBridgeIntact()
+    public async Task Upload_IntoAFolder_SaysWhereTheFileIs_AndHowFarItWas()
     {
-        var context = new LocalFileContext();
-        new TransferMessageHandler(_sender, _ => context).Register((type, handler) => _routes[type] = handler);
-        using var rootTmp = TestTempDir.Create("upload-boundary");
-        var root = rootTmp.Path;
-        var source = Path.Combine(root, "source.bin");
-        var target = Path.Combine(root, "target.bin");
-        using (var writer = File.Create(source))
-        {
-            writer.SetLength(TransferMessageHandler.MaxUploadBytes);
-            writer.Position = TransferMessageHandler.MaxUploadBytes - 1;
-            writer.WriteByte(255);
-        }
+        using var tmp = TestTempDir.Create("upload-into");
+        var source = tmp.File("source.bin");
+        await File.WriteAllBytesAsync(source, new byte[500_000]);
+        var folder = Directory.CreateDirectory(tmp.File("target")).FullName;
 
-        await Dispatch("transfer:upload", new { localPath = source, remotePath = target });
+        await Dispatch("transfer:upload", new { localPath = source, remotePath = folder });
 
-        Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:error");
-        Assert.Single(GetMessages(), m => m.Type == "transfer:complete");
-        Assert.Equal(1, context.ByteWriteCalls);
-        using var reader = File.OpenRead(target);
-        Assert.Equal(TransferMessageHandler.MaxUploadBytes, reader.Length);
-        reader.Position = reader.Length - 1;
-        Assert.Equal(255, reader.ReadByte());
+        var landed = Path.Combine(folder, "source.bin");
+        var complete = Assert.Single(GetMessages(), m => m.Type == "transfer:complete").Payload;
+        Assert.Equal(landed, complete.GetProperty("localPath").GetString());
+        Assert.Equal(500_000, new FileInfo(landed).Length);
+        Assert.Equal(500_000, GetMessages().Last(m => m.Type == "transfer:progress").Payload.GetProperty("bytesTransferred").GetInt64());
     }
 
     [Fact]
@@ -835,8 +790,6 @@ public class TransferMessageHandlerTests
     {
         public string Id => "test-local";
         public string? Host => null;
-        public bool RejectWrites { get; init; }
-        public int ByteWriteCalls { get; private set; }
 
         public async Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
             string path, CancellationToken ct = default)
@@ -873,14 +826,12 @@ public class TransferMessageHandlerTests
                 : new HostFileSlice { Content = whole, MimeType = wholeMime!, TotalSize = whole.LongLength, WholeFile = true };
         }
 
-        public async Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
-            string path, string? cwd, byte[] content, CancellationToken ct = default)
+        // The session server's own handlers, over a folder that goes with the upload.
+        public async Task<string> UploadFileAsync(FileStream source, string name, string path, Action<long>? onSent, CancellationToken ct = default)
         {
-            ByteWriteCalls++;
-            if (RejectWrites) return (false, null, null);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            await File.WriteAllBytesAsync(path, content, ct);
-            return (true, path, null);
+            using var folder = TestTempDir.Create("upload-daemon");
+            using var host = new UploadHost(folder.Path);
+            return await host.Files.UploadFileAsync(source, name, path, onSent, ct);
         }
 
         public Task<BeagleTerm.Pty.Transport.TreeDownloadResult> DownloadTreeAsync(string remotePath,

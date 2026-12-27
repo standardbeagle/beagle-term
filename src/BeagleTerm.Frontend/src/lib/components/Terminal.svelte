@@ -2778,7 +2778,7 @@ import type { Execution } from '$lib/types';
       return;
     }
 
-    const result = validateDropFiles(event.dataTransfer, { enforceSizeLimit: false });
+    const result = validateDropFiles(event.dataTransfer);
     if (!result.ok) {
       desktopStore.addSystemInfo('(file drop)', result.error);
       return;

@@ -470,7 +470,7 @@ internal static class DispatchOrdering
         Add(Unordered, "copilot.transcript");
 
         // Files.
-        Add(FileWrite, "file.write");
+        Add(FileWrite, "file.write", "file.place");
         Add(Unordered, "file.stat", "file.read", "file.serve");
         Add(FileTreeWatch, "filetree.watch", "filetree.unwatch");
         Add(Unordered, "filetree.list", "filetree.stat");

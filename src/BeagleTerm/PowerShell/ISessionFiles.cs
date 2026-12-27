@@ -72,8 +72,13 @@ public interface ISessionFiles
         return HostFileSlice.Failed(range.Error ?? "Empty content from remote");
     }
 
-    Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
-        string path, string? cwd, byte[] content, CancellationToken ct = default);
+    /// <summary>
+    /// Sends a file of this computer, of any size, to <paramref name="path"/> on the session's host, which resolves it: a folder takes
+    /// the file under <paramref name="name"/>. <paramref name="onSent"/> is told how many bytes the host has. Answers with the file's path
+    /// there; a failure throws, and leaves what was at the path as it was.
+    /// </summary>
+    Task<string> UploadFileAsync(FileStream source, string name, string path, Action<long>? onSent, CancellationToken ct = default)
+        => throw new NotSupportedException("This session takes no files");
 }
 
 /// <summary>A session's environment variables (see <see cref="ISessionContext.EnvironmentVariables"/>).</summary>
