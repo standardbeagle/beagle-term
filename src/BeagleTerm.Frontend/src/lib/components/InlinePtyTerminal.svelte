@@ -38,7 +38,6 @@
   import { linksOnScreen } from '$lib/utils/link-scan';
   import { tryRequest } from '$lib/stores/rpc';
   import { isAbsolutePath, resolveAgentPath, type PathMatch } from '$lib/utils/agent-path-links';
-  import { findSessionProcess } from '$lib/utils/object-actions';
   import { viewerPanels } from '$lib/stores/viewer-panels';
   import { parentDirectory } from '$lib/utils/host-path';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
@@ -404,22 +403,23 @@
     const overlay = overlayManager?.activeOverlay;
     const smId = routeManager(processId);
     if (!overlay || !overlayManager) return;
-    const owner = smId ? findSessionProcess(desktopStore.desktops, desktopStore.activeDesktopId, smId) : null;
+    const owner = smId ? desktopStore.placeOfSession(smId) : null;
+    const ownerId = owner?.shell?.processId ?? owner?.processId ?? null;
     const target = await resolvePrinted(match);
     if (!editor && where !== 'overlay') {
       const desktopId = owner?.desktopId ?? desktopStore.activeDesktopId;
       const path = where === 'folder' ? parentDirectory(target) || target : target;
-      if (desktopId) viewerPanels.open(desktopId, path, { owner: owner?.processId ?? null, ...(owner ? { beside: owner.processId } : {}) });
+      if (desktopId) viewerPanels.open(desktopId, path, { owner: ownerId, ...(owner ? { beside: owner.processId } : {}) });
       return;
     }
     if (editor) {
       overlayManager.openEditor(overlay, target, {
-        ownerProcessId: owner?.processId ?? null,
+        ownerProcessId: ownerId,
         ...(match.line !== undefined ? { line: match.line } : {}),
         ...(match.column !== undefined ? { column: match.column } : {})
       });
     } else {
-      overlayManager.openViewer(overlay, target, { ownerProcessId: owner?.processId ?? null });
+      overlayManager.openViewer(overlay, target, { ownerProcessId: ownerId });
     }
   }
 

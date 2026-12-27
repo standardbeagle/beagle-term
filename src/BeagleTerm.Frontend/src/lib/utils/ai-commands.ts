@@ -92,6 +92,15 @@ export function isSlashCommandShape(input: string): boolean {
 	return /^\/[a-zA-Z][\w-]*$/.test(first);
 }
 
+/** The slash commands that start something, or read or write a file, where the prompt is. The rest are the window's own. */
+const AT_PROMPT = new Set(['/x', '/claude', '/acp', '/edit', '/tile', '/task', '/ssh', '/docker', '/view', '/db',
+	'/upload', '/download', '/sync']);
+
+/** Whether `input` is a slash command that acts on the machine and folder the prompt names. */
+export function runsAtPrompt(input: string): boolean {
+	return AT_PROMPT.has(input.trim().split(/\s+/)[0]?.toLowerCase() ?? '');
+}
+
 /**
  * Classify a slash-shaped command that no dispatcher handled. Returns the
  * offending command name plus the closest known commands ("did you mean"),

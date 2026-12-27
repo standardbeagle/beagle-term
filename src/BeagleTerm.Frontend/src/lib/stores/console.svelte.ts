@@ -360,6 +360,23 @@ function createConsoleStore() {
       return undefined;
     },
 
+    /**
+     * The other machine a line typed in `proc` runs on now, or undefined when that is `proc`'s own. Without a session
+     * manager it is not connected: the line has no shell there yet, and must not go to the console's own machine.
+     */
+    shellAt(proc: DesktopProcess | undefined): { processId: string; hostKey: string; sessionManagerId?: string } | undefined {
+      if (!proc || !settings.has(proc.id)) return undefined;
+      const machine = this.targetOf(proc);
+      if (!machine?.processId) return undefined;
+      return { processId: machine.processId, hostKey: machine.hostKey, sessionManagerId: this.sessionManagerOf(machine, proc) };
+    },
+
+    /** A machine shell as the process it is, for what belongs to a process (an open file's owner). It is never a tab. */
+    shellRow(processId: string | null | undefined): Pick<DesktopProcess, 'id' | 'name' | 'sessionManagerId' | 'source'> | undefined {
+      const shell = processId ? shells.get(processId) : undefined;
+      return shell && { id: shell.processId, name: shell.label, sessionManagerId: shell.sessionManagerId, source: { kind: shell.kind, uri: shell.uri } };
+    },
+
     /** Called with a machine shell's row id when it becomes ready or fails (the waiting rows' dispatcher). */
     onShellSettled(fn: (processId: string) => void): () => void {
       readyListeners.add(fn);

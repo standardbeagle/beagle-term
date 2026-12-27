@@ -74,6 +74,8 @@ import { spawnedLaunch, type SpawnedLaunch } from './launch';
 import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
 import { consoleStore } from '$lib/stores/console.svelte';
+import { findSessionProcess } from '$lib/utils/object-actions';
+import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
 import { paneTabs } from './pane-tabs.svelte';
 import { agentProcesses } from './agent-processes.svelte';
 import { CLI_TAB, processTabKey } from '$lib/utils/pane-tabs';
@@ -888,6 +890,8 @@ function createDesktopStore() {
       desktopUnreadCounts = n;
     },
     getForegroundProcessId: () => currentDesktop()?.foregroundProcessId ?? null,
+    shellAt: (proc) => consoleStore.shellAt(proc),
+    shellRow: (processId) => consoleStore.shellRow(processId),
     getActiveSessionId: () => {
       const d = currentDesktop();
       return d?.processes.find((p) => p.id === d.foregroundProcessId)?.sessionId ?? null;
@@ -2904,6 +2908,14 @@ function createDesktopStore() {
         || consoleStore.machineShellsOf(p.id).some((s) => s.sessionManagerId === smId))).map((p) => ({ desktopId: d.id, processId: p.id })));
       const front = exec.captureTarget()?.processId;
       return all.find((c) => c.processId === front) ?? all.find((c) => c.desktopId === activeDesktopId) ?? all[0];
+    },
+    /** Where session `smId` is, as a target: a process that holds it, else a console that has it as another machine's shell. */
+    placeOfSession(smId: string): ExecutionTarget | null {
+      const own = findSessionProcess(desktops, activeDesktopId, smId);
+      if (own) return own;
+      const at = this.consoleOfSession(smId);
+      const shell = at && consoleStore.machineShellsOf(at.processId).find((s) => s.sessionManagerId === smId);
+      return at && shell ? { ...at, shell } : null;
     },
     /** The process a captured target names, or undefined once its tab is gone. */
     resolveExecutionTarget: exec.resolveTarget,
