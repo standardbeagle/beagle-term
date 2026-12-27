@@ -1,0 +1,90 @@
+// How long an attached file stays on the agent's host (PasteRpcHandler.PruneFiles; docs/design/file-transfer.md, section 3). Nothing records
+// which program a file was given to. The session server looks through the folder when another file is attached, and knows
+// when each program that runs began. A file nobody read for a month still stays while a program runs that is older than it.
+//
+// Safety: a file is never cleared away while the agent it was given to runs (`a-held-file-stays`), and a program that began later
+// does not keep it for ever (`an-old-file-goes`). Each protection has a variant without it.
+//
+// Driven: paste.file* and the look through the folder, on real files whose times are set, with the starts of the programs played.
+// Not modelled: an upload that is not finished (file-upload); a file still read or worked with, and a session server that does not
+// have its terminals yet (PasteFileTests, OldestProgramTests).
+model "file-kept"
+fixture "one-file-of-an-agent"
+
+actor "daemon" role="daemon"
+
+machine "Agent" {
+    state "Runs" initial=#true observe="the agent the file was given to runs"
+    state "Ended" terminal=#true observe="it does not"
+    instance "agent"
+
+    action "end" environment=#true description="the agent ends" {
+        move from="Runs" to="Ended"
+        roles "daemon"
+    }
+}
+
+machine "Later" {
+    state "None" initial=#true terminal=#true observe="no other program runs"
+    state "Runs" terminal=#true observe="a program runs that began after the file came"
+    instance "later"
+
+    action "start" environment=#true description="another terminal is opened, days after the file came" {
+        move from="None" to="Runs"
+        roles "daemon"
+        requires "use is Old" bound=#true
+    }
+}
+
+machine "Use" {
+    state "Recent" initial=#true terminal=#true observe="the file was written, read or marked as held in the last 30 days"
+    state "Old" terminal=#true observe="it was not"
+    state "Over" terminal=#true observe="there is no file"
+    instance "use"
+
+    action "month" environment=#true description="31 days pass, and nobody reads the file" {
+        move from="Recent" to="Old"
+        roles "daemon"
+    }
+    action "read" environment=#true description="somebody reads the file" {
+        move from="Old" to="Recent"
+        roles "daemon"
+    }
+    action "lookRecent" environment=#true description="another file is attached, and the folder is looked through" {
+        move from="Recent" to="Recent"
+        roles "daemon"
+    }
+    action "lookHeld" environment=#true description="the same when the file is old and its agent runs: it stays, and is marked as used" {
+        move from="Old" to="Recent"
+        roles "daemon"
+        requires "agent is Runs" bound=#true
+    }
+    action "lookFree" environment=#true description="the same when its agent has ended: it goes" {
+        move from="Old" to="Over"
+        roles "daemon"
+        requires "agent is Ended" bound=#true
+        effect instance="file" from="There" to="Cleared"
+    }
+}
+
+machine "File" {
+    state "There" initial=#true terminal=#true observe="the file is on the disk, whole"
+    state "Cleared" terminal=#true observe="it is gone, and its agent had ended"
+    state "Taken" terminal=#true observe="it is gone, and its agent runs"
+    state "Left" terminal=#true observe="it is on the disk after a look that should have cleared it away"
+    instance "file"
+}
+
+invariant "a-held-file-stays" "count(File, Taken) == 0"
+invariant "an-old-file-goes" "count(File, Left) == 0"
+
+variant "unprotected" expect="a-held-file-stays" description="only the age of a file counts" {
+    change "Use.lookHeld" "move" from="Old" to="Over"
+    add "Use.lookHeld" {
+        effect instance="file" from="There" to="Taken"
+    }
+}
+
+variant "anyone" expect="an-old-file-goes" description="any program that runs keeps every file" {
+    change "Use.lookFree" "effect" instance="file" from="There" to="Left"
+}
