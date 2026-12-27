@@ -44,6 +44,8 @@ public sealed class BacklogPlannerTests : IDisposable
             Asked.Add(request.Item.Id);
             return Task.FromResult(write(request));
         }
+        public Task<OverviewAnswer> LookOverAsync(OverviewRequest request, string folder, CancellationToken ct) =>
+            Task.FromResult(new OverviewAnswer(BacklogOverview.Read("""{"items":[]}""", request)));
     }
 
     private WorkPlan Plan(params string[] touches) => new() { Revision = 0, Summary = "x", Touches = touches, CheckedCommit = Head, CheckedAt = Now, WrittenBy = "agent", WrittenAt = Now };
@@ -332,6 +334,10 @@ public sealed class BacklogPlannerTests : IDisposable
         Assert.Null(Next([normal, urgent], why: NotReady.Question));
         Assert.Null(Next([normal, urgent], why: NotReady.Overlaps));
         Assert.Equal("urgent", Next([normal, urgent], why: NotReady.NeedsMissing));
+        // What the overview says it needs first keeps an item from being planned, but not an urgent one.
+        Assert.Null(Next([normal], why: NotReady.WaitsFor));
+        Assert.Equal("urgent", Next([normal, urgent], why: NotReady.WaitsFor));
+        Assert.Null(Next([urgent with { Plan = Plan("src") }], why: NotReady.WaitsFor));
         Assert.Null(Next([normal with { PlanLooks = [Now] }]));
     }
 

@@ -15,7 +15,7 @@ The states, their moves and what must always hold are the statewalk model
 
 An item becomes ready through a plan (`WorkPlan`), kept with it on the host: what will change, the files and folders it
 touches, what it relies on without changing, the commit it was checked against, how it is tested, what it needs from a machine, which items
-must be on main first, and open questions. A plan with a path outside the repository, a wildcard, or more than the limits
+must be on main first, how large it is and what is refactored first, and open questions. A plan with a path outside the repository, a wildcard, or more than the limits
 allow is refused with a reason. Nothing is cut off.
 
 ## The rule
@@ -25,6 +25,7 @@ allow is refused with a reason. Nothing is cut off.
 | Reason | Meaning |
 |---|---|
 | `no-plan` | Nobody has written a plan yet |
+| `waits-for` | It has no plan yet, and the overview says that another item must be on main before it is planned |
 | `held` | Somebody put it back; what the user put back, only the user lets go on |
 | `planned-again` | A new plan was asked for and is not written yet |
 | `question` | The plan has a question only the user can answer |
@@ -100,6 +101,28 @@ landed item is cleared, the plans that waited for it no longer name it. A plan m
 
 When main can't be read, the item waits and says so. A daemon that dies before the terminal opened leaves the item Entered;
 the next one weighs it like any other.
+
+## The overview
+
+Before a plan is written, an agent looks over everything that waits for the same repository (`BacklogOverview`): titles, tasks and the paths of
+what is planned or at work, and code only where these leave it unsure. For each item without a plan it says which others must be on main first, and
+whether it should begin with a refactoring that serves several. That is kept on the item (`OverviewNote`). So an item is planned once, against
+the code it will meet, and not before what it builds on is there.
+
+- An agent looks when the next item to be planned has no note yet, over all items without a plan. Items that came since the last look are
+  covered together, and nothing is looked at while enough is planned.
+- A note holds as long as its item's task is the one that was read, so the overview as a whole is never out of date. Items that land or go need no new look.
+- It is a guess from descriptions. It only orders the planning; what a plan says it depends on is what counts for the start. An item does
+  not wait for one that is gone, given up or held back, nor for one that waits for it.
+- When a look gives no answer, the item is planned without. A lone item, an urgent one and one the user asked for go without a look.
+
+The statewalk model is `tests/Statewalk/models/checked/backlog-overview.kdl`.
+
+**Refactoring first.** A plan of size l or xl says what is refactored before the work and which items that serves, or in one sentence why nothing is
+worth it; without that it is refused. The agent is told to land it first, as a pull request of its own that changes no behaviour. Several items that need the same
+refactoring get it once: the overview gives it to the first of them, and names it as what the others need where they build on it.
+
+Known limit: an item that needs another waits until all of that one's work is on main, not only its refactoring.
 
 ## Who writes plans
 

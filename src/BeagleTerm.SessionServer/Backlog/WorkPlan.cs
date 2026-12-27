@@ -1,7 +1,14 @@
+using System.Text.Json.Serialization;
+
 namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>What the planned work needs from a machine. <paramref name="Kind"/> is a machine kind (<c>linux</c>, <c>windows</c>), null for any.</summary>
 internal sealed record WorkNeeds(double? Cores, long? MemMb, string? Kind);
+
+/// <summary>A change of structure that comes before the work, as a pull request of its own, and changes no behaviour.</summary>
+/// <param name="What">What is done. Where it serves nobody: why none is worth it.</param>
+/// <param name="Serves">The items it makes simpler or lets run side by side, the one it is planned with among them.</param>
+internal sealed record RefactorFirst(string What, IReadOnlyList<string> Serves);
 
 /// <summary>
 /// What an item is going to change, written by an agent (or a client) before the item may start, and the commit it was
@@ -20,6 +27,10 @@ internal sealed record WorkPlan
     public required DateTime CheckedAt { get; init; }
     public string? TestedBy { get; init; }
     public WorkNeeds? Needs { get; init; }
+    /// <summary>One of <see cref="Sizes"/>; null where nobody said.</summary>
+    public string? Size { get; init; }
+    /// <summary>What comes before the work itself. A plan of size l or xl always says something here.</summary>
+    public RefactorFirst? RefactorFirst { get; init; }
     /// <summary>Items whose work must be on main first.</summary>
     public IReadOnlyList<string> DependsOn { get; init; } = [];
     /// <summary>What only the user can answer. While there is one, the item is not ready.</summary>
@@ -31,6 +42,11 @@ internal sealed record WorkPlan
     public IReadOnlyList<string> ChangedSince { get; init; } = [];
     public required string WrittenBy { get; init; }
     public required DateTime WrittenAt { get; init; }
+
+    internal static readonly IReadOnlyList<string> Sizes = ["s", "m", "l", "xl"];
+    /// <summary>Major work, which begins with the refactoring that it and the waiting items need.</summary>
+    [JsonIgnore]
+    public bool IsMajor => Size is "l" or "xl";
 }
 
 /// <summary>Paths in a repository, and whether two sets of them meet.</summary>

@@ -176,6 +176,7 @@ public sealed class BacklogReadyRpcTests : IDisposable
             Began.TrySetResult();
             return answer.Task;
         }
+        public Task<OverviewAnswer> LookOverAsync(OverviewRequest request, string folder, CancellationToken ct) => throw new NotSupportedException();
     }
 
     [Fact]
