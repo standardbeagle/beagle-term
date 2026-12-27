@@ -56,17 +56,19 @@ internal sealed class BacklogMessageHandler : IMessageHandler
             args => Str(args, "host", 512) is { } host ? new() { ["host"] = host } : null));
         register("backlog:listSources", p => RelayAsync("backlog:listSources", "backlog.sources", p, _ => new()));
         register("backlog:addSource", p => RelayAsync("backlog:addSource", "backlog.addSource", p, AddSourceArgs));
+        register("backlog:updateSource", p => RelayAsync("backlog:updateSource", "backlog.updateSource", p, UpdateSourceArgs));
         register("backlog:removeSource", p => RelayAsync("backlog:removeSource", "backlog.removeSource", p, IdArgs));
     }
 
     private const int MaxSettings = 16;
     private const int MaxSettingChars = 512;
 
-    /// <summary><c>{project, kind, settings: {name: string}, agent?}</c>, bounded; the daemon and the adapter judge the rest.</summary>
-    private static Dictionary<string, object?>? AddSourceArgs(JsonElement p)
+    private const int MaxModelChars = 64, MaxTagChars = 64, MaxRules = 20;
+
+    /// <summary><c>{project, kind, settings: {name: string}, …}</c> (<see cref="StartInto"/>), bounded; the daemon and the adapter judge the rest.</summary>
+    private Dictionary<string, object?>? AddSourceArgs(JsonElement p)
     {
         if (Str(p, "project", MaxKeyChars) is not { } project || Str(p, "kind", 32) is not { } kind) return null;
-        if (Bad(p, "agent", 16)) return null;
         var settings = new Dictionary<string, string>(StringComparer.Ordinal);
         if (p.TryGetProperty("settings", out var el) && el.ValueKind != JsonValueKind.Null)
         {
@@ -79,9 +81,38 @@ internal sealed class BacklogMessageHandler : IMessageHandler
                 settings[prop.Name] = v;
             }
         }
-        var args = new Dictionary<string, object?> { ["project"] = project, ["kind"] = kind, ["settings"] = settings };
-        if (Str(p, "agent", 16) is { } agent) args["agent"] = agent;
-        return args;
+        return StartInto(p, new() { ["project"] = project, ["kind"] = kind, ["settings"] = settings });
+    }
+
+    private Dictionary<string, object?>? UpdateSourceArgs(JsonElement p) => IdArgs(p) is { } args ? StartInto(p, args) : null;
+
+    /// <summary>
+    /// What a source's items start: <c>{agent?, model?, effort?, rules?: [{tag, agent, model?, effort?}], skipPermissions?}</c>. Null
+    /// is the default, and is passed on as one: it is not the same as absent when a source is changed.
+    /// </summary>
+    private Dictionary<string, object?>? StartInto(JsonElement p, Dictionary<string, object?> args)
+    {
+        foreach (var (name, max) in new[] { ("agent", 16), ("model", MaxModelChars), ("effort", 16) })
+        {
+            if (Bad(p, name, max)) return null;
+            if (p.TryGetProperty(name, out _)) args[name] = Str(p, name, max);
+        }
+        if (p.TryGetProperty("rules", out var list) && list.ValueKind != JsonValueKind.Null)
+        {
+            if (list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > MaxRules) return null;
+            var rules = new List<Dictionary<string, object?>>();
+            foreach (var e in list.EnumerateArray())
+            {
+                if (e.ValueKind != JsonValueKind.Object || Str(e, "tag", MaxTagChars) is not { } tag || Str(e, "agent", 16) is not { } agent
+                    || Bad(e, "model", MaxModelChars) || Bad(e, "effort", 16)) return null;
+                rules.Add(new() { ["tag"] = tag, ["agent"] = agent, ["model"] = Str(e, "model", MaxModelChars), ["effort"] = Str(e, "effort", 16) });
+            }
+            args["rules"] = rules;
+        }
+        if (!p.TryGetProperty("skipPermissions", out var skip) || skip.ValueKind == JsonValueKind.Null) return args;
+        if (skip.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
+        args["skipPermissions"] = skip.GetBoolean();
+        return Window.Into(args); // only the user's window may turn it on
     }
 
     private static string? Str(JsonElement p, string name, int max) =>
@@ -183,9 +214,10 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         if (Bad(p, "prompt", MaxPromptChars)) return null;
         var prompt = Str(p, "prompt", MaxPromptChars) ?? "";
         if (Bad(p, "project", MaxKeyChars) || Bad(p, "cwd", MaxPathChars) || Bad(p, "agent", 16) || Bad(p, "priority", 16)
+            || Bad(p, "model", MaxModelChars) || Bad(p, "effort", 16)
             || Bad(p, "title", MaxTitleChars) || Bad(p, "desktop", MaxDesktopChars)) return null;
         var args = new Dictionary<string, object?> { ["prompt"] = prompt, ["source"] = new Dictionary<string, object?> { ["kind"] = "window" } };
-        foreach (var (name, max) in new[] { ("project", MaxKeyChars), ("cwd", MaxPathChars), ("agent", 16), ("priority", 16),
+        foreach (var (name, max) in new[] { ("project", MaxKeyChars), ("cwd", MaxPathChars), ("agent", 16), ("model", MaxModelChars), ("effort", 16), ("priority", 16),
                      ("title", MaxTitleChars), ("desktop", MaxDesktopChars) })
             if (Str(p, name, max) is { } v) args[name] = v;
         if (p.TryGetProperty("estimate", out var e) && e.ValueKind == JsonValueKind.Object && e.GetRawText().Length <= 256)

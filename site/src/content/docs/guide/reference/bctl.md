@@ -392,14 +392,15 @@ Queue agent sessions (`claude` or `agy`) for a project; the host's session serve
 
 | Command | Effect |
 | --- | --- |
-| `bctl backlog add [--project P] [--agent claude\|agy] [--title T] [--cwd DIR] [--priority urgent\|high\|normal\|low] [--desktop D] [--cores N] [--mem MB] [--source KIND:REF] [--url URL] [--json] (-- PROMPT... \| --prompt-file F \| stdin)` | Queue an agent session (up to 16,000 characters) and print its item ID. |
+| `bctl backlog add [--project P] [--agent claude\|agy] [--model M] [--effort E] [--title T] [--cwd DIR] [--priority urgent\|high\|normal\|low] [--desktop D] [--cores N] [--mem MB] [--source KIND:REF] [--url URL] [--json] (-- PROMPT... \| --prompt-file F \| stdin)` | Queue an agent session (up to 16,000 characters) and print its item ID. |
 | `bctl backlog list [--project P] [--all] [--json]` | List queued and active items by project (`--all` includes finished items). |
 | `bctl backlog remove <id>` | Remove an item from the queue (running agents keep running). |
 | `bctl backlog move <id> (--before <id> \| --top \| --bottom)` | Reorder a queued item. |
 | `bctl backlog pause [--project P]` / `resume [--project P]` | Pause or resume starting queued items (globally or for one project). |
 | `bctl backlog retry <id>` | Re-queue a failed or finished item. |
 | `bctl backlog clear [--project P]` | Clear finished and failed items. |
-| `bctl backlog source add <kind> [--project P] [--agent claude\|agy] [NAME=VALUE...]` / `list` / `remove <id>` | Import ready tasks from an external tracker (such as `worktrack`), list sources, or remove one. |
+| `bctl backlog source add <kind> [--project P] [--agent claude\|agy] [--model M] [--effort E] [--rule TAG=AGENT[:MODEL[:EFFORT]]] [NAME=VALUE...]` / `list` / `remove <id>` | Import ready tasks from an external tracker (such as `worktrack`), list sources with the models each agent takes, or remove one. |
+| `bctl backlog source set <id> [--agent claude\|agy] [--model M] [--effort E] [--rule TAG=AGENT[:MODEL[:EFFORT]] \| --no-rules] [--ask-permissions]` | Change which agent and model later imports start on. |
 
 ## Secrets
 

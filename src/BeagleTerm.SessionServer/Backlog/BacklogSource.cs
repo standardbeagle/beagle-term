@@ -11,8 +11,18 @@ internal sealed record BacklogSourceConfig
     public required string Project { get; init; }
     public required string ProjectName { get; init; }
     public IReadOnlyDictionary<string, string> Settings { get; init; } = new Dictionary<string, string>();
-    /// <summary>The agent its items start (<c>claude</c> when null).</summary>
+    /// <summary>The agent its items start (<c>claude</c> when null), where no rule names another.</summary>
     public string? Agent { get; init; }
+    /// <summary>The model and effort that agent starts with; null: those its CLI is set to.</summary>
+    public string? Model { get; init; }
+    public string? Effort { get; init; }
+    /// <summary>What the item's tags in its source say instead, in order: the first rule whose tag it carries.</summary>
+    public IReadOnlyList<BacklogTagRule> Rules { get; init; } = [];
+    /// <summary>
+    /// The user lets agy run without permission questions for this source's items (<see cref="BacklogItem.SkipPermissions"/>).
+    /// Only the user's window turns it on.
+    /// </summary>
+    public bool SkipPermissions { get; init; }
     public DateTime CreatedAt { get; init; }
     /// <summary>
     /// Refs of imports that left the backlog unfinished: a later pull does not bring them back. Bounded
@@ -20,7 +30,45 @@ internal sealed record BacklogSourceConfig
     /// </summary>
     public IReadOnlyList<string> Dismissed { get; init; } = [];
 
+    /// <summary>What an item of its carrying <paramref name="tags"/> starts.</summary>
+    public (string Agent, string? Model, string? Effort) StartFor(IReadOnlyList<string>? tags) =>
+        Rules.FirstOrDefault(r => tags?.Contains(r.Tag, StringComparer.Ordinal) == true) is { } rule
+            ? (rule.Agent, rule.Model, rule.Effort) : (Agent ?? BacklogAgents.Claude, Model, Effort);
+
     public string? Setting(string name) => Settings.TryGetValue(name, out var v) && v.Length > 0 ? v : null;
+}
+
+/// <summary>Items that carry <paramref name="Tag"/> in their source start this agent, on this model and with this effort.</summary>
+internal sealed record BacklogTagRule(string Tag, string Agent, string? Model = null, string? Effort = null);
+
+/// <summary>What a source's items start, as it is asked for: null for the agent, model and effort is the default.</summary>
+internal sealed record SourceStart(string? Agent = null, string? Model = null, string? Effort = null,
+    IReadOnlyList<BacklogTagRule>? Rules = null, bool SkipPermissions = false)
+{
+    internal const int MaxRules = 20;
+    internal const int MaxTagChars = 64;
+
+    /// <summary>Whether every task goes to the same agent as by <paramref name="other"/>, whatever the model.</summary>
+    public bool StartsTheSameAgentsAs(SourceStart other) =>
+        (Agent ?? BacklogAgents.Claude) == (other.Agent ?? BacklogAgents.Claude)
+        && (Rules ?? []).Select(r => (r.Tag, r.Agent)).SequenceEqual((other.Rules ?? []).Select(r => (r.Tag, r.Agent)));
+
+    /// <summary>Why it can't be kept like this, or null.</summary>
+    public (string Reason, string Message)? Problem()
+    {
+        if (Agent is not null && !BacklogAgents.IsValid(Agent)) return ("bad-agent", BacklogAgents.Problem(Agent, null, null)!);
+        if (BacklogAgents.Problem(Agent ?? BacklogAgents.Claude, Model, Effort) is { } wrong) return ("bad-model", wrong);
+        if (Rules is not { } rules) return null;
+        if (rules.Count > MaxRules) return ("bad-rules", $"A source has at most {MaxRules} tag rules");
+        foreach (var rule in rules)
+        {
+            if (rule.Tag.Length is 0 or > MaxTagChars || rule.Tag.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)))
+                return ("bad-rules", $"A rule's tag is 1-{MaxTagChars} characters without spaces");
+            if (BacklogAgents.Problem(rule.Agent, rule.Model, rule.Effort) is { } why) return ("bad-rules", $"The rule for {rule.Tag}: {why}");
+        }
+        return rules.Select(r => r.Tag).Distinct(StringComparer.Ordinal).Count() < rules.Count
+            ? ("bad-rules", "Two rules name the same tag; only the first would ever count") : null;
+    }
 }
 
 /// <summary>One external work item that is ready to run, as the adapter maps it.</summary>
@@ -29,7 +77,8 @@ internal sealed record BacklogSourceConfig
 /// <param name="Prompt">The agent's first prompt: the work, and a link back.</param>
 /// <param name="Url">A page about it, http(s) only, or null.</param>
 /// <param name="Priority">A backlog priority (<see cref="BacklogPriority"/>).</param>
-internal sealed record SourceItem(string Ref, string Title, string Prompt, string? Url, string Priority);
+/// <param name="Tags">Its tags there, for the source's rules (<see cref="BacklogTagRule"/>).</param>
+internal sealed record SourceItem(string Ref, string Title, string Prompt, string? Url, string Priority, IReadOnlyList<string>? Tags = null);
 
 /// <summary>A pull's answer. <paramref name="Complete"/>: these are ALL the ready items, so a queued one missing from it is no longer ready.</summary>
 internal sealed record SourcePull(IReadOnlyList<SourceItem> Items, bool Complete);

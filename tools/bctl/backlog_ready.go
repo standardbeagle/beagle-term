@@ -104,6 +104,10 @@ func (p *backlogPlanning) note() string {
 
 func printBacklogItem(out io.Writer, it backlogItem) {
 	fmt.Fprintf(out, "%s  %s\n%s, %s priority, %s\n", it.ID, it.Title, it.State, it.Priority, it.ProjectName)
+	fmt.Fprintln(out, "Runs with:", it.backlogStart)
+	if it.Permissions != nil {
+		fmt.Fprintln(out, "Permissions:", it.Permissions.Text)
+	}
 	p := it.Planning
 	if p == nil {
 		return

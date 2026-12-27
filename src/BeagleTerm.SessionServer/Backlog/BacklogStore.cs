@@ -444,6 +444,7 @@ internal sealed class BacklogStore
         State = there.State, Reason = there.Reason, ProcessId = there.ProcessId, DaemonInstanceId = there.DaemonInstanceId, Owner = there.Owner,
         Attempts = there.Attempts, NotBefore = there.NotBefore, StartAskedAt = there.StartAskedAt, StartedAt = there.StartedAt,
         EndedAt = there.EndedAt, ExitCode = there.ExitCode, MayBeRunning = there.MayBeRunning, Checkout = there.Checkout, RanIn = there.RanIn,
+        PermissionsSkipped = there.PermissionsSkipped,
         Worktree = there.Worktree, WorktreeState = there.WorktreeState, KeptWorktrees = there.KeptWorktrees,
         // Taken by the daemon that started it; from then on the one that serves the path renews it.
         Lease = mine is { State: BacklogStates.Running, Lease: { } renewed } ? renewed : there.Lease,

@@ -72,6 +72,8 @@ public sealed class BacklogServiceTests : IDisposable
         public readonly List<string> CleanedUp = [];
         public string CleanupState = "removed";
         public bool OutsideGit;
+        /// <summary>git fails after the worktree was written down.</summary>
+        public bool Fails;
 
         public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null, string? at = null)
         {
@@ -79,6 +81,7 @@ public sealed class BacklogServiceTests : IDisposable
             var path = Path.Combine(root, "worktrees", itemId);
             var planned = new BacklogWorktree(path, "bl/" + itemId, "base", checkout);
             if (record is not null && !record(planned)) throw new BacklogWorktreeNotRecordedException();
+            if (Fails) throw new InvalidOperationException("git worktree add failed: no space");
             Directory.CreateDirectory(Path.Combine(path, ".git"));
             Created.Add(itemId);
             return Task.FromResult<BacklogWorktree?>(planned);
@@ -1141,6 +1144,110 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Null(s.Store.Get(third.Id)!.Worktree);
         Assert.Equal([second.Id], worktrees.Created);
     }
+
+    private BacklogItem AddAgy(BacklogService s, bool skip = true) =>
+        s.Add(new BacklogService.AddRequest("a", "A", BacklogAgents.Agy, "do it", null, null, BacklogPriority.Normal, null, null, null,
+            Model: "gemini-helium-high", SkipPermissions: skip)).Item!;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_agent_that_is_not_asked_for_permission_always_gets_its_own_worktree(bool skip)
+    {
+        var s = NewService();
+        s.Worktrees = new FakeWorktrees(_root);
+        var item = AddAgy(s, skip);
+
+        await s.TickAsync(CancellationToken.None);
+
+        var now = s.Store.Get(item.Id)!;
+        Assert.Equal(skip ? now.Worktree!.Path : Checkout("a"), _ranIn[item.Id]);
+        Assert.Equal(skip ? true : null, now.PermissionsSkipped);
+    }
+
+    [Fact]
+    public async Task An_agent_that_writes_another_task_for_it_has_it_asked_again()
+    {
+        var s = NewService();
+        s.Worktrees = new FakeWorktrees(_root);
+        var (byUser, byAgent) = (AddAgy(s), AddAgy(s));
+        s.Update(byUser.Id, null, null, "do that", byUser: true);
+        s.Update(byAgent.Id, BacklogPriority.High, null, null, byUser: false);
+        Assert.True(s.Store.Get(byAgent.Id)!.SkipPermissions);
+        s.Update(byAgent.Id, null, null, "do that", byUser: false);
+
+        await s.TickAsync(CancellationToken.None);
+
+        Assert.Null(s.Store.Get(byAgent.Id)!.PermissionsSkipped);
+        Assert.True(s.Store.Get(byUser.Id)!.SkipPermissions);
+    }
+
+    [Theory]
+    [InlineData(true, "removed", 0)]
+    [InlineData(true, "kept: its state could not be read", 1)]
+    [InlineData(false, "removed", 0)]
+    public async Task Without_a_worktree_it_starts_in_the_checkout_and_is_asked(bool fails, string cleanup, int kept)
+    {
+        var s = NewService();
+        s.Worktrees = new FakeWorktrees(_root) { Fails = fails, OutsideGit = !fails, CleanupState = cleanup };
+        var item = AddAgy(s);
+
+        await s.TickAsync(CancellationToken.None);
+
+        var now = s.Store.Get(item.Id)!;
+        Assert.Equal((BacklogStates.Running, false), (now.State, now.PermissionsSkipped));
+        Assert.Equal(Checkout("a"), _ranIn[item.Id]);
+        Assert.Equal((null, null), (now.Worktree, now.WorktreeState));
+        Assert.Equal(kept, now.KeptWorktrees?.Count ?? 0);
+    }
+
+    [Fact]
+    public async Task Without_a_worktree_it_does_not_start_beside_another_agent()
+    {
+        var s = NewService();
+        s.Worktrees = new FakeWorktrees(_root) { Fails = true };
+        s.AgentFolders = () => [Checkout("a")];
+        var item = AddAgy(s);
+
+        await s.TickAsync(CancellationToken.None);
+
+        Assert.Empty(_started);
+        Assert.Null(s.Store.Get(item.Id)!.PermissionsSkipped);
+    }
+
+    [Fact]
+    public void An_item_stored_before_models_starts_as_it_did()
+    {
+        var old = System.Text.Json.JsonSerializer.Serialize(new { Id = "bl_1", Project = "a", ProjectName = "A", Agent = "agy", Prompt = "do it", Title = "t" });
+        var item = System.Text.Json.JsonSerializer.Deserialize<BacklogItem>(old)!;
+        Assert.Equal((null, null, false, null), (item.Model, item.Effort, item.SkipPermissions, item.PermissionsSkipped));
+        var source = System.Text.Json.JsonSerializer.Deserialize<BacklogSourceConfig>("""{"Id":"src_1","Kind":"fake","Project":"a","ProjectName":"A","Agent":"agy"}""")!;
+        Assert.Equal(("agy", null, null), source.StartFor(["helium"]));
+        Assert.False(source.SkipPermissions);
+    }
+
+    [Fact]
+    public void The_model_and_effort_go_on_the_command_line_and_the_rest_only_in_its_own_worktree()
+    {
+        Assert.Equal(["--model", "opus", "--effort", "xhigh", "fix it"], BacklogAgents.Argv("claude", "fix it", "opus", "xhigh", "/w/own", true).Args);
+        Assert.Equal(["--effort", "low", "-i", "fix it"], BacklogAgents.Argv("agy", "fix it", effort: "low", skipPermissions: true).Args);
+        Assert.Equal(["--model", "gemini-helium-high", "--dangerously-skip-permissions", "--settings", "{\"trustedWorkspaces\":[\"/w/own\"]}", "-i", "fix it"],
+            BacklogAgents.Argv("agy", "fix it", "gemini-helium-high", null, "/w/own", true).Args);
+        Assert.DoesNotContain("--dangerously-skip-permissions", BacklogAgents.Argv("agy", "fix it", ownFolder: "/w/own").Args);
+    }
+
+    [Theory]
+    [InlineData("claude", "opus", "max", true)]
+    [InlineData("claude", "gemini-helium-high", null, false)]
+    [InlineData("claude", null, "huge", false)]
+    [InlineData("agy", "gemini-4-neon-high", null, true)]
+    [InlineData("agy", "gemini-4-neon-high", "high", false)]
+    [InlineData("agy", null, "medium", true)]
+    [InlineData("agy", "gemini-4-argon-high", null, false)]
+    [InlineData("agy", "--dangerously-skip-permissions", null, false)]
+    [InlineData("codex", null, null, false)]
+    public void Only_a_known_model_and_effort_can_be_asked_for(string agent, string? model, string? effort, bool takes) =>
+        Assert.Equal(takes, BacklogAgents.Problem(agent, model, effort) is null);
 
     [Fact]
     public async Task An_agent_nobody_queued_holds_the_folder_it_works_in_as_an_item_does()

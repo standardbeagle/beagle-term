@@ -49,7 +49,7 @@ func TestBacklogAdd_PromptAfterDashesAndTheCallersCwdWhenNoProject(t *testing.T)
 	if src["kind"] != "bctl" || src["ref"] != nil || src["url"] != nil {
 		t.Fatalf("default source %v", p["source"])
 	}
-	if p["estimate"] != nil || p["agent"] != nil || p["priority"] != nil {
+	if p["estimate"] != nil || p["agent"] != nil || p["model"] != nil || p["effort"] != nil || p["priority"] != nil {
 		t.Fatalf("unset options were sent: %v", p)
 	}
 }
@@ -57,13 +57,13 @@ func TestBacklogAdd_PromptAfterDashesAndTheCallersCwdWhenNoProject(t *testing.T)
 func TestBacklogAdd_SendsEveryOption(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"backlog.add": {addedItem}}}
 	code, _, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), "add", "--project", "web", "--agent", "agy",
-		"--title", "Fix it", "--cwd", "/abs/dir", "--priority", "urgent", "--desktop", "Work", "--cores", "2", "--mem", "4096",
+		"--model", "gemini-helium-high", "--effort", "low", "--title", "Fix it", "--cwd", "/abs/dir", "--priority", "urgent", "--desktop", "Work", "--cores", "2", "--mem", "4096",
 		"--source", "github:owner/repo#12:extra", "--url", "https://example.test/12", "--", "do", "it")
 	if code != 0 {
 		t.Fatalf("exit %d err %q", code, errOut)
 	}
 	p := c.last("backlog.add")
-	if p["project"] != "web" || p["agent"] != "agy" || p["title"] != "Fix it" || p["cwd"] != "/abs/dir" ||
+	if p["project"] != "web" || p["agent"] != "agy" || p["model"] != "gemini-helium-high" || p["effort"] != "low" || p["title"] != "Fix it" || p["cwd"] != "/abs/dir" ||
 		p["priority"] != "urgent" || p["desktop"] != "Work" || p["prompt"] != "do it" {
 		t.Fatalf("params %v", p)
 	}
@@ -364,6 +364,8 @@ func backlogDaemon(t *testing.T) (string, func() []map[string]any) {
 			return reply(req, strings.ReplaceAll(sourcesReplyJSON, "\n", ""))
 		case "backlog.addSource":
 			return reply(req, `{"source":{"id":"src_9"}}`)
+		case "backlog.updateSource":
+			return reply(req, `{"source":{"id":"src_9"}}`)
 		case "backlog.removeSource":
 			return reply(req, `{"id":"src_9","removed":true,"dropped":0}`)
 		}
@@ -384,7 +386,7 @@ func TestBacklogToolsAreListedWithSchemas(t *testing.T) {
 	required := map[string][]string{
 		"backlog_add": {"prompt"}, "backlog_list": nil, "backlog_remove": {"id"}, "backlog_reorder": {"id"}, "backlog_plan": nil,
 		"backlog_pause": nil, "backlog_resume": nil, "backlog_retry": {"id"}, "backlog_clear": nil,
-		"backlog_source_list": nil, "backlog_source_add": {"kind"}, "backlog_source_remove": {"id"},
+		"backlog_source_list": nil, "backlog_source_add": {"kind"}, "backlog_source_update": {"id"}, "backlog_source_remove": {"id"},
 	}
 	for name, req := range required {
 		tool, ok := tools[name]
@@ -401,7 +403,7 @@ func TestBacklogToolsAreListedWithSchemas(t *testing.T) {
 		}
 	}
 	props := tools["backlog_add"].InputSchema["properties"].(map[string]any)
-	for _, k := range []string{"prompt", "project", "cwd", "agent", "title", "priority", "desktop", "estimate", "source", "host"} {
+	for _, k := range []string{"prompt", "project", "cwd", "agent", "model", "effort", "title", "priority", "desktop", "estimate", "source", "host"} {
 		if _, ok := props[k]; !ok {
 			t.Errorf("backlog_add has no %s", k)
 		}
@@ -414,7 +416,7 @@ func TestBacklogToolsAreListedWithSchemas(t *testing.T) {
 func TestBacklogAddToolMapsItsArguments(t *testing.T) {
 	sock, calls := backlogDaemon(t)
 	r := runMCP(t, sock, call(1, "backlog_add",
-		`{"prompt":"fix it","agent":"agy","priority":"high","title":"Fix","desktop":"Work","cwd":"/abs",`+
+		`{"prompt":"fix it","agent":"agy","model":"gemini-4-neon-high","priority":"high","title":"Fix","desktop":"Work","cwd":"/abs",`+
 			`"estimate":{"cores":2,"mem_mb":2048},"source":{"kind":"github","ref":"o/r#1","url":"https://x.test"}}`),
 		call(2, "backlog_add", `{"prompt":"plain"}`),
 		call(3, "backlog_add", `{"prompt":"x","project":"dup"}`),
@@ -442,7 +444,7 @@ func TestBacklogAddToolMapsItsArguments(t *testing.T) {
 	}
 	est, _ := full["estimate"].(map[string]any)
 	src, _ := full["source"].(map[string]any)
-	if full["agent"] != "agy" || full["priority"] != "high" || full["title"] != "Fix" || full["desktop"] != "Work" ||
+	if full["agent"] != "agy" || full["model"] != "gemini-4-neon-high" || full["priority"] != "high" || full["title"] != "Fix" || full["desktop"] != "Work" ||
 		full["cwd"] != "/abs" || est["cores"] != 2.0 || est["memMb"] != 2048.0 ||
 		src["kind"] != "github" || src["ref"] != "o/r#1" || src["url"] != "https://x.test" {
 		t.Fatalf("params %v", full)
@@ -504,9 +506,11 @@ func TestBacklogToolsSendTheirParams(t *testing.T) {
 
 const sourcesReplyJSON = `{"sources":[{"id":"src_1","kind":"worktrack","project":"k-web","projectName":"web",
  "settings":{"workspace":"alpha","tag":"agent"},"agent":"claude","status":{"lastPullAt":"2026-12-09T09:00:00Z","ready":3,"imported":4,"skipped":1,"queued":2,"running":1}},
- {"id":"src_2","kind":"worktrack","project":"k-api","projectName":"api","settings":{"workspace":"beta"},"agent":"agy",
+ {"id":"src_2","kind":"worktrack","project":"k-api","projectName":"api","settings":{"workspace":"beta"},"agent":"agy","model":"gemini-helium-high",
+ "rules":[{"tag":"neon","agent":"agy","model":"gemini-4-neon-high"},{"tag":"hard","agent":"claude","model":"opus","effort":"max"}],"skipPermissions":true,
  "status":{"lastPullAt":"2026-12-09T09:00:00Z","lastError":"worktrack could not be started"}}],
- "kinds":[{"kind":"worktrack","settings":[{"name":"workspace","required":true,"help":"the workspace"},{"name":"tag","required":false,"help":"tags"}]}]}`
+ "kinds":[{"kind":"worktrack","settings":[{"name":"workspace","required":true,"help":"the workspace"},{"name":"tag","required":false,"help":"tags"}]}],
+ "agents":[{"agent":"claude","models":["opus"],"efforts":["low","max"],"effortInModel":false}]}`
 
 func TestBacklogSourceAdd_SendsKindSettingsAndTheCallersProject(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"backlog.addSource": {
@@ -530,6 +534,43 @@ func TestBacklogSourceAdd_SendsKindSettingsAndTheCallersProject(t *testing.T) {
 	}
 }
 
+func TestBacklogSource_SendsTheModelAndTheRulesInOrder(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.addSource": {`{"source":{"id":"src_9"}}`},
+		"backlog.updateSource": {`{"source":{"id":"src_9","agent":"agy"}}`, `{"source":{"id":"src_9","agent":"agy"}}`}}}
+	env := backlogTestEnv("", true, nil)
+	params := func(method string, args ...string) string {
+		t.Helper()
+		if code, _, e := runBacklogTest(t, c, env, append([]string{"source"}, args...)...); code != 0 {
+			t.Fatalf("%v: exit %d %q", args, code, e)
+		}
+		b, _ := json.Marshal(c.last(method))
+		return string(b)
+	}
+	got := params("backlog.addSource", "add", "worktrack", "--project", "web", "--agent", "claude", "--model", "opus", "--effort", "high",
+		"--rule", "neon=agy:gemini-4-neon-high", "--rule", "a=b=agy", "--rule", "quick=claude::low", "workspace=b")
+	if want := `{"agent":"claude","effort":"high","kind":"worktrack","model":"opus","project":"web","rules":[{"agent":"agy","model":"gemini-4-neon-high","tag":"neon"},` +
+		`{"agent":"agy","tag":"a=b"},{"agent":"claude","effort":"low","tag":"quick"}],"settings":{"workspace":"b"}}`; got != want {
+		t.Fatalf("add sent\n%s, want\n%s", got, want)
+	}
+	got = params("backlog.updateSource", "set", "src_9", "--agent", "agy", "--model", "default", "--no-rules", "--ask-permissions")
+	if want := `{"agent":"agy","id":"src_9","model":null,"rules":[],"skipPermissions":false}`; got != want {
+		t.Fatalf("set sent %s, want %s", got, want)
+	}
+	// What is not named is not sent: the host keeps it.
+	if got = params("backlog.updateSource", "set", "src_9", "--effort", "low"); got != `{"effort":"low","id":"src_9"}` {
+		t.Fatalf("set sent %s", got)
+	}
+}
+
+func TestBacklogShow_SaysTheModelAndTheHostsWordsOnPermissions(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.list": {`{"items":[{"id":"bl_1","project":"k","title":"T","state":"queued","agent":"agy",
+ "model":"gemini-helium-high","permissions":{"skipped":false,"text":"asks: no worktree could be made"}}]}`}}}
+	if code, out, e := runBacklogTest(t, c, backlogTestEnv("", true, nil), "show", "bl_1"); code != 0 ||
+		!strings.Contains(out, "Runs with: agy gemini-helium-high\nPermissions: asks: no worktree could be made\n") {
+		t.Fatalf("exit %d %q\n%s", code, e, out)
+	}
+}
+
 func TestBacklogSource_RefusesBadUsageUnsent(t *testing.T) {
 	for _, args := range [][]string{
 		{"source"},
@@ -540,6 +581,13 @@ func TestBacklogSource_RefusesBadUsageUnsent(t *testing.T) {
 		{"source", "add", "worktrack", "a=1", "a=2"},
 		{"source", "add", "worktrack", "--agent", "gpt", "a=1"},
 		{"source", "add", "worktrack", "a=" + strings.Repeat("x", 513)},
+		{"source", "add", "worktrack", "--rule", "neon=gpt", "a=1"},
+		{"source", "add", "worktrack", "--rule", "=agy", "a=1"},
+		{"source", "add", "worktrack", "--rule", "agy", "a=1"},
+		{"source", "add", "worktrack", "--rule", "t=agy:m:e:x", "a=1"},
+		{"source", "set", "src_1"},
+		{"source", "set", "--agent", "agy"},
+		{"source", "set", "src_1", "--rule", "t=agy", "--no-rules"},
 		{"source", "remove"},
 		{"source", "list", "extra"},
 		{"source", "frob"},
@@ -559,7 +607,8 @@ func TestBacklogSourceList_PrintsSourcesAndKinds(t *testing.T) {
 		t.Fatalf("exit %d", code)
 	}
 	for _, want := range []string{"src_1", "tag=agent workspace=alpha", "3 ready, 2 queued, 1 running, 4 imported, 1 skipped",
-		"src_2", "worktrack could not be started", "kind worktrack: workspace [tag]", "workspace  the workspace"} {
+		"src_2", "worktrack could not be started", "agy gemini-helium-high", "src_2  tagged neon: agy gemini-4-neon-high\nsrc_2  tagged hard: claude opus, max effort\nsrc_2  agy runs without",
+		"agent claude\n  --model   opus\n  --effort  low max", "kind worktrack: workspace [tag]", "workspace  the workspace"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
@@ -601,7 +650,12 @@ func TestBacklogSourceToolsSendTheirParams(t *testing.T) {
 		call(1, "backlog_source_list", `{}`),
 		call(2, "backlog_source_add", `{"kind":"worktrack","project":"web","settings":{"workspace":"alpha"},"agent":"agy"}`),
 		call(3, "backlog_source_add", `{"kind":"worktrack","project":"web","settings":{"workspace":3}}`),
-		call(4, "backlog_source_remove", `{"id":"src_9"}`))
+		call(4, "backlog_source_remove", `{"id":"src_9"}`),
+		call(5, "backlog_source_update", `{"id":"src_9","model":"","rules":[{"tag":"neon","agent":"agy","model":"gemini-4-neon-high"}],"ask_permissions":true}`),
+		call(6, "backlog_source_update", `{"id":"src_9"}`))
+	if _, isErr := toolText(t, r["6"]); !isErr {
+		t.Error("an update that changes nothing must be refused")
+	}
 	if text, _ := toolText(t, r["1"]); !strings.Contains(text, "src_1") {
 		t.Errorf("backlog_source_list: %q", text)
 	}
@@ -618,6 +672,7 @@ func TestBacklogSourceToolsSendTheirParams(t *testing.T) {
 		`backlog.sources {}`,
 		`backlog.addSource {"agent":"agy","kind":"worktrack","project":"web","settings":{"workspace":"alpha"}}`,
 		`backlog.removeSource {"id":"src_9"}`,
+		`backlog.updateSource {"id":"src_9","model":"","rules":[{"agent":"agy","model":"gemini-4-neon-high","tag":"neon"}],"skipPermissions":false}`,
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %s in\n%s", want, joined)

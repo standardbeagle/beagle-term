@@ -147,8 +147,6 @@ internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? 
             using var doc = JsonDocument.Parse(answer);
             var o = doc.RootElement;
             if (o.ValueKind != JsonValueKind.Object) return (null, null);
-            static double Number(JsonElement of, string name) =>
-                of.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.GetDouble() is >= 0 and < 1e15 and var n ? n : 0;
             PlanUse? use = null;
             if (o.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Object)
                 use = new PlanUse(1, Number(o, "duration_ms") / 1000, (long)(Number(u, "input_tokens") + Number(u, "cache_creation_input_tokens")),
@@ -159,6 +157,9 @@ internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? 
         }
         catch (JsonException) { return (null, null); }
     }
+
+    internal static double Number(JsonElement of, string name) =>
+        of.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.GetDouble() is >= 0 and < 1e15 and var n ? n : 0;
 
     internal static string Question(PlanRequest request)
     {

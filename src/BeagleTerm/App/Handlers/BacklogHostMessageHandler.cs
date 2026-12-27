@@ -19,7 +19,7 @@ namespace BeagleTerm.App.Handlers;
 /// </summary>
 internal sealed class BacklogHostMessageHandler : IMessageHandler
 {
-    private const int MaxIdChars = 64, MaxAgentChars = 16, MaxProjectKeyChars = 4200;
+    private const int MaxIdChars = 64, MaxAgentChars = 16, MaxModelChars = 64, MaxProjectKeyChars = 4200;
 
     /// <summary>For the whole move, however slow the hosts: the page waits a little longer than this (work-acts, REHOST_TIMEOUT_MS).</summary>
     private static readonly TimeSpan MoveBudget = TimeSpan.FromSeconds(70);
@@ -124,6 +124,15 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
         if (added.Result is not { } got || !got.TryGetProperty("item", out var copy) || Str(copy, "id", MaxIdChars) is not { } newId)
             return (null, "The other host did not say whether it has the item now. It is held back here and there, so it can't start twice: let one go on, and remove the other.", "no-word");
 
+        // A session server from before models adds it without a word, and its agent would start on another one than was chosen.
+        if (new[] { "model", "effort" }.Any(name => Str(item, name, MaxModelChars) is { } chosen && Str(copy, name, MaxModelChars) != chosen))
+        {
+            var back = await AskAsync(there, "backlog.remove", new { id = newId, ifHeld = true, move }, ct).ConfigureAwait(false);
+            return back.Done || back.Reason == "not-found"
+                ? (null, await PutBackAsync("The other host's session server is too old to start its agent on the model chosen for it").ConfigureAwait(false), "unsupported")
+                : (null, "The other host can't start its agent on the model chosen for it, and still lists a copy, held back. Remove that one, then let the item here go on.", "unsupported");
+        }
+
         // Somebody may have changed it, let it go on, removed it or moved it meanwhile: then the copy is one too many.
         var removed = await AskAsync(here, "backlog.remove", new { id, move }, ct).ConfigureAwait(false);
         if (removed.Refused)
@@ -175,10 +184,11 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
     private static Dictionary<string, object?> AddArgs(JsonElement item, bool agentsHold, string move)
     {
         var args = new Dictionary<string, object?> { ["held"] = true, ["moved"] = true, ["move"] = move, ["heldByUser"] = !agentsHold };
-        foreach (var name in new[] { "project", "agent", "prompt", "title", "priority", "estimate", "source" })
+        foreach (var name in new[] { "project", "agent", "model", "effort", "prompt", "title", "priority", "estimate", "source" })
             if (Prop(item, name) is { } v) args[name] = v;
         if (Prop(item, "planning") is { } planning && Prop(planning, "answers") is { ValueKind: JsonValueKind.Array } answers && answers.GetArrayLength() > 0)
             args["answers"] = answers;
+        if (Prop(item, "permissions") is { ValueKind: JsonValueKind.Object }) args["skipPermissions"] = true;
         return args;
     }
 
