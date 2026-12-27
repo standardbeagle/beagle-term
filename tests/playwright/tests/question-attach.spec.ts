@@ -8,24 +8,26 @@
  */
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, isWindows, textarea, waitForSession } from '../fixtures';
 import { clearQuestions, openFromMarker, pressesCount, putAllAway } from '../fixtures/questions';
-import { e2eTmpdir } from '../fixtures/temp';
+import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
 interface Reply { answer?: string; status?: string; answers?: Record<string, unknown>[]; files?: { path: string; name: string; size: number }[] }
 
+let temp: TestTempDir | null = null;
 let dir = '';
 let bctl = '';
 
 test.beforeAll(() => {
   test.setTimeout(240_000);
-  dir = mkdtempSync(join(e2eTmpdir(), 'beagle-question-attach-'));
+  temp = testTempDir('question-attach');
+  dir = temp.path;
   bctl = join(dir, isWindows ? 'bctl.exe' : 'bctl');
   execFileSync('go', ['build', '-o', bctl, '.'], { cwd: resolve(__dirname, '../../../tools/bctl'), timeout: 180_000, stdio: 'pipe' });
 });
@@ -35,6 +37,8 @@ test.afterEach(async ({ page }) => {
   await putAllAway(page).catch((e) => console.log(`[question-attach] not put away: ${e}`));
   await closeAllSessions().catch(() => {});
 });
+
+test.afterAll(() => temp?.dispose());
 
 function readReply(path: string): Reply | null {
   if (!existsSync(path)) return null;
