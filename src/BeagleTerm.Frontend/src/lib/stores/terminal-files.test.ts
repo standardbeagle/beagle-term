@@ -154,7 +154,7 @@ describe('files on a terminal', () => {
     const t = setUp();
     t.files.attach('p1', () => undefined, [file('a')], 1);
     expect(t.calls).toEqual([]);
-    expect(t.notify).toHaveBeenCalledWith('Folders are not attached', expect.stringContaining('directory listing'));
+    expect(t.notify).toHaveBeenCalledWith('Folders are not attached', expect.stringContaining('/sync up'));
     expect(t.notify).toHaveBeenCalledWith('Could not attach the file', expect.stringContaining('not connected'));
   });
 

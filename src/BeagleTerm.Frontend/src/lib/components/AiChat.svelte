@@ -26,7 +26,7 @@
   import PostMarker from './posts/PostMarker.svelte';
   import { composerSendAction } from '$lib/stores/chat-queue';
   import ChatAttachmentList from './ai/ChatAttachmentList.svelte';
-  import { messageWithFiles } from '$lib/stores/chat-attachments.svelte';
+  import { attachToChat, messageWithFiles } from '$lib/stores/chat-attachments.svelte';
   import { createFileIntake } from '$lib/utils/file-intake.svelte';
   import TurnFold from './ai/TurnFold.svelte';
   import { layoutTranscript, type FoldRowDetail } from '$lib/stores/chat-turn-fold';
@@ -502,12 +502,7 @@
   let filePicker: HTMLInputElement;
 
   function attach(files: readonly File[], folders = 0) {
-    if (!files.length && !folders) return;
-    if (!session.isConnected) {
-      attachments.note = 'Files can be attached only while the chat is connected.';
-      return;
-    }
-    attachments.add(files, folders);
+    attachToChat(session, files, folders);
   }
 
   const intake = createFileIntake({ takes: () => true, attach, offer: (files) => attachments.offer(files) });

@@ -1,6 +1,6 @@
 # Files into every agent window and every question
 
-Status: design of 2026-12-26. Built so far: steps 1 to 4.
+Status: design of 2026-12-26. Built: steps 1 to 4. Step 5 has run on Linux and Windows, except one host on Windows (section 9).
 
 ## 1. One path
 
@@ -144,3 +144,51 @@ Dropped files and folders, and `/sync up`, go through the transport (`ITreeUploa
 - [`terminal-file`](../states/terminal-file.md): one file on a terminal, from the drop until its path is typed.
 - [`phone-send`](../states/phone-send.md): files sent from the phone as one send, with Cancel and Retry.
 - [`question-file`](../states/question-file.md): one file on an answer, until the question is over.
+
+## 9. The table: window x host x content
+
+What a test has shown, and nothing else. State of 2026-12-27, on Linux; the WSL column on Windows. "Not checked" means that no test shows it, not that it fails.
+
+**Terminals** (`file-table.spec.ts`). Every content below was put into every place, on every host. Each file was read back on that host and
+compared with what was sent.
+
+| Place | This computer | SSH host | Host behind another | WSL |
+|---|---|---|---|---|
+| In front | works | works | works | works |
+| Back from the dock | works | works | works | works |
+| A full-screen program | works | works | works | works |
+| In a split, also dropped on the pane that is not in front | works | works | works | works |
+
+| Content | What happens |
+|---|---|
+| Short text; 4,000 lines | one paste, unchanged |
+| A screenshot | attached, its path typed |
+| One file dropped, with spaces, quotes and other scripts in its name | attached, its path typed |
+| Several files dropped; files of one name copied in a file manager | each attached, no one overwritten, all paths typed |
+| A picture copied out of a web page | its text is pasted, the picture is offered |
+| A folder | refused with a message, nothing typed |
+
+On Windows the same table passed for this computer, an SSH host and WSL (`file-table-wsl.spec.ts`). For a host behind another it has
+passed on Linux only.
+
+**Other windows**
+
+| Window | This computer | SSH host | Host behind another | WSL | Test |
+|---|---|---|---|---|---|
+| Chat (`/acp`): files dropped, pasted, chosen | works | works | not checked | not checked | `chat-attach` |
+| Questions: files dropped, pasted, chosen | works | works | not checked | not checked | `question-attach` |
+| Questions on the phone | works | not checked | not checked | not checked | `question-attach` |
+
+A pane that is not in front can be too small to draw its terminal or chat. It then shows the screen as text, or a last line. A file let
+go there goes to the program or the chat it shows, on this computer (`file-table`).
+
+A file dropped on a console whose prompt runs on another machine goes to that machine (`file-table`, an SSH host).
+
+A file let go beside every pane (sidebar, status bar) is refused, and the window stays (`file-table`).
+
+**Not checked:**
+
+- Real agents: a program that records its input stands in for them in a terminal, and a mock agent in the chats.
+- A drag from the system's file manager into the real window. The tests drag inside a browser.
+- Files and folders dropped on a listing, and a folder dropped on a console. Both need each file's path on this computer. `drop-upload`
+  supplies that path itself, so it does not show that the window gets it.

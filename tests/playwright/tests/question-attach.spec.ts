@@ -11,7 +11,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, isWindows, textarea, waitForSession } from '../fixtures';
+import { checkSshFixture, closeAllSessions, isWindows, sshFixtureSkipReason, textarea, waitForSession } from '../fixtures';
+import { hostInFront, putOnHost, readOnHost } from '../fixtures/file-table';
 import { clearQuestions, openFromMarker, pressesCount, putAllAway } from '../fixtures/questions';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
@@ -195,5 +196,42 @@ test('the phone answers a question that asks for a PDF, and says so when it may 
   } finally {
     await denied.phone.context().close();
     await phone.phone.context().close();
+  }
+});
+
+test('files on a question asked on another host go to that host', async ({ page }) => {
+  test.skip(isWindows, 'the host is Linux, and this spec builds bctl for the computer it runs on');
+  test.skip(!(await checkSshFixture()), sshFixtureSkipReason());
+  test.setTimeout(300_000);
+  const token = randomUUID().slice(0, 8);
+  await closeAllSessions();
+  await waitForSession(page, `/?auto-session=${encodeURIComponent('workspace://testuser@beagle-test-ssh-ed25519')}`);
+  await clearQuestions(page);
+  const host = await hostInFront(page);
+  const program = await putOnHost(page, host, 'bctl', readFileSync(bctl));
+  const script = await putOnHost(page, host, 'ask.sh', `chmod +x '${program}'
+n=0
+while '${program}' msg peek 2>&1 | grep -q 'not a BeagleTerm terminal' && [ $n -lt 50 ]; do n=$((n+1)); sleep 0.1; done
+'${program}' surface ask far-${token} 'What does it look like there, ${token}?' --title 'Far ${token}' --choice 'here=It is in the files' --json --wait 180 > "$0.out"
+sleep 600
+`);
+  await textarea(page).fill(`/tile sh '${script}'`);
+  await textarea(page).press('Enter');
+  const marker = page.locator(active).getByTestId('post-marker');
+  await expect(marker, 'the terminal that asked has no marker').toBeAttached({ timeout: 60_000 });
+  const panel = await openFromMarker(page, marker, token);
+  await pressesCount(page);
+  const wanted = await attachThree(panel, panel.getByTestId(`surface-far-${token}`), token);
+  await panel.getByRole('button', { name: 'It is in the files' }).click();
+
+  const reply = async (): Promise<Reply | null> => {
+    try { return JSON.parse(await readOnHost(page, host, `${script}.out`)) as Reply; } catch { return null; }
+  };
+  await expect.poll(async () => (await reply())?.answer, { timeout: 60_000, message: 'no answer reached the program' }).toBe('here');
+  const files = (await reply())!.files!;
+  expect(files).toHaveLength(3);
+  for (const [i, content] of Object.values(wanted).entries()) {
+    expect((await readOnHost(page, host, files[i].path)) === content, `${files[i].path} is not what was attached`).toBe(true);
+    expect(existsSync(files[i].path), 'the file is on the wrong computer').toBe(false);
   }
 });

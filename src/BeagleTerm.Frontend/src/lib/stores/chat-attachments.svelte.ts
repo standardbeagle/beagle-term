@@ -273,3 +273,10 @@ export function messageWithFiles(text: string, files: readonly AttachedFile[]): 
   const list = ['Attached files:', ...files.map((f) => `- ${f.path} (${quotedName(f.name)}, ${formatBytes(f.bytes)})`)].join('\n');
   return text ? `${text}\n\n${list}` : list;
 }
+
+/** Files let go on a chat, also on the small pane that shows only its last line. */
+export function attachToChat(chat: { isConnected: boolean; attachments: ChatAttachments }, files: readonly File[], folders = 0): void {
+  if (!files.length && !folders) return;
+  if (chat.isConnected) chat.attachments.add(files, folders);
+  else chat.attachments.note = 'Files can be attached only while the chat is connected.';
+}
