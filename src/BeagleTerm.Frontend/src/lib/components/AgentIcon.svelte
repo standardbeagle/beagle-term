@@ -36,14 +36,14 @@
     flex: none;
     display: grid;
     place-items: center;
-    width: 22px;
-    height: 22px;
+    width: calc(22 * var(--px));
+    height: calc(22 * var(--px));
     box-sizing: border-box;
     border-radius: 6px;
     border: 1px solid var(--agent-color);
     background: color-mix(in srgb, var(--agent-color) 22%, var(--bg-tertiary));
     color: var(--text-primary);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     font-weight: 700;
     line-height: 1;
   }
