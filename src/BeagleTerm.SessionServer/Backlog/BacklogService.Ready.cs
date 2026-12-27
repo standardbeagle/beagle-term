@@ -41,8 +41,11 @@ internal sealed partial class BacklogService
     public PlanChecks PlanChecks { get; set; } = PlanChecks.Default;
 
     private string NewState => PlansFirst ? BacklogStates.Entered : BacklogStates.Queued;
-    /// <summary>Where an item goes whose start came to nothing. It held its files all along, so it is ready as before.</summary>
-    private string BackInLine => PlansFirst ? BacklogStates.Ready : BacklogStates.Queued;
+    /// <summary>
+    /// Where an item goes whose start came to nothing. It held its files all along, so it is ready as before, unless its task turned out
+    /// to be another one, which has no plan.
+    /// </summary>
+    private string BackInLine(BacklogItem item) => !PlansFirst ? BacklogStates.Queued : item.Plan is null ? BacklogStates.Entered : BacklogStates.Ready;
 
     /// <summary>
     /// Items an older build had in line: each needs a plan first, and none is dropped or started. And back, without plans, but
