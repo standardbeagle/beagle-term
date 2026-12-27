@@ -49,7 +49,7 @@ after the other.
 
 The daemon reads the remote's main at most once a minute, and only while an item depends on it (`BacklogMain`). It
 compares the changed paths with each plan's area. No match: the plan now counts as checked against the new commit. A match: the item is
-Entered again, and an agent looks at the plan again, but only when nothing else is in its way and it is among the next to start. That is limited
+Entered again, and an agent looks at the plan again, but only when nothing else is in its way. That is limited
 per item (three times in 24 hours, 30 minutes apart, the first plan included), and the count outlives a rewritten plan. What cannot be told counts as changed.
 
 **No item waits for that limit.** While an agent may not look again, planning is turned off, the AI account is short, or a look gave no plan, the item is ready all the same: it starts on main
