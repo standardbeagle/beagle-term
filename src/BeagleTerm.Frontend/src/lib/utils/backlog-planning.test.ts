@@ -17,6 +17,14 @@ describe('an item and its plan, as the host sends them', () => {
     expect(p.plan).toMatchObject({ touches: ['src/logging/'], touchesTotal: 3, needs: { cores: 4, memMb: 8192, kind: null }, questions: ['Keep the old form?'] });
   });
 
+  it('says what is refactored first, or that nothing is; a plan of an older host says neither', () => {
+    const first = (refactorFirst?: unknown) => parsePlanning({ plan: { ...PLAN, size: 'l', refactorFirst } })!.plan!.refactorFirst;
+    expect(first({ what: 'One reader', serves: ['a', 'b'] })).toEqual({ what: 'One reader', serves: ['a', 'b'] });
+    expect(first({ what: 'The code is ready for it' })).toEqual({ what: 'The code is ready for it', serves: [] });
+    expect(first()).toBeNull();
+    expect(first({ serves: ['a'] })).toBeNull();
+  });
+
   it('a host that starts items without a plan sends none, and neither does an older one', () => {
     expect(item('a', { state: 'queued', planning: null }).planning).toBeNull();
     expect(item('a', { state: 'queued' }).planning).toBeNull();
