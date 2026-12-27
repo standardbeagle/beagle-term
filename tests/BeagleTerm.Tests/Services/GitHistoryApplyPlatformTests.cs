@@ -50,7 +50,9 @@ public sealed class GitHistoryApplyPlatformTests
         repo.Commit("a", ("one.txt", "1\n"), ("mine.txt", "1\n"));
         repo.Commit("b", ("one.txt", "1\n2\n"));
         repo.Git("config", "core.autocrlf", "true");
-        repo.Write("one.txt", "1\r\n2\r\n");
+        File.Delete(Path.Combine(repo.Path, "one.txt"));
+        repo.Git("checkout", "-q", "--", "one.txt");
+        Assert.Equal("1\r\n2\r\n", File.ReadAllText(Path.Combine(repo.Path, "one.txt")));
         repo.Write("mine.txt", "my own work\r\n");
 
         var applied = await Apply(repo, drop: "b");
