@@ -35,6 +35,14 @@ public sealed class BacklogOverviewTests : IDisposable
         public Task<string> CleanupAsync(BacklogWorktree worktree, CancellationToken ct) => Task.FromResult("removed");
     }
 
+    /// <summary>Measured room, so that more than one agent may plan at a time.</summary>
+    private sealed class Roomy : IBacklogCapacity
+    {
+        public string Name => "test";
+        public BacklogRoom Check(BacklogItem item) => new(BacklogRoom.Free, null);
+        public Task<IBacklogGrant?> AcquireAsync(BacklogItem item, CancellationToken ct) => Task.FromResult<IBacklogGrant?>(null);
+    }
+
     private sealed class Agent : IPlanWriter
     {
         public readonly List<string> Planned = [];
@@ -94,6 +102,8 @@ public sealed class BacklogOverviewTests : IDisposable
     [InlineData("given-up")]
     [InlineData("removed")]
     [InlineData("held")]
+    [InlineData("start-failed")]
+    [InlineData("start-cut-off")]
     public async Task An_item_does_not_wait_for_one_that_will_not_come(string what)
     {
         var (first, second) = (Add(), Add(BacklogPriority.Low));
@@ -101,6 +111,8 @@ public sealed class BacklogOverviewTests : IDisposable
         while (await PlanNext()) { }
         Assert.Equal(NotReady.WaitsFor, Why(first));
         if (what == "given-up") _service.Store.Put(Item(second) with { State = BacklogStates.Failed, Landing = BacklogLanding.GivenUp });
+        else if (what == "start-failed") _service.Store.Put(Item(second) with { State = BacklogStates.Failed });
+        else if (what == "start-cut-off") _service.Store.Put(Item(second) with { State = BacklogStates.Failed, MayBeRunning = true });
         else if (what == "removed") _service.Remove(second);
         else _service.SetHeld(second, held: true);
         Assert.True(await PlanNext());
@@ -140,6 +152,19 @@ public sealed class BacklogOverviewTests : IDisposable
         while (await PlanNext()) { }
         Assert.Equal([[first, second], [third, fourth]], _agent.LookedOver);
         Assert.Equal([first, second, third, fourth], _agent.Planned);
+    }
+
+    [Fact]
+    public async Task A_later_look_leaves_what_was_said_of_an_item_that_still_waits()
+    {
+        var (first, second) = (Add(), Add());
+        _agent.Overview = r => r.Unplanned[0].Id == first ? Says(r, (first, [second])) : Says(r);
+        while (await PlanNext()) { }
+        var third = Add();
+        while (await PlanNext()) { }
+        Assert.Equal([[first, second], [third]], _agent.LookedOver);
+        Assert.Equal([second, third], _agent.Planned);
+        Assert.Equal(NotReady.WaitsFor, Why(first));
     }
 
     [Fact]
@@ -183,10 +208,12 @@ public sealed class BacklogOverviewTests : IDisposable
         while (await PlanNext()) { }
         Assert.Empty(_agent.Planned);
         Assert.Equal("update it", Item(first).PlanProblem);
+        Assert.Empty(Item(first).PlanLooks!);
         _agent.Overview = r => Says(r);
         _time.Advance(BacklogService.PlanRetry);
         while (await PlanNext()) { }
         Assert.Equal(2, _agent.Planned.Count);
+        Assert.Null(Item(first).PlanProblem);
     }
 
     [Fact]
@@ -206,6 +233,7 @@ public sealed class BacklogOverviewTests : IDisposable
     [Fact]
     public async Task While_an_agent_looks_the_others_wait_for_its_answer()
     {
+        _service.Capacity = new Roomy();
         var (first, second) = (Add(), Add());
         var inner = true;
         _agent.Overview = r =>
@@ -256,6 +284,9 @@ public sealed class BacklogOverviewTests : IDisposable
         var (outcome, item, _) = _service.SetPlan(id, plan with { RefactorFirst = new("One reader for both", [other, "unknown"]) }, 0);
         Assert.Equal(BacklogService.Outcome.Done, outcome);
         Assert.Equal([id, other], item!.Plan!.RefactorFirst!.Serves);
+
+        // Nothing named is nothing to do first.
+        Assert.Null(_service.SetPlan(id, plan with { Size = "s", RefactorFirst = new(" ", [other]) }, 1).Item!.Plan!.RefactorFirst);
 
         var (read, _) = ClaudePlanWriter.Read("""{"summary":"s","touches":["src"],"size":"xl","refactorFirst":{"what":"w","serves":["a"]}}""", Head, default, "m");
         Assert.Equal(("xl", "w"), (read!.Size, read.RefactorFirst!.What));

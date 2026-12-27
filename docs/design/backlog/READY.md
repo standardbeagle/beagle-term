@@ -109,11 +109,11 @@ what is planned or at work, and code only where these leave it unsure. For each 
 whether it should begin with a refactoring that serves several. That is kept on the item (`OverviewNote`). So an item is planned once, against
 the code it will meet, and not before what it builds on is there.
 
-- An agent looks when the next item to be planned has no note yet, over all items without a plan. Items that came since the last look are
+- An agent looks when the next item to be planned has no note yet, over all items that have neither a plan nor a note. Items that came since the last look are
   covered together, and nothing is looked at while enough is planned.
 - A note holds as long as its item's task is the one that was read, so the overview as a whole is never out of date. Items that land or go need no new look.
 - It is a guess from descriptions. It only orders the planning; what a plan says it depends on is what counts for the start. An item does
-  not wait for one that is gone, given up or held back, nor for one that waits for it.
+  not wait for one that is gone, given up, held back or whose start failed, nor for one that waits for it.
 - When a look gives no answer, the item is planned without. A lone item, an urgent one and one the user asked for go without a look.
 
 The statewalk model is `tests/Statewalk/models/checked/backlog-overview.kdl`.

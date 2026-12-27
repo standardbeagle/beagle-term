@@ -203,8 +203,8 @@ internal sealed partial class BacklogService
                     p => items.Count(i => i.Project == p && _planning.Contains(i.Id)), Now) is not { } next) return false;
             lookFirst = WantsOverview(next, items);
             // Counted before it begins: a daemon that dies over it every time must not begin it for ever.
-            item = lookFirst ? next : next with { PlanLooks = [.. (next.PlanLooks ?? []).Where(t => Now - t < TimeSpan.FromDays(1)), Now] };
-            if (!lookFirst && !_store.Commit(put: [item])) return false;
+            item = next with { PlanLooks = [.. (next.PlanLooks ?? []).Where(t => Now - t < TimeSpan.FromDays(1)), Now] };
+            if (!_store.Commit(put: [item])) return false;
             if (lookFirst) _lookedOver.Add(RepositoryOf(item));
             _planning.Add(item.Id);
             _planAgain.Remove(item.Id);
@@ -291,7 +291,7 @@ internal sealed partial class BacklogService
             problem = await InCopyAsync(item, async (folder, _) =>
             {
                 var others = InRepositoryOf(item, _store.List());
-                var unplanned = BacklogOrder.WithinProject(others.Where(i => i is { State: BacklogStates.Entered, Plan: null })).Take(BacklogOverview.MaxItems - 1).ToList();
+                var unplanned = BacklogOrder.WithinProject(others.Where(i => i is { State: BacklogStates.Entered, Plan: null, Overview: null })).Take(BacklogOverview.MaxItems - 1).ToList();
                 asked = [item, .. unplanned];
                 answer = new OverviewAnswer(null); // asked, and no answer yet
                 answer = await writer.LookOverAsync(new OverviewRequest(asked, [.. others.Except(unplanned).Take(BacklogOverview.MaxItems)]), folder, ct).ConfigureAwait(false);
@@ -313,6 +313,8 @@ internal sealed partial class BacklogService
                 _lookedOver.Remove(RepositoryOf(item));
                 var begun = answer is { Begun: true };
                 if (ended && !begun) PlanLater(item.Id);
+                // Counted only against a daemon that dies over it: a look that is over is no try at a plan.
+                if (_store.Get(item.Id) is { } own) _store.Put(own with { PlanLooks = [.. (own.PlanLooks ?? []).Where(t => t != item.PlanLooks![^1])] });
                 if (ended)
                     foreach (var read in asked)
                     {
@@ -320,7 +322,7 @@ internal sealed partial class BacklogService
                         var now = i;
                         if (begun && i.PlanRevision == read.PlanRevision && (answer!.Notes?.GetValueOrDefault(i.Id) ?? (i.Id == item.Id ? OverviewNote.Nothing : null)) is { } note)
                             now = now with { Overview = note };
-                        if (i.Id == item.Id) now = now with { PlanUse = answer?.Use is { } use ? now.PlanUse + use : now.PlanUse, PlanProblem = begun ? now.PlanProblem : problem };
+                        if (i.Id == item.Id) now = now with { PlanUse = answer?.Use is { } use ? now.PlanUse + use : now.PlanUse, PlanProblem = begun ? null : problem };
                         if (now == i) continue;
                         _store.Put(now);
                         changed.Add(now);

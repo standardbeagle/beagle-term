@@ -73,7 +73,7 @@ machine "Text" {
 machine "Need" {
     state "Open" initial=#true terminal=#true observe="the item it needs is not on main"
     state "Landed" terminal=#true observe="that is on main"
-    state "GivenUp" terminal=#true observe="that was given up, held back or removed"
+    state "GivenUp" terminal=#true observe="that was given up, held back or removed, or its start failed"
     instance "d"
 
     action "land" environment=#true description="its work lands" {

@@ -63,7 +63,9 @@ internal sealed partial class BacklogService
     private PlannedItem AsPlanned(BacklogItem i) => new(i.Id, RepositoryOf(i), i.Plan, i.HoldsFiles, i.ChangedPaths ?? [],
         i.Landing == BacklogLanding.Landed, MayNotLook(i), i.HeldAt is not null,
         // Without anybody to write it, the plan it has is the one that counts.
-        i.PlanAskedAt is not null && PlanWriter is not null, i.Landing == BacklogLanding.GivenUp, Needs: i.Overview?.Needs);
+        i.PlanAskedAt is not null && PlanWriter is not null, i.Landing == BacklogLanding.GivenUp,
+        // Not one that is over without work that could still land, such as one whose start failed, though its agent may be running.
+        Needs: i.Overview?.Needs.Where(n => _store.Get(n) is { } needed && (needed.IsWaiting || needed.HoldsFiles && !needed.MayBeRunning)).ToList());
 
     /// <summary>
     /// No agent may look at its plan again for now, by the limit or because the last try did not reach one. Not while one is looking: that
@@ -407,6 +409,7 @@ internal sealed partial class BacklogService
         if (plan.Questions.Any(q => q.Length > MaxAnswerText)) return (null, $"a question of the plan is longer than {MaxAnswerText} characters");
         if (plan.Size is not null && !WorkPlan.Sizes.Contains(plan.Size)) return (null, "the plan's size is none of " + string.Join(", ", WorkPlan.Sizes));
         if (plan.IsMajor && string.IsNullOrWhiteSpace(plan.RefactorFirst?.What)) return (null, "a plan of size l or xl says which refactoring comes first, or why none is worth it");
+        if (string.IsNullOrWhiteSpace(plan.RefactorFirst?.What)) plan = plan with { RefactorFirst = null };
         if (plan.Summary.Length + (plan.TestedBy?.Length ?? 0) + (plan.RefactorFirst?.What.Length ?? 0) + plan.Questions.Sum(q => q.Length) > MaxPlanText) return (null, $"the plan is longer than {MaxPlanText} characters");
         if (plan.Touches.Concat(plan.ReliesOn).Concat(plan.DependsOn).Sum(p => (long)p.Length) > MaxPlanPathText) return (null, $"the plan's paths are longer than {MaxPlanPathText} characters; name folders");
         foreach (var p in plan.Touches.Concat(plan.ReliesOn))
