@@ -46,8 +46,12 @@ export class ChatAttachments {
   note: string | null = $state(null);
   /** The session manager of the chat's agent; null is this computer's. Set by the chat; another one after a reconnect. */
   sessionManagerId: string | null = null;
+  /** Asked for every request, where nothing that is drawn keeps `sessionManagerId` right: a terminal's files go on without it. */
+  manager: (() => string | null | undefined) | null = null;
   /** The chat closes only to open again on the same agent (`restartChat`): `clear` leaves the files. */
   kept = false;
+  /** Told when no file is on its way any more: each is complete, failed or gone. */
+  settled: (() => void) | null = null;
 
   /** The page's own files, by item id. Not reactive: nothing draws them. */
   #sources = new Map<string, Source>();
@@ -120,6 +124,19 @@ export class ChatAttachments {
     return files;
   }
 
+  /** Whether a file is on its way, or waits for its turn. */
+  get sending(): boolean {
+    return this.items.some((i) => i.state !== 'complete' && i.state !== 'failed');
+  }
+
+  /** The complete files, which are then the caller's. One that failed holds none of the others back, and stays with its Retry. */
+  takeComplete(): AttachedFile[] {
+    const whole = this.items.filter((i) => i.file);
+    for (const item of whole) this.#sources.delete(item.id);
+    this.items = this.items.filter((i) => !i.file);
+    return whole.map((i) => ({ ...i.file!, name: i.name }));
+  }
+
   /** The uploads of the files that are complete, for an answer: it carries these, never a path. */
   uploads(): string[] {
     return this.items.flatMap((i) => (i.state === 'complete' ? [this.#sources.get(i.id)?.upload.uploadId ?? []].flat() : []));
@@ -151,7 +168,8 @@ export class ChatAttachments {
 
   #route(): Record<string, unknown> {
     if (this.#question) return this.#question.route();
-    return this.sessionManagerId ? { sessionManagerId: this.sessionManagerId } : {};
+    const sessionManagerId = this.manager?.() ?? this.sessionManagerId;
+    return sessionManagerId ? { sessionManagerId } : {};
   }
 
   #drop(id: string): void {
@@ -171,6 +189,7 @@ export class ChatAttachments {
     } finally {
       this.#sending = false;
     }
+    this.settled?.();
   }
 
   #next(): ChatAttachment | undefined {
