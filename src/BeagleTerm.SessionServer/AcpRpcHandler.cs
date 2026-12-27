@@ -1121,6 +1121,10 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
     internal IEnumerable<string> AgentFolders() =>
         _journal.List().Where(s => s is { Exited: false, Recovered: false, Cwd.Length: > 0 }).Select(s => s.Cwd!);
 
+    /// <summary>When each chat whose agent runs was started here (UTC).</summary>
+    internal IEnumerable<DateTime> AgentStarts() =>
+        _journal.List().Where(s => s is { Exited: false, Recovered: false }).Select(s => s.Created);
+
     /// <summary>Lists every ACP session on this host, attached or detached.</summary>
     private async Task HandleList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {

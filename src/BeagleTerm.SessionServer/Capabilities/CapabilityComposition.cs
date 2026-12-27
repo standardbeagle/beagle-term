@@ -42,7 +42,7 @@ internal sealed class CapabilityComposition : IDisposable
     public CodeIntelRpcHandler CodeIntel { get; }
     public HttpClientRpcHandler Http { get; }
 
-    /// <param name="stateRoot">Where history drafts are kept; null keeps them in memory (tests).</param>
+    /// <param name="stateRoot">Where history drafts and attached files are kept; null keeps the drafts in memory (tests).</param>
     public static CapabilityComposition Create(string? stateRoot = null, UnsavedChoices? unsaved = null)
     {
         var catalog = new CapabilityCatalog();
@@ -53,7 +53,7 @@ internal sealed class CapabilityComposition : IDisposable
         var db = new DbRpcHandler();
         var processInfo = new ProcessInfoRpcHandler();
         var paste = new PasteRpcHandler(
-            Path.Combine(BeagleTerm.Utilities.BeagleTermPaths.DataDirectory, "pasted-images"));
+            Path.Combine(stateRoot ?? BeagleTerm.Utilities.BeagleTermPaths.DataDirectory, "pasted-images"));
         catalog.Register(fileTree);
         catalog.Register(git);
         catalog.Register(db);

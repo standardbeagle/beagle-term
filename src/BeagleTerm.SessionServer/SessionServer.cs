@@ -706,6 +706,12 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
     internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
+
+    /// <summary>The terminals of the older kind (<c>session.*</c>).</summary>
+    internal SessionRpcHandler SessionHandlerForTests => _sessionHandler;
+
+    /// <summary>Test seam: a chat whose agent runs, without one.</summary>
+    internal void SeedChatForTests(string sessionId) => _acpHandler.SeedAttachedJournalSessionForTest(sessionId, "window");
     internal DesktopRpcHandler DesktopsForTests => _desktopHandler;
 
     internal System.Collections.Concurrent.ConcurrentDictionary<string, SessionManagerInstance> SessionManagersForTests => _sessionManagers;
@@ -1122,6 +1128,29 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
 
     /// <summary>
+    /// No program that uses this host's files may run under another session server: none is still to be taken over, and this one was
+    /// not succeeded, by an upgrade or by a server that took its place while it still had work.
+    /// </summary>
+    private bool KnowsWhatRuns => !HandedOver && !Displaced && _follow.Settled();
+
+    /// <summary>
+    /// When the oldest program that runs here began, null when none does: attached files stay as long as one may have been given them.
+    /// <see cref="DateTime.MinValue"/> while a terminal that is not here may still run, and for one whose start is not known.
+    /// What the daemon itself keeps running (add-ons, services) is no agent, and would hold every file for as long as the host is up.
+    /// </summary>
+    internal DateTime? OldestProgram()
+    {
+        // Asked before the list is read: a terminal taken over in between is then in it.
+        if (!KnowsWhatRuns) return DateTime.MinValue;
+        var oldest = _processHandler.LiveProcesses().Where(p => !_processHandler.IsSupervised(p.Id)).Select(p => (DateTime?)p.Model.StartedAt)
+            .Concat(_acpHandler.AgentStarts().Select(at => (DateTime?)at))
+            .Concat(_sessionHandler.HandoverCandidates().Select(s => (DateTime?)(s.StartUnknown ? DateTime.MinValue : s.Created)))
+            .Min();
+        // And again: one handed over in between was in no list.
+        return KnowsWhatRuns ? oldest : DateTime.MinValue;
+    }
+
+    /// <summary>
     /// Connects the event bus to its producers and its log. One place for both constructors: a producer
     /// wired in one and missed in the other is an event a remote daemon (or a local one) never raises.
     /// </summary>
@@ -1132,6 +1161,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _fileHandler.StagedUploads = _capabilities.Paste.StagedUploadOf;
         _fileHandler.MakeRoomForUploads = _capabilities.Paste.MakeRoom;
         _capabilities.Paste.PostBehind = question => Posts.AnswerFiles.PageKeyOf(question, _noticeHandler.Store.OpenIn);
+        _capabilities.Paste.OldestProgram = OldestProgram;
         SayWhenChatsWaitForSecrets();
         _eventLog = _isolatedStateRoot is null
             ? Events.EventLog.Open(BeagleTermPaths.DataDirectory)
@@ -1751,13 +1781,18 @@ public sealed partial class SessionServer : IAsyncDisposable
         StartActivityPublisher();
         StartBacklogLoops();
         _follow.Schedule();
-        _abandonedSweepTimer ??= new Timer(CallbackGuard.ForTimer("abandoned session sweep", m => ServerLog.Log(m), () =>
-        {
-            SweepAbandonedSessionManagers();
-            SweepExitedProcesses();
-            _follow.Schedule();
-            _ = _projectHandler.Registry.ReviewIfDue();
-        }), null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+        _abandonedSweepTimer ??= new Timer(CallbackGuard.ForTimer("abandoned session sweep", m => ServerLog.Log(m), Sweep), null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+    }
+
+    /// <summary>What the sweep timer does.</summary>
+    internal void Sweep()
+    {
+        SweepAbandonedSessionManagers();
+        SweepExitedProcesses();
+        _follow.Schedule();
+        _ = _projectHandler.Registry.ReviewIfDue();
+        // Not while a terminal may still come from another daemon: every file would be held and marked, after each upgrade again.
+        if (KnowsWhatRuns) _capabilities.Paste.SweepFiles();
     }
 
     /// <summary>
