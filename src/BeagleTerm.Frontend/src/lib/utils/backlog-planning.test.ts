@@ -29,6 +29,13 @@ describe('an item and its plan, as the host sends them', () => {
     expect(p.plan).toMatchObject({ touches: [], touchesTotal: 0, checkedAt: null, commit: null, needs: { cores: null, memMb: null, kind: null } });
   });
 
+  it('the user may finish what its host says so of; an older host says it only of an agent that has ended', () => {
+    expect(parsePlanning({ landing: null, maySettle: true })!.maySettle).toBe(true);
+    expect(parsePlanning({ landing: 'waiting' })!.maySettle).toBe(true);
+    expect(parsePlanning({ landing: null })!.maySettle).toBe(false);
+    expect(parsePlanning({ landing: 'landed', maySettle: false })!.maySettle).toBe(false);
+  });
+
   it('the host says what it does about plans; a push without it leaves that as it was, and null takes it away', () => {
     const first = parseBacklogHostState({ plans: { onItsOwn: true, writer: true, accountShort: false, usedItems: 2 } });
     expect(first.plans).toEqual({ onItsOwn: true, writer: true, accountShort: false, used: null, usedItems: 2 });

@@ -143,7 +143,7 @@
         <button type="button" class="plan-btn" data-testid="work-later" disabled={busy || !beside.down} onclick={() => beside.down && workActs.reorder(row, beside.down)}>Move down</button>
       </div>
     {/if}
-    {#if may.manage && (planning?.landing === 'waiting' || (planning?.plan && planning.landing === null && item.state === 'running' && item.slot))}
+    {#if may.manage && planning?.maySettle}
       <p>{item.state === 'running' ? 'Its agent has stopped, and its work is not seen on main' : 'Its work is not on main yet'}, so nothing that changes the same files can start.</p>
       <div class="acts"><button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.settle(row, true)}>It is on main</button><button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.settle(row, false)}>Given up</button></div>
     {/if}

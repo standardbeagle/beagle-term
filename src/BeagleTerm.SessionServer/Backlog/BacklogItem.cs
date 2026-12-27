@@ -141,7 +141,7 @@ internal sealed record BacklogItem
     /// null: nobody said anything, and git is asked again.
     /// </summary>
     public string? LandingSaid { get; init; }
-    /// <summary>Its agent was seen with changes that were not on main: one that rests has done something.</summary>
+    /// <summary>Its agent was seen on commits that were not on main: one that rests has done something. A file it only touched is no sign of that.</summary>
     public bool Worked { get; init; }
     /// <summary>The newest commit seen in its folder: what must get to main.</summary>
     public string? Tip { get; init; }

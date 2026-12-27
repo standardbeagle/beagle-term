@@ -435,7 +435,7 @@ internal sealed partial class BacklogService
         if (PlansFirst) ReadSlots();
         var updated = Touch(id, i => i.Landing == BacklogLanding.Waiting ? i with { Landing = landing }
             // What it did until now is what the user speaks of: the next look at its folder takes that as it finds it.
-            : PlansFirst && !_displaced && i.State == BacklogStates.Running && MayBeFreed(_slots.GetValueOrDefault(i.Id))
+            : MaySettle(i)
                 ? i with { Landing = landing, LandingSaid = landing, Tip = null, BranchTips = null } : i);
         if (updated is null) return Outcome.NotFound;
         Settle();
@@ -564,7 +564,7 @@ internal sealed partial class BacklogService
                     if (other.Tip is not { } tip) return;
                     (tips ??= new(StringComparer.Ordinal))[branch] = tip;
                     if (tip == work.Tip) continue;
-                    work = work with { Paths = [.. work.Paths.Concat(other.Paths).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)] };
+                    work = work with { OffMain = work.OffMain || other.OffMain, Paths = [.. work.Paths.Concat(other.Paths).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)] };
                 }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -592,7 +592,7 @@ internal sealed partial class BacklogService
             }
             // Somebody changed something after its files were freed. Without a tip nobody has looked since the user freed them.
             if (i.IsFreed && i.Tip is not null && (more || work.Uncommitted && i.LandingSaid is null)) i = HoldAgain(i);
-            var worked = i.Worked || work.Paths.Count > 0;
+            var worked = i.Worked || work.OffMain;
             return same && worked == i.Worked && work.Paths.SequenceEqual(i.ChangedPaths ?? []) ? i
                 : i with { Tip = work.Tip, ChangedPaths = work.Paths, BranchTips = tips, Worked = worked };
         });

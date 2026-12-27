@@ -46,6 +46,7 @@ internal sealed partial class BacklogRpcHandler
             answers = i.PlanAnswers?.Select(a => new { question = a.Question, answer = a.Answer }).ToArray(),
             used = i.PlanUse is { } u ? UseWire(u) : null,
             landing = i.Landing,
+            maySettle = Service.MaySettle(i),
         };
     }
 
@@ -183,9 +184,9 @@ internal sealed partial class BacklogRpcHandler
     private string NothingToFinish(BacklogItem? item) => item switch
     {
         { State: BacklogStates.Starting } => "It is just starting, so it needs its files",
-        { State: BacklogStates.Running } when Service.PlansFirst => "Its agent is at work or stands at a prompt within its turn, or something it started still runs, so it needs its files. Say so once its turn is over",
         { Landing: BacklogLanding.Landed } => "Its work already counts as on main",
         { Landing: BacklogLanding.GivenUp } => "Its work was given up already",
+        { State: BacklogStates.Running } when Service.PlansFirst => "Its agent is at work or stands at a prompt within its turn, or something it started still runs, so it needs its files. Say so once its turn is over",
         { IsWaiting: true } => "It has not started, so there is no work to finish",
         _ => "That item holds no files",
     };

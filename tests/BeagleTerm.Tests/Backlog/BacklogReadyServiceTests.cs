@@ -378,6 +378,8 @@ public sealed class BacklogReadyServiceTests : IDisposable
         var (s, open, next, _) = await OneOpenOneReady();
         await s.TickAsync(CancellationToken.None);
         Assert.Equal([open, next], _started);
+        Assert.False(s.MaySettle(s.Store.Get(open)!));
+        Assert.Equal(BacklogService.Outcome.NotQueued, s.SetLanding(open, BacklogLanding.GivenUp));
         s.OnExited("p-" + open, 0);
         Assert.Equal((BacklogStates.Finished, BacklogLanding.Landed), (State(s, open), s.Store.Get(open)!.Landing));
     }
@@ -386,11 +388,12 @@ public sealed class BacklogReadyServiceTests : IDisposable
     [InlineData("works")]
     [InlineData("rests")] // it worked between two looks, and rests again
     [InlineData("asks")] // its turn stands at a prompt already
+    [InlineData("cut")] // its turn was cut short, and nothing says when
     public async Task An_open_agent_that_goes_on_holds_its_files_again(string seen)
     {
         var (s, open, next, facts) = await OneOpenOneReady();
         _time.Advance(TimeSpan.FromSeconds(30));
-        facts["p-" + open] = seen switch { "rests" => Rests(), "asks" => AtAPrompt, _ => Works };
+        facts["p-" + open] = seen switch { "rests" => Rests(), "asks" => AtAPrompt, "cut" => new("ready"), _ => Works };
         await s.TickAsync(CancellationToken.None);
         Assert.Equal([open], _started);
         Assert.Equal((null, BacklogStates.Entered, NotReady.Overlaps), (s.Store.Get(open)!.Landing, State(s, next), Why(s, next)));
@@ -407,10 +410,12 @@ public sealed class BacklogReadyServiceTests : IDisposable
         void GoOn() => facts["p-" + open] = Works;
         if (late) _worktrees.Making = GoOn;
         else s.ReadMain = (_, since, _) => { GoOn(); return Task.FromResult(new MainNow(since, [])); };
+        var beside = Add(s);
+        Give(s, beside, Plan("src/two"));
         await s.TickAsync(CancellationToken.None);
-        await s.TickAsync(CancellationToken.None);
-        Assert.Equal([open], _started);
-        Assert.Equal((BacklogStates.Running, BacklogStates.Entered), (State(s, open), State(s, next)));
+        // The one that lost its files is Entered at once, and keeps nobody else from starting.
+        Assert.Equal([open, beside], _started);
+        Assert.Equal((BacklogStates.Running, BacklogStates.Entered, NotReady.Overlaps), (State(s, open), State(s, next), Why(s, next)));
     }
 
     [Fact]
