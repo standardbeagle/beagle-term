@@ -297,9 +297,9 @@ func runSurface(c caller, sub string, args []string, asJSON bool, stdin func() (
 			return fail("%v", err)
 		}
 		var a struct {
-			Answer  string          `json:"answer"`
-			Values  json.RawMessage `json:"values"`
-			Files   []struct {
+			Answer string          `json:"answer"`
+			Values json.RawMessage `json:"values"`
+			Files  []struct {
 				Path string `json:"path"`
 			} `json:"files"`
 			Earlier []struct {
