@@ -58,6 +58,8 @@ import { mount, unmount, tick, flushSync } from 'svelte';
 Element.prototype.scrollIntoView ??= function scrollIntoView() {};
 import { askingPostsOf } from '$lib/utils/post-placement';
 import { cardDrafts, draftKeyOf } from '$lib/stores/post-drafts';
+// Loaded here first, as in MobileApp.mounted.test.ts: on a busy machine its first load can take over 5 s.
+import './surfaces/interview/InterviewSurface.svelte';
 import NoticeColumn from './NoticeColumn.svelte';
 import ProjectNotices from './rail/ProjectNotices.svelte';
 import { notices } from '$lib/stores/posts.svelte';
@@ -293,14 +295,14 @@ describe('NoticeColumn', () => {
     // Mark read moves on; with nothing else waiting the column has nothing to show and goes.
     button(col, 'Mark read')!.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n1'], clear: true });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n1'], clear: true, versions: { n1: '2026-12-01T09:00:00Z' } });
     expect(column()).toBeNull();
 
     noticeColumn.open(notices.find('local', 'n1')!);
     await settle();
     button(column()!, 'Dismiss')!.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenCalledWith('post:dismiss', { sessionManagerId: 'sm1', ids: ['n1'] });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:dismiss', { sessionManagerId: 'sm1', ids: ['n1'], versions: { n1: '2026-12-01T09:00:00Z' } });
     // The user's own dismissal closes the column.
     expect(column()).toBeNull();
     expect(noticeColumn.ref).toBeUndefined();
@@ -632,7 +634,7 @@ describe('one act puts the column away (model question-panel-close)', () => {
       expect(markRead, `no Mark read in the ${where}`).not.toBeNull();
       markRead.click();
       await settle();
-      expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n1'], clear: true });
+      expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n1'], clear: true, versions: { n1: '2026-12-01T09:00:00Z' } });
       expect(column()!.dataset.noticeId).toBe('n2');
       expect(mockTryRequest).not.toHaveBeenCalledWith('post:dismiss', expect.anything());
     });
@@ -661,7 +663,7 @@ describe('one act puts the column away (model question-panel-close)', () => {
     await settle();
     button(column()!, 'Dismiss')!.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenCalledWith('post:dismiss', { sessionManagerId: 'sm1', ids: ['n1'] });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:dismiss', { sessionManagerId: 'sm1', ids: ['n1'], versions: { n1: '2026-12-01T09:00:00Z' } });
     expect(column()!.dataset.noticeId).toBe('n2');
   });
 
@@ -1113,7 +1115,7 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     await settle();
     rail().querySelector<HTMLButtonElement>('[data-testid="notice-dismiss"]')!.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenCalledWith('post:dismiss', { sessionManagerId: 'sm1', ids: ['n1'] });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:dismiss', { sessionManagerId: 'sm1', ids: ['n1'], versions: { n1: '2026-12-01T09:00:00Z' } });
     expect(noticeColumn.ref).toBeUndefined();
   });
 

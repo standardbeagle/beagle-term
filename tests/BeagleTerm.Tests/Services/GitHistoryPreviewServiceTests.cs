@@ -121,6 +121,217 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Equal(before, Snapshot());
     }
 
+    [SkippableTheory]
+    [InlineData("2.38")]
+    [InlineData("2.45")]
+    [InlineData("2.49")]
+    public async Task AChangedFile_GoesIntoAnOlderCommit_AndNothingInTheRepositoryChanges(string replayAs)
+    {
+        StartFeature();
+        Commit("Add a", ("a.txt", "a\n"));
+        Commit("Add b", ("b.txt", "b\n"));
+        Write("a.txt", "a, fixed\n");
+        Write("new.txt", "new\n");
+        Write("other.txt", "stays\n");
+        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+        var before = Snapshot();
+
+        var preview = await Preview(replayAs: replayAs, plan: Into(commits, ("a.txt", commits[0]), ("new.txt", commits[0])));
+
+        Assert.Equal(before, Snapshot());
+        Assert.Null(preview.Refusal);
+        Assert.Equal([HistoryRowOutcome.Replayed, HistoryRowOutcome.Replayed], preview.Rows.Select(r => r.Outcome));
+        // What is on disk is what the branch then has.
+        Assert.Equal([], preview.Files);
+        Assert.NotNull(preview.Uncommitted);
+        Assert.Equal([new("M", "a.txt", commits[0]), new("?", "new.txt", commits[0]), new HistoryOpenFile("?", "other.txt")], preview.OpenFiles);
+    }
+
+    [SkippableFact]
+    public async Task AChangedFile_ThatIsSavedAgain_IsAnotherResult()
+    {
+        StartFeature();
+        Commit("Add a", ("a.txt", "a\n"));
+        Write("a.txt", "one\n");
+        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+        var plan = Into(commits, ("a.txt", commits[0]));
+
+        var first = (await Preview(plan: plan)).Uncommitted;
+        var again = (await Preview(plan: plan)).Uncommitted;
+        Write("a.txt", "two\n");
+
+        Assert.Equal(first, again);
+        Assert.NotEqual(first, (await Preview(plan: plan)).Uncommitted);
+    }
+
+    [SkippableFact]
+    public async Task AChangedFile_ThatDoesNotFitTheOlderCommit_IsAConflictThere_AndTheAnswerSettlesIt()
+    {
+        StartFeature();
+        Commit("Add a", ("a.txt", "one\n"));
+        Commit("Edit a", ("a.txt", "two\n"));
+        Write("a.txt", "three\n");
+        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+        var plan = Into(commits, ("a.txt", commits[0]));
+
+        var preview = await Preview(plan: plan);
+
+        Assert.Equal([HistoryRowOutcome.Conflict, HistoryRowOutcome.Unknown], preview.Rows.Select(r => r.Outcome));
+        Assert.Equal(["a.txt"], preview.Rows[0].ConflictFiles);
+        var question = Assert.Single(preview.Rows[0].Questions);
+        var answered = await Preview(plan: plan with { Answers = [Answer(question, "commit")] });
+        Assert.NotEqual(HistoryRowOutcome.Conflict, answered.Rows[0].Outcome);
+        Assert.Single(answered.Rows[0].Answered);
+    }
+
+    [SkippableFact]
+    public async Task ChangedFiles_InTwoCommits_AndWithNewCommitsOnTheBase()
+    {
+        StartFeature();
+        Commit("Add a", ("a.txt", "a\n"));
+        Commit("Add b", ("b.txt", "b\n"));
+        OnMain("Upstream", ("shared.txt", Lines(20, (2, "main"))));
+        Write("a.txt", "a2\n");
+        Write("shared.txt", Lines(20, (18, "mine")));
+        File.Delete(Path.Combine(Repo, "b.txt"));
+        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+
+        var preview = await Preview(plan: Into(commits, ("a.txt", commits[1]), ("shared.txt", commits[0]), ("b.txt", commits[1])));
+
+        // Only main's change is not on disk yet, also in the file the user changed too.
+        Assert.Equal([new HistoryPreviewFile("M", "shared.txt")], preview.Files);
+        Assert.Equal(["D b.txt", "M a.txt", "M shared.txt"],
+            preview.OpenFiles.Select(f => $"{f.Status} {f.Path}").Order(StringComparer.Ordinal));
+    }
+
+    [SkippableFact]
+    public async Task AFileStagedInPart_IsNotTaken_AndADroppedCommitTakesNone()
+    {
+        StartFeature();
+        Commit("Add a", ("a.txt", "a\n"));
+        Commit("Add b", ("b.txt", "b\n"));
+        Write("a.txt", "staged\n");
+        Git("add", "a.txt");
+        Write("a.txt", "later\n");
+        Write("new.txt", "new\n");
+        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+
+        var part = await Preview(plan: Into(commits, ("a.txt", commits[0])));
+        var dropped = await Preview(plan: new HistoryPlan([[commits[0]]], [commits[1]], Uncommitted: [new("new.txt", commits[1])]));
+
+        Assert.Null(part.Uncommitted);
+        Assert.Equal(new HistoryOpenFile("M", "a.txt", null, HistoryOpenProblem.StagedInPart), part.OpenFiles.Single(f => f.Path == "a.txt"));
+        Assert.Null(dropped.Uncommitted);
+        Assert.Equal([new HistoryPreviewFile("D", "b.txt")], dropped.Files);
+    }
+
+    [SkippableFact]
+    public async Task WhatGitCannotPutIn_IsNamed_AndTheRestIsStillWorkedOut()
+    {
+        StartFeature();
+        Commit("Add a", ("a.txt", "a\n"));
+        Commit("Add folder", ("folder.txt", "f\n"), ("n.txt", "n\n"));
+        Git("config", "filter.bad.clean", "false");
+        Git("config", "filter.bad.required", "true");
+        Write(".git/info/attributes", "bad.txt filter=bad\n");
+        Write("a.txt", "fixed\n");
+        Write("bad.txt", "x\n");
+        Git("init", "-q", "nested");
+        File.Delete(Path.Combine(Repo, "folder.txt"));
+        Directory.CreateDirectory(Path.Combine(Repo, "folder.txt"));
+        Write("folder.txt/in.txt", "in\n");
+        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+
+        var preview = await Preview(plan: Into(commits, ("a.txt", commits[0]), ("bad.txt", commits[0]), ("nested/", commits[0]),
+            ("folder.txt", commits[0]), ("folder.txt/in.txt", commits[0])));
+
+        Assert.Null(preview.Refusal);
+        Git("add", "a.txt");
+        Assert.Equal(Git("write-tree").Trim(), preview.Uncommitted);
+        string? Why(string path) => preview.OpenFiles.Single(f => f.Path == path).Problem;
+        Assert.Equal(
+            (null, HistoryOpenProblem.Unreadable, HistoryOpenProblem.Submodule, HistoryOpenProblem.FileAndFolder, HistoryOpenProblem.FileAndFolder),
+            (Why("a.txt"), Why("bad.txt"), Why("nested/"), Why("folder.txt"), Why("folder.txt/in.txt")));
+        Assert.Null(preview.OpenFiles.Single(f => f.Path == "bad.txt").Into);
+    }
+
+    [SkippableFact]
+    public async Task AFileThatGitForgot_GoesInAsDeleted_AlsoWhenItIsStillOnDisk()
+    {
+        StartFeature();
+        Commit("Add a", ("a.txt", "a\n"));
+        Commit("Add key", ("key.env", "old\n"));
+        Write(".git/info/exclude", "key.env\n");
+        Git("rm", "-q", "--cached", "key.env");
+        Write("key.env", "not for a commit\n");
+        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+
+        var preview = await Preview(plan: Into(commits, ("key.env", commits[1])));
+
+        Assert.Equal(Git("write-tree").Trim(), preview.Uncommitted);
+        Assert.Equal("not for a commit\n", File.ReadAllText(Path.Combine(Repo, "key.env")));
+    }
+
+    [SkippableFact]
+    public async Task FromAFolderBelow_ItIsTheFileThatWasChosen_NotOneOfThatNameThere()
+    {
+        StartFeature();
+        Directory.CreateDirectory(Path.Combine(Repo, "below"));
+        Commit("Add both", ("a.txt", "a\n"), ("below/a.txt", "a\n"));
+        Commit("Add gone", ("gone.txt", "g\n"));
+        Write("a.txt", "top\n");
+        Write("below/a.txt", "below\n");
+        Git("rm", "-q", "gone.txt");
+        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+        var draft = new HistoryDraft(1, 1, [new HistoryVersion("Put", Into(commits, ("a.txt", commits[0]), ("gone.txt", commits[1])))]);
+
+        async Task<HistoryPreview> From(string folder) => await new GitHistoryPreviewService().PreviewAsync(folder, "main", draftOf: _ => draft);
+        var (top, below) = (await From(Repo), await From(Path.Combine(Repo, "below")));
+
+        Assert.NotNull(top.Uncommitted);
+        Assert.Equal(top.Uncommitted, below.Uncommitted);
+        Assert.Equal(top.OpenFiles, below.OpenFiles);
+    }
+
+    [SkippableFact]
+    public async Task AFileOutsideASparseCheckout_CannotGoIn_BecauseGitWouldTakeItOffTheDisk()
+    {
+        StartFeature();
+        foreach (var folder in new[] { "in", "out" }) Directory.CreateDirectory(Path.Combine(Repo, folder));
+        Commit("Add both", ("in/a.txt", "a\n"), ("out/a.txt", "a\n"));
+        Git("sparse-checkout", "set", "--cone", "in");
+        Directory.CreateDirectory(Path.Combine(Repo, "out"));
+        Write("in/a.txt", "fixed\n");
+        Write("out/new.txt", "new\n");
+
+        var files = (await Preview()).OpenFiles;
+
+        Assert.Equal(HistoryOpenProblem.OutsideSparse, files.Single(f => f.Path == "out/new.txt").Problem);
+        // A git before 2.41 cannot tell, and then none goes in.
+        if (InstalledGit.Version >= new Version(2, 41)) Assert.Null(files.Single(f => f.Path == "in/a.txt").Problem);
+    }
+
+    [SkippableFact]
+    public async Task MoreNewFilesThanGitCanList_AreCounted_AndThePreviewIsThere()
+    {
+        StartFeature();
+        Skip.If(OperatingSystem.IsWindows(), "long paths");
+        Commit("Add a", ("a.txt", "a\n"));
+        Write("a.txt", "fixed\n");
+        // A Mac takes 1,024 bytes for a path.
+        var deep = Directory.CreateDirectory(Path.Combine([Repo, "new", .. Enumerable.Repeat(new string('d', 200), 3)])).FullName;
+        for (var i = 0; i < 12_000; i++) File.WriteAllText(Path.Combine(deep, i.ToString("D5", System.Globalization.CultureInfo.InvariantCulture) + new string('f', 100)), "");
+
+        var preview = await Preview();
+
+        Assert.Null(preview.Refusal);
+        Assert.Equal((1, 1), (preview.ChangedFiles, preview.UntrackedFiles));
+        Assert.Equal(["a.txt"], preview.OpenFiles.Select(f => f.Path));
+    }
+
+    private static HistoryPlan Into(string[] commits, params (string Path, string Commit)[] files) =>
+        new([.. commits.Select(c => (IReadOnlyList<string>)[c])], [], Uncommitted: [.. files.Select(f => new HistoryUncommitted(f.Path, f.Commit))]);
+
     [SkippableFact]
     public async Task NothingNewOnTheBase_KeepsEveryCommit()
     {
@@ -835,6 +1046,8 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         InstalledGit.SkipUnlessItPreviews();
         Directory.CreateDirectory(Repo);
         Git("init", "-q", "-b", "main");
+        // It goes on in the background after a commit, and its lock comes and goes while files are compared.
+        Git("config", "maintenance.auto", "false");
         Git("config", "user.name", "Test");
         Git("config", "user.email", "test@example.com");
         Git("config", "commit.gpgsign", "false");

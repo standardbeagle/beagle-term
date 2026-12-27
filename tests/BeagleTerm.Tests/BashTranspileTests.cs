@@ -288,6 +288,7 @@ public class BashTranspileStaticTests
     [InlineData("function cdsp {\n  node a.js @args\n}")]
     [InlineData("function cdsp { node a.js @ARGS > out.txt }")]
     [InlineData("function cdsp { node a.js $args; }")]
+    [InlineData("function cdsp {\n  node a.js $args\n}")]
     [InlineData("function edit { code ${HOME} }")]
     [InlineData("function edit { code \"$dir/x\" }")]
     [InlineData("function build { npm run @args; Write-Host done }")]
@@ -316,6 +317,9 @@ public class BashTranspileStaticTests
     [InlineData("function deploy { return 1; node deploy.js; }")]
     [InlineData("function build { export MODE=release; node build.js @args; }")]
     [InlineData("MODE=release; function run { node app.js @args; }")]
+    [InlineData("function run { node app.js $target; }")]
+    [InlineData("function run { args=\"a b\"; node app.js $args; }")]
+    [InlineData("function ll { ls -la $args; }")]
     public void ABashFunction_IsStillTranspiled(string command) =>
         Assert.Contains("EnterFunction", PowerShellHost.TranspileBashStatic(command));
 

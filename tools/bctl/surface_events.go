@@ -108,6 +108,19 @@ func (s *surfaceEvents) ack(n int) {
 
 func (s *surfaceEvents) ackAll() { s.ack(len(s.ids)) }
 
+// attachedFilesKey is where the session server puts the files the user attached to an answer, inside its values:
+// a list of {path, name, size, type, question}, the paths on this host.
+const attachedFilesKey = "attachedFiles"
+
+// attachedFiles is that list as it stands, or nil.
+func attachedFiles(values json.RawMessage) json.RawMessage {
+	var v map[string]json.RawMessage
+	if json.Unmarshal(values, &v) != nil {
+		return nil
+	}
+	return v[attachedFilesKey]
+}
+
 func withoutIDs(ids, gone []string) []string {
 	drop := map[string]bool{}
 	for _, id := range gone {
@@ -142,6 +155,9 @@ func (s *surfaceEvents) earlierAnswers() []any {
 		a := map[string]any{"answer": *e.ActionID, "at": e.At}
 		if len(e.Values) > 0 && string(e.Values) != "null" {
 			a["values"] = e.Values
+			if files := attachedFiles(e.Values); files != nil {
+				a["files"] = files
+			}
 		}
 		out = append(out, a)
 	}

@@ -44,7 +44,8 @@
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
-  import { attachFilesText } from '$lib/stores/file-attach';
+  import { terminalFiles } from '$lib/stores/terminal-files.svelte';
+  import ChatAttachmentList from './ai/ChatAttachmentList.svelte';
   import { createGpuVisibility, type GpuVisibility } from '$lib/terminal/gpu-renderer';
   import { createOutputFlow, type OutputFlow } from '$lib/terminal/output-flow';
   import { questionAnswersOf, type AnswerName } from '$lib/terminal/question-answers';
@@ -91,7 +92,6 @@
   import { noteExitScreen } from '$lib/stores/exit-resume-hints.svelte';
   import { centerFocus, SPAWN_SETTLE_MS, type SpawnClaim } from '$lib/stores/center-focus.svelte';
   import { desktopOf, focusIsLost } from '$lib/utils/center-focus';
-  import { createPtyTypeahead } from '$lib/utils/pty-typeahead';
 
   interface Props {
     command?: string;
@@ -1037,6 +1037,31 @@
     }, 100);
   }
 
+  /** What the files dropped here are kept under: a reattached terminal knows only the process it attaches to. */
+  const filesTerminal = $derived(processId ?? attachSessionId ?? null);
+  /** The way to this terminal's host, which the files on their way go on asking when this component is gone. */
+  function filesManager() {
+    const [id, known] = [filesTerminal, routeManager(filesTerminal)];
+    return () => (id ? processStore.getProcess(id)?.sessionManagerId ?? known ?? desktopStore.sessionManagerOfSource(id) : undefined);
+  }
+  /*
+   * A path is pasted, and a terminal attached or reset knows only from the daemon's paint that its program takes pastes: before
+   * that, the path would arrive as typed keys. The first output after the last ask is that paint. A new program that draws
+   * nothing gets the path when the wait for its first drawing is over.
+   */
+  let paintsAsked = 0;
+  let modesKnown = $state(true);
+  function awaitModes(): void {
+    paintsAsked++;
+    modesKnown = false;
+  }
+  const takesPaths = $derived(modesKnown && (painted || waitSlow));
+  $effect(() => {
+    if (!filesTerminal || !boundTerminal || !takesPaths || exited) return;
+    const [id, terminal] = [filesTerminal, boundTerminal];
+    return untrack(() => terminalFiles.shown(id, (text) => terminal.paste(text)));
+  });
+
   onMount(() => {
     let unsubProcessSpawned: (() => void) | null = null;
     let unsubProcessExited: (() => void) | null = null;
@@ -1218,14 +1243,8 @@
         ...linkContext(),
         // A file pasted or dropped here (a screenshot, a PDF, …) goes to this terminal's host; its path is what
         // the program gets, typed as the host says to type it.
-        onAttachFiles: (files, folders) => {
-          // A reattached terminal knows only its process; the desktop says whose it is.
-          const source = processId ?? attachSessionId;
-          const owner = sessionManagerId ?? (source ? desktopStore.sessionManagerOfSource(source) : undefined);
-          void attachFilesText(files, owner, { folders }).then((text) => {
-            if (text && pty && !destroyed) pty.terminal.paste(text);
-          });
-        },
+        onAttachFiles: (files, folders) => terminalFiles.attach(filesTerminal, filesManager(), files, folders),
+        onFilesBesideText: (files) => terminalFiles.offer(filesTerminal, filesManager(), files),
       });
       watchGpuVisibility();
       /** Names the terminal's own replies, so that with several windows open the program gets each one once. */
@@ -1261,12 +1280,10 @@
        * Keys typed into the terminal before its process is bound — the spawn is still in flight,
        * which on a WSL or SSH host is a round trip or more. They used to be dropped (onData had no
        * process to send them to), so the first characters typed into a fresh `vim` vanished.
-       * Held here and sent, in order, the moment it binds. Bounded (pty-typeahead.ts): past the cap
-       * the rest is not kept, and the block says so when it binds instead of dropping it silently.
+       * Held here, all of it, and sent, in order, the moment it binds.
        */
-      const PENDING_INPUT_MAX = 64 * 1024;
-      const pendingInput = createPtyTypeahead(PENDING_INPUT_MAX);
-      heldInput = () => (processId ? '' : pendingInput.peek());
+      let pendingInput = '';
+      heldInput = () => (processId ? '' : pendingInput);
 
       function handleSessionReady() {
         const newIgnoreUntil = Date.now() + 1500;
@@ -1278,15 +1295,16 @@
           unbindTyping?.();
           unbindTyping = typingQueues.bind(id, { program: programName, manager: () => routeManager(id), refused: inputRefused });
           boundTerminal = pty?.terminal ?? null;
-          const held = pendingInput.take();
-          if (held.data) sendTyped(processId, held.data);
-          if (held.dropped) writeNotice('\x1b[90m[some input typed before the terminal started was not kept]\x1b[0m');
+          const held = pendingInput;
+          pendingInput = '';
+          if (held) sendTyped(processId, held);
         }
       }
 
       /** The program never started: say that what was held for it went nowhere. */
       function noteNeverSent() {
-        if (!pendingInput.take().data) return;
+        if (!pendingInput) return;
+        pendingInput = '';
         unreadTyping.neverSent({ executionId: _executionId, ownerProcessId, program: programName });
       }
 
@@ -1351,6 +1369,7 @@
         if (outputGate?.end()) writeNotice('\x1b[90m[output while hidden was skipped]\x1b[0m');
         exited = true;
         if (processId) typingQueues.ended(processId);
+        if (filesTerminal) terminalFiles.ended(filesTerminal);
         // The program is gone: no reader left to free, and nothing more streams in.
         outputFlow?.end(false);
         outputFlow = null;
@@ -1442,6 +1461,7 @@
         if (reason === 'reattach') startWaiting('reattaching');
         pendingWrites++;
         pty.terminal.write('\x1bc', () => { pendingWrites--; });
+        awaitModes();
         attachCorrelationId = reason === 'reattach'
           ? processStore.attachProcess(id, undefined, lastCols, lastRows)
           : processStore.resyncProcess(id, lastCols, lastRows);
@@ -1489,7 +1509,9 @@
         pendingWrites++;
         const flow = flowFor(processId);
         questionAnswers?.written(seq);
+        const asked = paintsAsked;
         pty.terminal.write(data, () => {
+          if (asked === paintsAsked) modesKnown = true;
           questionAnswers?.parsed();
           pendingWrites--;
           flow?.parsed(data.length);
@@ -1549,6 +1571,7 @@
           // not the one this block was created with: after the link to the backend comes back that
           // id is one the new backend never registered, and an attach under it was asked of the
           // local daemon — whose "not found" for a remote terminal is true of itself only.
+          awaitModes();
           attachCorrelationId = processStore.attachProcess(attachSessionId, routeManager(attachSessionId), lastCols, lastRows);
           listenForReattach(attachSessionId);
           onSessionCreated?.(attachSessionId);
@@ -1674,6 +1697,7 @@
           unreadTyping.ended(payload.processId, true);
         } else if (payload.existing) {
           // Another window started it (the daemon starts a tile's command once): this one attaches, which paints its screen.
+          awaitModes();
           attachCorrelationId = processStore.attachProcess(boundId, routeManager(boundId), lastCols, lastRows);
         }
       });
@@ -1788,7 +1812,7 @@
         // The block is up before its process is: hold what is typed until the spawn names it,
         // rather than dropping it (a command typed straight after `/x bash` never ran).
         if (!processId) {
-          pendingInput.hold(data);
+          pendingInput += data;
           return;
         }
         // A read-only terminal (fed by a client, docs/features/readonly-terminals.md) sends nothing
@@ -1821,7 +1845,8 @@
       // its claim and held keys to this one.
       const adopted = containerRef ? centerFocus.adoptSpawn(desktopOf(containerRef), attachSessionId ?? null, containerRef) : null;
       if (adopted && containerRef) {
-        if (adopted.pending) pendingInput.prepend(adopted.pending);
+        // Typed in the block before this one, so before anything typed here.
+        if (adopted.pending) pendingInput = adopted.pending + pendingInput;
         ownClaim = adopted.claim;
         ownClaimAt = Date.now();
         ownClaimHost = containerRef;
@@ -1994,6 +2019,7 @@
   onclick={handleContainerClick}
   onfocusin={handleFocusIn}
   onfocusout={handleFocusOut}
+  onkeydowncapture={(e) => { if (e.key === 'Enter' && containerRef.contains(e.target as Node)) terminalFiles.offer(filesTerminal, filesManager(), []); }}
 >
   <!--
     A pane whose process another window holds goes quiet with nothing on screen to say so — the
@@ -2032,6 +2058,10 @@
   {/if}
   <div class="pty-container" class:behind-text={textShown} class:readonly={!!readonlyState}
     data-readonly={readonlyState} bind:this={containerRef}></div>
+  {#if filesTerminal && !exited}
+    <!-- Over the terminal, not in the flow: a small file is there for a moment, and the program must not be resized for it. -->
+    <div class="pty-files" data-testid="pty-files"><ChatAttachmentList attachments={terminalFiles.of(filesTerminal)} /></div>
+  {/if}
   {#if processId && boundTerminal && !exited}
     <TypingAtCursor {processId} terminal={boundTerminal} wrapper={wrapperRef} />
   {/if}
@@ -2088,6 +2118,18 @@
     color: var(--text-primary);
     font-size: 18px;
     line-height: 1;
+  }
+  .pty-files {
+    position: absolute;
+    top: 0;
+    right: 0;
+    z-index: 7;
+    max-width: 100%;
+  }
+  .pty-files :global(.attachments) {
+    padding-bottom: var(--spacing-sm);
+    border: 1px solid var(--border-color);
+    border-radius: 0 0 0 6px;
   }
   .secret-badge {
     position: absolute;

@@ -15,7 +15,6 @@
   import type { MobileTransport } from '../transport';
   import { createTerminalView, type TerminalTarget } from '../terminal-view.svelte';
   import { KEYS } from '../screen-model';
-  import { unsent } from '../unsent';
   import { ctrlChar, ctrlMenu, layoutKeyBar, loadCtrlUsage, loadKeyUsage, orderByUsage, recordCtrlUse, recordKeyUse, type BarKey } from '../key-bar';
   import WatchScreen from './WatchScreen.svelte';
   import TypingPanel from '$lib/components/TypingPanel.svelte';
@@ -38,7 +37,7 @@
   import FileBrowser from './FileBrowser.svelte';
   import { createFileTransfer } from '../file-transfer.svelte';
   import { createFileBrowser } from '../file-browser.svelte';
-  import { commandText, filterCommands, type AgentCommand } from '../commands-model';
+  import { filterCommands, pickInto, unsentBehind, type AgentCommand, type PickedOver } from '../commands-model';
   import { pastedFiles } from '$lib/utils/terminal-image-paste';
   import { droppedFiles } from '$lib/utils/host-file-transfer';
 
@@ -80,6 +79,7 @@
     return () => {
       view.stop();
       browser.stop();
+      files.close();
       closed = true;
       if (!composing) handBack();
     };
@@ -89,7 +89,8 @@
 
   // Files: attach (to the terminal's computer, its path typed at the prompt as any key the phone sends), send, save.
   const files = createFileTransfer(transport, () => view.target, () => scopes, {
-    type: (text, onTyped) => view.keys(text, onTyped, text.trim())
+    type: (text, onTyped) => view.keys(text, onTyped, text.trim()),
+    typingAnyway: () => anyway
   });
   let filesOpen = $state(false);
   let wholeDate = $state(false);
@@ -150,8 +151,8 @@
   let ctrlOpen = $state(false);
   /**
    * The `/` sheet: the agent's slash commands, read on its host (common first, then its own), with a filter. A tap
-   * puts `/name ` in the compose box for arguments; ▶ (or a press and hold) sends it with Enter. Placed like the Ctrl
-   * menu, and the two never open together.
+   * puts `/name ` in front of what is in the compose box; ▶ (or a press and hold) sends it with Enter. Placed like the
+   * Ctrl menu, and the two never open together.
    */
   let commandsOpen = $state(false);
   let commandFilter = $state('');
@@ -203,9 +204,9 @@
     void view.keys(code, undefined, `Ctrl+${ch.toUpperCase()}`);
   }
 
-  /** A tap: `/name ` into the compose box, ready for arguments — nothing is sent. */
+  /** A tap: `/name ` in front of what is in the compose box, which becomes its arguments — nothing is sent. */
   function pickCommand(c: AgentCommand) {
-    text = commandText(c);
+    ({ text, over } = pickInto(text, c, view.commands?.commands ?? [], onWay, over));
     commandsOpen = false;
     compose?.focus();
   }
@@ -234,6 +235,19 @@
   let toRun = $state(untrack(() => takeLine?.() ?? null));
   let text = $state(untrack(() => toRun ?? ''));
   const drawn = $derived(!!view.screen?.lines.some((l) => l.trim()));
+  /** The line last sent from the box, until it is typed; and what a command picked meanwhile made of it. */
+  let onWay: string | null = null;
+  let over: PickedOver | null = null;
+  function leaves(line: string) {
+    onWay = line;
+    over = null;
+  }
+  /** `line` was typed: it goes from the box, and what was written or picked since stays. */
+  function taken(line: string) {
+    text = unsentBehind(text, line, over);
+    onWay = over = null;
+    settled();
+  }
   let closed = false;
   /** The command was not typed yet, for all this view knows: closing gives it back, and no update may reload the page. */
   let owed = untrack(() => toRun !== null);
@@ -268,7 +282,8 @@
       if (closed || toRun === null || text !== toRun || view.screen?.exited) break;
       if (sending || composing) continue;
       const line = toRun;
-      const outcome = await onItsWay(() => view.typeAtPrompt(line, () => { text = unsent(text, line); settled(); }, settled));
+      leaves(line);
+      const outcome = await onItsWay(() => view.typeAtPrompt(line, () => taken(line), settled));
       if (outcome === 'done') break;
       asks = outcome === 'asks';
       // Only a look that was made counts: offline, nothing was asked.
@@ -282,7 +297,8 @@
     const sent = text;
     toRun = null;
     // Also when it goes in only after "Type anyway": until then the words stay, and what was written since is kept.
-    await onItsWay(() => view.compose(sent, () => { text = unsent(text, sent); settled(); }, settled));
+    leaves(sent);
+    await onItsWay(() => view.compose(sent, () => taken(sent), settled));
   }
   /** A line of the box is on its way. Not `view.status`: a drag or an attachment meanwhile has its own word there. */
   let composing = $state(false);
@@ -295,8 +311,15 @@
       if (closed) handBack(); // it closed meanwhile, not knowing yet
     }
   }
+  let anyway: Promise<void> | null = null;
   async function typeAnyway() {
-    if (!composing) await onItsWay(() => view.typeAnyway());
+    if (composing) return;
+    anyway = onItsWay(() => view.typeAnyway());
+    try {
+      await anyway;
+    } finally {
+      anyway = null;
+    }
   }
   function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -540,14 +563,19 @@
 
   {#if files.status && !filesOpen}
     <div class="status" data-kind={files.status.kind === 'error' ? 'refused' : 'sent'} role="status" data-testid="terminal-files-status">
-      <span>{files.status.text}</span>
+      <span>{files.status.text}{#each files.status.paths ?? [] as p (p)}{' '}<code class="path">{p}</code>{/each}</span>
       {#if files.status.cancel}
         <button type="button" class="link" onclick={files.status.cancel} data-testid="terminal-files-cancel">Cancel</button>
       {:else}
+        {#if files.status.retry}
+          <button type="button" class="link" onclick={files.status.retry} data-testid="terminal-files-retry">Retry</button>
+        {/if}
         {#if files.status.typePaths && view.canType}
           <button type="button" class="link" disabled={sending || composing} onclick={files.status.typePaths} data-testid="terminal-files-type">Type {(files.status.paths?.length ?? 0) > 1 ? 'their paths' : 'its path'}</button>
         {/if}
-        <button type="button" class="link" onclick={() => files.dismiss()} aria-label="Dismiss">✕</button>
+        {#if files.status.kind !== 'busy'}
+          <button type="button" class="link" onclick={() => files.dismiss()} aria-label="Dismiss">✕</button>
+        {/if}
       {/if}
     </div>
   {/if}

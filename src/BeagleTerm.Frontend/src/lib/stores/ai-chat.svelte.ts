@@ -11,6 +11,8 @@
 
 import { tick } from 'svelte';
 import { AgentStats } from './agent-stats.svelte';
+import { ChatAttachments } from './chat-attachments.svelte';
+import { tryRequest } from './rpc';
 import { clearedAsks } from './cleared-asks.svelte';
 import type { ClaudePermissionRequest, ClaudeQuestion } from '$lib/utils/claude-messages';
 import { resolveActivityState, type ActivityState } from '$lib/utils/activity-state';
@@ -79,6 +81,8 @@ export interface AiChatSession {
   renewCorrelationId(): string;
   /** Current input field value. */
   inputValue: string;
+  /** The files attached to the message being written. */
+  readonly attachments: ChatAttachments;
   /** Whether the backend session is connected. */
   isConnected: boolean;
   /** Whether a response is being processed. */
@@ -469,6 +473,7 @@ export function createAiChatSession(
   // Plain: read by message handlers, never rendered.
   let _turnAbandoned = false;
   const _stats = new AgentStats();
+  const _attachments = new ChatAttachments(tryRequest);
   /** Every write to processing or to a pending prompt goes past here, so the clocks follow it. */
   function syncStats() {
     const blocked = isBlocked();
@@ -526,6 +531,7 @@ export function createAiChatSession(
     _turnFolds = {};
     _openFolds = {};
     _stats.reset();
+    _attachments.clear();
   }
 
   return {
@@ -547,6 +553,7 @@ export function createAiChatSession(
     },
     get inputValue() { return _inputValue; },
     set inputValue(v) { _inputValue = v; },
+    attachments: _attachments,
     get isConnected() { return _isConnected; },
     set isConnected(v) { _isConnected = v; },
     get isProcessing() { return _isProcessing; },
@@ -698,6 +705,7 @@ export function createAiChatSession(
       _turnFolds = {};
       _openFolds = {};
       _stats.reset();
+      _attachments.clear();
     },
 
     get closing() { return _closing; },

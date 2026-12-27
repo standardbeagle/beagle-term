@@ -13,13 +13,15 @@
 import { loadWithRetry } from '$lib/utils/load-retry';
 import type { Component, Snippet } from 'svelte';
 import type { Surface } from '$lib/stores/surfaces.svelte';
+import type { ChatAttachments } from '$lib/stores/chat-attachments.svelte';
 import { INTERVIEW_APP, renderableNatively } from './interview/interview-model';
 
 /**
  * `bare`: drawn inside a container that already says the surface's title (a popup, a post card). `onacts`: the container draws the
- * renderer's buttons in its own row; it is given them, and null when they are gone.
+ * renderer's buttons in its own row; it is given them, and null when they are gone. `files`: those on this round, which `act` sends
+ * with the answer; null where none can be attached.
  */
-export type SurfaceAppComponent = Component<{ surface: AppSurface; act: AppAct; bare?: boolean; onacts?: (acts: Snippet | null) => void }>;
+export type SurfaceAppComponent = Component<{ surface: AppSurface; act: AppAct; bare?: boolean; files?: ChatAttachments | null; touch?: boolean; onacts?: (acts: Snippet | null) => void }>;
 
 /** What a renderer reads of a surface: the window's own record has it, and so does the phone's post. */
 export type AppSurface = Pick<Surface, 'id' | 'data' | 'sessionManagerId' | 'ownerProcessId'> & { state: string };

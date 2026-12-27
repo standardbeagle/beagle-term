@@ -18,6 +18,9 @@ internal static class HistoryApplyQuestion
     internal const int MaxFiles = 30;
     private const int MaxTitleBranch = 80;
 
+    /// <summary>The other branches that Allow moves too.</summary>
+    public static IEnumerable<HistoryStackBranch> Along(HistoryPreview p) => (p.Stack ?? []).Where(b => b.Moves);
+
     /// <param name="result">The commits Apply would make.</param>
     /// <param name="ownDraft">The user has a draft of their own for this branch.</param>
     /// <returns>Null when it is too long to be shown in full.</returns>
@@ -78,12 +81,30 @@ internal static class HistoryApplyQuestion
                     text.Append((answer.Take == HistoryAnswer.Below ? answer.BelowHash : answer.CommitHash) is null ? "**The file is removed.**\n\n"
                         : answer.Take == HistoryAnswer.Below ? "The file stays as it was before this commit.\n\n" : "The file becomes the one of this commit.\n\n");
             }
+        var stays = (p.Stack ?? []).Where(b => !b.Moves).ToList();
+        if (Along(p).Any())
+            text.Append("**Other branches move along**, each to the new version of its commit:\n\n")
+                .Append(Fenced("branches", string.Join('\n', Along(p).Select(b => Line(b.Name) + Becomes(b))))).Append('\n');
+        if (stays.Count > 0)
+            text.Append("Other branches that stay on the earlier commits:\n\n")
+                .Append(Fenced("branches", string.Join('\n', stays.Select(b => Line(b.Name) + (b.Elsewhere ? " (open in another worktree)" : ""))))).Append('\n');
         text.Append("The commits you have now stay in a restore point, so you can go back.");
 
         var detail = text.ToString();
         if (JsonSerializer.SerializeToUtf8Bytes(detail).Length > MaxBytes) return null;
         var branch = Line(p.Branch ?? "?");
         return ($"Apply the proposed history to {(branch.Length > MaxTitleBranch ? branch[..MaxTitleBranch] + "\u2026" : branch)}?", detail);
+    }
+
+    private static string Becomes(HistoryStackBranch b)
+    {
+        string[] what = [.. new[]
+        {
+            b.At is null ? "nothing is left of its commits" : "",
+            b.Gains > 0 ? $"gets {Count(b.Gains, "commit")} it does not have now" : "",
+            b.Loses > 0 ? $"no longer has {Count(b.Loses, "commit")} it has now" : "",
+        }.Where(w => w.Length > 0)];
+        return what.Length == 0 ? "" : $" ({string.Join(", ", what)})";
     }
 
     private static string Named(HistoryPreviewRow row) => $"{row.Hash[..7]} {Line(row.Subject)}";

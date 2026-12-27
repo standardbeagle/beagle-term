@@ -28,6 +28,7 @@ const noticeUsage = `bctl notice — post status updates, answers and "action ne
                         [--body <markdown> | --file <path|-> | --html-file <page.html>]
                         [--action id=label:effect]... [--json]
                         [--option id=label[:detail]]... [--recommend id]... [--multiple] [--no-free-text] [--ask]
+                        [--want-file any|KIND]...
                         [--errand URL [--until TIME]]
                                     Post a notice; prints its id. The same --key replaces the earlier notice
                                     in place instead of stacking. --file - reads markdown from stdin; --html-file
@@ -38,6 +39,9 @@ const noticeUsage = `bctl notice — post status updates, answers and "action ne
                                     --recommend marks yours, --multiple lets them pick several). It ends with
                                     a box for their own words, sent with an option or alone (--no-free-text:
                                     options only); --ask alone asks for their own words.
+                                    --want-file asks for a file: any, or the kinds you can use (.pdf, image/*,
+                                    application/pdf), once for each. Prefer an extension: a computer
+                                    can call a type by another name. "notice wait" gives its path on stderr.
                                     A question is kind action. Read the answer with "notice wait".
                                     --scope host files it under the host (its server, its disk), not a
                                     project. --demand says what it asks of the user: ambient (only in
@@ -158,6 +162,45 @@ type noticeQuestion struct {
 	Recommended []string       `json:"recommended,omitempty"`
 	Multiple    bool           `json:"multiple,omitempty"`
 	FreeText    *bool          `json:"freeText,omitempty"`
+	// Files: it asks for files, of these kinds (empty: any). nil: it asks for none; the user can attach some all the same.
+	Files *[]string `json:"files,omitempty"`
+}
+
+const (
+	noticeMaxFileKinds = 16
+	noticeFilesTooOld  = "this session server is too old to ask for a file, so the user is not told that you want one"
+)
+
+var noticeFileKindRe = regexp.MustCompile(`^(?i)(\.[a-z0-9]{1,16}|[a-z]{1,32}/(\*|[a-z0-9][a-z0-9.+-]{0,99}))$`)
+
+// noticeFileKinds makes the kinds of a question from what an agent wrote; "any" is every kind.
+func noticeFileKinds(kinds []string) (*[]string, error) {
+	out := []string{}
+	for _, k := range kinds {
+		if k == "any" && len(kinds) == 1 {
+			break
+		}
+		if !noticeFileKindRe.MatchString(k) {
+			return nil, fmt.Errorf("a kind of file %q: any alone, or kinds like .pdf, image/* or application/pdf", k)
+		}
+		out = append(out, k)
+	}
+	if len(out) > noticeMaxFileKinds {
+		return nil, fmt.Errorf("%d kinds of file; at most %d", len(out), noticeMaxFileKinds)
+	}
+	return &out, nil
+}
+
+// noticeFilesKept: the daemon took the request for a file; an older one ignores it.
+func noticeFilesKept(reply json.RawMessage) bool {
+	var r struct {
+		Notice struct {
+			Question struct {
+				Files *[]string `json:"files"`
+			} `json:"question"`
+		} `json:"notice"`
+	}
+	return json.Unmarshal(reply, &r) == nil && r.Notice.Question.Files != nil
 }
 
 // noticePost is everything a post carries before it becomes params; the CLI and the MCP tool fill it.
@@ -285,8 +328,8 @@ func (q *noticeQuestion) validate() error {
 	if q.Multiple && len(q.Options) < 2 {
 		return errors.New("--multiple needs at least two options")
 	}
-	if len(q.Options) == 0 && q.FreeText != nil && !*q.FreeText {
-		return errors.New("a question needs options, or free text")
+	if len(q.Options) == 0 && q.FreeText != nil && !*q.FreeText && q.Files == nil {
+		return errors.New("a question needs options, free text or a file")
 	}
 	return nil
 }
@@ -472,6 +515,10 @@ func noticeRefusalText(err error) string {
 			c = append(c, fmt.Sprintf("%s (%s)", x.Name, x.Key))
 		}
 		msg += ": " + strings.Join(c, ", ")
+	}
+	// A server from before files were asked for refuses a question that only a file answers.
+	if msg == "A question needs options, or freeText" {
+		msg += " (" + noticeFilesTooOld + "; ask with free text)"
 	}
 	return msg
 }
@@ -721,6 +768,7 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		actions, args := takeAllFlag(args, "--action")
 		options, args := takeAllFlag(args, "--option")
 		recommended, args := takeAllFlag(args, "--recommend")
+		wantFiles, args := takeAllFlag(args, "--want-file")
 		// --free-text is the default since every question takes the user's own words; still accepted.
 		multiple, freeText, ask := hasFlag(args, "--multiple"), hasFlag(args, "--free-text"), hasFlag(args, "--ask")
 		noFreeText := hasFlag(args, "--no-free-text")
@@ -728,8 +776,15 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		if noFreeText && (freeText || ask) {
 			return fail("notice post: --no-free-text does not go with --free-text or --ask")
 		}
-		if len(options) > 0 || len(recommended) > 0 || multiple || freeText || noFreeText || ask {
+		if len(options) > 0 || len(recommended) > 0 || multiple || freeText || noFreeText || ask || len(wantFiles) > 0 {
 			q := &noticeQuestion{Recommended: recommended, Multiple: multiple}
+			if len(wantFiles) > 0 {
+				kinds, err := noticeFileKinds(wantFiles)
+				if err != nil {
+					return fail("notice post: --want-file: %v", err)
+				}
+				q.Files = kinds
+			}
 			for _, s := range options {
 				o, err := parseNoticeOption(s)
 				if err != nil {
@@ -812,6 +867,9 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		}
 		if p.Errand != nil && !noticeErrandKept(raw) {
 			fmt.Fprintln(errOut, "hint: "+noticeErrandTooOld)
+		}
+		if p.Question != nil && p.Question.Files != nil && !noticeFilesKept(raw) {
+			fmt.Fprintln(errOut, "hint: "+noticeFilesTooOld)
 		}
 		if asJSON {
 			fmt.Fprintln(out, string(raw))
@@ -1009,6 +1067,9 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 			Answer   *struct {
 				Choices []string `json:"choices"`
 				Text    *string  `json:"text"`
+				Files   []struct {
+					Path string `json:"path"`
+				} `json:"files"`
 			} `json:"answer"`
 		}
 		_ = json.Unmarshal(raw, &reply)
@@ -1018,6 +1079,9 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		case reply.TimedOut:
 		case reply.Answer != nil:
 			printNoticeAnswer(out, errOut, reply.Answer.Choices, reply.Answer.Text, wantsWords)
+			for _, f := range reply.Answer.Files {
+				fmt.Fprintf(errOut, "file: %s\n", f.Path)
+			}
 		default:
 			fmt.Fprintln(out, reply.ActionID)
 		}

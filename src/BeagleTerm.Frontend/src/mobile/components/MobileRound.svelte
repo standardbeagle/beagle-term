@@ -9,6 +9,8 @@
   import RoundQuestions from '$lib/components/posts/RoundQuestions.svelte';
   import { roundEnding, type PostRound } from '$lib/utils/post-round';
   import { createRoundAnswer } from '$lib/utils/round-answer.svelte';
+  import QuestionFiles from '$lib/components/posts/QuestionFiles.svelte';
+  import type { ChatAttachments } from '$lib/stores/chat-attachments.svelte';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import MicButton from './MicButton.svelte';
 
@@ -16,13 +18,15 @@
     store: MobileInboxStore;
     post: Post;
     busy: boolean;
+    /** The files that go with the answer; null when this phone may not send any. */
+    files?: ChatAttachments | null;
   }
 
-  let { store, post, busy }: Props = $props();
+  let { store, post, busy, files = null }: Props = $props();
 
   const round = $derived(post.round as PostRound);
   const takesAnswer = $derived(post.answerable && round.state === 'open');
-  const answer = createRoundAnswer(() => post, (p, answers) => untrack(() => store).answer(p, { answers }));
+  const answer = createRoundAnswer(() => post, (p, answers) => untrack(() => store).answer(p, { answers }), () => files);
   const ending = $derived(roundEnding(round));
 </script>
 
@@ -36,6 +40,7 @@
     </RoundQuestions>
   {/if}
   {#if takesAnswer}
+    {#if files}<QuestionFiles {files} disabled={busy} touch />{/if}
     <!-- A refusal shows on the row itself (`rowStatus`). -->
     <button type="button" class="send" data-testid="mobile-round-send" disabled={busy || !answer.canSend}
       onclick={() => void answer.submit()}>Send</button>

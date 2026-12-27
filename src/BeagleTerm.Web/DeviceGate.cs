@@ -191,7 +191,10 @@ internal static partial class DeviceGate
     /// <c>filetree:*</c> and <c>transfer:*</c> stay on no list.
     /// </summary>
     internal static readonly string[] FileTransfer =
-        ["files:uploadBegin", "files:uploadChunk", "files:uploadEnd", "files:uploadAbort", "files:download"];
+        ["files:uploadBegin", "files:uploadChunk", "files:uploadStatus", "files:uploadEnd", "files:uploadAbort", "files:download"];
+
+    /// <summary>The answers that can carry uploaded files.</summary>
+    private static readonly string[] AnswerTypes = ["post:answer", "notice:answer", "surface:action"];
 
     /// <summary>
     /// The phone's file browser and viewer (the <see cref="Files"/> scope): where a terminal stands, one directory's
@@ -322,6 +325,9 @@ internal static partial class DeviceGate
                 && i.ValueKind == JsonValueKind.String ? i.GetString() : null;
             if (id is null || id.StartsWith(DaemonQuestionNamespace, StringComparison.Ordinal)) return "approve";
         }
+        // Files on an answer are files sent to a host, whoever may answer.
+        if (AnswerTypes.Contains(type) && payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("files", out var files)
+            && files.ValueKind != JsonValueKind.Null && !scopes.Contains(Files)) return "scope";
         if (type == "backlog:add") return RefuseAgentStart(payload);
         if (type == "process:open-url") return RefuseOpenUrl(payload);
         if (type == "plan:move") return RefuseMove(payload);

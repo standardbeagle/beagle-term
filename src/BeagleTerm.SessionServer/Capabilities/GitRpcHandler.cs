@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -32,6 +33,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private readonly GitWorktreeOps _worktrees;
     private readonly GitHistoryPreviewService _history = new();
     private readonly GitHistoryApplyService _apply;
+    private readonly GitHistoryPushService _push = new();
     private readonly GitRestorePointService _restorePoints;
     private readonly TaskWorktreeRegistry _taskWorktrees;
     private readonly HistoryDraftStore _drafts;
@@ -134,7 +136,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         GitCapabilityMethods.BranchCreate, GitCapabilityMethods.BranchDelete, GitCapabilityMethods.Dag,
         GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryTry, GitCapabilityMethods.HistoryEdit, GitCapabilityMethods.HistoryGoTo,
         GitCapabilityMethods.HistoryPropose, GitCapabilityMethods.HistorySettle, GitCapabilityMethods.HistoryRequestApply,
-        GitCapabilityMethods.HistoryApply, GitCapabilityMethods.HistoryGoBack,
+        GitCapabilityMethods.HistoryApply, GitCapabilityMethods.HistoryGoBack, GitCapabilityMethods.HistoryPush,
         GitCapabilityMethods.HistoryRestorePoints, GitCapabilityMethods.HistoryForget
     ];
 
@@ -253,6 +255,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.HistoryEdit => HistoryEdit(P<GitHistoryEditRequest>(parameters)),
             var m when m == GitCapabilityMethods.HistoryGoTo => HistoryGoTo(P<GitHistoryGoToRequest>(parameters)),
             var m when m == GitCapabilityMethods.HistoryApply => await HistoryApply(P<GitHistoryApplyRequest>(parameters), ct).ConfigureAwait(false),
+            var m when m == GitCapabilityMethods.HistoryPush => await HistoryPush(P<GitHistoryPushRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryGoBack => await HistoryGoBack(P<GitHistoryGoBackRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryRestorePoints => await RestorePoints(P<GitCwdRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryForget => await ForgetRestorePoint(P<GitHistoryForgetRequest>(parameters), ct).ConfigureAwait(false),
@@ -432,6 +435,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.HistoryEdit => P<GitHistoryEditRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryGoTo => P<GitHistoryGoToRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryApply => P<GitHistoryApplyRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryPush => P<GitHistoryPushRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryGoBack => P<GitHistoryGoBackRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryRestorePoints => P<GitCwdRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryForget => P<GitHistoryForgetRequest>(parameters),
@@ -814,8 +818,12 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 break;
             case GitBranchCreateRequest p: Required(p.Cwd, "cwd"); Required(p.Name, "name"); break;
             case GitBranchDeleteRequest p: Required(p.Cwd, "cwd"); Required(p.Name, "name"); break;
-            case GitHistoryApplyRequest p: Required(p.Cwd, "cwd"); FullHash(p.Head, "head"); FullHash(p.OntoHash, "ontoHash"); break;
-            case GitHistoryGoBackRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Head, "head"); break;
+            case GitHistoryApplyRequest p: Required(p.Cwd, "cwd"); FullHash(p.Head, "head"); FullHash(p.OntoHash, "ontoHash"); Stack(p.Stack); break;
+            case GitHistoryGoBackRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Head, "head"); Stack(p.Stack); break;
+            case GitHistoryPushRequest p:
+                Required(p.Cwd, "cwd"); Required(p.Branch, "branch"); OptionalBranchName(p.Branch, "branch");
+                Required(p.Name, "name"); FullHash(p.Head, "head"); FullHash(p.Tip, "tip");
+                break;
             case GitHistoryForgetRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Hash, "hash"); break;
             case GitHistoryEditRequest p:
                 Required(p.Cwd, "cwd");
@@ -823,6 +831,11 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 if (p.Name.Length > 200 || p.Name.Any(char.IsControl)) throw new GitRequestValidationException("'name' must be one short line");
                 if (p.Steps is null || p.Dropped is null) throw new GitRequestValidationException("'steps' must name the commits to keep");
                 PlanIsValid(p.Steps, p.Dropped, p.Messages, p.Answers);
+                // A path only ever picks out a file that git itself reported as changed, so it is not checked as a path.
+                if (p.Uncommitted?.Count > GitHistoryPreviewService.MaxFiles
+                    || p.Uncommitted?.Any(u => u?.Path is not { Length: > 0 and <= 4096 } || u.Path.Contains('\0') || !IsFullHash(u.Into)) == true
+                    || p.Uncommitted?.DistinctBy(u => u.Path).Count() < p.Uncommitted?.Count)
+                    throw new GitRequestValidationException("each file in 'uncommitted' needs its path, once, and the full hash of a commit");
                 break;
             case GitHistoryTryRequest p:
                 Required(p.Cwd, "cwd");
@@ -1045,13 +1058,15 @@ internal sealed class GitRpcHandler : CapabilityHandler
         {
             result = await _history.PreviewAsync(p.Cwd, p.Onto, ct, branch => _drafts.Get(p.Cwd, branch),
                 // An older window could neither say that an answer was remembered nor change it.
-                p.Remembers && _apply.WorksHere ? _drafts.Remembered : null).ConfigureAwait(false);
+                p.Remembers ? _drafts.Remembered : null).ConfigureAwait(false);
             // Also beside a refusal: the proposal can be for another base, where there is a result.
             if (result.Head is { } now && _drafts.Proposal(p.Cwd, result.Branch) is { } waiting
                 && await _history.IsAboutAsync(p.Cwd, waiting, now, ct).ConfigureAwait(false))
                 result = result with { Proposal = await _history.OfferAsync(p.Cwd, waiting, now, shown: false, ct).ConfigureAwait(false) };
+            if (result is { Branch: { } branch, Head: { } head, Draft.At: 0 })
+                result = result with { RemoteCopy = await _push.CopyAsync(p.Cwd, branch, head, ct).ConfigureAwait(false) };
         }
-        return result with { CanApply = _apply.WorksHere, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct).ConfigureAwait(false) };
+        return result with { CanApply = true, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct).ConfigureAwait(false) };
     }
 
     /// <summary>A plan that is nobody's draft.</summary>
@@ -1102,7 +1117,6 @@ internal sealed class GitRpcHandler : CapabilityHandler
     {
         if (asker?.Ask is not { } ask)
             throw new GitRequestValidationException("the user is asked on the terminal this comes from: call it from an agent in a BeagleTerm terminal");
-        if (!_apply.WorksHere) return No(HistoryApplyRefusal.NotOnThisHostYet);
         if (_drafts.ProposalById(p.Cwd, p.Proposal) is not { } proposal) return No(HistoryRequestRefusal.ProposalGone);
         // An unknown version is refused, and so is another branch that is on the same commit.
         HistoryDraft Plan(string? branch) => Once(proposal.Plan) is var plan && branch == proposal.Branch ? plan : plan with { Version = -1 };
@@ -1133,7 +1147,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
 
         // The user has said yes: an agent that leaves now does not take that back.
         var applied = await _apply.ApplyAsync(p.Cwd, proposal.Summary.Onto, new HistorySeen(proposal.Head, proposal.OntoHash, 0), Plan,
-            CancellationToken.None, result: result.Name).ConfigureAwait(false);
+            CancellationToken.None, result: result.Name,
+            stack: [.. HistoryApplyQuestion.Along(preview).Select(b => new HistoryStackMove(b.Name, b.From))]).ConfigureAwait(false);
         if (applied.Refusal is null)
         {
             try { _drafts.Settle(p.Cwd, p.Proposal, take: false); }
@@ -1163,7 +1178,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private object HistoryEdit(GitHistoryEditRequest p) =>
         DraftReply(_drafts.Edit(p.Cwd, p.Branch, p.Version, new HistoryVersion(p.Name,
             new HistoryPlan(p.Steps, p.Dropped, MessagesOf(p.Messages),
-                p.Answers is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Answers : AnswersOf(p.Answers)))));
+                p.Answers is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Answers : AnswersOf(p.Answers),
+                p.Uncommitted is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Uncommitted
+                    : [.. p.Uncommitted.Select(u => new HistoryUncommitted(u.Path, u.Into))]))));
 
     private static HistoryMessage[] MessagesOf(IReadOnlyList<GitHistoryMessage>? messages) =>
         [.. (messages ?? []).Select(m => new HistoryMessage(m.Hash, m.Text))];
@@ -1176,8 +1193,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private async Task<object> HistoryApply(GitHistoryApplyRequest p, CancellationToken ct)
     {
         var draft = HistoryDraft.None;
-        var applied = await _apply.ApplyAsync(p.Cwd, p.Onto, new HistorySeen(p.Head, p.OntoHash, p.Version, p.Remembered),
-            branch => draft = _drafts.Get(p.Cwd, branch), ct, p.Remembered is null ? null : _drafts.Remembered).ConfigureAwait(false);
+        var applied = await _apply.ApplyAsync(p.Cwd, p.Onto, new HistorySeen(p.Head, p.OntoHash, p.Version, p.Remembered, p.Uncommitted),
+            branch => draft = _drafts.Get(p.Cwd, branch), ct, p.Remembered is null ? null : _drafts.Remembered, stack: StackOf(p.Stack)).ConfigureAwait(false);
         // The branch has moved; a draft that could not be forgotten names commits it no longer has, and says so.
         if (applied.Refusal is null)
         {
@@ -1201,10 +1218,30 @@ internal sealed class GitRpcHandler : CapabilityHandler
     }
 
     private async Task<object> HistoryGoBack(GitHistoryGoBackRequest p, CancellationToken ct) =>
-        await _apply.GoBackAsync(p.Cwd, p.RestorePoint, p.Head, ct).ConfigureAwait(false);
+        await _apply.GoBackAsync(p.Cwd, p.RestorePoint, p.Head, ct, StackOf(p.Stack)).ConfigureAwait(false);
+
+    private static HistoryStackMove[] StackOf(IReadOnlyList<GitHistoryStackMove>? stack) => [.. (stack ?? []).Select(m => new HistoryStackMove(m.Name, m.From))];
+
+    private const int MaxStack = 200;
+
+    private static void Stack(IReadOnlyList<GitHistoryStackMove>? stack)
+    {
+        if (stack is null) return;
+        if (stack.Count > MaxStack) throw new GitRequestValidationException($"'stack' has more than {MaxStack} branches");
+        foreach (var move in stack)
+        {
+            Required(move?.Name, "stack.name");
+            FullHash(move!.From, "stack.from");
+        }
+        if (stack.Select(m => m.Name).Distinct(StringComparer.Ordinal).Count() != stack.Count)
+            throw new GitRequestValidationException("'stack' names a branch twice");
+    }
+
+    private async Task<object> HistoryPush(GitHistoryPushRequest p, CancellationToken ct) =>
+        await _push.PushAsync(p.Cwd, p.Branch, p.Head, p.Name, p.Tip, ct).ConfigureAwait(false);
 
     private async Task<object> RestorePoints(GitCwdRequest p, CancellationToken ct) =>
-        await _restorePoints.ListAsync(p.Cwd, ct).ConfigureAwait(false) with { CanGoBack = _apply.WorksHere };
+        await _restorePoints.ListAsync(p.Cwd, ct).ConfigureAwait(false) with { CanGoBack = true };
 
     private async Task<object> ForgetRestorePoint(GitHistoryForgetRequest p, CancellationToken ct) =>
         await _restorePoints.DeleteAsync(p.Cwd, p.RestorePoint, p.Hash, p.OnlyHere, ct).ConfigureAwait(false)
@@ -1412,12 +1449,33 @@ internal sealed class GitRpcHandler : CapabilityHandler
             return path.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase) ? path[4..] : path;
         }
 
-        var fdPath = OperatingSystem.IsLinux()
-            ? $"/proc/self/fd/{handle.DangerousGetHandle()}"
-            : $"/dev/fd/{handle.DangerousGetHandle()}";
-        return File.ResolveLinkTarget(fdPath, returnFinalTarget: true)?.FullName
+        if (OperatingSystem.IsMacOS()) return MacPath(handle);
+        return File.ResolveLinkTarget($"/proc/self/fd/{handle.DangerousGetHandle()}", returnFinalTarget: true)?.FullName
             ?? throw new IOException("Unable to resolve opened file path");
     }
+
+    /// <summary>
+    /// <c>/dev/fd/N</c> is no link on macOS, so the kernel is asked: <c>vnode_fdinfowithpath</c>, a 24-byte <c>proc_fileinfo</c>, a
+    /// 152-byte <c>vnode_info</c> and the path. Not <c>fcntl(F_GETPATH)</c>: its last argument is variadic, which P/Invoke passes in
+    /// the wrong place on Apple silicon.
+    /// </summary>
+    private static string MacPath(SafeFileHandle handle)
+    {
+        const int vnodePathInfo = 2, pathAt = 24 + 152, maxPath = 1024;
+        var info = new byte[pathAt + maxPath];
+        if (ProcPidFdInfo(Environment.ProcessId, (int)handle.DangerousGetHandle(), vnodePathInfo, info, info.Length) != info.Length)
+            throw new IOException("Unable to resolve opened file path");
+        var path = info.AsSpan(pathAt);
+        var end = path.IndexOf((byte)0);
+        // Of a path that does not fit the kernel gives the end, which looks like a whole one: it has to lead to this very file.
+        if (end > 0 && Encoding.UTF8.GetString(path[..end]) is var found
+            && UnixStat.MacFile(found) == (BitConverter.ToUInt32(info, 24), BitConverter.ToUInt64(info, 32)))
+            return found;
+        throw new IOException("Unable to resolve opened file path");
+    }
+
+    [DllImport("libproc", EntryPoint = "proc_pidfdinfo")]
+    private static extern int ProcPidFdInfo(int pid, int fd, int flavor, byte[] buffer, int size);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder filePath,

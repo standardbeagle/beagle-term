@@ -61,6 +61,7 @@ import { createHeldElsewhereWatch, type HolderFact } from './held-elsewhere-watc
 import { DAEMON_RESTARTED_CODE, UNMEASURED_SPAWN } from '$lib/utils/pty-attach';
 import { createInlineAttachFailure } from './inline-attach-failure';
 import { ptyReattach } from './pty-reattach';
+import { terminalFiles } from './terminal-files.svelte';
 import { exitResumeHint } from './exit-resume-hints.svelte';
 import { tileArgv } from '$lib/utils/desktop-pty-tile';
 import { claudeSessionIdIn, recordArgv, type RestartChoice, type RestartRecord, type RestartResult, type ResumeCommand } from '$lib/utils/process-resume';
@@ -474,6 +475,8 @@ function createDesktopStore() {
     });
     panes.forgetProcess(desktopId, shellId);
     paneTabs.processLeft(desktopId, shellId);
+    // Its command input is gone, and nothing draws its files any more.
+    terminalFiles.ended(shellId);
   }
 
   /**
@@ -487,6 +490,7 @@ function createDesktopStore() {
     runtime.retireProcess(processId, transcript);
     processStates.delete(processId);
     restoreStatus.clearVerifyFailureOf(processId);
+    terminalFiles.ended(processId);
   }
 
   /** Serializes a frontend process to the backend desktop:* process payload. */
@@ -2043,6 +2047,7 @@ function createDesktopStore() {
     const ids = processIds.filter((id) => !!id);
     if (ids.length === 0) return false;
     processStore.interruptProcesses(ids);
+    for (const id of ids) terminalFiles.ended(id);
     const changed = inlinePtyInterruption.handle({ reason: DAEMON_RESTARTED_CODE, processIds: ids, connectionKey });
     flushSync();
     return changed;
@@ -2890,6 +2895,16 @@ function createDesktopStore() {
     execute: exec.execute,
     /** The tab a command typed now is for — capture at the keypress, before any await. */
     captureExecutionTarget: exec.captureTarget,
+    /**
+     * The console that has session `smId`, as its own or as another machine's (docs/features/cli.md): the one in front if it does, else
+     * one on the active desktop. Never a terminal, a chat or a viewer: they can have the session of the console they were opened from.
+     */
+    consoleOfSession(smId: string): { desktopId: string; processId: string } | undefined {
+      const all = desktops.flatMap((d) => d.processes.filter((p) => p.type === 'powershell' && (p.sessionManagerId === smId
+        || consoleStore.machineShellsOf(p.id).some((s) => s.sessionManagerId === smId))).map((p) => ({ desktopId: d.id, processId: p.id })));
+      const front = exec.captureTarget()?.processId;
+      return all.find((c) => c.processId === front) ?? all.find((c) => c.desktopId === activeDesktopId) ?? all[0];
+    },
     /** The process a captured target names, or undefined once its tab is gone. */
     resolveExecutionTarget: exec.resolveTarget,
     /** `execute` on a captured target instead of whatever is active when it is called. */

@@ -277,6 +277,25 @@ public class GitFunctionIntegrationTests : IClassFixture<GitIntegrationHostFixtu
     }
 
     [Fact]
+    public async Task ShowGitHistory_NamesTheRepositoryAndTheBase()
+    {
+        RunGit("commit", "--allow-empty", "-m", "Second");
+        var first = RunGit("rev-parse", "HEAD~1").Trim();
+
+        var (_, objects, errors) = await ExecuteCommand("Show-GitHistory HEAD~1");
+
+        Assert.Empty(errors);
+        var shown = Assert.Single(objects);
+        Assert.Equal((ObjectKind.GitHistory, "gitHistory"), (shown.Kind, shown.Widget));
+        Assert.Equal(first, shown.Properties["requestedOnto"]?.ToString());
+        Assert.False(string.IsNullOrEmpty(shown.Properties["RepoPath"]?.ToString()));
+
+        (_, objects, errors) = await ExecuteCommand("Show-GitHistory nowhere");
+        Assert.Empty(objects);
+        Assert.Contains("nowhere", Assert.Single(errors));
+    }
+
+    [Fact]
     public async Task GetGitStatus_Widget_IsGitStatus()
     {
         var (_, objects, errors) = await ExecuteCommand("Get-GitStatus");

@@ -297,8 +297,11 @@ func runSurface(c caller, sub string, args []string, asJSON bool, stdin func() (
 			return fail("%v", err)
 		}
 		var a struct {
-			Answer  string          `json:"answer"`
-			Values  json.RawMessage `json:"values"`
+			Answer string          `json:"answer"`
+			Values json.RawMessage `json:"values"`
+			Files  []struct {
+				Path string `json:"path"`
+			} `json:"files"`
 			Earlier []struct {
 				Answer string `json:"answer"`
 				Values struct {
@@ -317,6 +320,9 @@ func runSurface(c caller, sub string, args []string, asJSON bool, stdin func() (
 			fmt.Fprintln(out, answer)
 		} else {
 			fmt.Fprintln(out, a.Answer)
+			for _, f := range a.Files {
+				fmt.Fprintf(errOut, "file: %s\n", f.Path)
+			}
 			var v struct {
 				Comment string `json:"comment"`
 			}

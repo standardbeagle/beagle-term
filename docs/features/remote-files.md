@@ -157,13 +157,27 @@ choose folders. Other ways to start an upload:
 
 - Drag files or folders from your file manager onto a directory listing. They go to the directory
   that listing shows, not to wherever the shell has since moved.
-- Drag them onto the terminal. They go to the session's current working directory.
+- Drag a folder onto a console. It goes to the session's current working directory, with the files dropped beside it.
 - Use the **Upload files** and **Upload folder** buttons on a remote directory listing.
 
-For file transfers, only `/upload local-path` is limited to 50 MiB per file; files that are
-dropped, chosen with the Upload buttons, chosen in the file dialog (`/upload` with no path), sent with `/sync up`, or downloaded
-have no size limit. A folder has no total limit, because it is copied as a tree
-rather than read into memory:
+Files without a folder, dropped on a terminal, a chat or a console, are attached instead: they go to its host, and their paths are put
+in its input. In a split, the pane you drop on gets them.
+
+The console you started an upload from says how it ended. A listing you uploaded from shows the new files, unless its shell stays busy
+with a command for more than about a minute. It does not run its command again, so other changes in the directory appear only when
+you list it again.
+
+If `remote-path` is a folder, or ends in `/`, the file keeps its name in it. A file that is already
+there is replaced only when the whole new one has arrived, and keeps its permissions. If the
+connection drops during `/upload local-path`, BeagleTerm waits about two minutes for it and goes on
+where it stopped. BeagleTerm on the host must be up to date for this command.
+
+Files and folders you drop are sent by the window, so it does not matter where they lie. The computer they go to holds them twice
+for a moment. Nothing is written if a name can't be used there or if a link is in the way. A file with the same name is replaced only when the
+whole new one is there. If you cancel in the middle, the files that have arrived stay. Files that can be run lose that mark: use `/sync up`
+to keep it.
+
+No transfer has a size limit. A folder sent with `/sync up` or the **Upload folder** button is copied as a tree:
 
 | Session | How the folder is copied |
 | --- | --- |

@@ -13,12 +13,15 @@ import type { ObjectActionDef, ObjectData } from '$lib/types';
 import { on } from '$lib/stores/messages';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { transferStore } from '$lib/stores/transfer.svelte';
-import type { TransferEntry } from '$lib/stores/transfer.svelte';
+import type { TransferEntry, TransferOutcome } from '$lib/stores/transfer.svelte';
+import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
 import { isTransferEligible, isUploadEligible } from '$lib/utils/source';
-import { isDirectoryObject } from '$lib/components/file-listing/file-entry';
+import { isDirectoryObject, rowPath } from '$lib/components/file-listing/file-entry';
 import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
-import { getDropEligibilityError, validateDropFiles } from '$lib/utils/drop-upload';
+import { getDropEligibilityError, uploadDropped } from '$lib/utils/drop-upload';
+import { droppedItems } from '$lib/utils/dropped-tree';
 import { pickLocalPaths, type PickKind } from '$lib/utils/pick-local-paths';
+import { transferEnd } from '$lib/utils/transfer-end';
 import { buildActionCommand, findSessionProcess, resolveActionValue } from '$lib/utils/object-actions';
 
 export const SESSION_GONE = 'The session that produced this listing is no longer connected.';
@@ -32,8 +35,9 @@ const DOWNLOAD_FOLDER_ACTION: ObjectActionDef = Object.freeze({
   icon: '⬇', label: 'Download', title: 'Download this folder to this computer', actionType: 'download', value: ''
 }) as ObjectActionDef;
 
-export function rowPath(obj: ObjectData): string {
-  return obj.path || (obj.properties?.FullName as string) || (obj.properties?.FullPath as string) || obj.displayName || '';
+/** The last part of a path on this computer: the name it gets on the host. */
+function localName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
 function isFileKind(kind: string): boolean {
@@ -184,46 +188,72 @@ export class ObjectRowActions {
     return this.rowTransfers.get(rowPath(obj)) === 'pending';
   }
 
+  /** Where messages about these rows go: the console that listed them, whichever tab is in front by then. */
+  #origin(): ExecutionTarget | undefined {
+    const smId = this.#getSessionManagerId();
+    return (smId ? desktopStore.consoleOfSession(smId) : undefined) ?? desktopStore.captureExecutionTarget() ?? undefined;
+  }
+
   /**
-   * Sends local paths to `targetDir` on the producing session, and says how it ended under the
-   * heading that started it.
+   * Sends local paths to `targetDir` on the producing session, and says how it ended in the console it
+   * was started from. Resolves to whether everything arrived.
    */
-  upload(localPaths: string[], names: string[], targetDir: string): void {
-    const smId = this.producingSessionManagerId();
-    const origin = desktopStore.captureExecutionTarget() ?? undefined;
-    void transferStore.run('transfer:uploadTree', { localPaths, targetDir, sessionManagerId: smId }).then((outcome) => {
-      if (outcome.ok) return;
-      if (outcome.error === 'Cancelled') desktopStore.addSystemInfo('(file drop)', `Upload to ${targetDir} cancelled`, origin);
-      else desktopStore.addSystemError('(file drop)', `Upload to ${targetDir} failed: ${outcome.error}`, origin);
-    });
+  async upload(
+    localPaths: string[], names: string[], targetDir: string, origin = this.#origin(), smId = this.producingSessionManagerId()
+  ): Promise<boolean> {
+    return this.#follow(transferStore.run('transfer:uploadTree', { localPaths, targetDir, sessionManagerId: smId }), names, targetDir, origin);
+  }
+
+  async #follow(running: Promise<TransferOutcome>, labels: string[], targetDir: string, origin: ExecutionTarget | undefined): Promise<boolean> {
     desktopStore.addSystemInfo(
       '(file drop)',
-      `Uploading ${localPaths.length} item${localPaths.length > 1 ? 's' : ''} to ${targetDir}: ${names.join(', ')}`
+      `Uploading ${labels.length} item${labels.length > 1 ? 's' : ''} to ${targetDir}: ${labels.join(', ')}`,
+      origin
     );
+    const outcome = await running;
+    const end = transferEnd('Upload', outcome, targetDir);
+    if (end.failed) desktopStore.addSystemError('(file drop)', end.text, origin);
+    else desktopStore.addSystemInfo('(file drop)', end.text, origin);
+    return outcome.ok;
   }
 
-  /** The Upload buttons: the native picker instead of a drop. */
-  async pickAndUpload(kind: PickKind, targetDir: string): Promise<void> {
+  /** The Upload buttons: the native picker instead of a drop. Resolves to the names that arrived in `targetDir`. */
+  async pickAndUpload(kind: PickKind, targetDir: string): Promise<string[]> {
+    // Before the picker: the user may be in another tab by the time it closes.
+    const origin = this.#origin();
     const smId = this.producingSessionManagerId();
-    const eligibilityError = getDropEligibilityError(smId);
-    if (eligibilityError) return void desktopStore.addSystemInfo('(file drop)', eligibilityError);
-    if (!targetDir) return void desktopStore.addSystemInfo('(file drop)', 'Could not tell which directory this listing shows');
+    const refused = this.#uploadRefusal(targetDir);
+    if (refused) return this.#notSent(refused, origin);
     const picked = await pickLocalPaths(kind);
-    if (!picked.ok) return void desktopStore.addSystemError('(file drop)', picked.error);
-    if (picked.paths.length === 0) return;
-    this.upload(picked.paths, picked.paths.map((p) => p.split(/[\\/]/).pop() || p), targetDir);
+    if (!picked.ok) {
+      desktopStore.addSystemError('(file drop)', picked.error, origin);
+      return [];
+    }
+    if (picked.paths.length === 0) return [];
+    const names = picked.paths.map(localName);
+    return await this.upload(picked.paths, names, targetDir, origin, smId) ? names : [];
   }
 
-  /** A drop on the listing: validated, then uploaded into `targetDir`. */
-  drop(event: DragEvent, targetDir: string): void {
-    if (!event.dataTransfer) return;
+  /** A drop on the listing goes into `targetDir`. Resolves to the names that arrived there. */
+  async drop(event: DragEvent, targetDir: string): Promise<string[]> {
+    const dropped = droppedItems(event.dataTransfer);
+    const origin = this.#origin();
+    if (!dropped.names.length) return this.#notSent('No files dropped', origin);
     const smId = this.producingSessionManagerId();
-    const eligibilityError = getDropEligibilityError(smId);
-    if (eligibilityError) return void desktopStore.addSystemInfo('(file drop)', eligibilityError);
-    const result = validateDropFiles(event.dataTransfer, { enforceSizeLimit: false });
-    if (!result.ok) return void desktopStore.addSystemInfo('(file drop)', result.error);
-    if (!targetDir) return void desktopStore.addSystemInfo('(file drop)', 'Could not tell which directory this listing shows');
-    this.upload(result.files.map((f) => f.path), result.files.map((f) => f.name + (f.isDirectory ? '/' : '')), targetDir);
+    const refused = this.#uploadRefusal(targetDir);
+    if (refused || !smId) return this.#notSent(refused ?? 'No active session', origin);
+    const arrived = await this.#follow(uploadDropped(dropped, targetDir, () => this.#getSessionManagerId() ?? smId), dropped.labels, targetDir, origin);
+    return arrived ? dropped.names : [];
+  }
+
+  #uploadRefusal(targetDir: string): string | null {
+    return getDropEligibilityError(this.producingSessionManagerId())
+      ?? (targetDir ? null : 'Could not tell which directory this listing shows');
+  }
+
+  #notSent(reason: string, origin: ExecutionTarget | undefined): string[] {
+    desktopStore.addSystemInfo('(file drop)', reason, origin);
+    return [];
   }
 
   /** Subscribes to transfer events. Returns the teardown; call it from the owner's onMount. */

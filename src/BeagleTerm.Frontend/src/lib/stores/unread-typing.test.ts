@@ -5,6 +5,7 @@ vi.mock('$lib/stores/process.svelte', () => ({ processStore: {} }));
 vi.mock('$lib/stores/desktop.svelte', () => ({ desktopStore: {} }));
 vi.mock('$lib/stores/center-focus.svelte', () => ({ centerFocus: {} }));
 
+import { MAX_EDITED } from '$lib/terminal/typing-queue';
 import { createUnreadTyping, MAX_UNREAD_ENTRIES, TYPIST } from './unread-typing.svelte';
 
 type Answer = { text: string; withheld: boolean } | null;
@@ -42,6 +43,17 @@ describe('typing a program never read', () => {
     await answer(0, text('echo next-line\n'));
     expect(boxes.get('shell')).toBe('echo next-line');
     expect(store.lineOf('e1')).toBeUndefined();
+  });
+
+  it('a text too long for a text box is offered to be copied', async () => {
+    typedIn();
+    exits('p1');
+    const long = 'x'.repeat(MAX_EDITED + 1);
+    await answer(0, text(long));
+    expect(boxes.get('shell')).toBe('');
+    const line = store.lineOf('e1')!;
+    expect(line.text.length).toBe(long.length);
+    expect(store.canPut(line)).toBe(false);
   });
 
   it('keeps several lines as lines in the box', async () => {

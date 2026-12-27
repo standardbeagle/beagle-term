@@ -80,8 +80,12 @@ abstract class TypedBoxDriver : IScenarioDriver, ITypedTerminal
     private async Task<Reply> TypeAsync(char key)
     {
         _typed += key;
-        _watch.Typed(new TypedName("page", 1, _typed.Length, false), Encoding.UTF8.GetBytes([key]));
+        var name = new TypedName("page", 1, _typed.Length, false);
+        _watch.Typed(name, Encoding.UTF8.GetBytes([key]));
+        // The watch may look before the key is written.
+        if (await LookAsync(drew: false) is { Result: not "done" } early) return early;
         _unread += key;
+        _watch.Settled(name);
         return await LookAsync(drew: false);
     }
 

@@ -99,7 +99,21 @@ interface TransferErrorPayload {
 /** How a transfer started with {@link TransferStore.run} ended. */
 export type TransferOutcome =
   | { ok: true; transferId: string; entry: TransferEntry; localPath?: string; filesTransferred?: number }
-  | { ok: false; transferId?: string; error: string };
+  | { ok: false; transferId?: string; error: string; note?: string };
+
+/** A transfer this page sends itself. `work` runs again, from where it stopped if it can, on Retry. */
+export interface PageTransfer {
+  filename: string;
+  work(run: { signal: AbortSignal; progress(bytes: number, total: number): void }): Promise<{ files: number; bytes: number; localPath?: string }>;
+  /** It will not run again: gives up what it keeps elsewhere for a Retry. */
+  discard?(): void;
+}
+
+/** Thrown by a cancelled {@link PageTransfer} that has something to tell the user. */
+export class CancelledWithNote extends Error {}
+
+/** Marks an entry whose Retry is this page's own work, not a request to send again. */
+const PAGE_RETRY: TransferRetryDescriptor = { type: 'page', payload: {} };
 
 const MAX_SPEED_SAMPLES = 5;
 
@@ -191,8 +205,7 @@ class TransferStore {
         };
         const next = new Map(this.transfers);
         next.set(payload.transferId, updated);
-        retireFinished(next);
-        this.transfers = next;
+        this._show(next);
         flushSync();
       }),
 
@@ -222,8 +235,7 @@ class TransferStore {
             };
         const next = new Map(this.transfers);
         next.set(transferId, updated);
-        retireFinished(next);
-        this.transfers = next;
+        this._show(next);
         flushSync();
       }),
 
@@ -234,13 +246,13 @@ class TransferStore {
         if (change.status !== 'disconnected') return;
         let next: Map<string, TransferEntry> | null = null;
         for (const [id, entry] of this.transfers) {
-          if (entry.status !== 'active') continue;
+          // What the page sends itself waits for the link and goes on.
+          if (entry.status !== 'active' || this._pageJobs.has(id)) continue;
           next ??= new Map(this.transfers);
           next.set(id, { ...entry, status: 'error', error: TRANSFER_LINK_LOST, completedAt: Date.now() });
         }
         if (next) {
-          retireFinished(next);
-          this.transfers = next;
+          this._show(next);
           flushSync();
         }
       })
@@ -254,9 +266,87 @@ class TransferStore {
     return this.transfers.get(transferId);
   }
 
+  /** Transfers this page sends itself, with the files they hold: until they are complete or gone from the list. */
+  private _pageJobs = new Map<string, { job: PageTransfer; stop: AbortController; ended: Promise<TransferOutcome> }>();
+
+  /** Runs a transfer of the page's own, shown and cancelled like every other. Resolves, never rejects. */
+  async runHere(job: PageTransfer): Promise<TransferOutcome> {
+    const transferId = `page-${crypto.randomUUID()}`;
+    return this._startJob(transferId, job);
+  }
+
+  /** `after`: the run before it, which may still be giving its upload up. */
+  private _startJob(transferId: string, job: PageTransfer, after?: Promise<unknown>): Promise<TransferOutcome> {
+    const stop = new AbortController();
+    const own = { job, stop, ended: Promise.resolve() as unknown as Promise<TransferOutcome> };
+    this._pageJobs.set(transferId, own);
+    return (own.ended = this._runJob(transferId, job, stop, after));
+  }
+
+  /** Shows `next` without the oldest ended ones. A page's transfer that is gone from the list has no Retry any more. */
+  private _show(next: Map<string, TransferEntry>): void {
+    retireFinished(next);
+    this.transfers = next;
+    for (const [id, own] of this._pageJobs) {
+      if (next.has(id)) continue;
+      this._pageJobs.delete(id);
+      void own.ended.then(() => own.job.discard?.());
+    }
+  }
+
+  private _put(transferId: string, change: Partial<TransferEntry>): TransferEntry | undefined {
+    const entry = this.transfers.get(transferId);
+    if (!entry) return undefined;
+    const updated = { ...entry, ...change };
+    const next = new Map(this.transfers).set(transferId, updated);
+    this._show(next);
+    flushSync();
+    return updated;
+  }
+
+  private async _runJob(transferId: string, job: PageTransfer, stop: AbortController, after?: Promise<unknown>): Promise<TransferOutcome> {
+    this.transfers = new Map(this.transfers).set(transferId, {
+      transferId, filename: job.filename, direction: 'upload', status: 'active', bytesTransferred: 0, totalBytes: 0,
+      startedAt: Date.now(), speedSamples: [], retry: PAGE_RETRY,
+    });
+    flushSync();
+    try {
+      if (after) await after;
+      if (stop.signal.aborted) return { ok: false, transferId, error: 'Cancelled' };
+      const done = await job.work({
+        signal: stop.signal,
+        progress: (bytes, total) => {
+          const entry = this.transfers.get(transferId);
+          if (stop.signal.aborted || entry?.status !== 'active') return;
+          const speedSamples = [...entry.speedSamples, { time: Date.now(), bytes }].slice(-MAX_SPEED_SAMPLES);
+          this._put(transferId, { bytesTransferred: bytes, totalBytes: total, speedSamples });
+        },
+      });
+      this._pageJobs.delete(transferId);
+      const entry = this._put(transferId, { status: 'complete', completedAt: Date.now(), bytesTransferred: done.bytes, files: done.files, retry: undefined });
+      if (!entry) return { ok: false, transferId, error: 'The transfer is no longer tracked' };
+      return { ok: true, transferId, entry, localPath: done.localPath, filesTransferred: done.files };
+    } catch (err) {
+      if (stop.signal.aborted) {
+        if (!(err instanceof CancelledWithNote)) return { ok: false, transferId, error: 'Cancelled' };
+        // Unless it runs again already.
+        if (this.transfers.get(transferId)?.status === 'cancelled') this._put(transferId, { error: err.message });
+        return { ok: false, transferId, error: 'Cancelled', note: err.message };
+      }
+      const error = err instanceof Error ? err.message : String(err);
+      this._put(transferId, { status: 'error', error, completedAt: Date.now() });
+      return { ok: false, transferId, error };
+    }
+  }
+
   retry(transferId: string) {
     const entry = this.transfers.get(transferId);
     if (!entry || (entry.status !== 'error' && entry.status !== 'cancelled')) return;
+    const own = this._pageJobs.get(transferId);
+    if (own) {
+      void this._startJob(transferId, own.job, own.ended);
+      return;
+    }
 
     // Replay the original request. Without the descriptor there is nothing faithful to send
     // (a filename alone names neither the source, the target nor the session), so do nothing
@@ -341,13 +431,14 @@ class TransferStore {
    * {@link TransferStatus}.
    */
   cancel(transferId: string) {
-    send('transfer:cancel', { transferId });
+    const own = this._pageJobs.get(transferId);
+    if (own) own.stop.abort();
+    else send('transfer:cancel', { transferId });
     const entry = this.transfers.get(transferId);
     if (entry && entry.status === 'active') {
       const next = new Map(this.transfers);
       next.set(transferId, { ...entry, status: 'cancelled', completedAt: Date.now() });
-      retireFinished(next);
-      this.transfers = next;
+      this._show(next);
     }
     this._waiters.get(transferId)?.({ ok: false, transferId, error: 'Cancelled' });
   }
@@ -367,7 +458,7 @@ class TransferStore {
     if (!entry || entry.status === 'active') return;
     const next = new Map(this.transfers);
     next.delete(transferId);
-    this.transfers = next;
+    this._show(next);
   }
 
   destroy() {

@@ -85,6 +85,15 @@ survive GUI reloads and reconnects but not a daemon restart.
 an action id it never declared, so a page can define its own buttons. When the user dismisses a
 surface, the owner receives a `dismissed` event.
 
+### Files on an answer
+
+The user can attach files to any answer by drop, paste, or the Attach files button. A page needs to declare nothing for it. Files can
+arrive without words or a choice.
+
+The program gets `files` with `path`, `name`, `size`, and `type` beside the answer. Each `path` is on the computer the program runs on. In
+the raw event, they are in `values.attachedFiles`, a key only the session server can write. Files stay as long as
+the program runs, and 30 days after they are last used. See [file transfer](../design/file-transfer.md), section 5.
+
 ### A press is kept on the surface
 
 The daemon records the declared `event` button the user pressed on the surface (`chosen: {actionId, at}`), in the step that queues the

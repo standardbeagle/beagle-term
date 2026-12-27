@@ -249,12 +249,8 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
       on(processId, () => {});
       return text;
     },
-    drafted: (processId: string, text: string) => entries.get(processId)?.queue.drafted(text) ?? true,
-    edited(processId: string, text: string | null): boolean {
-      const taken = entries.get(processId)?.queue.edited(text) ?? true;
-      on(processId, () => {});
-      return taken;
-    },
+    drafted: (processId: string, text: string) => entries.get(processId)?.queue.drafted(text),
+    edited: (processId: string, text: string | null) => on(processId, (e) => e.queue.edited(text)),
 
     // What the wires say.
     answered(processId: string, correlationId: string | undefined, typed: TypedAnswer | null): void {

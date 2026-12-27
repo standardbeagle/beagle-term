@@ -22,7 +22,7 @@
  * The daemon owns every answer; nothing here is persisted. A reload (or a phone that slept) re-lists.
  */
 import { flushSync } from 'svelte';
-import { asks, asRead, errandsUp, parseOver, type Post, type PostAnswerInput } from '$lib/stores/post-model';
+import { asks, asRead, errandsUp, parseOver, versionsOf, type Post, type PostAnswerInput } from '$lib/stores/post-model';
 import { ACCEPTED_MS, acceptedWord } from '$lib/utils/post-answer';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
@@ -43,6 +43,9 @@ import { hostWorthShowing } from '$lib/utils/card-identity';
 import { createRunCommand, type RunProject } from './run-command.svelte';
 import { buildTerminalGroups, parseProject, parseProjects, type HostGroup, type HostProject } from './terminals-model';
 import { ownActs } from '$lib/utils/question-hold.svelte';
+import { createQuestionFiles, fileQuestionOf, postQuestion, takesFiles } from '$lib/utils/question-files';
+import type { ChatAttachments } from '$lib/stores/chat-attachments.svelte';
+import { holdUpdates } from './update-holds';
 import { answerPrompt, type PromptAnswerResult } from '$lib/utils/prompt-answer';
 import type { PromptChoice } from '$lib/types/project-summary';
 import { summaryOf, SUMMARY_TIMEOUT_MS, type MobileSummary } from './project-summary-model';
@@ -262,6 +265,12 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   /** Whether a card names its host: the one rule (`hostWorthShowing`) over every terminal the phone holds. */
   const showsHost = $derived(hostWorthShowing(Object.values(activity).map((a) => a.hostKey)));
 
+  /** The files on questions, sent with their answers. */
+  const questionFiles = createQuestionFiles((method, payload, opts) => transport.request(method, payload, opts), (q) => {
+    const via = listVia.get(q.hostKey) ?? (q.hostKey === LOCAL ? null : q.sessionManagerId);
+    return via ? { sessionManagerId: via } : {};
+  }, holdUpdates);
+
   let unsubs: Array<() => void> = [];
   let timers: Array<ReturnType<typeof setInterval>> = [];
   let retry: ReturnType<typeof setTimeout> | null = null;
@@ -306,6 +315,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     const held = prior ?? before[p.id];
     if (held && held.postedAt !== p.postedAt) setDraft(`post:${p.id}`, '');
     posts = { ...posts, [p.id]: p };
+    questionFiles.changed(held, p);
   }
 
   /** Each host's place in its daemon's post feed (host key → instance and last revision applied). */
@@ -371,6 +381,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     for (const [id, p] of Object.entries(before)) if (p.hostKey !== host) kept[id] = p;
     posts = kept;
     for (const raw of outcome.value.posts ?? []) put(raw, via, before);
+    for (const [id, p] of Object.entries(before)) if (!(id in posts)) questionFiles.over(postQuestion(p));
     listed = true;
     listError = null;
     flushSync();
@@ -773,14 +784,15 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   }
 
   /** One write about a post: marks its row busy, settles it with the daemon's answer or its refusal. */
-  async function act(p: Post, method: string, payload: Record<string, unknown>, answer?: { id: string; input: PostAnswerInput }): Promise<string | null> {
+  async function act(p: Post, method: string, payload: Record<string, unknown>, answer?: { id: string; input: PostAnswerInput; uploads: readonly string[]; lost: () => void }): Promise<string | null> {
     const key = `post:${p.id}`;
     if (rowStatus[key]?.busy) return null;
     setRow(key, { busy: true, error: null });
     // Kept on the user's computer while the host is away, under the id the live answer has: one that arrived all the same is given once.
     const keep = async (tried: boolean): Promise<string | null> => {
       const unsaid = (!tried ? notSentAway : answer?.input.partial ? partNotSent : notConfirmed)(hostLabelOf(p.hostKey));
-      const notKept = answer && keepsAnswerTo(p) ? await given.give(answerToGive(p, answer.input, answer.id, postHeadline(p))) : unsaid;
+      // Files are on that host, and an answer kept here would arrive without them.
+      const notKept = answer && !answer.uploads.length && keepsAnswerTo(p) ? await given.give(answerToGive(p, answer.input, answer.id, postHeadline(p))) : unsaid;
       // Not kept, but tried before: that try may have arrived.
       return settleInput(key, notKept && tried ? unsaid : notKept);
     };
@@ -795,6 +807,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       if (p.hostKey !== LOCAL && answer && (hostDidNotAnswer(outcome.error) || isOffline(p.hostKey))) return keep(!neverLeft(outcome.error));
       const p2 = outcome.error.payload && typeof outcome.error.payload === 'object' ? (outcome.error.payload as Record<string, unknown>) : null;
       if (typeof p2?.code === 'string' && (SETTLED_ELSEWHERE.has(p2.code) || p2.code === POSTER_GONE)) {
+        if (p2.code !== POSTER_GONE) answer?.lost();
         // First answer wins: it was settled elsewhere. Show the post as it now stands — no error on the row.
         const now = await transport.request<{ post?: unknown }>('post:get', {
           ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}),
@@ -850,6 +863,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       setDraft(`post:${id}`, '');
       const p = next[id];
       if (!p) continue;
+      questionFiles.over(postQuestion(p));
       if (asks(p)) next[id] = { ...p, dismissedAt: p.dismissedAt ?? at, state: p.state === 'open' ? 'dismissed' : p.state };
       else delete next[id];
     }
@@ -880,7 +894,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
    * row, with the refusal on it. Resolves to the first refusal in words, or null.
    */
   async function clear(rows: readonly InboxRow[]): Promise<string | null> {
-    // The host clears by id: a question asked anew while Undo was offered would go unseen with the one that was swiped away.
+    // One asked anew while Undo was offered is not the one that was swiped away. Asked anew after this, its host leaves it (`versionsOf`).
     const todo = rows.filter((r) => dismissible(r) && !rowStatus[r.key]?.busy && (r.kind !== 'post' || isStillShown(r.post)));
     if (!todo.length) return null;
     for (const r of todo) setRow(r.key, { busy: true, error: null });
@@ -917,6 +931,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         const outcome = await transport.request<{ ids?: unknown }>(method, {
           ...(sessionManagerId ? { sessionManagerId } : {}),
           ids,
+          ...versionsOf(group.map((r) => r.post)),
           ...(method === 'post:read' ? { clear: true } : {}),
           ...(closed ? { closed: true } : {})
         });
@@ -1133,9 +1148,12 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       return loadPostPage(p, p.sessionManagerId || null, 'post:get', (method, payload) => transport.request(method, payload), onProgress);
     },
     /** Answer a question: its options, its text, one of its surface's actions, or a program's round. Resolves to a refusal, or null. */
-    answer(p: Post, input: PostAnswerInput): Promise<string | null> {
+    async answer(p: Post, input: PostAnswerInput): Promise<string | null> {
+      if (rowStatus[`post:${p.id}`]?.busy) return null;
       const id = mintGivenId();
-      return act(p, 'post:answer', {
+      const on = fileQuestionOf(p);
+      let settled = false;
+      const give = async (uploads: readonly string[]) => ({ refused: await act(p, 'post:answer', {
         id: p.id,
         ...(input.choices?.length ? { choices: input.choices } : {}),
         ...(input.text?.trim() ? { text: input.text.trim() } : {}),
@@ -1143,10 +1161,16 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         ...(input.values ? { values: input.values } : {}),
         ...(input.answers ? { answers: input.answers } : {}),
         ...(input.partial ? { partial: true } : {}),
+        ...(uploads.length ? { files: uploads.map((uploadId) => ({ uploadId, ...(on ? { question: on } : {}) })) } : {}),
         // The version the user read: a question re-posted since is refused as superseded, never answered blind.
         ...(p.updatedAt && (!p.round || input.answers) ? { seen: p.updatedAt } : {}),
         ...(p.updatedAt && !p.round ? { answerId: id } : {})
-      }, { id, input });
+      }, { id, input, uploads, lost: () => { settled = true; } }), settled });
+      return (input.partial ? await give([]) : await questionFiles.send(postQuestion(p), give)).refused;
+    },
+    /** The files on a question that takes some; null for any other. The phone may attach them only with its Transfer files permission. */
+    filesOf(p: Post): ChatAttachments | null {
+      return takesFiles(p) ? questionFiles.of(postQuestion(p)) : null;
     },
     /** Whether consent cards can be answered from this page at all (the web host, with WebAuthn). */
     get canApprove(): boolean {
@@ -1420,7 +1444,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     },
     /** "Got it": a call to act the user has seen to. */
     markRead(p: Post): Promise<string | null> {
-      return act(p, 'post:read', { ids: [p.id], clear: true });
+      return act(p, 'post:read', { ids: [p.id], clear: true, ...versionsOf([p]) });
     },
     /** What only the user can do elsewhere, and stands above everything until it is done. */
     get errands(): Post[] {
@@ -1444,7 +1468,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     /** Puts away one that failed or ran out. */
     async errandDismiss(p: Post): Promise<string | null> {
       if (isOffline(p.hostKey)) return notSentAway(hostLabelOf(p.hostKey));
-      const outcome = await transport.request<{ ids?: unknown }>('post:dismiss', { ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}), ids: [p.id] });
+      const outcome = await transport.request<{ ids?: unknown }>('post:dismiss', { ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}), ids: [p.id], ...versionsOf([p]) });
       if (stoppedStore) return null;
       // Not taken: another was posted in its place, and waits.
       if (outcome.ok && Array.isArray(outcome.value.ids) && outcome.value.ids.includes(p.id)) dropDismissed([p]);
@@ -1487,6 +1511,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
           if (!ids.length) return;
           const rest = { ...posts };
           for (const id of ids) {
+            if (rest[id]) questionFiles.over(postQuestion(rest[id]));
             delete rest[id];
             setDraft(`post:${id}`, '');
           }

@@ -1,4 +1,5 @@
 using System.Management.Automation.Language;
+using System.Text.RegularExpressions;
 
 namespace BeagleTerm.PowerShell;
 
@@ -31,7 +32,7 @@ internal static class PowerShellFunction
         // A body bash would not see the end of is PowerShell's, unless it runs a command of ps-bash's own:
         // `function ll { ls -la }` is bash with its `;` forgotten, which ps-bash allows.
         return functions.Any(f => PassesArgumentsOn(f, line))
-            || !PowerShellHost.UsesBashCommand(transpiled) && functions.Any(f => !ClosesInBash(f, line));
+            || !PowerShellHost.UsesBashCommand(transpiled) && functions.Any(f => !ClosesInBash(f, line) || ReadsArgs(f, line));
     }
 
     /// <summary>
@@ -44,6 +45,18 @@ internal static class PowerShellFunction
                 || splat.VariablePath.UserPath.Equals("PSBoundParameters", StringComparison.OrdinalIgnoreCase))
             && (char.IsWhiteSpace(line[splat.Extent.EndOffset]) || ";|&)}>".Contains(line[splat.Extent.EndOffset])),
             searchNestedScriptBlocks: true) is not null;
+
+    /// <summary>
+    /// <c>$args</c> as a word of its own: the caller's arguments in PowerShell. To bash it is a variable like any other,
+    /// one nobody set, unless the line itself names it (<c>args="a b"</c>, <c>read args</c>, <c>for args in …</c>).
+    /// </summary>
+    private static bool ReadsArgs(FunctionDefinitionAst function, string line) =>
+        !BareArgsWord.IsMatch(line)
+        && function.Body.Find(node => node is VariableExpressionAst { Splatted: false, Parent: CommandAst } variable
+            && variable.Extent.Text == "$args", searchNestedScriptBlocks: true) is not null;
+
+    private static readonly Regex BareArgsWord = new(@"(?<![\w$@{./-])args(?![\w./-])",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>
     /// Whether bash would see the body end. There <c>}</c> closes it only where a command can start; after a

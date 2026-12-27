@@ -18,7 +18,7 @@ public sealed class GitRpcHandlerTests
     {
         // 45 migrated legacy operations, the version probe, the 7 worktree/branch methods, the
         // task review inventory (changesSinceBase), and the rebase preview with its draft (history.*).
-        Assert.Equal(66, GitRpcHandler.AllMethods.Count);
+        Assert.Equal(67, GitRpcHandler.AllMethods.Count);
         Assert.Contains(GitCapabilityMethods.Dag, GitRpcHandler.AllMethods);
         Assert.Equal(GitRpcHandler.AllMethods.Count, GitRpcHandler.AllMethods.Distinct().Count());
         Assert.Contains(GitCapabilityMethods.Status, GitRpcHandler.AllMethods);
@@ -398,6 +398,21 @@ public sealed class GitRpcHandlerTests
             "resolved", maxBytes: 16, CancellationToken.None);
         Assert.True(ok.Success);
         Assert.Equal("resolved", File.ReadAllText(file));
+    }
+
+    [SkippableFact]
+    public void AnOpenFile_IsWhereItReallyIs_NotWhereTheLinkSays()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a link there needs a privilege");
+        using var tmp = TestTempDir.Create("git-final-path");
+        var real = Directory.CreateDirectory(Path.Combine(tmp.Path, "réal")).FullName;
+        File.WriteAllText(Path.Combine(real, "f.txt"), "");
+        Directory.CreateSymbolicLink(Path.Combine(tmp.Path, "link"), real);
+
+        using var handle = GitRpcHandler.OpenRegularFile(Path.Combine(tmp.Path, "link", "f.txt"), FileAccess.Read);
+
+        // The temp folder itself is behind a link on macOS.
+        Assert.EndsWith($"/{Path.GetFileName(tmp.Path)}/réal/f.txt", GitRpcHandler.GetFinalPath(handle));
     }
 
     [Fact]
@@ -986,6 +1001,10 @@ public sealed class GitRpcHandlerTests
     [InlineData(GitCapabilityMethods.Push, "{\"cwd\":\"/repo\",\"remote\":\"https://attacker/repo\"}")]
     [InlineData(GitCapabilityMethods.RebaseEditTodo, "{\"cwd\":\"/repo\",\"entries\":[{\"action\":\"exec\",\"hash\":\"abc\",\"subject\":\"calc\"}]}")]
     [InlineData(GitCapabilityMethods.RebaseEditTodo, "{\"cwd\":\"/repo\",\"entries\":[{\"action\":\"pick\",\"hash\":\"abc\",\"subject\":\"line\\nexec calc\"}]}")]
+    [InlineData(GitCapabilityMethods.HistoryApply, "{\"cwd\":\"/repo\",\"head\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"ontoHash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":1,\"stack\":[null]}")]
+    [InlineData(GitCapabilityMethods.HistoryApply, "{\"cwd\":\"/repo\",\"head\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"ontoHash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":1,\"stack\":[{\"name\":\"\",\"from\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}")]
+    [InlineData(GitCapabilityMethods.HistoryApply, "{\"cwd\":\"/repo\",\"head\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"ontoHash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":1,\"stack\":[{\"name\":\"x\",\"from\":\"main\"}]}")]
+    [InlineData(GitCapabilityMethods.HistoryApply, "{\"cwd\":\"/repo\",\"head\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"ontoHash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":1,\"stack\":[{\"name\":\"x\",\"from\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},{\"name\":\"x\",\"from\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}")]
     public async Task SemanticValidation_PrecedesAuthorityAndSideEffects(string method, string rawParameters)
     {
         var authorized = false;
@@ -1380,7 +1399,6 @@ public sealed class GitRpcHandlerTests
     public async Task HistoryApply_DoesTheDraftOnScreen_ForgetsIt_AndGoesBack()
     {
         InstalledGit.SkipUnlessItPreviews();
-        Skip.IfNot(OperatingSystem.IsLinux(), "Apply is on for Linux only");
         using var rootTmp = TestTempDir.Create("git-history-apply");
         var root = rootTmp.Path;
         try
@@ -1402,6 +1420,8 @@ public sealed class GitRpcHandlerTests
             var version = saved.GetProperty("draft").GetProperty("version").GetInt64();
             var apply = new GitHistoryApplyRequest(root, head, ontoHash, version, ontoHash);
 
+            var unknown = await InvokeAsync(handler, GitCapabilityMethods.HistoryApply, apply with { Stack = [new("no-such-branch", head)] });
+            Assert.Equal((HistoryApplyRefusal.StackChanged, "no-such-branch"), (unknown.GetProperty("refusal").GetString(), unknown.GetProperty("message").GetString()));
             var stale = await InvokeAsync(handler, GitCapabilityMethods.HistoryApply, apply with { Version = version - 1 });
             var applied = await InvokeAsync(handler, GitCapabilityMethods.HistoryApply, apply);
             var after = await Look();
@@ -1435,10 +1455,39 @@ public sealed class GitRpcHandlerTests
     }
 
     [SkippableFact]
+    public async Task HistoryPush_IsOfferedWhileTheDraftHasNoEdits_AndPushesThat()
+    {
+        using var repo = new ScratchRepo("git-history-push");
+        repo.Commit("One", ("one.txt", "1\n"));
+        repo.Commit("Two", ("two.txt", "2\n"));
+        repo.Git("init", "-q", "--bare", repo.Beside("origin.git"));
+        repo.Git("remote", "add", "origin", repo.Beside("origin.git"));
+        repo.Git("push", "-q", "origin", "main", "feature");
+        repo.Git("commit", "-q", "--amend", "-m", "Two, said better");
+        var handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
+        async Task<JsonElement> Look() => await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(repo.Path, "main"));
+
+        var look = await Look();
+        var copy = look.GetProperty("remoteCopy");
+        var push = new GitHistoryPushRequest(repo.Path, "feature", look.GetProperty("head").GetString()!,
+            copy.GetProperty("name").GetString()!, copy.GetProperty("tip").GetString()!);
+        var hashes = look.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("hash").GetString()!).ToArray();
+        await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, new GitHistoryEditRequest(repo.Path, 0, "Fold", [hashes], [], "feature"));
+        Assert.False((await Look()).TryGetProperty("remoteCopy", out _));
+
+        foreach (var bad in new[] { push with { Branch = "+feature" }, push with { Head = "HEAD" }, push with { Tip = "" } })
+        {
+            var refused = await DispatchAsync(handler, GitCapabilityMethods.HistoryPush, bad, CancellationToken.None);
+            Assert.Equal(-32602, refused.GetProperty("error").GetProperty("code").GetInt32());
+        }
+        Assert.False((await InvokeAsync(handler, GitCapabilityMethods.HistoryPush, push)).TryGetProperty("refusal", out _));
+        Assert.Equal(push.Head, repo.Git("--git-dir", repo.Beside("origin.git"), "rev-parse", "refs/heads/feature"));
+    }
+
+    [SkippableFact]
     public async Task ARememberedAnswer_IsUsedFromApplyOn_UntilItIsForgotten()
     {
         InstalledGit.SkipUnlessItPreviews();
-        Skip.IfNot(OperatingSystem.IsLinux(), "Apply is on for Linux only");
         using var rootTmp = TestTempDir.Create("git-history-remember");
         var root = rootTmp.Path;
         try
@@ -1549,6 +1598,7 @@ public sealed class GitRpcHandlerTests
     [InlineData(GitCapabilityMethods.HistoryGoBack)]
     [InlineData(GitCapabilityMethods.HistoryForget)]
     [InlineData(GitCapabilityMethods.HistorySettle)]
+    [InlineData(GitCapabilityMethods.HistoryPush)]
     public async Task WhatIsTheUsers_IsRefusedToEveryoneButAWindow(string method)
     {
         var handler = new GitRpcHandler(new GitService((_, _, _, _) => throw new InvalidOperationException("git must not run")));
@@ -1587,6 +1637,7 @@ public sealed class GitRpcHandlerTests
         {
             Root = root;
             InitGit(root);
+            RunGit(root, "config core.autocrlf false");
             Commit("base", ("a.txt", "a\n"));
             RunGit(root, "branch trunk");
             Commit("one", ("new", "ours\n"), ("f", "1\n"));
@@ -1976,7 +2027,8 @@ public sealed class GitRpcHandlerTests
         {
             var reply = Request(proposal, connection: connection);
             using var hang = TestTimeouts.HangToken();
-            while (Consent.PendingCount == 0)
+            // It is counted a moment before it is there.
+            while (_store.List().Count == 0)
             {
                 if (reply.IsCompleted) Assert.Fail("not asked: " + await reply);
                 await Task.Delay(5, hang.Token);
@@ -2003,7 +2055,6 @@ public sealed class GitRpcHandlerTests
     private static void SkipWithoutApply()
     {
         InstalledGit.SkipUnlessItPreviews();
-        Skip.IfNot(OperatingSystem.IsLinux(), "Apply is not switched on here yet");
     }
 
     [SkippableFact]
@@ -2157,6 +2208,37 @@ public sealed class GitRpcHandlerTests
             .. Words(typeof(HistoryRowOutcome)), .. Words(typeof(HistoryPreviewRefusal)), .. Words(typeof(HistoryRequestRefusal)),
             .. Words(typeof(HistoryApplyRefusal)).Except([HistoryApplyRefusal.NoRestorePoint])];
         Assert.Empty(parts.Where(part => !System.Text.RegularExpressions.Regex.IsMatch(tool, $@"(?<![\w-]){part}(?![\w-])")));
+    }
+
+    [SkippableFact]
+    public async Task HistoryEdit_PutsAChangedFileIntoACommit_FromAFolderBelow_AndApplyAsksForTheTextThatWasShown()
+    {
+        InstalledGit.SkipUnlessItPreviews();
+        using var repo = new ScratchRepo("git-history-open");
+        var below = Directory.CreateDirectory(Path.Combine(repo.Path, "below")).FullName;
+        var one = repo.Commit("one", ("below/a.txt", "a\n"));
+        repo.Commit("two");
+        repo.Write("below/a.txt", "fixed\n");
+        var handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
+        async Task<JsonElement> Look() => await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(below, "main"));
+        var steps = (await Look()).GetProperty("steps").EnumerateArray().Select(s => (IReadOnlyList<string>)[s[0].GetString()!]).ToArray();
+        var edit = new GitHistoryEditRequest(below, 0, "Put", steps, [], "feature", Uncommitted: [new("below/a.txt", one)]);
+        foreach (var bad in new GitHistoryUncommitted[] { new("", one), new("a", "short") })
+            await Assert.ThrowsAnyAsync<Exception>(() => InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit with { Uncommitted = [bad] }));
+        Assert.True((await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit)).GetProperty("accepted").GetBoolean());
+        // A window that does not know about these files leaves them in the draft.
+        await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit with { Version = 1, Uncommitted = null });
+
+        var shown = await Look();
+        Assert.Equal(one, shown.GetProperty("openFiles")[0].GetProperty("into").GetString());
+        var apply = new GitHistoryApplyRequest(below, shown.GetProperty("head").GetString()!, shown.GetProperty("ontoHash").GetString()!,
+            shown.GetProperty("draft").GetProperty("version").GetInt64(), "main");
+        Assert.Equal(HistoryApplyRefusal.FilesChanged, (await InvokeAsync(handler, GitCapabilityMethods.HistoryApply, apply)).GetProperty("refusal").GetString());
+        var applied = await InvokeAsync(handler, GitCapabilityMethods.HistoryApply, apply with { Uncommitted = shown.GetProperty("uncommitted").GetString() });
+
+        Assert.False(applied.TryGetProperty("refusal", out var refusal) && refusal.ValueKind == JsonValueKind.String);
+        Assert.Equal("fixed", repo.Git("show", "HEAD~1:below/a.txt"));
+        Assert.Equal("", repo.Git("status", "--porcelain"));
     }
 
     [SkippableFact]

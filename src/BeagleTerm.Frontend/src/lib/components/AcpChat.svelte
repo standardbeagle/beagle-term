@@ -28,6 +28,7 @@
   import AiChat from '$lib/components/AiChat.svelte';
   import { putBackUnsent } from '$lib/utils/put-back-unsent';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
+  import { acpAgent, agentFace } from '$lib/utils/dock-identity';
   import { noteHeldDropped, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
   import { closeAgentSession } from '$lib/stores/agent-close';
@@ -107,6 +108,8 @@
         onRestart, onContinueInClaude, onClose, onEnd, onBackground, onInsertCommand }: Props = $props();
 
   const agentLabel = $derived(command?.trim().split(/\s+/)[0] ?? '');
+  /** What the host says this session runs (`acp:attached`), for a chat brought back without its command. */
+  let attachedCommand = $state('');
 
   // The shared shell resolves the agent's relative paths, and opens "Terminal here", against this.
   $effect(() => { if (cwd && !session.agentCwd) session.agentCwd = cwd; });
@@ -141,13 +144,14 @@
 
   // Name the agent in the header. Which CLI is on the other end of the pipe is the one thing
   // a user cannot otherwise tell — every ACP agent renders through this same panel.
+  const agent = $derived(acpAgent(command || attachedCommand));
+  const agentWord = $derived(command || attachedCommand ? agentFace(agent).label : '');
   const providerConfig: AiChatProviderConfig = $derived({
-    title: agentLabel ? `${agentLabel} (ACP)` : 'Agent (ACP)',
-    icon: '\u{1F50C}',
-    assistantLabel: agentLabel || 'Agent',
-    accentColor: 'accent-green',
-    emptyStateText: agentLabel
-      ? `Ask ${agentLabel}.`
+    title: agentWord ? `${agentWord} (ACP)` : 'Agent (ACP)',
+    agent,
+    assistantLabel: agentWord || 'Agent',
+    emptyStateText: agentWord
+      ? `Ask ${agentWord}.`
       : 'Ask the ACP agent (configure via BEAGLE_ACP_COMMAND).',
   });
 
@@ -728,6 +732,7 @@
     }>('acp:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
+      if (payload.command) attachedCommand = payload.command;
       // The level now, after the replay (whose acp:permissionLevel lines are history).
       // An ended chat has no level now; the last one replayed is what a Start over carries.
       kept.permission = parseAcpPermission(payload.permission)
@@ -1291,6 +1296,7 @@
   provider={providerConfig}
   onSetup={setup}
   onSendMessage={handleSendMessage}
+  {sessionManagerId}
   onQueueMessage={kept.queueSupported ? handleQueueMessage : undefined}
   queuedCount={kept.queue.items.length}
   onAbortRequest={abortResponse}

@@ -711,7 +711,7 @@ public sealed partial class PostTests : IDisposable
             new PostFrom(Agent, null, null), default, default, null, null,
             Round: new PostRound(PostRound.EditKind, "e_1", PostRound.BindProcess, "ship"))).Post.Id;
         var given = 0;
-        rig.Handler.AnswerRound = (p, _) => { given++; return (p, null, null); };
+        rig.Handler.AnswerRound = (p, _, _) => { given++; return (p, null, null); };
         var answer = CallAsync(rig, rig.Window, "post.answer", new { id });
         Assert.False(answer.IsCompleted);
         if (another) Assert.NotNull(rig.Handler.Store.Update(id, old => old with { Title = "Delete it?" }));
@@ -985,6 +985,103 @@ public sealed partial class PostTests : IDisposable
         var args = BeagleTerm.App.Handlers.ProjectMessageHandler.ReadArgs(JsonDocument.Parse(payload).RootElement)!;
         Assert.Equal(new[] { "n1" }, (IEnumerable<string>)args["ids"]!);
         Assert.Equal(clear, args.ContainsKey("clear"));
+        Assert.False(args.ContainsKey("versions"));
+    }
+
+    [Fact]
+    public void The_window_passes_on_which_version_was_cleared_and_refuses_one_it_cannot_read()
+    {
+        static Dictionary<string, object?>? Args(string versions) => BeagleTerm.App.Handlers.ProjectMessageHandler.ReadArgs(
+            JsonDocument.Parse("{\"ids\":[\"n1\"],\"clear\":true,\"versions\":" + versions + "}").RootElement);
+        var passed = Assert.IsType<Dictionary<string, string>>(Args("""{"n1":"2026-12-01T09:00:00.1234567Z"}""")!["versions"]);
+        Assert.Equal("2026-12-01T09:00:00.1234567Z", passed["n1"]);
+        // Without them the clear would take whatever stands there.
+        Assert.Null(Args("""{"n1":7}"""));
+        Assert.Null(Args("7"));
+    }
+
+    /// <summary>
+    /// tests/Statewalk/models/post-clear-race.kdl: a clear or a dismissal that names an older version leaves what was asked since, and its
+    /// asker hears nothing. A client that names none clears what stands there, as before.
+    /// </summary>
+    [Theory]
+    [InlineData("post.read", true, "shown", false)]
+    [InlineData("post.read", true, "now", true)]
+    [InlineData("post.read", true, null, true)]
+    [InlineData("post.read", true, "not a time", false)]
+    [InlineData("post.dismiss", true, "shown", false)]
+    [InlineData("post.dismiss", true, "now", true)]
+    [InlineData("post.dismiss", true, null, true)]
+    [InlineData("post.dismiss", true, "not a time", false)]
+    [InlineData("post.dismiss", false, "shown", false)]
+    [InlineData("post.dismiss", false, "now", true)]
+    [InlineData("post.dismiss", false, null, true)]
+    public async Task A_question_asked_anew_while_its_clear_is_on_the_way_is_left(string method, bool options, string? names, bool cleared)
+    {
+        var rig = NewRig();
+        async Task<JsonElement> AskAsync(string title) => Result(await CallAsync(rig, rig.Agent, "post.post", options
+            ? new { cwd = Repo("app"), key = "db", title, question = new { options = new[] { new { id = "a", label = "A" }, new { id = "b", label = "B" } } } }
+            : (object)new { cwd = Repo("app"), key = "db", kind = "action", title })).GetProperty("post");
+        var shown = await AskAsync("Shall I merge it?");
+        _time.Advance(TimeSpan.FromSeconds(1));
+        var now = await AskAsync("Shall I delete it?");
+        var id = now.GetProperty("id").GetString()!;
+        Assert.Equal(shown.GetProperty("id").GetString(), id);
+
+        var args = new Dictionary<string, object> { ["ids"] = new[] { id } };
+        if (method == "post.read") args["clear"] = true;
+        if (names is not null)
+            args["versions"] = new Dictionary<string, string?>
+            {
+                [id] = names switch { "shown" => shown.GetProperty("postedAt").GetString(), "now" => now.GetProperty("postedAt").GetString(), _ => names },
+            };
+        var reply = Result(await CallAsync(rig, rig.Window, method, args));
+
+        Assert.Equal(cleared ? 1 : 0, reply.GetProperty(method == "post.read" ? "read" : "dismissed").GetInt32());
+        var post = rig.Handler.Store.Get(id)!;
+        Assert.Equal(cleared, rig.Handler.Store.Cleared(post));
+        if (!cleared) Assert.True(post is { ReadAt: null, State: Post.Open, InQueue: true });
+        // Only a dismissal is heard. What is queued is there at once.
+        var heard = await rig.Surfaces.TakeEventsAsync(Agent, post.AnswerThread, TimeSpan.Zero, CancellationToken.None);
+        Assert.Equal(cleared && method == "post.dismiss" ? ["dismissed"] : Array.Empty<string>(), heard.Select(e => e.Type));
+    }
+
+    /// <summary>A list that is cleared at once: the ones that still stand go, the one asked anew stays.</summary>
+    [Fact]
+    public async Task A_clear_of_several_leaves_only_the_one_asked_anew()
+    {
+        var rig = NewRig();
+        async Task<JsonElement> AskAsync(string key) => Result(await CallAsync(rig, rig.Agent, "post.post",
+            new { cwd = Repo("app"), key, title = "Shall I merge it?" })).GetProperty("post");
+        var one = await AskAsync("one");
+        var two = await AskAsync("two");
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await AskAsync("two");
+        var ids = new[] { one.GetProperty("id").GetString()!, two.GetProperty("id").GetString()! };
+        var versions = new Dictionary<string, string?> { [ids[0]] = one.GetProperty("postedAt").GetString(), [ids[1]] = two.GetProperty("postedAt").GetString() };
+
+        Result(await CallAsync(rig, rig.Window, "post.read", new { ids, clear = true, versions }));
+        Assert.Equal([true, false], ids.Select(id => rig.Handler.Store.Cleared(rig.Handler.Store.Get(id)!)));
+    }
+
+    /// <summary>A surface whose question is not the one that was dismissed stays up.</summary>
+    [Fact]
+    public void Dismissing_another_version_leaves_the_surface()
+    {
+        var rig = NewRig();
+        var surfaces = new SurfaceRpcHandler(_ => null, rig.Surfaces, rig.Handler.Store);
+        rig.Handler.UseDelivery(surfaces.Delivery);
+        var record = new SurfaceRecord("plan", Agent, new SurfaceEmitter(Agent, "claude", "%1"), "cli", "markdown", "Ship it?", "panel",
+            JsonSerializer.SerializeToElement(new { markdown = "# Plan" }),
+            [new SurfaceAction("approve", "Approve", null, new SurfaceEffect("event", null, null), null)], "fresh", rig.Surfaces.NextSeq(),
+            DateTime.UtcNow, 512);
+        Assert.Equal(SurfaceStore.PutResult.Ok, rig.Surfaces.Put(record));
+        var post = rig.Handler.Delivery.Opened(record, Repo("app"), null, null)!;
+
+        Assert.False(rig.Handler.Delivery.Dismiss(Agent, "plan", post.PostedAt!.Value.AddSeconds(-1)));
+        Assert.NotNull(rig.Surfaces.Get(Agent, "plan"));
+        Assert.True(rig.Handler.Delivery.Dismiss(Agent, "plan", post.PostedAt));
+        Assert.Null(rig.Surfaces.Get(Agent, "plan"));
     }
 
     [Fact]

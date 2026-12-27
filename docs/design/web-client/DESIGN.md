@@ -115,7 +115,8 @@ Paths are relative to the repository root.
   capability takes the agent it detected and the directory the terminal runs in, and returns names and one-line
   frontmatter descriptions — never a file's body (bounded: 1500 files, 8 KB of head each, links not followed). It is
   respond's (`screen:commands`, a reply to the asking socket only), read again each time the sheet opens. A tap puts
-  `/name ` in the compose box for arguments; ▶ (or a press and hold) sends it like a message, Enter included.
+  `/name ` in front of what is in the compose box, which becomes its arguments (a command already there is replaced);
+  ▶ (or a press and hold) sends it like a message, Enter included.
 - **Drag to scroll the program** (2026-12-11, user: "see if you can drag scroll within claude code"). A one-finger
   vertical drag on the screen sends what a mouse wheel over the desktop's xterm sends in the same program, read
   from the modes the daemon reports on the watch (`input`: mouse tracking, its encoding, DECCKM; `drag-scroll.ts`):
@@ -574,22 +575,23 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   image), or chosen with the phone's attach button (Files › Attach, a paste into the compose box, a drop on the view),
   is written on the terminal's HOST — where the program in it runs and reads files — and its path is put at the
   prompt. The daemon owns it (`PasteRpcHandler.Files`, `paste.fileBegin/Append/End/Abort`): in chunks of at most
-  192 KB (a phone frame is bounded at 256 KB, and no hop should hold a large file as one message), capped at
-  `FileRpcHandler.MaxFileBytes` (50 MB, declared at begin, each chunk at exactly the offset received so far), under
+  192 KB (a phone frame is bounded at 256 KB, and no hop should hold a large file as one message), each at exactly
+  the offset received so far, with no cap but the room on the disk (docs/design/file-transfer.md), under
   `<data>/pasted-files/<stamp>-<random>/<safe name>` (the name kept, reduced to letters, digits, `.`, `_`, `-`; 0700
-  parent), kept 7 days like pasted images, at most 16 open uploads, an idle one removed after 10 minutes. It answers
+  parent), kept 30 days after the last write or read, at most 16 open uploads. It answers
   `{path, insert}`: `insert` is the path as that host's shells read it (bare, else single-quoted on Unix, double-quoted
   on Windows), and the client types exactly that.
-- **One GUI relay** (`FileTransferHandler`, `files:uploadBegin/Chunk/End/Abort`, `files:download`), routed like every
+- **One GUI relay** (`FileTransferHandler`, `files:uploadBegin/Chunk/Status/End/Abort`, `files:download`), routed like every
   read by `sessionManagerId` (a session manager's id on the desktop, a remote host's route id on the phone), and one
-  client module (`lib/utils/host-file-transfer.ts`) used by the desktop's `file-attach.ts` and the phone's
+  client module (`lib/utils/host-file-transfer.ts`) used by the desktop's `terminal-files.svelte.ts` and the phone's
   `file-transfer.svelte.ts`.
 - **Desktop.** A drop or paste of files on an inline terminal goes to that terminal's program (`pty-setup.ts`,
   `InlinePtyTerminal`); a drop on the rest of the pane puts the paths in the console's command input. A drop that holds
   a FOLDER is still copied into the session's directory (`transfer:uploadTree`): a page cannot read a folder. Drops on
   a directory listing still copy into that directory. Download stays `transfer:download` (listing rows, the viewer).
 - **Phone.** The terminal view's Files sheet: Attach (types the path; with no typing allowed here it sends the file
-  and shows the path), and Save a file from the computer by its path as printed — the host resolves it
+  and shows the path; several go one after the other, with Cancel, and a send that stops says what is there already and
+  goes on from the same place with Retry), and Save a file from the computer by its path as printed — the host resolves it
   (`process.resolvePath`, the same rule a desktop click uses) and serves it in 1 MB slices (`file.serve {offset, length}`).
   Any size: a page would have to hold the whole file, so the browser's own download takes the bytes (`WebDownloads`,
   `mobile/device-download.ts`). The page asks for the file (`POST /api/files/download/begin`) and gets a link for this

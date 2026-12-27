@@ -21,8 +21,17 @@ export interface ClipboardLike {
  * in that case. Empty when the paste is text.
  */
 export function pastedFiles(clipboard: ClipboardLike | null | undefined): File[] {
-  if (!clipboard?.items) return [];
-  if (clipboard.getData('text/plain')) return [];
+  if (!clipboard || clipboard.getData('text/plain')) return [];
+  return clipboardFiles(clipboard);
+}
+
+/** The files beside the text of a paste: a picture copied out of a page. The text is pasted, and these can be offered. */
+export function filesBesideText(clipboard: ClipboardLike | null | undefined): File[] {
+  return clipboard?.getData('text/plain') ? clipboardFiles(clipboard) : [];
+}
+
+function clipboardFiles(clipboard: ClipboardLike): File[] {
+  if (!clipboard.items) return [];
   const files: File[] = [];
   for (let i = 0; i < clipboard.items.length; i++) {
     const item = clipboard.items[i];

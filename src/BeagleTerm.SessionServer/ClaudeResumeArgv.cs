@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Json;
 
@@ -135,84 +136,107 @@ internal static class ClaudeResumeArgv
 
 /// <summary>
 /// Finds the conversation id of a <c>/claude</c> pipes chat in its stream-json output: the
-/// <c>{"type":"system","subtype":"init","session_id":…}</c> line the CLI writes when it starts. Reads
-/// at most <see cref="MaxBytes"/> of the stream and lines of at most <see cref="MaxLineBytes"/>; reports
-/// once per distinct id (a <c>/clear</c> starts a new conversation and announces it).
+/// <c>{"type":"system","subtype":"init","session_id":…}</c> line the CLI writes at each turn. Reports once per distinct
+/// id (a <c>/clear</c> starts a new conversation and announces it, however late in the chat).
+/// <para>
+/// The line also lists every tool, command, skill and plugin, so it has no useful upper bound: with many plugins it is over
+/// 64 KB. The id stands before those lists, so a line longer than <see cref="MaxHeadBytes"/> is read from its head and
+/// the rest is skipped. A chat whose id is missed cannot be resumed, and every upgrade of the session server asks about it.
+/// </para>
 /// </summary>
 internal sealed class ClaudeInitScanner(Action<string> onSessionId)
 {
-    internal const int MaxBytes = 4 * 1024 * 1024;
-    internal const int MaxLineBytes = 64 * 1024;
+    internal const int MaxHeadBytes = 64 * 1024;
 
-    private readonly List<byte> _line = new();
-    private long _seen;
+    private readonly ArrayBufferWriter<byte> _line = new();
     private bool _overlong;
     private string? _last;
 
     public void Feed(ReadOnlySpan<byte> chunk)
     {
-        if (_seen >= MaxBytes) return;
-        _seen += chunk.Length;
-        foreach (var b in chunk)
+        while (!chunk.IsEmpty)
         {
-            if (b == (byte)'\n')
+            var newline = chunk.IndexOf((byte)'\n');
+            var part = newline < 0 ? chunk : chunk[..newline];
+            if (!_overlong)
             {
-                if (!_overlong) Inspect();
-                _line.Clear();
-                _overlong = false;
-                continue;
+                var room = MaxHeadBytes - _line.WrittenCount;
+                _line.Write(part[..Math.Min(part.Length, room)]);
+                if (part.Length > room)
+                {
+                    Inspect(whole: false);
+                    LosePlace();
+                }
             }
-            if (_overlong) continue;
-            if (_line.Count >= MaxLineBytes) { _overlong = true; _line.Clear(); continue; }
-            _line.Add(b);
+            if (newline < 0) return;
+            if (!_overlong) Inspect(whole: true);
+            _line.ResetWrittenCount();
+            _overlong = false;
+            chunk = chunk[(newline + 1)..];
         }
     }
 
-    private void Inspect()
+    private void Inspect(bool whole)
     {
         // Cheap prefilter: only an init line is parsed.
-        if (_line.Count < 20 || _line[0] != (byte)'{') return;
-        var bytes = _line.ToArray();
-        if (bytes.AsSpan().IndexOf("\"init\""u8) < 0) return;
+        var line = _line.WrittenSpan;
+        if (line.Length < 20 || line[0] != (byte)'{' || line.IndexOf("\"init\""u8) < 0) return;
+        if (SessionIdOf(line, whole) is not { } id || !ClaudeTurnTail.IsUuid(id) || id == _last) return;
+        _last = id;
+        onSessionId(id);
+    }
+
+    /// <summary>
+    /// The <c>session_id</c> of an init line, or null for any other. Only top-level fields count: a tool's output can carry the
+    /// same words. Of a line that is not <paramref name="whole"/>, what its head says.
+    /// </summary>
+    private static string? SessionIdOf(ReadOnlySpan<byte> line, bool whole)
+    {
+        string? type = null, subtype = null, id = null;
         try
         {
-            using var doc = JsonDocument.Parse(bytes);
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object
-                || !root.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String || type.GetString() != "system"
-                || !root.TryGetProperty("subtype", out var sub) || sub.ValueKind != JsonValueKind.String || sub.GetString() != "init"
-                || !root.TryGetProperty("session_id", out var sid) || sid.ValueKind != JsonValueKind.String) return;
-            var id = sid.GetString();
-            if (!ClaudeTurnTail.IsUuid(id) || id == _last) return;
-            _last = id;
-            onSessionId(id!);
+            var reader = new Utf8JsonReader(line, isFinalBlock: whole, state: default);
+            if (!reader.Read()) return null;
+            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                var name = reader.GetString();
+                if (!reader.Read()) break;
+                var value = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                switch (name)
+                {
+                    case "type": type = value; break;
+                    case "subtype": subtype = value; break;
+                    case "session_id": id = value; break;
+                }
+                if (!reader.TrySkip()) break;
+            }
         }
-        catch (JsonException) { }
+        catch (JsonException) { return null; }
+        return type == "system" && subtype == "init" ? id : null;
     }
 
     /// <summary>Output is missing here: what follows may be the middle of another line.</summary>
     internal void LosePlace()
     {
-        _line.Clear();
+        _line.ResetWrittenCount();
         _overlong = true;
     }
 
-    /// <summary>The scanner's state for a live upgrade: the partial line, how much it has read, and the id it last saw.</summary>
+    /// <summary>The scanner's state for a live upgrade: the partial line and the id it last saw.</summary>
     internal HandedClaudeInit ExportForHandover() =>
-        new(_overlong ? null : Convert.ToBase64String(_line.ToArray()), _seen, _overlong, _last);
+        new(_overlong ? null : Convert.ToBase64String(_line.WrittenSpan), _overlong, _last);
 
     /// <summary>Carries on from <see cref="ExportForHandover"/>; announces nothing (the record is already on disk).</summary>
     internal void RestoreFromHandover(HandedClaudeInit state)
     {
-        _line.Clear();
+        _line.ResetWrittenCount();
         _overlong = state.Overlong;
         if (!_overlong && state.Line is { } b64)
         {
             var bytes = Convert.FromBase64String(b64);
-            if (bytes.Length >= MaxLineBytes) _overlong = true;
-            else _line.AddRange(bytes);
+            if (bytes.Length > MaxHeadBytes) _overlong = true;
+            else _line.Write(bytes);
         }
-        _seen = Math.Max(0, state.Seen);
         _last = ClaudeTurnTail.IsUuid(state.SessionId) ? state.SessionId : null;
     }
 
@@ -224,4 +248,4 @@ internal sealed class ClaudeInitScanner(Action<string> onSessionId)
 }
 
 /// <summary>A <see cref="ClaudeInitScanner"/> as a live upgrade carries it (base64 partial line).</summary>
-internal sealed record HandedClaudeInit(string? Line, long Seen, bool Overlong, string? SessionId);
+internal sealed record HandedClaudeInit(string? Line, bool Overlong, string? SessionId);

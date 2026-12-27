@@ -12,8 +12,6 @@ namespace BeagleTerm.App.Handlers;
 /// </summary>
 internal sealed class TransferMessageHandler : IMessageHandler
 {
-    // Matches the daemon's file.write byte limit, before bridge base64 encoding.
-    internal const int MaxUploadBytes = 50 * 1024 * 1024;
     /// <summary>
     /// Default download directory under the user's profile.
     /// </summary>
@@ -88,8 +86,8 @@ internal sealed class TransferMessageHandler : IMessageHandler
     /// to dropped items (folders included), the listing's own directory as the target, and the
     /// session manager the listing belongs to. The bytes move by whatever the session's transport
     /// does best — <see cref="Pty.Transport.ITreeUploader"/> — through <see cref="ISessionContext"/>,
-    /// so nothing here knows or asks which transport it is. Unlike <c>transfer:upload</c>, which
-    /// reads one binary file into a <c>file.write</c> bounded at 50 MB, this streams whole trees.
+    /// so nothing here knows or asks which transport it is. <c>transfer:upload</c> sends one
+    /// file to a path the user wrote, through the session server.
     /// </para>
     /// <para>
     /// Progress rides the same <c>transfer:started/progress/complete/error</c> messages the single
@@ -539,7 +537,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
             }
 
             var context = _contextResolver(sessionId);
-            await UploadViaSessionBridge(transferId, ids, localPath, remotePath, context, retry, cts.Token);
+            await UploadFileAsync(transferId, ids, localPath, remotePath, context, retry, cts.Token);
         }
         catch (OperationCanceledException)
         {
@@ -620,20 +618,17 @@ internal sealed class TransferMessageHandler : IMessageHandler
     private const int DownloadChunkBytes = 4 * 1024 * 1024;
 
     /// <summary>
-    /// Uploads a local file to a remote host via the session bridge RPC.
+    /// Sends one local file to the session's host, whatever its size (<see cref="HostFileUpload"/>). Without a
+    /// <paramref name="remotePath"/> it goes to the session's working directory. Every failure is answered by the caller.
     /// </summary>
-    private async Task UploadViaSessionBridge(string transferId, RequestIds ids, string localPath,
+    private async Task UploadFileAsync(string transferId, RequestIds ids, string localPath,
         string? remotePath, ISessionContext context, object retry, CancellationToken ct)
     {
         var fileName = Path.GetFileName(localPath);
+        // Unbuffered: each slice is read from the disk, at its own offset.
         await using var source = new FileStream(localPath, FileMode.Open, FileAccess.Read,
-            FileShare.ReadWrite, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            FileShare.ReadWrite | FileShare.Delete, 0, FileOptions.Asynchronous | FileOptions.SequentialScan);
         var totalBytes = source.Length;
-        if (totalBytes > MaxUploadBytes)
-        {
-            SendError(transferId, ids, "File exceeds the 50 MiB upload limit", fileName, "upload", retry);
-            return;
-        }
 
         _sender.ReplyAs("transfer:started", ids, new Dictionary<string, object?>
         {
@@ -642,39 +637,20 @@ internal sealed class TransferMessageHandler : IMessageHandler
         });
 
         var sw = Stopwatch.StartNew();
-        var content = new byte[(int)totalBytes];
-        await source.ReadExactlyAsync(content, ct);
-        // Do not let a growing source expand the allocation or reach bridge encoding.
-        if (await source.ReadAsync(new byte[1], ct) != 0)
+        long lastSentAt = -1;
+        var path = await context.Files.UploadFileAsync(source, fileName, string.IsNullOrWhiteSpace(remotePath) ? "./" : remotePath, bytes =>
         {
-            SendError(transferId, ids, "File grew during upload; retry with a file no larger than 50 MiB", fileName, "upload", retry);
-            return;
-        }
-
-        ct.ThrowIfCancellationRequested();
-
-        var targetPath = remotePath ?? fileName;
-        var (success, resolvedPath, error) = await context.Files.WriteFileBytesAsync(targetPath, null, content, ct);
+            var now = sw.ElapsedMilliseconds;
+            if (lastSentAt >= 0 && now - lastSentAt < 100 && bytes < totalBytes) return;
+            lastSentAt = now;
+            _sender.Send("transfer:progress", new { transferId, bytesTransferred = bytes, totalBytes, fileName });
+        }, ct);
         sw.Stop();
-
-        if (!success || error is not null)
-        {
-            SendError(transferId, ids, error ?? "File upload failed", fileName, "upload", retry);
-            return;
-        }
-
-        totalBytes = content.LongLength;
-
-        _sender.Send("transfer:progress", new
-        {
-            transferId, bytesTransferred = totalBytes,
-            totalBytes, fileName
-        });
 
         _sender.Send("transfer:complete", new
         {
             transferId, filesTransferred = 1, totalSize = totalBytes,
-            bytesTransferred = totalBytes, duration = sw.ElapsedMilliseconds, localPath = resolvedPath ?? targetPath
+            bytesTransferred = totalBytes, duration = sw.ElapsedMilliseconds, localPath = path
         });
     }
 

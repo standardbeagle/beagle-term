@@ -248,9 +248,8 @@ public sealed class GitHistoryApplyServiceTests
     [SkippableFact]
     public async Task AFileThatGitWroteAndNowIgnores_IsNotCalledUnchanged()
     {
-        Skip.If(OperatingSystem.IsWindows(), "sh there cannot kill the git that started it");
         using var repo = Feature();
-        WhileFilesChange(repo, "kill -9 $PPID");
+        WhileFilesChange(repo, repo.KillsTheApply());
         File.WriteAllText(Path.Combine(repo.Path, ".git", "info", "exclude"), "n.txt\n");
 
         Assert.Equal(HistoryApplyRefusal.StoppedHalfway, (await Apply(repo, "a b c")).Refusal);
@@ -386,10 +385,9 @@ public sealed class GitHistoryApplyServiceTests
     [SkippableFact]
     public async Task GitKilledHalfway_IsExplained_AndTheCommandsShownPutItRight()
     {
-        Skip.If(OperatingSystem.IsWindows(), "sh there cannot kill the git that started it");
         using var repo = Feature();
         var old = repo.Git("rev-parse", "feature");
-        WhileFilesChange(repo, "kill -9 $PPID", ("shared.txt", "theirs\n"));
+        WhileFilesChange(repo, repo.KillsTheApply(), ("shared.txt", "theirs\n"));
         repo.Write("a.txt", "mine\n");
         repo.Write("new.txt", "mine too\n");
 
@@ -404,7 +402,7 @@ public sealed class GitHistoryApplyServiceTests
 
         // Another try days later still finds it, and tidies nothing of it away.
         var later = new FakeTimeProvider(DateTimeOffset.UtcNow.AddDays(3));
-        await new GitHistoryApplyService(new GitHistoryPreviewService(), later) { WorksHere = true }.RemoveLeftBehind(repo.Path, CancellationToken.None);
+        await new GitHistoryApplyService(new GitHistoryPreviewService(), later).RemoveLeftBehind(repo.Path, CancellationToken.None);
         Assert.Equal(applied.RestorePoint, (await Service().UnfinishedAsync(repo.Path))?.RestorePoint);
 
         // What the view tells the user to do.
@@ -510,13 +508,26 @@ public sealed class GitHistoryApplyServiceTests
         Assert.Equal($"rebase\n{old} {applied.After}\n", File.ReadAllText(Path.Combine(repo.Path, ".git", "heard")));
     }
 
+    [SkippableFact]
+    public async Task AHookThatWritesWindowsLineEnds_LeavesNoneInTheCommit()
+    {
+        using var repo = Feature();
+        repo.Hook("commit-msg", """awk '{ printf "%s\r\n", $0 }' "$1" > "$1.new" && mv "$1.new" "$1" """);
+        var plan = Plan(repo, "a b c");
+
+        Assert.Null((await Apply(repo, plan with { Messages = [new(plan.Steps[2][0], "better\n\nwhy")] })).Refusal);
+
+        Assert.DoesNotContain('\r', repo.Git("cat-file", "commit", "feature"));
+        Assert.EndsWith("better\n\nwhy", repo.Git("cat-file", "commit", "feature"));
+    }
+
     /// <summary>git killed right after it moved the branch, with and without a commit of another terminal on top.</summary>
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task GitKilledAfterTheMove_IsStillApplied_AndTheOldCommitsKeepTheirName(bool theirs)
     {
-        Skip.IfNot(OperatingSystem.IsLinux(), "the hook kills git by its process id");
+        Skip.If(OperatingSystem.IsWindows(), "the hook kills git by its process id");
         using var repo = Feature();
         var old = repo.Git("rev-parse", "feature");
         var commit = theirs ? "git update-ref refs/heads/feature $(git commit-tree 'feature^{tree}' -p feature -m Theirs)" : ":";
@@ -731,7 +742,7 @@ public sealed class GitHistoryApplyServiceTests
         Assert.Equal(HistoryPreviewRefusal.Failed, (await new GitRestorePointService(new GitHistoryPreviewService()).ListAsync(folder.Path)).Refusal);
     }
 
-    private static GitHistoryApplyService Service() => new(new GitHistoryPreviewService()) { WorksHere = true };
+    private static GitHistoryApplyService Service() => new(new GitHistoryPreviewService());
 
     [SkippableFact]
     public async Task RefsOfAnApplyThatDied_AreRemovedADayLater_AndRestorePointsStay()
@@ -748,15 +759,6 @@ public sealed class GitHistoryApplyServiceTests
         var applied = await Apply(repo, "a+b c");
 
         Assert.Equal(stay.Append(applied.RestorePoint!).Order(StringComparer.Ordinal), Refs(repo, "refs/beagle/").Order(StringComparer.Ordinal));
-    }
-
-    [SkippableFact]
-    public async Task WhereItIsNotProvenYet_ItSaysSo()
-    {
-        using var repo = Feature();
-        var service = new GitHistoryApplyService(new GitHistoryPreviewService()) { WorksHere = false };
-
-        Assert.Equal(HistoryApplyRefusal.NotOnThisHostYet, (await service.ApplyAsync(repo.Path, "main", new HistorySeen("", "", 0))).Refusal);
     }
 
     [SkippableFact]
@@ -784,6 +786,357 @@ public sealed class GitHistoryApplyServiceTests
         await Service().RemoveLeftBehind(repo.Path, CancellationToken.None);
 
         Assert.Equal([$"refs/beagle/restore/{id}/heads/feature"], Refs(repo, "refs/beagle/"));
+    }
+
+    /// <summary>a.txt changed and n.txt new for the commit a, c.txt deleted for the commit c; staged.txt is staged and stays so.</summary>
+    private static (ScratchRepo Repo, HistoryPlan Plan) WithChangedFiles(string? staged = null, bool newBase = false)
+    {
+        var repo = Feature();
+        if (newBase)
+        {
+            repo.Git("checkout", "-q", "main");
+            repo.Commit("Upstream", ("up.txt", "up\n"));
+            repo.Git("checkout", "-q", "feature");
+        }
+        repo.Write("a.txt", "a, fixed\n");
+        repo.Write("n.txt", "new\n");
+        File.Delete(Path.Combine(repo.Path, "c.txt"));
+        repo.Write("staged.txt", "staged\n");
+        repo.Git("add", "staged.txt");
+        if (staged is not null) repo.Git("add", staged);
+        var plan = Plan(repo, "a b c");
+        return (repo, plan with { Uncommitted = [new("a.txt", plan.Steps[0][0]), new("n.txt", plan.Steps[0][0]), new("c.txt", plan.Steps[2][0])] });
+    }
+
+    /// <summary>What a user has: the text of each file, and what git says of it.</summary>
+    private static string Work(ScratchRepo repo) => string.Join('\n', Directory.EnumerateFiles(repo.Path).Order(StringComparer.Ordinal)
+        .Select(f => $"{Path.GetFileName(f)}={File.ReadAllText(f)}").Append(repo.Git("status", "--porcelain=v2", "--untracked-files=all")));
+
+    [SkippableTheory]
+    [InlineData(null)]
+    [InlineData("a.txt")]
+    public async Task ChangedFiles_GoIntoTheirCommits_AndComeBackUncommitted(string? staged)
+    {
+        var (repo, plan) = WithChangedFiles(staged);
+        using var _ = repo;
+        var (before, old) = (Work(repo), repo.Git("rev-parse", "HEAD"));
+        var written = File.GetLastWriteTimeUtc(Path.Combine(repo.Path, "a.txt"));
+
+        var applied = await Apply(repo, plan);
+
+        Assert.Null(applied.Refusal);
+        Assert.Null(applied.StillOnTop);
+        Assert.Equal((old, 3, 2), (applied.Before, applied.CommitsBefore, applied.CommitsAfter));
+        // Without its only file, "c" has nothing left.
+        Assert.Equal(["b", "a"], Log(repo));
+        Assert.Equal("a, fixed", repo.Git("show", "feature~1:a.txt"));
+        Assert.Equal("new", repo.Git("show", "feature~1:n.txt"));
+        Assert.Equal("staged.txt", repo.Git("diff", "--name-only", "HEAD"));
+        Assert.Equal("", repo.Git("ls-files", "--others"));
+        Assert.Equal(written, File.GetLastWriteTimeUtc(Path.Combine(repo.Path, "a.txt")));
+
+        var back = await Service().GoBackAsync(repo.Path, applied.RestorePoint!, applied.After!);
+
+        Assert.Null(back.Refusal);
+        Assert.Equal((old, null), (back.After, back.StillOnTop));
+        Assert.Equal(old, repo.Git("rev-parse", "feature"));
+        if (staged is null) Assert.Equal(before, Work(repo));
+        Assert.Equal("a, fixed\n", File.ReadAllText(Path.Combine(repo.Path, "a.txt")));
+        Assert.Null(await Service().UnfinishedAsync(repo.Path));
+        repo.Git("fsck", "--strict");
+    }
+
+    [SkippableFact]
+    public async Task AChangedFile_ThatMainChangedToo_GetsBoth_AndComesBackAsItWas()
+    {
+        using var repo = new ScratchRepo("history-apply");
+        repo.Commit("a", ("a.txt", "one\n\n\n\ntwo\n"));
+        var body = "main\n" + File.ReadAllText(Path.Combine(repo.Path, "a.txt"));
+        repo.Git("branch", "-f", "main", "feature");
+        repo.Commit("b", ("b.txt", "b\n"));
+        repo.Git("checkout", "-q", "main");
+        repo.Commit("Upstream", ("a.txt", body));
+        repo.Git("checkout", "-q", "feature");
+        repo.Write("a.txt", "one\n\n\n\ntwo, mine\n");
+        var before = Work(repo);
+        var plan = Plan(repo, "b");
+
+        var applied = await Apply(repo, plan with { Uncommitted = [new("a.txt", plan.Steps[0][0])] });
+
+        Assert.Null(applied.Refusal);
+        Assert.Equal("main\none\n\n\n\ntwo, mine\n", File.ReadAllText(Path.Combine(repo.Path, "a.txt")));
+        Assert.Equal("", repo.Git("status", "--porcelain"));
+        Assert.Null((await Service().GoBackAsync(repo.Path, applied.RestorePoint!, applied.After!)).Refusal);
+        Assert.Equal(before, Work(repo));
+    }
+
+    [SkippableTheory]
+    [InlineData(null)]
+    [InlineData("a.txt")]
+    public async Task WhenGitRefuses_TheChangedFilesAreUncommittedAsBefore(string? staged)
+    {
+        var (repo, plan) = WithChangedFiles(staged);
+        using var _ = repo;
+        repo.Git("stash", "-q", "-u");
+        repo.Git("checkout", "-q", "main");
+        repo.Commit("Upstream", ("mine.txt", "theirs\n"));
+        repo.Git("checkout", "-q", "feature");
+        repo.Git("stash", "pop", "-q", "--index");
+        repo.Write("mine.txt", "in the way\n");
+        var (before, old) = (Work(repo), repo.Git("rev-parse", "HEAD"));
+
+        var applied = await Apply(repo, plan);
+
+        Assert.Equal(HistoryApplyRefusal.GitRefused, applied.Refusal);
+        Assert.Null(applied.StillOnTop);
+        Assert.Equal(old, repo.Git("rev-parse", "feature"));
+        Assert.Equal(before, Work(repo));
+        Assert.Empty(Refs(repo, "refs/beagle/"));
+    }
+
+    [SkippableFact]
+    public async Task AChangedFile_SavedAfterTheUserLooked_StopsApply_AndSavedLaterKeepsTheLaterText()
+    {
+        var (repo, plan) = WithChangedFiles();
+        using var _ = repo;
+        var before = Work(repo);
+        Assert.Equal(HistoryApplyRefusal.FilesChanged, (await Apply(repo, plan, s => s with { Uncommitted = "other" })).Refusal);
+        Assert.Equal(before, Work(repo));
+
+        var applied = await Apply(repo, plan, after: at => { if (at == "on-top") repo.Write("a.txt", "later\n"); });
+
+        Assert.Null(applied.Refusal);
+        Assert.Equal("later\n", File.ReadAllText(Path.Combine(repo.Path, "a.txt")));
+        Assert.Equal("a, fixed", repo.Git("show", "HEAD:a.txt"));
+    }
+
+    [SkippableFact]
+    public async Task AFileStagedInPart_WhileApplyWorks_StopsIt()
+    {
+        var (repo, plan) = WithChangedFiles();
+        using var _ = repo;
+        var before = "";
+
+        var applied = await Apply(repo, plan, after: at =>
+        {
+            if (at != "stored") return;
+            repo.Write("a.txt", "only staged\n");
+            repo.Git("add", "a.txt");
+            repo.Write("a.txt", "a, fixed\n");
+            before = Work(repo);
+        });
+
+        Assert.Equal(HistoryApplyRefusal.FilesChanged, applied.Refusal);
+        Assert.Equal(before, Work(repo));
+    }
+
+    /// <summary>A version of the file that is in no commit and not on disk.</summary>
+    private static void OnlyStage(ScratchRepo repo, string path, string onDisk)
+    {
+        repo.Write(path, "only staged\n");
+        repo.Git("add", "--", path);
+        repo.Write(path, onDisk);
+    }
+
+    [SkippableFact]
+    public async Task GoingBack_StopsForAVersionThatIsOnlyStaged_AndKeepsOneThatIsOnDiskToo()
+    {
+        var (repo, plan) = WithChangedFiles();
+        using var _ = repo;
+        var applied = await Apply(repo, plan);
+        OnlyStage(repo, "a.txt", "later\n");
+        var before = Work(repo);
+
+        var refused = await Service().GoBackAsync(repo.Path, applied.RestorePoint!, applied.After!);
+
+        Assert.Equal((HistoryApplyRefusal.StagedInPart, "a.txt"), (refused.Refusal, refused.Message));
+        Assert.Equal(before, Work(repo));
+        repo.Git("add", "a.txt");
+        Assert.Null((await Service().GoBackAsync(repo.Path, applied.RestorePoint!, applied.After!)).Refusal);
+        Assert.Equal("later", repo.Git("show", ":a.txt"));
+        Assert.Equal("later\n", File.ReadAllText(Path.Combine(repo.Path, "a.txt")));
+    }
+
+    [SkippableFact]
+    public async Task GoingBack_StopsForAVersionThatIsOnlyStaged_InAFolderWhereTheFileWas()
+    {
+        using var repo = Feature();
+        File.Delete(Path.Combine(repo.Path, "b.txt"));
+        var plan = Plan(repo, "a b c");
+        var applied = await Apply(repo, plan with { Uncommitted = [new("b.txt", plan.Steps[2][0])] });
+        Assert.Null(applied.Refusal);
+        Directory.CreateDirectory(Path.Combine(repo.Path, "b.txt"));
+        OnlyStage(repo, "b.txt/x", "later\n");
+        var head = repo.Git("rev-parse", "HEAD");
+
+        var refused = await Service().GoBackAsync(repo.Path, applied.RestorePoint!, applied.After!);
+
+        Assert.Equal((HistoryApplyRefusal.StagedInPart, "b.txt/x"), (refused.Refusal, refused.Message));
+        Assert.Equal(head, repo.Git("rev-parse", "HEAD"));
+        Assert.Equal("only staged", repo.Git("show", ":b.txt/x"));
+        // Staged whole, it may go back, and the index keeps it.
+        repo.Git("add", "b.txt/x");
+        var back = await Service().GoBackAsync(repo.Path, applied.RestorePoint!, applied.After!);
+        Assert.Null(back.Refusal);
+        Assert.True(back.StillStaged);
+        Assert.Equal("later", repo.Git("show", ":b.txt/x"));
+    }
+
+    [SkippableFact]
+    public async Task AnExecutableBitThatIsOnlyStaged_GoesIn()
+    {
+        using var repo = Feature();
+        repo.Git("config", "core.fileMode", "false");
+        repo.Write("new.sh", "run\n");
+        repo.Git("add", "--chmod=+x", "new.sh");
+        repo.Git("update-index", "--chmod=+x", "a.txt");
+        var before = repo.Git("status", "--porcelain=v2");
+        var plan = Plan(repo, "a b c");
+
+        var applied = await Apply(repo, plan with { Uncommitted = [new("new.sh", plan.Steps[0][0]), new("a.txt", plan.Steps[0][0])] });
+
+        Assert.Null(applied.Refusal);
+        Assert.Equal(["100755", "100755"], repo.Git("ls-tree", "HEAD", "new.sh", "a.txt").Split('\n').Select(l => l.Split(' ')[0]));
+        Assert.Equal("", repo.Git("status", "--porcelain"));
+
+        Assert.Null((await Service().GoBackAsync(repo.Path, applied.RestorePoint!, applied.After!)).Refusal);
+        Assert.Equal(before, repo.Git("status", "--porcelain=v2"));
+    }
+
+    [SkippableFact]
+    public async Task AVersionStagedDuringApply_IsStillStaged_WhenApplyDoesNotHappen()
+    {
+        var (repo, plan) = WithChangedFiles(newBase: true);
+        using var _ = repo;
+        repo.Write("up.txt", "in the way\n");
+        var old = repo.Git("rev-parse", "HEAD");
+
+        var applied = await Apply(repo, plan, after: at => { if (at == "on-top") OnlyStage(repo, "a.txt", "later\n"); });
+
+        Assert.Equal(HistoryApplyRefusal.GitRefused, applied.Refusal);
+        Assert.Equal(old, repo.Git("rev-parse", "feature"));
+        Assert.Equal("only staged", repo.Git("show", ":a.txt"));
+        Assert.Equal("staged.txt\na.txt".Split('\n').Order(), repo.Git("diff", "--cached", "--name-only").Split('\n').Order());
+    }
+
+    [SkippableFact]
+    public async Task ACommitFromAnotherTerminal_ThatTakesTheStagedFiles_IsNotUndoneInTheIndex()
+    {
+        var (repo, plan) = WithChangedFiles();
+        using var _ = repo;
+
+        var applied = await Apply(repo, plan, after: at => { if (at == "staged") repo.Git("commit", "-q", "-m", "theirs"); });
+
+        Assert.Equal(HistoryApplyRefusal.BranchMoved, applied.Refusal);
+        Assert.Equal(["a.txt", "c.txt", "n.txt"], applied.TakenAlong.Order());
+        Assert.Equal("theirs", repo.Git("log", "-1", "--format=%s"));
+        Assert.Equal("", repo.Git("status", "--porcelain"));
+    }
+
+    [SkippableFact]
+    public async Task WhenGitCannotPutTheIndexBack_ItIsSaid()
+    {
+        var (repo, plan) = WithChangedFiles(newBase: true);
+        using var _ = repo;
+        var old = repo.Git("rev-parse", "HEAD");
+
+        var applied = await Apply(repo, plan, after: at => { if (at == "on-top") File.WriteAllText(Path.Combine(repo.Path, ".git", "index.lock"), ""); });
+
+        Assert.Equal(HistoryApplyRefusal.GitRefused, applied.Refusal);
+        Assert.True(applied.StillStaged);
+        Assert.Null(applied.StillOnTop);
+        Assert.Equal(old, repo.Git("rev-parse", "feature"));
+        Assert.Equal("a, fixed\n", File.ReadAllText(Path.Combine(repo.Path, "a.txt")));
+    }
+
+    [SkippableFact]
+    public async Task AnAnnouncedFile_CanStillGoIn_AfterARefusal()
+    {
+        var (repo, plan) = WithChangedFiles(newBase: true);
+        using var _ = repo;
+        repo.Git("add", "-N", "n.txt");
+        repo.Write("up.txt", "in the way\n");
+
+        Assert.Equal(HistoryApplyRefusal.GitRefused, (await Apply(repo, plan)).Refusal);
+
+        File.Delete(Path.Combine(repo.Path, "up.txt"));
+        Assert.Null((await Apply(repo, plan)).Refusal);
+        Assert.Equal("new", repo.Git("show", "HEAD~1:n.txt"));
+    }
+
+    [SkippableTheory]
+    [InlineData("one\nOUT\n\n\n\ntwo, mine\n", HistoryApplyRefusal.FilterChanges)]
+    [InlineData("one\n\n\n\ntwo, mine\n", null)]
+    [InlineData("one\r\n\r\n\r\n\r\ntwo, mine\r\n", null)]
+    public async Task WhatAFilterLeavesOut_IsOnlyOnDisk_SoGitDoesNotWriteThatFile(string mine, string? refusal)
+    {
+        using var repo = new ScratchRepo("history-apply");
+        repo.Git("config", "filter.f.clean", "sed /OUT/d");
+        repo.Commit("a", ("a.txt", "one\n\n\n\ntwo\n"), (".gitattributes", "a.txt filter=f text\n"));
+        repo.Git("branch", "-f", "main", "feature");
+        repo.Commit("b", ("b.txt", "b\n"));
+        repo.Git("checkout", "-q", "main");
+        repo.Commit("Upstream", ("a.txt", "main\none\n\n\n\ntwo\n"));
+        repo.Git("checkout", "-q", "feature");
+        repo.Write("a.txt", mine);
+        var before = Work(repo);
+        var plan = Plan(repo, "b");
+
+        var applied = await Apply(repo, plan with { Uncommitted = [new("a.txt", plan.Steps[0][0])] });
+
+        Assert.Equal(refusal, applied.Refusal);
+        if (refusal is null) return;
+        Assert.Equal("a.txt", applied.Message);
+        Assert.Equal(before, Work(repo));
+    }
+
+    /// <summary>A kill of the session server is an exception here: nothing after the step runs, so nothing is put right.</summary>
+    [SkippableTheory]
+    [InlineData("staged", false)]
+    [InlineData("on-top", true)]
+    [InlineData("held", true)]
+    [InlineData("saved", true)]
+    [InlineData("changed", false)]
+    public async Task KilledDuringApply_NoTextIsLost_AndTheWindowSaysWhatIsOnTop(string step, bool onTop)
+    {
+        var (repo, plan) = WithChangedFiles(newBase: step == "changed");
+        using var _ = repo;
+        OnlyStage(repo, "staged.txt", "staged\n");
+        var old = repo.Git("rev-parse", "HEAD");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Apply(repo, plan, after: at => { if (at == step) throw new InvalidOperationException(); }));
+
+        Assert.Equal("a, fixed\n", File.ReadAllText(Path.Combine(repo.Path, "a.txt")));
+        Assert.Equal("new\n", File.ReadAllText(Path.Combine(repo.Path, "n.txt")));
+        var note = await Service().UnfinishedAsync(repo.Path);
+        Assert.Equal(onTop ? repo.Git("rev-parse", "feature") : null, note?.OnTop);
+        if (!onTop) return;
+        // What the window tells the user to do.
+        repo.Git("reset", "-q", "--soft", "HEAD~1");
+        Assert.Equal(old, repo.Git("rev-parse", "feature"));
+        Assert.Equal("only staged", repo.Git("show", ":staged.txt"));
+        Assert.Equal("a, fixed\n", File.ReadAllText(Path.Combine(repo.Path, "a.txt")));
+        Assert.Null((await Service().UnfinishedAsync(repo.Path))?.OnTop);
+    }
+
+    [SkippableTheory]
+    [InlineData("back", true)]
+    [InlineData("taken-off", false)]
+    public async Task KilledOnTheWayBack_NoTextIsLost(string step, bool onTop)
+    {
+        var (repo, plan) = WithChangedFiles();
+        using var _ = repo;
+        var applied = await Apply(repo, plan);
+        var service = new GitHistoryApplyService(new GitHistoryPreviewService())
+        {
+            After = (at, _) => at == step ? throw new InvalidOperationException() : Task.CompletedTask,
+        };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.GoBackAsync(repo.Path, applied.RestorePoint!, applied.After!));
+
+        Assert.Equal("a, fixed\n", File.ReadAllText(Path.Combine(repo.Path, "a.txt")));
+        Assert.Equal("new\n", File.ReadAllText(Path.Combine(repo.Path, "n.txt")));
+        Assert.Equal(onTop, (await Service().UnfinishedAsync(repo.Path))?.OnTop is not null);
     }
 
     private static ScratchRepo Feature()
@@ -814,10 +1167,9 @@ public sealed class GitHistoryApplyServiceTests
         var preview = new GitHistoryPreviewService();
         var draft = new HistoryDraft(7, 1, [new HistoryVersion("Edit", plan)]);
         var shown = await preview.PreviewAsync(repo.Path, "main", hang.Token, _ => draft);
-        var saw = new HistorySeen(shown.Head!, shown.OntoHash!, draft.Version);
+        var saw = new HistorySeen(shown.Head!, shown.OntoHash!, draft.Version, Uncommitted: shown.Uncommitted);
         var service = new GitHistoryApplyService(preview)
         {
-            WorksHere = true,
             After = (at, _) => { after?.Invoke(at); return Task.CompletedTask; },
         };
         return await service.ApplyAsync(Path.Combine(repo.Path, from), "main", seen?.Invoke(saw) ?? saw, _ => draft, hang.Token);

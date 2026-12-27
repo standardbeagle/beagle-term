@@ -656,6 +656,24 @@ public sealed partial class SessionServer : IAsyncDisposable
     internal static string? TestStateRootParent { get; set; }
 
     /// <summary>
+    /// Where test daemons' sockets go: the test run's own short directory, which the test assembly sets at load and
+    /// removes when the run ends; the per-user socket directory otherwise. Every daemon leaves its bind lock
+    /// (<see cref="LocalSocketGuard.LockForBindAsync"/>) beside its socket, because deleting it would reopen the race it
+    /// closes. A real daemon reuses one name; every test daemon has its own. A production daemon never reads this.
+    /// </summary>
+    internal static string? TestSocketRoot { get; set; }
+
+    /// <summary>
+    /// A test daemon's socket path, by the product's own rule with <see cref="TestSocketRoot"/> as the runtime root. One
+    /// directory for all of them, not one each: two daemons of the same seed must name the same socket.
+    /// </summary>
+    private static string TestSocketPath(string name)
+    {
+        var inputs = BeagleTerm.Utilities.SocketPathBuilder.CurrentInputs(BeagleTerm.Utilities.PathSettings.Current);
+        return BeagleTerm.Utilities.SocketPathBuilder.Build(name, TestSocketRoot is { } root ? inputs with { RuntimeRoot = root } : inputs);
+    }
+
+    /// <summary>
     /// A test daemon's private state root: a new, randomly named directory in the run's temp root, as
     /// <c>mktemp -d</c> makes one, removed on dispose — and with the run's root if a dispose never ran.
     /// Never a fixed shared parent: every root used to sit under <c>$TMPDIR/beagleterm-test-daemon/</c>,
@@ -688,6 +706,12 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
     internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
+
+    /// <summary>The terminals of the older kind (<c>session.*</c>).</summary>
+    internal SessionRpcHandler SessionHandlerForTests => _sessionHandler;
+
+    /// <summary>Test seam: a chat whose agent runs, without one.</summary>
+    internal void SeedChatForTests(string sessionId) => _acpHandler.SeedAttachedJournalSessionForTest(sessionId, "window");
     internal DesktopRpcHandler DesktopsForTests => _desktopHandler;
 
     internal System.Collections.Concurrent.ConcurrentDictionary<string, SessionManagerInstance> SessionManagersForTests => _sessionManagers;
@@ -725,9 +749,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         _isolatedStateRoot = isolatedStateRoot;
         _hubForTests = hubForTests;
-        _socketPath = BeagleTerm.Utilities.SocketPathBuilder.Build(isolatedStateRoot is null
-            ? "session-server"
-            : $"session-server-{Path.GetFileName(isolatedStateRoot)}");
+        _socketPath = isolatedStateRoot is null
+            ? BeagleTerm.Utilities.SocketPathBuilder.Build("session-server")
+            : TestSocketPath($"session-server-{Path.GetFileName(isolatedStateRoot)}");
         _pidPath = Path.ChangeExtension(_socketPath, ".pid");
         _authKeyPath = _socketPath + ".key";
 #pragma warning disable CS0618
@@ -858,8 +882,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     public SessionServer(int port, SessionStore? desktops = null)
     {
         _localMode = true;
-        _socketPath = BeagleTerm.Utilities.SocketPathBuilder.Build(
-            port == 0 ? "local-server" : $"local-server-{port}-{Environment.ProcessId}");
+        _socketPath = port == 0
+            ? BeagleTerm.Utilities.SocketPathBuilder.Build("local-server")
+            : TestSocketPath($"local-server-{port}-{Environment.ProcessId}");
         _pidPath = string.Empty;
         _authKeyPath = string.Empty;
         AuthKey = string.Empty;
@@ -1103,11 +1128,40 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
 
     /// <summary>
+    /// No program that uses this host's files may run under another session server: none is still to be taken over, and this one was
+    /// not succeeded, by an upgrade or by a server that took its place while it still had work.
+    /// </summary>
+    private bool KnowsWhatRuns => !HandedOver && !Displaced && _follow.Settled();
+
+    /// <summary>
+    /// When the oldest program that runs here began, null when none does: attached files stay as long as one may have been given them.
+    /// <see cref="DateTime.MinValue"/> while a terminal that is not here may still run, and for one whose start is not known.
+    /// What the daemon itself keeps running (add-ons, services) is no agent, and would hold every file for as long as the host is up.
+    /// </summary>
+    internal DateTime? OldestProgram()
+    {
+        // Asked before the list is read: a terminal taken over in between is then in it.
+        if (!KnowsWhatRuns) return DateTime.MinValue;
+        var oldest = _processHandler.LiveProcesses().Where(p => !_processHandler.IsSupervised(p.Id)).Select(p => (DateTime?)p.Model.StartedAt)
+            .Concat(_acpHandler.AgentStarts().Select(at => (DateTime?)at))
+            .Concat(_sessionHandler.HandoverCandidates().Select(s => (DateTime?)(s.StartUnknown ? DateTime.MinValue : s.Created)))
+            .Min();
+        // And again: one handed over in between was in no list.
+        return KnowsWhatRuns ? oldest : DateTime.MinValue;
+    }
+
+    /// <summary>
     /// Connects the event bus to its producers and its log. One place for both constructors: a producer
     /// wired in one and missed in the other is an event a remote daemon (or a local one) never raises.
     /// </summary>
     private void WireEvents()
     {
+        // Files the user attached to an answer: here, because the constructors make the capabilities after the answers are wired.
+        _noticeHandler.FileSource = _surfaceHandler.FileSource = _capabilities.Paste;
+        _fileHandler.StagedUploads = _capabilities.Paste.StagedUploadOf;
+        _fileHandler.MakeRoomForUploads = _capabilities.Paste.MakeRoom;
+        _capabilities.Paste.PostBehind = question => Posts.AnswerFiles.PageKeyOf(question, _noticeHandler.Store.OpenIn);
+        _capabilities.Paste.OldestProgram = OldestProgram;
         SayWhenChatsWaitForSecrets();
         _eventLog = _isolatedStateRoot is null
             ? Events.EventLog.Open(BeagleTermPaths.DataDirectory)
@@ -1727,13 +1781,18 @@ public sealed partial class SessionServer : IAsyncDisposable
         StartActivityPublisher();
         StartBacklogLoops();
         _follow.Schedule();
-        _abandonedSweepTimer ??= new Timer(CallbackGuard.ForTimer("abandoned session sweep", m => ServerLog.Log(m), () =>
-        {
-            SweepAbandonedSessionManagers();
-            SweepExitedProcesses();
-            _follow.Schedule();
-            _ = _projectHandler.Registry.ReviewIfDue();
-        }), null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+        _abandonedSweepTimer ??= new Timer(CallbackGuard.ForTimer("abandoned session sweep", m => ServerLog.Log(m), Sweep), null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+    }
+
+    /// <summary>What the sweep timer does.</summary>
+    internal void Sweep()
+    {
+        SweepAbandonedSessionManagers();
+        SweepExitedProcesses();
+        _follow.Schedule();
+        _ = _projectHandler.Registry.ReviewIfDue();
+        // Not while a terminal may still come from another daemon: every file would be held and marked, after each upgrade again.
+        if (KnowsWhatRuns) _capabilities.Paste.SweepFiles();
     }
 
     /// <summary>

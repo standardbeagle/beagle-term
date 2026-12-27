@@ -61,7 +61,8 @@ func noticeMCPTools() []mcpTool {
 						"action id, label up to 80, detail up to 300; preview: static HTML drawn inside the option's card - a " +
 						"mockup, a diagram - and previewMarkdown: code or a sample, each up to 16384 characters), recommended: id or [ids], multiple: true to let " +
 						"them pick several, free_text: false for options only: by default a box for their own words ends the question, " +
-						"and what they write comes with their choice or alone (then choices is empty: read text, never assume your recommendation)}.",
+						"and what they write comes with their choice or alone (then choices is empty: read text, never assume your recommendation), files: true to ask for a file, or the kinds you can use, like [\".pdf\", \"image/*\"] (an extension rather than a full type: computers name types differently): the answer has " +
+						"files: [{path, name, size, type}], paths on this host (with free_text: false and no options, only a file answers)}.",
 				},
 				"errand": map[string]any{
 					"type": "object",
@@ -149,6 +150,9 @@ func noticeMCPTools() []mcpTool {
 					if err == nil && p.Errand != nil && !noticeErrandKept(json.RawMessage(reply)) {
 						note = noticeErrandTooOld
 					}
+					if err == nil && p.Question != nil && p.Question.Files != nil && !noticeFilesKept(json.RawMessage(reply)) {
+						note = noticeFilesTooOld
+					}
 					return withNote(reply, note, err)
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
@@ -165,6 +169,9 @@ func noticeMCPTools() []mcpTool {
 					if p.Errand != nil && !noticeErrandKept(posted) {
 						note = noticeErrandTooOld
 					}
+					if p.Question != nil && p.Question.Files != nil && !noticeFilesKept(posted) {
+						note = noticeFilesTooOld
+					}
 					answer, err := noticeWait(c, reply.Notice.ID, wait)
 					if err != nil {
 						return "", err
@@ -176,7 +183,7 @@ func noticeMCPTools() []mcpTool {
 		{
 			Name: "notice_wait",
 			Description: "Wait for the user to answer one of your notices (a question) or press one of its actions. " +
-				"Returns {actionId, answer: {choices, labels, text, via}} for an answer, {actionId} for a press (\"done\": the errand was done), " +
+				"Returns {actionId, answer: {choices, labels, text, via, files?: [{path, name, size, type?}]}} for an answer (files: what the user attached, read them at path; they can come without a choice or text), {actionId} for a press (\"done\": the errand was done), " +
 				"{timedOut: true} when the wait ran out (call it again; snoozedUntil: the user put it off until then), or an error when the user dismissed it, or an errand failed or ran out.",
 			InputSchema: schema(map[string]map[string]any{
 				"id":           str("The notice id notice_post returned."),
@@ -371,11 +378,12 @@ func noticeWait(c *Client, id string, seconds float64) (string, error) {
 	return string(r), nil
 }
 
-var noticeQuestionFields = []string{"options", "recommended", "multiple", "free_text", "freeText"}
+var noticeQuestionFields = []string{"options", "recommended", "multiple", "free_text", "freeText", "files"}
 
 // noticeQuestionFieldFor names the field meant by some that are often sent instead.
 var noticeQuestionFieldFor = map[string]string{"choices": "options", "items": "options", "recommendation": "recommended",
-	"default": "recommended", "multi": "multiple", "allowOther": "free_text", "allow_other": "free_text", "text": "free_text"}
+	"default": "recommended", "multi": "multiple", "allowOther": "free_text", "allow_other": "free_text", "text": "free_text",
+	"file": "files", "attachments": "files", "accept": "files", "want_file": "files"}
 
 // checkNoticeQuestionFields refuses a field a notice's question does not have, naming the right one: ignored, it left the
 // agent believing it was honoured.
@@ -398,12 +406,12 @@ func checkNoticeQuestionFields(q map[string]any) error {
 		if right := nearestField(k, noticeQuestionFields, noticeQuestionFieldFor); right != "" {
 			return fmt.Errorf("unknown field %q in question: use %q", k, right)
 		}
-		return fmt.Errorf("unknown field %q in question: it takes options, recommended, multiple, free_text", k)
+		return fmt.Errorf("unknown field %q in question: it takes options, recommended, multiple, free_text, files", k)
 	}
 	return nil
 }
 
-// questionArg reads an MCP question object ({options, recommended, multiple, free_text}).
+// questionArg reads an MCP question object ({options, recommended, multiple, free_text, files}).
 func questionArg(raw any) (*noticeQuestion, error) {
 	if m, ok := raw.(map[string]any); ok {
 		if err := checkNoticeQuestionFields(m); err != nil {
@@ -417,9 +425,10 @@ func questionArg(raw any) (*noticeQuestion, error) {
 		Multiple    bool            `json:"multiple"`
 		FreeText    *bool           `json:"free_text"`
 		FreeText2   *bool           `json:"freeText"`
+		Files       json.RawMessage `json:"files"`
 	}
 	if err := json.Unmarshal(b, &in); err != nil {
-		return nil, fmt.Errorf("question must be {options: [{id, label, detail, preview, previewMarkdown}], recommended, multiple, free_text}: %v", err)
+		return nil, fmt.Errorf("question must be {options: [{id, label, detail, preview, previewMarkdown}], recommended, multiple, free_text, files}: %v", err)
 	}
 	q := &noticeQuestion{Options: in.Options, Multiple: in.Multiple, FreeText: in.FreeText}
 	if q.FreeText == nil {
@@ -432,6 +441,24 @@ func questionArg(raw any) (*noticeQuestion, error) {
 		} else if err := json.Unmarshal(in.Recommended, &q.Recommended); err != nil {
 			return nil, errors.New("question.recommended is an option id or a list of them")
 		}
+	}
+	switch v := string(in.Files); v {
+	case "", "null", "false":
+	case "true":
+		q.Files = &[]string{}
+	default:
+		var kinds []string
+		var one string
+		if json.Unmarshal(in.Files, &one) == nil {
+			kinds = []string{one}
+		} else if json.Unmarshal(in.Files, &kinds) != nil {
+			return nil, errors.New("question.files is true, or the kinds of file you can use, like [\".pdf\", \"image/*\"]")
+		}
+		files, err := noticeFileKinds(kinds)
+		if err != nil {
+			return nil, fmt.Errorf("question.files: %v", err)
+		}
+		q.Files = files
 	}
 	return q, nil
 }

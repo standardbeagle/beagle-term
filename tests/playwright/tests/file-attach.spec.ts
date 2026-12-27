@@ -140,6 +140,24 @@ test.describe('attach a file to a terminal', () => {
     await expect.poll(() => agentText(page, token), { timeout: 15_000 }).toMatch(new RegExp(`ENTER:.*bundle-${token}\\.zip`));
     const second = unquote(new RegExp(`ENTER:(.*bundle-${token}\\.zip.*)$`, 'm').exec(await agentText(page, token))![1]);
     expect(readFileSync(second, 'utf8')).toBe(pasted);
+
+    // ---- a picture beside a text: the text is pasted, the picture offered ---------------------------------
+    await page.evaluate((name) => {
+      const data = new DataTransfer();
+      data.setData('text/plain', 'words');
+      data.items.add(new File(['picture'], name, { type: 'image/png' }));
+      document.querySelector('.xterm[data-attach-target] textarea')!
+        .dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    }, `copied-${token}.png`);
+    const offer = page.locator(`${ACTIVE} [data-testid="pty-files"] [data-testid="chat-attachment-offer"]`);
+    await expect(offer).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath('terminal-offer.png') });
+    await offer.getByRole('button', { name: 'Attach', exact: true }).click();
+    await expect(offer).toBeHidden();
+    await page.locator(`${ACTIVE} .xterm[data-attach-target]`).click();
+    await expect.poll(() => agentText(page, token), { timeout: 30_000 }).toContain(`copied-${token}.png`);
+    await page.keyboard.press('Enter');
+    await expect.poll(() => agentText(page, token), { timeout: 15_000 }).toMatch(new RegExp(`ENTER:words.*copied-${token}\\.png`));
   });
 
   test('a file on the host is read back in capped slices through the same relay', async ({ page }) => {

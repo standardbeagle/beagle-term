@@ -6,14 +6,17 @@ namespace BeagleTerm.PowerShell.Git;
 /// <see cref="Messages"/> holds the messages the user wrote. One counts while its commit comes first in a step, and
 /// stays in the plan while that commit is folded or dropped, so taking the commit out again brings it back.
 /// <see cref="Answers"/> stay too: one whose texts do not come up now may fit again after the next edit.
+/// <see cref="Uncommitted"/> are changed files that go into one of the commits, last in its step. While that commit is
+/// dropped they stay out, and so uncommitted.
 /// </summary>
 public sealed record HistoryPlan(
     IReadOnlyList<IReadOnlyList<string>> Steps, IReadOnlyList<string> Dropped, IReadOnlyList<HistoryMessage>? Messages = null,
-    IReadOnlyList<HistoryAnswer>? Answers = null)
+    IReadOnlyList<HistoryAnswer>? Answers = null, IReadOnlyList<HistoryUncommitted>? Uncommitted = null)
 {
     /// <summary>Never null: a draft saved before messages could be edited has none.</summary>
     public IReadOnlyList<HistoryMessage> Messages { get; init; } = Messages ?? [];
     public IReadOnlyList<HistoryAnswer> Answers { get; init; } = Answers ?? [];
+    public IReadOnlyList<HistoryUncommitted> Uncommitted { get; init; } = Uncommitted ?? [];
 
     /// <summary>Every commit the plan names.</summary>
     public IEnumerable<string> Commits => Steps.SelectMany(s => s).Concat(Dropped);
@@ -53,16 +56,20 @@ public sealed record HistoryPlan(
             steps.Insert(at, [range[i]]);
             placed.Add(range[i]);
         }
-        return new HistoryPlan(steps, dropped, [.. Messages.Where(m => inRange.Contains(m.Hash))], Answers);
+        return new HistoryPlan(steps, dropped, [.. Messages.Where(m => inRange.Contains(m.Hash))], Answers,
+            [.. Uncommitted.Where(u => inRange.Contains(u.Into))]);
     }
 
     public bool ChangesNothing(IReadOnlyList<string> range) =>
-        Dropped.Count == 0 && !Messages.Any(m => range.Contains(m.Hash))
+        Dropped.Count == 0 && !Messages.Any(m => range.Contains(m.Hash)) && !Uncommitted.Any(u => range.Contains(u.Into))
         && Steps.Count == range.Count && Steps.Select((s, i) => s.Count == 1 && s[0] == range[i]).All(same => same);
 }
 
 /// <summary>The whole message, title and body, that the user gave to the commit <see cref="Hash"/>.</summary>
 public sealed record HistoryMessage(string Hash, string Text);
+
+/// <summary>The changed file <see cref="Path"/>, from the top of the worktree, goes into the commit <see cref="Into"/>.</summary>
+public sealed record HistoryUncommitted(string Path, string Into);
 
 /// <summary>One state of the draft the user can go back to.</summary>
 public sealed record HistoryVersion(string Name, HistoryPlan Plan);

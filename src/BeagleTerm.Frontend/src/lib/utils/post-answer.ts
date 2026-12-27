@@ -51,11 +51,13 @@ export function answerSummary(p: Post): string | null {
   if (p.round) return null;
   const a = p.answer;
   if (!a) return null;
+  const attached = Array.isArray(a.values?.attachedFiles) ? a.values.attachedFiles.length : 0;
   const picked = a.choices.map((c) => p.question?.options.find((o) => o.id === c)?.label ?? c);
   const what = [
     ...(picked.length ? [picked.join(', ')] : []),
     ...(a.label && !picked.length ? [a.label] : []),
-    ...(a.text ? [`“${a.text.length > 120 ? `${a.text.slice(0, 119)}…` : a.text}”`] : [])
+    ...(a.text ? [`“${a.text.length > 120 ? `${a.text.slice(0, 119)}…` : a.text}”`] : []),
+    ...(attached ? [attached === 1 ? '1 file' : `${attached} files`] : [])
   ].join(' — ');
   // The daemon says when the asker ended for good before it heard the answer: never "delivered" then.
   const how = a.neverHeard ? 'never received: its terminal ended first' : a.via === 'mailbox' ? 'sent to its mailbox' : 'delivered';

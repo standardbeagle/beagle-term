@@ -41,6 +41,18 @@ public class PowerShellHostTests : IClassFixture<SharedPowerShellHostFixture>
         Assert.Empty(errors);
     }
 
+    /// <summary>As a wildcard, <c>app[id]</c> is the folder <c>appi</c> and not itself.</summary>
+    [Fact]
+    public void GetChildren_OfAFolderWithBracketsInItsName_ListsThatFolder()
+    {
+        using var dir = TestTempDir.Create("brackets");
+        var brackets = dir.Directory("app[id]");
+        File.WriteAllText(Path.Combine(brackets, "page.tsx"), "1");
+        File.WriteAllText(Path.Combine(dir.Directory("appi"), "other.tsx"), "1");
+
+        Assert.Equal("page.tsx", Assert.Single(_host.GetChildren(brackets)).DisplayName);
+    }
+
     [Fact]
     public async Task ExecuteAsync_ErrorCommand_ReturnsError()
     {

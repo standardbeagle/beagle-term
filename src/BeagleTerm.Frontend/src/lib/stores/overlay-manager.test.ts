@@ -898,14 +898,20 @@ describe('multiple agent chats of one kind per desktop', () => {
     const a = overlay.openChat('claude', {});
     a.session.takeFocusRequest();
     a.session.inputValue = 'half a question';
+    a.session.attachments.items = [{ id: 'f', name: 'a.png', size: 1, state: 'complete', sent: 1, error: null, file: null }];
 
     await overlay.restartChat('claude', a.id, { attachProcessId: 'proc-1' }, { quiet: true });
     expect(a.session.inputValue).toBe('half a question');
+    expect(a.session.attachments.items).toHaveLength(1);
     expect(a.session.takeFocusRequest()).toBeNull();
 
     await overlay.restartChat('claude', a.id, { attachProcessId: 'proc-1' });
     expect(a.session.inputValue).toBe('');
+    expect(a.session.attachments.items, 'an agent that an upgrade cut off restarts this way too').toHaveLength(1);
     expect(a.session.takeFocusRequest()).not.toBeNull();
+
+    a.session.close();
+    expect(a.session.attachments.items).toHaveLength(0);
   });
 
   it('a quiet restart keeps what the chat is and which folds are open, not how it was once started', async () => {

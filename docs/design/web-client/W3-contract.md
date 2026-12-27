@@ -315,10 +315,11 @@ goes to the asking socket only:
 
 | Type | Rule |
 | --- | --- |
-| `files:uploadBegin` `{ name, size, sessionManagerId? }` | opens an upload of `size` bytes (≤ 50 MB) on the host; answers `{ uploadId, chunkBytes }` |
+| `files:uploadBegin` `{ name, size, sessionManagerId? }` | opens an upload of `size` bytes on the host, refused (`disk-full`) when its disk has no room; answers `{ uploadId, chunkBytes }` |
 | `files:uploadChunk` `{ uploadId, offset, data, sessionManagerId? }` | the next ≤ 192 KB (base64), at exactly the offset received so far |
+| `files:uploadStatus` `{ uploadId, sessionManagerId? }` | answers `{ received }`: where to go on after a lost connection |
 | `files:uploadEnd` `{ uploadId, sessionManagerId? }` | answers `{ path, insert, name, bytes }`; the device types `insert` with `screen:input` / `screen:inputAny`, judged like any key |
-| `files:uploadAbort` `{ uploadId, sessionManagerId? }` | gives the upload up; the host removes what arrived |
+| `files:uploadAbort` `{ uploadId, sessionManagerId? }` | gives the upload up; the host removes what arrived, the finished file included |
 | `files:download` `{ path, processId?, offset?, sessionManagerId? }` | a ≤ 1 MB slice `{ path, name, mimeType, offset, size, totalSize, data }` of a file of at most 50 MB; with `processId` a printed path is resolved by the host first, and the reply's `path` names the file for later slices |
 
 `process:input` itself is never a device's: the gate cannot tell an agent from a plain shell by type, so a device
@@ -361,8 +362,8 @@ connects no session manager for it, and another window's connects happen in that
 #### 3.3.1 Remote hosts (view-only, attach-only)
 
 The web host also shows the user's **WSL and SSH hosts** — the ones the computer already uses — without ever
-changing one. `RemoteHostWatch` (`src/BeagleTerm/App/RemoteAccess/`) reads them from recent connections and
-saved connection profiles (one per connection key, most recent first, at most 16; this computer and transports
+changing one. `RemoteHostWatch` (`src/BeagleTerm/App/RemoteAccess/`) reads them from the four
+sources under "Which hosts" (one per connection key, in that order, at most 16; this computer and transports
 with no session server are skipped) and re-reads the list every 5 minutes.
 
 **Attach, never set up.** Before its router exists, the web host restricts its process's remote bridge managers to
@@ -385,7 +386,12 @@ request that names no host still goes to this computer.
 
 **Which hosts.** The ones the desktop window shows: first the hosts this computer's desktops run work on (the
 local daemon's `desktop.list` — each process's and attachment's recorded source URI, the record the window keys
-its host rows by), then recent connections and saved profiles from the GUI's store. `scan.state` is `pending`
+its host rows by), then recent connections and saved profiles from the GUI's store, then the hosts with desktops of
+their own that the window remembers there (`RememberedHosts`). The desktop window alone writes that last list: a host
+that answers a listing with desktops is on it, one that answers with none is dropped, and one that could not be asked
+stays as it was. Clearing Recent empties it, and deleting a host's last profile (an SSH-config import that drops the
+profile too) removes that host from it; one still under Recent is watched from there until it leaves Recent. A removed host is not written back while the window is still connected to it, only after
+the user connects to it or opens something on it again ([states](../../states/remembered-host.md)). `scan.state` is `pending`
 (not read yet), `done` or `failed` (could not be read at all); `scan.candidates` is how many hosts it named and
 `scan.unread` names a source that could not be read (`desktops`). So an empty `hosts` with `done` and
 `candidates: 0` means the user has no remote hosts, and never "not looked yet". `hosts:changed` carries the same

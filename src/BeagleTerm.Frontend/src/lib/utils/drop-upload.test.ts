@@ -8,9 +8,18 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
   },
 }));
 
+const { hosts, routes, tryRequest } = vi.hoisted(() => ({
+  hosts: {} as Record<string, string>,
+  routes: [] as unknown[],
+  tryRequest: vi.fn(),
+}));
+vi.mock('$lib/stores/host-recovery.svelte', () => ({ hostKeyOfSessionManager: (id?: string) => (id ? hosts[id] : undefined) }));
+vi.mock('$lib/stores/rpc', () => ({ tryRequest }));
+
+import { transferStore } from '$lib/stores/transfer.svelte';
 import {
+  uploadDropped,
   getDropEligibilityError,
-  validateDropFiles,
   getDropZoneLabel,
 } from '$lib/utils/drop-upload';
 
@@ -44,124 +53,6 @@ describe('getDropEligibilityError', () => {
   });
 });
 
-describe('validateDropFiles', () => {
-  function makeDataTransfer(
-    files: Array<{ name: string; size: number; path?: string; isDirectory?: boolean }>
-  ): DataTransfer {
-    const fileList = files.map((f) => {
-      const file = new File(['x'.repeat(Math.min(f.size, 100))], f.name);
-      Object.defineProperty(file, 'size', { value: f.size });
-      if (f.path !== undefined) {
-        Object.defineProperty(file, 'path', { value: f.path });
-      }
-      return file;
-    });
-
-    // WebView2 answers a folder's DataTransferItem with a directory entry; mirror that.
-    const items = files.map((f) => ({
-      webkitGetAsEntry: () => ({ isDirectory: !!f.isDirectory, isFile: !f.isDirectory })
-    }));
-
-    return {
-      files: {
-        length: fileList.length,
-        item: (i: number) => fileList[i],
-        [Symbol.iterator]: function* () {
-          for (let i = 0; i < fileList.length; i++) yield fileList[i];
-        },
-        ...Object.fromEntries(fileList.map((f, i) => [i, f])),
-      },
-      items,
-    } as unknown as DataTransfer;
-  }
-
-  it('reports a dropped folder as a directory with its path, uncapped', () => {
-    const dt = makeDataTransfer([
-      { name: 'proj', size: 0, path: 'C:\\work\\proj', isDirectory: true },
-      { name: 'big.iso', size: 900 * 1024 * 1024, path: 'C:\\work\\big.iso' }
-    ]);
-
-    const capped = validateDropFiles(dt);
-    expect(capped.ok).toBe(false);
-
-    const tree = validateDropFiles(dt, { enforceSizeLimit: false });
-    expect(tree.ok).toBe(true);
-    if (tree.ok) {
-      expect(tree.files).toEqual([
-        { name: 'proj', path: 'C:\\work\\proj', size: 0, isDirectory: true },
-        { name: 'big.iso', path: 'C:\\work\\big.iso', size: 900 * 1024 * 1024, isDirectory: false }
-      ]);
-    }
-  });
-
-  it('returns error when no files', () => {
-    const dt = { files: { length: 0 } } as unknown as DataTransfer;
-    const result = validateDropFiles(dt);
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error).toBe('No files dropped');
-    }
-  });
-
-  it('returns error when files is null', () => {
-    const dt = { files: null } as unknown as DataTransfer;
-    const result = validateDropFiles(dt);
-    expect(result.ok).toBe(false);
-  });
-
-  it('rejects files without path property', () => {
-    const dt = makeDataTransfer([{ name: 'test.txt', size: 100 }]);
-    const result = validateDropFiles(dt);
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error).toContain('file path not available');
-    }
-  });
-
-  it('rejects files exceeding 100MB', () => {
-    const dt = makeDataTransfer([{ name: 'huge.bin', size: 101 * 1024 * 1024, path: '/work/huge.bin' }]);
-    const result = validateDropFiles(dt);
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error).toContain('exceeds 100MB limit');
-    }
-  });
-
-  it('accepts valid files with path', () => {
-    const dt = makeDataTransfer([
-      { name: 'readme.md', size: 1024, path: 'C:\\Users\\test\\readme.md' },
-    ]);
-    const result = validateDropFiles(dt);
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.files).toHaveLength(1);
-      expect(result.files[0].name).toBe('readme.md');
-      expect(result.files[0].path).toBe('C:\\Users\\test\\readme.md');
-      expect(result.files[0].size).toBe(1024);
-    }
-  });
-
-  it('accepts multiple valid files', () => {
-    const dt = makeDataTransfer([
-      { name: 'a.txt', size: 100, path: '/work/a.txt' },
-      { name: 'b.txt', size: 200, path: '/work/b.txt' },
-    ]);
-    const result = validateDropFiles(dt);
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.files).toHaveLength(2);
-    }
-  });
-
-  it('accepts files exactly at 100MB', () => {
-    const dt = makeDataTransfer([
-      { name: 'exact.bin', size: 100 * 1024 * 1024, path: '/work/exact.bin' },
-    ]);
-    const result = validateDropFiles(dt);
-    expect(result.ok).toBe(true);
-  });
-});
-
 describe('getDropZoneLabel', () => {
   it('shows hostname and cwd when both available', () => {
     expect(getDropZoneLabel('myhost', '/home/user')).toBe('Drop to attach on myhost — folders copy to /home/user');
@@ -177,5 +68,72 @@ describe('getDropZoneLabel', () => {
 
   it('shows generic label when hostname is empty', () => {
     expect(getDropZoneLabel('', '')).toBe('Drop to attach');
+  });
+});
+
+describe('uploadDropped', () => {
+  it('follows a reconnect to the same host, and never goes to another one', async () => {
+    Object.assign(hosts, { 'sm-a': 'host-a', 'sm-a2': 'host-a', 'sm-b': 'host-b' });
+    routes.length = 0;
+    // Each request sees the next one: the view reconnects, then shows a file of another host, then one of a host nobody knows.
+    const named = ['sm-a', 'sm-a', 'sm-a2', 'sm-b', 'sm-new', undefined];
+    let at = 0;
+    tryRequest.mockImplementation(async (method: string, payload: { sessionManagerId?: string; uploadId?: string }) => {
+      routes.push(payload.sessionManagerId);
+      if (method === 'files:uploadBegin') return { ok: true, value: { uploadId: 'u1' } };
+      if (method === 'files:uploadEnd') return { ok: true, value: { path: '/x' } };
+      return { ok: true, value: { path: '/w', files: 1, bytes: 1 } };
+    });
+    const dropped = { names: ['a'], labels: ['a'], read: async () => [{ path: 'a', file: new File(['a'], 'a') }] };
+    const outcome = await uploadDropped(dropped, '/w', () => named[Math.min(at++, named.length - 1)]);
+    expect(outcome.ok).toBe(true);
+    // Asked, begun, sent, ended, unpacked, given up.
+    expect(routes).toEqual(['sm-a', 'sm-a2', 'sm-a2', 'sm-a2', 'sm-a2', 'sm-a2']);
+  });
+
+  const one = { names: ['a'], labels: ['a'], read: async () => [{ path: 'a', file: new File(['a'], 'a') }] };
+  /** A host that takes the upload; `place` answers each request to unpack it. */
+  function answers(place: () => unknown) {
+    const methods: string[] = [];
+    tryRequest.mockImplementation(async (method: string, payload: { sessionManagerId?: string; uploadId?: string }) => {
+      methods.push(method);
+      routes.push(payload.sessionManagerId);
+      if (method === 'files:uploadBegin') return { ok: true, value: { uploadId: 'u1' } };
+      if (method === 'files:uploadEnd') return { ok: true, value: { path: '/x' } };
+      if (method === 'files:placeTree' && payload.uploadId) return place();
+      return { ok: true, value: { path: '/w' } };
+    });
+    return methods;
+  }
+
+  it('learns the host of a session it did not know at the drop, and follows its reconnect', async () => {
+    delete hosts['sm-late'];
+    Object.assign(hosts, { 'sm-late2': 'host-late' });
+    routes.length = 0;
+    let now = 'sm-late';
+    answers(() => ({ ok: true, value: { path: '/w', files: 1, bytes: 1 } }));
+    const read = async () => { hosts['sm-late'] = 'host-late'; now = 'sm-late2'; return one.read(); };
+    expect((await uploadDropped({ ...one, read }, '/w', () => now)).ok).toBe(true);
+    expect(new Set(routes)).toEqual(new Set(['sm-late2']));
+  });
+
+  it('takes the upload off the host when a stopped transfer is dismissed', async () => {
+    const methods = answers(() => ({ ok: false, error: { message: 'full', code: 'backend', payload: { code: 'disk-full' } } }));
+    const outcome = await uploadDropped(one, '/w', () => 'sm-a');
+    expect(outcome).toMatchObject({ ok: false, error: 'full' });
+    expect(methods).not.toContain('files:uploadAbort');
+    transferStore.dismiss(outcome.transferId!);
+    await vi.waitFor(() => expect(methods.at(-1)).toBe('files:uploadAbort'));
+  });
+
+  it('says after a cancel that files may be in place, once the host was asked to unpack', async () => {
+    answers(() => {
+      const active = [...transferStore.transfers.values()].find((t) => t.status === 'active')!;
+      transferStore.cancel(active.transferId);
+      return { ok: false, error: { message: 'gone', code: 'cancelled' } };
+    });
+    const outcome = await uploadDropped(one, '/w', () => 'sm-a');
+    expect(outcome).toMatchObject({ ok: false, error: 'Cancelled', note: expect.stringContaining('may already be in place') });
+    expect(transferStore.get(outcome.transferId!)?.error).toContain('may already be in place');
   });
 });

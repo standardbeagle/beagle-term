@@ -8,6 +8,9 @@
  *
  * Only for what somebody pressed: never a rebind, a restore, a listing the window asks for itself, or a retry after a
  * daemon went away. Those carry nothing and stay refused.
+ *
+ * It is sent when no host was disconnected too, with an empty list: the backend also lets the web host watch a host the
+ * user had removed once they open it again (`RememberedHosts`).
  */
 
 /** Host key → the id of the last disconnect heard of there. Plain: nothing renders it. */
@@ -27,9 +30,9 @@ export interface UserOpened {
   userOpened?: { seenDisconnects: string[] };
 }
 
-/** Spread into the payload of a request the user pressed. Empty when no host was disconnected. */
+/** Spread into the payload of a request the user pressed. */
 export function userOpened(): UserOpened {
-  return heard.size > 0 ? { userOpened: { seenDisconnects: [...heard.values()] } } : {};
+  return { userOpened: { seenDisconnects: [...heard.values()] } };
 }
 
 /** The fact as it was when a chat was opened, kept on its `init` until the chat sends its create. */

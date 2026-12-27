@@ -23,6 +23,7 @@ the repository.
 |---|---|---|
 | `Get-GitStatus` | Git status | The branch, ahead/behind, staged, unstaged and untracked files, and diffs, plus Log, Branches, Stash, Tags, Reflog and Restore points tabs |
 | `Show-GitDag [-Count 50] [-All]` | Commit graph | The last `Count` commits of HEAD (or of every ref with `-All`) as a lane graph, with commit details and range selection |
+| `Show-GitHistory <base>` | Rebase preview | Your commits before and after a rebase onto `<base>`. A typed `git rebase <base>` opens it too ([enhanced commands](enhanced-commands.md)) |
 | `Get-GitBlame <path> [-StartLine n] [-EndLine m]` | Blame | Authorship line by line, with author totals |
 | `Start-GitBisect`, `Step-GitBisect`, `Get-GitBisectStatus` | Bisect | The commit under test, progress, and good, bad and skip actions |
 | `Get-GitMergeState` | Conflicts | A merge, rebase or cherry-pick in progress, each conflicted file, and resolve, continue and abort actions |
@@ -77,7 +78,8 @@ The panel has seven tabs. Number keys `1` to `7` switch between them when the pa
 - **Restore points:**
   - The commits each branch had before you applied a [rebase preview](#apply-it), newest first, with how many of them
     are on none of your branches and tags. A copy on a remote doesn't count, because your next push can take it away.
-  - **Go back** puts the branch you are on back on those commits, after telling you how many commits leave the branch.
+  - **Go back** puts the branch you are on back on those commits, after telling you how many commits leave the branch and
+    which [stacked branches](#stacked-branches) go back too.
     Where it was becomes a restore point too. When files differ, `git checkout` changes them, under the same rules as
     for [Apply](#apply-it).
   - A restore point stays until you **Delete** it. After that, git can clean up the commits that are on no branch or tag.
@@ -154,9 +156,7 @@ Above the two columns, the bar says:
 - **Conflicts:** none, or how many there are. A commit that conflicts names its files. When the commits after it
   depend on how you resolve it, they say so instead of guessing, and the bar says "At least 1".
 - **Final files:** which files would differ from what you have committed now.
-- **Not committed:** how many changed or untracked files you have. The preview is about commits only: git
-  itself can still refuse to start a rebase because of these files.
-- **Also on these commits:** other branches that point at commits the rebase would replace.
+- **Not committed:** how many changed or untracked files you have. You can [put them into a commit](#put-a-changed-file-into-an-older-commit).
 - **Already pushed:** commits a remote already has, which would need a force push afterwards.
 
 ### Try out changes in the preview
@@ -172,6 +172,7 @@ after every change, still without touching the repository.
 | `S` | **Fold and join messages** | The same, with both messages. Lines such as `Signed-off-by:` go to the end, each once |
 | `Shift+F` | **Fold into…** | Then choose any other commit: click it, or go to it and press `Enter`. That one keeps its place and message |
 | `R` | **Edit message** | Write a new message. `Ctrl+Enter` saves it, `Escape` leaves it as it was |
+| `U` | **Put into this commit** | Go to the list of changed files, to [put one into this commit](#put-a-changed-file-into-an-older-commit) |
 | `D` | **Drop** | Leave the commit out. It stays on the left, crossed out, with **Put back** |
 | `Shift+J` / `Shift+K` | `Shift`+click | Select several commits next to each other on the right. The keys and buttons above, and dragging, then act on all of them |
 | `A` / `Shift+A` | **Put in the draft** / **Put all folds in the draft** | Go to the first suggested clean-up, or take every suggested fold |
@@ -238,6 +239,34 @@ host. It does not work for a branch with merge commits of its own, or with more 
 With git 2.49 or newer one git process does the whole branch; an older git on Windows can need several
 seconds for a long branch.
 
+### Put a changed file into an older commit
+
+You fixed something, and the fix belongs in a commit further down. Choose that commit. Under **Not committed**, press
+**Put into this commit** beside the file, or press `U` on the commit and then `Enter`. The preview shows the result, with a
+conflict if a later commit changed the same lines. **Leave uncommitted** takes the file out again.
+
+- The preview reads the file as it is on disk and changes nothing. If you save or stage it again before you apply, Apply does
+  nothing and shows the new result.
+- After **Apply** the file is no longer listed as changed, because your branch has that text now. A file is written only when
+  the new base has other changes in it.
+- **Go back** makes the change uncommitted again; it is then on disk, but not staged. Only a changed
+  executable bit stays staged where the disk cannot hold it, as on Windows. If one of these files has a staged version
+  by now that is not on disk, Go back names it and does nothing, because that version would be lost.
+- If a filter of the repository leaves out a part of the file when it is committed (`nbstripout`, for example), and the new base
+  changes that file too, Apply names it and does nothing: git would write the file without that part. The same goes for `ident`
+  keywords that are not up to date on disk. Line ends can change, as
+  they do whenever git writes a file.
+- It takes whole files: changed, new, deleted, or made executable. The list says why a file cannot go in: it is staged in part,
+  is in conflict, is a submodule or another repository, took the place of a folder, is outside a sparse checkout, or git cannot read it.
+- The hooks `pre-commit` and `prepare-commit-msg` do not run. If one of them looks for passwords, look yourself.
+- With very many new files, more than git can list in 8 MB, the panel only counts them.
+- Other changed and staged files stay as they are.
+- On the way, your branch has one more commit for a moment, called "Not committed: …", so that your text is never only in one
+  place. If BeagleTerm or git is stopped just then, the preview says so for as long as that commit is the last one, and names the
+  command that takes it off: `git reset --soft HEAD~1`. It changes no file, and what was staged stays staged. In the moments
+  before and after, the files can be left staged. The restore point of such an Apply is that commit.
+- Only you can do this so far: a plan that an agent proposes has commits only.
+
 ### Apply it
 
 **Apply** makes the result real: your branch moves to the new commits. For most tidying up (folding, new messages, a new
@@ -251,7 +280,12 @@ puts back a file of yours itself.
 - git would bring back a file you deleted without committing that, so Apply stops there too. It also stops when a submodule
   would go, because git can delete that folder with your work in it. A submodule's own folder is never changed: when the new version has another commit of it, Apply names
   it and leaves its folder on the earlier one. Before you update it, look there for commits and ignored files of your own.
-- If git moves the branch but cannot write a file, for example without permission, the file is named, with git's message.
+- If git moves the branch but cannot write a file, for example without permission, or on Windows because another program has
+  it open, the file is named, with git's message.
+- On Windows, Apply stops before anything changes when the result has a file name that Windows cannot have (`aux.txt`) or,
+  unless `core.longpaths` is on, a path that is too long.
+- On a disk that ignores upper and lower case, as on Windows and most Macs, Apply also stops when a file that changes has
+  a name like another one (`Readme` and `README`), also one you only staged, because only one of the two can be there.
 - If git is killed halfway, for example by a power cut, your branch and your commits are safe, but the folder can hold
   files of both versions. The preview then names those files and the restore point, and shows the git commands that help.
   BeagleTerm does not repair the folder, because your own changes can be among those files.
@@ -268,13 +302,46 @@ puts back a file of yours itself.
   `commit-msg` (for messages you changed) and `post-rewrite` run (`post-rewrite` needs git 2.40).
   Notes go along when `notes.rewriteRef` is set, as with `git rebase`.
 - A commit with text or a date that git would change on the way is not rewritten: Apply says so and does nothing.
-- Other branches on the commits that are replaced stay where they are.
+- **Other branches on these commits** are listed beside Apply, each with a tick box (see [Stacked branches](#stacked-branches)).
 - Only you do this, in a BeagleTerm window. The session server refuses a terminal or an agent that asks it to change your
   draft, to apply it, to go back, to settle a proposal or to delete a restore point. That does not stop a program from
   changing the branch in another way, for example by running `git` itself.
 
+#### Stacked branches
+
+Another branch can point at one of the commits that change, for example when each branch is a pull request on top of the
+one below. A branch that is ticked moves along, to the new version of its commit. If nothing is left of that commit, it goes
+to the nearest one below. The line says when a branch would get commits it does not have now, or lose some.
+
+- Branches below the last commit are ticked. One on the last commit itself is not, because it is often a copy that you made
+  to be safe. Tick or untick each one before you apply.
+- A branch that is open in another worktree stays, because its files there would no longer fit. The same goes for one that
+  is opened while Apply is at work.
+- All of them move, or nothing does. If somebody committed to one of them in the meantime, Apply names it and changes
+  nothing. Only when files change does git move your branch first and the others right after it. A branch that somebody
+  changes in that moment stays, and is named. If git is killed in between, the preview says which branches did not move.
+- Each branch gets a restore point of its own. Going back takes the others back too, except those that have moved since.
+- Only branches on the commits in the preview move. A branch that starts from one of them and has commits of its own stays
+  on the earlier ones.
+
+**Push afterwards.** Apply pushes nothing. When the branch of the same name on the remote differs from yours, the view
+offers to push, for as long as your draft has no edits.
+
+- The button says how many commits the push takes off the remote branch, and the list under it names them.
+- The remote accepts the push only if its branch is still at the commit you saw
+  (`git push --force-with-lease=<branch>:<commit>`). If somebody pushed in the meantime, nothing happens, also when a
+  fetch in the background already brought their commits here.
+- Commits that BeagleTerm does not know from your branch here (from its reflog), so perhaps somebody else's, are marked,
+  and you are asked once more. You are also asked before commits of the project's main branch are replaced, and in a
+  shallow clone, where git cannot count what the remote has.
+- Tags are not pushed, also with `push.followTags`. A remote with several push addresses is not offered.
+- When git fails, the view says whether the remote took the commits, or that it is not certain.
+- It goes only to the branch of the same name, never to an upstream with another name. A branch that was not pushed yet
+  is not offered here; use **Push** in the git status panel or `git push -u`.
+- What the view knows of the remote is from the last fetch.
+
 Apply is grey, with the reason beside it, when a conflict has no answer, or when you are not on a
-branch. It works on Linux hosts, WSL and SSH included. On Windows and macOS use `git rebase` for now.
+branch. It works on Linux (WSL and SSH hosts included), Windows and macOS.
 
 ### For agents
 
@@ -305,7 +372,7 @@ shown once none of its commits is on the branch. The name in the line is that of
 With `history_apply` the agent asks you to apply its proposal. The question appears on the agent's terminal and holds
 what you would allow: the new commits with their whole messages and authors, what is left out, and each conflict answer in
 full. Files that end up different are named up to 30 and counted after that; the history view lists them all. The question
-also says when commits are already on a remote.
+also says when commits are already on a remote, which other branches move along and which stay.
 
 - **Allow** applies the result you were shown, once. If anything would now come out differently, nothing is applied. Only
   a `commit-msg` hook of yours can still edit a changed message, as it does when you commit. The commits you had stay in a restore point, so you can go back.
@@ -355,8 +422,8 @@ fetches its contents fresh:
 | Rebase preview | `git:historyPreview` | `onto` (nothing when the host picks the main branch) |
 | Edit the rebase preview | `git:historyEdit` | `version`, `name`, `steps`, `dropped`, `messages`, `branch` |
 | Go to a version of it | `git:historyGoTo` | `version`, `at`, `branch` |
-| Apply it | `git:historyApply` | `head`, `ontoHash`, `version`, `onto` |
-| Go back to a restore point | `git:historyGoBack` | `restorePoint`, `head` |
+| Apply it | `git:historyApply` | `head`, `ontoHash`, `version`, `onto`, `stack` |
+| Go back to a restore point | `git:historyGoBack` | `restorePoint`, `head`, `stack` |
 | List the restore points | `git:historyRestorePoints` | none |
 | Delete a restore point | `git:historyForget` | `restorePoint`, `hash`, `onlyHere` |
 

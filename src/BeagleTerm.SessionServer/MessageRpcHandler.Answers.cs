@@ -63,7 +63,7 @@ internal sealed partial class MessageRpcHandler
         var sender = new ProcessMailboxes.Sender("beagleterm", null, null, AnswerMail.SenderName, DaemonClientId, Verified: true);
         var id = AnswerMail.IdOf(e.EventId);
         var text = AnswerMail.Text(post, e, Mailboxes.Time.GetUtcNow().UtcDateTime, _answerSurface(processId, e.SurfaceId));
-        if (text.Length > ProcessMailboxes.MaxTextChars) text = text[..ProcessMailboxes.MaxTextChars];
+        text = AnswerMail.Cut(text, post, e, ProcessMailboxes.MaxTextChars);
         var answer = new ProcessMailboxes.AnswerRef(e.EventId, post?.Id);
         var now = Mailboxes.Time.GetUtcNow().UtcDateTime;
         Mailboxes.Remember(id, id, sender);

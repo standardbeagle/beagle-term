@@ -24,11 +24,14 @@ public sealed record GitHistoryPreviewRequest(string Cwd, string? Onto = null, b
 /// <c>Branch</c> (null for a detached HEAD) and <c>Version</c> are the ones the preview gave; an edit on an older
 /// version is not accepted. <c>Name</c> is what the version is called. <c>Messages</c> are the new commit messages,
 /// for commits in <c>Steps</c> or <c>Dropped</c>. <c>Answers</c> are the user's
-/// answers to conflicts; null, from a window that does not know them, keeps the ones the draft has.
+/// answers to conflicts; null, from a window that does not know them, keeps the ones the draft has. <c>Uncommitted</c>, the
+/// changed files that go into a commit, in the same way.
 /// </summary>
 public sealed record GitHistoryEditRequest(string Cwd, long Version, string Name, IReadOnlyList<IReadOnlyList<string>> Steps,
     IReadOnlyList<string> Dropped, string? Branch = null, IReadOnlyList<GitHistoryMessage>? Messages = null,
-    IReadOnlyList<GitHistoryAnswer>? Answers = null) : GitCwdRequest(Cwd);
+    IReadOnlyList<GitHistoryAnswer>? Answers = null, IReadOnlyList<GitHistoryUncommitted>? Uncommitted = null) : GitCwdRequest(Cwd);
+/// <summary>The changed file <c>Path</c>, as the preview names it, goes into the commit <c>Into</c>.</summary>
+public sealed record GitHistoryUncommitted(string Path, string Into);
 /// <summary>
 /// A plan in the form of <see cref="GitHistoryEditRequest"/>, worked out and not kept. It names every commit of the
 /// branch, in <c>Steps</c> or in <c>Dropped</c>; without <c>Steps</c>, those not dropped stay as they are.
@@ -55,13 +58,21 @@ public sealed record GitHistoryAnswer(string Path, string? Base = null, string? 
 /// <summary><c>At</c>: 0 is the branch as it is, n the n-th version of its draft.</summary>
 public sealed record GitHistoryGoToRequest(string Cwd, long Version, int At, string? Branch = null) : GitCwdRequest(Cwd);
 /// <summary>
-/// Make the result on screen real. <c>Head</c>, <c>OntoHash</c>, <c>Version</c> and <c>Remembered</c> are the ones its preview gave;
+/// Make the result on screen real. <c>Head</c>, <c>OntoHash</c>, <c>Version</c>, <c>Remembered</c> and <c>Uncommitted</c> are the ones its preview gave;
 /// when any of them is not the same any more, nothing happens.
 /// </summary>
 public sealed record GitHistoryApplyRequest(string Cwd, string Head, string OntoHash, long Version, string? Onto = null,
-    string? Remembered = null) : GitCwdRequest(Cwd);
+    string? Remembered = null, IReadOnlyList<GitHistoryStackMove>? Stack = null, string? Uncommitted = null) : GitCwdRequest(Cwd);
+/// <summary>Another branch to move along, if it is still at the commit <c>From</c>.</summary>
+public sealed record GitHistoryStackMove(string Name, string From);
 /// <summary>Put the branch back on the commits of <c>RestorePoint</c>, if it is still at <c>Head</c>.</summary>
-public sealed record GitHistoryGoBackRequest(string Cwd, string RestorePoint, string Head) : GitCwdRequest(Cwd);
+public sealed record GitHistoryGoBackRequest(string Cwd, string RestorePoint, string Head,
+    IReadOnlyList<GitHistoryStackMove>? Stack = null) : GitCwdRequest(Cwd);
+/// <summary>
+/// Put <c>Head</c> on the remote branch <c>Name</c> (<c>origin/feature</c>). When <c>Branch</c> here is not at <c>Head</c>, or
+/// the remote branch not at <c>Tip</c>, nothing happens.
+/// </summary>
+public sealed record GitHistoryPushRequest(string Cwd, string Branch, string Head, string Name, string Tip) : GitCwdRequest(Cwd);
 /// <summary>
 /// Delete <c>RestorePoint</c>, if it still names the commit <c>Hash</c> and no more commits are on no branch or tag
 /// than <c>OnlyHere</c>, the number the user was shown; null when they were shown that it is not known.

@@ -97,7 +97,7 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>Sets a new process's tags before anything is said about it (process.started carries them).</summary>
-    private void SetInitialTags(ManagedProcess managed, IReadOnlyList<string>? tags)
+    internal void SetInitialTags(ManagedProcess managed, IReadOnlyList<string>? tags)
     {
         if (tags is not { Count: > 0 }) return;
         _tags[managed.Id] = tags.ToArray();
@@ -177,6 +177,12 @@ internal sealed partial class ProcessRpcHandler
         || tag.StartsWith(OutsideServiceTagPrefix, StringComparison.Ordinal);
 
     private static bool IsSupervisedTag(string tag) => IsAddonTag(tag) || IsServiceTag(tag);
+
+    /// <summary>
+    /// The daemon itself keeps this process running: an add-on, or a service of its own. Not the terminal an outside supervisor
+    /// runs a service in, which is one the user opened and may work with.
+    /// </summary>
+    internal bool IsSupervised(string processId) => TagsOf(processId).Any(t => IsAddonTag(t) || t.StartsWith(ServiceTagPrefix, StringComparison.Ordinal));
 
     /// <summary>
     /// Marks a live terminal as the one an outside supervisor runs a service in, in place of any it was before; false when it

@@ -10,6 +10,8 @@
   import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
   import { searchKeymap, highlightSelectionMatches, gotoLine, openSearchPanel } from '@codemirror/search';
   import { tryRequest } from '$lib/stores/rpc';
+  import { onConnectionChange } from '$lib/stores/messages';
+  import { LINK_DOWN_CODE } from '$lib/stores/late-delivery';
   import { bufferFileName, saveToComputer } from '$lib/utils/save-local';
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
@@ -19,7 +21,7 @@
   import { isAbsoluteHostPath } from '$lib/utils/host-path';
   import {
     ABSENT_VERSION, conflictFromReply, conflictMessage, describeEncoding, diffLines,
-    readOnlyMessage, restoredDraftConflict,
+    readOnlyMessage, restoredDraftConflict, sameText,
     type EditorConflict, type EditorController, type EditorFileIdentity, type FileReadReply, type FileWriteReply
   } from '$lib/utils/editor-file';
 
@@ -271,12 +273,12 @@
   });
 
   /** A file with no session has no host: the backend would take "no session" as this computer and open the same path here. */
-  function ownerGone(what: string): { ok: false; error: { message: string } } {
-    return { ok: false, error: { message: `The editor owner is not connected. Reconnect it${what}.` } };
+  function ownerGone(what: string): { ok: false; error: { message: string; payload: { code: string } } } {
+    return { ok: false, error: { message: `The editor owner is not connected. Reconnect it${what}.`, payload: { code: LINK_DOWN_CODE } } };
   }
 
-  /** Read the pinned file. The caller unwraps it with `readReply`, in the same turn it resolves. */
-  function readDisk() {
+  /** Read the pinned file, or `path`. The caller unwraps it with `readReply`, in the same turn it resolves. */
+  function readDisk(path = targetPath) {
     if (!sessionId) return Promise.resolve(ownerGone(', then retry'));
     // The session id is the whole address. Reading a file must not depend on WHICH kind of
     // session it is — FileMessageHandler resolves the context from sessionId and the channel
@@ -295,7 +297,7 @@
     // against whatever the session's cwd had become, and saved over a different file (B03).
     return tryRequest<FileReadReply>(
       'file:read',
-      { path: targetPath, sessionId: sessionId ?? undefined },
+      { path, sessionId: sessionId ?? undefined },
       { signal: lifetime.signal }
     );
   }
@@ -365,7 +367,8 @@
       editorView?.dispatch({ changes: { from: 0, to: editorView.state.doc.length, insert: disk } });
       buffer.content = disk;
     } else {
-      buffer.read(disk);
+      // The editor holds LF whatever the file has: a draft that differs only in line endings is what is on disk.
+      buffer.read(hadBuffer && sameText(disk, buffer.content!) ? buffer.content! : disk);
     }
     const moved = hadBuffer ? restoredDraftConflict(baseVersion, diskVersion) : null;
     const found = buffer.dirty ? moved : null;
@@ -426,6 +429,78 @@
     await writeBuffer(targetPath, baseVersion, 'save', text);
   }
 
+  /**
+   * Saves that ended without an answer that they were written: the link went, or the host's own did. The host may have
+   * written one all the same, so the file is read again and compared with what was sent. Kept until that is known.
+   * All of them were to replace `expectedVersion`, so at most one was written.
+   */
+  let unanswered: { path: string; contents: string[]; expectedVersion: string | null; mode: 'save' | 'save-as' } | null = null;
+
+  /**
+   * Reads the file of the unanswered save again. When it was written, `wanted` (or the text of a Ctrl+S pressed during
+   * the read) is saved on top. `failure`: that read failed too, so it is still not known.
+   */
+  async function checkUnanswered(wanted: string | null = null): Promise<{ saved: boolean; failure?: string }> {
+    const write = unanswered;
+    if (!write) return { saved: false };
+    saveWanted ??= wanted;
+    isSaving = true;
+    const outcome = await readDisk(write.path);
+    if (lifetime.signal.aborted) return { saved: false };
+    isSaving = false;
+    // A Save as cancelled meanwhile.
+    if (unanswered !== write) return { saved: false };
+    if (!outcome.ok) return { saved: false, failure: outcome.error.message };
+    const disk = outcome.value;
+    const version = disk.version ?? null;
+    const found = disk.isNew ? undefined : write.contents.find((sent) => sameText(disk.content ?? '', sent));
+    if (found === undefined) {
+      // The file as it was before the save: the write may still be on its way, so it is asked again. Anything else is
+      // somebody's change, which the next save meets as a conflict.
+      if (version !== write.expectedVersion) unanswered = null;
+      return { saved: false };
+    }
+    await written(found, disk.resolvedPath ?? write.path, version, write.mode);
+    return { saved: true };
+  }
+
+  /** The text of a save asked for during a check that did not end in one. Taken: it is never written later. */
+  function takeWanted(): string | null {
+    const text = saveWanted;
+    saveWanted = null;
+    return text;
+  }
+
+  /** Outside a save: the link is back, or Retry. */
+  async function checkUnansweredAgain(retry = false) {
+    if (!unanswered || !sessionId || isSaving || isLoading) return;
+    const { saved, failure } = await checkUnanswered();
+    if (saved || lifetime.signal.aborted) return;
+    const wanted = takeWanted();
+    if (failure) {
+      if (retry || wanted !== null) error = failure;
+    } else if (conflict || (!retry && wanted === null)) {
+      return;
+    } else if (!unanswered) {
+      // Somebody else's text is in the file: the read settles it, and `wanted` must not go over it.
+      await loadFile();
+    } else if (wanted !== null) {
+      await writeBuffer(targetPath, baseVersion, 'save', wanted);
+    } else {
+      error = null;
+    }
+  }
+
+  // The owner is back, possibly as another session.
+  $effect(() => {
+    if (sessionId) untrack(() => void checkUnansweredAgain());
+  });
+
+  async function retry() {
+    if (unanswered?.mode === 'save') await checkUnansweredAgain(true);
+    else await loadFile();
+  }
+
   async function saveFile() {
     if (editorView && !readOnly && (isSaving || isLoading)) saveWanted = editorView.state.doc.toString();
     if (!editorView || isSaving || isLoading || readOnly || conflict) return;
@@ -433,17 +508,26 @@
       error = 'The editor owner is not connected. Reconnect it before saving.';
       return;
     }
+    let text = editorView.state.doc.toString();
+    if (unanswered?.mode === 'save') {
+      const { saved, failure } = await checkUnanswered(text);
+      if (saved || lifetime.signal.aborted) return;
+      text = takeWanted() ?? text;
+      if (failure) {
+        error = failure;
+        return;
+      }
+    }
     // A draft no read has checked yet (its read failed, or it has not happened) is checked now:
     // saving it blind is how a restored draft overwrote a file that had changed while away.
     if (!verified) {
-      const text = editorView.state.doc.toString();
       const read = loadFile();
       // The read ends in this save, or in the text of a later Ctrl+S.
       saveWanted = text;
       await read;
       return;
     }
-    await writeBuffer(targetPath, baseVersion);
+    await writeBuffer(targetPath, baseVersion, 'save', text);
   }
 
   /**
@@ -472,6 +556,15 @@
     isSaving = false;
 
     if (!outcome.ok) {
+      const { payload: refusal } = outcome.error;
+      const neverSent = (refusal as { code?: unknown } | undefined)?.code === LINK_DOWN_CODE;
+      if (!neverSent) {
+        const same = unanswered?.path === path && unanswered.mode === mode && unanswered.expectedVersion === expectedVersion;
+        unanswered = { path, contents: [content, ...(same ? unanswered!.contents : [])], expectedVersion, mode };
+        if ((await checkUnanswered(content)).saved || lifetime.signal.aborted) return;
+      }
+      // Said to have failed: not written later, when the text may be another.
+      saveWanted = null;
       if (mode === 'save-as') saveAsError = outcome.error.message;
       else error = outcome.error.message;
       return;
@@ -479,6 +572,11 @@
 
     const found = conflictFromReply(outcome.value);
     if (found) {
+      // What changed the file may be this editor's own earlier save, which arrived after it was looked for.
+      if (unanswered?.mode === mode && unanswered.path === path) {
+        if ((await checkUnanswered(content)).saved || lifetime.signal.aborted) return;
+      }
+      saveWanted = null;
       if (mode === 'save-as') {
         saveAsError = found.reason === 'exists'
           ? 'A file already exists at that path. Choose another path.'
@@ -498,9 +596,17 @@
       error = 'The file was not saved — the host did not confirm the write. Your changes are kept.';
       return;
     }
-    if (mode === 'save-as' || !pinnedPath) pinnedPath = outcome.value.path ?? path;
+    await written(content, outcome.value.path ?? path, outcome.value.version ?? null, mode);
+  }
+
+  /** `content` is in the file at `path`: that is what the buffer is based on now. */
+  async function written(content: string, path: string, version: string | null, mode: 'save' | 'save-as') {
+    unanswered = null;
+    error = null;
+    saveAsError = null;
+    if (mode === 'save-as' || !pinnedPath) pinnedPath = path;
     if (mode === 'save-as') savedAs = true;
-    baseVersion = outcome.value.version ?? null;
+    baseVersion = version;
     conflict = null;
     diskContent = null;
     diskMissing = false;
@@ -525,6 +631,7 @@
     if (lifetime.signal.aborted) return;
     isLoading = false;
     if (!reply) return;
+    unanswered = null;
     const disk = reply.content ?? '';
     adoptRead(reply);
     baseVersion = reply.version ?? null;
@@ -573,6 +680,13 @@
     saveAsOpen = true;
   }
 
+  /** Cancelled: a copy whose answer was lost may exist, but the editor stays on its own file. */
+  function closeSaveAs() {
+    saveAsOpen = false;
+    saveAsError = null;
+    if (unanswered?.mode === 'save-as') unanswered = null;
+  }
+
   /**
    * Write the draft to a NEW file. Never replaces one: a file already there is a refusal. Not while the file
    * is being read: that read is about the old file, and would end in an editor that is on the new one.
@@ -580,6 +694,16 @@
   async function confirmSaveAs() {
     const path = saveAsPath.trim();
     if (!path || isSaving || isLoading) return;
+    // Pressed again after no answer: the file found there may be the one this editor wrote.
+    if (unanswered?.path === path) {
+      const { saved, failure } = await checkUnanswered(editorView?.state.doc.toString());
+      if (saved || lifetime.signal.aborted) return;
+      saveWanted = null;
+      if (failure) {
+        saveAsError = failure;
+        return;
+      }
+    }
     await writeBuffer(path, ABSENT_VERSION, 'save-as');
   }
 
@@ -619,7 +743,12 @@
 
   onMount(() => {
     mounted = true;
-    return controller?.(remote);
+    const unregister = controller?.(remote);
+    const unsubscribe = onConnectionChange(({ status }) => { if (status === 'connected') checkUnansweredAgain(); });
+    return () => {
+      unsubscribe();
+      unregister?.();
+    };
   });
 
   onDestroy(() => {
@@ -689,7 +818,7 @@
     <div class="editor-error">
       <span class="error-icon">⚠️</span>
       <span class="error-message">{error}</span>
-      <button type="button" class="retry-btn" onclick={loadFile} disabled={isLoading || isSaving}>Retry</button>
+      <button type="button" class="retry-btn" onclick={retry} disabled={isLoading || isSaving}>Retry</button>
     </div>
   {/if}
 
@@ -734,11 +863,11 @@
   {#if saveAsOpen}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <form class="save-as-form" onsubmit={(e) => { e.preventDefault(); void confirmSaveAs(); }}
-      onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); saveAsOpen = false; saveAsError = null; editorView?.focus(); } }}>
+      onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); closeSaveAs(); editorView?.focus(); } }}>
       <label class="save-as-label" for="file-editor-save-as">Save a new file at</label>
       <input id="file-editor-save-as" class="save-as-input" type="text" bind:value={saveAsPath} spellcheck="false" />
       <button type="submit" class="conflict-btn save-as-confirm" disabled={isSaving || isLoading || !saveAsPath.trim()}>Save</button>
-      <button type="button" class="conflict-btn save-as-cancel" onclick={() => { saveAsOpen = false; saveAsError = null; }}>Cancel</button>
+      <button type="button" class="conflict-btn save-as-cancel" onclick={closeSaveAs}>Cancel</button>
       {#if saveAsError}
         <span class="save-as-error">{saveAsError}</span>
       {/if}

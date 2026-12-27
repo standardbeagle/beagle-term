@@ -42,6 +42,8 @@ export interface PostQuestion {
   recommended: string[];
   multiple: boolean;
   freeText: boolean;
+  /** It asks for files, of these kinds (none: any). Absent: it asks for none, and still takes them. */
+  files?: string[];
 }
 
 /** How the user answered: the action (or `answer`), the chosen options, the text, the values sent. */
@@ -238,7 +240,10 @@ function parseQuestion(v: unknown): PostQuestion | null {
         }];
       })
     : [];
-  return { options, recommended: strings(q.recommended), multiple: q.multiple === true, freeText: q.freeText === true };
+  return {
+    options, recommended: strings(q.recommended), multiple: q.multiple === true, freeText: q.freeText === true,
+    ...(Array.isArray(q.files) ? { files: strings(q.files) } : {})
+  };
 }
 
 function parseAnswer(v: unknown): PostAnswer | null {
@@ -365,6 +370,14 @@ export function parseOver(raw: unknown, hostKey: string, sessionManagerId: strin
   if (!p || p.cleared || p.readAt === null || typeof (raw as Record<string, unknown>).cleared === 'boolean') return p;
   const before = held(p.id);
   return before?.cleared && before.postedAt === p.postedAt ? { ...p, cleared: true } : p;
+}
+
+/**
+ * Which version of each post the user cleared, for its host: one asked again under the same key keeps the id, and nobody has seen it.
+ * A host from before this clears by id.
+ */
+export function versionsOf(list: readonly Pick<Post, 'id' | 'postedAt'>[]): { versions: Record<string, string> } {
+  return { versions: Object.fromEntries(list.filter((p) => p.postedAt).map((p) => [p.id, p.postedAt])) };
 }
 
 /** A post the user answers: by choosing, writing, or pressing one of its surface's actions. */

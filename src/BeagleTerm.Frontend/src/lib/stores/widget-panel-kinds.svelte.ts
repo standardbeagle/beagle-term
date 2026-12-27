@@ -19,7 +19,7 @@ import { createGitClient, type GitTarget } from '$lib/stores/git';
 import { createCodeIntelClient } from '$lib/stores/code-intel.svelte';
 import { createHttpPanelClient, HTTP_RESTORE_METHOD, HTTP_WIDGET_KIND, restoreArgs } from '$lib/stores/http-client';
 import {
-  isRefillableKind, normalizeRefill, panelArgs as gitPanelArgs, refillRequest as gitRefillRequest,
+  isRefillableKind, normalizeRefill, panelArgs as gitPanelArgs, pointHistory, refillRequest as gitRefillRequest,
   type PanelArgs, type RefillRequest
 } from '$lib/stores/widget-refill';
 import {
@@ -80,6 +80,8 @@ export interface PanelKindDef {
   normalize?(value: Record<string, unknown>, args: PanelArgs | null): Record<string, unknown>;
   /** The arguments a panel's data was made with. Default: none. */
   args?(data: Record<string, unknown>): PanelArgs | null;
+  /** What its data says while the contents for new arguments are on their way. Default: nothing. */
+  pointing?(args: PanelArgs | null): Record<string, unknown>;
 }
 
 const GIT_TITLES: Record<string, string> = {
@@ -109,7 +111,8 @@ function gitKind(kind: string): PanelKindDef {
     load: GIT_LOADERS[kind],
     refill: isRefillableKind(kind) ? (args) => gitRefillRequest(kind, args) : undefined,
     normalize: (value, args) => normalizeRefill(kind, value, args),
-    args: (data) => gitPanelArgs(kind, data)
+    args: (data) => gitPanelArgs(kind, data),
+    pointing: kind === 'gitHistory' ? pointHistory : undefined
   };
 }
 
@@ -215,6 +218,10 @@ function createPanelKindRegistry() {
     return defs.get(kind)?.args?.(data) ?? null;
   }
 
+  function pointing(kind: string, args: PanelArgs | null): Record<string, unknown> | null {
+    return defs.get(kind)?.pointing?.(args) ?? null;
+  }
+
   function loadComponent(kind: string): Promise<PanelWidgetComponent> | null {
     const cached = components.get(kind);
     if (cached) return cached;
@@ -241,6 +248,7 @@ function createPanelKindRegistry() {
     isPersistable,
     normalize,
     argsOf,
+    pointing,
     loadComponent,
     titleOf
   };

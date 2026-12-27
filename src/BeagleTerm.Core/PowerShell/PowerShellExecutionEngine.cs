@@ -515,8 +515,9 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         {
             using var ps = System.Management.Automation.PowerShell.Create();
             ps.Runspace = _runspace;
+            // Literal: -Path reads the brackets of a folder such as app/[id] as a wildcard.
             ps.AddCommand("Get-ChildItem")
-              .AddParameter("Path", directoryPath)
+              .AddParameter("LiteralPath", directoryPath)
               .AddParameter("Force");
 
             var output = ps.Invoke();

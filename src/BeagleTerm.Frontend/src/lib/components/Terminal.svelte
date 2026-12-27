@@ -6,7 +6,7 @@
   import { lineFor } from '$lib/utils/start-found';
   import { assistOn, assistTips } from '$lib/stores/assist-preferences.svelte';
   import { frontKindOf } from '$lib/utils/placeholder';
-  import { grewNote } from '$lib/utils/transfer-note';
+  import { transferEnd } from '$lib/utils/transfer-end';
   import { centerFocus, serveCenterFocus } from '$lib/stores/center-focus.svelte';
   import type { CenterFocusSpec } from '$lib/utils/center-focus';
   import { ptyFillRequest } from '$lib/stores/pty-fill-request.svelte';
@@ -87,11 +87,18 @@
   import { takeCwdOption } from '$lib/utils/agent-cwd-option';
   import { resolveAgentStartDir } from '$lib/stores/agent-start-dir';
   import { parsePathArguments, parseSinglePathArgument } from '$lib/utils/path-arguments';
-  import { transferStore, formatBytes } from '$lib/stores/transfer.svelte';
+  import { transferStore, type TransferOutcome } from '$lib/stores/transfer.svelte';
   import { resolveHostPath } from '$lib/utils/host-path';
-  import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
+  import { getDropEligibilityError, uploadDropped, getDropZoneLabel } from '$lib/utils/drop-upload';
+  import { droppedItems } from '$lib/utils/dropped-tree';
+  import { attachToChat } from '$lib/stores/chat-attachments.svelte';
   import { droppedFiles, isClaimedDrop } from '$lib/utils/host-file-transfer';
-  import { appendToInput, attachFilesText } from '$lib/stores/file-attach';
+  import { processStore } from '$lib/stores/process.svelte';
+  import { terminalFiles } from '$lib/stores/terminal-files.svelte';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
+  import ChatAttachmentList from './ai/ChatAttachmentList.svelte';
+  import { appendToInput } from '$lib/utils/append-to-input';
+  import { createFileIntake } from '$lib/utils/file-intake.svelte';
   import { pickLocalPaths, type PickKind } from '$lib/utils/pick-local-paths';
   import { classifyUnknownSlashCommand, slashHelpText } from '$lib/utils/ai-commands';
   import { parseCommandLine, stripShellPrefix } from '$lib/utils/command-line';
@@ -590,27 +597,15 @@ import type { Execution } from '$lib/types';
     command: string, verb: string, type: string, payload: Record<string, unknown>,
     target: ExecutionTarget | undefined
   ) {
-    void transferStore.run(type, payload).then((outcome) => {
-      if (!outcome.ok && outcome.error === 'Cancelled') {
-        desktopStore.addSystemInfo(command, `${verb} cancelled`, target);
-        return;
-      }
-      if (!outcome.ok) {
-        desktopStore.addSystemError(command, `${verb} failed: ${outcome.error}`, target);
-        return;
-      }
-      const name = outcome.entry.filename || 'transfer';
-      const where = outcome.localPath ? ` -> ${outcome.localPath}` : '';
-      desktopStore.addSystemInfo(
-        command,
-        `${verb} complete: ${name}${outcome.entry.folder ? '/' : ''} (${
-          outcome.entry.folder && typeof outcome.filesTransferred === 'number'
-            ? `${outcome.filesTransferred} file${outcome.filesTransferred === 1 ? '' : 's'}, ` : ''
-        }${formatBytes(outcome.entry.bytesTransferred)})${where}${
-          outcome.entry.skippedCount ? ` — ${outcome.entry.skippedCount} entr${outcome.entry.skippedCount === 1 ? 'y' : 'ies'} not copied (see the transfer panel)` : ''
-        }${outcome.entry.asOf ? ` — ${grewNote(outcome.entry.asOf)}` : ''}`,
-        target
-      );
+    reportTransfer(command, verb, transferStore.run(type, payload), target);
+  }
+
+  /** Says how a transfer ended where it was started. `to` as for `transferEnd`. */
+  function reportTransfer(command: string, verb: string, running: Promise<TransferOutcome>, target: ExecutionTarget | undefined, to?: string) {
+    void running.then((outcome) => {
+      const end = transferEnd(verb, outcome, to);
+      if (end.failed) desktopStore.addSystemError(command, end.text, target);
+      else desktopStore.addSystemInfo(command, end.text, target);
     });
   }
 
@@ -1110,6 +1105,32 @@ import type { Execution } from '$lib/types';
   const parkedList = $derived(renderedExecutions.filter((r) => r.pane === 'parked'));
   const desktopForSplit = $derived(desktopId ? desktopStore.desktops.find((d) => d.id === desktopId) : undefined);
   const foregroundId = $derived(desktopForSplit?.foregroundProcessId ?? null);
+
+  /** The console in front, whose command input takes files. A terminal tile takes its own (InlinePtyTerminal). */
+  const consoleFiles = $derived(foregroundId && desktopStore.commandBoxOf(foregroundId) ? foregroundId : null);
+  $effect(() => {
+    const id = consoleFiles;
+    if (!id) return;
+    return untrack(() => terminalFiles.shown(id, (text) => desktopStore.setInputOf(id, appendToInput(desktopStore.inputOf(id), text))));
+  });
+  /**
+   * The way to a process's host, wherever the process is by then. For the desktop's console: the machine its prompt runs on now
+   * (console-target.ts), also when the prompt is put on another one while the files are on their way.
+   */
+  function managerOf(id: string | null): () => string | undefined {
+    const cli = id ? processById.get(id) : undefined;
+    const hostKey = cli && cliRow?.id === cli.id ? consoleStore.targetOf(cli)?.hostKey : undefined;
+    if (!hostKey) return () => (id ? desktopStore.sessionManagerOfSource(id) : undefined);
+    return () => {
+      const now = processById.get(cli!.id);
+      return consoleStore.sessionManagerOf(consoleStore.machinesOf(now).find((m) => m.hostKey === hostKey), now);
+    };
+  }
+  const consoleIntake = createFileIntake({
+    takes: () => consoleFiles !== null,
+    attach: (files, folders) => terminalFiles.attach(consoleFiles, managerOf(consoleFiles), files, folders),
+    offer: (files) => terminalFiles.offer(consoleFiles, managerOf(consoleFiles), files)
+  });
 
   // The CLI's list (docs/features/cli.md, Decision 2): when the desktop's CLI is in front, its rows are one feed
   // across its machines in the daemon's order, finished rows fold away, and with the entry at the top the list is
@@ -2694,11 +2715,34 @@ import type { Execution } from '$lib/types';
   let dragOverCount = $state(0);
   let showDropZone = $derived(dragOverCount > 0);
 
+  /** The pane files are dragged over, by its process. */
+  let dragPane = $state<string | null>(null);
+  /** Whose files they are: in a split each pane takes what is let go on it, also one that is not in front. */
+  function paneUnder(event: DragEvent): string | null {
+    return (event.target as Element | null)?.closest?.<HTMLElement>('[data-testid="layout-pane"]')?.dataset.processId ?? null;
+  }
+  /** The program shown in place of its console, whose prompt is then not on screen: in a small pane, or full screen. */
+  function programShown(proc: { id: string; type: string }): string | undefined {
+    if (proc.type === 'pty') return undefined;
+    const shown = fullscreenExecutionId !== null && proc.id === foregroundId ? fullscreenExecutionId
+      : modeOf(proc.id) !== 'live' ? newestLivePty(proc.id)?.id : undefined;
+    return shown && liveSessionOf(shown);
+  }
+  /** A console's program can run on another machine than the console. */
+  const managerOfProgram = (program: string) => {
+    const ranOn = renderedExecutions.find((r) => liveSessionOf(r.execution.id) === program)?.execution.sessionManagerId;
+    return () => processStore.getProcess(program)?.sessionManagerId ?? ranOn ?? desktopStore.sessionManagerOfSource(program);
+  };
+  const processOfDrag = (pane: string | null) => (pane ? processById.get(pane) : undefined) ?? desktopStore.activeForegroundProcess;
+
   const dropZoneLabel = $derived.by(() => {
-    const proc = desktopStore.activeForegroundProcess;
+    const proc = processOfDrag(dragPane);
     const env = environmentStore.getInfo(proc?.sessionId);
-    const hostname = getHostname(proc?.sessionManagerId) ?? env?.hostname;
-    const cwd = sessionManagerStore.getCwd(proc?.sessionManagerId);
+    const program = proc && programShown(proc);
+    const manager = proc ? (program ? managerOfProgram(program) : managerOf(proc.id))() : undefined;
+    const hostname = getHostname(manager) ?? env?.hostname;
+    // Only a console takes a folder.
+    const cwd = proc?.type === 'pty' || program ? undefined : sessionManagerStore.getCwd(manager);
     return getDropZoneLabel(hostname, cwd);
   });
 
@@ -2719,6 +2763,7 @@ import type { Execution } from '$lib/types';
     if (!event.dataTransfer?.types.includes('Files')) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'copy';
+    dragPane = paneUnder(event);
   }
 
   function handleDragLeave(event: DragEvent) {
@@ -2731,54 +2776,64 @@ import type { Execution } from '$lib/types';
     event.preventDefault();
     dragOverCount = 0;
     // A terminal block under the pointer took it: its program gets the path (pty-setup.ts).
-    if (isClaimedDrop(event)) return;
+    const pane = paneUnder(event);
+    if (isClaimedDrop(event)) {
+      // The keyboard goes with the file, as it does for one let go beside the block.
+      if (splitActive && pane && pane !== foregroundId && (event.target as Element).closest('.inline-pty')) focusGlance(pane);
+      return;
+    }
 
     if (!event.dataTransfer) return;
 
-    const proc = desktopStore.activeForegroundProcess;
-    const eligibilityError = getDropEligibilityError(proc?.sessionManagerId);
-    if (eligibilityError) {
-      desktopStore.addSystemInfo('(file drop)', eligibilityError);
-      return;
+    const proc = processOfDrag(pane);
+    const nothingTakesIt = () =>
+      notificationStore.showToast('Nothing here takes files', 'Drop them on a terminal, a chat or a command input.', 'error');
+    const toFront = (id: string) => { if (splitActive && id !== foregroundId) focusGlance(id); };
+    // A chat's small pane shows its last line only, so its own drop is not under the pointer.
+    if (isViewProcess(proc)) {
+      const chat = proc?.type === 'agent' ? overlay?.chatForProcess(proc.id)?.session : undefined;
+      if (!chat) return nothingTakesIt();
+      const { files, folders } = droppedFiles(event.dataTransfer);
+      attachToChat(chat, files, folders);
+      return toFront(proc!.id);
     }
-
     // Files (no folder among them) are ATTACHED, as a paste is: put on the session's host, and their paths go at the
-    // prompt — the same as a drop on a terminal and the phone's attach button (host-file-transfer.ts). A folder cannot
-    // be read in the page, so a drop that holds one is copied whole into the session's directory, as before.
+    // prompt — the same as a drop on a terminal and the phone's attach button (host-file-transfer.ts). On a console, a drop
+    // that holds a folder is copied whole into the session's directory; a terminal's program takes no folder, and the user is told.
     const dropped = droppedFiles(event.dataTransfer);
-    if (dropped.files.length && !dropped.folders && proc) {
-      const processId = proc.id;
-      void attachFilesText(dropped.files, proc.sessionManagerId).then((text) => {
-        if (text) desktopStore.setInputOf(processId, appendToInput(desktopStore.inputOf(processId), text));
-        commandInputRef?.focus();
-      });
+    const shown = proc && programShown(proc);
+    const manager = proc ? (shown ? managerOfProgram(shown) : managerOf(proc.id)) : () => undefined;
+    if (proc && (proc.type === 'pty' || shown || (dropped.files.length && !dropped.folders))) {
+      // Beside a terminal tile, on its pane: the tile's program gets them, under the id its terminal draws them by.
+      const tileOver = proc.state === 'exited' || (!!proc.daemonProcessId && interruptions.reasonFor(proc.daemonProcessId) === 'daemon-restarted');
+      const taker = proc.type === 'pty' ? (tileOver ? null : proc.daemonProcessId) : shown ?? (desktopStore.commandBoxOf(proc.id) ? proc.id : null);
+      if (taker === null) return nothingTakesIt();
+      terminalFiles.attach(taker, manager, dropped.files, dropped.folders);
+      if (splitActive && proc.id !== foregroundId) focusGlance(proc.id);
+      else if (proc.type !== 'pty' && !shown) commandInputRef?.focus();
       return;
     }
 
-    const result = validateDropFiles(event.dataTransfer, { enforceSizeLimit: false });
-    if (!result.ok) {
-      desktopStore.addSystemInfo('(file drop)', result.error);
+    // In front first: the copy is reported where it was let go.
+    if (splitActive && proc) focusPane(proc.id);
+    const smId = manager();
+    const eligibilityError = getDropEligibilityError(smId);
+    if (eligibilityError || !smId) {
+      desktopStore.addSystemInfo('(file drop)', eligibilityError ?? 'No active session');
       return;
     }
 
-    // One tree upload for the whole drop, into the session's current directory. Files and
-    // folders alike: the host's transport walks a folder, so nothing is enumerated here.
-    const targetDir = sessionManagerStore.getCwd(proc?.sessionManagerId);
+    // Files and folders alike go into the session's current directory, as one upload.
+    const targetDir = sessionManagerStore.getCwd(smId);
     if (!targetDir) {
       desktopStore.addSystemInfo('(file drop)', 'The session has no known working directory yet');
       return;
     }
-    followTransfer('(file drop)', 'Upload', 'transfer:uploadTree', {
-      localPaths: result.files.map((f) => f.path),
-      targetDir,
-      sessionManagerId: proc?.sessionManagerId,
-      sessionId: proc?.sessionId ?? undefined
-    }, desktopStore.captureExecutionTarget() ?? undefined);
-
-    const names = result.files.map((f) => f.name + (f.isDirectory ? '/' : '')).join(', ');
+    const items = droppedItems(event.dataTransfer);
+    reportTransfer('(file drop)', 'Upload', uploadDropped(items, targetDir, manager), desktopStore.captureExecutionTarget() ?? undefined, targetDir);
     desktopStore.addSystemInfo(
       '(file drop)',
-      `Uploading ${result.files.length} item${result.files.length > 1 ? 's' : ''} to ${targetDir}: ${names}`
+      `Uploading ${items.names.length} item${items.names.length > 1 ? 's' : ''} to ${targetDir}: ${items.labels.join(', ')}`
     );
   }
 
@@ -3185,7 +3240,9 @@ import type { Execution } from '$lib/types';
     <div class="drop-refused" role="status" data-testid="drop-refused">{backOffer.refused}</div>
   {/if}
 
-  <div class="command-input-slot" class:input-hidden={inputHidden} data-input-hidden={inputHidden || undefined}>
+  <div class="command-input-slot" class:input-hidden={inputHidden} data-input-hidden={inputHidden || undefined}
+    onpaste={consoleIntake.on.onpaste}>
+    {#if consoleFiles}<ChatAttachmentList attachments={terminalFiles.of(consoleFiles)} />{/if}
     <CommandInput bind:this={commandInputRef} {desktopId} onEmptyTab={() => startPageRef?.enter() ?? false}
       busy={showSpinner ? { control: queueControl, onBackground: backgroundCurrentExecution, onStopQueue: stopQueue } : null} />
   </div>

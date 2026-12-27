@@ -80,8 +80,8 @@ describe('the note of typing that has not arrived', () => {
   });
 
   it('a question that came by itself leaves every key to the terminal', async () => {
-    wire.connected = false;
-    typingQueues.type('p1', 'x'.repeat(16_385));
+    typingQueues.type('p1', 'x');
+    typingQueues.refused({ error: 'lost', code: 'delivery-uncertain', correlationId: `c${wire.sent.length}` });
     await later(400);
     expect(el('typing-note')!.dataset.state).toBe('asking');
     expect(el('typing-panel')).not.toBeNull();

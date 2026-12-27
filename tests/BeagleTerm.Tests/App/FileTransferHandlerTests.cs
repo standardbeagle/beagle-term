@@ -28,6 +28,7 @@ public sealed class FileTransferHandlerTests : IDisposable
     private sealed class Rig
     {
         public readonly RecordingTransport Transport = new();
+        public readonly SessionTransportRegistry Registry = new();
         public readonly DaemonBridge Bridge;
         private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
 
@@ -38,7 +39,8 @@ public sealed class FileTransferHandlerTests : IDisposable
             SaveDir = Path.Combine(root, "Downloads");
             Bridge = new DaemonBridge(new PasteRpcHandler(Path.Combine(root, "pasted-images")));
             var sender = new MessageSender(Transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-            var registry = new SessionTransportRegistry();
+            var registry = Registry;
+            registry.Register("sm-1", new LocalTransportConfig());
             new FileTransferHandler(sender, new SessionManagerBridgeResolver(new StubManager(Bridge), null, registry), () => null,
                 () => SaveDir) { SaveSteps = saveSteps }
                 .Register((t, h) => _routes[t] = h);
@@ -56,6 +58,33 @@ public sealed class FileTransferHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task AnUploadForASessionThatIsNotKnownNow_WaitsForIt_AndNeverGoesToThisComputer()
+    {
+        var rig = new Rig(_root);
+        rig.Registry.Register("sm-gone", new LocalTransportConfig());
+        rig.Registry.RetireWithDaemon("sm-gone");
+        foreach (var sessionManagerId in new[] { "sm-gone", "sm-never" })
+        {
+            foreach (var (type, payload) in new (string, object)[]
+            {
+                ("files:uploadBegin", new { correlationId = "c", sessionManagerId, name = "a.png", size = 1 }),
+                ("files:uploadChunk", new { correlationId = "c", sessionManagerId, uploadId = "u", offset = 0, data = "AA==" }),
+                ("files:uploadStatus", new { correlationId = "c", sessionManagerId, uploadId = "u" }),
+                ("files:uploadEnd", new { correlationId = "c", sessionManagerId, uploadId = "u" }),
+                ("files:uploadAbort", new { correlationId = "c", sessionManagerId, uploadId = "u" }),
+                ("files:placeTree", new { correlationId = "c", sessionManagerId, targetDir = "/w", size = 1 }),
+                ("files:placeTree", new { correlationId = "c", sessionManagerId, targetDir = "/w", uploadId = "u" }),
+            })
+            {
+                var (answered, error) = await rig.SendAsync(type, payload);
+                Assert.Equal(type + ":error", answered);
+                Assert.Equal("unreachable", error.GetProperty("code").GetString());
+            }
+        }
+        Assert.False(Directory.Exists(Path.Combine(_root, "pasted-files")));
+    }
+
+    [Fact]
     public async Task AnAttachedFile_GoesToTheHostInChunks_AndTheReplySaysWhereAndWhatToType()
     {
         var rig = new Rig(_root);
@@ -64,6 +93,9 @@ public sealed class FileTransferHandlerTests : IDisposable
         Assert.Equal("files:uploadBegin:result", type);
         Assert.Equal("c1", begun.GetProperty("correlationId").GetString());
         var id = begun.GetProperty("uploadId").GetString()!;
+        Assert.False(begun.GetProperty("forAnswer").GetBoolean());
+        var (_, attached) = await rig.SendAsync("files:uploadBegin", new { correlationId = "c0", sessionManagerId = "sm-1", name = "a.png", size = 1, @for = "post:n1", type = "image/png" });
+        Assert.True(attached.GetProperty("forAnswer").GetBoolean());
 
         for (var offset = 0; offset < bytes.Length; offset += 160 * 1024)
         {
@@ -71,6 +103,9 @@ public sealed class FileTransferHandlerTests : IDisposable
             var (t, _) = await rig.SendAsync("files:uploadChunk", new { correlationId = $"k{offset}", uploadId = id, offset, data = Convert.ToBase64String(chunk) });
             Assert.Equal("files:uploadChunk:result", t);
         }
+        var (statusType, status) = await rig.SendAsync("files:uploadStatus", new { correlationId = "c8", uploadId = id });
+        Assert.Equal("files:uploadStatus:result", statusType);
+        Assert.Equal(bytes.Length, status.GetProperty("received").GetInt64());
         var (endType, ended) = await rig.SendAsync("files:uploadEnd", new { correlationId = "c9", uploadId = id });
         Assert.Equal("files:uploadEnd:result", endType);
         var path = ended.GetProperty("path").GetString()!;
@@ -80,12 +115,28 @@ public sealed class FileTransferHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task WhatWasDropped_IsUnpackedByTheHost_InTheFolderOfThatSession()
+    {
+        var rig = new Rig(_root);
+        rig.Bridge.On("file.placeTree", """{"path":"/w/proj","files":2,"bytes":7}""");
+        var (type, asked) = await rig.SendAsync("files:placeTree", new { correlationId = "c1", sessionManagerId = "sm-1", targetDir = "proj", size = 10 });
+        Assert.Equal("files:placeTree:result", type);
+        Assert.Equal("/w/proj", asked.GetProperty("path").GetString());
+        var (_, placed) = await rig.SendAsync("files:placeTree", new { correlationId = "c2", sessionManagerId = "sm-1", targetDir = "/w/proj", uploadId = "u" });
+        Assert.Equal(2, placed.GetProperty("files").GetInt32());
+        Assert.Equal(7, placed.GetProperty("bytes").GetInt64());
+        var (refused, error) = await rig.SendAsync("files:placeTree", new { correlationId = "c3", sessionManagerId = "sm-1", targetDir = "/w/proj" });
+        Assert.Equal("files:placeTree:error", refused);
+        Assert.Equal("bad-request", error.GetProperty("code").GetString());
+    }
+
+    [Fact]
     public async Task TheHostsRefusal_ReachesTheClient_WithItsCode()
     {
         var rig = new Rig(_root);
-        var (type, payload) = await rig.SendAsync("files:uploadBegin", new { correlationId = "c1", name = "huge.iso", size = FileRpcHandler.MaxFileBytes + 1 });
+        var (type, payload) = await rig.SendAsync("files:uploadBegin", new { correlationId = "c1", name = "huge.iso", size = long.MaxValue });
         Assert.Equal("files:uploadBegin:error", type);
-        Assert.Equal("too-large", payload.GetProperty("code").GetString());
+        Assert.Equal("disk-full", payload.GetProperty("code").GetString());
         Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
     }
 

@@ -11,12 +11,15 @@
   import { startPointerDrag } from '$lib/utils/pointer-drag';
   import { refillOnChange } from './git-watch';
   import { DraftEditor } from './history-draft.svelte';
-  import { actionForKey, editAll, foldAllInto, leads, moveAllAfter, reword, short, type Action, type Edit } from './history-edit';
+  import { actionForKey, editAll, foldAllInto, leads, moveAllAfter, putIn, reword, short, stepOf, type Action, type Edit } from './history-edit';
   import HistoryApply from './HistoryApply.svelte';
   import { foldAll, suggest, type Suggestion } from './history-suggest';
   import HistoryUnfinished from './HistoryUnfinished.svelte';
   import HistoryFind from './HistoryFind.svelte';
+  import HistoryOpenFiles from './HistoryOpenFiles.svelte';
   import HistoryProposal from './HistoryProposal.svelte';
+  import HistoryPush from './HistoryPush.svelte';
+  import { Pusher } from './history-push.svelte';
   import HistoryQuestion from './HistoryQuestion.svelte';
   import { dateText } from '$lib/utils/formats.svelte';
   import { type Answer, answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
@@ -51,10 +54,13 @@
   let peeking = $state(false);
   /** The commits of the lines that were opened: they stay open. */
   let opened = $state.raw<ReadonlySet<string>>(new Set());
+  const pusher = new Pusher();
   let filesOpen = $state(false);
   let branchNames = $state<string[]>([]);
   let run = 0;
   let shown = untrack(() => requestedOnto(data));
+  /** The contents after a `pending` have not been seen yet. */
+  let arriving = false;
 
   /** Answers being typed, by question, so that looking at another commit does not lose them. */
   const typing = new Map<string, string>();
@@ -62,6 +68,9 @@
   const ticked = new Map<string, boolean>();
 
   const preview = $derived(extractHistory(data));
+  /** Another base was asked for from outside, and what is on screen is still from before. */
+  const pending = $derived(!!data.pending);
+  const failed = $derived(data.pending === 'failed');
   const draft = new DraftEditor(() => client, () => preview, () => void load(wanted), () => { run++; loading = false; });
   const plan = $derived(draft.plan);
   const base = $derived(preview ? baseName(preview) : 'the new base');
@@ -91,7 +100,23 @@
   // The panel can be re-pointed from outside (Preview rebase on another branch).
   $effect(() => {
     const next = requestedOnto(data);
+    const now = data;
     untrack(() => {
+      if (now.pending === 'failed') return;
+      if (now.pending) {
+        // Also on the same base: a proposal that was looked at makes room for the user's own preview.
+        run++;
+        loading = false;
+        wanted = shown = next;
+        looking = null;
+        arriving = true;
+        return;
+      }
+      if (arriving) {
+        // A restored panel had a proposal on screen, and its refreshes ask for that one again.
+        arriving = false;
+        looking = extractHistory(now)?.proposal?.shown ? String(now.requestedProposal) : null;
+      }
       if (next === shown) return;
       shown = next;
       if (next === wanted) return;
@@ -201,7 +226,7 @@
     void focusRow(side, run.hash);
   }
 
-  const canEdit = $derived(connected && draft.editable && !peeking);
+  const canEdit = $derived(connected && draft.editable && !peeking && !pending);
 
   /** Without `take` the question is open again, also when the host remembers an answer. */
   function answerQuestion(question: QuestionKey, take?: Take, text?: string, remember: boolean | null = null): void {
@@ -284,6 +309,28 @@
     if (!made || !canEdit) return;
     apply(made, hash, stays);
     if (selected) void focusRow('after', selected);
+  }
+
+  /** The one selected commit, when it can take a changed file. */
+  const takes = $derived(canEdit && chosen.length === 1 && stepOf(plan, chosen[0]) >= 0 ? chosen[0] : null);
+
+  /** The list as it will be once the host has worked out the last edit. */
+  const openFiles = $derived((preview?.openFiles ?? []).map((f) => ({ ...f, into: plan.uncommitted?.find((u) => u.path === f.path)?.into ?? null })));
+
+  function putFile(path: string, into: string | null): void {
+    const made = canEdit && !writingNow && putIn(plan, path, into, texts);
+    if (!made) return;
+    draft.edit(made);
+    // The button that was used goes, and the keys act on the focused commit.
+    if (selected) void focusRow(selectedResult ? 'after' : 'before', selectedResult?.hash ?? selected);
+  }
+
+  async function chooseFile(hash: string): Promise<void> {
+    if (!canEdit) return;
+    if (!chosen.includes(hash) || chosen.length > 1) { selected = hash; anchor = null; }
+    await tick();
+    // Not first one that is in another commit already.
+    (root?.querySelector<HTMLElement>('.open-files .put.next') ?? root?.querySelector<HTMLElement>('.open-files .put'))?.focus();
   }
 
   /** The message being written. It stays open, whatever else is selected, until it is saved or left. */
@@ -441,6 +488,7 @@
     if (row.classList.contains('run')) return false;
     if (picking && plain && event.key === 'Enter') { foldTo(hash); return true; }
     if (!picking && plain && key === 'r' && !event.shiftKey) { void write(hash); return true; }
+    if (!picking && plain && key === 'u' && !event.shiftKey) { void chooseFile(hash); return true; }
     if (!picking && plain && key === 'f' && event.shiftKey) {
       if (canEdit && leads(plan, hash)) pickTarget(hash);
       return true;
@@ -659,6 +707,11 @@
     <span class="updating" aria-live="polite">{loading || draft.updating ? 'Working it out…' : ''}</span>
   </form>
 
+  {#if pending && preview}
+    <div class="problem" role="status">
+      {!connected ? 'Reconnect this panel to see' : failed ? 'Could not load' : 'Waiting for'} the rebase onto <strong>{wanted ?? 'the main branch'}</strong>. Below is the preview from before.
+    </div>
+  {/if}
   {#if loadError ?? draft.error}
     <div class="problem refused" role="alert">
       <span>{loadError ?? draft.error}</span>
@@ -671,7 +724,7 @@
     <div class="problem refused" role="alert">
       <span>This draft was changed in another window first. You see that version now.</span>
       {#if draft.refused.mine}
-        <button type="button" disabled={!connected || loading || !draft.editable} onclick={keepMine}>Use mine instead</button>
+        <button type="button" disabled={!connected || loading || pending || !draft.editable} onclick={keepMine}>Use mine instead</button>
       {/if}
       <button type="button" onclick={() => (draft.refused = null)}>Keep this one</button>
     </div>
@@ -682,7 +735,7 @@
     <HistoryProposal
       proposal={preview.proposal}
       {preview}
-      disabled={!connected || loading || draft.updating}
+      disabled={!connected || loading || pending || draft.updating}
       subject={(hash) => texts.subject(hash)}
       onLook={() => void look(preview.proposal!.id)}
       onBack={() => void load(wanted)}
@@ -691,7 +744,7 @@
     />
   {/if}
   {#if !preview}
-    <div class="empty">Working out the result…</div>
+    <div class="empty">{!connected ? 'Reconnect this panel to see the result.' : failed ? 'Could not work out the result.' : 'Working out the result…'}</div>
   {:else if preview.refusal}
     <div class="problem" role="status">{refusalText(preview)}</div>
   {:else}
@@ -716,11 +769,21 @@
           {client}
           {connected}
           after={result.after.length}
-          busy={loading || draft.updating}
+          busy={loading || pending || draft.updating}
           writing={writingNow}
           onSettled={(applied) => { if (applied) ticked.clear(); void load(wanted); }}
         />
         </div>
+      {/if}
+      {#if preview.draft}
+        <HistoryPush
+          {preview}
+          {pusher}
+          {client}
+          {connected}
+          busy={loading || pending || draft.updating || writingNow}
+          onSettled={() => void load(wanted, looking)}
+        />
       {/if}
       {#if !preview.draft}
         <p class="note">Preview only: nothing has been changed.</p>
@@ -780,6 +843,19 @@
             </div>
           {/if}
         </section>
+      {/if}
+
+      {#if preview.draft && openFiles.length && !peeking}
+        <div class="open-files">
+          <HistoryOpenFiles
+            files={openFiles}
+            total={preview.changedFiles + preview.untrackedFiles}
+            target={takes}
+            subject={(hash) => (plan.dropped.includes(hash) ? null : short(texts.subject(hash)))}
+            disabled={!canEdit || writingNow}
+            onPut={putFile}
+          />
+        </div>
       {/if}
 
       {#if writing && writingNow}
