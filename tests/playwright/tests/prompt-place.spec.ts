@@ -40,9 +40,10 @@ test('after the console moved to another machine, slash commands start there, in
   const [there, home] = [await read('__there'), await read('__home')];
   expect(there).not.toBe(home);
 
-  const folder = `/tmp/bt-place-${Date.now().toString(36)}`;
-  await runCommand(page, `mkdir -p ${folder}`);
-  await runCommand(page, `cd ${folder}`);
+  // In the other machine's home, so that it exists on that machine only.
+  const folder = `bt-place-${Date.now().toString(36)}`;
+  await runCommand(page, `mkdir -p ~/${folder}`);
+  await runCommand(page, `cd ~/${folder}`);
   await expect(page.locator(`${active}.prompt-cwd`)).toHaveAttribute('title', new RegExp(`${folder}$`), { timeout: 20_000 });
 
   await textarea(page).fill('/x pwd');
