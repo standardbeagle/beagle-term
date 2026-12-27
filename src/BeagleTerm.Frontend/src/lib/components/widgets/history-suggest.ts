@@ -2,6 +2,7 @@
  * Clean-ups that the commit messages themselves ask for, by fixed rules: git's `fixup!`, `squash!` and `amend!`
  * titles, and a commit that says it reverts an earlier one. Only offered: each is an ordinary edit of the draft.
  */
+import { commitOf, pieceOf } from './history-split';
 import { drop, joinMessages, leads, short, stepOf, type Edit, type Plan, type Texts } from './history-edit';
 
 export interface Suggestion {
@@ -68,8 +69,10 @@ class Branch {
     if (!rest) return null;
     const older = this.older(hash);
     const named = /^[0-9a-f]{4,64}$/i.test(rest) ? older.filter((c) => c.hash.startsWith(rest.toLowerCase())) : [];
-    const target = older.find((c) => c.subject === rest) ?? (named.length === 1 ? named[0] : older.find((c) => c.subject.startsWith(rest)));
-    return target ? { kind, target: target.hash } : null;
+    const one = new Set(named.map((c) => commitOf(c.hash))).size === 1;
+    const target = older.find((c) => c.subject === rest) ?? (one ? named[0] : older.find((c) => c.subject.startsWith(rest)));
+    // Of a commit that is split, the last piece is the one that is still that commit.
+    return target ? { kind, target: older.filter((c) => commitOf(c.hash) === commitOf(target.hash)).at(-1)!.hash } : null;
   }
 
   /** The one earlier commit that it says it reverts, whole. Null when it names any other: that one's change would come back. */
@@ -98,7 +101,7 @@ function messageOf(step: readonly string[], branch: Branch): string | null {
     const ask = branch.ask(hash);
     if (message === null || !ask || ask.kind === 'fixup') continue;
     const body = bodyOf(branch.texts.message(hash));
-    if (body && (ask.kind === 'squash' || ask.target === step[0])) {
+    if (body && (ask.kind === 'squash' || commitOf(ask.target) === commitOf(step[0]))) {
       message = ask.kind === 'amend' && !joined ? body : joinMessages(message, body, true);
     }
     joined ||= ask.kind === 'squash';
@@ -140,7 +143,7 @@ function fold(plan: Plan, hash: string, branch: Branch): Suggestion | null {
     } else if (ask.kind === 'squash') {
       messages = { ...messages, [into]: ours ? messageOf(step, branch)! : joinMessages(now!, body, true) };
       how = 'the messages are joined';
-    } else if (ours && ask.target === into) {
+    } else if (ours && commitOf(ask.target) === commitOf(into)) {
       messages = { ...messages, [into]: messageOf(step, branch)! };
       how = step.slice(0, step.indexOf(hash)).some((h) => branch.ask(h)?.kind === 'squash') ? 'its message is added' : 'its message replaces the earlier one';
     } else {
@@ -162,7 +165,8 @@ function undo(plan: Plan, hash: string, branch: Branch): Suggestion | null {
   const target = branch.reverted(hash);
   // With something folded in, dropping would take that along.
   const alone = (h: string): boolean => plan.steps[stepOf(plan, h)]?.length === 1;
-  if (!target || !alone(hash) || !alone(target)) return null;
+  // The message speaks of the whole commit, not of a part of it.
+  if (!target || pieceOf(hash) || pieceOf(target) || !alone(hash) || !alone(target)) return null;
   // Reverted in turn: those two go together, and the first commit stays with its message.
   if (plan.steps.some((s) => branch.reverted(s[0]) === hash)) return null;
   const names = `“${short(branch.texts.subject(target))}” and “${short(branch.texts.subject(hash))}”`;

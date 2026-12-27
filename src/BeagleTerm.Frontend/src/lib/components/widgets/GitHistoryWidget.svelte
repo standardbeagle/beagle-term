@@ -21,11 +21,13 @@
   import HistoryPush from './HistoryPush.svelte';
   import { Pusher } from './history-push.svelte';
   import HistoryQuestion from './HistoryQuestion.svelte';
+  import HistorySplit from './HistorySplit.svelte';
+  import { commitOf, partText, pieceKey, splitOff, type ChangedFile } from './history-split';
   import { dateText } from '$lib/utils/formats.svelte';
   import { type Answer, answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
   import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import {
-    asItIs, barCells, baseName, count, extractHistory, fateText, fileStatus, findCommits, foldRuns, hasColumns, inPlace, isRun, layout,
+    asItIs, barCells, baseName, count, extractHistory, fateText, fileStatus, findCommits, foldRuns, hasColumns, inPieces, inPlace, isRun, layout,
     outcomeText, refusalText, requestedOnto, rowMiddle, textsOf, title, whoseAnswers, GAP, ROW, type HistoryRow, type ResultRow, type Run,
   } from './git-history';
 
@@ -67,17 +69,19 @@
   /** Whether to remember an answer that is not given yet, by question. */
   const ticked = new Map<string, boolean>();
 
-  const preview = $derived(extractHistory(data));
+  /** As the host sent it. */
+  const sent = $derived(extractHistory(data));
   /** Another base was asked for from outside, and what is on screen is still from before. */
   const pending = $derived(!!data.pending);
   const failed = $derived(data.pending === 'failed');
-  const draft = new DraftEditor(() => client, () => preview, () => void load(wanted), () => { run++; loading = false; });
+  const draft = new DraftEditor(() => client, () => sent, () => void load(wanted), () => { run++; loading = false; });
   const plan = $derived(draft.plan);
+  const preview = $derived(inPieces(sent, plan));
   const base = $derived(preview ? baseName(preview) : 'the new base');
   const result = $derived(preview && !preview.refusal && hasColumns(preview) ? layout(preview, plan) : null);
   /** What is on screen, with every commit, also the ones a line stands for. */
   const all = $derived(result && peeking && preview ? asItIs(preview) : result);
-  const columns = $derived(all && foldRuns(all, (h) => opened.has(h) || h === selected || h === anchor || h === writing));
+  const columns = $derived(all && foldRuns(all, (h) => opened.has(h) || h === selected || h === anchor || h === writing || h === splitting));
   /** What an action on the selected commit is about, oldest first. */
   const chosen = $derived.by(() => {
     if (selected === null) return [];
@@ -336,7 +340,8 @@
   /** The message being written. It stays open, whatever else is selected, until it is saved or left. */
   let writing = $state<string | null>(null);
   /** A message being written was started from the old one: saving it would undo a joined one. */
-  const writingNow = $derived(writing !== null && order.includes(writing));
+  let writingAs = $state('');
+  const writingNow = $derived(writing !== null && order.includes(writing) && pieceKey(plan, writing) === writingAs);
   /** Not cleared with `writing`: the text field reads it once more after its last input. */
   let written = $state('');
   let messageField = $state<HTMLTextAreaElement | null>(null);
@@ -345,8 +350,9 @@
   async function write(hash: string): Promise<void> {
     if (!canWrite(hash)) return;
     // One at a time: what is written already is not thrown away for another commit.
-    if (!writing || !order.includes(writing)) {
+    if (!writingNow) {
       writing = hash;
+      writingAs = pieceKey(plan, hash);
       written = texts.message(hash)!;
     }
     await tick();
@@ -360,7 +366,7 @@
   }
 
   function saveMessage(): void {
-    if (!writing || !canEdit || !written.trim()) return;
+    if (!writing || !writingNow || !canEdit || !written.trim()) return;
     const hash = writing;
     const original = preview?.rows.find((r) => r.hash === hash)?.message ?? '';
     const next = reword(plan, hash, written, original);
@@ -375,6 +381,43 @@
     else return;
     event.preventDefault();
     event.stopPropagation();
+  }
+
+  /** The commit being taken apart. It stays, whatever else is selected, until it is split or left. */
+  let splitting = $state<string | null>(null);
+  let splittingAs = $state('');
+  const canSplit = (hash: string): boolean =>
+    !!preview?.canSplit && !!preview.draft && order.includes(hash) && stepOf(plan, hash) >= 0;
+  const splittingNow = $derived(splitting !== null && canSplit(splitting) && pieceKey(plan, splitting) === splittingAs ? splitting : null);
+  let splitChosen = $state.raw<ReadonlySet<string>>(new Set());
+  let splitMessage = $state('');
+
+  async function startSplit(hash: string): Promise<void> {
+    if (!canEdit || writingNow || !canSplit(hash)) return;
+    // One at a time: what is chosen already is not thrown away for another commit.
+    if (!splittingNow || (splittingNow !== hash && !splitChosen.size && !splitMessage.trim())) {
+      selected = splitting = hash;
+      splittingAs = pieceKey(plan, hash);
+      anchor = null;
+      splitChosen = new Set();
+      splitMessage = '';
+    }
+    await tick();
+    root?.querySelector<HTMLElement>('.split')?.focus();
+  }
+
+  function stopSplit(): void {
+    const hash = splitting;
+    splitting = null;
+    if (hash) void focusRow(resultWith(hash) ? 'after' : 'before', resultWith(hash)?.hash ?? hash);
+  }
+
+  function split(files: ChangedFile[], changes: ReadonlySet<string>, message: string): void {
+    const made = splitting !== null && canEdit && splitOff(plan, splitting, files, changes, message);
+    if (!made) return;
+    const name = `Split ${quoted(splitting!)}`;
+    splitting = null;
+    make({ name, plan: made.plan }, made.made);
   }
 
   /** The commits to fold into another one, oldest first, while that other one is being chosen. */
@@ -489,6 +532,7 @@
     if (picking && plain && event.key === 'Enter') { foldTo(hash); return true; }
     if (!picking && plain && key === 'r' && !event.shiftKey) { void write(hash); return true; }
     if (!picking && plain && key === 'u' && !event.shiftKey) { void chooseFile(hash); return true; }
+    if (!picking && plain && key === 'x' && !event.shiftKey) { void startSplit(hash); return true; }
     if (!picking && plain && key === 'f' && event.shiftKey) {
       if (canEdit && leads(plan, hash)) pickTarget(hash);
       return true;
@@ -590,6 +634,7 @@
     <span class="subject">{row.subject}</span>
     <span class="meta">
       <code>{row.hash.slice(0, 7)}</code>
+      {#if partText(plan, row.hash)}<span>{partText(plan, row.hash)}</span>{/if}
       {#if fate}<span class="fate">{fate}</span>{/if}
       {#if row.onRemote}<span>pushed</span>{/if}
       {#each row.branches as name}<span class="chip">{name}</span>{/each}
@@ -614,6 +659,7 @@
     <span class="subject">{row.subject}</span>
     <span class="meta">
       {#if row.sources.length > 1}<span>{row.sources.length - 1} folded in</span>{/if}
+      {#if partText(plan, row.hash)}<span>{partText(plan, row.hash)}</span>{/if}
       {#if row.reworded}<span>new message</span>{/if}
       <span class="outcome">{outcomeText(row, base, whoseAnswers(preview))}</span>
     </span>
@@ -650,6 +696,12 @@
   >{text}</button>
 {/snippet}
 
+{#snippet splitButton(hash: string)}
+  {#if preview?.canSplit}
+    <button type="button" title="Split… (X)" disabled={!canEdit || writingNow || !canSplit(hash)} onclick={() => void startSplit(hash)}>Split…</button>
+  {/if}
+{/snippet}
+
 {#snippet changes(hash: string)}
   {@render action('up', 'Move up', 'Alt+K')}
   {@render action('down', 'Move down', 'Alt+J')}
@@ -658,6 +710,7 @@
   <button type="button" title="Fold into… (Shift+F)" disabled={!canEdit || plan.steps.length <= chosen.length} onclick={() => pickTarget(hash)}>Fold into…</button>
   {#if chosen.length === 1}
     <button type="button" title="Edit message (R)" disabled={!canWrite(hash)} onclick={() => void write(hash)}>Edit message</button>
+    {@render splitButton(hash)}
   {/if}
   {@render action('drop', 'Drop', 'D')}
 {/snippet}
@@ -740,13 +793,18 @@
       onLook={() => void look(preview.proposal!.id)}
       onBack={() => void load(wanted)}
       onSettle={(take) => void settle(take)}
-      onSelect={(hash) => { selected = hash; anchor = null; }}
+      onSelect={(hash) => { selected = order.find((h) => h === hash || commitOf(h) === hash) ?? hash; anchor = null; }}
     />
   {/if}
   {#if !preview}
     <div class="empty">{!connected ? 'Reconnect this panel to see the result.' : failed ? 'Could not work out the result.' : 'Working out the result…'}</div>
   {:else if preview.refusal}
-    <div class="problem" role="status">{refusalText(preview)}</div>
+    <div class="problem refused" role="status">
+      <span>{refusalText(preview)}</span>
+      {#if preview.refusal === 'cannot-split' && preview.draft && draft.at > 0}
+        <button type="button" disabled={!connected} onclick={() => draft.go(-1)}>Undo</button>
+      {/if}
+    </div>
   {:else}
     <h3>{title(preview, plan)}</h3>
     {#if hasColumns(preview)}
@@ -877,6 +935,24 @@
         </form>
       {/if}
 
+      {#if splittingNow}
+        {#key splittingNow}
+          <div hidden={peeking}>
+            <HistorySplit
+              {client}
+              {plan}
+              name={splittingNow}
+              subject={quoted(splittingNow)}
+              disabled={!canEdit || writingNow}
+              bind:chosen={splitChosen}
+              bind:message={splitMessage}
+              onSplit={split}
+              onClose={stopSplit}
+            />
+          </div>
+        {/key}
+      {/if}
+
       {#if picking}
         <div class="detail" role="status">
           <span>Fold {picking.length > 1 ? `these ${picking.length} commits` : quoted(picking[0])} into which commit? Click it, or go to it with J and K and press Enter. It keeps its own message.</span>
@@ -942,6 +1018,7 @@
                 {@render changes(selectedRow.hash)}
               {:else}
                 {@render action('back', plan.dropped.includes(selectedRow.hash) ? 'Put back' : 'Take out again', null)}
+                {#if !plan.dropped.includes(selectedRow.hash)}{@render splitButton(selectedRow.hash)}{/if}
               {/if}
             </div>
           {/if}

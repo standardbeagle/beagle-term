@@ -130,6 +130,8 @@ public static class GitCapabilityMethods
     public const string HistoryProposed = "git.history.proposed";
     /// <summary>Saves an edit to the draft the preview shows. Changes nothing in the repository.</summary>
     public const string HistoryEdit = "git.history.edit";
+    /// <summary>The changes of one commit, to choose from when it is split.</summary>
+    public const string HistoryChanges = "git.history.changes";
     /// <summary>Goes back or forward to a version of the draft.</summary>
     public const string HistoryGoTo = "git.history.goto";
     public const string HistoryApply = "git.history.apply";

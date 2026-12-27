@@ -8,29 +8,36 @@ namespace BeagleTerm.PowerShell.Git;
 /// <see cref="Answers"/> stay too: one whose texts do not come up now may fit again after the next edit.
 /// <see cref="Uncommitted"/> are changed files that go into one of the commits, last in its step. While that commit is
 /// dropped they stay out, and so uncommitted.
+/// <see cref="Splits"/> are commits taken apart. Everywhere else in the plan such a commit is named by its pieces.
 /// </summary>
 public sealed record HistoryPlan(
     IReadOnlyList<IReadOnlyList<string>> Steps, IReadOnlyList<string> Dropped, IReadOnlyList<HistoryMessage>? Messages = null,
-    IReadOnlyList<HistoryAnswer>? Answers = null, IReadOnlyList<HistoryUncommitted>? Uncommitted = null)
+    IReadOnlyList<HistoryAnswer>? Answers = null, IReadOnlyList<HistoryUncommitted>? Uncommitted = null,
+    IReadOnlyList<HistorySplit>? Splits = null)
 {
     /// <summary>Never null: a draft saved before messages could be edited has none.</summary>
     public IReadOnlyList<HistoryMessage> Messages { get; init; } = Messages ?? [];
     public IReadOnlyList<HistoryAnswer> Answers { get; init; } = Answers ?? [];
     public IReadOnlyList<HistoryUncommitted> Uncommitted { get; init; } = Uncommitted ?? [];
+    public IReadOnlyList<HistorySplit> Splits { get; init; } = Splits ?? [];
 
-    /// <summary>Every commit the plan names.</summary>
-    public IEnumerable<string> Commits => Steps.SelectMany(s => s).Concat(Dropped);
+    /// <summary>Every commit the plan names, itself or by a piece.</summary>
+    public IEnumerable<string> Commits => Steps.SelectMany(s => s).Concat(Dropped).Select(HistorySplit.CommitOf).Distinct(StringComparer.Ordinal);
 
     public static HistoryPlan Unedited(IReadOnlyList<string> range) => new([.. range.Select(h => (IReadOnlyList<string>)[h])], []);
 
     /// <summary>
-    /// The plan for the commits the branch has now (<paramref name="range"/>, oldest first). The branch can move after
+    /// The plan for the commits the branch has now (<paramref name="commits"/>, oldest first). The branch can move after
     /// the plan was made: a commit that left the range is taken out, and a commit the plan never saw is put in, after
     /// the commit it follows on the branch, or last when it is newer than all the plan knows. So no commit is ever
     /// left out that the user did not drop.
     /// </summary>
-    public HistoryPlan For(IReadOnlyList<string> range)
+    public HistoryPlan For(IReadOnlyList<string> commits)
     {
+        var onBranch = commits.ToHashSet(StringComparer.Ordinal);
+        HistorySplit[] splits = [.. Splits.Where(s => s.Pieces.Count > 0 && onBranch.Contains(s.Hash)).DistinctBy(s => s.Hash)];
+        var piecesOf = splits.ToDictionary(s => s.Hash, s => s.Names, StringComparer.Ordinal);
+        string[] range = [.. commits.SelectMany(h => piecesOf.GetValueOrDefault(h) ?? [h])];
         var inRange = range.ToHashSet(StringComparer.Ordinal);
         var placed = new HashSet<string>(StringComparer.Ordinal);
         var steps = new List<IReadOnlyList<string>>();
@@ -42,8 +49,8 @@ public sealed record HistoryPlan(
         string[] dropped = [.. Dropped.Where(h => inRange.Contains(h) && placed.Add(h))];
 
         var newestKnown = -1;
-        for (var i = 0; i < range.Count; i++) if (placed.Contains(range[i])) newestKnown = i;
-        for (var i = 0; i < range.Count; i++)
+        for (var i = 0; i < range.Length; i++) if (placed.Contains(range[i])) newestKnown = i;
+        for (var i = 0; i < range.Length; i++)
         {
             if (placed.Contains(range[i])) continue;
             var at = steps.Count;
@@ -56,12 +63,15 @@ public sealed record HistoryPlan(
             steps.Insert(at, [range[i]]);
             placed.Add(range[i]);
         }
+        // Splitting a commit, or putting it together again, must not lose the file that goes into it.
+        string Now(string name) => inRange.Contains(name) ? name
+            : HistorySplit.CommitOf(name) is var commit && piecesOf.TryGetValue(commit, out var pieces) ? pieces[^1] : commit;
         return new HistoryPlan(steps, dropped, [.. Messages.Where(m => inRange.Contains(m.Hash))], Answers,
-            [.. Uncommitted.Where(u => inRange.Contains(u.Into))]);
+            [.. Uncommitted.Select(u => u with { Into = Now(u.Into) }).Where(u => inRange.Contains(u.Into))], splits);
     }
 
     public bool ChangesNothing(IReadOnlyList<string> range) =>
-        Dropped.Count == 0 && !Messages.Any(m => range.Contains(m.Hash)) && !Uncommitted.Any(u => range.Contains(u.Into))
+        Dropped.Count == 0 && !Splits.Any(s => range.Contains(s.Hash)) && !Messages.Any(m => range.Contains(m.Hash)) && !Uncommitted.Any(u => range.Contains(u.Into))
         && Steps.Count == range.Count && Steps.Select((s, i) => s.Count == 1 && s[0] == range[i]).All(same => same);
 }
 
@@ -70,6 +80,30 @@ public sealed record HistoryMessage(string Hash, string Text);
 
 /// <summary>The changed file <see cref="Path"/>, from the top of the worktree, goes into the commit <see cref="Into"/>.</summary>
 public sealed record HistoryUncommitted(string Path, string Into);
+
+/// <summary>
+/// The commit <see cref="Hash"/> in pieces, first to last. <see cref="Pieces"/> says what goes into each but the last: that one
+/// has all the rest, so nothing of the commit can be left out by mistake.
+/// </summary>
+public sealed record HistorySplit(string Hash, IReadOnlyList<IReadOnlyList<HistoryChoice>> Pieces)
+{
+    /// <summary>What the plan calls the pieces.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<string> Names { get; } = [.. Enumerable.Range(1, Pieces.Count + 1).Select(n => $"{Hash}/{n}")];
+
+    /// <summary>The commit a name in a plan stands for: itself, or the one it is a piece of.</summary>
+    public static string CommitOf(string name) => name.IndexOf('/') is >= 0 and var end ? name[..end] : name;
+
+    /// <summary>Which piece of its commit a name stands for, from 1; 0 for a whole commit.</summary>
+    public static int PieceOf(string name) =>
+        name.IndexOf('/') is >= 0 and var end && int.TryParse(name.AsSpan(end + 1), out var piece) ? piece : 0;
+}
+
+/// <summary>
+/// Changes of one file in a commit, by their place in the commit's own diff (<see cref="HistoryChanges"/>), which never
+/// changes. Without <see cref="Parts"/> the whole file.
+/// </summary>
+public sealed record HistoryChoice(string Path, IReadOnlyList<int>? Parts = null);
 
 /// <summary>One state of the draft the user can go back to.</summary>
 public sealed record HistoryVersion(string Name, HistoryPlan Plan);
