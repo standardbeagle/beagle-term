@@ -156,8 +156,7 @@ Above the two columns, the bar says:
 - **Conflicts:** none, or how many there are. A commit that conflicts names its files. When the commits after it
   depend on how you resolve it, they say so instead of guessing, and the bar says "At least 1".
 - **Final files:** which files would differ from what you have committed now.
-- **Not committed:** how many changed or untracked files you have. The preview is about commits only: git
-  itself can still refuse to start a rebase because of these files.
+- **Not committed:** how many changed or untracked files you have. You can [put them into a commit](#put-a-changed-file-into-an-older-commit).
 - **Already pushed:** commits a remote already has, which would need a force push afterwards.
 
 ### Try out changes in the preview
@@ -173,6 +172,7 @@ after every change, still without touching the repository.
 | `S` | **Fold and join messages** | The same, with both messages. Lines such as `Signed-off-by:` go to the end, each once |
 | `Shift+F` | **Fold into…** | Then choose any other commit: click it, or go to it and press `Enter`. That one keeps its place and message |
 | `R` | **Edit message** | Write a new message. `Ctrl+Enter` saves it, `Escape` leaves it as it was |
+| `U` | **Put into this commit** | Go to the list of changed files, to [put one into this commit](#put-a-changed-file-into-an-older-commit) |
 | `D` | **Drop** | Leave the commit out. It stays on the left, crossed out, with **Put back** |
 | `Shift+J` / `Shift+K` | `Shift`+click | Select several commits next to each other on the right. The keys and buttons above, and dragging, then act on all of them |
 | `A` / `Shift+A` | **Put in the draft** / **Put all folds in the draft** | Go to the first suggested clean-up, or take every suggested fold |
@@ -238,6 +238,25 @@ branch, tag or commit to put your commits on that instead. The preview needs git
 host. It does not work for a branch with merge commits of its own, or with more than 200 commits.
 With git 2.49 or newer one git process does the whole branch; an older git on Windows can need several
 seconds for a long branch.
+
+### Put a changed file into an older commit
+
+You fixed something, and the fix belongs in a commit further down. Choose that commit. Under **Not committed**, press
+**Put into this commit** beside the file, or press `U` on the commit and then `Enter`. The preview shows the result, with a
+conflict if a later commit changed the same lines. **Leave uncommitted** takes the file out again.
+
+- The preview reads the file as it is on disk and changes nothing. If you save or stage it again before you apply, Apply does
+  nothing and shows the new result.
+- After **Apply** the file is no longer listed as changed, because your branch has that text now. A file is written only when
+  the new base has other changes in it.
+- **Go back** makes the change uncommitted again. What you had staged is then on disk, but no longer staged.
+- It takes whole files: changed, new, deleted, or made executable. A file that is staged in part, is in conflict, or is a
+  submodule cannot go in.
+- Other changed and staged files stay as they are.
+- On the way, your branch has one more commit for a moment, called "Not committed: …", so that your text is never only in one
+  place. If BeagleTerm or git is stopped just then, the preview says so and names the command that takes that commit off:
+  `git reset HEAD~1`. It changes no file. The restore point of such an Apply is that commit.
+- Only you can do this so far: a plan that an agent proposes has commits only.
 
 ### Apply it
 

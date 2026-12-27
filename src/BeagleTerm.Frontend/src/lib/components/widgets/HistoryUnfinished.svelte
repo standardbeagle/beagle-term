@@ -8,7 +8,14 @@
 </script>
 
 <div class="unfinished" role="status">
-  {#if unfinished.stack.length}
+  {#if unfinished.onTop}
+    <p><strong>BeagleTerm was stopped while changed files were on their way into a commit, or back.</strong></p>
+    <p>
+      Nothing is lost. {unfinished.branch} ends with a commit <code>{unfinished.onTop.slice(0, 10)}</code> that holds those files, and
+      they are on disk too. To make them uncommitted again, in a terminal: <code>git reset HEAD~1</code>. It changes no file; what
+      you had staged is then no longer staged. If git has files half changed, <code>git status</code> shows them.
+    </p>
+  {:else if unfinished.stack.length}
     <p><strong>git was stopped while it moved the branches of a stack.</strong></p>
     <p>
       {#if unfinished.branchMoved}

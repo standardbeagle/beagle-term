@@ -10,7 +10,10 @@ import type { Answer } from './history-answers';
  * the ones the user wrote, by commit: they stay while that commit is folded or dropped, and count again after.
  * `answers` stay too, also those that fit no question now.
  */
-export interface Plan { steps: string[][]; dropped: string[]; messages: Record<string, string>; answers?: Answer[] }
+export interface Plan { steps: string[][]; dropped: string[]; messages: Record<string, string>; answers?: Answer[]; uncommitted?: Uncommitted[] }
+
+/** A changed file that goes into the commit `into`. */
+export interface Uncommitted { path: string; into: string }
 
 /** An edit and what the Versions strip calls it. */
 export interface Edit { name: string; plan: Plan }
@@ -195,6 +198,17 @@ export function moveAllAfter(plan: Plan, hashes: readonly string[], below: strin
     after = hash;
   }
   return next === plan ? null : { name: `Moved ${counted(hashes, texts)}`, plan: next };
+}
+
+/** The changed file goes into this commit, or, without one, stays uncommitted. */
+export function putIn(plan: Plan, path: string, into: string | null, texts: Texts): Edit | null {
+  const now = plan.uncommitted ?? [];
+  if ((now.find((u) => u.path === path)?.into ?? null) === into || (into !== null && stepOf(plan, into) < 0)) return null;
+  const file = short(path.slice(path.lastIndexOf('/') + 1));
+  const rest = now.filter((u) => u.path !== path);
+  return into === null
+    ? { name: `Left ${file} uncommitted`, plan: { ...plan, uncommitted: rest } }
+    : { name: `Put ${file} into “${short(texts.subject(into))}”`, plan: { ...plan, uncommitted: [...rest, { path, into }] } };
 }
 
 /** The action a key means on a commit, by the key's place: Alt+J types another letter on a Mac. */
