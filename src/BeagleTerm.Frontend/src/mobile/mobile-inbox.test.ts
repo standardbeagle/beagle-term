@@ -49,6 +49,8 @@ type PostRow = Extract<Store['inbox']['needs'][number], { kind: 'post' }>;
 
 const ok = <T,>(value: T): RpcOutcome<T> => ({ ok: true, value });
 const NOW = Date.parse('2026-12-06T12:00:00Z');
+/** When {@link askPost} was posted. */
+const ASKED = new Date(NOW - 60_000).toISOString();
 
 const askPost = (over: Record<string, unknown> = {}) => ({
   id: 'n-ask',
@@ -769,7 +771,7 @@ describe('clearing the inbox from the phone', () => {
     expect(row.key).toBe('post:n-done');
 
     expect(await store.dismiss(row)).toBeNull();
-    expect(t.sent.find((s) => s.method === 'post:dismiss')?.payload).toEqual({ sessionManagerId: 'sm-1', ids: ['n-done'], closed: true });
+    expect(t.sent.find((s) => s.method === 'post:dismiss')?.payload).toEqual({ sessionManagerId: 'sm-1', ids: ['n-done'], versions: { 'n-done': ASKED }, closed: true });
     expect(store.inbox.done).toEqual([]);
     expect(store.rowStatus('post:n-done')).toBeUndefined();
 
@@ -870,8 +872,8 @@ describe('clearing the inbox from the phone', () => {
     expect(await store.clearAll(store.inbox.done)).toBeNull();
     const dismisses = t.sent.filter((s) => s.method === 'post:dismiss').map((s) => s.payload);
     expect(dismisses).toHaveLength(2);
-    expect(dismisses).toContainEqual({ sessionManagerId: 'sm-1', ids: ['l-1', 'l-2'], closed: true });
-    expect(dismisses).toContainEqual({ sessionManagerId: route, ids: ['r-1'], closed: true });
+    expect(dismisses).toContainEqual({ sessionManagerId: 'sm-1', ids: ['l-1', 'l-2'], versions: { 'l-1': ASKED, 'l-2': ASKED }, closed: true });
+    expect(dismisses).toContainEqual({ sessionManagerId: route, ids: ['r-1'], versions: { 'r-1': ASKED }, closed: true });
     expect(t.sent.filter((s) => s.method === 'process:settle-outcome').map((s) => s.payload)).toEqual([{ processId: 'p-done', sessionManagerId: 'sm-1', at: NOW - 10_000 }]);
     expect(store.inbox.done).toEqual([]);
     store.stop();
@@ -996,7 +998,7 @@ describe('swipe to clear, with Undo', () => {
     await vi.advanceTimersByTimeAsync(0);
     store.swipeClear(store.inbox.needs[0]);
     await vi.advanceTimersByTimeAsync(UNDO_MS + 10);
-    expect(t.sent.find((s) => s.method === 'post:read')?.payload).toEqual({ sessionManagerId: 'sm-1', ids: ['n-ask'], clear: true });
+    expect(t.sent.find((s) => s.method === 'post:read')?.payload).toEqual({ sessionManagerId: 'sm-1', ids: ['n-ask'], versions: { 'n-ask': ASKED }, clear: true });
     expect(store.pending).toEqual([]);
     expect(store.inbox.needs).toEqual([]);
     store.stop();
@@ -1078,7 +1080,8 @@ describe('swipe to clear, with Undo', () => {
     store.start();
     await settle();
     expect(await press(store)).toBeNull();
-    expect(t.sent.filter((s) => s.method === method)).toHaveLength(1);
+    // It names the one that was on the screen.
+    expect(t.sent.filter((s) => s.method === method).map((s) => s.payload.versions)).toEqual([{ 'n-ask': ASKED }]);
     expect(store.inbox.needs.map((r) => (r as PostRow).post.title)).toEqual(['And now?']);
     store.stop();
   });

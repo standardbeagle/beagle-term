@@ -22,7 +22,7 @@
  * The daemon owns every answer; nothing here is persisted. A reload (or a phone that slept) re-lists.
  */
 import { flushSync } from 'svelte';
-import { asks, asRead, errandsUp, parseOver, type Post, type PostAnswerInput } from '$lib/stores/post-model';
+import { asks, asRead, errandsUp, parseOver, versionsOf, type Post, type PostAnswerInput } from '$lib/stores/post-model';
 import { ACCEPTED_MS, acceptedWord } from '$lib/utils/post-answer';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
@@ -880,7 +880,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
    * row, with the refusal on it. Resolves to the first refusal in words, or null.
    */
   async function clear(rows: readonly InboxRow[]): Promise<string | null> {
-    // The host clears by id: a question asked anew while Undo was offered would go unseen with the one that was swiped away.
+    // One asked anew while Undo was offered is not the one that was swiped away. Asked anew after this, its host leaves it (`versionsOf`).
     const todo = rows.filter((r) => dismissible(r) && !rowStatus[r.key]?.busy && (r.kind !== 'post' || isStillShown(r.post)));
     if (!todo.length) return null;
     for (const r of todo) setRow(r.key, { busy: true, error: null });
@@ -917,6 +917,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         const outcome = await transport.request<{ ids?: unknown }>(method, {
           ...(sessionManagerId ? { sessionManagerId } : {}),
           ids,
+          ...versionsOf(group.map((r) => r.post)),
           ...(method === 'post:read' ? { clear: true } : {}),
           ...(closed ? { closed: true } : {})
         });
@@ -1420,7 +1421,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     },
     /** "Got it": a call to act the user has seen to. */
     markRead(p: Post): Promise<string | null> {
-      return act(p, 'post:read', { ids: [p.id], clear: true });
+      return act(p, 'post:read', { ids: [p.id], clear: true, ...versionsOf([p]) });
     },
     /** What only the user can do elsewhere, and stands above everything until it is done. */
     get errands(): Post[] {
@@ -1444,7 +1445,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     /** Puts away one that failed or ran out. */
     async errandDismiss(p: Post): Promise<string | null> {
       if (isOffline(p.hostKey)) return notSentAway(hostLabelOf(p.hostKey));
-      const outcome = await transport.request<{ ids?: unknown }>('post:dismiss', { ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}), ids: [p.id] });
+      const outcome = await transport.request<{ ids?: unknown }>('post:dismiss', { ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}), ids: [p.id], ...versionsOf([p]) });
       if (stoppedStore) return null;
       // Not taken: another was posted in its place, and waits.
       if (outcome.ok && Array.isArray(outcome.value.ids) && outcome.value.ids.includes(p.id)) dropDismissed([p]);
