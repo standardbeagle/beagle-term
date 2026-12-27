@@ -1246,6 +1246,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireLeftovers();
         WireAddons();
         WireServices();
+        WireHistoryTests();
         // Auto-continue (AutoContinue): the coordinator, its pinned note's action, and the spawn param.
         _autoContinueRegistration = _processHandler.WireAutoContinue(new AutoContinue(), _surfaceHandler);
         // Tags outlast a restart on the desktop row (docs/features/events.md): a change is mirrored
@@ -1351,6 +1352,16 @@ public sealed partial class SessionServer : IAsyncDisposable
     private static string ShownHostName() =>
         OperatingSystem.IsWindows() ? Posts.PostRpcHandler.HostName().ToLowerInvariant() : Posts.PostRpcHandler.HostName();
 
+    private HistoryTests.DaemonHistoryTestHost? _historyTestHost;
+
+    /// <summary>The tests of a rebase draft's commits run in this daemon's terminals.</summary>
+    private void WireHistoryTests()
+    {
+        _historyTestHost = new HistoryTests.DaemonHistoryTestHost(SpawnAsSelfAsync, AddonHostFor(HistoryTests.DaemonHistoryTestHost.Kind));
+        _capabilities.Git.Tests = new HistoryTests.HistoryTestRuns(
+            Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "history-tests"), _historyTestHost);
+    }
+
     /// <summary>
     /// Services (docs/features/services.md): the add-ons' supervisor again, over <c>services.kdl</c>. Started, isolated in a
     /// test daemon and stopped with the add-ons (<see cref="WireAddons"/>).
@@ -1398,9 +1409,23 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>Starts the add-ons and the services (<see cref="Addons.AddonSupervisor"/>). Called by Program for the real daemon only.</summary>
     internal void StartAddons()
     {
+        // Looked up now, so that none of this daemon's own is among them.
+        var leftTests = _historyTestHost!.Running();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                foreach (var process in leftTests) await _historyTestHost.StopAsync(process).ConfigureAwait(false);
+                _capabilities.Git.Tests!.ClearLeftovers();
+            }
+            catch (Exception ex) { ServerLog.Log($"history tests: what an earlier server left could not be removed ({ex.GetType().Name}: {ex.Message})"); }
+        });
         _addons?.Start();
         _services?.Start();
     }
+
+    /// <summary>The git requests as this daemon answers them, with its terminals behind the tests of a draft.</summary>
+    internal Capabilities.GitRpcHandler GitForTests => _capabilities.Git;
 
     /// <summary>The add-on supervisor, for tests that drive it on an isolated daemon.</summary>
     internal Addons.AddonSupervisor? AddonsForTests => _addons;

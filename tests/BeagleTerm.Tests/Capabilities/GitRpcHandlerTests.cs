@@ -18,7 +18,7 @@ public sealed class GitRpcHandlerTests
     {
         // 45 migrated legacy operations, the version probe, the 7 worktree/branch methods, the
         // task review inventory (changesSinceBase), and the rebase preview with its draft (history.*).
-        Assert.Equal(68, GitRpcHandler.AllMethods.Count);
+        Assert.Equal(71, GitRpcHandler.AllMethods.Count);
         Assert.Contains(GitCapabilityMethods.Dag, GitRpcHandler.AllMethods);
         Assert.Equal(GitRpcHandler.AllMethods.Count, GitRpcHandler.AllMethods.Distinct().Count());
         Assert.Contains(GitCapabilityMethods.Status, GitRpcHandler.AllMethods);
@@ -1455,6 +1455,56 @@ public sealed class GitRpcHandlerTests
     }
 
     [SkippableFact]
+    [Trait("Category", "Integration")]
+    public async Task HistoryTest_RunsInTerminalsOfTheDaemon_OnEachNewCommit_AndStops()
+    {
+        using var repo = new ScratchRepo("git-history-test");
+        var one = repo.Commit("One", ("one.txt", "1\n"));
+        var two = repo.Commit("Two", ("two.txt", "2\n"));
+        await using var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var handler = server.GitForTests;
+        await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, new GitHistoryEditRequest(repo.Path, 0, "Reorder", [[two], [one]], [], "feature"));
+        var look = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(repo.Path, "main"));
+        Assert.True(look.GetProperty("canTest").GetBoolean());
+        string[] trees = [.. look.GetProperty("newCommits").EnumerateArray().Select(c => c.GetProperty("tree").GetString()!)];
+        var test = new GitHistoryTestRequest(repo.Path, look.GetProperty("head").GetString()!, look.GetProperty("ontoHash").GetString()!,
+            look.GetProperty("draft").GetProperty("version").GetInt64(), "git grep -q 1", Onto: "main");
+        async Task<JsonElement> Until(string command, string phase)
+        {
+            var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+            while (true)
+            {
+                var now = await InvokeAsync(handler, GitCapabilityMethods.HistoryTestResults, new GitHistoryTestResultsRequest(repo.Path, command, trees, Branch: "feature"));
+                if (now.GetProperty("run") is var run && run.GetProperty("phase").GetString() == phase
+                    && (phase == "done" || run.TryGetProperty("processId", out _))) return now;
+                Assert.True(DateTime.UtcNow < deadline, now.ToString());
+                await Task.Delay(50);
+            }
+        }
+
+        Assert.True((await InvokeAsync(handler, GitCapabilityMethods.HistoryTest, test)).GetProperty("started").GetBoolean());
+        var done = await Until("git grep -q 1", "done");
+
+        Assert.False(done.GetProperty("run").TryGetProperty("problem", out var problem), problem.ToString());
+        Assert.Equal([(trees[0], "failed-verdict"), (trees[1], "passed")],
+            done.GetProperty("results").EnumerateArray().Select(r => (r.GetProperty("tree").GetString()!, r.GetProperty("outcome").GetString()!)));
+
+        // On another version of the draft than the one on screen, nothing runs.
+        await InvokeAsync(handler, GitCapabilityMethods.HistoryTest, test with { Version = 7, Command = "git --version" });
+        Assert.Equal("changed", (await Until("git --version", "done")).GetProperty("run").GetProperty("problem").GetString());
+
+        var longOne = OperatingSystem.IsWindows() ? "ping -n 600 127.0.0.1" : "sleep 600";
+        await InvokeAsync(handler, GitCapabilityMethods.HistoryTest, test with { Command = longOne });
+        var process = (await Until(longOne, "running")).GetProperty("run").GetProperty("processId").GetString()!;
+        Assert.Contains(server.ProcessHandlerForTests.LiveProcesses(), p => p.Id == process);
+        Assert.True((await InvokeAsync(handler, GitCapabilityMethods.HistoryTestStop, new GitHistoryTestStopRequest(repo.Path, "feature"))).GetProperty("stopped").GetBoolean());
+        var stopped = await Until(longOne, "done");
+        Assert.Equal("stopped", stopped.GetProperty("run").GetProperty("problem").GetString());
+        Assert.Empty(stopped.GetProperty("results").EnumerateArray());
+        Assert.DoesNotContain(server.ProcessHandlerForTests.LiveProcesses(), p => p.Id == process);
+    }
+
+    [SkippableFact]
     public async Task HistoryPush_IsOfferedWhileTheDraftHasNoEdits_AndPushesThat()
     {
         using var repo = new ScratchRepo("git-history-push");
@@ -1579,7 +1629,7 @@ public sealed class GitRpcHandlerTests
     public async Task EveryHistoryRequest_IsTheUsers_ExceptThoseThatLook()
     {
         string[] looks = [GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryRestorePoints, GitCapabilityMethods.HistoryTry, GitCapabilityMethods.HistoryPropose,
-            GitCapabilityMethods.HistoryRequestApply, GitCapabilityMethods.HistoryChanges];
+            GitCapabilityMethods.HistoryRequestApply, GitCapabilityMethods.HistoryChanges, GitCapabilityMethods.HistoryTestResults];
         var history = GitRpcHandler.ValidatedMethods.Where(m => m.StartsWith("git.history.", StringComparison.Ordinal)).ToArray();
         Assert.Equal(looks.Order(), history.Where(m => !GitCapabilityMethods.IsTheUsers(m)).Order());
 
@@ -1599,6 +1649,8 @@ public sealed class GitRpcHandlerTests
     [InlineData(GitCapabilityMethods.HistoryForget)]
     [InlineData(GitCapabilityMethods.HistorySettle)]
     [InlineData(GitCapabilityMethods.HistoryPush)]
+    [InlineData(GitCapabilityMethods.HistoryTest)]
+    [InlineData(GitCapabilityMethods.HistoryTestStop)]
     public async Task WhatIsTheUsers_IsRefusedToEveryoneButAWindow(string method)
     {
         var handler = new GitRpcHandler(new GitService((_, _, _, _) => throw new InvalidOperationException("git must not run")));

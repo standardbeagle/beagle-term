@@ -171,12 +171,16 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>The prefix of the tag of a terminal an outside supervisor runs a service in: shown, never taken back or ended.</summary>
     internal const string OutsideServiceTagPrefix = "service-outside:";
 
+    /// <summary>The prefix of the tag of a test that runs on a commit of a draft (<see cref="HistoryTests.HistoryTestRuns"/>).</summary>
+    internal const string HistoryTestTagPrefix = "history-test:";
+
     internal static bool IsAddonTag(string tag) => tag.StartsWith(AddonTagPrefix, StringComparison.Ordinal);
 
     internal static bool IsServiceTag(string tag) => tag.StartsWith(ServiceTagPrefix, StringComparison.Ordinal)
         || tag.StartsWith(OutsideServiceTagPrefix, StringComparison.Ordinal);
 
-    private static bool IsSupervisedTag(string tag) => IsAddonTag(tag) || IsServiceTag(tag);
+    private static bool IsSupervisedTag(string tag) => IsAddonTag(tag) || IsServiceTag(tag)
+        || tag.StartsWith(HistoryTestTagPrefix, StringComparison.Ordinal);
 
     /// <summary>
     /// The daemon itself keeps this process running: an add-on, or a service of its own. Not the terminal an outside supervisor
