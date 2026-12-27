@@ -28,6 +28,7 @@ vi.mock('$lib/stores/messages', () => ({
     return () => handlers.get(type)?.delete(handler);
   },
   onConnectionChange: () => () => {},
+  getConnectionStatus: () => 'connected',
   discardQueued: () => {}
 }));
 

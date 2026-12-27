@@ -105,11 +105,21 @@ into.
 - `Ctrl+Alt+1…9` retargets to machine N, keeping the shell. It matches on the typed character, so AltGr+7 typing
   `{` is never taken.
 
+### One place
+
+The machine and folder the entry shows are where everything started from it runs, typed commands and slash commands
+alike: `/claude` and `/acp` start as `claude` typed there would. The target captured at the keypress carries the machine
+(`ExecutionTarget.shell`), and `promptPlace` (`stores/prompt-place.ts`) is the one reader of it: the shell, its folder,
+and the process that owns a file opened there. Completion, command help, `/x`, `/tile`, `/task`, `/edit`, `/view`, `/db`,
+`/upload`, `/download`, `/sync`, `/ssh` and `/docker` all go through it. The tab's own session is not a second answer:
+after a `cd` to another host it is still on the first machine, in whatever folder it was left in. While the machine is
+not connected yet, a slash command says so and starts nothing anywhere.
+
 ### `@machine` for one command
 
 At the very start of the line, `@buildhost3 uname -a` runs one command on buildhost3; `@2 ls` names machine 2;
 `@"office build" make` takes a label with spaces. `@(`, `@{`, `@'` and `@"…"` not followed by a space are never read
-as a machine. While the token names a machine, the button is dashed and reads `buildhost3 · pwsh · once`, and the cwd is
+as a machine. A slash command takes it too: `@buildhost3 /claude`. While the token names a machine, the button is dashed and reads `buildhost3 · pwsh · once`, and the cwd is
 buildhost3's. An `@word` that names no machine reads `@word ?`, and Enter asks — `Run it as typed on …` or `Cancel` —
 before anything is sent. Applying a choice in the dialog, or `Ctrl+Alt+N`, while a token is typed removes the token
 and makes the choice sticky; the polite live region says so.

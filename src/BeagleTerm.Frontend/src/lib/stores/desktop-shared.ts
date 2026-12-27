@@ -421,6 +421,13 @@ export interface DesktopContext {
   setActiveDesktopId(id: string | null): void;
   getActiveDesktop(): Desktop | undefined;
 
+  /**
+   * The other machine a line typed in `proc` runs on now, and a machine shell as the process it is (console.svelte.ts).
+   * Handed in, not imported: the console store reads the connections, which read the desktops these stores make up.
+   */
+  shellAt(proc: DesktopProcess | undefined): { processId: string; hostKey: string; sessionManagerId?: string } | undefined;
+  shellRow(processId: string | null | undefined): Pick<DesktopProcess, 'id' | 'name' | 'sessionManagerId' | 'source'> | undefined;
+
   // Desktops that are detached rather than closed — see DetachedDesktop.
   getDetachedDesktops(): DetachedDesktop[];
   setDetachedDesktops(desktops: DetachedDesktop[]): void;

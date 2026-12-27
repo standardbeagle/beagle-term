@@ -104,6 +104,8 @@
   /** effectiveTarget = oneShot ?? consoleTarget: everything the entry shows reads this one. */
   const effectiveMachine = $derived(isCli ? oneShot ?? consoleStore.targetOf(cli) : undefined);
   const promptSmId = $derived(isCli ? consoleStore.sessionManagerOf(effectiveMachine, cli) : promptProcess?.sessionManagerId);
+  /** Where the command starts in the line: after an `@machine ` that names one. */
+  const oneShotLength = $derived(oneShot && oneShotToken.kind === 'token' ? oneShotToken.tokenLength : 0);
   // `@bu` completes from two characters (Tab takes it).
   const machineGhost = $derived(isCli && oneShotToken.kind === 'pending' ? completeMachine(oneShotToken.partial, cliMachines) : null);
   // ↑/↓ recall the effective target's shell: for another machine, the commands the CLI ran there.
@@ -360,6 +362,20 @@
     return target ? { ...target, submittedAt: Date.now() } : null;
   }
 
+  /** `@machine /claude`: the slash command itself, and the target on that machine. Null for any other line. */
+  function slashAt(line: string, target: ExecutionTarget): { command: string; target: ExecutionTarget } | null {
+    const token = parseOneShot(line);
+    if (token.kind !== 'token' || !token.rest.trimStart().startsWith('/')) return null;
+    const hit = matchMachine(token, consoleStore.machinesOf(cli));
+    return hit.kind === 'one' ? { command: token.rest, target: { ...target, shell: shellOn(hit.machine, cli) } } : null;
+  }
+
+  /** The machine's shell as a target names it; undefined for the console's own. */
+  function shellOn(machine: ConsoleMachine, cliRow: DesktopProcess | undefined): ExecutionTarget['shell'] {
+    if (machine.home) return undefined;
+    return { sessionManagerId: consoleStore.sessionManagerOf(machine, cliRow), hostKey: machine.hostKey, processId: machine.processId };
+  }
+
   /**
    * Handle command execution with /x interception.
    * If the command is a /x command and the handler is available, it will be
@@ -392,7 +408,8 @@
 
     // Check if there's an execute handler that wants to intercept this command
     if (executeHandler) {
-      const handled = await executeHandler(command, target);
+      const at = target && cli && target.processId === cli.id ? slashAt(command, target) : null;
+      const handled = await executeHandler(at?.command ?? command, at?.target ?? target);
       if (handled) {
         // Command was handled (e.g., /x command for PTY mode)
         return;
@@ -644,10 +661,10 @@
       const run = async (sessionManagerId: string | undefined) => {
         // Claimed before it runs, so a second window dispatching the same row runs it once.
         if (accepted ? !(await claimed(cliRow, accepted.acceptId, typed, target, unsent)) : unsent.withdrawn) return;
-        const onShell = machine.home ? undefined : sessionManagerId ? { sessionManagerId, hostKey: machine.hostKey } : undefined;
         const routed: ExecutionTarget = {
           ...target,
-          ...(onShell ? { shell: onShell } : {}),
+          // The machine this line was dispatched to, which an `@machine` or a jump makes another than the prompt's.
+          shell: machine.home ? undefined : { ...shellOn(machine, cliRow), sessionManagerId, hostKey: machine.hostKey },
           ...(accepted ? { consoleSeq: accepted.seq, acceptId: accepted.acceptId } : {})
         };
         desktopStore.executeOn(routed, command, shellBash, submittedAt, ptyRouteFor?.(command, routed), enhance ?? undefined);
@@ -781,10 +798,15 @@
     }
 
     inFlightHelp?.abort();
+    if (isCli && !promptSmId) {
+      if (commandHelp) commandHelp = null;
+      return;
+    }
+    const typedAt = oneShotLength;
     const request = new AbortController();
     inFlightHelp = request;
     const help = await fetchCommandHelp(
-      desktopStore.activeForegroundProcess?.sessionManagerId, input, cursor, request.signal);
+      promptSmId, input.slice(typedAt), Math.max(0, cursor - typedAt), request.signal);
     if (request.signal.aborted) return;
     inFlightHelp = null;
 
@@ -814,7 +836,7 @@
   function openForm() {
     const line = desktopStore.inputBuffer;
     if (!line.trim()) return;
-    commandForm.open({ line, sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId });
+    commandForm.open({ line, sessionManagerId: promptSmId });
   }
 
   function dismissCommandHelp() {
@@ -1063,18 +1085,24 @@
     // Supersede the previous request. Completions are keystroke-rate, so an outstanding one is
     // answering a question the user has already moved past.
     inFlightCompletion?.abort();
+    // A machine that is not connected yet knows nothing to offer, and another one's answer would be wrong.
+    if (isCli && !promptSmId) {
+      flushSync(() => clearCompletions());
+      return;
+    }
+    const typedAt = oneShotLength;
     const request = new AbortController();
     inFlightCompletion = request;
 
     const outcome = await tryRequest<CompletionsResultPayload>(
       'sm:completions',
       {
-        input,
-        cursorPosition: cursorPos,
-        // sm:* calls route through the bridge registry keyed by sessionManagerId.
+        input: input.slice(typedAt),
+        cursorPosition: Math.max(0, cursorPos - typedAt),
+        // The shell the line will run in, as the prompt shows it. sm:* calls route through the bridge registry keyed by sessionManagerId.
         // activeSessionId is the process .sessionId (a different id space on remote
         // channels) and would miss the registry → fall back to the local bridge.
-        sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId,
+        sessionManagerId: promptSmId,
         // In bash mode the daemon completes a path the bash way (escaped names, ~, a / on directories).
         bashMode: completeAsBash,
       },
@@ -1090,7 +1118,8 @@
       if (outcome.error.code !== 'aborted') flushSync(() => { clearCompletions(); completionsAnswered = true; });
       return;
     }
-    applyCompletions(outcome.value.result);
+    const found = outcome.value.result;
+    applyCompletions(found && typedAt ? { ...found, replacementIndex: found.replacementIndex + typedAt } : found);
     // A Tab that had to ask acts on the answer when it lands, as readline's does.
     // The list it opened is this Tab's own, so a first Tab never takes a row from it.
     if (fromTab && completeAsBash && completions.length > 0) flushSync(() => bashTab(false));

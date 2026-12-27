@@ -33,6 +33,7 @@
   import { successorForegroundProcessId } from '$lib/stores/desktop-shared';
   import ChatPaneSlot from './ChatPaneSlot.svelte';
   import type { ChatPaneControls } from './chat-pane-context';
+  import { consoleStore } from '$lib/stores/console.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { connectedShellHosts } from '$lib/stores/windows-shells';
   import { dockStore } from '$lib/stores/dock.svelte';
@@ -112,7 +113,8 @@
   // The editor answers a Program Edit round: its conflict choices then include ending the round.
   const editRoundBound = $derived(editRounds.answers(desktopId ?? null, editedFile(overlay)));
   const editorSessionId = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
-    ?.processes.find((p) => p.id === overlay.editorOwnerProcessId)?.sessionManagerId ?? null);
+    ?.processes.find((p) => p.id === overlay.editorOwnerProcessId)?.sessionManagerId
+    ?? consoleStore.shellRow(overlay.editorOwnerProcessId)?.sessionManagerId ?? null);
 
 
   // Doctor results by connectionKey — populated by workspace:doctor-result events

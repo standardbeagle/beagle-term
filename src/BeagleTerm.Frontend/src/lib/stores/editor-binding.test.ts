@@ -15,7 +15,7 @@ const { desktopStore, send } = vi.hoisted(() => ({
 vi.mock('./desktop.svelte', () => ({ desktopStore }));
 // discardQueued: a request() this file leaves pending times out after the file ends, and under
 // the vmThreads pool that timer fires inside whichever test file the worker runs next.
-vi.mock('./messages', () => ({ send, on: vi.fn(() => () => {}), onConnectionChange: vi.fn(() => () => {}), discardQueued: vi.fn() }));
+vi.mock('./messages', () => ({ send, on: vi.fn(() => () => {}), onConnectionChange: vi.fn(() => () => {}), discardQueued: vi.fn(), getConnectionStatus: () => 'connected' }));
 vi.mock('$lib/stores/session-manager.svelte', () => ({
   sessionManagerStore: { getSessionManager: vi.fn() }
 }));

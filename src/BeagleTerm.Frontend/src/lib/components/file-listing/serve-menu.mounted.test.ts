@@ -31,6 +31,7 @@ const desktop = vi.hoisted(() => ({
   activeDesktop: { id: 'd1', foregroundProcessId: 'tab-1' },
   activeForegroundProcess: null,
   captureExecutionTarget: () => null,
+  placeOfSession: () => null,
   createPtyProcess: vi.fn(() => 'tile-1'),
   setActiveDesktop: vi.fn(),
   foregroundProcess: vi.fn()
