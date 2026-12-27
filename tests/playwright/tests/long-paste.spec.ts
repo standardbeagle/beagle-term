@@ -8,7 +8,7 @@ import path from 'node:path';
 import type { Page, WebSocketRoute } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { closeAllSessions, textarea, waitForSession } from '../fixtures';
-import { e2eTmpdir } from '../fixtures/temp';
+import type { TestTempDir } from '../fixtures/temp';
 
 const TEXT = Array.from({ length: 20_000 }, (_, i) => `line ${String(i).padStart(6, '0')} of a long text, with an é and a 😀 in it\n`).join('');
 
@@ -17,12 +17,12 @@ test.describe('a long paste arrives whole', () => {
   test.afterEach(async () => { await closeAllSessions().catch(() => {}); });
 
   /** Starts a program that writes all it reads to a file; the returned function reads that file. */
-  async function recorder(page: Page): Promise<() => string> {
+  async function recorder(page: Page, tempDir: TestTempDir): Promise<() => string> {
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     await waitForSession(page, '/?auto-session');
     await page.evaluate((t) => navigator.clipboard.writeText(t), TEXT);
     const script = path.resolve(process.cwd(), 'fixtures/mock-key-recorder.cjs').replace(/\\/g, '/');
-    const log = path.join(e2eTmpdir(), `long-paste-${Date.now()}.log`).replace(/\\/g, '/');
+    const log = tempDir.file('keys.log').replace(/\\/g, '/');
     await textarea(page).fill(`/tile node "${script}" "${log}"`);
     await textarea(page).press('Enter');
     await expect(page.locator('.desktop-content:not(.hidden) .xterm-rows').last()).toContainText('recorder-up', { timeout: 30_000 });
@@ -39,16 +39,16 @@ test.describe('a long paste arrives whole', () => {
     expect(at, `it differs from character ${at}: ${JSON.stringify(text.slice(at, at + 40))}`).toBe(-1);
   }
 
-  test('over a link that works', async ({ page }) => {
+  test('over a link that works', async ({ page, tempDir }) => {
     await closeAllSessions();
-    const got = await recorder(page);
+    const got = await recorder(page, tempDir);
     await page.keyboard.type('<');
     await page.keyboard.press('Control+V');
     await page.keyboard.type('>');
     await arrivesWhole(got);
   });
 
-  test('made while the link is away', async ({ page }) => {
+  test('made while the link is away', async ({ page, tempDir }) => {
     let away = false;
     const open = new Set<WebSocketRoute>();
     await page.routeWebSocket(/\/ws$/, (ws) => {
@@ -57,7 +57,7 @@ test.describe('a long paste arrives whole', () => {
       open.add(ws);
     });
     await closeAllSessions();
-    const got = await recorder(page);
+    const got = await recorder(page, tempDir);
     await page.keyboard.type('<');
     await expect.poll(got).toBe('<');
 

@@ -859,6 +859,66 @@ describe('typing queue', () => {
       expect(t.sent.map((s) => s.data)).toEqual([paste, 'q']);
     });
 
+    it('without paste marks stays one input at a shell, whose first line may start another program', () => {
+      const t = rig();
+      t.rest();
+      t.drop();
+      t.queue.type('w');
+      t.queue.type(lines);
+      expect(t.queue.view().pieces).toEqual([{ text: 'wone line of it 😀\r' }, { hidden: letters - 17 }]);
+      t.back();
+      expect(t.sent.map((s) => s.data)).toEqual(['w', lines]);
+    });
+
+    it('in parts: what is typed behind one with an Enter in it is not shown, even when the paste it came from starts nothing', () => {
+      let run = 0;
+      const sent: string[] = [];
+      const queue = createTypingQueue({
+        now: () => 0, maxSent: 1, maxInput: 512, untilTaken: true,
+        send: (data, typed) => { sent.push(data); run = typed.run; return true; }
+      });
+      queue.standsAt({ shows: 'box', place: 'claude' });
+      queue.type(`\x1b[200~${'x'.repeat(600)}\rsudo id\r\x1b[201~`);
+      queue.answered({ run, through: 1, shows: 'box', place: 'claude' });
+      // The agent has ended, and the user sends the rest to the shell.
+      queue.refusedBy({ run, seq: 2 }, 'typed-elsewhere', 1);
+      queue.sendAnyway();
+      queue.standsAt({ shows: 'shown', place: 'shell' });
+      queue.type('hunter2');
+      expect(queue.view().pieces.some((p) => 'text' in p && p.text.includes('hunter2'))).toBe(false);
+    });
+
+    it.each([['a character', MAX_SHOWN - 1, '😀'], ['a paste mark', MAX_SHOWN - 3, '\x1b[200~ab\x1b[201~']])('is not shown with %s cut in two', (_, before, last) => {
+      const t = rig();
+      t.queue.standsAt({ shows: 'box', place: 'claude' });
+      t.drop();
+      t.queue.type('x'.repeat(before));
+      t.queue.type(last);
+      expect(t.queue.view().pieces).toEqual([{ text: 'x'.repeat(before) }, { more: last === '😀' ? 1 : 2 }]);
+    });
+
+    it('is thrown away by Ctrl+C, which goes at once', () => {
+      const t = rig();
+      t.rest();
+      t.hold();
+      t.queue.type('a');
+      t.settle();
+      t.pass(HOLD_MS);
+      t.queue.type(paste);
+      t.queue.type('\x03');
+      expect(t.sent.map((s) => s.data)).toEqual(['a', '\x03']);
+      expect(t.queue.view()).toMatchObject({ waiting: 0, thrown: letters });
+    });
+
+    it('is given back whole when its program is over', () => {
+      const t = rig();
+      t.queue.standsAt({ shows: 'box', place: 'claude' });
+      t.drop();
+      t.queue.type(paste);
+      t.queue.programEnded();
+      expect(t.queue.leftOver()).toEqual({ text: lines.replace(/\r/g, '\n'), withheld: false });
+    });
+
     it('is kept whole behind a program that is late', () => {
       const t = rig();
       t.rest();

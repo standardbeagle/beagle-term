@@ -7,12 +7,16 @@
   import { unreadTyping } from '$lib/stores/unread-typing.svelte';
   import { copyText } from '$lib/utils/terminal-copy';
 
+  /** Characters of it on the page. It may be a long paste. */
+  const SHOWN = 1_000;
+
   interface Props { executionId: string }
   let { executionId }: Props = $props();
 
   const line = $derived(unreadTyping.lineOf(executionId));
   /** One line on screen, however many were typed; the buttons take the text as it was. */
-  const shown = $derived(line?.text.replace(/\n/g, ' ⏎ ') ?? '');
+  const begins = $derived(line && line.text.length > SHOWN ? `${line.text.slice(0, SHOWN)}…` : (line?.text ?? ''));
+  const shown = $derived(begins.replace(/\n/g, ' ⏎ '));
   let copied = $state<'yes' | 'no' | null>(null);
 
   async function copy(): Promise<void> {
@@ -23,7 +27,7 @@
 
 {#if line}
   <div class="unread-typing" data-testid="unread-typing" data-withheld={line.withheld || undefined}>
-    <span class="label" role="status" aria-live="polite" title={line.text || undefined}>
+    <span class="label" role="status" aria-live="polite" title={begins || undefined}>
       {#if line.text}Not read by {line.program}: <span class="typed" data-testid="unread-typing-text">{shown}</span>{/if}
       {#if line.withheld}<span class="hidden-part" data-testid="unread-typing-withheld">Some typing was not read</span>{/if}
     </span>

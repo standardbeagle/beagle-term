@@ -67,6 +67,8 @@ const PASTE_BEGUN = /\x1b\[200~([\s\S]*?)(?:\x1b\[201~|$)/g;
 const PASTE_MARKS = /\x1b\[20[01]~/g;
 /** One key that is more than one character: an arrow, Alt+letter, F5. */
 const LONG_KEY = /\x1b(?:\[[\d;?<>]*[ -/]*[@-~]|O.|[\s\S])/g;
+/** Backspace, and what is written as two characters (^C). */
+const EDITS = /[\x00-\x09\x0b-\x1f\x7f]/;
 /** Keys that are neither text nor an Enter or a Backspace. */
 const NO_TEXT = /[\x00-\x07\x09\x0b\x0c\x0e-\x1f]/;
 /** A paste, one key, or one character: what acts as one. */
@@ -148,9 +150,9 @@ let runs = 0;
 /**
  * `open`: its letters may show, as they were typed at a proven place, in an agent's `box` or at the shell. `secret`: its program may
  * have been the one that hides what is typed. `asked`: the user has asked to see it. `away`: typed while the link was away.
- * `keys` and `acts` are read off `data` once ({@link pieceOf}): it may be a paste of many megabytes, and the view is made ten times a second.
+ * `input`: the pieces of one input have the same, and leave together. `keys` and `acts` are read off `data` once ({@link pieceOf}): it may be a paste of many megabytes, and the view is made ten times a second.
  */
-interface Piece { readonly data: string; readonly keys: number; readonly acts: boolean; open: boolean; box: boolean; secret: boolean; asked: boolean; away: boolean; at: number }
+interface Piece { readonly data: string; readonly keys: number; readonly acts: boolean; open: boolean; box: boolean; secret: boolean; asked: boolean; away: boolean; at: number; input: number }
 /** `guard`: the only place it may be typed into. `early`: it came before the one in front of it, and goes again once that one is there. */
 interface Sent { seq: number; pieces: Piece[]; sentAt: number; place: string | null; guard: string | null; again: boolean; early: boolean; overtook: number; undone?: boolean }
 
@@ -200,6 +202,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   let asItWas: Piece[] = [];
   let changing = 0;
   let waiting: Piece[] = [];
+  let inputs = 0;
   let thrown: Piece[] = [];
   let discards = 0;
   let why: AskWhy | null = null;
@@ -258,7 +261,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
 
   /** One input, in two where a key in it acts: what stands behind that is typed at nobody knows what. */
   function piecesOf(data: string, open: boolean, box: boolean, typedAt: number): Piece[] {
-    const as = { open, box, secret: shows === 'hidden', asked: false, away: !linkUp, at: typedAt };
+    const as = { open, box, secret: shows === 'hidden', asked: false, away: !linkUp, at: typedAt, input: ++inputs };
     const first = open ? throughAct(data, box) : data.length;
     return first === data.length ? [pieceOf(data, as)] : [pieceOf(data.slice(0, first), as), pieceOf(data.slice(first), { ...as, open: false })];
   }
@@ -520,7 +523,6 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   function sendAnyway(): void {
     why = null;
     mayBeTyped = false;
-    refused = 0;
     wasAway = false;
     meantFor = null;
     pump();
@@ -536,7 +538,6 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     setWaiting([]);
     why = null;
     mayBeTyped = false;
-    refused = 0;
     // What was thrown away did not arrive, so nothing says "All sent" of it.
     if (!pending().length) [late, lingerUntil] = [false, 0];
   }
@@ -687,7 +688,7 @@ function written(all: Piece[], may: (p: Piece) => boolean): TypedPiece[] {
       continue;
     }
     // Once some are left out, all that follow are: letters behind a gap would read as one text with those before it.
-    const text = room ? p.data.slice(0, endOfPart(p.data, 0, room)) : '';
+    const text = p.data.slice(0, endOfPart(p.data, 0, room));
     room = text.length < p.data.length ? 0 : room - text.length;
     if (text) {
       if (last && 'text' in last) last.text += text;
@@ -709,46 +710,64 @@ function fold(keys: string, enter: string): { text: string; erased: number } {
   let erased = 0;
   const out: string[] = [];
   // A line end inside a paste is a new line, not an Enter.
-  const plain = keys.replace(PASTE_BEGUN, (_, text: string) => text.replace(/\r\n?/g, '\n')).replace(PASTE_MARKS, '').replace(BOX_LINES, '\n').replace(LONG_KEY, '\x1b');
+  const plain = keys.replace(PASTE_BEGUN, (_, text: string) => text.replace(/\r\n?/g, '\n')).replace(PASTE_MARKS, '').replace(BOX_LINES, '\n').replace(LONG_KEY, '\x1b').replace(/\r/g, enter);
+  if (!EDITS.test(plain)) return { text: plain, erased };
   for (const c of plain) {
     if (c === '\x7f' || c === '\b') {
       if (out.length) out.pop();
       else erased++;
-    } else out.push(c === '\r' ? enter : c < ' ' && c !== '\n' ? `^${String.fromCharCode(0x40 + c.charCodeAt(0))}` : c);
+    } else out.push(c < ' ' && c !== '\n' ? `^${String.fromCharCode(0x40 + c.charCodeAt(0))}` : c);
   }
   return { text: out.join(''), erased };
 }
 
-/** One input from the front, of `most` characters at the most, and the rest. */
+/**
+ * What goes next, of `most` characters at the most, and the rest. The pieces of one input stay together if they fit: what stands
+ * behind its first line would otherwise come after the program that line starts.
+ */
 function cut(pieces: Piece[], most: number): [Piece[], Piece[]] {
-  const all = pieces[0].data.length > most ? [...partsOf(pieces[0], most), ...pieces.slice(1)] : pieces;
-  let length = all[0].data.length;
-  let n = 1;
-  while (n < all.length && (length += all[n].data.length) <= Math.min(CHUNK, most)) n++;
-  return [all.slice(0, n), all.slice(n)];
+  const endOf = (from: number) => {
+    let end = from + 1;
+    while (end < pieces.length && pieces[end].input === pieces[from].input) end++;
+    return end;
+  };
+  let n = endOf(0);
+  let length = lengthOf(pieces.slice(0, n));
+  if (length > most) {
+    if (pieces[0].data.length > most) pieces = [...partsOf(pieces[0], most), ...pieces.slice(1)];
+    [n, length] = [1, pieces[0].data.length];
+    while (length + pieces[n].data.length <= most) length += pieces[n++].data.length;
+    return [pieces.slice(0, n), pieces.slice(n)];
+  }
+  while (n < pieces.length) {
+    const end = endOf(n);
+    length += lengthOf(pieces.slice(n, end));
+    if (length > Math.min(CHUNK, most)) break;
+    n = end;
+  }
+  return [pieces.slice(0, n), pieces.slice(n)];
 }
 
-/** All parts at once, so that a long text is walked once and not again for each part that leaves. */
+/** All parts at once, so that a long text is read once and not again for each part that leaves. */
 function partsOf(p: Piece, most: number): Piece[] {
   const parts: Piece[] = [];
   for (let from = 0; from < p.data.length;) {
-    const end = endOfPart(p.data, from, most);
-    const part = pieceOf(p.data.slice(from, end), p);
-    // The end of a paste may be in another part. Where the whole starts nothing, no part of it does.
-    parts.push({ ...part, acts: p.acts && part.acts });
+    const at = endOfPart(p.data, from, most);
+    const end = at > from ? at : from + most;
+    parts.push(pieceOf(p.data.slice(from, end), p));
     from = end;
   }
   return parts;
 }
 
-/** Where a part that begins at `from` ends: never between the halves of one character, nor inside a key or the mark of a paste. */
+/** Where a part that begins at `from` ends: never between the halves of one character, nor inside a key or the mark of a paste. `from`: not even one fits. */
 function endOfPart(data: string, from: number, most: number): number {
   const end = from + most;
   if (end >= data.length) return data.length;
-  const key = data.slice(Math.max(from, end - LONGEST_KEY), end).lastIndexOf('\x1b');
-  const at = key < 0 ? end : Math.max(from, end - LONGEST_KEY) + key;
-  if (at > from && at < end) return at;
-  return end - 1 > from && isPair(data, end) ? end - 1 : end;
+  const near = Math.max(from, end - LONGEST_KEY);
+  const key = data.slice(near, end).lastIndexOf('\x1b');
+  if (key >= 0) return near + key;
+  return end > from && isPair(data, end) ? end - 1 : end;
 }
 
 export type TypingQueue = ReturnType<typeof createTypingQueue>;
