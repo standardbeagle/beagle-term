@@ -209,8 +209,8 @@ public sealed class ServiceSupervisorTests : IDisposable
         _time.Advance(AddonRules.DrainRetry);
         await s.ReconcileAsync(); // taken back
         await s.ReconcileAsync();
-        _host.Exit(id, 1, null);
-        await PassAsync(s, () => s.PendingExitsForTests == 0 && _host.AllTagged().Count == 0);
+        // The clock may move only once the exit is counted: the wait begins there.
+        Assert.Equal(AddonStates.Backoff, (await EndsAsync(s, 1)).State);
         _time.Advance(AddonRules.Backoff(1));
         await PassAsync(s, () => _host.Spawns.Count == 1);
         Assert.Equal(["--resume", "42"], _host.Spawns[0].Args);
