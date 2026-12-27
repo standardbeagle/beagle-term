@@ -25,6 +25,10 @@
   import AgentCarousel from './surfaces/AgentCarousel.svelte';
   import PostMarker from './posts/PostMarker.svelte';
   import { composerSendAction } from '$lib/stores/chat-queue';
+  import ChatAttachmentList from './ai/ChatAttachmentList.svelte';
+  import { messageWithFiles } from '$lib/stores/chat-attachments.svelte';
+  import { claimDrop, droppedFiles } from '$lib/utils/host-file-transfer';
+  import { filesBesideText, pastedFiles } from '$lib/utils/terminal-image-paste';
   import TurnFold from './ai/TurnFold.svelte';
   import { layoutTranscript, type FoldRowDetail } from '$lib/stores/chat-turn-fold';
   import ChatPlaceChip from './ChatPlaceChip.svelte';
@@ -112,6 +116,8 @@
      * an interview round, a plan to approve — is drawn above the transcript, as above a terminal.
      */
     surfaceOwner?: string | null;
+    /** The session manager the agent runs under: attached files go to its host. */
+    sessionManagerId?: string;
     /** Extra content in header-left (model selector). */
     headerExtra?: Snippet;
     /** Extra content in header-right before background/close buttons (abort button). */
@@ -164,7 +170,7 @@
   }
 
   let {
-    session, surfaceOwner = null, provider, onSetup, onSendMessage, onAbortRequest, onStopSettled,
+    session, surfaceOwner = null, sessionManagerId, provider, onSetup, onSendMessage, onAbortRequest, onStopSettled,
     inputEnabledDuringProcessing = false, onQueueMessage, onNewThread, queuedCount = 0, processingPlaceholder,
     desktopId,
     onClose, onEnd, onBackground, onInsertCommand,
@@ -479,16 +485,69 @@
     if (session.isProcessing || !session.isConnected) return;
     const draft = session.inputValue;
     session.inputValue = '/compact';
-    void sendMessage();
+    void sendMessage(false, false, false);
     // The button borrowed the composer: what was being typed there is still the user's.
     session.inputValue = draft;
   }
 
-  /** @param modifier Ctrl/Cmd held: Interrupt & send, for a provider with a queue. @param newThread Alt held: its own thread. */
-  async function sendMessage(modifier = false, newThread = false) {
-    const content = session.inputValue.trim();
-    if (content && runLocalCommand(content)) return;
-    if (!content || !session.sessionId) return;
+  // --- Attached files (chat-attachments.svelte.ts) ---------------------------------------------
+  const attachments = $derived(session.attachments);
+  $effect.pre(() => { session.attachments.sessionManagerId = sessionManagerId ?? null; });
+  let filePicker: HTMLInputElement;
+  /** Files are being dragged over this chat. */
+  let dropping = $state(false);
+
+  function attach(files: readonly File[], folders = 0) {
+    if (!files.length && !folders) return;
+    if (!session.isConnected) {
+      attachments.note = 'Files can be attached only while the chat is connected.';
+      return;
+    }
+    attachments.add(files, folders);
+  }
+
+  function onPasteFiles(event: ClipboardEvent) {
+    const files = pastedFiles(event.clipboardData);
+    if (files.length) {
+      event.preventDefault();
+      attach(files);
+    } else if (event.target === inputRef) {
+      attachments.offer(filesBesideText(event.clipboardData));
+    }
+  }
+
+  function onDragFiles(event: DragEvent) {
+    if (!event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    dropping = true;
+  }
+
+  function onDropFiles(event: DragEvent) {
+    dropping = false;
+    if (!event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    claimDrop(event);
+    const { files, folders } = droppedFiles(event.dataTransfer);
+    attach(files, folders);
+  }
+
+  /**
+   * @param modifier Ctrl/Cmd held: Interrupt & send, for a provider with a queue.
+   * @param newThread Alt held: its own thread.
+   * @param withFiles False for a command the shell sends itself: the attached files are the user's next message's.
+   */
+  async function sendMessage(modifier = false, newThread = false, withFiles = true) {
+    const typed = session.inputValue.trim();
+    if (typed && runLocalCommand(typed)) return;
+    const hasFiles = withFiles && attachments.items.length > 0;
+    if ((!typed && !hasFiles) || !session.sessionId) return;
+    if (session.isProcessing && !openDuringTurn) return;
+    if (hasFiles && attachments.blocked) {
+      attachments.note = attachments.blocked;
+      return;
+    }
+    const content = hasFiles ? messageWithFiles(typed, attachments.take() ?? []) : typed;
     if (onQueueMessage) {
       const action = composerSendAction(session.isProcessing, modifier, newThread && onNewThread != null);
       if (action === 'thread') {
@@ -713,7 +772,7 @@
   );
 
   const sendDisabled = $derived(
-    !session.inputValue.trim() || inputDisabled
+    (!session.inputValue.trim() && !attachments.items.length) || inputDisabled || attachments.blocked !== null
   );
 
   // --- slash command autocomplete -------------------------------------------------------------
@@ -773,6 +832,11 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div class="ai-chat" data-low-power={chatRefresh.current.lowPower || undefined} style="--provider-accent: var(--{provider.accentColor})" bind:this={rootRef} tabindex="-1" role="group" aria-label="{provider.title} chat"
   onkeydown={handleChatKeydown}
+  onpaste={onPasteFiles}
+  ondragenter={onDragFiles}
+  ondragover={onDragFiles}
+  ondragleave={(e) => { if (!(e.relatedTarget instanceof Node && rootRef?.contains(e.relatedTarget))) dropping = false; }}
+  ondrop={onDropFiles}
   onfocusin={() => (userInChat = true)}
   onfocusout={(e) => { if (!(e.relatedTarget instanceof Node && rootRef?.contains(e.relatedTarget))) userInChat = false; }}
   data-asking={highlightsQuestion(panelState, userInChat) ? '' : undefined}>
@@ -1023,7 +1087,23 @@
   {#if ctrlCArmed}
     <div class="ctrl-c-hint" data-testid="chat-ctrl-c-hint" role="status">Press Ctrl+C again to exit (ends the agent)</div>
   {/if}
+  <ChatAttachmentList {attachments} />
   <div class="input-area">
+    <input bind:this={filePicker} type="file" multiple hidden data-testid="chat-attach-input"
+      onchange={() => { attach([...(filePicker.files ?? [])]); filePicker.value = ''; inputRef?.focus(); }} />
+    <button
+      type="button"
+      class="attach-btn"
+      data-testid="chat-attach"
+      aria-label="Attach files"
+      title="Attach files (or paste or drop them here)"
+      disabled={!session.isConnected}
+      onclick={() => filePicker.click()}
+    >
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 11.5l-8.8 8.8a5.6 5.6 0 0 1-8-8l9-9a3.8 3.8 0 0 1 5.4 5.4l-9 9a1.9 1.9 0 0 1-2.7-2.7l8.2-8.2" />
+      </svg>
+    </button>
     <textarea
       bind:this={inputRef}
       bind:value={session.inputValue}
@@ -1042,7 +1122,7 @@
       aria-label={session.isProcessing && onQueueMessage ? 'Queue the message' : 'Send the message'}
       onclick={() => sendMessage()}
       disabled={sendDisabled}
-      title={(session.isProcessing && onQueueMessage ? 'Queue (Enter) · Interrupt and send (Ctrl+Enter)' : 'Send (Enter)')
+      title={attachments.blocked ?? (session.isProcessing && onQueueMessage ? 'Queue (Enter) · Interrupt and send (Ctrl+Enter)' : 'Send (Enter)')
         + (onNewThread ? ' · New thread (Alt+Enter)' : '')}
     >
       {#if session.isProcessing && !openDuringTurn}
@@ -1052,6 +1132,10 @@
       {/if}
     </button>
   </div>
+
+  {#if dropping}
+    <div class="drop-files" data-testid="chat-drop">Drop to attach to your message</div>
+  {/if}
 
   {#if overlays}
     {@render overlays()}
@@ -1723,6 +1807,51 @@
 
   .input-area textarea::placeholder {
     color: var(--fg-muted);
+  }
+
+  .attach-btn {
+    width: 40px;
+    height: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    align-self: flex-end;
+    background: transparent;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    color: var(--fg-secondary);
+    cursor: pointer;
+  }
+
+  .attach-btn:hover:not(:disabled) {
+    color: var(--fg-primary);
+    border-color: var(--provider-accent);
+  }
+
+  .attach-btn:focus-visible {
+    outline: 2px solid var(--focus-ring, var(--provider-accent));
+    outline-offset: 1px;
+  }
+
+  .attach-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  /* Over the whole chat, and never in the way of the drag it announces. */
+  .drop-files {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+    background: color-mix(in srgb, var(--bg-primary) 80%, transparent);
+    border: 2px dashed var(--provider-accent);
+    border-radius: 8px;
+    color: var(--fg-primary);
+    font-weight: 600;
   }
 
   .send-btn {

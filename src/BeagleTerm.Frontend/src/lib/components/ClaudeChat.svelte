@@ -2010,6 +2010,7 @@
   provider={providerConfig}
   onSetup={setup}
   onSendMessage={handleSendMessage}
+  {sessionManagerId}
   onQueueMessage={queueState.queueSupported && !ended ? handleQueueMessage : undefined}
   onNewThread={canThread ? handleNewThread : undefined}
   queuedCount={waitingCount(queueState.queue)}
