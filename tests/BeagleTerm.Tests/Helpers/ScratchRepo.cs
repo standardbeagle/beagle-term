@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using BeagleTerm.PowerShell.Git;
 using BeagleTerm.Utilities;
 using Xunit;
 
@@ -56,6 +57,20 @@ internal sealed class ScratchRepo : IDisposable
         File.WriteAllText(file, "#!/bin/sh\n" + script + "\n");
         if (!OperatingSystem.IsWindows())
             File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
+
+    /// <summary>For a filter: what kills the git that runs it, in the middle of the checkout of an Apply.</summary>
+    /// <remarks>To the <c>sh</c> of Git for Windows its parent has no process id, so there it is the one that names the commit.</remarks>
+    public string KillsTheApply()
+    {
+        if (!OperatingSystem.IsWindows()) return "kill -9 $PPID";
+        var script = Beside("kill.ps1");
+        File.WriteAllText(script, """
+            param([Parameter(Mandatory)][ValidateLength(40, 64)][string]$Commit)
+            Get-CimInstance Win32_Process -Filter "Name = 'git.exe'" | Where-Object { $_.CommandLine -like "*$Commit*" } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            """);
+        return $"powershell -NoProfile -ExecutionPolicy Bypass -File '{script.Replace('\\', '/')}' \"$(git for-each-ref '--format=%(objectname)' {GitHistoryApplyService.ApplyingRefs})\"";
     }
 
     public string Git(params string[] args)

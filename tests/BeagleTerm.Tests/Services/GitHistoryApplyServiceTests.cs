@@ -248,9 +248,8 @@ public sealed class GitHistoryApplyServiceTests
     [SkippableFact]
     public async Task AFileThatGitWroteAndNowIgnores_IsNotCalledUnchanged()
     {
-        Skip.If(OperatingSystem.IsWindows(), "sh there cannot kill the git that started it");
         using var repo = Feature();
-        WhileFilesChange(repo, "kill -9 $PPID");
+        WhileFilesChange(repo, repo.KillsTheApply());
         File.WriteAllText(Path.Combine(repo.Path, ".git", "info", "exclude"), "n.txt\n");
 
         Assert.Equal(HistoryApplyRefusal.StoppedHalfway, (await Apply(repo, "a b c")).Refusal);
@@ -386,10 +385,9 @@ public sealed class GitHistoryApplyServiceTests
     [SkippableFact]
     public async Task GitKilledHalfway_IsExplained_AndTheCommandsShownPutItRight()
     {
-        Skip.If(OperatingSystem.IsWindows(), "sh there cannot kill the git that started it");
         using var repo = Feature();
         var old = repo.Git("rev-parse", "feature");
-        WhileFilesChange(repo, "kill -9 $PPID", ("shared.txt", "theirs\n"));
+        WhileFilesChange(repo, repo.KillsTheApply(), ("shared.txt", "theirs\n"));
         repo.Write("a.txt", "mine\n");
         repo.Write("new.txt", "mine too\n");
 
