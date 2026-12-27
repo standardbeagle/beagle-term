@@ -100,24 +100,36 @@ public sealed class GitHistoryApplyPlatformTests
         Assert.Equal("one\n", File.ReadAllText(Path.Combine(repo.Path, "free.txt")));
     }
 
+    /// <summary>Another file changes too, and it comes first: git must not have written that one when it finds out.</summary>
     [SkippableTheory]
-    [InlineData("aux.txt")]
-    [InlineData("long")]
-    public async Task ANameWindowsCannotHave_StopsGitBeforeAnythingChanges(string name)
+    [InlineData("w/aux.txt", HistoryApplyRefusal.GitRefused)]
+    [InlineData("long folder", HistoryApplyRefusal.PathTooLong)]
+    [InlineData("long name", HistoryApplyRefusal.PathTooLong)]
+    public async Task ANameWindowsCannotHave_StopsApplyBeforeAnythingChanges(string name, string refusal)
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "only there");
-        if (name == "long") name = string.Join('/', Enumerable.Repeat(new string('d', 60), 5)) + "/f.txt";
         using var repo = new ScratchRepo("history-apply-reserved");
-        var head = repo.Commit("a", ("a.txt", "a\n"));
+        if (name == "long folder") name = string.Join('/', Enumerable.Repeat(new string('d', 60), 5)) + "/f.txt";
+        // The folder itself still fits.
+        if (name == "long name") name = "d/" + new string('n', 258 - repo.Path.Length);
+        repo.Commit("a", ("a.txt", "one\n"));
+        var head = repo.Commit("b", ("a.txt", "two\n"));
         OnMain(repo, name);
 
-        var applied = await Apply(repo);
+        var applied = await Apply(repo, drop: "b");
 
-        Assert.Equal(HistoryApplyRefusal.GitRefused, applied.Refusal);
+        Assert.Equal(refusal, applied.Refusal);
         Assert.Contains(name, applied.Message);
         Assert.Equal(head, repo.Git("rev-parse", "feature"));
         Assert.Equal("", repo.Git("status", "--porcelain"));
         Assert.Equal("", repo.Git("for-each-ref", "refs/beagle/"));
+
+        if (refusal != HistoryApplyRefusal.PathTooLong) return;
+        repo.Git("config", "core.longpaths", "true");
+        applied = await Apply(repo, drop: "b");
+        Assert.Null(applied.Refusal);
+        Assert.Empty(applied.NotWritten);
+        Assert.True(File.Exists(Path.Combine(repo.Path, name)));
     }
 
     /// <summary>On a disk that tells the two names apart, the old file is one that was left behind.</summary>

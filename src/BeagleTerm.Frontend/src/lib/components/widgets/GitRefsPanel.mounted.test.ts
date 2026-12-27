@@ -124,6 +124,7 @@ describe('GitRefsPanel restore points', () => {
     [{ refusal: 'git-refused', message: 'error: a.txt' }, 'error: a.txt'],
     [{ refusal: 'submodule-goes' }, 'a submodule would go'],
     [{ refusal: 'brings-back', message: 'gone.txt' }, 'gone.txt'],
+    [{ refusal: 'path-too-long', message: 'deep/f.txt' }, 'deep/f.txt'],
     [{ refusal: 'stopped-halfway' }, 'The branch was not moved'],
     [{ refusal: 'outcome-unknown' }, 'did not say whether it moved the branch'],
     [new Error('Timed out.'), 'Timed out. See in the Log tab where the branch is'],

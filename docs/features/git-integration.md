@@ -254,8 +254,8 @@ puts back a file of yours itself.
   it and leaves its folder on the earlier one. Before you update it, look there for commits and ignored files of your own.
 - If git moves the branch but cannot write a file, for example without permission, or on Windows because another program has
   it open, the file is named, with git's message.
-- On Windows, git refuses a result with a file name that Windows cannot have (`aux.txt`) or, unless `core.longpaths` is on, a
-  path that is too long. Nothing changes then.
+- On Windows, Apply stops before anything changes when the result has a file name that Windows cannot have (`aux.txt`) or,
+  unless `core.longpaths` is on, a path that is too long.
 - If git is killed halfway, for example by a power cut, your branch and your commits are safe, but the folder can hold
   files of both versions. The preview then names those files and the restore point, and shows the git commands that help.
   BeagleTerm does not repair the folder, because your own changes can be among those files.

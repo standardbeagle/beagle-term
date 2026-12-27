@@ -23,6 +23,8 @@ public static class HistoryApplyRefusal
     public const string SubmoduleGoes = "submodule-goes";
     /// <summary>git would bring back a file the user deleted and did not commit. <see cref="HistoryApplied.Message"/> names them.</summary>
     public const string BringsBack = "brings-back";
+    /// <summary>Windows cannot have a path of the new version, and git would end in the middle of the files.</summary>
+    public const string PathTooLong = "path-too-long";
     /// <summary>HEAD is on no branch, so there is none to move.</summary>
     public const string NoBranch = "no-branch";
     public const string OtherWorktree = "other-worktree";
@@ -343,6 +345,8 @@ public sealed class GitHistoryApplyService : GitServiceBase
             string[] back = [.. mine.Where(m => m[1] == 'D').Select(m => m[3..]).Where(p => differ.Any(d => d.Path == p && d.New != Nothing))];
             if (back.Length > 0)
                 return await Undo(HistoryApplyRefusal.BringsBack).ConfigureAwait(false) with { Message = string.Join('\n', back.Take(MaxNamed)) };
+            if (OperatingSystem.IsWindows() && await TooLong(cwd, differ, ct).ConfigureAwait(false) is { Length: > 0 } tooLong)
+                return await Undo(HistoryApplyRefusal.PathTooLong).ConfigureAwait(false) with { Message = string.Join('\n', tooLong.Take(MaxNamed)) };
             var (before, staged) = (OnDisk(cwd, differ), await Staged(cwd, from, ct).ConfigureAwait(false));
             if (staged is null) return await Undo(HistoryPreviewRefusal.Failed).ConfigureAwait(false);
             if (await NotFree().ConfigureAwait(false) is { Count: > 0 } taken)
@@ -432,6 +436,17 @@ public sealed class GitHistoryApplyService : GitServiceBase
 
     /// <summary>What tells whether git has written any of these paths, one entry for each: null where there is no file.</summary>
     private static List<string?> OnDisk(string top, List<Difference> differ) => [.. differ.Select(d => FileAt(top, d.Path))];
+
+    /// <summary>
+    /// The paths that git for Windows does not write without <c>core.longpaths</c>. It takes 259 characters for a file, and
+    /// Windows takes 247 for a new folder.
+    /// </summary>
+    private async Task<string[]> TooLong(string top, List<Difference> differ, CancellationToken ct)
+    {
+        string[] found = [.. differ.Where(d => d.New != Nothing).Select(d => d.Path).Where(p => Path.GetFullPath(Path.Combine(top, p)) is var full
+            && (full.Length > 259 || Path.GetDirectoryName(full) is { Length: > 247 } folder && !Directory.Exists(folder)))];
+        return found.Length == 0 || (await RunGitAsync(["config", "--type=bool", "core.longpaths"], top, ct).ConfigureAwait(false)).Stdout.Trim() == "true" ? [] : found;
+    }
 
     /// <summary>
     /// Whether there is a file that this version does not have. Not when it is one of <paramref name="others"/>, which it
