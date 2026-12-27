@@ -38,7 +38,11 @@ whatever is in front.
 | `+backlog` (`C`) | open, next, previous, go to its terminal, move up, move down, retry, add, pause or resume its project, pause or resume the whole backlog, remove (asks first) |
 | `+projects` (`T`) | open the active terminal's project, next, previous, next section, previous section, go to its terminal, the list of projects |
 
-The same commands are in **Go to**, by name. An action that does not apply (retry on a running item, any of
+`+browser` has your browser's profiles (Chrome, Edge, Brave, Chromium on this computer) and the system default: pick one and web
+and sign-in pages open there from then on. The same choice is in **Settings › General › Browser**. Without such a browser the group
+is not there.
+
+The commands in the table are in **Go to** too, by name. An action that does not apply (retry on a running item, any of
 them on an empty list) says so and changes nothing.
 
 ## Settings
