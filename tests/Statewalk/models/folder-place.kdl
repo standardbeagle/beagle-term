@@ -1,0 +1,111 @@
+// What was dropped on a folder (FileRpcHandler.PlaceTree, file.placeTree; docs/design/file-transfer.md, section 7): one upload that
+// holds several files is unpacked where older ones may be. Each file is replaced in one step, but not all of them at once: a cancel or
+// a fault in the middle leaves the first files new and the others as they were. Asked again after a fault or a lost answer, the host
+// goes on after the last file it placed.
+//
+// Safety: a path holds the older file or the whole new one (`no-half-target`), a cancelled upload places no more
+// (`a-cancel-places-no-more`), an edit of a file that is in place stays when the window asks again (`a-later-edit-stays`), and a yes
+// means every file is there (`an-answer-means-all`). Each protection has a variant without it.
+//
+// Driven: paste.fileBegin, fileAppend, fileEnd and fileAbort, and file.placeTree, on a real folder with two files.
+// Not modelled: how the bytes reach the host (file-upload); what an archive may hold, names and links (PlaceTreeTests).
+model "folder-place"
+fixture "two-dropped-files"
+
+actor "daemon" role="daemon"
+
+machine "Place" {
+    state "None" initial=#true terminal=#true observe="there is no upload"
+    state "Staged" observe="paste.fileStatus: every byte is on the host"
+    state "First" observe="file.placeTree has copied the first file and not put it in place"
+    state "Second" observe="file.placeTree has copied the second file and not put it in place"
+    state "Halted" observe="file.placeTree was refused after the first file, and the upload is still there"
+    state "Placed" terminal=#true observe="file.placeTree was answered"
+    state "Cancelled" terminal=#true observe="paste.fileStatus knows no such upload"
+    instance "place"
+
+    action "upload" environment=#true description="paste.fileBegin, fileAppend, fileEnd" {
+        move from="None" to="Staged"
+        roles "daemon"
+    }
+    action "begin" environment=#true description="file.placeTree {path, uploadId}, up to the first file's bytes" {
+        move from="Staged" to="First"
+        roles "daemon"
+    }
+    action "next" environment=#true description="the first file takes its path, and the second is copied" {
+        move from="First" to="Second"
+        roles "daemon"
+        effect instance="one" from="Older" to="New"
+    }
+    action "finish" environment=#true description="the second file takes its path" {
+        move from="Second" to="Placed"
+        roles "daemon"
+        effect instance="two" from="Older" to="New"
+    }
+    action "fault" environment=#true description="the disk fails under the second file" {
+        move from="Second" to="Halted"
+        roles "daemon"
+    }
+    action "goOn" environment=#true description="file.placeTree once more after the fault" {
+        move from="Halted" to="Second"
+        roles "daemon"
+    }
+    action "again" environment=#true description="file.placeTree once more, its answer was lost" {
+        move from="Placed" to="Placed"
+        roles "daemon"
+    }
+    action "edit" environment=#true description="somebody on the host edits the first file" {
+        move from="Second" to="Second"
+        move from="Halted" to="Halted"
+        move from="Placed" to="Placed"
+        roles "daemon"
+        effect instance="one" from="New" to="Edited"
+    }
+    action "cancel" environment=#true description="paste.fileAbort while nothing is copied" {
+        move from="Staged" to="Cancelled"
+        move from="Halted" to="Cancelled"
+        roles "daemon"
+    }
+    action "cancelMeanwhile" environment=#true description="paste.fileAbort during a copy: it ends, refused, unknown-upload" {
+        move from="First" to="Cancelled"
+        move from="Second" to="Cancelled"
+        roles "daemon"
+    }
+    action "tooLate" environment=#true description="file.placeTree for an upload that was given up: refused, unknown-upload" {
+        move from="Cancelled" to="Cancelled"
+        roles "daemon"
+    }
+}
+
+machine "Target" {
+    state "Older" initial=#true terminal=#true observe="the path holds what was there before"
+    state "New" terminal=#true observe="the path holds the whole dropped file"
+    state "Edited" terminal=#true observe="the path holds what was made of the new file on the host"
+    state "Undone" terminal=#true observe="the path holds the dropped file again, and the edit is lost"
+    state "Torn" terminal=#true observe="the path holds something else, or nothing"
+    instance "one"
+    instance "two"
+}
+
+invariant "no-half-target" "count(Target, Torn) == 0"
+invariant "a-later-edit-stays" "count(Target, Undone) == 0"
+invariant "an-answer-means-all" "place is Placed => count(Target, Older) == 0"
+invariant "a-cancel-places-no-more" "place is Cancelled => two is Older"
+
+variant "from-the-start" expect="a-later-edit-stays" description="after a fault it unpacks everything again" {
+    add "Place.goOn" {
+        effect instance="one" from="Edited" to="Undone"
+    }
+}
+
+variant "unprotected" expect="a-cancel-places-no-more" description="the unpacking goes on when the upload is given up" {
+    add "Place.cancelMeanwhile" {
+        effect instance="two" from="Older" to="New"
+    }
+}
+
+variant "in-place" expect="no-half-target" description="a copy writes to the path itself, not beside it" {
+    add "Place.begin" {
+        effect instance="one" from="Older" to="Torn"
+    }
+}
