@@ -189,15 +189,17 @@ export class ObjectRowActions {
 
   /** Where messages about these rows go: the console that listed them, whichever tab is in front by then. */
   #origin(): ExecutionTarget | undefined {
-    return this.producingProcess() ?? desktopStore.captureExecutionTarget() ?? undefined;
+    const smId = this.#getSessionManagerId();
+    return (smId ? desktopStore.consoleOfSession(smId) : undefined) ?? desktopStore.captureExecutionTarget() ?? undefined;
   }
 
   /**
    * Sends local paths to `targetDir` on the producing session, and says how it ended in the console it
    * was started from. Resolves to whether everything arrived.
    */
-  async upload(localPaths: string[], names: string[], targetDir: string, origin = this.#origin()): Promise<boolean> {
-    const smId = this.producingSessionManagerId();
+  async upload(
+    localPaths: string[], names: string[], targetDir: string, origin = this.#origin(), smId = this.producingSessionManagerId()
+  ): Promise<boolean> {
     const running = transferStore.run('transfer:uploadTree', { localPaths, targetDir, sessionManagerId: smId });
     desktopStore.addSystemInfo(
       '(file drop)',
@@ -215,6 +217,7 @@ export class ObjectRowActions {
   async pickAndUpload(kind: PickKind, targetDir: string): Promise<string[]> {
     // Before the picker: the user may be in another tab by the time it closes.
     const origin = this.#origin();
+    const smId = this.producingSessionManagerId();
     const refused = this.#uploadRefusal(targetDir);
     if (refused) return this.#notSent(refused, origin);
     const picked = await pickLocalPaths(kind);
@@ -224,7 +227,7 @@ export class ObjectRowActions {
     }
     if (picked.paths.length === 0) return [];
     const names = picked.paths.map(localName);
-    return await this.upload(picked.paths, names, targetDir, origin) ? names : [];
+    return await this.upload(picked.paths, names, targetDir, origin, smId) ? names : [];
   }
 
   /** A drop on the listing: validated, then uploaded into `targetDir`. Resolves to the names that arrived there. */

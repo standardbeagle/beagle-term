@@ -54,6 +54,7 @@ vi.mock('$lib/utils/source', async (original) => ({
 import { mount, unmount, tick } from 'svelte';
 import FileListing from './FileListing.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
+import { consoleStore } from '$lib/stores/console.svelte';
 import { forgetUploaded } from './uploaded-rows.svelte';
 import { planList } from '$lib/utils/console-list';
 
@@ -127,6 +128,24 @@ describe('uploading from a listing', () => {
     expect(listed()).toEqual(['a.txt', 'new.txt']);
   });
 
+  it('sends to the session it was started on, also when another tab is in front when the picker closes', async () => {
+    await unmount(mounted);
+    let choose = () => {};
+    picked.wait = new Promise((r) => { choose = r; });
+    run.mockResolvedValue(DONE);
+    const front = vi.spyOn(desktopStore, 'activeForegroundProcess', 'get').mockReturnValue({ id: 'p1', type: 'powershell', name: 'x', sessionManagerId: 'sm-a' } as never);
+    mounted = mount(FileListing, { target: host, props: { objects: [onHost('a.txt', 1)] as never, viewKey: 'ls-1' } }) as Record<string, unknown>;
+    await settle();
+    uploadButton().click();
+    await settle();
+    front.mockReturnValue({ id: 'p2', type: 'powershell', name: 'y', sessionManagerId: 'sm-b' } as never);
+    choose();
+    await settle();
+    front.mockRestore();
+    expect(run).toHaveBeenCalledWith('transfer:uploadTree', expect.objectContaining({ sessionManagerId: 'sm-a' }));
+    expect(tryRequest).toHaveBeenCalledWith('sm:children', expect.objectContaining({ sessionManagerId: 'sm-a' }), expect.anything());
+  });
+
   it('puts a file that replaced one in its row', async () => {
     await unmount(mounted);
     await show([onHost('new.txt', 1), onHost('z.txt', 1)]);
@@ -156,6 +175,32 @@ describe('uploading from a listing', () => {
     await settle();
     inFront.mockRestore();
     expect(messages()).toContain('Upload complete: new.txt (2.0 KB) -> /home/me');
+  });
+
+  it.each([
+    ['the console\'s own session', undefined],
+    ['another machine of the console', [{ processId: 'shell', sessionManagerId: 'sm-1', hostKey: 'h' }]]
+  ])('says it in the console, not in a terminal tile with the same session: %s', async (_name, shells) => {
+    // The tile comes first, and another tab is in front.
+    for (const handler of handlers.get('desktop:restored') ?? []) handler({
+      desktops: [{
+        id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
+        processes: [
+          { id: 'tile', type: 'pty', name: 'top', sessionManagerId: 'sm-1' },
+          { id: 'folder', type: 'viewer', name: 'me', sessionManagerId: 'sm-1' },
+          { id: 'p1', type: 'powershell', name: 'PowerShell', ...(shells ? {} : { sessionManagerId: 'sm-1' }) },
+          { id: 'p2', type: 'powershell', name: 'Other', isForeground: true }
+        ]
+      }]
+    });
+    const machines = vi.spyOn(consoleStore, 'machineShellsOf').mockImplementation((id) => (id === 'p1' ? shells ?? [] : []));
+    const said = vi.spyOn(desktopStore, 'addSystemInfo');
+    run.mockResolvedValue(DONE);
+    uploadButton().click();
+    await settle();
+    expect(said.mock.calls.map((c) => c[2])).toEqual([{ desktopId: 'd1', processId: 'p1' }, { desktopId: 'd1', processId: 'p1' }]);
+    machines.mockRestore();
+    said.mockRestore();
   });
 
   it('keeps the listing open while the upload runs and after it', async () => {

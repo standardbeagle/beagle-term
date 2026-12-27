@@ -22,6 +22,15 @@ export interface VisibleRow {
 export const INITIAL_ROWS = 160;
 export const ROW_CHUNK = 640;
 
+/** The waits before a directory is asked for again after an upload into it. */
+const LIST_AGAIN_MS = [1_000, 3_000, 10_000, 20_000, 30_000];
+
+/** Counts the asks for a directory, of all listings: one that is built again goes on with the rows of the one before it. */
+let asks = 0;
+
+/** Where an upload from a listing belongs: the listing as it was then, and the session it went to. */
+export interface UploadOrigin { key: string | symbol; sessionManagerId: string | undefined }
+
 export class FileListingState {
   readonly #getObjects: () => ObjectData[];
   readonly #getSessionManagerId: () => string | undefined;
@@ -74,9 +83,8 @@ export class FileListingState {
   readonly #getViewKey: () => string | undefined;
   /** For a listing without a view key. */
   readonly #ownKey = Symbol('listing');
-  /** The last ask of each directory: an answer to an earlier one may be older than an upload. */
-  #lastAsk = new Map<string, number>();
-  #asks = 0;
+  /** The latest ask of each directory that was answered: an answer to an earlier one may be older than an upload. */
+  #answered = new Map<string, number>();
 
   /**
    * A row drawn struck through (an X-ray stage's samples the next stage dropped), in every mode: the listing
@@ -181,12 +189,19 @@ export class FileListingState {
     if (this.loading.has(entry.id)) return null;
 
     this.loading = new Set(this.loading).add(entry.id);
-    const { outcome, last } = await this.#askChildren(entry.listPath);
+    let { outcome, stale } = await this.#askChildren(entry.listPath);
+    // Answered before an upload that ended meanwhile, whose own answer nobody kept: this directory was not open then.
+    while (stale && !this.#destroyed && !this.children.has(entry.listPath)) ({ outcome, stale } = await this.#askChildren(entry.listPath));
     if (this.#destroyed) return null;
     const loading = new Set(this.loading);
     loading.delete(entry.id);
     this.loading = loading;
 
+    const known = this.children.get(entry.listPath);
+    if (!outcome.ok && known) {
+      flushSync();
+      return known;
+    }
     if (!outcome.ok) {
       // On the row, not the console: a failed expand used to look like an empty folder.
       this.childErrors = new Map(this.childErrors).set(entry.id, outcome.error.message);
@@ -198,7 +213,7 @@ export class FileListingState {
       next.delete(entry.id);
       this.childErrors = next;
     }
-    const newer = last ? undefined : this.children.get(entry.listPath);
+    const newer = stale ? this.children.get(entry.listPath) : undefined;
     if (newer) {
       flushSync();
       return newer;
@@ -211,11 +226,9 @@ export class FileListingState {
     return kids;
   }
 
-  /** `last`: no later ask of this directory was made meanwhile. */
-  async #askChildren(path: string): Promise<{ outcome: RpcOutcome<ChildrenResultPayload>; last: boolean }> {
-    const ask = ++this.#asks;
-    this.#lastAsk.set(path, ask);
-    const smId = this.#getSessionManagerId();
+  /** `stale`: a later ask of this directory was answered already. */
+  async #askChildren(path: string, smId = this.#getSessionManagerId()): Promise<{ outcome: RpcOutcome<ChildrenResultPayload>; stale: boolean; ask: number }> {
+    const ask = ++asks;
     const rows = this.#getChildRows();
     // Route to the session that PRODUCED the listing: the backend defaults a missing id to the
     // LOCAL session, which listed a WSL/SSH folder's children on this machine.
@@ -228,30 +241,54 @@ export class FileListingState {
       },
       { resultTypes: ['children:result'] }
     );
-    return { outcome, last: this.#lastAsk.get(path) === ask };
+    const stale = outcome.ok && (this.#answered.get(path) ?? 0) > ask;
+    if (outcome.ok && !stale) this.#answered.set(path, ask);
+    return { outcome, stale, ask };
+  }
+
+  /** Taken when an upload starts: the rows shown, the tab in front or the listing itself may be others when it ends. */
+  uploadOrigin(sessionManagerId = this.#getSessionManagerId()): UploadOrigin {
+    return { key: this.#getViewKey() ?? this.#ownKey, sessionManagerId };
   }
 
   /**
    * Shows what an upload put into `dir`. `names` are the files and folders sent; `listed` says that `dir` is the directory the
-   * listing itself shows, not a folder opened in it. When the host does not answer, the listing stays as it was: the console says
-   * how the upload ended.
+   * listing itself shows, not a folder opened in it. A shell that runs a command does not list a folder meanwhile: it is asked again
+   * for about a minute, then the listing stays as it was. The console says how the upload ended.
    */
-  async showUploaded(dir: string, names: readonly string[], listed: boolean): Promise<void> {
-    // Taken now: the listing may be gone when the host answers, and is rebuilt under the same key.
-    const key = this.#getViewKey() ?? this.#ownKey;
-    const { outcome, last } = await this.#askChildren(dir);
+  async showUploaded(dir: string, names: readonly string[], listed: boolean, { key, sessionManagerId }: UploadOrigin = this.uploadOrigin()): Promise<void> {
+    // A listing that is gone is built again under the same key, when it has one, and only for its own rows.
+    const kept = listed && key !== this.#ownKey;
+    if (this.#destroyed && !kept) return;
+    let { outcome, stale, ask } = await this.#askChildren(dir, sessionManagerId);
+    for (const wait of LIST_AGAIN_MS) {
+      if (outcome.ok || (this.#destroyed && !kept)) break;
+      await new Promise((r) => setTimeout(r, wait));
+      ({ outcome, stale, ask } = await this.#askChildren(dir, sessionManagerId));
+    }
     if (!outcome.ok) return;
     const rows = rowsNamed(outcome.value.children, names);
-    if (listed && !(this.#destroyed && key === this.#ownKey)) rememberUploaded(key, rows);
+    if (kept || (listed && !this.#destroyed)) {
+      rememberUploaded(key, rows, ask);
+      flushSync();
+    }
     if (this.#destroyed) return;
-    if (last && this.children.has(dir)) this.#replaceChildren(dir, outcome.value.children);
+    if (!stale && this.children.has(dir)) this.#replaceChildren(dir, outcome.value.children);
     flushSync();
     // A folder that was there already is merged into: what is open of it shows the new files too.
-    const sent = rows.map(rowPath);
+    await this.#readOpenAgain(rows.map(rowPath), sessionManagerId);
+  }
+
+  /** After an upload into the directory listed, whose own rows the owner of this listing reads again. */
+  async readOpenAgain(names: readonly string[], { sessionManagerId }: UploadOrigin = this.uploadOrigin()): Promise<void> {
+    await this.#readOpenAgain(rowsNamed(this.baseEntries.map((e) => e.obj), names).map(rowPath), sessionManagerId);
+  }
+
+  async #readOpenAgain(sent: readonly string[], smId: string | undefined): Promise<void> {
     const open = [...this.children.keys()].filter((path) => sent.some((s) => path === s || path.startsWith(`${s}/`) || path.startsWith(`${s}\\`)));
     await Promise.all(open.map(async (path) => {
-      const inner = await this.#askChildren(path);
-      if (this.#destroyed || !inner.last || !inner.outcome.ok) return;
+      const inner = await this.#askChildren(path, smId);
+      if (this.#destroyed || inner.stale || !inner.outcome.ok) return;
       this.#replaceChildren(path, inner.outcome.value.children);
       flushSync();
     }));

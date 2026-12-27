@@ -12,10 +12,22 @@ const MAX_REMEMBERED_LISTINGS = 200;
 /** By the listing's view key, or its own symbol when it has none. */
 const uploaded = new SvelteMap<string | symbol, readonly ObjectData[]>();
 
-export function rememberUploaded(key: string | symbol, rows: readonly ObjectData[]): void {
+/** Which ask of the host a row came from. */
+const askOf = new WeakMap<ObjectData, number>();
+
+/** `ask` counts up: rows from an earlier one do not replace those of a later one. */
+export function rememberUploaded(key: string | symbol, rows: readonly ObjectData[], ask: number): void {
   if (!rows.length) return;
-  const paths = new Set(rows.map(rowPath));
-  const next = [...(uploaded.get(key) ?? []).filter((r) => !paths.has(rowPath(r))), ...rows];
+  const byPath = new Map((uploaded.get(key) ?? []).map((r) => [rowPath(r), r]));
+  for (const row of rows) {
+    const before = byPath.get(rowPath(row));
+    if (before && askOf.get(before)! > ask) continue;
+    // What is selected, open or expanded goes by the id.
+    const now = before ? { ...row, id: before.id } : row;
+    askOf.set(now, ask);
+    byPath.set(rowPath(row), now);
+  }
+  const next = [...byPath.values()];
   uploaded.delete(key);
   uploaded.set(key, next);
   while (uploaded.size > MAX_REMEMBERED_LISTINGS) uploaded.delete(uploaded.keys().next().value!);

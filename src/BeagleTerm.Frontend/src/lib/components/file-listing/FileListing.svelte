@@ -118,10 +118,13 @@
   async function uploadHere(send: (targetDir: string) => Promise<string[]>) {
     // Taken now: the user may open another folder while the files go.
     const [target, listed] = [uploadTarget, uploadTarget === listedDirectory];
+    const origin = ls.uploadOrigin(rowActions.producingSessionManagerId());
     const names = await send(target);
     if (!names.length) return;
-    if (listed && onUploaded) onUploaded();
-    else await ls.showUploaded(target, names, listed);
+    if (listed && onUploaded) {
+      onUploaded();
+      await ls.readOpenAgain(names, origin);
+    } else await ls.showUploaded(target, names, listed, origin);
   }
 
   function hasFiles(event: DragEvent): boolean {

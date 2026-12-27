@@ -274,11 +274,17 @@
     return true;
   }
 
-  /** After an upload into the folder shown. A folder that can't be read now stays as it was. */
+  let folderReads = 0;
+  let folderShown = 0;
+
+  /** After an upload into the folder shown. A folder that can't be read now stays as it was, and an older answer hides nothing newer. */
   async function readFolderAgain() {
+    if (destroyed) return;
     const dir = resolvedPath;
+    const read = ++folderReads;
     const listing = sessionId ? await fileTreeStore.list(sessionId, dir).catch(() => null) : null;
-    if (!listing || listing.error || resolvedPath !== dir) return;
+    if (destroyed || !listing || listing.error || resolvedPath !== dir || read < folderShown) return;
+    folderShown = read;
     folderRows = directoryObjects(listing.entries);
     folderTruncated = listing.truncated;
     flushSync();
