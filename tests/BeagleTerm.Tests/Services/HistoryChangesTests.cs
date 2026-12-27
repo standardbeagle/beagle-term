@@ -29,7 +29,9 @@ public sealed class HistoryChangesTests
         string[] words = alike ? ["}", "\t}", "  }"] : Words;
         var random = new Random(15);
         var choices = 0;
-        for (var round = 0; round < (alike ? 40 : 15); round++)
+        // Every round starts git many times, which takes far longer on Windows.
+        var rounds = (alike ? 40 : 15) / (OperatingSystem.IsWindows() ? 5 : 1);
+        for (var round = 0; round < rounds; round++)
         {
             List<string> old = [.. Enumerable.Range(0, alike ? random.Next(2, 7) : random.Next(4, 30)).Select(_ => words[random.Next(words.Length)])];
             var now = new List<string>();
