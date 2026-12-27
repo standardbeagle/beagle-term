@@ -1,0 +1,78 @@
+// The user clears a question and its agent asks another one under the same key before the clear arrives (PostRpcHandler.HandleRead,
+// HandleDismiss; PostStore.IsVersion). A post with a key is replaced in place: the same id, other words. The window that sent the
+// clear showed the first question; the second one was never on its screen.
+//
+// The protection: a clear names the version of the post it was pressed on (`versions`, its postedAt), and the daemon leaves any other
+// one alone. The second question stays on every list, and the user can clear it once they have seen it.
+//
+// Safety: no question is cleared that the user did not see (`unseen-is-never-cleared`). Without it, statewalk check finds: presses,
+// asksAnew, landsLate.
+//
+// Driven (tests/Statewalk/Driver/Follow/PostClearDriver.cs): three questions go through each step together, as each is cleared in a
+// way of its own: "Clear" (post.read with clear), the dismissal of a question with options, and that of one asked in words.
+// Not modelled: a client from before `versions`, whose clear takes whatever stands there (PostTests).
+model "post-clear-race"
+fixture "a-question-cleared-while-it-changes"
+
+actor "daemon" role="daemon"
+
+machine "Question" {
+    state "First" initial=#true terminal=#true observe="the first question is listed"
+    state "Second" terminal=#true observe="the second question is listed in its place"
+    state "Cleared" terminal=#true observe="off every list, and the user saw it there"
+    state "ClearedUnseen" terminal=#true observe="off every list, and the user never saw it"
+    instance "question"
+
+    action "asksAnew" environment=#true description="the agent asks something else under the same key" {
+        move from="First" to="Second"
+        roles "daemon"
+        effect machine="Clear" from="Sent" to="Late"
+    }
+}
+
+machine "Clear" {
+    state "Unsent" initial=#true terminal=#true observe="the user has not cleared it"
+    state "Sent" observe="the user cleared what stands there, and the clear is on its way"
+    state "Late" observe="the same, and the question has changed since"
+    state "Taken" terminal=#true observe="the daemon answered that it cleared one"
+    state "NotTaken" terminal=#true observe="the daemon answered that it cleared none"
+    instance "clear"
+
+    action "presses" environment=#true description="the user clears the question on the screen" {
+        move from="Unsent" to="Sent"
+        roles "daemon"
+    }
+    action "lands" environment=#true description="the clear of the first question arrives" {
+        move from="Sent" to="Taken"
+        roles "daemon"
+        requires "question is First" bound=#true
+        effect instance="question" from="First" to="Cleared"
+    }
+    action "landsSecond" environment=#true description="the clear of the second question arrives" {
+        move from="Sent" to="Taken"
+        roles "daemon"
+        requires "question is Second" bound=#true
+        effect instance="question" from="Second" to="Cleared"
+    }
+    action "landsLate" environment=#true description="the clear of the first question arrives, and the second one stands there: it is left" {
+        move from="Late" to="NotTaken"
+        roles "daemon"
+        requires "question is Second" bound=#true
+    }
+    action "pressesAgain" environment=#true description="the user has seen the second question, and clears it" {
+        move from="NotTaken" to="Sent"
+        roles "daemon"
+    }
+}
+
+invariant "unseen-is-never-cleared" "count(Question, ClearedUnseen) == 0"
+
+variant "unprotected" expect="unseen-is-never-cleared" description="the clear names the post by its id alone" {
+    change "Clear.landsLate" {
+        description "it clears the second question"
+    }
+    change "Clear.landsLate" "move" from="Late" to="Taken"
+    add "Clear.landsLate" {
+        effect instance="question" from="Second" to="ClearedUnseen"
+    }
+}
