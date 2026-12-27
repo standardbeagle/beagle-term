@@ -32,6 +32,8 @@
   const activeCount = $derived(shown.filter((t) => t.status === 'active').length);
 
   function dismiss(transferId: string) {
+    // One that this page sends and could go on with is read here only, and keeps its upload on the host for Retry until it is gone.
+    if (transferStore.get(transferId)?.retry?.type === 'page') return transferStore.dismiss(transferId);
     const next = new Set<string>();
     for (const id of hidden) if (transferStore.transfers.has(id)) next.add(id);
     hidden = next.add(transferId);

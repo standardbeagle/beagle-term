@@ -132,6 +132,7 @@
         </span>
       {/if}
     </div>
+    {#if entry?.error}<div class="transfer-note" data-testid="transfer-cancel-note">{entry.error}</div>{/if}
   </div>
 {:else if status === 'starting'}
   <div class="widget transfer-ended" data-testid="transfer-starting">

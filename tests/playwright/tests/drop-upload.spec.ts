@@ -2,23 +2,22 @@
 /**
  * Dropped files and folders land on the session's host — by whatever the transport does best.
  *
- * A real OS drag cannot be synthesized in Playwright (WebView2 attaches the OS path to the
- * dropped File; a scripted DataTransfer carries none), so these drive the message the drop
- * handlers send — `transfer:uploadTree` with real local paths — through the app's own backend
- * socket, and assert on the HOST's filesystem afterwards:
+ * Two ways. What is chosen in a dialog or named in `/sync up` has paths: the first tests send `transfer:uploadTree`
+ * with real local paths through the app's own backend socket, and assert on the HOST's filesystem afterwards:
  *
  *   local — copied by the local bridge
  *   WSL   — `rsync -a` (or `cp -a`) run inside the distro from its wslpath view of the folder
  *   SSH   — a gzip tar streamed into `tar xzf -` over the session's SSH connection
  *
- * The frontend halves (folder detection from a DataTransfer, the listing's pinned directory)
- * are unit-tested in drop-upload.test.ts; the transport halves in TreeUploadTests (C#). This is
- * the seam between them, per host. Fixture gates are visible skips, never silent passes.
+ * What is dropped has none: a page can only read it. Those tests drag files and folders onto a listing and a console, and the
+ * host unpacks what the page sends (`file.placeTree`).
+ *
+ * The transport halves are TreeUploadTests, the unpacking is PlaceTreeTests (C#), the reading dropped-tree.test.ts. Fixture gates are visible skips, never silent passes.
  */
 
-import { test, expect, type Locator, type Page } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { execSync } from 'child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
@@ -32,6 +31,7 @@ import {
 } from '../fixtures';
 import { installDbSocketCapture } from '../fixtures/database-capability';
 import { e2eTmpdir } from '../fixtures/temp';
+import { dropPaths } from '../fixtures/file-table';
 
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
 const SSH_CONTAINER = 'beagleterm-ssh-fixture';
@@ -195,44 +195,54 @@ test.describe('drop upload lands on the host', () => {
   });
 });
 
-/**
- * A drop on a listing, as the window's web view hands it over: each file with its path on this computer. The event is made by hand
- * (see above); everything behind it is the product.
- */
-async function dropOnListing(listing: Locator, paths: string[]): Promise<void> {
-  await listing.evaluate((el, dropped) => {
-    const files = dropped.map((path) => ({ path, name: path.split(/[\\/]/).pop()!, size: 1 }));
-    const event = new Event('drop', { bubbles: true, cancelable: true });
-    Object.defineProperty(event, 'dataTransfer', { value: { files, types: ['Files'], items: [] } });
-    el.dispatchEvent(event);
-  }, paths);
+/** What is in a folder of a host, read there: each file's content, and null for a folder. */
+type OnHost = (path: string) => string | null;
+
+function expectTree(read: OnHost, isFolder: (path: string) => boolean, target: string): void {
+  expect(read(`${target}/proj/a.txt`)).toBe('alpha');
+  expect(read(`${target}/proj/nested/b.txt`)).toBe('bravo');
+  expect(read(`${target}/proj/nested/deeper/c.txt`)).toBe('charlie');
+  expect(read(`${target}/lone.txt`)).toBe('lone');
+  expect(isFolder(`${target}/proj/empty`), 'the empty folder').toBe(true);
 }
+
+const readLocal: OnHost = (path) => (existsSync(path) ? readFileSync(path, 'utf8') : null);
+const localFolder = (path: string) => existsSync(path) && statSync(path).isDirectory();
+const inContainer = (command: string): string | null => {
+  try {
+    return execSync(`${docker} exec ${SSH_CONTAINER} sh -c ${JSON.stringify(command)}`, { encoding: 'utf8', stdio: 'pipe' });
+  } catch { return null; }
+};
+const readSsh: OnHost = (path) => inContainer(`cat '${path}'`);
+const sshFolder = (path: string) => inContainer(`test -d '${path}' && echo yes`)?.trim() === 'yes';
 
 test.describe('drop upload on a listing shows what was sent', () => {
   test.setTimeout(240_000);
 
-  async function check(page: Page, target: string, lone: string): Promise<void> {
+  /** A drag of the system's own kind: the page gets files it can read, and no path. */
+  async function check(page: Page, target: string, folder: string, lone: string): Promise<void> {
     await runCommand(page, `Get-ChildItem '${target}'`);
     const listing = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) [data-testid="file-listing"]').last();
     await expect(listing).toContainText('there.txt', { timeout: 30_000 });
     await expect(listing).not.toContainText('lone.txt');
-    await dropOnListing(listing, [lone]);
+    await dropPaths(page, listing, [folder, lone]);
     await expect(listing).toContainText('lone.txt', { timeout: 60_000 });
     await expect(listing).toContainText('there.txt');
-    await expect(page.getByText(/Upload complete: lone\.txt/).first()).toBeVisible();
+    await expect(listing).toContainText('proj');
+    await expect(page.getByText(/Upload complete: 2 items/).first()).toBeVisible();
   }
 
   test('local', async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
-    const { root, lone } = seedLocalTree();
+    const { root, folder, lone } = seedLocalTree();
     const target = join(root, 'dest');
     mkdirSync(target);
     writeFileSync(join(target, 'there.txt'), 'there');
     try {
       await gotoApp(page);
-      await check(page, target, lone);
-      expect(readFileSync(join(target, 'lone.txt'), 'utf8')).toBe('lone');
+      await check(page, target, folder, lone);
+      expectTree(readLocal, localFolder, target);
     } finally {
       await context.close();
       rmSync(root, { recursive: true, force: true });
@@ -243,12 +253,63 @@ test.describe('drop upload on a listing shows what was sent', () => {
     test.skip(!(await checkSshFixture()), 'SSH fixture not available');
     const context = await browser.newContext();
     const page = await context.newPage();
-    const { root, lone } = seedLocalTree();
+    const { root, folder, lone } = seedLocalTree();
     const target = `/tmp/beagle-list-${Date.now()}`;
     try {
       execSync(`${docker} exec -u testuser ${SSH_CONTAINER} sh -c "mkdir ${target} && echo there > ${target}/there.txt"`);
       await gotoAppWithConnection(page, SSH_URI);
-      await check(page, target, lone);
+      await check(page, target, folder, lone);
+      expectTree(readSsh, sshFolder, target);
+    } finally {
+      await context.close();
+      execSync(`${docker} exec ${SSH_CONTAINER} rm -rf ${target}`);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test.describe('a folder dropped on a console goes into its directory', () => {
+  test.setTimeout(240_000);
+
+  async function dropOnConsole(page: Page, target: string, folder: string, lone: string): Promise<void> {
+    await runCommand(page, `Set-Location '${target}'`);
+    const manager = await activeSessionManagerId(page);
+    await expect.poll(() => page.evaluate(async (id) => {
+      const { sessionManagerStore } = (await import('/src/lib/stores/session-manager.svelte.ts' as string)) as
+        { sessionManagerStore: { getCwd(id: string): string | undefined } };
+      return sessionManagerStore.getCwd(id)?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+    }, manager), { message: 'the console did not change its directory' }).toBe(target.split(/[\\/]/).pop());
+    await dropPaths(page, page.locator('.desktop-content:not(.hidden) .output-container').first(), [folder, lone]);
+    await expect(page.getByText(/Upload complete: 2 items/).first()).toBeVisible({ timeout: 60_000 });
+  }
+
+  test('local', async ({ browser }) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const { root, folder, lone } = seedLocalTree();
+    const target = join(root, 'dest');
+    mkdirSync(target);
+    try {
+      await gotoApp(page);
+      await dropOnConsole(page, target, folder, lone);
+      expectTree(readLocal, localFolder, target);
+    } finally {
+      await context.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('SSH', async ({ browser }) => {
+    test.skip(!(await checkSshFixture()), 'SSH fixture not available');
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const { root, folder, lone } = seedLocalTree();
+    const target = `/tmp/beagle-console-${Date.now()}`;
+    try {
+      execSync(`${docker} exec -u testuser ${SSH_CONTAINER} mkdir ${target}`);
+      await gotoAppWithConnection(page, SSH_URI);
+      await dropOnConsole(page, target, folder, lone);
+      expectTree(readSsh, sshFolder, target);
     } finally {
       await context.close();
       execSync(`${docker} exec ${SSH_CONTAINER} rm -rf ${target}`);

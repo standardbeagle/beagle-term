@@ -1,7 +1,7 @@
 // e2e: linux and windows: the local shell's program is node on Windows
 /**
  * Files and text into terminals: every content x every place a terminal can be shown x every kind of host
- * (docs/design/file-transfer.md, section 9; the parts are in fixtures/file-table.ts). WSL is file-table-wsl.spec.ts.
+ * (docs/design/file-transfer.md, section 10; the parts are in fixtures/file-table.ts). WSL is file-table-wsl.spec.ts.
  */
 import { randomUUID } from 'node:crypto';
 import { existsSync, writeFileSync } from 'node:fs';

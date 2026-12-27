@@ -1,24 +1,9 @@
 import { isUploadEligible } from '$lib/utils/source';
-
-export interface DropUploadFile {
-  name: string;
-  path: string;
-  size: number;
-  /** A dropped folder. Its size is meaningless (0); the host walks it. */
-  isDirectory: boolean;
-}
-
-export interface DropUploadResult {
-  ok: true;
-  files: DropUploadFile[];
-}
-
-export interface DropUploadError {
-  ok: false;
-  error: string;
-}
-
-export type DropValidation = DropUploadResult | DropUploadError;
+import { tryRequest } from '$lib/stores/rpc';
+import { CancelledWithNote, transferStore, type TransferOutcome } from '$lib/stores/transfer.svelte';
+import { hostKeyOfSessionManager } from '$lib/stores/host-recovery.svelte';
+import { askForPlace, giveUpUpload, placeOnHost, type ByteSource, type PlaceResume } from '$lib/utils/host-file-transfer';
+import { tarOf, type DroppedItems } from '$lib/utils/dropped-tree';
 
 /**
  * Check whether file drop upload is allowed for the given session manager.
@@ -35,51 +20,46 @@ export function getDropEligibilityError(sessionManagerId?: string): string | nul
 }
 
 /**
- * Validate and extract files from a drop event's DataTransfer.
- * WebView2 (Photino) provides file.path on dropped files — folders included: a dropped folder
- * arrives as a `File` of size 0 whose `path` is the folder, and the matching
- * `DataTransferItem.webkitGetAsEntry()` says it is a directory. The host walks the folder;
- * nothing here enumerates it (a browser cannot give real paths for the children anyway).
- * No size is refused: the host's transport streams whatever it is.
+ * Puts what was dropped, files and whole folders, into `targetDir`, and shows it as a transfer. `manager` names the session manager
+ * that reaches the folder's computer. It is asked for every request, because a reconnect changes it. It can come to name another
+ * computer, when its view shows something else by then: one that is not known to be on the same host is not used, and the upload waits.
  */
-export function validateDropFiles(dataTransfer: DataTransfer): DropValidation {
-  const fileList = dataTransfer.files;
-  if (!fileList || fileList.length === 0) {
-    return { ok: false, error: 'No files dropped' };
-  }
-
-  const files: DropUploadFile[] = [];
-  const errors: string[] = [];
-
-  for (let i = 0; i < fileList.length; i++) {
-    const file = fileList[i];
-    const entry = dataTransfer.items?.[i]?.webkitGetAsEntry?.() ?? null;
-    const isDirectory = !!entry?.isDirectory;
-
-    // WebView2 provides path via file.path (Electron-style)
-    const filePath = (file as any).path as string | undefined;
-    if (!filePath) {
-      errors.push(`${file.name}: file path not available (browser mode not supported)`);
-      continue;
-    }
-
-    files.push({
-      name: file.name,
-      path: filePath,
-      size: isDirectory ? 0 : file.size,
-      isDirectory,
-    });
-  }
-
-  if (errors.length > 0) {
-    return { ok: false, error: errors.join('\n') };
-  }
-
-  if (files.length === 0) {
-    return { ok: false, error: 'No valid files to upload' };
-  }
-
-  return { ok: true, files };
+export function uploadDropped(dropped: DroppedItems, targetDir: string, manager: () => string | null | undefined): Promise<TransferOutcome> {
+  let last = manager();
+  let host = hostKeyOfSessionManager(last);
+  const route = () => {
+    host ??= hostKeyOfSessionManager(last);
+    const now = manager();
+    if (now && now !== last && host !== undefined && hostKeyOfSessionManager(now) === host) last = now;
+    return { sessionManagerId: last };
+  };
+  const resume: PlaceResume = { uploadId: null, unpacking: false };
+  let ready: { tar: ByteSource; folder: string } | null = null;
+  return transferStore.runHere({
+    filename: dropped.names.length === 1 ? dropped.labels[0] : `${dropped.names.length} items`,
+    async work({ signal, progress }) {
+      // Retry sends the same bytes: the host may have most of them.
+      if (!ready) {
+        const tar = tarOf(await dropped.read(signal));
+        ready = { tar, folder: await askForPlace(targetDir, tar.size, route(), tryRequest) };
+      }
+      let unpacked = resume.unpacking;
+      const onUnpack = () => { unpacked = true; };
+      try {
+        const placed = await placeOnHost(ready.tar, ready.folder, route, tryRequest, { signal, resume, onProgress: progress, onUnpack });
+        return { files: placed.files, bytes: placed.bytes };
+      } catch (err) {
+        // The upload is gone: Retry looks at the files anew.
+        if (!resume.uploadId) ready = null;
+        if (signal.aborted && unpacked) throw new CancelledWithNote('Some files may already be in place; Retry replaces them.');
+        throw err;
+      }
+    },
+    discard() {
+      if (resume.uploadId) giveUpUpload(resume.uploadId, route(), tryRequest);
+      resume.uploadId = null;
+    },
+  });
 }
 
 /**

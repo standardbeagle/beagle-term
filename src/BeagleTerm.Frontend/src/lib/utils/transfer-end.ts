@@ -10,7 +10,7 @@ export function transferEnd(verb: string, outcome: TransferOutcome, to?: string)
   if (!outcome.ok) {
     const what = to ? `${verb} to ${to}` : verb;
     return outcome.error === 'Cancelled'
-      ? { failed: false, text: `${what} cancelled` }
+      ? { failed: false, text: `${what} cancelled${outcome.note ? `. ${outcome.note}` : ''}` }
       : { failed: true, text: `${what} failed: ${outcome.error}` };
   }
   const { entry, localPath, filesTransferred } = outcome;
