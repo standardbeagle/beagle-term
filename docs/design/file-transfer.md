@@ -1,0 +1,80 @@
+# Files into every agent window and every question
+
+Status: design of 2026-12-26. Built so far: step 1.
+
+## 1. One path
+
+A file that is pasted, dropped or attached goes to the computer the agent runs on, and the agent is given its path there.
+Every window uses the same three parts:
+
+1. **The window** takes the files and shows them: name, size, progress, cancel, and an error with Retry. It decides nothing else.
+2. **`attachToHost`** (`lib/utils/host-file-transfer.ts`) sends one file in slices over `files:upload*`. It alone knows how to go on after a lost
+   connection.
+3. **The session server on the agent's host** (`PasteRpcHandler.Files`, `paste.file*`) decides the folder, the name, whether there is room, and how the
+   path is typed.
+
+`sessionManagerId` names the host, as for every other request. This computer, WSL, SSH, a named instance and a host behind another are one case.
+
+## 2. What the agent gets
+
+| Window | Given to the agent |
+|---|---|
+| Terminal | the path, quoted by the host, as one paste |
+| Chats (`/claude`, `/acp`, also `/acp copilot`) | the message, then a list `Attached files:` with each path, name and size |
+| Questions | the answer, with `files: [{ path, name, type, size }]` (step 2) |
+
+The chats use paths because every agent reads files, and because the message can then wait in the daemon's queue, start a thread or be put back in the
+composer without a second format. Known limit: an agent that asks before it reads outside its project asks for these files too.
+
+## 3. Rules
+
+- **Nothing goes to the agent before the file is whole.** Send waits until every file is complete, and says what it waits for.
+- **No half files.** Slices go to `.upload.part`; the file gets its name when every byte has arrived.
+- **No size cap.** A transfer stops for a full disk (256 MB always stay free), a cancel, a source that changed, or a connection that stays lost.
+- **A lost connection is not a failure.** The window asks the host how far the upload is (`paste.fileStatus`) and goes on from there, for about two
+  minutes; then it says so, and Retry goes on from the same place. A host whose session server was replaced has forgotten the upload: it starts again.
+- **Once, not twice.** A slice counts only at the exact offset, and the end can be asked again: it answers with the same file.
+- **A picture beside text.** The text is pasted. The picture is offered: "The clipboard also holds a picture: Attach".
+- **Files stay with their chat.** They are kept in its session, so another desktop or pane shows the same list, and a chat that reconnects still has them.
+  Closing the chat gives them up.
+- **The agent's computer or none.** While the session of a chat is not known, an upload waits. It never goes to this computer instead.
+- **How long files stay.** 30 days after they were last written or read. An unfinished upload goes after a day, or after ten idle minutes when the
+  host needs its place (16 at once). Not yet covered: an agent that runs longer than that without reading its file (step 4).
+
+## 4. Safety
+
+- The folder is the session server's own: `<data>/pasted-files/`, open to this user only. The sender never names a folder.
+- The name is reduced to letters, digits, `.`, `_` and `-`, at most 200 bytes, never hidden, never a Windows device name. Each file has a folder of its
+  own, so nothing is overwritten.
+- An upload is addressed by 128 random bits, given only to the one who started it.
+- Slices are measured before they are decoded, and may not pass the declared size. The size is checked against the free disk at the start and at
+  every slice; at the start, what other running uploads still need counts as taken.
+- A phone needs **Transfer files**. The desktop window needs nothing more than its connection.
+- In a message the file's own name is quoted, without control characters: a name cannot add a line of its own.
+- A file is data. It never approves anything.
+
+## 5. Files on questions (step 2)
+
+An answer carries upload ids, not paths. The session server that holds the question turns them into files, so nobody can name a path that was never
+uploaded. They belong to the question and round they were attached to. The answer is sent when all its files are complete, and stays a draft when one
+fails. If the asking agent runs on another host, the files go to that host. An older `bctl` prints the answer and one line per file.
+
+- Upload ids are turned into files when the answer arrives, and are never stored or passed on: who has an id can delete the file.
+- An answer with files needs **Transfer files** as well as the permission to answer.
+- An upload names its question and round when it begins, and only that answer takes it.
+- A finished upload is forgotten after a day, but a draft can be older: the question keeps its own record of its files.
+- Name and type come from the sender: they are cleaned as in a message before `bctl` prints them.
+
+## 6. Steps
+
+1. The chats, on this computer and on a remote host.
+2. Questions: cards, interviews and pages, in the window and on the phone.
+3. Terminals, listings, docked and split panes move to this path, and the old copies go: `transfer:upload` with its 50 MB cap, `paste.saveImage`.
+   The end of each transfer is shown where it was started, and a listing shows the new file.
+4. Files stay as long as the agent they were given to runs.
+5. The table window x host x content, run on Linux and Windows.
+
+## 7. Models
+
+- [`file-upload`](../states/file-upload.md): one upload on the host, with lost replies.
+- [`chat-attachment`](../states/chat-attachment.md): one file in a chat, from the drop to the message.
