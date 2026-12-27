@@ -77,7 +77,8 @@ The panel has seven tabs. Number keys `1` to `7` switch between them when the pa
 - **Restore points:**
   - The commits each branch had before you applied a [rebase preview](#apply-it), newest first, with how many of them
     are on none of your branches and tags. A copy on a remote doesn't count, because your next push can take it away.
-  - **Go back** puts the branch you are on back on those commits, after telling you how many commits leave the branch.
+  - **Go back** puts the branch you are on back on those commits, after telling you how many commits leave the branch and
+    which [stacked branches](#stacked-branches) go back too.
     Where it was becomes a restore point too. When files differ, `git checkout` changes them, under the same rules as
     for [Apply](#apply-it).
   - A restore point stays until you **Delete** it. After that, git can clean up the commits that are on no branch or tag.
@@ -156,7 +157,6 @@ Above the two columns, the bar says:
 - **Final files:** which files would differ from what you have committed now.
 - **Not committed:** how many changed or untracked files you have. The preview is about commits only: git
   itself can still refuse to start a rebase because of these files.
-- **Also on these commits:** other branches that point at commits the rebase would replace.
 - **Already pushed:** commits a remote already has, which would need a force push afterwards.
 
 ### Try out changes in the preview
@@ -268,10 +268,26 @@ puts back a file of yours itself.
   `commit-msg` (for messages you changed) and `post-rewrite` run (`post-rewrite` needs git 2.40).
   Notes go along when `notes.rewriteRef` is set, as with `git rebase`.
 - A commit with text or a date that git would change on the way is not rewritten: Apply says so and does nothing.
-- Other branches on the commits that are replaced stay where they are.
+- **Other branches on these commits** are listed beside Apply, each with a tick box (see [Stacked branches](#stacked-branches)).
 - Only you do this, in a BeagleTerm window. The session server refuses a terminal or an agent that asks it to change your
   draft, to apply it, to go back, to settle a proposal or to delete a restore point. That does not stop a program from
   changing the branch in another way, for example by running `git` itself.
+
+#### Stacked branches
+
+Another branch can point at one of the commits that change, for example when each branch is a pull request on top of the
+one below. A branch that is ticked moves along, to the new version of its commit. If nothing is left of that commit, it goes
+to the nearest one below. The line says when a branch would get commits it does not have now, or lose some.
+
+- Branches below the last commit are ticked. One on the last commit itself is not, because it is often a copy that you made
+  to be safe. Tick or untick each one before you apply.
+- A branch that is open in another worktree stays, because its files there would no longer fit.
+- All of them move, or nothing does. If somebody committed to one of them in the meantime, Apply names it and changes
+  nothing. Only when files change does git move your branch first and the others right after it. A branch that somebody
+  changes in that moment stays, and is named. If git is killed in between, the preview says which branches did not move.
+- Each branch gets a restore point of its own. Going back takes the others back too, except those that have moved since.
+- Only branches on the commits in the preview move. A branch that starts from one of them and has commits of its own stays
+  on the earlier ones.
 
 **Push afterwards.** Apply pushes nothing. When the branch of the same name on the remote differs from yours, the view
 offers to push, for as long as your draft has no edits.
@@ -321,7 +337,7 @@ shown once none of its commits is on the branch. The name in the line is that of
 With `history_apply` the agent asks you to apply its proposal. The question appears on the agent's terminal and holds
 what you would allow: the new commits with their whole messages and authors, what is left out, and each conflict answer in
 full. Files that end up different are named up to 30 and counted after that; the history view lists them all. The question
-also says when commits are already on a remote.
+also says when commits are already on a remote, which other branches move along and which stay.
 
 - **Allow** applies the result you were shown, once. If anything would now come out differently, nothing is applied. Only
   a `commit-msg` hook of yours can still edit a changed message, as it does when you commit. The commits you had stay in a restore point, so you can go back.
@@ -371,8 +387,8 @@ fetches its contents fresh:
 | Rebase preview | `git:historyPreview` | `onto` (nothing when the host picks the main branch) |
 | Edit the rebase preview | `git:historyEdit` | `version`, `name`, `steps`, `dropped`, `messages`, `branch` |
 | Go to a version of it | `git:historyGoTo` | `version`, `at`, `branch` |
-| Apply it | `git:historyApply` | `head`, `ontoHash`, `version`, `onto` |
-| Go back to a restore point | `git:historyGoBack` | `restorePoint`, `head` |
+| Apply it | `git:historyApply` | `head`, `ontoHash`, `version`, `onto`, `stack` |
+| Go back to a restore point | `git:historyGoBack` | `restorePoint`, `head`, `stack` |
 | List the restore points | `git:historyRestorePoints` | none |
 | Delete a restore point | `git:historyForget` | `restorePoint`, `hash`, `onlyHere` |
 

@@ -1,5 +1,5 @@
 /** The words of Apply in the rebase preview: when it can be done, what it did, and why not. */
-import { count, type HistoryPreview } from './git-history';
+import { count, type HistoryPreview, type StackBranch } from './git-history';
 
 /** What the host did. `restorePoint` keeps the commits the branch had before. */
 export interface Applied {
@@ -7,6 +7,10 @@ export interface Applied {
   before: string;
   after: string;
   restorePoint: string;
+  /** The branches that moved along, each with where it is now. */
+  stack: { name: string; after: string }[];
+  /** Branches that were to move along and stayed. */
+  notMoved: string[];
   /** The last commit somebody made in the instant before git moved the branch. It is on no branch now. */
   leftOut: string | null;
   /** Files that git did not write, although it moved the branch, and what it said. */
@@ -27,6 +31,9 @@ export function extractApplied(value: Record<string, unknown>): Applied | Refuse
   if (value.refusal || !text('restorePoint')) return { refusal: text('refusal') || 'failed', message: text('message') || null };
   return {
     branch: text('branch'), before: text('before'), after: text('after'), restorePoint: text('restorePoint'),
+    stack: Array.isArray(value.stack)
+      ? value.stack.filter((b) => typeof b?.name === 'string' && typeof b.after === 'string').map((b) => ({ name: b.name, after: b.after })) : [],
+    notMoved: Array.isArray(value.notMoved) ? value.notMoved.filter((n) => typeof n === 'string') : [],
     leftOut: text('leftOut') || null,
     notWritten: Array.isArray(value.notWritten) ? value.notWritten.filter((f) => typeof f === 'string') : [],
     message: text('message') || null, answersNotSaved: value.answersNotSaved === true,
@@ -48,6 +55,18 @@ export function blockedText(p: HistoryPreview): string | null {
   if (p.rows.some((r) => r.questions.some((q) => q.canAnswer))) return 'A commit has a conflict. Choose the commit to answer it, then this can be applied.';
   if (p.files === null || p.rows.some((r) => r.outcome === 'conflict')) return applyRefusalText('open-question');
   return nothingNew(p) ? applyRefusalText('nothing-to-apply') : null;
+}
+
+/** What becomes of another branch of the stack. */
+export function stackText(b: StackBranch, moves: boolean): string {
+  if (b.elsewhere) return 'stays on its earlier commits, because it is open in another worktree';
+  if (!moves) return 'stays on its earlier commits';
+  const more = [
+    b.at === null ? 'nothing is left of its commits' : '',
+    b.gains ? `gets ${count(b.gains, 'commit')} it does not have now` : '',
+    b.loses ? `no longer has ${count(b.loses, 'commit')} it has now` : '',
+  ].filter(Boolean).join(', ');
+  return `moves along${more ? `: ${more}` : ''}`;
 }
 
 /** What a click would do. */
@@ -74,6 +93,8 @@ export function applyRefusalText(refusal: string): string {
     case 'draft-changed': return 'This draft, or an answer it uses, was changed in another window. Look at the new result, then apply it.';
     case 'in-progress': return 'A merge, rebase, cherry-pick or revert is in progress. Finish or abort it first.';
     case 'other-worktree': return 'This branch is also open in another worktree.';
+    case 'stack-changed': return 'Nothing was changed: another branch that was to move along has moved, is gone, or is open in another worktree. Look at the new result, then try again. It is about:';
+    case 'stack-halfway': return 'git was stopped while it moved the branches. Yours did not move, but these did. Restore points keep where they were:';
     case 'no-identity': return 'git does not know your name and email address on this host. Set user.name and user.email first.';
     case 'signing-failed': return 'git could not sign the new commits.';
     case 'hook-refused': return 'A git hook of this repository refused it.';
@@ -88,12 +109,14 @@ export function applyRefusalText(refusal: string): string {
 export function yoursText(done: Applied): string {
   const lost = done.leftOut === null ? '' : `Something was committed at that very moment, and it is not on ${done.branch} now. To get it back: git cherry-pick ${done.before.slice(0, 10)}..${done.leftOut.slice(0, 10)}`;
   const wrong = done.notWritten.length === 0 ? '' : `But these files are not as the new version has them: ${done.notWritten.join(', ')}. Look at them before you commit. The folder of a submodule still has its earlier commit.${done.message ? ` git said: ${done.message}` : ''}`;
-  return [wrong, lost].filter(Boolean).join(' ') || 'Your uncommitted changes are as you left them.';
+  const stayed = done.notMoved.length === 0 ? '' : `These branches did not move along, because somebody changed them at that moment or git was stopped: ${done.notMoved.join(', ')}. See where they are before you go on.`;
+  return [wrong, stayed, lost].filter(Boolean).join(' ') || 'Your uncommitted changes are as you left them.';
 }
 
 export function appliedText(done: Applied, wentBack: boolean): string {
+  const along = done.stack.length === 0 ? '' : ` ${done.stack.map((b) => b.name).join(', ')} moved along.`;
   return wentBack
-    ? `${done.branch} is back on its earlier commits.`
-    : `Applied to ${done.branch}: ${count(done.commitsBefore, 'commit')}${done.commitsBefore === done.commitsAfter ? '' : ` became ${done.commitsAfter}`}.${done.answersNotSaved ? ' But the change to your remembered answers could not be saved.' : ''}`;
+    ? `${done.branch} is back on its earlier commits.${along}`
+    : `Applied to ${done.branch}: ${count(done.commitsBefore, 'commit')}${done.commitsBefore === done.commitsAfter ? '' : ` became ${done.commitsAfter}`}.${done.answersNotSaved ? ' But the change to your remembered answers could not be saved.' : ''}${along}`;
 }
 

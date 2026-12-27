@@ -2,7 +2,7 @@
   /** Apply and the way back. The host does it only for exactly the result on screen, and nothing otherwise. */
   import type { GitClient } from '$lib/stores/git';
   import type { HistoryPreview } from './git-history';
-  import { appliedText, applyHint, applyLabel, applyRefusalText, blockedText, extractApplied, yoursText, type Applied } from './history-apply';
+  import { appliedText, applyHint, applyLabel, applyRefusalText, blockedText, extractApplied, stackText, yoursText, type Applied } from './history-apply';
 
   interface Props {
     preview: HistoryPreview;
@@ -24,6 +24,10 @@
   let problem = $state<string | null>(null);
   let gitSaid = $state<string | null>(null);
   let done = $state.raw<{ applied: Applied; wentBack: boolean } | null>(null);
+
+  /** What the user chose for another branch, by its name and commit; without it what the host says. */
+  let chosen = $state<Record<string, boolean>>({});
+  const stack = $derived((preview.stack ?? []).map((b) => ({ ...b, moves: !b.elsewhere && (chosen[`${b.name} ${b.from}`] ?? b.moves) })));
 
   const blocked = $derived(blockedText(preview) ?? (writing ? 'Save or cancel the message you are writing first.' : null));
   const canApply = $derived(connected && !busy && !working && blocked === null);
@@ -56,12 +60,16 @@
       head: preview.head, ontoHash: preview.ontoHash, version: preview.draft?.version ?? 0,
       ...(preview.onto === null ? {} : { onto: preview.onto }),
       ...(preview.remembered === null ? {} : { remembered: preview.remembered }),
+      stack: stack.filter((b) => b.moves).map((b) => ({ name: b.name, from: b.from })),
     }, false);
   }
 
   function goBack(): void {
     if (!shown || !canGoBack) return;
-    void send('git:historyGoBack', { restorePoint: shown.applied.restorePoint, head: shown.applied.after }, !shown.wentBack);
+    void send('git:historyGoBack', {
+      restorePoint: shown.applied.restorePoint, head: shown.applied.after,
+      stack: shown.applied.stack.map((b) => ({ name: b.name, from: b.after })),
+    }, !shown.wentBack);
   }
 </script>
 
@@ -74,6 +82,18 @@
     </button>
   </div>
 {/if}
+{#if stack.length}
+  <fieldset class="stack">
+    <legend>Other branches on these commits</legend>
+    {#each stack as b (b.name)}
+      <label>
+        <input type="checkbox" checked={b.moves} disabled={b.elsewhere || working}
+          onchange={(e) => { chosen[`${b.name} ${b.from}`] = e.currentTarget.checked; }} />
+        <strong>{b.name}</strong> <span>{stackText(b, b.moves)}</span>
+      </label>
+    {/each}
+  </fieldset>
+{/if}
 <div class="apply">
   <button type="button" class="primary" disabled={!canApply} onclick={apply}>{working ? 'Working…' : applyLabel(preview, after)}</button>
   <span>{blocked ?? applyHint(preview)}</span>
@@ -84,6 +104,10 @@
   .apply, .done { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 10px; }
   .apply span { color: var(--text-muted); }
   .done, .problem { padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; }
+  .stack { margin: 10px 0 0; padding: 4px 8px; border: 1px solid var(--border); border-radius: 4px; }
+  .stack legend, .stack span { color: var(--text-muted); }
+  .stack label { display: block; overflow-wrap: anywhere; }
+  .stack input { accent-color: var(--focus-ring); }
   pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .problem { margin-bottom: 10px; border-color: var(--intent-warning); }
   button {
