@@ -337,6 +337,16 @@ internal sealed partial class PasteRpcHandler
         return directory is not null;
     }
 
+    /// <summary>
+    /// A finished upload that <c>file.place</c> may copy to where the user wants it. Not one attached to a question: only an answer
+    /// takes that.
+    /// </summary>
+    internal StagedUpload? StagedUploadOf(string uploadId)
+    {
+        lock (_uploadsLock)
+            return _saved.TryGetValue(uploadId, out var saved) && saved.For is null ? new(saved.File.Path, saved.File.Bytes) : null;
+    }
+
     /// <summary>Opens an upload of <paramref name="size"/> bytes under <paramref name="name"/>; null when too many are open.</summary>
     internal string? Begin(string name, long size, string? question = null, string? type = null)
     {

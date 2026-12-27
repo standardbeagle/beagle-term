@@ -1,0 +1,90 @@
+// The last step of /upload (FileRpcHandler.Place, file.place; docs/design/file-transfer.md): a file whose bytes are all on the host
+// is copied to the path the user named, where an older file may be. The copy can take minutes. The user can cancel at any
+// time, the answer can be lost, and then the window asks again.
+//
+// Safety: the path holds the older file or the whole new one, never a part (`no-half-target`), a cancelled upload is not placed
+// (`a-cancel-places-nothing`), and what was placed stays when the staged copy is cleared away (`a-placed-file-stays`). Each
+// protection has a variant without it.
+//
+// Driven: paste.fileBegin, fileAppend, fileEnd and fileAbort, and file.place, on a real folder.
+// Not modelled: how the bytes reach the host (file-upload); which path a name or a folder means, permissions, links and a full disk
+// (HostFileUploadTests); a cancel in the instant between the last look at the upload and the rename, which places the whole file.
+model "file-place"
+fixture "one-uploaded-file"
+
+actor "daemon" role="daemon"
+
+machine "Place" {
+    state "None" initial=#true terminal=#true observe="there is no upload"
+    state "Staged" observe="paste.fileStatus: every byte is on the host"
+    state "Copying" observe="file.place has copied a part and has not answered"
+    state "Placed" terminal=#true observe="file.place was answered with the path"
+    state "Cancelled" terminal=#true observe="paste.fileStatus knows no such upload, and it was never placed"
+    state "Cleared" terminal=#true observe="paste.fileStatus knows no such upload, and it was placed before"
+    instance "place"
+
+    action "upload" environment=#true description="paste.fileBegin, fileAppend, fileEnd" {
+        move from="None" to="Staged"
+        roles "daemon"
+    }
+    action "copy" environment=#true description="file.place {path, uploadId}, up to the first part" {
+        move from="Staged" to="Copying"
+        roles "daemon"
+    }
+    action "finish" environment=#true description="the rest is copied, and the new file takes the path" {
+        move from="Copying" to="Placed"
+        roles "daemon"
+        effect instance="target" from="Older" to="New"
+    }
+    action "again" environment=#true description="file.place once more, its answer was lost: the same path" {
+        move from="Placed" to="Placed"
+        roles "daemon"
+    }
+    action "cancel" environment=#true description="paste.fileAbort before the copy" {
+        move from="Staged" to="Cancelled"
+        roles "daemon"
+    }
+    action "cancelMeanwhile" environment=#true description="paste.fileAbort during the copy: the copy ends, refused, unknown-upload" {
+        move from="Copying" to="Cancelled"
+        roles "daemon"
+    }
+    action "clear" environment=#true description="paste.fileAbort after the answer: the window needs the staged copy no more" {
+        move from="Placed" to="Cleared"
+        roles "daemon"
+    }
+    action "tooLate" environment=#true description="file.place for an upload that was given up: refused, unknown-upload" {
+        move from="Cancelled" to="Cancelled"
+        roles "daemon"
+    }
+}
+
+machine "Target" {
+    state "Older" initial=#true terminal=#true observe="the path holds what was there before, and nothing lies beside it but the copy"
+    state "New" terminal=#true observe="the path holds the whole uploaded file, and nothing lies beside it"
+    state "Torn" terminal=#true observe="the path holds something else"
+    state "Gone" terminal=#true observe="there is nothing at the path"
+    instance "target"
+}
+
+invariant "no-half-target" "count(Target, Torn) == 0"
+invariant "a-cancel-places-nothing" "place is Cancelled => target is Older"
+invariant "a-placed-file-stays" "count(Target, Gone) == 0"
+invariant "an-answer-means-placed" "place is Placed => target is New"
+
+variant "unprotected" expect="a-cancel-places-nothing" description="the copy goes on when the upload is given up" {
+    add "Place.cancelMeanwhile" {
+        effect instance="target" from="Older" to="New"
+    }
+}
+
+variant "in-place" expect="no-half-target" description="the copy writes to the path itself, not beside it" {
+    add "Place.copy" {
+        effect instance="target" from="Older" to="Torn"
+    }
+}
+
+variant "moved" expect="a-placed-file-stays" description="the path is a link to the staged copy, which is cleared away" {
+    add "Place.clear" {
+        effect instance="target" from="New" to="Gone"
+    }
+}
