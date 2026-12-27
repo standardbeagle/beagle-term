@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionForKey, drop, edit, editAll, foldAllInto, foldDown, foldInto, joinMessages, move, moveAfter, moveAllAfter, putBack, reword, titleOf, type Action, type Plan } from './history-edit';
+import { actionForKey, drop, edit, editAll, foldAllInto, foldDown, foldInto, joinMessages, move, moveAfter, moveAllAfter, putBack, putIn, reword, titleOf, type Action, type Plan } from './history-edit';
 
 const plan = (steps: string, dropped = ''): Plan =>
   ({ steps: steps.split(' ').filter(Boolean).map((s) => s.split('+')), dropped: dropped.split(' ').filter(Boolean), messages: {} });
@@ -161,5 +161,24 @@ describe('editing several commits at once', () => {
     expect(moveAllAfter(p, ['c', 'd'], null, named(p))!.plan).toEqual(plan('c d a b'));
     expect(moveAllAfter(p, ['b', 'c'], 'a', named(p))).toBeNull();
     expect(moveAllAfter(p, ['b'], 'c', named(p))!.name).toBe('Moved “B”');
+  });
+});
+
+describe('a changed file in a commit', () => {
+  const p = plan('a b+c', 'd');
+  const named = texts((h) => h.toUpperCase(), (h) => h);
+
+  it('goes into one commit at a time, and can stay out again', () => {
+    const one = putIn(p, 'src/x.ts', 'a', named)!;
+    expect(one).toMatchObject({ name: 'Put x.ts into “A”', plan: { uncommitted: [{ path: 'src/x.ts', into: 'a' }] } });
+    const other = putIn(one.plan, 'src/x.ts', 'c', named)!;
+    expect(other.plan.uncommitted).toEqual([{ path: 'src/x.ts', into: 'c' }]);
+    expect(putIn(other.plan, 'src/x.ts', null, named)).toMatchObject({ name: 'Left x.ts uncommitted', plan: { uncommitted: [] } });
+  });
+
+  it('has nothing to do where it is already, or in a dropped commit', () => {
+    expect(putIn(p, 'x', null, named)).toBeNull();
+    expect(putIn(p, 'x', 'd', named)).toBeNull();
+    expect(putIn(putIn(p, 'x', 'a', named)!.plan, 'x', 'a', named)).toBeNull();
   });
 });

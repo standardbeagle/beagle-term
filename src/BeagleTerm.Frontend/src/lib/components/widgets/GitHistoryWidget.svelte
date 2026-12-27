@@ -11,11 +11,12 @@
   import { startPointerDrag } from '$lib/utils/pointer-drag';
   import { refillOnChange } from './git-watch';
   import { DraftEditor } from './history-draft.svelte';
-  import { actionForKey, editAll, foldAllInto, leads, moveAllAfter, reword, short, type Action, type Edit } from './history-edit';
+  import { actionForKey, editAll, foldAllInto, leads, moveAllAfter, putIn, reword, short, stepOf, type Action, type Edit } from './history-edit';
   import HistoryApply from './HistoryApply.svelte';
   import { foldAll, suggest, type Suggestion } from './history-suggest';
   import HistoryUnfinished from './HistoryUnfinished.svelte';
   import HistoryFind from './HistoryFind.svelte';
+  import HistoryOpenFiles from './HistoryOpenFiles.svelte';
   import HistoryProposal from './HistoryProposal.svelte';
   import HistoryPush from './HistoryPush.svelte';
   import { Pusher } from './history-push.svelte';
@@ -310,6 +311,28 @@
     if (selected) void focusRow('after', selected);
   }
 
+  /** The one selected commit, when it can take a changed file. */
+  const takes = $derived(canEdit && chosen.length === 1 && stepOf(plan, chosen[0]) >= 0 ? chosen[0] : null);
+
+  /** The list as it will be once the host has worked out the last edit. */
+  const openFiles = $derived((preview?.openFiles ?? []).map((f) => ({ ...f, into: plan.uncommitted?.find((u) => u.path === f.path)?.into ?? null })));
+
+  function putFile(path: string, into: string | null): void {
+    const made = canEdit && !writingNow && putIn(plan, path, into, texts);
+    if (!made) return;
+    draft.edit(made);
+    // The button that was used goes, and the keys act on the focused commit.
+    if (selected) void focusRow(selectedResult ? 'after' : 'before', selectedResult?.hash ?? selected);
+  }
+
+  async function chooseFile(hash: string): Promise<void> {
+    if (!canEdit) return;
+    if (!chosen.includes(hash) || chosen.length > 1) { selected = hash; anchor = null; }
+    await tick();
+    // Not first one that is in another commit already.
+    (root?.querySelector<HTMLElement>('.open-files .put.next') ?? root?.querySelector<HTMLElement>('.open-files .put'))?.focus();
+  }
+
   /** The message being written. It stays open, whatever else is selected, until it is saved or left. */
   let writing = $state<string | null>(null);
   /** A message being written was started from the old one: saving it would undo a joined one. */
@@ -465,6 +488,7 @@
     if (row.classList.contains('run')) return false;
     if (picking && plain && event.key === 'Enter') { foldTo(hash); return true; }
     if (!picking && plain && key === 'r' && !event.shiftKey) { void write(hash); return true; }
+    if (!picking && plain && key === 'u' && !event.shiftKey) { void chooseFile(hash); return true; }
     if (!picking && plain && key === 'f' && event.shiftKey) {
       if (canEdit && leads(plan, hash)) pickTarget(hash);
       return true;
@@ -819,6 +843,19 @@
             </div>
           {/if}
         </section>
+      {/if}
+
+      {#if preview.draft && openFiles.length && !peeking}
+        <div class="open-files">
+          <HistoryOpenFiles
+            files={openFiles}
+            total={preview.changedFiles + preview.untrackedFiles}
+            target={takes}
+            subject={(hash) => (plan.dropped.includes(hash) ? null : short(texts.subject(hash)))}
+            disabled={!canEdit || writingNow}
+            onPut={putFile}
+          />
+        </div>
       {/if}
 
       {#if writing && writingNow}

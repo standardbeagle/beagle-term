@@ -36,6 +36,8 @@ export interface Unfinished {
   /** Cut off between the branches of a stack: those left behind when this one moved, else those that moved alone. */
   stack: string[];
   branchMoved: boolean;
+  /** The commit at the end of the branch that only holds changed files, when they were left there. */
+  onTop: string | null;
 }
 
 /** Another branch on a commit that changes, and what becomes of it when it moves along. */
@@ -87,6 +89,9 @@ export interface RemoteCopy {
   isShallow: boolean;
 }
 
+/** `into`: the commit the draft puts it in. `problem`: why it cannot go into one. */
+export interface OpenFile { status: string; path: string; into: string | null; problem: string | null }
+
 export interface HistoryPreview {
   refusal: string | null;
   branch: string | null;
@@ -111,6 +116,9 @@ export interface HistoryPreview {
   fileCount: number;
   changedFiles: number;
   untrackedFiles: number;
+  /** What is not committed; empty from an older host. `uncommitted` names the texts of those this result uses. */
+  openFiles: OpenFile[];
+  uncommitted: string | null;
   /** Where the branch leaves its base: with that as the base, the branch stays where it is. */
   mergeBase: string | null;
   plan: Plan;
@@ -138,7 +146,7 @@ function extractUnfinished(value: unknown): Unfinished | null {
   const [u] = records([value]);
   if (!u || !str(u.branch)) return null;
   return { branch: str(u.branch), restorePoint: str(u.restorePoint), fileCount: num(u.fileCount), files: strings(u.files), stashName: str(u.stashName), stash: str(u.stash) || null,
-    stack: strings(u.stack), branchMoved: u.branchMoved === true };
+    stack: strings(u.stack), branchMoved: u.branchMoved === true, onTop: str(u.onTop) || null };
 }
 
 function extractProposal(value: unknown): Proposal | null {
@@ -168,6 +176,9 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
   const rows = records(data.rows);
   const steps = Array.isArray(data.steps) ? data.steps.map(strings).filter((s) => s.length) : rows.map((r) => [str(r.hash)]);
   const kept = new Set(steps.flat());
+  const openFiles = records(data.openFiles).filter((f) => str(f.path))
+    .map((f) => ({ status: str(f.status), path: str(f.path), into: str(f.into) || null, problem: str(f.problem) || null }));
+  const uncommitted = openFiles.flatMap(({ path, into }) => (into ? [{ path, into }] : []));
   return {
     mergeBase: str(data.mergeBase) || null,
     plan: {
@@ -176,6 +187,7 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
       messages: Object.fromEntries(records(data.messages).map((m) => [str(m.hash), str(m.text)]).filter(([hash, text]) => hash && text)),
       // Kept from a newer session server; this one would refuse every edit that has it.
       answers: answers(data.answers).filter((a) => a.take !== 'ask' || data.canRemember === true),
+      ...(uncommitted.length ? { uncommitted } : {}),
     },
     draft: extractDraft(data.draft),
     proposal: extractProposal(data.proposal),
@@ -213,6 +225,8 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
     fileCount: num(data.fileCount),
     changedFiles: num(data.changedFiles),
     untrackedFiles: num(data.untrackedFiles),
+    openFiles,
+    uncommitted: str(data.uncommitted) || null,
   };
 }
 

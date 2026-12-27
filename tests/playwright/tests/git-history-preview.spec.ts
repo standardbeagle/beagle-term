@@ -320,3 +320,58 @@ test('A conflict is answered in the preview, and Apply uses the answer', async (
   await view.getByRole('button', { name: 'Change', exact: true }).click();
   await expect(question.getByRole('checkbox', { name: /Remember my answer/ })).toBeChecked();
 });
+
+test('A changed file goes into the older commit chosen for it, and is uncommitted again after Go back', async ({ localPage: page, tempDir }) => {
+  const repo = tempDir.path;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trimEnd();
+  const commit = (file: string, message: string) => {
+    writeFileSync(join(repo, file), `${message}\n`);
+    git('add', file);
+    git('commit', '-qm', message);
+  };
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  commit('list.txt', 'Start');
+  git('checkout', '-qb', 'feature');
+  commit('filter.txt', 'Add a filter');
+  commit('help.txt', 'Explain the filter');
+  writeFileSync(join(repo, 'filter.txt'), 'fixed\n');
+  writeFileSync(join(repo, 'help.txt'), 'not for a commit yet\n');
+  const old = git('rev-parse', 'feature');
+  const files = () => git('--no-optional-locks', 'status', '--porcelain');
+  const before = files();
+
+  await runCommand(page, `cd '${repo}'`);
+  await runCommand(page, 'Get-GitStatus');
+  const status = page.getByTestId('widget-panel-view').filter({ hasText: 'Branches' });
+  await status.getByRole('button', { name: /Branches/ }).first().click();
+  await status.getByRole('button', { name: 'Preview rebase' }).press('Enter');
+  const view = page.getByRole('region', { name: 'Rebase preview' });
+  const open = view.getByRole('region', { name: 'Not committed' });
+
+  await view.getByRole('region', { name: 'After the rebase' }).getByRole('button', { name: /Add a filter/ }).click();
+  await page.keyboard.press('u');
+  await expect(open.getByRole('button', { name: 'Put filter.txt into Add a filter' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(open).toContainText('goes into “Add a filter”');
+  const apply = view.getByRole('button', { name: /^Apply/ });
+  await expect(apply).toBeEnabled();
+  const shot = test.info().outputPath('rebase-changed-file.png');
+  await view.screenshot({ path: shot });
+  await test.info().attach('rebase-changed-file', { path: shot, contentType: 'image/png' });
+  expect([git('rev-parse', 'feature'), files()]).toEqual([old, before]);
+
+  await apply.click();
+  await expect(view).toContainText('Applied to feature');
+  expect(git('log', '--format=%s', 'main..feature')).toBe('Explain the filter\nAdd a filter');
+  expect(git('show', 'feature~1:filter.txt')).toBe('fixed');
+  expect(files()).toBe(' M help.txt');
+  expect(readFileSync(join(repo, 'help.txt'), 'utf8')).toBe('not for a commit yet\n');
+
+  await view.getByRole('button', { name: 'Go back to the earlier commits' }).click();
+  await expect(view).toContainText('feature is back on its earlier commits.');
+  expect([git('rev-parse', 'feature'), files()]).toEqual([old, before]);
+  expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe('fixed\n');
+});

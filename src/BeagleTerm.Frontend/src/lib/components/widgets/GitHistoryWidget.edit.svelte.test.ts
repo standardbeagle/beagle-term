@@ -49,7 +49,7 @@ const [A, B, C] = ['a', 'b', 'c'].map((x) => x.repeat(40));
 const applyButton = () => host!.querySelector<HTMLButtonElement>('.apply button')!;
 const text = () => host!.textContent!.replace(/\s+/g, ' ');
 
-interface Version { name: string; steps: string[][]; dropped: string[]; messages?: { hash: string; text: string }[]; answers?: Record<string, unknown>[] }
+interface Version { name: string; steps: string[][]; dropped: string[]; messages?: { hash: string; text: string }[]; answers?: Record<string, unknown>[]; uncommitted?: { path: string; into: string }[] }
 
 /** A host that keeps drafts as the real one does: an edit on an older state is refused. */
 function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort list'], [C, 'Explain it']]) {
@@ -79,6 +79,8 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     proposal: null as (Version & { onto: string; answers?: Record<string, unknown>[] }) | null,
     /** The branch on the remote, as the last fetch left it. */
     copy: null as Record<string, unknown> | null,
+    /** What is not committed. */
+    open: [] as { status: string; path: string; problem?: string }[],
     failNext: false,
     /** Hold every answer until `go`, or the answers up to the next `hold` until the function it returns. */
     hold() { h.gate = new Promise<void>((r) => { release = r; }); return release!; },
@@ -116,6 +118,8 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
           ...(i !== 1 || !h.question ? {} : given ? { answered: [{ ...given, text: null }], ...(given.take === 'below' ? { outcome: 'already-there' } : {}) }
             : { outcome: 'conflict', conflictFiles: [h.question.path], questions: [{ ...h.question, remembered: !!h.kept }] }),
         })),
+        openFiles: h.open.map((f) => ({ ...f, into: now.uncommitted?.find((u) => u.path === f.path)?.into })), changedFiles: h.open.length, untrackedFiles: 0,
+        uncommitted: now.uncommitted?.length ? 'texts1' : null,
         steps: now.steps, messages: now.messages, draft: h.draft(), proposal: h.offer(false), remoteCopy: state.at ? null : h.copy,
       };
     },
@@ -151,7 +155,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
           stack: p.stack.map((b: { name: string }) => ({ name: b.name, after: 'n1' })), notMoved: h.notMoved } };
       }
       const accepted = p.version === state.version;
-      if (accepted && method === 'git:historyEdit') h.save({ name: p.name, steps: p.steps, dropped: p.dropped, messages: p.messages, answers: p.answers });
+      if (accepted && method === 'git:historyEdit') h.save({ name: p.name, steps: p.steps, dropped: p.dropped, messages: p.messages, answers: p.answers, uncommitted: p.uncommitted });
       else if (accepted) { state.at = p.at; state.version++; }
       return { ok: true, value: { accepted, draft: h.draft() } };
     },
@@ -177,6 +181,66 @@ const settled = async () => {
 const button = (name: string) => [...host!.querySelectorAll('button')].find((b) => b.textContent!.trim() === name)!;
 const press = (key: string, extra: KeyboardEventInit = {}) =>
   document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra }));
+
+describe('changed files in GitHistoryWidget', () => {
+  const list = () => host!.querySelector('.open-files')!.textContent!.replace(/\s+/g, ' ');
+
+  it('puts one into the commit the keys are on, applies exactly that text, and takes it out again', async () => {
+    const h = fakeHost();
+    h.open = [{ status: 'M', path: 'src/a.ts' }, { status: '?', path: 'new.ts' }, { status: 'M', path: 'half.ts', problem: 'staged-in-part' }];
+    render(h);
+    expect(list()).toContain('Choose a commit');
+    after()[2].focus();
+    press('u');
+    await tick(); await tick();
+    expect(document.activeElement!.getAttribute('aria-label')).toBe('Put src/a.ts into Add filter');
+    (document.activeElement as HTMLElement).click();
+    await settled();
+    expect(h.state.versions.at(-1)).toMatchObject({ name: 'Put a.ts into “Add filter”', uncommitted: [{ path: 'src/a.ts', into: A }] });
+    expect(list()).toContain('goes into “Add filter”');
+    expect(list()).toContain('staged in part');
+    expect((document.activeElement as HTMLElement).dataset.hash).toBe(A);
+    expect(host!.querySelector('.apply')!.textContent).toContain('1 changed file becomes part of your commits');
+
+    press('d');
+    await settled();
+    expect(list()).toContain('stays uncommitted, because its commit is dropped');
+    expect(h.state.versions.at(-1)!.uncommitted).toEqual([{ path: 'src/a.ts', into: A }]);
+    button('Undo').click();
+    await settled();
+    applyButton().click();
+    await waitFor(() => h.sent.some(([m]) => m === 'git:historyApply'), 'Apply');
+    expect(h.sent.find(([m]) => m === 'git:historyApply')![1]).toMatchObject({ uncommitted: 'texts1' });
+  });
+
+  it('goes to a file that is in no commit yet', async () => {
+    const h = fakeHost();
+    h.open = [{ status: 'M', path: 'a.ts' }, { status: 'M', path: 'b.ts' }];
+    h.save({ name: 'x', steps: [[A], [B], [C]], dropped: [], uncommitted: [{ path: 'a.ts', into: B }] });
+    render(h);
+    after()[2].focus();
+    press('u');
+    await tick(); await tick();
+    expect(document.activeElement!.getAttribute('aria-label')).toBe('Put b.ts into Add filter');
+  });
+
+  it('leaves one uncommitted again', async () => {
+    const h = fakeHost();
+    h.open = [{ status: 'M', path: 'a.ts' }];
+    h.save({ name: 'x', steps: [[A], [B], [C]], dropped: [], uncommitted: [{ path: 'a.ts', into: B }] });
+    render(h);
+    button('Leave uncommitted').click();
+    await settled();
+    expect(h.state.versions.at(-1)).toMatchObject({ name: 'Left a.ts uncommitted', uncommitted: [] });
+  });
+
+  it('says what to do about a commit that was left at the end of the branch', () => {
+    const h = fakeHost();
+    h.unfinished = { branch: 'feature', restorePoint: '', fileCount: 0, files: [], stashName: '', stack: [], onTop: 'f'.repeat(40) };
+    render(h);
+    expect(host!.querySelector('.unfinished')!.textContent).toContain('git reset --soft HEAD~1');
+  });
+});
 
 describe('editing in GitHistoryWidget', () => {
   it('moves, folds and drops from the keyboard, and stays on the commit', async () => {

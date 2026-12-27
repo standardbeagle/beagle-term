@@ -2,7 +2,7 @@
   /** Apply and the way back. The host does it only for exactly the result on screen, and nothing otherwise. */
   import type { GitClient } from '$lib/stores/git';
   import type { HistoryPreview } from './git-history';
-  import { appliedText, applyHint, applyLabel, applyRefusalText, blockedText, extractApplied, stackText, yoursText, type Applied } from './history-apply';
+  import { appliedText, applyHint, applyLabel, applyRefusalText, leftText, blockedText, extractApplied, stackText, yoursText, type Applied } from './history-apply';
 
   interface Props {
     preview: HistoryPreview;
@@ -43,7 +43,7 @@
     if (outcome.ok) {
       const reply = extractApplied(outcome.value);
       if ('refusal' in reply) {
-        problem = applyRefusalText(reply.refusal);
+        problem = [leftText(reply), applyRefusalText(reply.refusal)].filter(Boolean).join(' ');
         gitSaid = reply.message;
         if (reply.refusal === 'stack-changed' && method === 'git:historyGoBack' && done) {
           const moved = (reply.message ?? '').split('\n');
@@ -65,6 +65,7 @@
       head: preview.head, ontoHash: preview.ontoHash, version: preview.draft?.version ?? 0,
       ...(preview.onto === null ? {} : { onto: preview.onto }),
       ...(preview.remembered === null ? {} : { remembered: preview.remembered }),
+      ...(preview.uncommitted === null ? {} : { uncommitted: preview.uncommitted }),
       stack: stack.filter((b) => b.moves).map((b) => ({ name: b.name, from: b.from })),
     }, false);
   }

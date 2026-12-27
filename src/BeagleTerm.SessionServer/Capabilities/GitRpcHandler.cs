@@ -831,6 +831,11 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 if (p.Name.Length > 200 || p.Name.Any(char.IsControl)) throw new GitRequestValidationException("'name' must be one short line");
                 if (p.Steps is null || p.Dropped is null) throw new GitRequestValidationException("'steps' must name the commits to keep");
                 PlanIsValid(p.Steps, p.Dropped, p.Messages, p.Answers);
+                // A path only ever picks out a file that git itself reported as changed, so it is not checked as a path.
+                if (p.Uncommitted?.Count > GitHistoryPreviewService.MaxFiles
+                    || p.Uncommitted?.Any(u => u?.Path is not { Length: > 0 and <= 4096 } || u.Path.Contains('\0') || !IsFullHash(u.Into)) == true
+                    || p.Uncommitted?.DistinctBy(u => u.Path).Count() < p.Uncommitted?.Count)
+                    throw new GitRequestValidationException("each file in 'uncommitted' needs its path, once, and the full hash of a commit");
                 break;
             case GitHistoryTryRequest p:
                 Required(p.Cwd, "cwd");
@@ -1173,7 +1178,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private object HistoryEdit(GitHistoryEditRequest p) =>
         DraftReply(_drafts.Edit(p.Cwd, p.Branch, p.Version, new HistoryVersion(p.Name,
             new HistoryPlan(p.Steps, p.Dropped, MessagesOf(p.Messages),
-                p.Answers is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Answers : AnswersOf(p.Answers)))));
+                p.Answers is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Answers : AnswersOf(p.Answers),
+                p.Uncommitted is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Uncommitted
+                    : [.. p.Uncommitted.Select(u => new HistoryUncommitted(u.Path, u.Into))]))));
 
     private static HistoryMessage[] MessagesOf(IReadOnlyList<GitHistoryMessage>? messages) =>
         [.. (messages ?? []).Select(m => new HistoryMessage(m.Hash, m.Text))];
@@ -1186,7 +1193,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private async Task<object> HistoryApply(GitHistoryApplyRequest p, CancellationToken ct)
     {
         var draft = HistoryDraft.None;
-        var applied = await _apply.ApplyAsync(p.Cwd, p.Onto, new HistorySeen(p.Head, p.OntoHash, p.Version, p.Remembered),
+        var applied = await _apply.ApplyAsync(p.Cwd, p.Onto, new HistorySeen(p.Head, p.OntoHash, p.Version, p.Remembered, p.Uncommitted),
             branch => draft = _drafts.Get(p.Cwd, branch), ct, p.Remembered is null ? null : _drafts.Remembered, stack: StackOf(p.Stack)).ConfigureAwait(false);
         // The branch has moved; a draft that could not be forgotten names commits it no longer has, and says so.
         if (applied.Refusal is null)
