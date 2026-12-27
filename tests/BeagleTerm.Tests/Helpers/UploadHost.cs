@@ -25,7 +25,7 @@ internal sealed class UploadHost : ISessionBridge
     {
         _folder = folder;
         Paste = NewPaste();
-        FileRpc = new FileRpcHandler(_ => cwd) { StagedUploads = id => Paste.StagedUploadOf(id) };
+        FileRpc = new FileRpcHandler(_ => cwd) { StagedUploads = id => Paste.StagedUploadOf(id), FreeForUploads = () => Paste.FreeForUploads };
     }
 
     public PasteRpcHandler Paste { get; private set; }

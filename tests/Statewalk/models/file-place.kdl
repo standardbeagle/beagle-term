@@ -3,8 +3,8 @@
 // time, the answer can be lost, and then the window asks again.
 //
 // Safety: the path holds the older file or the whole new one, never a part (`no-half-target`), a cancelled upload is not placed
-// (`a-cancel-places-nothing`), and what was placed stays when the staged copy is cleared away (`a-placed-file-stays`). Each
-// protection has a variant without it.
+// (`a-cancel-places-nothing`), what was placed stays when the staged copy is cleared away (`a-placed-file-stays`), and an edit made
+// after that stays when the window asks again (`a-later-edit-stays`). Each protection has a variant without it.
 //
 // Driven: paste.fileBegin, fileAppend, fileEnd and fileAbort, and file.place, on a real folder.
 // Not modelled: how the bytes reach the host (file-upload); which path a name or a folder means, permissions, links and a full disk
@@ -40,6 +40,11 @@ machine "Place" {
         move from="Placed" to="Placed"
         roles "daemon"
     }
+    action "edit" environment=#true description="somebody on the host edits the placed file" {
+        move from="Placed" to="Placed"
+        roles "daemon"
+        effect instance="target" from="New" to="Edited"
+    }
     action "cancel" environment=#true description="paste.fileAbort before the copy" {
         move from="Staged" to="Cancelled"
         roles "daemon"
@@ -61,6 +66,8 @@ machine "Place" {
 machine "Target" {
     state "Older" initial=#true terminal=#true observe="the path holds what was there before, and nothing lies beside it but the copy"
     state "New" terminal=#true observe="the path holds the whole uploaded file, and nothing lies beside it"
+    state "Edited" terminal=#true observe="the path holds what was made of the new file on the host"
+    state "Undone" terminal=#true observe="the path holds the uploaded file again, and the edit is lost"
     state "Torn" terminal=#true observe="the path holds something else"
     state "Gone" terminal=#true observe="there is nothing at the path"
     instance "target"
@@ -69,11 +76,18 @@ machine "Target" {
 invariant "no-half-target" "count(Target, Torn) == 0"
 invariant "a-cancel-places-nothing" "place is Cancelled => target is Older"
 invariant "a-placed-file-stays" "count(Target, Gone) == 0"
-invariant "an-answer-means-placed" "place is Placed => target is New"
+invariant "an-answer-means-placed" "place is Placed => count(Target, Older) == 0"
+invariant "a-later-edit-stays" "count(Target, Undone) == 0"
 
 variant "unprotected" expect="a-cancel-places-nothing" description="the copy goes on when the upload is given up" {
     add "Place.cancelMeanwhile" {
         effect instance="target" from="Older" to="New"
+    }
+}
+
+variant "twice" expect="a-later-edit-stays" description="asked again, it copies again" {
+    add "Place.again" {
+        effect instance="target" from="Edited" to="Undone"
     }
 }
 
@@ -86,5 +100,6 @@ variant "in-place" expect="no-half-target" description="the copy writes to the p
 variant "moved" expect="a-placed-file-stays" description="the path is a link to the staged copy, which is cleared away" {
     add "Place.clear" {
         effect instance="target" from="New" to="Gone"
+        effect instance="target" from="Edited" to="Gone"
     }
 }

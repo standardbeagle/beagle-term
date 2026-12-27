@@ -17,7 +17,7 @@ internal delegate Task<JsonRpcResponse> HostRequest(string method, Dictionary<st
 /// <para>
 /// While the host does not answer, this waits, asks how far the upload is and goes on from there, for about two minutes, as
 /// <c>host-file-transfer.ts</c> does for an attached file. An upload the host has forgotten (its session server was replaced) starts
-/// again. Whatever the end is, the host's own copy is given up.
+/// again. Whatever the end is, the host's own copy is given up; if that can't be said to the host, it clears the copy away after a day.
 /// </para>
 /// </summary>
 internal sealed class HostFileUpload(HostRequest request, Func<TimeSpan, CancellationToken, Task>? pause = null)
@@ -39,7 +39,7 @@ internal sealed class HostFileUpload(HostRequest request, Func<TimeSpan, Cancell
     /// <summary>Whether what the host has is only guessed: it is asked before anything more is sent.</summary>
     private bool _unsure;
 
-    /// <param name="source">The file, open for reading. Bytes past the length it has now are not sent.</param>
+    /// <param name="source">The file, open for reading. If it changes while it is sent, nothing is placed.</param>
     /// <param name="name">Its name, for when <paramref name="path"/> is a folder.</param>
     /// <param name="path">Where it goes, as the user wrote it: the host resolves it.</param>
     /// <param name="onSent">Told how many bytes the host has.</param>
@@ -61,7 +61,7 @@ internal sealed class HostFileUpload(HostRequest request, Func<TimeSpan, Cancell
             {
                 if (_uploadId is null)
                 {
-                    if (await AskAsync(PasteFileMethods.Begin, new() { ["name"] = name, ["size"] = length }, ct) is not { } begun) continue;
+                    if (await AskAsync(PasteFileMethods.Begin, new() { ["name"] = name, ["size"] = length, ["toPlace"] = true }, ct) is not { } begun) continue;
                     _uploadId = Text(begun, "uploadId") ?? throw FileUploadException.Refused("The host did not open the upload.");
                     if (begun.TryGetProperty("chunkBytes", out var c) && c.TryGetInt32(out var bytes) && bytes > 0)
                         slice = new byte[Math.Min(bytes, MaxSliceBytes)];
@@ -90,9 +90,9 @@ internal sealed class HostFileUpload(HostRequest request, Func<TimeSpan, Cancell
                 }
                 else if (!ended)
                 {
-                    // As long as before and written to: the slices may be of two different files. One that only got longer (a live
-                    // log) is sent as it was at the start.
-                    if (source.Length < length || (source.Length == length && File.GetLastWriteTimeUtc(source.SafeFileHandle) != written))
+                    // Written to since: the slices may be of two different files. One that only got longer can't be told from one that
+                    // was rewritten.
+                    if (source.Length != length || File.GetLastWriteTimeUtc(source.SafeFileHandle) != written)
                         throw FileUploadException.Changed();
                     ended = await AskAsync(PasteFileMethods.End, new() { ["uploadId"] = _uploadId }, ct) is not null;
                 }
@@ -111,7 +111,13 @@ internal sealed class HostFileUpload(HostRequest request, Func<TimeSpan, Cancell
     /// <summary>The first request. Nothing has been sent, so a host that does not answer is said at once.</summary>
     private async Task<JsonElement> CheckAsync(Dictionary<string, object?> args, CancellationToken ct)
     {
-        var response = await request("file.place", args, ct);
+        JsonRpcResponse response;
+        try { response = await request("file.place", args, ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is OperationCanceledException || !ErrorSanitizer.IsUserFacing(ex))
+        {
+            throw FileUploadException.ConnectionLost(ex);
+        }
         return response.IsError ? throw Refusal(response.Error!) : ResultOf(response);
     }
 

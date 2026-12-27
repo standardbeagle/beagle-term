@@ -13,6 +13,7 @@ namespace BeagleTerm.Statewalk;
 ///   upload                   paste.fileBegin, fileAppend, fileEnd
 ///   copy, finish             file.place, held after the first part it copies, then let go
 ///   again, tooLate           the same request once more
+///   edit                     the target is written to
 ///   cancel, cancelMeanwhile, clear   paste.fileAbort; meanwhile, the held copy is let go after it and must be refused
 /// Observed: paste.fileStatus and the pending request for the upload, and the target's folder for the file.
 /// </summary>
@@ -21,6 +22,7 @@ sealed class FilePlaceDriver : IScenarioDriver
     public const string Fixture = "one-uploaded-file";
     private static readonly byte[] Older = "what was there"u8.ToArray();
     private static readonly byte[] Uploaded = "the uploaded file"u8.ToArray();
+    private static readonly byte[] Edited = "the uploaded file, edited"u8.ToArray();
 
     private readonly string _folder;
     private readonly string _target;
@@ -31,6 +33,7 @@ sealed class FilePlaceDriver : IScenarioDriver
     private Task<JsonElement>? _copy;
     private TaskCompletionSource? _goOn;
     private bool _placed;
+    private bool _edited;
 
     public FilePlaceDriver(string directory)
     {
@@ -81,7 +84,7 @@ sealed class FilePlaceDriver : IScenarioDriver
         switch (r.Action)
         {
             case "upload":
-                _upload = (await PasteAsync(PasteFileMethods.Begin, new JsonObject { ["name"] = "report.pdf", ["size"] = Uploaded.Length }))
+                _upload = (await PasteAsync(PasteFileMethods.Begin, new JsonObject { ["name"] = "report.pdf", ["size"] = Uploaded.Length, ["toPlace"] = true }))
                     .GetProperty("result").GetProperty("uploadId").GetString()!;
                 await PasteAsync(PasteFileMethods.Append, new JsonObject { ["uploadId"] = _upload, ["offset"] = 0, ["data"] = Convert.ToBase64String(Uploaded) });
                 return Expect(await PasteAsync(PasteFileMethods.End, new JsonObject { ["uploadId"] = _upload }));
@@ -96,6 +99,10 @@ sealed class FilePlaceDriver : IScenarioDriver
             }
             case "finish": return ExpectPlaced(await LetGoAsync());
             case "again": return ExpectPlaced(await PlaceAsync());
+            case "edit":
+                await File.WriteAllBytesAsync(_target, Edited);
+                _edited = true;
+                return Reply.Done();
             case "cancel":
             case "clear": return Expect(await GiveUpAsync());
             case "cancelMeanwhile":
@@ -128,6 +135,7 @@ sealed class FilePlaceDriver : IScenarioDriver
         if (beside != (_copy is null ? 0 : 1)) return Reply.Ok($"Other({beside} files beside it)");
         if (!File.Exists(_target)) return Reply.Ok("Gone");
         var there = await File.ReadAllBytesAsync(_target);
-        return Reply.Ok(there.AsSpan().SequenceEqual(Older) ? "Older" : there.AsSpan().SequenceEqual(Uploaded) ? "New" : "Torn");
+        if (there.AsSpan().SequenceEqual(Uploaded)) return Reply.Ok(_edited ? "Undone" : "New");
+        return Reply.Ok(there.AsSpan().SequenceEqual(Older) ? "Older" : there.AsSpan().SequenceEqual(Edited) ? "Edited" : "Torn");
     }
 }

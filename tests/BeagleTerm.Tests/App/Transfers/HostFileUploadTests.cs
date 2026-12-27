@@ -179,7 +179,8 @@ public sealed class HostFileUploadTests : IDisposable
     {
         Skip.If(OperatingSystem.IsWindows(), "no FIFO there");
         await File.WriteAllTextAsync(_source, "new");
-        using (var mkfifo = Process.Start("mkfifo", [Path.Combine(_work, "a.txt")])) await mkfifo.WaitForExitAsync();
+        using (var mkfifo = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("mkfifo"), [Path.Combine(_work, "a.txt")])
+            { WorkingDirectory = AppContext.BaseDirectory, UseShellExecute = false })!) await mkfifo.WaitForExitAsync();
 
         Assert.Equal(FileRpcHandler.NotRegularFileMessage, (await RefusedAsync("a.txt")).Message);
         Assert.Equal(FileRpcHandler.NotRegularFileMessage, (await RefusedAsync(".")).Message);
@@ -296,46 +297,135 @@ public sealed class HostFileUploadTests : IDisposable
         OnlyThere("b.txt");
     }
 
-    [Fact]
-    public async Task ASourceThatGetsShorterOrIsRewritten_IsNotPlaced()
+    /// <summary>Half of one version and half of another is no file, whatever its length says.</summary>
+    [Theory]
+    [InlineData("shorter")]
+    [InlineData("rewritten")]
+    [InlineData("rewritten and longer")]
+    [InlineData("longer")]
+    public async Task ASourceThatChanges_IsNotPlaced(string how)
     {
-        foreach (var change in new Action[]
-        {
-            () => File.WriteAllBytes(_source, [1]),
-            () => { File.WriteAllBytes(_source, Slices(seed: 2)); File.SetLastWriteTimeUtc(_source, DateTime.UtcNow.AddMinutes(1)); },
-        })
-        {
-            await File.WriteAllBytesAsync(_source, Slices());
-            var changed = false;
-            _host.After = asked =>
-            {
-                if (asked == PasteFileMethods.Append && !changed) { changed = true; change(); }
-                return Task.CompletedTask;
-            };
-            Assert.Equal(FileUploadFailure.Changed, (await RefusedAsync("b.txt")).Reason);
-            OnlyThere();
-        }
-    }
-
-    [Fact]
-    public async Task ALogThatGrows_IsSentAsItWasAtTheStart()
-    {
-        var bytes = Slices();
-        await File.WriteAllBytesAsync(_source, bytes);
+        await File.WriteAllBytesAsync(_source, Slices());
+        await File.WriteAllTextAsync(Path.Combine(_work, "b.txt"), "old");
+        var changed = false;
         _host.After = asked =>
         {
-            if (asked == PasteFileMethods.Append) File.AppendAllText(_source, "one more line");
+            if (asked != PasteFileMethods.Append || changed) return Task.CompletedTask;
+            changed = true;
+            switch (how)
+            {
+                case "shorter": File.WriteAllBytes(_source, [1]); break;
+                case "longer": File.AppendAllText(_source, "one more line"); break;
+                default: File.WriteAllBytes(_source, how == "rewritten" ? Slices(seed: 2) : [.. Slices(seed: 2), 1]); break;
+            }
+            // A disk's clock can be too coarse to show a change this quick.
+            File.SetLastWriteTimeUtc(_source, DateTime.UtcNow.AddMinutes(1));
             return Task.CompletedTask;
         };
 
-        Assert.Equal(bytes, await File.ReadAllBytesAsync(await SendAsync("b.txt")));
+        Assert.Equal(FileUploadFailure.Changed, (await RefusedAsync("b.txt")).Reason);
+
+        Assert.Equal("old", await File.ReadAllTextAsync(Path.Combine(_work, "b.txt")));
+        OnlyThere("b.txt");
     }
 
-    /// <summary>An upload that belongs to a question is that question's, also when its id is known.</summary>
+    /// <summary>The answer was lost, and the file was edited on the host before it was asked for again.</summary>
     [Fact]
-    public async Task AFileForAQuestion_IsNotPlaced()
+    public async Task AskedAgain_AFileThatWasEditedSince_StaysEdited()
     {
-        var begun = await _host.SendRequestAsync(PasteFileMethods.Begin, new { name = "a.txt", size = 1, @for = "post:1" });
+        await File.WriteAllBytesAsync(_source, Slices());
+        var places = 0;
+        _host.After = asked =>
+        {
+            if (asked != "file.place" || ++places != 2) return Task.CompletedTask;
+            File.WriteAllText(Path.Combine(_work, "b.txt"), "edited");
+            throw new IOException("cut");
+        };
+
+        await SendAsync("b.txt");
+
+        Assert.Equal(3, places);
+        Assert.Equal("edited", await File.ReadAllTextAsync(Path.Combine(_work, "b.txt")));
+        OnlyThere("b.txt");
+    }
+
+    /// <summary>A silent host is no cancel: the user did not make one.</summary>
+    [Fact]
+    public async Task AHostThatDoesNotAnswerAtAll_IsALostConnection()
+    {
+        await File.WriteAllTextAsync(_source, "new");
+        _host.Before = _ => throw new TaskCanceledException();
+        Assert.Equal(FileUploadFailure.ConnectionLost, (await RefusedAsync("b.txt")).Reason);
+        Assert.Empty(_waits);
+    }
+
+    /// <summary>The staged copy and the file itself are on one disk for a moment, which is known before the bytes are sent.</summary>
+    [Fact]
+    public async Task ADiskWithRoomForOneCopy_IsRefusedBeforeAnythingIsSent()
+    {
+        await File.WriteAllBytesAsync(_source, Slices());
+        var free = DiskRoom.Reserve + 900_000;
+        _host.FileRpc.Room = path => new DiskRoom(path, () => free);
+        _host.FileRpc.FreeForUploads = () => free;
+        Assert.StartsWith("Not enough disk space on this host", (await RefusedAsync("b.txt")).Message);
+        Assert.Equal(["file.place"], _host.Asked);
+
+        _host.FileRpc.FreeForUploads = () => free + 1;
+        await SendAsync("b.txt");
+    }
+
+    [SkippableFact]
+    public async Task AFolderNobodyMayWriteTo_IsRefusedBeforeAnythingIsSent()
+    {
+        Skip.If(OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess, "needs a folder this user can't write to");
+        if (OperatingSystem.IsWindows()) return;
+        await File.WriteAllTextAsync(_source, "new");
+        File.SetUnixFileMode(_work, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            Assert.Equal(FileRpcHandler.NotPermittedMessage, (await RefusedAsync("new/b.txt")).Message);
+            Assert.Equal(["file.place"], _host.Asked);
+        }
+        finally { File.SetUnixFileMode(_work, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+    }
+
+    /// <summary>The working directory was deleted: its name is not the file's.</summary>
+    [Fact]
+    public async Task ADeletedFolder_IsMadeAgain_WhenItIsWrittenAsOne()
+    {
+        await File.WriteAllTextAsync(_source, "new");
+        Directory.Delete(_work);
+        Assert.Equal(Path.Combine(_work, "a.txt"), await SendAsync("./"));
+    }
+
+    /// <summary>What a window that went away leaves on the host is not kept as long as an agent's file.</summary>
+    [Fact]
+    public async Task ACopyNobodyFetches_GoesAfterADay()
+    {
+        var begun = await _host.SendRequestAsync(PasteFileMethods.Begin, new { name = "a.txt", size = 1, toPlace = true });
+        PasteUploads.Finish(_host.Paste, begun.Result!.Value.GetProperty("uploadId").GetString()!, [1]);
+        var attached = await _host.SendRequestAsync(PasteFileMethods.Begin, new { name = "b.txt", size = 1 });
+        PasteUploads.Finish(_host.Paste, attached.Result!.Value.GetProperty("uploadId").GetString()!, [1]);
+        foreach (var folder in Directory.GetDirectories(Path.Combine(_tmp.File("daemon"), "pasted-files")))
+        {
+            var old = DateTime.UtcNow.AddDays(-2);
+            foreach (var file in Directory.GetFiles(folder)) { File.SetLastWriteTimeUtc(file, old); File.SetLastAccessTimeUtc(file, old); }
+            Directory.SetLastWriteTimeUtc(folder, old);
+        }
+
+        _host.Replace();
+        _host.Paste.PruneFiles();
+
+        Assert.Equal(["b.txt"], _host.Staged.Select(Path.GetFileName));
+    }
+
+    /// <summary>Only an upload that was begun for a place gets one: a file of a question or a chat is that one's.</summary>
+    [Theory]
+    [InlineData("post:1")]
+    [InlineData(null)]
+    public async Task AnAttachedFile_IsNotPlaced(string? question)
+    {
+        var begun = await _host.SendRequestAsync(PasteFileMethods.Begin, new { name = "a.txt", size = 1, @for = question });
         var uploadId = begun.Result!.Value.GetProperty("uploadId").GetString()!;
         PasteUploads.Finish(_host.Paste, uploadId, [1]);
 

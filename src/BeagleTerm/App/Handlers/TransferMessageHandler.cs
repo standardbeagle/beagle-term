@@ -638,7 +638,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
 
         var sw = Stopwatch.StartNew();
         long lastSentAt = -1;
-        var path = await context.Files.UploadFileAsync(source, fileName, string.IsNullOrWhiteSpace(remotePath) ? "." : remotePath, bytes =>
+        var path = await context.Files.UploadFileAsync(source, fileName, string.IsNullOrWhiteSpace(remotePath) ? "./" : remotePath, bytes =>
         {
             var now = sw.ElapsedMilliseconds;
             if (lastSentAt >= 0 && now - lastSentAt < 100 && bytes < totalBytes) return;

@@ -33,7 +33,8 @@ public sealed record SaveImageResponse(
 /// </summary>
 public static class PasteFileMethods
 {
-    /// <summary><c>{name, size}</c> → <c>{uploadId, chunkBytes}</c>: reserves an upload of exactly <c>size</c> bytes.</summary>
+    /// <summary><c>{name, size}</c> → <c>{uploadId, chunkBytes}</c>: reserves an upload of exactly <c>size</c> bytes.
+    /// With <c>toPlace: true</c> it is a copy that <c>file.place</c> takes to where the user wants it.</summary>
     public const string Begin = "paste.fileBegin";
     /// <summary><c>{uploadId, offset, data}</c> → <c>{received}</c>: the next chunk, at exactly the offset received so far.</summary>
     public const string Append = "paste.fileAppend";

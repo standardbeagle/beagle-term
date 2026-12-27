@@ -4,8 +4,19 @@ using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
-/// <summary>A finished upload on this host that has no place of its own yet.</summary>
-internal sealed record StagedUpload(string Path, long Bytes);
+/// <summary>A finished upload on this host that was begun for a place the user named.</summary>
+internal sealed class StagedUpload(string path, long bytes)
+{
+    public string Path { get; } = path;
+    public long Bytes { get; } = bytes;
+
+    /// <summary>Where it was put. Read and written under that path's write lock.</summary>
+    public string? PlacedAt { get; set; }
+
+    private volatile bool _givenUp;
+    /// <summary>Its sender gave it up: it is not placed any more.</summary>
+    public bool GivenUp { get => _givenUp; set => _givenUp = value; }
+}
 
 /// <summary>
 /// <c>file.place {path, name, size?, uploadId?, sessionManagerId?}</c>: puts an uploaded file of any size where the user said
@@ -13,8 +24,9 @@ internal sealed record StagedUpload(string Path, long Bytes);
 /// same resolution of the path, the same refusal of what is no regular file, through a link, with the permissions the file had, and
 /// never a half-written target.
 /// <para>
-/// Without <c>uploadId</c> nothing is written: the answer is the path the file would get, so a target that can't be written to and a
-/// session server without this method are known before the first byte is sent. Asked again with the same upload, it copies again.
+/// Without <c>uploadId</c> nothing is written: the answer is the path the file would get. A target that can't be written to, too little room
+/// and a session server without this method are known then, before the first byte is sent. Asked again with the same upload, the answer
+/// is the same and nothing is copied: the file may have been edited since.
 /// </para>
 /// <para>
 /// A copy can take minutes. The client hears <c>$/progress</c> meanwhile, and a lost connection does not end it. Giving the
@@ -32,8 +44,11 @@ internal sealed partial class FileRpcHandler
 
     private const int PlaceBufferBytes = 1024 * 1024;
 
-    /// <summary>A finished upload by its id; null when there is none, or when it belongs to a question.</summary>
+    /// <summary>A finished upload by its id; null when there is none that was begun for a place.</summary>
     internal Func<string, StagedUpload?>? StagedUploads { get; set; }
+
+    /// <summary>Free bytes on the disk uploads go to first; null when that is not known here.</summary>
+    internal Func<long>? FreeForUploads { get; set; }
 
     /// <summary>The room on the disk of a path (tests pretend it is full).</summary>
     internal Func<string, DiskRoom> Room { get; set; } = path => new DiskRoom(path);
@@ -61,7 +76,8 @@ internal sealed partial class FileRpcHandler
             if (request.GetStringParam("uploadId") is not { Length: > 0 } uploadId)
             {
                 needed = Math.Max(0, GetLongParam(request, "size") ?? 0);
-                EnsureRoom(target, needed);
+                EnsureWritable(target);
+                EnsureRoom(target, needed, twice: true);
                 await client.WriteResponseAsync(request.Id, new { path = target }, cancellationToken);
                 return;
             }
@@ -71,10 +87,16 @@ internal sealed partial class FileRpcHandler
             {
                 // Looked at again: another write may have been waited for.
                 if (HostFileClassifier.Classify(target) == HostFileKind.Other) throw new PlaceRefusedException(NotRegularFileMessage, "not-a-file");
+                if (upload.PlacedAt == target)
+                {
+                    await client.WriteResponseAsync(request.Id, new { path = target, bytes = upload.Bytes }, cancellationToken);
+                    return;
+                }
                 if (Path.GetDirectoryName(target) is { Length: > 0 } folder) Directory.CreateDirectory(folder);
                 EnsureRoom(target, needed);
                 await AtomicFile.WriteAsync(target, (stream, ct) => CopyStagedAsync(uploadId, upload, stream, ct),
                     _ => { Staged(uploadId); return Task.CompletedTask; }, cancellationToken);
+                upload.PlacedAt = target;
             }
             await client.WriteResponseAsync(request.Id, new { path = target, bytes = upload.Bytes }, cancellationToken);
         }
@@ -132,10 +154,40 @@ internal sealed partial class FileRpcHandler
         return target;
     }
 
-    private void EnsureRoom(string target, long bytes)
+    /// <param name="twice">
+    /// Nothing is on the host yet. If uploads go to the same disk first, it holds the file twice for a moment. The system does not say
+    /// whether it is one disk; the same number of free bytes does.
+    /// </param>
+    private void EnsureRoom(string target, long bytes, bool twice = false)
     {
-        if (!Room(Path.GetDirectoryName(target) ?? target).HasRoomFor(bytes, out var free))
-            throw new PlaceRefusedException(NoRoom(bytes, free), "disk-full");
+        var room = Room(Path.GetDirectoryName(target) ?? target);
+        if (twice && FreeForUploads?.Invoke() is { } staging and >= 0 && staging == room.Free) bytes = bytes > long.MaxValue / 2 ? long.MaxValue : bytes * 2;
+        if (!room.HasRoomFor(bytes, out var free)) throw new PlaceRefusedException(NoRoom(bytes, free), "disk-full");
+    }
+
+    /// <summary>Makes and removes an empty file where the new one will be written: the only sure answer to who may write there.</summary>
+    private static void EnsureWritable(string target)
+    {
+        // Beside the file behind a link, as AtomicFile writes.
+        var file = new FileInfo(target);
+        if (file.LinkTarget is not null && file.ResolveLinkTarget(returnFinalTarget: true) is { } behind) target = behind.FullName;
+        var folder = Path.GetDirectoryName(target);
+        while (folder is { Length: > 0 } && !Directory.Exists(folder))
+        {
+            if (File.Exists(folder)) throw new PlaceRefusedException(NotAFolderMessage, "not-a-folder");
+            folder = Path.GetDirectoryName(folder);
+        }
+        if (folder is not { Length: > 0 }) throw new PlaceRefusedException(BadPlaceMessage, "bad-path");
+        try
+        {
+            using var probe = new FileStream(Path.Combine(folder, $".{Guid.NewGuid():N}.tmp"), FileMode.CreateNew, FileAccess.Write,
+                FileShare.None, 1, FileOptions.DeleteOnClose);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException && !DiskRoom.IsDiskFull(ex))
+        {
+            RpcErrorScrub.LogFault("file.place", ex);
+            throw new PlaceRefusedException(NotPermittedMessage, "not-permitted");
+        }
     }
 
     private static string NoRoom(long bytes, long free) => $"Not enough disk space on this host: the file needs {DiskRoom.Describe(bytes, free)}";

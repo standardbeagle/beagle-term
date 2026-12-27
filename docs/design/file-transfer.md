@@ -89,14 +89,17 @@ This is no attachment: the user says where the file goes. It takes the same way 
 
 `file.place {path, name, size?, uploadId?, sessionManagerId?}` answers with the absolute path.
 
-- **Asked first without an upload.** It then writes nothing and says where the file would go. A path that can't be used, and a session server too
-  old for this, are known before the first byte is sent. The later steps name that absolute path, so a `cd` meanwhile changes nothing.
+- **Asked first without an upload.** It then writes nothing and says where the file would go. A path that can't be used or written to,
+  too little room, and a session server too old for this are known before the first byte is sent. The later steps name that absolute path, so a `cd` meanwhile changes nothing.
 - **It writes as `file.write` does:** the same reading of the path, no pipe or device, through a link, with the permissions the file had. The new
   file is copied beside the old one and takes its place in one step.
 - **A folder takes the file under its name.** Such a name is one plain name, or it is refused.
-- **A cancel gives the upload up**, and that ends a copy that is under way. The staged copy also goes after success and failure.
-- **For a moment the host holds the file twice**, once staged and once at its place. Both are checked against the free disk.
-- An upload that belongs to a question can't be placed.
+- **A cancel gives the upload up**, and that ends a copy that is under way. The staged copy also goes after success and
+  failure. `paste.fileBegin {toPlace: true}` marks it, so one whose sender went away is cleared away after a day, not after 30.
+- **For a moment the host holds the file twice**, once staged and once at its place. The first request counts that when both are on one disk.
+- **A source that changes while it is sent is not placed**, also one that only gets longer: the host would get parts of two versions.
+- **Asked again, it does not copy again.** The file may have been edited since.
+- Only an upload begun with `toPlace` can be placed: never a file of a question or a chat.
 
 Dropped files and folders, and `/sync up`, go through the transport (`ITreeUploader`). They have no size cap either.
 
