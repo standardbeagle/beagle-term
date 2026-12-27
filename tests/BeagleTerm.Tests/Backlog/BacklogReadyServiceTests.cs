@@ -25,9 +25,11 @@ public sealed class BacklogReadyServiceTests : IDisposable
     private sealed class Worktrees(string root) : IBacklogWorktrees
     {
         public readonly Dictionary<string, string?> At = [];
+        public Action? Making;
 
         public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null, string? at = null)
         {
+            Making?.Invoke();
             var planned = new BacklogWorktree(Path.Combine(root, "worktrees", itemId), "bl/" + itemId, at ?? "head", checkout);
             if (record is not null && !record(planned)) throw new BacklogWorktreeNotRecordedException();
             Directory.CreateDirectory(Path.Combine(planned.Path, ".git"));
@@ -342,6 +344,70 @@ public sealed class BacklogReadyServiceTests : IDisposable
 
         Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(second, BacklogLanding.Landed));
         Assert.Equal(BacklogStates.Ready, State(s, first));
+    }
+
+    private BacklogAgentFacts Rests(bool said = true) => new("ready", OwnWord: said, TurnEnded: said, WakeUps: said ? 0 : null, Asked: said ? false : null,
+        IdleSince: said ? _time.GetUtcNow().UtcDateTime : null);
+    private static readonly BacklogAgentFacts Works = new("working", OwnWord: true);
+
+    /// <summary>One whose agent rests with its terminal open, freed by the user, and one with the same files that is ready because of it.</summary>
+    private async Task<(BacklogService Service, string Open, string Next, Dictionary<string, BacklogAgentFacts?> Facts)> OneOpenOneReady()
+    {
+        var facts = new Dictionary<string, BacklogAgentFacts?>();
+        var s = NewService();
+        s.FactsOf = facts.GetValueOrDefault;
+        var open = Add(s);
+        Give(s, open, Plan("src/one"));
+        await s.TickAsync(CancellationToken.None);
+        var next = Add(s);
+        Give(s, next, Plan("src/one"));
+        facts["p-" + open] = Works;
+        Assert.Equal(BacklogService.Outcome.NotQueued, s.SetLanding(open, BacklogLanding.Landed));
+        Assert.Equal((BacklogStates.Entered, NotReady.Overlaps), (State(s, next), Why(s, next)));
+        facts["p-" + open] = Rests();
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(open, BacklogLanding.Landed));
+        Assert.Equal((BacklogStates.Running, BacklogStates.Ready), (State(s, open), State(s, next)));
+        return (s, open, next, facts);
+    }
+
+    [Fact]
+    public async Task An_open_agent_the_user_calls_done_holds_nothing_and_keeps_that_when_its_terminal_ends()
+    {
+        var (s, open, next, _) = await OneOpenOneReady();
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([open, next], _started);
+        s.OnExited("p-" + open, 0);
+        Assert.Equal((BacklogStates.Finished, BacklogLanding.Landed), (State(s, open), s.Store.Get(open)!.Landing));
+    }
+
+    [Theory]
+    [InlineData(false)] // it is seen to work
+    [InlineData(true)] // it worked between two looks, and rests again
+    public async Task An_open_agent_that_goes_on_holds_its_files_again(bool restsAgain)
+    {
+        var (s, open, next, facts) = await OneOpenOneReady();
+        _time.Advance(TimeSpan.FromSeconds(30));
+        facts["p-" + open] = restsAgain ? Rests() : Works;
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([open], _started);
+        Assert.Equal((null, BacklogStates.Entered, NotReady.Overlaps), (s.Store.Get(open)!.Landing, State(s, next), Why(s, next)));
+        s.OnExited("p-" + open, 0);
+        Assert.Equal(BacklogLanding.Waiting, s.Store.Get(open)!.Landing);
+    }
+
+    [Theory]
+    [InlineData(false)] // while main is read for the start
+    [InlineData(true)] // while the copy to work in is made
+    public async Task An_agent_that_goes_on_while_another_one_starts_in_its_files_comes_first(bool late)
+    {
+        var (s, open, next, facts) = await OneOpenOneReady();
+        void GoOn() => facts["p-" + open] = Works;
+        if (late) _worktrees.Making = GoOn;
+        else s.ReadMain = (_, since, _) => { GoOn(); return Task.FromResult(new MainNow(since, [])); };
+        await s.TickAsync(CancellationToken.None);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([open], _started);
+        Assert.Equal((BacklogStates.Running, BacklogStates.Entered), (State(s, open), State(s, next)));
     }
 
     [Fact]

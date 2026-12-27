@@ -125,6 +125,22 @@ internal sealed class BacklogMain(TimeProvider? time = null)
         return false;
     }
 
+    /// <summary>
+    /// Whether a commit that has landed was made beside main: it came in by a merge, or as another commit (a squash). One of main's
+    /// own line, which a folder also stands on that only took main over, was not. False when it cannot be told.
+    /// </summary>
+    public async Task<bool> WasOffMainAsync(string folder, string tip, CancellationToken ct)
+    {
+        var (reference, _) = await MainOfAsync(folder, ct).ConfigureAwait(false);
+        if (reference is null || await ForkAsync(folder, tip, reference, ct).ConfigureAwait(false) is not { } fork) return false;
+        if (fork != tip) return true;
+        var since = await GitAsync(folder, ["rev-list", "--first-parent", $"{tip}..{reference}"], ReadTimeout, ct).ConfigureAwait(false);
+        if (since.ExitCode != 0 || since.TimedOut || since.Truncated) return false;
+        // The oldest of main's commits that does not hold it follows it directly, when it is one of main's own.
+        return since.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries) is [.., var next]
+            && await ShaAsync(folder, next.Trim() + "^1", ct).ConfigureAwait(false) is { } before && before != tip;
+    }
+
     /// <summary>The branch work ends up on: <c>origin</c>'s own default, else its main or master; without a remote the local one, else what is checked out.</summary>
     private static async Task<(string? Reference, bool Remote)> MainOfAsync(string folder, CancellationToken ct)
     {

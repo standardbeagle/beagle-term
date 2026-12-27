@@ -64,6 +64,10 @@ internal sealed partial class BacklogRpcHandler
     private string WhyText(ReadyVerdict why, BacklogItem item)
     {
         var other = why.ItemId is { } id ? Service.Store.Get(id)?.Title is { } title ? $"“{title}”" : "another item" : "";
+        // Nothing here says that its work is done; the user may know.
+        var rests = why.ItemId is { } holder && Service.Store.Get(holder) is { State: BacklogStates.Running, IsFreed: false } open
+            && Service.SlotOf(open) is { Finished: true } or { Kind: BacklogSlotKind.Unsure }
+            ? ". Its agent has stopped, and its work is not seen on main; if it is done, say so on that item" : "";
         return why.Why switch
         {
             NotReady.NoPlan => "No plan yet",
@@ -71,10 +75,10 @@ internal sealed partial class BacklogRpcHandler
             NotReady.Question => Service.WaitsForPlan(item) ? "You answered; it waits for a new plan" : "The plan has a question for you",
             NotReady.CodeChanged => $"The code it was planned for changed: {why.About}",
             NotReady.KeepsChanging => $"The code it needs keeps changing: {why.About}. It is looked at again later",
-            NotReady.WaitsFor => $"Waits until the work of {other} is on main",
+            NotReady.WaitsFor => $"Waits until the work of {other} is on main{rests}",
             NotReady.NeedsMissing => Service.Store.Get(why.ItemId!) is null ? "It needs an item that is no longer in the backlog" : $"It needs the work of {other}, which was given up",
-            NotReady.UnplannedWork => $"{other} works in this project without a plan, so it may change the same files",
-            NotReady.Overlaps => why.About is { Length: > 0 } ? $"{other} changes the same files: {why.About}" : $"{other} may change any file of this project",
+            NotReady.UnplannedWork => $"{other} works in this project without a plan, so it may change the same files{rests}",
+            NotReady.Overlaps => why.About is { Length: > 0 } ? $"{other} changes the same files: {why.About}{rests}" : $"{other} may change any file of this project{rests}",
             _ => "Not ready",
         };
     }
@@ -173,9 +177,19 @@ internal sealed partial class BacklogRpcHandler
             return;
         }
         var outcome = Service.SetLanding(id, landed.GetBoolean() ? BacklogLanding.Landed : BacklogLanding.GivenUp);
-        if (outcome == BacklogService.Outcome.NotQueued) await RefuseAsync(client, request, "That item holds no files", "not-waiting", ct);
+        if (outcome == BacklogService.Outcome.NotQueued) await RefuseAsync(client, request, NothingToFinish(Service.Store.Get(id)), "not-waiting", ct);
         else await AnswerAsync(client, request, () => (outcome, Service.Store.Get(id), null), ct);
     }
+
+    private string NothingToFinish(BacklogItem? item) => item switch
+    {
+        { State: BacklogStates.Starting } => "It is just starting, so it needs its files",
+        { State: BacklogStates.Running } when Service.PlansFirst => "Its agent is at work, or something it started still runs, so it needs its files. Say so once it has stopped",
+        { Landing: BacklogLanding.Landed } => "Its work already counts as on main",
+        { Landing: BacklogLanding.GivenUp } => "Its work was given up already",
+        { IsWaiting: true } => "It has not started, so there is no work to finish",
+        _ => "That item holds no files",
+    };
 
     private async Task HandlePlanSettings(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {

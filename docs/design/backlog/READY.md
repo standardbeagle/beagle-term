@@ -60,6 +60,21 @@ it holds and for whether its work is on main. Not seen are files it never commit
 stood on. A branch that is gone counts with the last commit seen on it. Someone else's branch it only visited counts too, so the item may wait too long; the user can say its work is done.
 When git gives no answer, nothing is taken for landed. A commit made while main was read keeps the item waiting.
 
+**An agent whose terminal stays open** holds nothing either once it rests and all its work is on main, for the files and for the items
+that depend on it. Its session, its place among the running ones and its source's lease stay as they are. It counts as resting when it said that its
+turn is over and nothing is left (`BacklogSlotRule`), or after 15 minutes at its prompt when it did not say, with nothing known to run, to be scheduled
+or to be asked. An open question keeps the files. There must be something to show: a commit of its own that came to main by a merge or a squash, or
+changes seen in its folder. An agent that has not begun, or worked in another repository, rests on a commit of main too; there only the user can say that
+it is done (`backlog.finish`, "It is on main").
+
+It holds its files again in the step that sees it go on: a new turn, something of its own that runs, a new commit or a changed file. Every start looks at
+the agents again when it takes the item, and once more before its terminal opens. An item that was only ready is Entered again. One that had already
+started is not stopped: both work, each in its own copy, so nothing is overwritten and the later one merges; nothing else starts there meanwhile. When the terminal
+ends, git is asked again, except where the user had said so.
+
+Known limit: a daemon that takes over and can't read an open agent at once lets it hold its files again. What git shows frees them again after the
+same rest; what the user had said must be said again.
+
 "Retry" gives up what the earlier attempt left off main, so its files are free. Should that be merged after all, main has moved
 like any other time. An item whose agent is at work can't be removed: nothing else says which files it is changing. When a
 landed item is cleared, the plans that waited for it no longer name it. A plan may not wait for an unknown item, itself, or one that waits for it.
