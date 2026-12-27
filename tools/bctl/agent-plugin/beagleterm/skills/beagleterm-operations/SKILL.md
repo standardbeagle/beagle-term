@@ -115,6 +115,9 @@ Checks panel shows it; the daemon parses TRX, JUnit XML, vitest/jest JSON and es
     bctl check report --kind test --tool pytest --state failed --file report.xml
     bctl check report --kind lint --tool mylint --state passed --warnings 3
 
+`testwalk` reports itself, one check per tier (`testwalk <tier>`), wherever it runs: read its result with
+`bctl check list --repo .` and do not report it again.
+
 MCP: `check_report`. `--state running` starts a run; report again with `--id` to finish it.
 
 A tool that already knows its findings can pipe one JSON record - the `check_report` params, with
