@@ -73,7 +73,7 @@ connection.
 - **Static server**: the page opens in a browser panel as soon as the port answers.
 - **Dev server**: you get a **Server Ready** notification with **Open**. This is the same offer a
   dev server that prints `Local: http://…` raises, and it appears only once per port. Open goes
-  where Settings > General > "Open web pages in" says.
+  where Settings > General > "Open web pages in" says. In your own browser that is the profile chosen under "Browser profile".
 
 A port on a WSL or SSH host is forwarded to this computer first, as for any page opened from a
 host.
