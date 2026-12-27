@@ -11,6 +11,12 @@ namespace BeagleTerm.SessionServer.Backlog;
 internal sealed record BacklogSource(string Kind, string? Ref, string? Url, string? SourceId = null);
 
 /// <summary>
+/// What an item's source last said of its task. A field of the item that still equals it follows the source; one that differs was
+/// changed here, and stays.
+/// </summary>
+internal sealed record SourceText(string Title, string Prompt, string Priority);
+
+/// <summary>
 /// The lease an item holds in its source while it runs (DESIGN.md §8): taken just before its terminal starts, renewed
 /// while it runs, completed or released when it ends.
 /// </summary>
@@ -75,6 +81,8 @@ internal sealed record BacklogItem
     public BacklogEstimate? Estimate { get; init; }
     public string? Desktop { get; init; }
     public BacklogSource? Source { get; init; }
+    /// <summary>Null for an item of no adapter, and for one imported by an older build until its source is heard again.</summary>
+    public SourceText? SourceSaid { get; init; }
     public string State { get; init; } = BacklogStates.Queued;
     public string? Reason { get; init; }
     /// <summary>

@@ -25,10 +25,11 @@ internal sealed record BacklogSourceStatus
 /// <item><b>Pull</b> every <see cref="PullInterval"/>: each source's ready items become queued items of its project, once
 /// per <c>(kind, ref)</c>. Nothing is claimed while an item waits, so the work stays free for anyone else. A queued item
 /// its source no longer lists as ready (someone took it, it was closed) leaves the queue; one the user removed is not
-/// brought back.</item>
+/// brought back. The title, prompt and priority of one that waits follow the source, but for what was changed here
+/// (<see cref="SourceText"/>).</item>
 /// <item><b>Claim</b> just before the item starts (<see cref="BacklogService.Claim"/>), after capacity is booked. Someone
 /// else has it: the item is skipped without a word to the user (counted in the source's status). The source cannot be
-/// asked: the item waits and is tried again, no attempt counted.</item>
+/// asked: the item waits and is tried again, no attempt counted. The claim brings the text the agent starts with.</item>
 /// <item><b>Renew</b> while it runs, as often as the lease asks. A lapsed lease is taken back when nobody else has it;
 /// otherwise the item says the lease is lost and its agent runs on.</item>
 /// <item><b>End</b>: a run that exits 0 completes its work in the source; one that fails, is interrupted or is removed
@@ -49,7 +50,7 @@ internal sealed class BacklogSources : IDisposable
     internal static readonly TimeSpan EndRetryFor = TimeSpan.FromDays(1);
     internal const int MaxSources = 50;
     internal const int MaxDismissed = 500;
-    /// <summary>At most this many of one pull's items are imported; the rest wait for a later pull.</summary>
+    /// <summary>Only this many of one pull's items, the first ones, are imported; the rest wait for a later pull. Those imported before follow their task wherever they are.</summary>
     internal const int MaxImportPerPull = 50;
     internal const int MaxSettingChars = 512;
     internal const int MaxRefChars = BacklogRpcHandler.MaxSourceRefChars;
@@ -332,16 +333,23 @@ internal sealed class BacklogSources : IDisposable
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var imported = 0;
         string? notSaved = null;
-        foreach (var item in pull.Items.Take(MaxImportPerPull))
+        var waitingFor = asked.Values.ToLookup(i => i.Source?.Ref, StringComparer.Ordinal);
+        foreach (var (at, item) in pull.Items.Index())
         {
             if (string.IsNullOrEmpty(item.Ref) || item.Ref.Length > MaxRefChars || item.Ref.Any(char.IsControl)) continue;
             seen.Add(item.Ref);
             if (notSaved is not null) continue;
+            var said = SaidOf(item);
+            if (waitingFor[item.Ref].FirstOrDefault() is { } waiting)
+            {
+                if (_service.FollowSource(waiting, said) == BacklogService.Outcome.NotSaved) notSaved = _service.NotSavedText;
+                continue;
+            }
+            if (at >= MaxImportPerPull) continue;
             var (agent, model, effort) = current.StartFor(item.Tags);
             var added = _service.AddFromSource(new BacklogService.AddRequest(
                 current.Project, current.ProjectName, agent,
-                PromptOf(item), TitleOf(item), Cwd: null,
-                BacklogPriority.IsValid(item.Priority) ? item.Priority : BacklogPriority.Normal,
+                said.Prompt, said.Title, Cwd: null, said.Priority,
                 Estimate: null, Desktop: null,
                 new BacklogSource(adapter.Kind, item.Ref, UrlOf(item.Url), current.Id),
                 Model: model, Effort: effort, SkipPermissions: current.SkipPermissions && agent == BacklogAgents.Agy));
@@ -363,6 +371,10 @@ internal sealed class BacklogSources : IDisposable
         SetStatus(source.Id, s => s with { LastPullAt = Now, LastError = notSaved, Ready = pull.Items.Count, Imported = s.Imported + imported });
     }
 
+    /// <summary>What a source says of a task, as an item holds it.</summary>
+    private static SourceText SaidOf(SourceItem item) =>
+        new(TitleOf(item), PromptOf(item), BacklogPriority.IsValid(item.Priority) ? item.Priority : BacklogPriority.Normal);
+
     private static string TitleOf(SourceItem item)
     {
         var line = string.Join(' ', (item.Title ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
@@ -375,7 +387,19 @@ internal sealed class BacklogSources : IDisposable
     {
         var prompt = (item.Prompt ?? "").Replace("\0", "");
         if (string.IsNullOrWhiteSpace(prompt)) prompt = item.Title ?? item.Ref;
-        return prompt.Length <= BacklogRpcHandler.MaxPromptChars ? prompt : prompt[..(BacklogRpcHandler.MaxPromptChars - 1)] + "…";
+        return Cut(prompt, BacklogRpcHandler.MaxPromptChars);
+    }
+
+    /// <summary>
+    /// At most <paramref name="max"/> characters, never half of one: half a character is saved as another one, and after a restart the
+    /// text would look changed in its source.
+    /// </summary>
+    internal static string Cut(string text, int max)
+    {
+        if (text.Length <= max) return text;
+        var end = Math.Max(0, max - 1);
+        if (end > 0 && char.IsHighSurrogate(text[end - 1])) end--;
+        return text[..end] + "…";
     }
 
     private static string? UrlOf(string? url) =>
@@ -457,7 +481,7 @@ internal sealed class BacklogSources : IDisposable
             case SourceClaim.Claimed c:
                 ServerLog.Log($"backlog: claimed {source.Kind}:{reference} for {item.Id}");
                 return new BacklogClaim(new BacklogLease(holder, c.Lease.Grant, c.Lease.ExpiresAt, RenewSeconds(c.Lease.RenewEvery),
-                    Now, Now, BacklogLease.Held));
+                    Now, Now, BacklogLease.Held), Said: c.Item is { } now ? SaidOf(now) : null);
             case SourceClaim.Taken t:
                 NotClaimed();
                 SetStatus(id, s => s with { Skipped = s.Skipped + 1, LastSkip = $"{reference}: {t.Why}", LastSkipAt = Now });

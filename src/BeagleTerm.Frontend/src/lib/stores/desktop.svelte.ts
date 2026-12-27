@@ -996,6 +996,7 @@ function createDesktopStore() {
     ctx,
     findDaemonProcessOwner,
     createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
+    adoptProcess: (processId, sessionManagerId, command) => processStore.adoptProcess(processId, sessionManagerId, command),
     // The user has just asked for this terminal, so its tile must not vanish without a word, as a reload's may.
     bringUp: (desktopId, tile) => {
       void restore.bringBackDesktopPty(desktopId, tile.id, () =>

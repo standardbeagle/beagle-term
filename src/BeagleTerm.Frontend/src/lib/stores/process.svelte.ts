@@ -542,9 +542,9 @@ function createProcessStore() {
    * only wants what it missed. The caller resets its terminal first (the paint assumes a fresh
    * one) and binds the returned correlation id, as for an attach, so a refusal reaches it.
    */
-  function resyncProcess(processId: string, cols?: number, rows?: number): string {
+  function resyncProcess(processId: string, cols?: number, rows?: number, sessionManagerId?: string): string {
     const payload: Record<string, unknown> = { processId };
-    const smId = processes.get(processId)?.sessionManagerId;
+    const smId = sessionManagerId ?? processes.get(processId)?.sessionManagerId;
     if (smId) payload.sessionManagerId = smId;
     if (cols && cols > 0) payload.cols = cols;
     if (rows && rows > 0) payload.rows = rows;
@@ -753,13 +753,13 @@ function createProcessStore() {
    * Flow control (terminal/output-flow.ts): the terminal consumed `bytes` more output, or with
    * `stop` it will ack no more. Fire-and-forget — never answered.
    */
-  function ackOutput(processId: string, ack: { bytes: number } | { stop: true }): void {
-    const smId = processes.get(processId)?.sessionManagerId;
+  function ackOutput(processId: string, ack: { bytes: number } | { stop: true }, sessionManagerId?: string): void {
+    const smId = sessionManagerId ?? processes.get(processId)?.sessionManagerId;
     send('process:ack-output', smId ? { processId, ...ack, sessionManagerId: smId } : { processId, ...ack });
   }
 
-  function resizeProcess(processId: string, cols: number, rows: number): void {
-    const smId = processes.get(processId)?.sessionManagerId;
+  function resizeProcess(processId: string, cols: number, rows: number, sessionManagerId?: string): void {
+    const smId = sessionManagerId ?? processes.get(processId)?.sessionManagerId;
     // The cell size rides along when known (terminal/cell-pixels.ts): the daemon sizes inline images
     // and the PTY's pixel size with it.
     const cell = cellPixelFields();

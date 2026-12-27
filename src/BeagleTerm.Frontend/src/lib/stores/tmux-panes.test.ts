@@ -64,6 +64,7 @@ function setup(initial: Desktop[], opts: { active?: string; detached?: string[];
       return undefined;
     }),
     createDesktopPtyTerminal: vi.fn(() => 'exec-1'),
+    adoptProcess: vi.fn(),
     bringUp: vi.fn(),
     panes: layouts,
     createDesktop: vi.fn((name: string, _host: string | undefined, o: { id: string; activate: boolean }) => {
@@ -174,6 +175,9 @@ describe('tmux panes: paneOpened', () => {
     expect(d1.foregroundProcessId).toBe('lead');
     expect(deps.createDesktopPtyTerminal).toHaveBeenCalledWith('tile-1', { command: '/usr/bin/bash', args: [] },
       { sessionManagerId: 'sm-1', attachSessionId: 'd-mate', cwd: '/repo' });
+    // Known before its terminal is there, so its resizes, acks and kill go to the host it runs on.
+    expect(deps.adoptProcess).toHaveBeenCalledWith('d-mate', 'sm-1', '/usr/bin/bash');
+    expect(deps.adoptProcess.mock.invocationCallOrder[0]).toBeLessThan(deps.createDesktopPtyTerminal.mock.invocationCallOrder[0]);
     expect(describeLayout(find('d1').paneLayout!.root)).toBe('[lead,tile-1]');
     // Multi-desktop isolation: the active desktop is not where the leader is, and gets nothing.
     expect(find('d2').processes.map((p) => p.id)).toEqual(['other']);

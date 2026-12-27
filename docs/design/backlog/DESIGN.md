@@ -411,7 +411,7 @@ interface IBacklogSource
     Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, BacklogLease lease, string why, CancellationToken ct);
     string? StartNote(BacklogSourceConfig source, string reference, BacklogLease lease);  // appended to the first prompt
 }
-// SourceClaim: Claimed(lease) | Taken(why) | Unreachable(why, mayHoldUntil).  SourceRenewal: Renewed(lease) | Lost(why) | Unreachable(why).
+// SourceClaim: Claimed(lease, item: the task as it is now) | Taken(why) | Unreachable(why, mayHoldUntil).  SourceRenewal: Renewed(lease) | Lost(why) | Unreachable(why).
 // SourcePull: (items, complete) - complete when the pull saw everything ready, so an absent ref is no longer ready.
 ```
 
@@ -431,6 +431,15 @@ removing a source and adding it again would drop its queued items with their pla
   re-adds an item that is queued, running or ended. A queued item whose ref a *complete* pull no longer
   returns (closed, or taken in the source) leaves the backlog. At most 50 imports per pull. Titles are
   cut to 120 characters, prompts to 16000, and only http(s) links are kept.
+- **What waits follows its task** ([backlog-source-text](../../states/backlog-source-text.md)). A pull brings the title,
+  prompt and priority of a waiting item up to what the source says now. The item records what the source said last
+  (`sourceSaid`), and only a field that still equals that is replaced: what was changed in BeagleTerm stays, also when the task
+  changes again. Another prompt is another task, as when the user edits it: the plan, its answers and "Start now" go, a
+  Ready item is Entered again, and a move under way counts as edited. Another title or priority alone keeps the plan. The worktrack
+  prompt holds the task's title and web address, so a change of those is a change of the prompt. An answer changes
+  nothing on an item that changed since the source was asked; the next pull says it again. An item an older build
+  imported has no record: a field that differs from the task may be the user's, so it stays, and the others follow from
+  then on. What the item starts (agent, model, effort) stays as it was at import.
 - **What left unfinished stays out** ([backlog-removed-import](../../states/backlog-removed-import.md)). An import
   that leaves the backlog while its task is not known to be completed (removed, cleared with "Clear finished", or
   over the limit on ended items) is ready again in its source as soon as its lease is given back. Its ref goes
@@ -443,6 +452,9 @@ removing a source and adding it again would drop its queued items with their pla
   then starts the terminal. A queued item holds nothing in its source. The claim is not attempted when
   the host has no session to start in (`no-session`), so a daemon with no window open does not churn
   leases.
+  - `Claimed` brings the task as it was read under the lease, and the item follows it as after a pull: the agent never begins
+    with older text than that. Where plans come first and the prompt is another one, nothing starts: the lease is
+    given back, and the item goes from `starting` to `entered` for a new plan, no attempt counted.
   - `Taken` → the item leaves the backlog **without a word to the user**; the log and the source's
     `skipped` / `lastSkip` counters say so for whoever asks (`backlog source list`).
   - `Unreachable` → the item stays queued, its attempt not counted, `retry-later` for 30 s. A claim that was sent and not
@@ -515,8 +527,8 @@ the login from its token file, of which BeagleTerm passes the path and never rea
 
 | Step | Call | Notes |
 |---|---|---|
-| Pull | `task_search` (status `todo`, the source's tags) | At most 1,000 tasks read, the 50 most urgent imported. `critical` → urgent, `high` → high, `low` → low, else normal. The prompt is the title, the body, and the task's id, workspace and web link (`<server>/ui/t/<id>`, or under the `web` setting). |
-| Claim | `task_claim {workspace, id}` | Then a comment naming the host and item. |
+| Pull | `task_search` (status `todo`, the source's tags) | At most 1,000 tasks read, the 50 most urgent imported; one imported before is followed wherever it stands. `critical` → urgent, `high` → high, `low` → low, else normal. The prompt is the title, the body, and the task's id, workspace and web link (`<server>/ui/t/<id>`, or under the `web` setting). |
+| Claim | `task_claim {workspace, id}`, then `task_get` | The second reads the text the agent starts with; when it fails, the item waits, and the lease is given back like any other. Then a comment naming the host and item. |
 | Renew | `task_heartbeat` at min(heartbeatInterval, leaseTtl/3) | Lost → claimed again if the task is still `doing`; someone else has it → `Lost`. |
 | Complete (exit 0) | `task_close {reason}` without a workflow, else `task_update {status: done}`; then `task_release` | If the agent moved the task itself, its status is kept and only the lease goes. An unfinished workflow → a comment saying why, `blocked`, and the lease goes. |
 | Release | `task_update {status: todo}`, then `task_release` + a comment | The comment says why (the exit code, removal, an interrupted start). |

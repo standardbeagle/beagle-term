@@ -85,6 +85,7 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
 
     private readonly IMcpToolCaller _mcp;
     private readonly Func<string?> _defaultWebBase;
+    private string? _webBase;
     private readonly TimeProvider _time;
     private readonly ConcurrentDictionary<string, (LeasePolicy Policy, DateTime At)> _policy = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _notReadyUntil = new(StringComparer.Ordinal);
@@ -180,16 +181,23 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
             foreach (var row in rows.EnumerateArray())
             {
                 if (Str(row, "id") is not { } id || !HasTags(row, tags) || dismissed.Contains(id) || IsNotReady(id)) continue;
-                var title = Str(row, "title") ?? id;
-                var url = TaskUrl(source, id);
-                ready.Add(new SourceItem(id, title, PromptOf(source, id, title, Str(row, "body"), url), url, PriorityOf(Str(row, "priority")), TagsOf(row)));
+                ready.Add(ItemOf(source, id, row));
             }
             after = Str(body, "next");
             if (after is null) break;
         }
-        // worktrack answers in id order, which is age; the most urgent are the ones to import when there is not room for all.
-        var items = ready.OrderByDescending(i => BacklogPriority.Weight(i.Priority)).Take(PullLimit).ToList();
+        // worktrack answers in id order, which is age; the most urgent are the ones to import when there is not room for all. The
+        // others are named too: what is imported already follows its task.
+        var items = ready.OrderByDescending(i => BacklogPriority.Weight(i.Priority)).ToList();
         return new SourcePull(items, Complete: after is null && ready.Count <= PullLimit);
+    }
+
+    /// <summary>A task as worktrack gives it, by a search or by itself.</summary>
+    private SourceItem ItemOf(BacklogSourceConfig source, string id, JsonElement task)
+    {
+        var title = Str(task, "title") ?? id;
+        var url = TaskUrl(source, id);
+        return new SourceItem(id, title, PromptOf(source, id, title, Str(task, "body"), url), url, PriorityOf(Str(task, "priority")), TagsOf(task));
     }
 
     private static bool HasTags(JsonElement row, List<string> wanted)
@@ -213,17 +221,19 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
 
     internal string? TaskUrl(BacklogSourceConfig source, string id)
     {
-        var baseUrl = source.Setting("web") ?? _defaultWebBase();
+        // The last one known while its file can't be read: the address is part of the prompt, and another prompt drops the plan.
+        var baseUrl = source.Setting("web") ?? (_webBase = _defaultWebBase() ?? _webBase);
         if (baseUrl is null || !Uri.TryCreate(baseUrl, UriKind.Absolute, out var u) || u.Scheme is not ("https" or "http")) return null;
         return $"{baseUrl.TrimEnd('/')}/ui/t/{Uri.EscapeDataString(id)}";
     }
 
+    /// <summary>Waiting items are compared with this text: another wording here drops the plan of every one of them once.</summary>
     private static string PromptOf(BacklogSourceConfig source, string id, string title, string? body, string? url)
     {
         var footer = $"\n\nWorktrack task {id} in workspace {Workspace(source)}{(url is null ? "" : ": " + url)}";
         var room = BacklogRpcHandler.MaxPromptChars - footer.Length - title.Length - 2;
         var text = (body ?? "").Trim();
-        if (text.Length > room) text = text[..Math.Max(0, room - 1)] + "…";
+        text = BacklogSources.Cut(text, room);
         return text.Length > 0 ? $"{title}\n\n{text}{footer}" : $"{title}{footer}";
     }
 
@@ -245,10 +255,15 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
         try { await CallAsync("task_get", new { id = reference }, ct).ConfigureAwait(false); }
         catch (SourceUnreachableException ex) { return new SourceClaim.Unreachable(ex.Message); }
         SourceClaim claim;
-        try { (claim, _) = await TakeAsync(source, reference, OursUntil(last, policy), ct).ConfigureAwait(false); }
+        try
+        {
+            (claim, _) = await TakeAsync(source, reference, OursUntil(last, policy), ct).ConfigureAwait(false);
+            // Once more, under the lease: it may have been changed since the last pull, and the agent starts with this text.
+            if (claim is SourceClaim.Claimed ours) claim = ours with { Item = ItemOf(source, reference, await TaskAsync(reference, ct).ConfigureAwait(false)) };
+        }
         catch (Exception ex) when (ex is SourceUnreachableException or OperationCanceledException)
         {
-            // Asked and not answered: worktrack may have granted it, to a session that may be gone.
+            // Asked and not answered: worktrack may have granted it, to a session that may be gone. Or granted, and the task could not be read.
             return new SourceClaim.Unreachable(ex is OperationCanceledException ? "worktrack did not answer in time" : ex.Message, Now + policy.Ttl);
         }
         if (claim is SourceClaim.Claimed)
@@ -420,11 +435,16 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
 
     private async Task<TaskState> ReadAsync(string reference, CancellationToken ct)
     {
+        var t = await TaskAsync(reference, ct).ConfigureAwait(false);
+        return new TaskState(Str(t, "status") ?? "", t.TryGetProperty("version", out var v) && v.TryGetInt64(out var vv) ? vv : 0);
+    }
+
+    private async Task<JsonElement> TaskAsync(string reference, CancellationToken ct)
+    {
         var r = await CallAsync("task_get", new { id = reference }, ct).ConfigureAwait(false);
         if (r.IsError || r.Body is not { ValueKind: JsonValueKind.Object } body)
             throw new SourceUnreachableException($"worktrack could not read {reference}: {Short(r.Reason)}");
-        var t = body.TryGetProperty("task", out var inner) && inner.ValueKind == JsonValueKind.Object ? inner : body;
-        return new TaskState(Str(t, "status") ?? "", t.TryGetProperty("version", out var v) && v.TryGetInt64(out var vv) ? vv : 0);
+        return body.TryGetProperty("task", out var inner) && inner.ValueKind == JsonValueKind.Object ? inner : body;
     }
 
     /// <summary>

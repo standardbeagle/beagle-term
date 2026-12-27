@@ -1,0 +1,112 @@
+// The size a program is told, when its terminal's pane changes while the terminal is still attaching to it
+// (InlinePtyTerminal.svelte, HandleProcessAttachAsync, HandleProcessResizeAsync).
+//
+// An attach carries the size the terminal had when it was sent, and sets it. A pane that has just been opened is still
+// moving, so a second size often follows at once. The backend handles the two side by side: while it is still reaching the
+// host for the attach, the resize is dropped, or it is handled first and the attach then undoes it.
+//
+// Safety: with every message handled, the program has the size of the terminal (`program-has-the-size`). What keeps this is
+// that the answer to an attach says which size the program has, and a terminal of another size tells it again. A terminal
+// that does not read it is left apart until its pane changes the next time (variant `answer-not-read`).
+//
+// Not here: which host a message goes to (tmux-panes.test.ts, pane-size.spec.ts), and when a terminal is measured
+// (terminal-first-box).
+// Checked only: InlinePtyTerminal.lazy.test.ts holds the real component to it.
+model "terminal-size-told"
+
+actor "user" role="user"
+actor "backend" role="backend"
+actor "terminal" role="terminal"
+
+machine "Terminal" {
+    state "Small" initial=#true terminal=#true observe="the size the attach was sent with"
+    state "Large" terminal=#true observe="its pane has grown since"
+    instance "terminal"
+
+    action "grow" environment=#true description="the pane settles, or is dragged" {
+        move from="Small" to="Large"
+        roles "user"
+        effect instance="resize" from="Idle" to="Sent"
+    }
+}
+
+machine "Attach" {
+    state "Sent" initial=#true observe="the backend is reaching the host"
+    state "Answered" observe="its answer, with the program's size, is on its way"
+    state "Done" terminal=#true observe="the terminal has the answer"
+    instance "attach"
+
+    action "apply" {
+        move from="Sent" to="Answered"
+        roles "backend"
+        requires "program is Other"
+        effect instance="program" from="Other" to="Small"
+    }
+    action "applyLate" description="a later size was handled first, and is undone" {
+        move from="Sent" to="Answered"
+        roles "backend"
+        requires "program is Large"
+        effect instance="program" from="Large" to="Small"
+    }
+    action "hearSame" {
+        move from="Answered" to="Done"
+        roles "terminal"
+        requires "terminal is Small"
+    }
+    action "hearOther" description="the terminal has another size by now: it is told again" {
+        move from="Answered" to="Done"
+        roles "terminal"
+        requires "terminal is Large and resize is Idle"
+        effect instance="resize" from="Idle" to="Sent"
+    }
+    action "hearOtherOnItsWay" description="its size is still on its way" {
+        move from="Answered" to="Done"
+        roles "terminal"
+        requires "terminal is Large and resize is Sent"
+    }
+}
+
+machine "Resize" {
+    state "Idle" initial=#true terminal=#true observe="no size is on its way"
+    state "Sent" observe="the terminal's size is on its way"
+    instance "resize"
+
+    action "drop" description="no link to the host yet" {
+        move from="Sent" to="Idle"
+        roles "backend"
+        requires "attach is Sent"
+    }
+    action "resizeFirst" description="handled before the attach" {
+        move from="Sent" to="Idle"
+        roles "backend"
+        requires "program is Other"
+        effect instance="program" from="Other" to="Large"
+    }
+    action "resize" {
+        move from="Sent" to="Idle"
+        roles "backend"
+        requires "program is Small"
+        effect instance="program" from="Small" to="Large"
+    }
+    action "resizeAgain" description="it has that size already" {
+        move from="Sent" to="Idle"
+        roles "backend"
+        requires "program is Large"
+    }
+}
+
+machine "Program" {
+    state "Other" initial=#true observe="the size it was started or last shown with"
+    state "Small" terminal=#true observe="it draws for the size the attach carried"
+    state "Large" terminal=#true observe="it draws for the terminal's later size"
+    instance "program"
+}
+
+invariant "program-has-the-size" "not (attach is Done and resize is Idle and ((terminal is Large and (program is Small or program is Other)) or (terminal is Small and program is Large)))"
+
+variant "answer-not-read" expect="program-has-the-size" description="the terminal does not look at the size in the attach's answer, so a size that was dropped or undone is never told again" {
+    change "Attach.hearOther" {
+        description "not told again"
+    }
+    remove "Attach.hearOther" "effect" instance="resize" from="Idle"
+}
