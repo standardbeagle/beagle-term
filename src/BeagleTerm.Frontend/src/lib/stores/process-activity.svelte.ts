@@ -121,6 +121,8 @@ export interface ProcessActivity {
   project?: { key: string; name: string };
   /** Epoch ms its current turn began (the daemon's `turnStartedAt`): what "time on task" is measured from. */
   turnStartedAt?: number;
+  /** Epoch ms the daemon says this state began (`stateSince`); absent when it does not know, or is too old to say. */
+  stateSince?: number;
 }
 
 /**
@@ -193,6 +195,7 @@ interface ActivityPayload {
   nameSource?: string | null;
   commandLine?: string | null;
   turnStartedAt?: number | null;
+  stateSince?: number | null;
   /** Unread messages in its mailbox (`process-messages` reads it). */
   mail?: unknown;
 }
@@ -267,7 +270,10 @@ interface ListActivityResult {
  */
 export interface StatusCell {
   state: DaemonActivity;
-  /** When this state began — carried across updates that do not change the state. */
+  /**
+   * When this state began: the daemon's `stateSince` when it gave one, so a reload does not start the age again; else when
+   * this page first saw the state, carried across updates that do not change it.
+   */
   since: number;
   /**
    * Working but gone quiet (the daemon's `quiet`), carried here as well as on the telemetry so the rail's derivations
@@ -276,8 +282,8 @@ export interface StatusCell {
   quiet?: Quiet;
 }
 
-/** The leaf telemetry: what one row shows and nothing derives from. */
-export type TelemetryCell = Omit<ProcessActivity, 'state'>;
+/** The leaf telemetry: what one row shows and nothing derives from. The state and its time are the state cell's. */
+export type TelemetryCell = Omit<ProcessActivity, 'state' | 'stateSince'>;
 
 function sameTelemetry(a: TelemetryCell, b: TelemetryCell): boolean {
   return a.lastOutputAt === b.lastOutputAt && sameWhy(a.why, b.why) && sameAttention(a.attention, b.attention) && a.quiet?.since === b.quiet?.since && a.quiet?.why === b.quiet?.why
@@ -351,11 +357,11 @@ export function createProcessActivityStore() {
   /** Sets each cell only when it changed — a `set` notifies even with an equal value. */
   function writeCells(id: string, next: ProcessActivity, now: number) {
     const status = statusCells.get(id);
-    if (!status || status.state !== next.state || status.quiet?.since !== next.quiet?.since) {
-      const since = status && status.state === next.state ? status.since : now;
+    const since = next.stateSince ?? (status?.state === next.state ? status.since : now);
+    if (!status || status.state !== next.state || status.since !== since || status.quiet?.since !== next.quiet?.since) {
       statusCells.set(id, { state: next.state, since, ...(next.quiet ? { quiet: next.quiet } : {}) });
     }
-    const { state: _state, ...telemetry } = next;
+    const { state: _state, stateSince: _stateSince, ...telemetry } = next;
     const held = telemetryCells.get(id);
     if (!held || !sameTelemetry(held, telemetry)) telemetryCells.set(id, telemetry);
   }
@@ -450,8 +456,15 @@ export function createProcessActivityStore() {
       return;
     }
     const why = shownWhy(readWhy(payload.why), attention);
+    const state = known ? shownState(payload.state as DaemonActivity, attention) : 'unknown';
+    // A daemon that lost the time sends null: what it said before of the same state stands.
+    const was = untrack(() => byProcess.get(id));
+    const stateSince = typeof payload.stateSince === 'number' && payload.stateSince > 0
+      ? payload.stateSince
+      : was?.state === state ? was.stateSince : undefined;
     const next: ProcessActivity = {
-      state: known ? shownState(payload.state as DaemonActivity, attention) : 'unknown',
+      state,
+      ...(stateSince !== undefined ? { stateSince } : {}),
       ...(known && payload.state === 'working' && payload.phase === 'background' ? { phase: 'background' as const } : {}),
       evidence: payload.evidence ?? undefined,
       lastOutputAt: payload.lastOutputAt ?? undefined,
@@ -471,7 +484,7 @@ export function createProcessActivityStore() {
       inferred: readInferred(payload.inferred),
       // A push that settles the place (a folder: it is in no project now) replaces it; one silent on the place keeps it.
       // Surfaces read the place (`placeOf`), which a listing also refreshes for a terminal already known.
-      project: projectOf(payload) ?? ('folder' in payload ? undefined : untrack(() => byProcess.get(id))?.project),
+      project: projectOf(payload) ?? ('folder' in payload ? undefined : was?.project),
       ...(typeof payload.turnStartedAt === 'number' && payload.turnStartedAt > 0 ? { turnStartedAt: payload.turnStartedAt } : {})
     };
     byProcess.set(id, next);
