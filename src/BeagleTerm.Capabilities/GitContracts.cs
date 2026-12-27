@@ -28,15 +28,22 @@ public sealed record GitHistoryPreviewRequest(string Cwd, string? Onto = null, b
 public sealed record GitHistoryEditRequest(string Cwd, long Version, string Name, IReadOnlyList<IReadOnlyList<string>> Steps,
     IReadOnlyList<string> Dropped, string? Branch = null, IReadOnlyList<GitHistoryMessage>? Messages = null,
     IReadOnlyList<GitHistoryAnswer>? Answers = null) : GitCwdRequest(Cwd);
+/// <summary>
+/// A plan in the form of <see cref="GitHistoryEditRequest"/>, worked out and not kept. It names every commit of the
+/// branch, in <c>Steps</c> or in <c>Dropped</c>; without <c>Steps</c>, those not dropped stay as they are.
+/// </summary>
+public sealed record GitHistoryTryRequest(string Cwd, string? Onto = null, IReadOnlyList<IReadOnlyList<string>>? Steps = null,
+    IReadOnlyList<string>? Dropped = null, IReadOnlyList<GitHistoryMessage>? Messages = null,
+    IReadOnlyList<GitHistoryAnswer>? Answers = null) : GitCwdRequest(Cwd);
 /// <summary><c>Text</c>: the whole message, title and body.</summary>
 public sealed record GitHistoryMessage(string Hash, string Text);
 /// <summary>
-/// For the file <c>Path</c> and the three objects the question named (null: that side has no such file). <c>Take</c> is
+/// For the file <c>Path</c> and the three objects the question named (null or left out: that side has no such file). <c>Take</c> is
 /// "below" (the file as the result has it so far), "commit" (the commit's own), "text", with the whole file in <c>Text</c>, or
 /// "ask", to be asked although there is a remembered answer. Apply remembers the answer when <c>Remember</c> is true, and
 /// forgets the one it remembered before when it is false.
 /// </summary>
-public sealed record GitHistoryAnswer(string Path, string? Base, string? BelowHash, string? CommitHash, string Take, string? Text = null, bool? Remember = null);
+public sealed record GitHistoryAnswer(string Path, string? Base = null, string? BelowHash = null, string? CommitHash = null, string Take = "", string? Text = null, bool? Remember = null);
 /// <summary><c>At</c>: 0 is the branch as it is, n the n-th version of its draft.</summary>
 public sealed record GitHistoryGoToRequest(string Cwd, long Version, int At, string? Branch = null) : GitCwdRequest(Cwd);
 /// <summary>

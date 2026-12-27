@@ -16,12 +16,25 @@ vi.mock('$lib/utils/markdown-renderer.svelte', () => ({
   markdownRenderer: { renderSurface: null, render: null, error: null, ensure: () => Promise.resolve() }
 }));
 
+// happy-dom has no canvas: a sketch's PNG is a stand-in, and painting does nothing.
+vi.mock('./sketch-render', () => ({
+  renderSketchPng: async () => ({ blob: new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }), width: 800, height: 500 }),
+  paint: () => {}
+}));
+const mockToast = vi.hoisted(() => vi.fn());
+vi.mock('$lib/stores/notifications.svelte', async (orig) => {
+  const real = await orig<typeof import('$lib/stores/notifications.svelte')>();
+  real.notificationStore.showToast = mockToast;
+  return real;
+});
+
 import { mount, unmount, tick, flushSync } from 'svelte';
 import SurfaceStrip from '../SurfaceStrip.svelte';
 import NoticeColumn from '$lib/components/NoticeColumn.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
 import { noticeColumn, surfaceItemKey } from '$lib/stores/notice-column.svelte';
 import { interviewState } from './interview-state.svelte';
+import { surfaceKey } from '$lib/utils/surface-key';
 import { performInboxAct } from '$lib/utils/inbox-open';
 
 const interview = (over: Record<string, unknown> = {}, data: Record<string, unknown> = {}) => ({
@@ -81,6 +94,7 @@ beforeEach(() => {
   surfaces.reset();
   noticeColumn.reset();
   interviewState.reset();
+  mockToast.mockReset();
   mockTryRequest.mockReset();
   mockTryRequest.mockResolvedValue({ ok: true, value: {} });
 });
@@ -298,5 +312,122 @@ describe('an interview of a host from before posts, in the panel', () => {
     await settle();
     expect(popup()).toBeNull();
     expect(noticeColumn.isOpen).toBe(false);
+  });
+});
+
+/**
+ * Two interviews of one agent at the same round, and a panel that moved on while the answer to the first was on its
+ * way: whatever comes back belongs to the interview it was sent from, never to the one on screen by then.
+ */
+describe('an answer that comes back after the panel moved on', () => {
+  const ask = (id: string, seq: number, data: Record<string, unknown> = {}) =>
+    interview({ id, seq, title: id }, { title: id, ...data });
+  const key = (id: string) => surfaceItemKey({ ownerProcessId: 'p1', id });
+  const q = (name: string) => popup()?.querySelector<HTMLTextAreaElement>(`section[data-question="${name}"] textarea`);
+  const button = (label: string) =>
+    [...popup()!.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === label);
+  const banner = () => popup()!.querySelector('[data-testid="interview"] [role="status"]')?.textContent?.trim() ?? '';
+  const alerts = () => [...popup()!.querySelectorAll('[role="alert"]')].map((e) => e.textContent);
+  const actions = () => mockTryRequest.mock.calls.filter((c) => c[0] === 'surface:action')
+    .map((c) => c[1] as { id: string; actionId: string });
+
+  async function on(id: string, question = 'name') {
+    noticeColumn.openOther(key(id));
+    await vi.waitFor(async () => {
+      await settle();
+      expect(popup()!.dataset.itemKey).toBe(key(id));
+      expect(q(question)).not.toBeNull();
+    });
+  }
+
+  /** Both posted, the panel on the first, its answer pressed and not yet back. */
+  async function pressed(data: Record<string, unknown> = {}) {
+    surfaces.changed({ sessionId: 'sm', surface: ask('upload-case', 1, data) });
+    surfaces.changed({ sessionId: 'sm', surface: ask('bifrost-split', 2) });
+    await render();
+    await on('upload-case');
+    let settleSend!: (outcome: unknown) => void;
+    const held = new Promise((r) => (settleSend = r));
+    mockTryRequest.mockImplementationOnce(() => held);
+    await type(q('name')!, 'Beagle');
+    await type(q('why')!, 'Because');
+    return async (outcome: unknown = { ok: true, value: {} }) => { settleSend(outcome); await settle(); };
+  }
+
+  const send = async () => { button('Send answers')!.click(); await settle(); };
+  /** Untouched: nothing says sent, and its own answer can be written and sent. */
+  async function expectAnswerable(id: string) {
+    expect(popup()!.dataset.itemKey).toBe(key(id));
+    expect(banner()).toBe('');
+    expect(alerts()).toEqual([]);
+    expect(q('name')!.disabled).toBe(false);
+    await type(q('name')!, 'Bifrost');
+    await type(q('why')!, 'Split');
+    expect(button('Send answers')!.disabled).toBe(false);
+  }
+
+  it('marks the interview it was sent from, not the one on screen', async () => {
+    const reply = await pressed();
+    await send();
+    await on('bifrost-split');
+    await reply();
+    await expectAnswerable('bifrost-split');
+    await on('upload-case');
+    expect(banner()).toContain('Sent. Waiting for the agent');
+  });
+
+  it('an interview opened again while its answer is on the way takes no second one', async () => {
+    const reply = await pressed();
+    await send();
+    await on('bifrost-split');
+    await expectAnswerable('bifrost-split');
+    await on('upload-case');
+    expect(button('Send answers')!.disabled).toBe(true);
+    await reply();
+    expect(banner()).toContain('Sent. Waiting for the agent');
+    expect(actions()).toHaveLength(1);
+  });
+
+  it('marks nothing when the interview was asked anew meanwhile', async () => {
+    const reply = await pressed();
+    await send();
+    await on('bifrost-split');
+    const again = { round: 1, questions: [{ id: 'name', title: 'And now?', kind: 'text' }] };
+    surfaces.changed({ sessionId: 'sm', surface: ask('upload-case', 3, again) });
+    await on('upload-case');
+    await reply();
+    expect(banner()).toBe('');
+    expect(q('name')!.disabled).toBe(false);
+  });
+
+  it('a refusal is said at once, and waits on its own interview', async () => {
+    const reply = await pressed();
+    await send();
+    await on('bifrost-split');
+    await reply({ ok: false, error: { message: 'Not now.', payload: {} } });
+    await vi.waitFor(() => expect(mockToast).toHaveBeenCalled());
+    expect(mockToast).toHaveBeenCalledWith('About: upload-case', 'Not now.', 'warning');
+    await expectAnswerable('bifrost-split');
+    await on('upload-case');
+    expect(alerts()).toEqual(['Not now.']);
+    expect(button('Send answers')!.disabled).toBe(false);
+  });
+
+  it('a drawing still going up does not send the answer to the interview on screen', async () => {
+    const sketch = { questions: [
+      { id: 'name', title: 'What is it called?', kind: 'text' },
+      { id: 'why', title: 'Why?', kind: 'text' },
+      { id: 'draw', title: 'Draw it', kind: 'sketch' }
+    ] };
+    const reply = await pressed(sketch);
+    const drafts = interviewState.get(surfaceKey('sm', 'p1', 'upload-case'))!.drafts;
+    drafts.draw = { ...drafts.draw, strokes: [{ color: '#000', width: 2, pts: [0, 0, 1, 1] }], touched: true };
+    await settle();
+    await send(); // the upload of the drawing is what is held
+    await on('bifrost-split');
+    await reply();
+    await vi.waitFor(() => expect(actions().map((a) => a.actionId)).toEqual(['upload', 'answer']));
+    expect(actions().map((a) => a.id)).toEqual(['upload-case', 'upload-case']);
+    await expectAnswerable('bifrost-split');
   });
 });

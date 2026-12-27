@@ -1,0 +1,77 @@
+// One interview round as the daemon holds it, between the asker that waits on it and the user's window
+// (SurfaceRpcHandler.HandleWaitEvent, AnswerDelivery, SurfaceRecord.IsAnsweredInterview). Asked, waited on, asked again
+// while the wait stands, answered.
+//
+// The protection: a wait on an interview that has its answer does not put it up again, and says `answered`. Before, a
+// wait that did not take the answer for its own round waited once more, and the page the user had just answered came
+// back on screen; they dismissed it and the asker was told the round was dismissed.
+//
+// Safety: `an-answered-page-stays-answered`.
+// Without it (variant `unprotected`) statewalk check finds: ask, wait, answer, waitAfter.
+//
+// Driven (tests/Statewalk/Driver/Durable/InterviewWaitDriver.cs). That bctl's wait follows the newer round and hands
+// its answer over is tools/bctl/interview_rounds_test.go.
+model "interview-wait"
+fixture "an-interview-and-its-asker"
+
+actor "daemon" role="daemon"
+
+machine "Page" {
+    state "None" initial=#true terminal=#true observe="no page"
+    state "Posted" terminal=#true observe="a round is up that nobody has waited on"
+    state "Waited" terminal=#true observe="it is pending: its asker waits for the user"
+    state "Again" terminal=#true observe="pending, and asked again since the wait began"
+    state "Answered" terminal=#true observe="submitted, with no open question"
+    state "Dismissed" terminal=#true observe="the user closed it, and the asker hears which round"
+    state "Reopened" terminal=#true observe="the answered round is pending once more"
+    instance "page"
+
+    action "ask" environment=#true description="surface.post: round one" {
+        move from="None" to="Posted"
+        roles "daemon"
+    }
+    action "wait" environment=#true description="surface.waitEvent on it" {
+        move from="Posted" to="Waited"
+        roles "daemon"
+    }
+    action "askAgain" environment=#true description="surface.post with the next round, while the wait stands" {
+        move from="Waited" to="Again"
+        roles "daemon"
+    }
+    action "answer" environment=#true description="surface.action: the asker hears it with its round and acknowledges it" {
+        move from="Waited" to="Answered"
+        roles "daemon"
+    }
+    action "answerAgain" environment=#true description="the same, on the round asked again" {
+        move from="Again" to="Answered"
+        roles "daemon"
+    }
+    action "waitAfter" environment=#true description="surface.waitEvent once more: with tellAnswered it says answered" {
+        move from="Answered" to="Answered"
+        roles "daemon"
+    }
+    action "askNext" environment=#true description="surface.post with a further round: a new question" {
+        move from="Answered" to="Posted"
+        roles "daemon"
+    }
+    action "dismiss" environment=#true description="surface.close by the user" {
+        move from="Waited" to="Dismissed"
+        roles "daemon"
+    }
+    action "dismissAgain" environment=#true description="the same, on the round asked again" {
+        move from="Again" to="Dismissed"
+        roles "daemon"
+    }
+}
+
+invariant "an-answered-page-stays-answered" "not (page is Reopened)"
+
+variant "unprotected" expect="an-answered-page-stays-answered" description="any wait asks the user, answered or not" {
+    remove "Page.waitAfter"
+    add "Page" {
+        action "waitAfter" environment=#true description="surface.waitEvent once more: the answered page is asked again" {
+            move from="Answered" to="Reopened"
+            roles "daemon"
+        }
+    }
+}

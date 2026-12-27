@@ -582,7 +582,7 @@ func publishSaying(c caller, req interviewRequest, data map[string]any, exists, 
 // ---- one call ---------------------------------------------------------------------------------
 
 // runInterview asks (or summarises, or closes) and waits for the user. The result is what the agent
-// reads: status answered | confirmed | revise | revisit | ended | dismissed | timeout | done.
+// reads: status answered | confirmed | revise | revisit | ended | dismissed | timeout | taken | done.
 func runInterview(c caller, req interviewRequest) (map[string]any, error) {
 	if req.ID == "" {
 		req.ID = defaultInterviewID
@@ -655,6 +655,12 @@ func runInterview(c caller, req interviewRequest) (map[string]any, error) {
 			}
 		}
 		if st, _ := data["status"].(string); !exists || (st != "asking" && st != "summary") {
+			// Another wait may have had the answer: say so, and where it is kept.
+			if !exists || st == "thinking" {
+				if out, err := takenInterviewAnswer(c, req, round); err != nil || out != nil {
+					return out, err
+				}
+			}
 			return nil, errors.New("no question is waiting for an answer: pass questions or a summary")
 		}
 		return waitForInterview(c, req, data, round)
@@ -678,7 +684,9 @@ func runInterview(c caller, req interviewRequest) (map[string]any, error) {
 		return nil, withEarlier(err, earlier)
 	}
 	if len(earlier) > 0 {
-		out["earlier"] = earlier
+		// Before any the wait itself came across.
+		more, _ := out["earlier"].([]any)
+		out["earlier"] = append(earlier, more...)
 	}
 	if note != "" && out["warning"] == nil {
 		out["warning"] = note
@@ -693,8 +701,13 @@ func earlierRounds(old *surfaceEvents, asked map[string]any) []any {
 		Events []interviewEvent `json:"events"`
 	}
 	_ = json.Unmarshal(old.raw, &reply)
+	return earlierAnswers(reply.Events, asked)
+}
+
+// earlierAnswers is earlierRounds over events already read.
+func earlierAnswers(events []interviewEvent, asked map[string]any) []any {
 	var out []any
-	for _, e := range reply.Events {
+	for _, e := range events {
 		if e.ActionID == nil || *e.ActionID == "upload" {
 			continue
 		}
@@ -772,19 +785,78 @@ func normalizeSummary(s map[string]any) (map[string]any, error) {
 	return out, nil
 }
 
+// takenInterviewAnswer is what a wait is told when the answer has gone to somebody else: the newest closed review of
+// this interview, when the user submitted it. Nil when there is none to name.
+func takenInterviewAnswer(c caller, req interviewRequest, round int) (map[string]any, error) {
+	raw, err := c.Call("surface.archiveList", map[string]any{"as": req.Self})
+	if err != nil {
+		return nil, err
+	}
+	var reply struct {
+		Entries []struct {
+			ArchiveID string `json:"archiveId"`
+			ID        string `json:"id"`
+			Owner     string `json:"ownerProcessId"`
+			Outcome   string `json:"outcome"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		return nil, err
+	}
+	owner := selfProcessID(req.Self)
+	for _, e := range reply.Entries { // newest first
+		if e.ID != req.ID || e.Owner != owner {
+			continue
+		}
+		if e.Outcome != "submitted" {
+			break
+		}
+		out := map[string]any{"status": "taken", "archiveId": e.ArchiveID,
+			"hint": "The user answered and another wait already has it: read it with `bctl surface archived " + e.ArchiveID + "`."}
+		if round > 0 {
+			out["round"] = round
+		}
+		return out, nil
+	}
+	return nil, nil
+}
+
 type interviewEvent struct {
 	Type     string         `json:"type"`
 	ActionID *string        `json:"actionId"`
 	Values   map[string]any `json:"values"`
 }
 
-func waitForInterview(c caller, req interviewRequest, data map[string]any, round int) (map[string]any, error) {
+// waitForInterview waits on the round that is up: another ask on the same interview may put up a newer one while this
+// wait runs, and its answer is this wait's too. Answers to rounds it has moved past come back as `earlier`.
+func waitForInterview(c caller, req interviewRequest, data map[string]any, round int) (out map[string]any, err error) {
 	deadline := req.Now().Add(time.Duration(req.Wait * float64(time.Second)))
 	snoozed := ""
+	var passed []any
+	defer func() {
+		if len(passed) == 0 {
+			return
+		}
+		if err != nil {
+			err = withEarlier(err, passed)
+		} else if out != nil {
+			out["earlier"] = passed
+		}
+	}()
+	follow := func() error {
+		cur, exists, err := currentInterview(c, req.Self, req.ID)
+		if err == nil && exists && int(numOr(cur["round"], 0)) > round {
+			data, round = cur, int(numOr(cur["round"], 0))
+		}
+		return err
+	}
 	for {
 		left := deadline.Sub(req.Now())
 		if left <= 0 {
-			out := map[string]any{"status": "timeout", "round": round,
+			if err := follow(); err != nil {
+				return nil, err
+			}
+			out = map[string]any{"status": "timeout", "round": round,
 				"hint": "The question is still up. Call again with no questions to keep waiting."}
 			if snoozed != "" {
 				out["snoozedUntil"] = snoozed
@@ -792,13 +864,15 @@ func waitForInterview(c caller, req interviewRequest, data map[string]any, round
 			}
 			return out, nil
 		}
-		got, err := waitSurfaceEvents(c, map[string]any{"as": req.Self, "surfaceId": req.ID, "waitMs": int(left / time.Millisecond)})
+		got, err := waitSurfaceEvents(c, map[string]any{"as": req.Self, "surfaceId": req.ID, "waitMs": int(left / time.Millisecond),
+			"tellAnswered": true})
 		if err != nil {
 			return nil, err
 		}
 		var reply struct {
-			Events  *[]interviewEvent `json:"events"`
-			Snoozed string            `json:"snoozedUntil"`
+			Events   *[]interviewEvent `json:"events"`
+			Snoozed  string            `json:"snoozedUntil"`
+			Answered bool              `json:"answered"`
 		}
 		if err := json.Unmarshal(got.raw, &reply); err != nil {
 			return nil, err
@@ -811,10 +885,22 @@ func waitForInterview(c caller, req interviewRequest, data map[string]any, round
 		for i, e := range *reply.Events {
 			if e.Type == "dismissed" {
 				got.ack(i + 1)
-				return map[string]any{"status": "dismissed", "round": round}, nil
+				// The round that was dismissed, from a daemon that says it.
+				return map[string]any{"status": "dismissed", "round": int(numOr(e.Values["round"], float64(round)))}, nil
 			}
-			if e.ActionID == nil || int(numOr(e.Values["round"], -1)) != round {
-				continue // a press from an earlier round
+			if e.ActionID == nil {
+				continue
+			}
+			of := int(numOr(e.Values["round"], -1))
+			if of > round {
+				if err := follow(); err != nil {
+					return nil, err
+				}
+			}
+			if of != round {
+				// Never dropped: what the user sent reaches a caller, with its own round.
+				passed = append(passed, earlierAnswers((*reply.Events)[i:i+1], data)...)
+				continue
 			}
 			if *e.ActionID == "upload" {
 				// A part of a sketch or a recording, ahead of the answer that names it. A part that is
@@ -829,6 +915,20 @@ func waitForInterview(c caller, req interviewRequest, data map[string]any, round
 			return out, err
 		}
 		got.ackLater(len(got.ids))
+		if reply.Answered && len(*reply.Events) == 0 {
+			was := round
+			if err := follow(); err != nil {
+				return nil, err
+			}
+			if round != was && (data["status"] == "asking" || data["status"] == "summary") {
+				continue
+			}
+			taken, err := takenInterviewAnswer(c, req, round)
+			if err == nil && taken == nil {
+				err = errors.New("the question has its answer, which another wait was given")
+			}
+			return taken, err
+		}
 	}
 }
 
@@ -840,6 +940,8 @@ func interviewOutcome(c caller, req interviewRequest, data map[string]any, round
 		out["note"] = clip(note, maxInterviewText)
 	}
 	history, _ := data["history"].([]any)
+	// Another wait on the same round has taken it up already: the page and its log stand as that one left them.
+	takenUp := data["status"] == "thinking"
 	switch action {
 	case "answer", "end":
 		media := materializeMedia(req, data, values, round, func() {
@@ -905,6 +1007,9 @@ func interviewOutcome(c caller, req interviewRequest, data map[string]any, round
 	data["status"], data["statusText"] = "thinking", "Got it. The agent is working on your answers"
 	if action == "confirm" {
 		data["statusText"] = "Confirmed. The agent is carrying on"
+	}
+	if takenUp {
+		return out, nil
 	}
 	// The answer is already the agent's; a failure to repaint the page must not lose it.
 	if err := publish(c, req, data, true); err != nil {
@@ -1215,7 +1320,8 @@ const interviewUsage = `bctl interview — ask the user questions in a page besi
                         [--html-file <page.html>]   A report or design to read, shown beside the questions
         Show a round of questions and wait. Prints the answers as JSON (labels resolved, the decision
         line for each in "text"). Exit 0 answered, 2 dismissed, 124 timed out (the round stays up).
-  bctl interview wait [<id>] [--wait 600]       Keep waiting for the round already up
+  bctl interview wait [<id>] [--wait 600]       Keep waiting for the round that is up, newer ones too. Prints status
+        taken, with the archive id to read, when another wait already has the answer.
   bctl interview summary [<id>] --summary <json|-> [--wait 600]
         Ask the user to confirm what you understood: {markdown?, items:[{id, text, provenance?}]}.
         Prints status confirmed or revise, with the user's edits.
@@ -1439,7 +1545,7 @@ func interviewMCPTools() []mcpTool {
 				"decisions first), each with your recommendation, and keep facts for yourself to look up; then size each " +
 				"next round by nextRoundHint (at most 12). The user can pick, rank, sort into buckets, slide, write their own " +
 				"answer, add a note, say \"you decide\", send only what they have answered, or end the interview. Returns " +
-				"{status: answered | ended | revisit | dismissed | timeout, answers: [{id, title, choice|choices|text|value|order|" +
+				"{status: answered | ended | revisit | dismissed | timeout | taken (another wait has the answer: the hint says where to read it), answers: [{id, title, choice|choices|text|value|order|" +
 				"buckets|confirmed+corrections|path+steps+outcome|verdict+annotations|sketch+audio+transcript, label(s), other?, " +
 				"note?, delegated?, acceptedRecommendation?, skipped?, leftEmpty? (an optional question they had nothing to say to: settled), seconds?}], note: what the user added in their own words at the " +
 				"end of the round (it can come alone, every question skipped: read it first; when your last question is itself an \"Anything else\" field, they are its text), skipped: [ids to ask " +

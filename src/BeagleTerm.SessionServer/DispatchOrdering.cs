@@ -516,7 +516,7 @@ internal static class DispatchOrdering
             G.CommitDetail, G.BisectStatus, G.Branches, G.Log, G.MergeState, G.RebaseState,
             G.ConflictFile, G.DiffSinceBase, G.ChangesSinceBase, G.WorktreeList, G.WorktreeStatus, G.Dag,
             // A draft edit names the version it was made on, which decides the order.
-            G.HistoryPreview, G.HistoryEdit, G.HistoryGoTo, G.HistoryRestorePoints);
+            G.HistoryPreview, G.HistoryTry, G.HistoryEdit, G.HistoryGoTo, G.HistoryRestorePoints);
 
         // Stateless capability reads.
         Add(Unordered,
