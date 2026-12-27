@@ -1453,14 +1453,14 @@ public sealed class GitRpcHandlerTests
             copy.GetProperty("name").GetString()!, copy.GetProperty("tip").GetString()!);
         var hashes = look.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("hash").GetString()!).ToArray();
         await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, new GitHistoryEditRequest(repo.Path, 0, "Fold", [hashes], [], "feature"));
-        Assert.Equal(JsonValueKind.Null, (await Look()).GetProperty("remoteCopy").ValueKind);
+        Assert.False((await Look()).TryGetProperty("remoteCopy", out _));
 
         foreach (var bad in new[] { push with { Branch = "+feature" }, push with { Head = "HEAD" }, push with { Tip = "" } })
         {
             var refused = await DispatchAsync(handler, GitCapabilityMethods.HistoryPush, bad, CancellationToken.None);
             Assert.Equal(-32602, refused.GetProperty("error").GetProperty("code").GetInt32());
         }
-        Assert.Equal(JsonValueKind.Null, (await InvokeAsync(handler, GitCapabilityMethods.HistoryPush, push)).GetProperty("refusal").ValueKind);
+        Assert.False((await InvokeAsync(handler, GitCapabilityMethods.HistoryPush, push)).TryGetProperty("refusal", out _));
         Assert.Equal(push.Head, repo.Git("--git-dir", repo.Beside("origin.git"), "rev-parse", "refs/heads/feature"));
     }
 
