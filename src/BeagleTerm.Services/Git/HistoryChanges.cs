@@ -54,6 +54,16 @@ internal static partial class HistoryChanges
         })];
     }
 
+    /// <summary>The choices together as one patch for the commit's parent, or null when one of them names what is not there.</summary>
+    public static string? Patch(IReadOnlyList<HistoryFileChange> files, IReadOnlyList<HistoryChoice> choices)
+    {
+        var chosen = choices.ToLookup(c => c.Path, StringComparer.Ordinal);
+        if (chosen.Count == 0 || chosen.Any(c => !files.Any(f => f.Path == c.Key))) return null;
+        string?[] patches = [.. files.Where(f => chosen.Contains(f.Path)).Select(f =>
+            Patch(f, chosen[f.Path].Any(c => c.Parts is null) ? null : [.. chosen[f.Path].SelectMany(c => c.Parts!)]))];
+        return patches.Contains(null) ? null : string.Concat(patches);
+    }
+
     /// <summary>The chosen changes of one file as a patch for the commit's parent, or null when it has no such change.</summary>
     /// <param name="chosen">Places in <see cref="HistoryFileChange.Parts"/>, or null for the whole file.</param>
     public static string? Patch(HistoryFileChange file, IReadOnlyCollection<int>? chosen)

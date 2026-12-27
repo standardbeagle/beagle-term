@@ -329,6 +329,110 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Equal(["a.txt"], preview.OpenFiles.Select(f => f.Path));
     }
 
+    /// <summary>Three commits; the second changes two places of a file and adds one. Returns them, oldest first.</summary>
+    private async Task<string[]> TwoThingsInOneCommit()
+    {
+        StartFeature();
+        Commit("First", ("first.txt", "1\n"));
+        Commit("Two things", ("shared.txt", Lines(20, (3, "early"), (17, "late"))), ("new.txt", "n\n"));
+        Commit("Last", ("last.txt", "l\n"));
+        return [.. (await Preview()).Steps.Select(s => s[0])];
+    }
+
+    /// <summary>The steps in the notation of the plan tests, where 2 is the commit that is split and 2/1 its first piece.</summary>
+    private static HistoryPlan Split(string[] commits, string steps, string dropped, HistoryChoice[] first)
+    {
+        string Name(string n) => commits[n[0] - '1'] + n[1..];
+        return new([.. steps.Split(' ').Select(s => (IReadOnlyList<string>)[.. s.Split('+').Select(Name)])],
+            [.. dropped.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(Name)], Splits: [new(commits[1], [first])]);
+    }
+
+    [SkippableTheory]
+    [InlineData("1 2/1 2/2 3", null)]
+    [InlineData("1 2/2 2/1 3", null)]
+    [InlineData("2/2 1+2/1 3", null)]
+    [InlineData("1 2/2 3+2/1", null)]
+    [InlineData("1 2/2 3+2/1", "2.38")]
+    [InlineData("1 2/2 3+2/1", "2.45")]
+    public async Task ASplitCommit_WhereverItsPiecesGo_EndsWithTheSameFiles_AndChangesNothingInTheRepository(string steps, string? replayAs)
+    {
+        var commits = await TwoThingsInOneCommit();
+        var before = Snapshot();
+
+        var preview = await Preview(replayAs: replayAs, plan: Split(commits, steps, "", [new("shared.txt", [1])]));
+
+        Assert.Null(preview.Refusal);
+        Assert.Empty(preview.Files);
+        Assert.Equal([commits[0], commits[1] + "/1", commits[1] + "/2", commits[2]], preview.Rows.Select(r => r.Hash));
+        Assert.DoesNotContain(preview.Rows, r => r.Outcome is HistoryRowOutcome.Conflict or HistoryRowOutcome.Unknown);
+        Assert.Equal(["Two things", "Two things"], preview.Rows.Skip(1).Take(2).Select(r => r.Subject));
+        Assert.Equal(before, Snapshot());
+    }
+
+    [SkippableFact]
+    public async Task APieceThatIsDropped_TakesOnlyItsOwnChangesAlong()
+    {
+        var commits = await TwoThingsInOneCommit();
+        var plan = Split(commits, "1 2/2 3", "2/1", [new("new.txt"), new("shared.txt", [0])]);
+        var trees = new List<string>();
+
+        await new GitHistoryPreviewService().PreviewAsync(Repo, "main", _ => new HistoryDraft(1, 1, [new("edit", plan)]), (_, result) =>
+        {
+            trees.Add(Run(result.Objects, ["show", result.Commits[^1].Tree + ":shared.txt"]).Output);
+            trees.Add(Run(result.Objects, ["ls-tree", "--name-only", result.Commits[^1].Tree]).Output);
+            return Task.CompletedTask;
+        }, CancellationToken.None);
+
+        Assert.Equal(Lines(20, (17, "late")), trees[0]);
+        Assert.DoesNotContain("new.txt", trees[1]);
+        Assert.Contains("last.txt", trees[1]);
+    }
+
+    /// <summary>git apply leaves out what is outside the folder it runs in, and says nothing.</summary>
+    [SkippableFact]
+    public async Task ASplit_IsTheSame_FromAFolderBelow()
+    {
+        var commits = await TwoThingsInOneCommit();
+        var plan = Split(commits, "1 2/2 3", "2/1", [new("new.txt"), new("shared.txt", [0])]);
+        Directory.CreateDirectory(Path.Combine(Repo, "below"));
+
+        var below = await new GitHistoryPreviewService().PreviewAsync(Path.Combine(Repo, "below"), "main", draftOf: _ => new HistoryDraft(7, 1, [new("edit", plan)]));
+
+        Assert.Null(below.Refusal);
+        Assert.Equal(["new.txt", "shared.txt"], below.Files!.Select(f => f.Path));
+        Assert.Equal((await Preview(plan: plan)).Files, below.Files);
+    }
+
+    [SkippableTheory]
+    [InlineData("other.txt", 0)]
+    [InlineData("shared.txt", 2)]
+    [InlineData("new.txt", 0)]
+    // Nothing is left for the rest.
+    [InlineData("*", 0)]
+    public async Task AChoiceThatDoesNotFitTheCommit_IsRefused_AndTheDraftStays(string path, int part)
+    {
+        var commits = await TwoThingsInOneCommit();
+        HistoryChoice[] piece = path == "*" ? [new("new.txt"), new("shared.txt")] : [new(path, [part])];
+
+        var preview = await Preview(plan: Split(commits, "1 2/1 2/2 3", "", piece));
+
+        Assert.Equal(HistoryPreviewRefusal.CannotSplit, preview.Refusal);
+        Assert.Equal(7, preview.Draft!.Version);
+    }
+
+    [SkippableFact]
+    public async Task ABranchOnASplitCommit_IsOnItsLastPiece_AndKeepsAllOfIt()
+    {
+        var commits = await TwoThingsInOneCommit();
+        Git("branch", "below", commits[1]);
+
+        var preview = await Preview(plan: Split(commits, "1 2/1 2/2 3", "", [new("shared.txt", [1])]));
+
+        Assert.Equal([[], [], ["below"], []], preview.Rows.Select(r => r.Branches));
+        var branch = Assert.Single(preview.Stack!);
+        Assert.Equal((commits[1], commits[1] + "/2", true), (branch.From, branch.At, branch.Moves));
+    }
+
     private static HistoryPlan Into(string[] commits, params (string Path, string Commit)[] files) =>
         new([.. commits.Select(c => (IReadOnlyList<string>)[c])], [], Uncommitted: [.. files.Select(f => new HistoryUncommitted(f.Path, f.Commit))]);
 
@@ -1099,7 +1203,10 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Equal(0, shell.ExitCode);
     }
 
-    private (int Code, string Output) Run(params string[] args)
+    private (int Code, string Output) Run(params string[] args) => Run(null, args);
+
+    /// <param name="objects">The private objects of a result, or null for only the repository's own.</param>
+    private (int Code, string Output) Run(string? objects, string[] args)
     {
         var start = new ProcessStartInfo(LaunchDirectory.Program("git"), args)
         {
@@ -1110,6 +1217,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         start.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(_temp.Path, "no-config");
         start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
         start.Environment["GIT_EDITOR"] = "true";
+        if (objects is not null) start.Environment["GIT_OBJECT_DIRECTORY"] = objects;
         using var process = Process.Start(start)!;
         var error = process.StandardError.ReadToEndAsync();
         var output = process.StandardOutput.ReadToEnd();

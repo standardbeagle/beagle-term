@@ -263,6 +263,7 @@ export function refusalText(p: HistoryPreview): string {
     case 'merge-commits': return `Your branch has ${count(p.mergeCount, 'merge commit')} that ${base} does not have. `
       + 'This view cannot show the result for merge commits yet.';
     case 'too-long': return `${p.commitCount} commits are too many for this view.`;
+    case 'cannot-split': return 'A commit of your draft cannot be split like this, or its changes are too large. Undo the split.';
     default: return 'git could not work out the result.';
   }
 }
