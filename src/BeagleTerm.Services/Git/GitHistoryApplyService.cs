@@ -123,8 +123,6 @@ public sealed class GitHistoryApplyService : GitServiceBase
     internal const string StackRefs = "refs/beagle/applying-stack/";
     /// <summary>What the reflog of a branch says of a move of ours.</summary>
     internal const string MoveNote = "beagleterm: apply";
-    /// <summary>The refs of an Apply this young can be in use by another session server.</summary>
-    private static readonly TimeSpan CanBeAtWork = TimeSpan.FromMinutes(15);
     /// <summary>A ref of an Apply this old was left by one that died.</summary>
     internal static readonly TimeSpan LeftBehindAfter = TimeSpan.FromDays(1);
     private const int MaxMessage = 2000;
@@ -487,13 +485,11 @@ public sealed class GitHistoryApplyService : GitServiceBase
                 if (files.Length > 0)
                     return new HistoryUnfinished(name, restore, files.Length, [.. files.Take(MaxNamed)], StashPrefix + id, stashes.GetValueOrDefault(id));
             }
-            // Another session server can be at work on this one, unless the user has put its files aside.
-            var aside = stashes.ContainsKey(id);
-            if (!aside && _time.GetUtcNow() - MadeAt(id) < CanBeAtWork) continue;
-            // From here on a changed file is the user's own. Not the restore point: another Apply can be about to use it.
+            // From here on a changed file is the user's own. Not the restore point: another session server can be at work on
+            // this one, which does not need these refs to finish.
             await Refs(cwd, ct, $"delete {applying} {to}").ConfigureAwait(false);
             // These say which branch the note about the stash is not about.
-            if (aside) continue;
+            if (stashes.ContainsKey(id)) continue;
             foreach (var (_, going, at) in await StackOf(cwd, id, ct).ConfigureAwait(false))
                 await Refs(cwd, ct, $"delete {going} {at}").ConfigureAwait(false);
         }

@@ -152,27 +152,13 @@ public sealed class GitHistoryStackTests
         var applied = await Apply(repo, "a b c", after: at =>
         {
             if (at != "saved") return;
-            // What the look of one that takes it for ended would leave.
+            // What the look of another process does, which cannot know that this one is still at work.
             foreach (var line in Ours(repo).Split('\n')) repo.Git("update-ref", "-d", line.Split('\t')[1]);
         });
 
         Assert.Null(applied.Refusal);
         Assert.Empty(applied.NotMoved);
         Assert.Equal(repo.Git("rev-parse", "feature~1"), repo.Git("rev-parse", "lower"));
-    }
-
-    [SkippableFact]
-    public async Task ALook_LeavesTheRefsOfAnApplyThatCanBeAtWork()
-    {
-        using var repo = Stack();
-        NewOnMain(repo);
-        await Assert.ThrowsAsync<Killed>(() => Apply(repo, "a b c", after: at => { if (at == "saved") throw new Killed(); }));
-        var ours = Ours(repo);
-
-        Assert.Null(await Service().UnfinishedAsync(repo.Path));
-        Assert.Equal(ours, Ours(repo));
-        Assert.Null(await Service(days: 1).UnfinishedAsync(repo.Path));
-        Assert.Empty(Ours(repo));
     }
 
     [SkippableFact]
@@ -287,7 +273,7 @@ public sealed class GitHistoryStackTests
 
         repo.Git("branch", "-f", "lower", "feature~1");
 
-        Assert.Null(await Service(days: 1).UnfinishedAsync(repo.Path));
+        Assert.Null(await Service().UnfinishedAsync(repo.Path));
         Assert.Empty(Ours(repo));
     }
 
