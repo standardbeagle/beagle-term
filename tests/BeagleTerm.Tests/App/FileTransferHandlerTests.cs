@@ -72,6 +72,8 @@ public sealed class FileTransferHandlerTests : IDisposable
                 ("files:uploadStatus", new { correlationId = "c", sessionManagerId, uploadId = "u" }),
                 ("files:uploadEnd", new { correlationId = "c", sessionManagerId, uploadId = "u" }),
                 ("files:uploadAbort", new { correlationId = "c", sessionManagerId, uploadId = "u" }),
+                ("files:placeTree", new { correlationId = "c", sessionManagerId, targetDir = "/w", size = 1 }),
+                ("files:placeTree", new { correlationId = "c", sessionManagerId, targetDir = "/w", uploadId = "u" }),
             })
             {
                 var (answered, error) = await rig.SendAsync(type, payload);
@@ -110,6 +112,22 @@ public sealed class FileTransferHandlerTests : IDisposable
         Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
         Assert.Equal(PasteRpcHandler.InsertText(path), ended.GetProperty("insert").GetString());
         Assert.Equal("shot.png", ended.GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task WhatWasDropped_IsUnpackedByTheHost_InTheFolderOfThatSession()
+    {
+        var rig = new Rig(_root);
+        rig.Bridge.On("file.placeTree", """{"path":"/w/proj","files":2,"bytes":7}""");
+        var (type, asked) = await rig.SendAsync("files:placeTree", new { correlationId = "c1", sessionManagerId = "sm-1", targetDir = "proj", size = 10 });
+        Assert.Equal("files:placeTree:result", type);
+        Assert.Equal("/w/proj", asked.GetProperty("path").GetString());
+        var (_, placed) = await rig.SendAsync("files:placeTree", new { correlationId = "c2", sessionManagerId = "sm-1", targetDir = "/w/proj", uploadId = "u" });
+        Assert.Equal(2, placed.GetProperty("files").GetInt32());
+        Assert.Equal(7, placed.GetProperty("bytes").GetInt64());
+        var (refused, error) = await rig.SendAsync("files:placeTree", new { correlationId = "c3", sessionManagerId = "sm-1", targetDir = "/w/proj" });
+        Assert.Equal("files:placeTree:error", refused);
+        Assert.Equal("bad-request", error.GetProperty("code").GetString());
     }
 
     [Fact]

@@ -18,6 +18,8 @@ namespace BeagleTerm.App.Handlers;
 /// or chosen with the phone's attach button: it lands on the terminal's host and the client types <c>insert</c> at
 /// the prompt — through the terminal itself on the desktop, through <c>screen:input</c> (the device's typing rules)
 /// on a phone. In chunks, so no hop ever holds a large file as one message.</item>
+/// <item><c>files:placeTree {targetDir, size | uploadId}</c> → <c>file.placeTree</c>: unpacks an upload begun with <c>toPlace: true</c>, a
+/// tar of what was dropped, into a folder. The desktop window's only: on no list of <c>DeviceGate</c>.</item>
 /// <item><c>files:download {path, processId?, offset?}</c> → <c>file.serve {offset, length}</c>: one slice
 /// of a file on the host, with its whole length, for the phone's image preview. A path printed in a terminal (with its
 /// <c>processId</c>) is first resolved by that host's daemon (<c>process.resolvePath</c>), as a desktop click is; the
@@ -69,6 +71,7 @@ internal sealed partial class FileTransferHandler : IMessageHandler
         register("files:uploadStatus", HandleStatusAsync);
         register("files:uploadEnd", HandleEndAsync);
         register("files:uploadAbort", HandleAbortAsync);
+        register("files:placeTree", HandlePlaceTreeAsync);
         register("files:download", HandleDownloadAsync);
         register("files:saveLocal", HandleSaveLocalAsync);
         RegisterBrowse(register);
@@ -114,6 +117,8 @@ internal sealed partial class FileTransferHandler : IMessageHandler
         // The question it is attached to, and its type: only a file for an answer has them.
         if (Str(payload, "for", MaxForChars) is { } question) args["for"] = question;
         if (Str(payload, "type", MaxTypeChars) is { } type) args["type"] = type;
+        // A copy on its way into a folder (files:placeTree), not a file somebody works with.
+        if (payload.TryGetProperty("toPlace", out var toPlace) && toPlace.ValueKind == JsonValueKind.True) args["toPlace"] = true;
         var reply = await SendUploadAsync(sm, PasteFileMethods.Begin, args, scope);
         if (Refused(reply, scope, PasteFileMethods.Begin)) return;
         if (!reply.TryGetResult(out var result))
@@ -210,6 +215,36 @@ internal sealed partial class FileTransferHandler : IMessageHandler
         {
             ["uploadId"] = id,
             ["aborted"] = reply.TryGetResult(out var r) && r.TryGetProperty("aborted", out var a) && a.ValueKind == JsonValueKind.True,
+        });
+    }
+
+    private async Task HandlePlaceTreeAsync(JsonElement payload)
+    {
+        const string method = "file.placeTree";
+        var (sm, scope) = Begin("files:placeTree", payload);
+        var uploadId = Str(payload, "uploadId", MaxIdChars);
+        if (Str(payload, "targetDir", MaxPathChars) is not { } targetDir || (uploadId is null && Long(payload, "size") is null))
+        {
+            scope.Error("Missing 'targetDir', or 'uploadId' or 'size'", "bad-request");
+            return;
+        }
+        var args = new Dictionary<string, object?> { ["path"] = targetDir };
+        if (uploadId is not null) args["uploadId"] = uploadId;
+        else args["size"] = Long(payload, "size");
+        // What a relative path is relative to.
+        if (sm is not null) args["sessionManagerId"] = sm;
+        var reply = await SendUploadAsync(sm, method, args, scope);
+        if (Refused(reply, scope, method)) return;
+        if (!reply.TryGetResult(out var result) || StrOf(result, "path") is not { } path)
+        {
+            scope.Error(BridgeRefusals.NoResult(method));
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["path"] = path,
+            ["files"] = result.TryGetProperty("files", out var f) && f.TryGetInt32(out var files) ? files : null,
+            ["bytes"] = result.TryGetProperty("bytes", out var b) && b.TryGetInt64(out var bytes) ? bytes : null,
         });
     }
 
