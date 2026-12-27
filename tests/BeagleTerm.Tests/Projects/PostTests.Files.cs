@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.Posts;
+using BeagleTerm.SessionServer.Surfaces;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
 

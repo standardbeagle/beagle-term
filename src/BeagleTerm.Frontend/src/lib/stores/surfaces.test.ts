@@ -78,9 +78,12 @@ describe('the files on a form', () => {
     surfaces.reset();
     questionFiles.reset();
     surfaces.useAsked(() => false);
-    mockTryRequest.mockReset().mockImplementation(async (method: string) => ({
-      ok: true, value: method === 'files:uploadBegin' ? { uploadId: 'u1', forAnswer: true } : method === 'surface:list' ? { surfaces: [] } : {}
-    }));
+    const replies: Record<string, unknown> = {
+      'files:uploadBegin': { uploadId: 'u1', forAnswer: true },
+      'files:uploadEnd': { path: '/h/x/a.txt', insert: '', name: 'a.txt', bytes: 2 },
+      'surface:list': { surfaces: [] }
+    };
+    mockTryRequest.mockReset().mockImplementation(async (method: string) => ({ ok: true, value: replies[method] ?? {} }));
   });
 
   async function attached(extra: Record<string, unknown> = {}) {
