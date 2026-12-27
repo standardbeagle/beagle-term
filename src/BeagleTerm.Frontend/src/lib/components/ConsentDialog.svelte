@@ -68,10 +68,12 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="overlay" onkeydown={handleKeyDown} data-testid="consent-dialog" data-question={q.id}>
     {#key key}
-    <div class="card" role="alertdialog" aria-modal="true" aria-labelledby="consent-title" aria-describedby="consent-body" use:focusTrap>
+    <!-- Focusable, so that a click on its text brings the keyboard here from wherever the user was typing. -->
+    <div class="card" role="alertdialog" tabindex="-1" aria-modal="true" aria-labelledby="consent-title" aria-describedby="consent-body" use:focusTrap>
       <h2 id="consent-title">{q.title ?? 'Allow this?'}</h2>
       <p class="where" data-testid="consent-where">
-        {#if terminal}Terminal <strong>{terminal}</strong> on {:else}On {/if}<span class="host">{hostLabelOf(hostKeyOfRoute(q.sessionManagerId))}</span>
+        {#if terminal}Terminal <strong>{terminal}</strong> on{:else}On{/if}
+        <span class="host">{hostLabelOf(hostKeyOfRoute(q.sessionManagerId))}</span>
       </p>
       <div id="consent-body" class="body">
         <RichBody markdown={typeof q.data.markdown === 'string' ? q.data.markdown : ''} remoteImages={false} />
@@ -84,8 +86,8 @@
       <div class="actions">
         <button type="button" class="quiet" bind:this={laterRef} onclick={() => consentQuestions.putOff(q)} data-testid="consent-later">Later</button>
         <span class="spacer"></span>
-        <button type="button" class="plain" disabled={busy} onclick={() => void answer(q, 'deny')} data-testid="consent-deny">Deny</button>
-        <button type="button" class="primary" disabled={busy} onclick={() => void answer(q, 'allow')} data-testid="consent-allow">Allow</button>
+        <button type="button" class="primary" disabled={busy} onclick={() => void answer(q, 'deny')} data-testid="consent-deny">Deny</button>
+        <button type="button" class="danger" disabled={busy} onclick={() => void answer(q, 'allow')} data-testid="consent-allow">Allow</button>
       </div>
     </div>
     {/key}
@@ -104,6 +106,8 @@
   }
 
   /* The question scrolls; its answers never leave the screen, however long the command it shows. */
+  .card:focus { outline: none; }
+
   .card {
     display: flex;
     flex-direction: column;
@@ -149,6 +153,10 @@
     overflow-wrap: anywhere;
   }
 
+  /* What would run, to be read, not copied: set off from the text around it. */
+  .body :global(pre) { border: 1px solid var(--border); }
+  .body :global(.code-btn) { display: none; }
+
   .note, .refused {
     flex: none;
     margin: 0 0 12px;
@@ -182,6 +190,9 @@
   button:disabled { opacity: 0.6; cursor: default; }
 
   .quiet { border-color: transparent; }
+
+  /* As on the terminal's card: Deny is the safe one. */
+  .danger { border-color: var(--intent-error); color: var(--intent-error); }
 
   .primary {
     background-color: var(--accent);

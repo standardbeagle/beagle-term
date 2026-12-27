@@ -96,6 +96,8 @@ test('a question from an ignored terminal on another desktop is answered where t
     // ---- 2. Later, and then nothing -----------------------------------------------------------------------------
     go('silence');
     await expect(dialog).toContainText(name('silence'), { timeout: 45_000 });
+    // It leaves the keyboard where the user types until they turn to it: a click anywhere on it does.
+    await dialog.getByTestId('consent-where').click();
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await expect(marker).toContainText('1 request waits for your answer');
