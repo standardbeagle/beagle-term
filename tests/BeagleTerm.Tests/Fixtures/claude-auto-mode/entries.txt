@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Sonnet 5.6 · Claude Ultra
+ ▝▝   ▝▝   ~/probe
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  You already have auto-mode entries — add to them, or start fresh?
+
+  ❯ 1. Add to them (keeps your existing entries)
+    2. Start fresh (replaces the environment section)
+    3. Cancel
+
+  enter to confirm · esc to cancel

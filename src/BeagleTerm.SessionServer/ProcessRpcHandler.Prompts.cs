@@ -81,7 +81,11 @@ internal sealed record PromptView(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("question")] string Question,
     [property: JsonPropertyName("detail")] IReadOnlyList<string> Detail,
-    [property: JsonPropertyName("choices")] IReadOnlyList<PromptChoiceView> Choices);
+    [property: JsonPropertyName("choices")] IReadOnlyList<PromptChoiceView> Choices)
+{
+    /// <summary>The program asks about its own settings (<see cref="PromptKind.Setup"/>): not to be worded as a permission.</summary>
+    [JsonIgnore] public bool IsSetup { get; init; }
+}
 
 /// <summary>
 /// Answering an agent program's own menu from a button (<see cref="PromptReader"/> reads it; <c>process.answerPrompt</c>
@@ -236,7 +240,7 @@ internal sealed partial class ProcessRpcHandler
                 : c with { Title = "Don't trust, stop Claude", Effect = "This session ends and its task does not run. No files change." })
                 .OrderBy(c => c.Label == PromptReader.TrustYes ? 0 : 1);
         }
-        return new PromptView(seen.Id, read.Question, read.Detail, choices.ToList());
+        return new PromptView(seen.Id, read.Question, read.Detail, choices.ToList()) { IsSetup = read.Kind == PromptKind.Setup };
     }
 
     /// <summary>

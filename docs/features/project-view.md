@@ -180,7 +180,7 @@ the notices, surfaces, terminals and GitHub's last answer say now.
 | `question` | An open question, an agent's turn that ended on one and was not read yet, or a question in a backlog item's plan (`itemId`) |
 | `decision` | A notice or card with a choice to make: a review, a consent, trusting a project's settings, a sign-in |
 | `permission` | A program stopped at a prompt that could be read from its screen |
-| `waiting` | A terminal that waits for the user. With `guess`, a model read that off the screen |
+| `waiting` | A terminal that waits for the user, also at a question about its program's own setup. With `guess`, a model read that off the screen |
 | `outage` | Something of BeagleTerm's own does not work for the user now |
 
 **`forAgents`** holds what is stuck and is not the user's: pull requests with failed checks (`checks-failed`), sent back
@@ -408,13 +408,20 @@ same text in its tooltip (`waitingReason`).
 
 **A question can be answered where it is shown, when the daemon read all of it.** `ProjectTerminal.prompt` holds the
 question, the text it is about and every choice in the program's own words (`PromptReader`: Claude Code's folder trust
-question and its "Do you want to …?" / "Would you like to …?" menus). Anything it is not certain of has no `prompt`, and
+question, its "Do you want to …?" / "Would you like to …?" menus, and what it asks about its own setup). Anything it is not certain of has no `prompt`, and
 the terminal is the only place to answer. `PromptChoices.svelte` (page and phone) draws the choices alike and selects none.
 A press sends `project:answerPrompt {hostKey, processId, promptId, choice, label}`; the backend passes it to that host's
 `process.answerPrompt`, which takes it only from a window, reads the screen again, moves the pointer to the choice, checks
 that it stands there, and presses Enter. When the question changed, another device answered it, or the terminal ended,
 nothing is sent and the reason stands beside the choices. A reply that never comes says to look at the terminal, never
 that nothing was sent. States and races: `docs/states/prompt-answer-race.md`.
+
+**Claude Code's setup of auto mode** asks up to four things, and no hook reports the first three. Each makes the terminal wait on the
+user (`ActivityClassifier`). The offer, and what to do with earlier entries, can be answered here. The form of switches and the
+review are answered in the terminal: the review is longer than its screen, and saving it writes rules for every Claude session
+on that machine, which the line says. None of them is a permission: their `kind` is `waiting`. The offer was never captured,
+so its frame and key hints are taken to be those of the other dialogs. "Switch to bypass permissions?" is answered in the
+terminal too: it ends all later questions.
 
 An answered question has no buttons while it stays on the screen, also when the screen is empty for a moment as the program
 draws it anew. The daemon watches it from the answer on, whether or not a window looks. Once it has been away for a second,

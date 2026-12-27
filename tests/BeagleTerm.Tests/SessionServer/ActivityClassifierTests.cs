@@ -1,4 +1,5 @@
 using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Prompts;
 using Xunit;
 
 namespace BeagleTerm.Tests.ActivityClassification;
@@ -655,6 +656,46 @@ public class ActivityClassifierTests
         var verdict = Decide("claude", ClaudeQuestion, Quiet);
         Assert.Equal(ActivityClassifier.NeedsInput, verdict.State);
         Assert.Equal("Where should the session tokens be kept?", verdict.Evidence);
+    }
+
+    // --- Claude Code's own setup of auto mode, as captured; no hook fires for the first two ------------------
+
+    [Theory]
+    [InlineData("entries", "You already have auto-mode entries — add to them, or start fresh?")]
+    [InlineData("environment", "Teach auto mode about your environment?")]
+    [InlineData("review", ActivityClassifier.SetupReview)]
+    public void ASetupQuestionOfClaudes_NeedsTheUser_AlsoWhenItsHookSaysIdle(string screen, string asked)
+    {
+        var verdict = Decide("claude", PromptReaderTests.Captured(screen), Quiet);
+        Assert.Equal((ActivityClassifier.NeedsInput, asked), (verdict.State, verdict.Evidence));
+        var stop = new LifecycleReport(ActivityClassifier.Idle, "hook:Stop", null, DateTime.UnixEpoch, 0);
+        var (said, _) = AgentLifecycle.Decide(stop, verdict, Quiet, inputSince: false, answeredSince: false, DateTime.UnixEpoch.AddMinutes(1));
+        Assert.Equal((ActivityClassifier.NeedsInput, asked), (said.State, said.Evidence));
+        // The line every view shows has room for all of it.
+        Assert.Equal(asked, ActivityWhy.Bound(verdict.Evidence));
+    }
+
+    [Fact]
+    public void TheScanBetweenThem_DoesNotNeedTheUser() =>
+        Assert.NotEqual(ActivityClassifier.NeedsInput, Decide("claude", PromptReaderTests.Captured("scan"), Quiet).State);
+
+    [Theory]
+    [InlineData("❯ Looks good — save it\n    Discard and exit", "  Looks good — save it\n  ❯ Discard and exit")]
+    [InlineData(" ↑ 10 more lines\n", "")]
+    [InlineData("10 more lines", "1 more line")]
+    public void TheReview_IsKnownInItsOtherShapes(string was, string now)
+    {
+        var screen = PromptReaderTests.Captured("review");
+        Assert.Contains(was, screen);
+        Assert.Equal(ActivityClassifier.SetupReview, Decide("claude", screen.Replace(was, now), Quiet).Evidence);
+    }
+
+    [Fact]
+    public void AReviewThatAnAgentOnlyPrints_DoesNotNeedTheUser()
+    {
+        var rule = new string('─', 150);
+        var screen = $"● It ends like this:\n\n{PromptReaderTests.Captured("review").TrimEnd()}\n\n{rule}\n❯ \n{rule}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+        Assert.NotEqual(ActivityClassifier.NeedsInput, Decide("claude", screen, Quiet).State);
     }
 
     [Theory]
