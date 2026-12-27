@@ -119,6 +119,25 @@ describe('the files on a question', () => {
     expect(h.aborted()).toEqual(['u1', 'u2']);
   });
 
+  it('are given up when a page is over, which comes without the page’s data', async () => {
+    const page = (id: string, state: string, data: unknown) => ({
+      id: 'n-1', hostKey: 'box', sessionManagerId: 'sm', postedAt: 't1', state, from: { processId: 'p1' }, surface: { id, data, actions: [] }
+    }) as unknown as Post;
+    const asked = page('iv', 'open', { app: 'beagle-interview/1', round: 1 });
+    const h = host();
+    const list = await attached(h, postQuestion(asked));
+    const other = await attached(h, postQuestion(page('iv#1', 'open', { app: 'beagle-interview/1', round: 1 })));
+    h.files.changed(asked, page('iv', 'withdrawn', null));
+    expect(list.items).toEqual([]);
+    expect(h.release).toHaveBeenCalledTimes(1);
+    // Removed after a frame that had no data: nothing names the round any more.
+    const again = await attached(h, postQuestion(asked));
+    h.files.over(postQuestion(page('iv', 'open', null)));
+    expect(again.items).toEqual([]);
+    // Another page whose name begins the same keeps its own.
+    expect(other.items).toHaveLength(1);
+  });
+
   it('are given up when the question is posted again under its id, or closed', async () => {
     const notice = (postedAt: string, state = 'open') => ({ id: 'n-1', hostKey: 'box', sessionManagerId: 'sm', postedAt, state, surface: null, from: {} }) as unknown as Post;
     const h = host();

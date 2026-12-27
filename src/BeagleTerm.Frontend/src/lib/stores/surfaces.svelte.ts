@@ -227,6 +227,7 @@ export const fileQuestionOfSurface = (s: Surface): FileQuestion => surfaceQuesti
 function createSurfacesStore() {
   let byKey = $state<Record<string, Surface>>({});
   let answerer: SurfaceAnswerer | null = null;
+  let isAsked: ((s: Surface) => boolean) | null = null;
   let unsubs: Array<() => void> = [];
 
   /** A listing may be from before a frame that came while it was out. */
@@ -240,6 +241,19 @@ function createSurfacesStore() {
     byKey = { ...byKey, [key]: s };
   }
 
+  /**
+   * Gives up the files on pages that are gone. Not while another route still shows the page, nor while its question stays open as
+   * its post, for the agent to come back to: the post says when that is over.
+   */
+  function giveUpFiles(gone: readonly Surface[]) {
+    if (!gone.length) return;
+    const here = new Set(Object.values(byKey).filter((s) => s.state !== 'closed').map((s) => fileQuestionOfSurface(s)).map((q) => `${q.hostKey}\u001f${q.for}`));
+    for (const s of gone) {
+      const q = fileQuestionOfSurface(s);
+      if (!here.has(`${q.hostKey}\u001f${q.for}`) && !isAsked?.(s)) questionFiles.over(q);
+    }
+  }
+
   function changed(p: ChangedPayload) {
     const host = hostOf(p);
     if (!host) return;
@@ -247,6 +261,8 @@ function createSurfacesStore() {
     if (!s) return;
     meanwhile.heard(surfaceKey(host, s.ownerProcessId, s.id));
     put(s);
+    // Its terminal ended and the page stays to be read: it takes no answer any more.
+    if (s.state === 'closed') giveUpFiles([s]);
     flushSync();
   }
 
@@ -257,21 +273,26 @@ function createSurfacesStore() {
     meanwhile.heard(key);
     if (!(key in byKey)) return;
     const { [key]: _gone, ...rest } = byKey;
-    // Its terminal ended: the question may stay open as its post, for the agent to come back to, and then keeps its files. The post says when it is over.
-    if (p.reason !== 'owner-exited') questionFiles.over(fileQuestionOfSurface(_gone));
     byKey = rest;
+    if (p.reason === 'owner-exited') giveUpFiles([_gone]);
+    else questionFiles.over(fileQuestionOfSurface(_gone));
     flushSync();
   }
 
   /** Replaces a host's set with what its daemon listed, less what was `pushed` since it was asked. */
   function replaceHost(host: string, list: unknown[], pushed: ReadonlySet<string>) {
     const kept: Record<string, Surface> = {};
-    for (const [k, v] of Object.entries(byKey)) if (v.sessionManagerId !== host || pushed.has(k)) kept[k] = v;
+    const before: Surface[] = [];
+    for (const [k, v] of Object.entries(byKey)) {
+      if (v.sessionManagerId !== host || pushed.has(k)) kept[k] = v;
+      else before.push(v);
+    }
     byKey = kept;
     for (const raw of list) {
       const s = parseSurface(raw, host);
       if (s && !pushed.has(surfaceKey(host, s.ownerProcessId, s.id))) put(s);
     }
+    giveUpFiles(before);
     flushSync();
   }
 
@@ -419,6 +440,10 @@ function createSurfacesStore() {
     /** How a surface that is a question is answered: `posts` sets it. Null for one that is no open question there. */
     useAnswerer(answer: SurfaceAnswerer): void {
       answerer = answer;
+    },
+    /** Whether an open question is shown as this surface: `posts` sets it. */
+    useAsked(asked: (s: Surface) => boolean): void {
+      isAsked = asked;
     },
     refresh,
     changed,

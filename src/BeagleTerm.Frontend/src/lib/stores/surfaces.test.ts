@@ -3,7 +3,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 const mockTryRequest = vi.hoisted(() => vi.fn());
 vi.mock('./rpc', () => ({ tryRequest: (...a: unknown[]) => mockTryRequest(...a) }));
 
-import { surfaces, parseSurface, MAX_SURFACES } from './surfaces.svelte';
+import { fileQuestionOfSurface, surfaces, parseSurface, MAX_SURFACES } from './surfaces.svelte';
+import { questionFiles } from './question-files';
 
 const wire = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -69,6 +70,61 @@ describe('surfaces', () => {
   it('is bounded', () => {
     for (let i = 0; i < MAX_SURFACES + 10; i++) surfaces.changed({ sessionId: 'sm1', surface: wire('s' + i) });
     expect(surfaces.all).toHaveLength(MAX_SURFACES);
+  });
+});
+
+describe('the files on a form', () => {
+  beforeEach(() => {
+    surfaces.reset();
+    questionFiles.reset();
+    surfaces.useAsked(() => false);
+    mockTryRequest.mockReset().mockImplementation(async (method: string) => ({
+      ok: true, value: method === 'files:uploadBegin' ? { uploadId: 'u1', forAnswer: true } : method === 'surface:list' ? { surfaces: [] } : {}
+    }));
+  });
+
+  async function attached(extra: Record<string, unknown> = {}) {
+    surfaces.changed({ sessionId: 'sm1', surface: wire('f', { kind: 'form', data: {}, ...extra }) });
+    const files = questionFiles.of(fileQuestionOfSurface(surfaces.get('sm1', 'p1', 'f')!));
+    files.add([new File(['ab'], 'a.txt')]);
+    await vi.waitFor(() => expect(files.items[0].state).toBe('complete'));
+    return files;
+  }
+  const exited = () => surfaces.removed({ sessionId: 'sm1', ownerProcessId: 'p1', id: 'f', reason: 'owner-exited' });
+
+  it('are given up when its terminal ends, unless its question stays open', async () => {
+    const asked = await attached();
+    surfaces.useAsked(() => true);
+    exited();
+    expect(asked.items).toHaveLength(1);
+    surfaces.useAsked(() => false);
+    await surfaces.refresh('sm1');
+    expect(asked.items).toHaveLength(1); // It is not shown any more: the question's post has them.
+    questionFiles.reset();
+
+    const alone = await attached();
+    exited();
+    expect(alone.items).toEqual([]);
+    expect(mockTryRequest).toHaveBeenCalledWith('files:uploadAbort', expect.objectContaining({ uploadId: 'u1' }));
+  });
+
+  it('are given up when it stays to be read after its terminal ended, or is not listed any more', async () => {
+    const pinned = await attached();
+    surfaces.changed({ sessionId: 'sm1', surface: wire('f', { kind: 'form', data: {}, state: 'closed', seq: 2 }) });
+    expect(pinned.items).toEqual([]);
+
+    surfaces.reset();
+    questionFiles.reset();
+    const unlisted = await attached();
+    await surfaces.refresh('sm1');
+    expect(unlisted.items).toEqual([]);
+  });
+
+  it('stay when it is listed again', async () => {
+    const files = await attached();
+    mockTryRequest.mockImplementation(async () => ({ ok: true, value: { surfaces: [wire('f', { kind: 'form', data: {} })] } }));
+    await surfaces.refresh('sm1');
+    expect(files.items).toHaveLength(1);
   });
 });
 

@@ -63,12 +63,18 @@ export function createQuestionFiles(tryRequest: TryRequest, routeTo: (q: FileQue
   const held = new Map<string, { files: ChatAttachments; q: FileQuestion; sending: boolean; ended: boolean }>();
   const keyOf = (q: FileQuestion) => [q.hostKey, q.for, q.posted ?? ''].join('\u0000');
 
+  /** Whether `one` is `q`, or a round of the page `q` names without one: a post that is over comes without its page's data. */
+  const isOf = (one: FileQuestion, q: FileQuestion): boolean => keyOf(one) === keyOf(q)
+    || (one.hostKey === q.hostKey && q.for.startsWith('surface:') && q.for.endsWith('#')
+      && one.for.startsWith(q.for) && /^\d+$/.test(one.for.slice(q.for.length)));
+
   function over(q: FileQuestion): void {
-    const entry = held.get(keyOf(q));
-    if (!entry) return;
-    if (entry.sending) entry.ended = true;
-    // Kept in the map: a card that is still up holds these same files.
-    else if (entry.files.items.length) entry.files.clear();
+    for (const entry of held.values()) {
+      if (!isOf(entry.q, q)) continue;
+      if (entry.sending) entry.ended = true;
+      // Kept in the map: a card that is still up holds these same files.
+      else if (entry.files.items.length) entry.files.clear();
+    }
   }
 
   function follow(from: FileQuestion, to: FileQuestion): void {
@@ -136,7 +142,9 @@ export function createQuestionFiles(tryRequest: TryRequest, routeTo: (q: FileQue
         if (was !== is ? was !== '' && is !== '' : prior.postedAt !== now.postedAt) over(before);
         else if (was === is && before.for !== q.for) follow(before, q);
       }
-      if (now.state !== 'open') over(q);
+      if (now.state === 'open') return;
+      if (before) over(before);
+      over(q);
     },
     reset(): void {
       held.clear();

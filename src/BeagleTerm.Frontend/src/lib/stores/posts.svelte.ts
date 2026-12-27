@@ -30,7 +30,7 @@ import { editRounds } from './edit-rounds.svelte';
 import { noticeColumn } from './notice-column.svelte';
 import { followGiven, given } from './given.svelte';
 import { answerToGive, gotNoReply, hostDidNotAnswer, isUnderway, keepsAnswerTo, mintGivenId, notConfirmed, notSentAway, withGiven } from './given-list.svelte';
-import { surfaces } from './surfaces.svelte';
+import { surfaces, type Surface } from './surfaces.svelte';
 import { questionFiles } from './question-files';
 import { fileQuestionOf, postQuestion, type Given } from '$lib/utils/question-files';
 import { hostLabelOf } from '$lib/utils/host-name';
@@ -643,10 +643,14 @@ editRounds.useAnswerer(async (link, input) => {
 });
 
 // A question drawn as a surface (a form, an interview round) is answered as its post, so that its answer is given once and may wait too.
-surfaces.useAnswerer((s, actionId, values, uploads) => {
+const openPostOf = (s: Surface): Notice | undefined => {
   const host = hostKeyOfRoute(s.sessionManagerId);
-  const post = posts.all.find((p) => p.state === 'open' && p.surface?.id === s.id && p.from.processId === s.ownerProcessId
+  return posts.all.find((p) => p.state === 'open' && p.surface?.id === s.id && p.from.processId === s.ownerProcessId
     && (host ? p.hostKey === host : p.sessionManagerId === s.sessionManagerId));
+};
+surfaces.useAsked((s) => openPostOf(s) !== undefined);
+surfaces.useAnswerer((s, actionId, values, uploads) => {
+  const post = openPostOf(s);
   if (!post) return null;
   if (!posts.keepsPosts(post.hostKey) || s.kind === 'frame' || !post.surface?.actions.some((a) => a.id === actionId && a.effect.type === 'event')) {
     return { shownAs: askedAs(post) };
