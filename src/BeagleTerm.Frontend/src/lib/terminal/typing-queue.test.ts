@@ -4,8 +4,11 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  ASK_AFTER_MS, createTypingQueue, HOLD_MS, lettersOf, LINGER_MS, MAX_SENT, MAX_WAITING, saidByTerminal, SHOW_MS, type TypedAnswer, type TypedNumber
+  ASK_AFTER_MS, createTypingQueue, HOLD_MS, lettersOf, LINGER_MS, MAX_EDITED, MAX_SENT, MAX_SHOWN, saidByTerminal, SHOW_MS, type TypedAnswer, type TypedNumber
 } from './typing-queue';
+
+/** Longer than anything here was once allowed to be. */
+const LONG = 180_000;
 
 type Program = 'shell' | 'password' | 'editor';
 /** Without a number: the window asks how the terminal stands. */
@@ -295,12 +298,10 @@ describe('typing queue', () => {
     expect(t.queue.view()).toMatchObject({ visible: false, state: 'idle', thrown: 0 });
   });
 
-  it('an Undo there is no room for changes nothing of a text being changed', () => {
+  it('an Undo with nothing to bring back changes nothing of a text being changed', () => {
     const t = rig();
     t.rest();
     t.drop();
-    t.queue.type('x'.repeat(MAX_WAITING - 1));
-    t.queue.discard();
     t.queue.type('kept');
     expect(t.queue.edit()).toBe('kept');
     t.queue.drafted('');
@@ -375,7 +376,7 @@ describe('typing queue', () => {
     t.letGo();
     t.settle();
     expect(t.typed()).toBe('a');
-    expect(t.queue.edited('bc')).toBe(true);
+    t.queue.edited('bc');
     t.settle();
     expect(t.typed()).toBe('abc');
   });
@@ -582,7 +583,7 @@ describe('typing queue', () => {
     t.queue.type('abc');
     expect(t.queue.edit()).toBe('abc');
     t.queue.repainted();
-    expect(t.queue.drafted('abcd')).toBe(true);
+    t.queue.drafted('abcd');
     expect(t.queue.view().pieces).toEqual([{ hidden: 4 }]);
   });
 
@@ -781,15 +782,18 @@ describe('typing queue', () => {
     });
   });
 
-  it('too much typed while the text is being changed: asks once the user is done with it', () => {
+  it('a long paste while the text is being changed stands whole behind it', () => {
     const t = rig();
     t.rest();
     t.drop();
     t.queue.type('ab');
     t.queue.edit();
-    t.queue.type('x'.repeat(MAX_WAITING));
+    t.queue.type('x'.repeat(LONG));
     t.queue.edited('abc');
-    expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'full', waiting: 3, refused: MAX_WAITING });
+    expect(t.queue.view()).toMatchObject({ state: 'waiting', why: null, waiting: LONG + 3 });
+    t.back();
+    t.settle();
+    expect(t.typed()).toBe('abc' + 'x'.repeat(LONG));
   });
 
   it('letters the user asked for are not shown again by themselves after another window had the terminal', () => {
@@ -839,20 +843,91 @@ describe('typing queue', () => {
     expect(lettersOf('a\x03\x7f')).toEqual({ text: 'a', erased: 0 });
   });
 
-  it('is full at its limit, says how much it refused, and sends nothing cut short by itself', () => {
-    const t = rig();
-    t.rest();
-    t.drop();
-    t.queue.type('x'.repeat(MAX_WAITING));
-    t.queue.type('yz\r');
-    t.queue.type('q');
-    expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'full', waiting: MAX_WAITING, refused: 4 });
-    t.back();
-    t.settle();
-    expect(t.typed()).toBe('');
-    t.queue.sendAnyway();
-    t.settle();
-    expect(t.typed()).toBe('x'.repeat(MAX_WAITING));
+  describe('a long paste', () => {
+    const lines = 'one line of it 😀\r'.repeat(LONG / 18);
+    const paste = `\x1b[200~${lines}\x1b[201~`;
+    const letters = Array.from(lines).length;
+
+    it('is kept whole while the link is away, and goes as one input, so that its first line starts nothing in front of the rest', () => {
+      const t = rig();
+      t.rest();
+      t.drop();
+      t.queue.type(paste);
+      t.queue.type('q');
+      expect(t.queue.view()).toMatchObject({ state: 'waiting', why: null, waiting: letters + 1 });
+      t.back();
+      expect(t.sent.map((s) => s.data)).toEqual([paste, 'q']);
+    });
+
+    it('is kept whole behind a program that is late', () => {
+      const t = rig();
+      t.rest();
+      t.hold();
+      t.queue.type('a');
+      t.settle();
+      t.pass(HOLD_MS);
+      t.queue.type(paste);
+      expect(t.queue.view()).toMatchObject({ state: 'waiting', waiting: letters });
+      t.letGo();
+      t.settle();
+      expect(t.sent.map((s) => s.data)).toEqual(['a', paste]);
+    });
+
+    it('is shown up to a length, the rest is a number, and the user can still throw it away and bring it back', () => {
+      const t = rig();
+      t.queue.standsAt({ shows: 'box', place: 'claude' });
+      t.drop();
+      t.queue.type(paste);
+      const shown = t.queue.view().pieces;
+      expect(shown).toHaveLength(2);
+      const text = (shown[0] as { text: string }).text;
+      expect(text.length).toBeLessThanOrEqual(MAX_SHOWN);
+      expect(paste.startsWith(text)).toBe(true);
+      expect(Array.from(text.replace('\x1b[200~', '')).length + (shown[1] as { more: number }).more).toBe(letters);
+      // Its lines are lines, though the end of the paste is not in what is shown.
+      expect(lettersOf(text).text).not.toContain('\u23ce');
+      expect(t.queue.view().editable).toBe(false);
+      t.queue.discard();
+      expect(t.queue.view().thrown).toBe(letters);
+      expect(t.queue.bringBack()).toBe(true);
+      expect(t.queue.view().waiting).toBe(letters);
+    });
+
+    it('is a number only where its letters may not show', () => {
+      const t = rig();
+      t.become('password');
+      t.rest();
+      t.drop();
+      t.queue.type(paste);
+      expect(t.queue.view().pieces).toEqual([{ hidden: letters }]);
+    });
+
+    it('can be changed as text up to a length', () => {
+      const t = rig();
+      t.rest();
+      t.drop();
+      t.queue.type('x'.repeat(MAX_EDITED));
+      expect(t.queue.view().editable).toBe(true);
+      t.queue.type('y');
+      expect(t.queue.view().editable).toBe(false);
+      expect(t.queue.edit()).toBeNull();
+    });
+
+    it('goes in parts where the way there asks for it, never cut inside a character or a key', () => {
+      const sent: string[] = [];
+      let run = 0;
+      const queue = createTypingQueue({
+        now: () => 0, maxSent: 1, maxInput: 16, untilTaken: true,
+        send: (data, typed) => { sent.push(data); run = typed.run; return true; }
+      });
+      queue.type(`x${paste}\x1b[A`);
+      for (let seq = 1; seq <= sent.length; seq++) queue.answered({ run, through: seq });
+      expect(sent.join('')).toBe(`x${paste}\x1b[A`);
+      expect(sent.every((s) => s.length <= 16 && !/[\ud800-\udbff]$|^[\udc00-\udfff]/.test(s))).toBe(true);
+      // eslint-disable-next-line no-control-regex
+      expect(sent.some((s) => /\x1b(\[(20?[01]?)?)?$/.test(s))).toBe(false);
+      expect(queue.view().state).toBe('idle');
+    });
   });
 
   it('has a limit on its way, too, and loses nothing at it', () => {
@@ -862,17 +937,6 @@ describe('typing queue', () => {
     expect(t.sent).toHaveLength(MAX_SENT);
     t.settle();
     expect(t.typed()).toBe(text);
-  });
-
-  it('never cuts a character in two', () => {
-    const t = rig();
-    t.rest();
-    t.drop();
-    t.queue.type('x' + '😀'.repeat(1_000));
-    t.back();
-    t.settle();
-    expect(t.typed()).toBe('x' + '😀'.repeat(1_000));
-    expect(t.sent.every((f) => !/[\ud800-\udbff]$/.test(f.data))).toBe(true);
   });
 
   it('keeps what never left when the program ends', () => {
@@ -1062,13 +1126,13 @@ describe('typing queue, walked', () => {
     t.queue.type('git psuh');
     expect(t.queue.edit()).toBe('git psuh');
     t.queue.type('\r');
-    expect(t.queue.drafted('git pus')).toBe(true);
+    t.queue.drafted('git pus');
     // The view may go and come back: the draft is the queue's.
     expect(t.queue.edit()).toBe('git pus');
     t.back();
     t.settle();
     expect(t.typed()).toBe('');
-    expect(t.queue.edited('git push')).toBe(true);
+    t.queue.edited('git push');
     t.settle();
     expect(t.typed()).toBe('git push\r');
 

@@ -37,10 +37,19 @@ export const HOLD_MS = 2_000;
 export const ASK_AFTER_MS = 30_000;
 /** Inputs on their way at once; well under the session server's own 256. */
 export const MAX_SENT = 64;
-/** Characters kept here. One more is refused, and `view().refused` says so. */
-export const MAX_WAITING = 16_384;
-/** Characters in one input when what waited goes out. */
+/**
+ * Keys that waited go out together, up to this many characters. A longer input stays one, as it is when nothing waits: cut, the
+ * rest of a paste would stand behind its own first line, and that may start another program.
+ */
 const CHUNK = 1_024;
+/** The longest input in characters. As UTF-8 in base64 it still fits in one message to BeagleTerm (72 MB); a longer one goes in parts. */
+const MAX_INPUT = 16 * 1024 * 1024;
+/** Letters the view shows. What is kept has no limit, and the rest of it is counted ({@link TypedPiece}). */
+export const MAX_SHOWN = 4_096;
+/** What waits may be changed as text up to this length: a text box is slow with more, and so is each key in it. */
+export const MAX_EDITED = 100_000;
+/** No key is longer. */
+const LONGEST_KEY = 8;
 /** So often may one input overtake another before nobody believes that it will arrive in its turn. */
 const MAX_OVERTAKES = 5;
 /** A place no program is ever in: the session server then says whether it has the key, and never types it. */
@@ -53,6 +62,8 @@ const ACTS = /[\x00-\x07\x09-\x1f]/;
 /** In an agent's box these make a new line and submit nothing: Ctrl+J, Alt+Enter, Shift+Enter, and all of a paste. */
 const BOX_LINES = /\x1b\[200~[\s\S]*?\x1b\[201~|\x1b\r|\x1b\[13;2u|\n/g;
 const PASTE = /\x1b\[200~([\s\S]*?)\x1b\[201~/g;
+/** The same, also one whose end is not there: only its first letters are shown. */
+const PASTE_BEGUN = /\x1b\[200~([\s\S]*?)(?:\x1b\[201~|$)/g;
 const PASTE_MARKS = /\x1b\[20[01]~/g;
 /** One key that is more than one character: an arrow, Alt+letter, F5. */
 const LONG_KEY = /\x1b(?:\[[\d;?<>]*[ -/]*[@-~]|O.|[\s\S])/g;
@@ -69,7 +80,7 @@ export const saidByTerminal = (data: string) => SAID.test(data);
 
 /** Where it shows: `shown` on the shell's line, `box` in the input box of an agent. `other`: that box shows something else for it. */
 export type Shows = 'shown' | 'box' | 'hidden' | 'other' | 'unknown';
-export type AskWhy = 'editing' | 'broughtBack' | 'ended' | 'elsewhere' | 'long' | 'away' | 'unknown' | 'full' | 'refused';
+export type AskWhy = 'editing' | 'broughtBack' | 'ended' | 'elsewhere' | 'long' | 'away' | 'unknown' | 'refused';
 
 export interface TypedNumber { run: number; seq: number; again?: true; place?: string }
 export interface TypedAnswer { run: number; through: number; shows?: Shows; place?: string | null }
@@ -80,8 +91,8 @@ export interface TypedShown extends TypedAnswer { at?: TypingPoint | null }
 /** The terminal as it stands (`process:typing`). `shown`: how far this page's keys were shown, null when none of them waits. */
 export interface TypingStand { shows: Shows; place: string | null; at?: TypingPoint | null; shown?: { run: number; through: number } | null }
 
-/** Letters that may be shown, or only how many there are. */
-export type TypedPiece = { text: string } | { hidden: number };
+/** Letters that may be shown, or only how many there are. `more`: letters that may be shown and are too many for it. */
+export type TypedPiece = { text: string } | { hidden: number } | { more: number };
 
 export interface TypingQueueView {
   /** There is something to say: keys are late or waiting, or the user is asked. */
@@ -105,8 +116,6 @@ export interface TypingQueueView {
   editable: boolean;
   /** The user may ask to see all of it ({@link TypingQueue.ask}). */
   revealable: boolean;
-  /** Characters refused because the queue was full. They were not kept. */
-  refused: number;
   /** Some of the kept text may have been typed already. */
   mayBeTyped: boolean;
   /** Characters thrown away last, which {@link TypingQueue.bringBack} returns. The note offers it while there are any. */
@@ -121,7 +130,7 @@ export interface TypingQueueDeps {
   send(data: string, typed: TypedNumber): boolean;
   /** Inputs on their way at once. One where the way there may swap two (a phone). */
   maxSent?: number;
-  /** The longest input the way there takes; a longer one goes in parts. */
+  /** The longest input the way there takes, in characters; a longer one goes in parts. */
   maxInput?: number;
   /** Nobody will tell this page what the program has shown (a phone): a key is done once the terminal has it. */
   untilTaken?: boolean;
@@ -139,18 +148,29 @@ let runs = 0;
 /**
  * `open`: its letters may show, as they were typed at a proven place, in an agent's `box` or at the shell. `secret`: its program may
  * have been the one that hides what is typed. `asked`: the user has asked to see it. `away`: typed while the link was away.
+ * `keys` and `acts` are read off `data` once ({@link pieceOf}): it may be a paste of many megabytes, and the view is made ten times a second.
  */
-interface Piece { data: string; open: boolean; box: boolean; secret: boolean; asked: boolean; away: boolean; at: number }
+interface Piece { readonly data: string; readonly keys: number; readonly acts: boolean; open: boolean; box: boolean; secret: boolean; asked: boolean; away: boolean; at: number }
 /** `guard`: the only place it may be typed into. `early`: it came before the one in front of it, and goes again once that one is there. */
 interface Sent { seq: number; pieces: Piece[]; sentAt: number; place: string | null; guard: string | null; again: boolean; early: boolean; overtook: number; undone?: boolean }
 
 /** Keys, not characters: an arrow is one, a paste is as many as its letters. */
-const count = (s: string) => Array.from(s.replace(PASTE_MARKS, '').replace(LONG_KEY, '.')).length;
+function count(s: string): number {
+  const keys = s.replace(PASTE_MARKS, '').replace(LONG_KEY, '.');
+  let n = keys.length;
+  for (let i = 1; i < keys.length; i++) if (isPair(keys, i)) { n--; i++; }
+  return n;
+}
+/** The two halves of one character stand on both sides of `at`. */
+const isPair = (s: string, at: number) =>
+  s.charCodeAt(at) >= 0xdc00 && s.charCodeAt(at) <= 0xdfff && s.charCodeAt(at - 1) >= 0xd800 && s.charCodeAt(at - 1) <= 0xdbff;
 const acts = (data: string, box: boolean) => ACTS.test(box ? data.replace(BOX_LINES, '') : data);
+const pieceOf = (data: string, as: Omit<Piece, 'data' | 'keys' | 'acts'>): Piece => ({ ...as, data, keys: count(data), acts: acts(data, as.box) });
 /** It may start something else, so what is behind it is typed at nobody knows what. */
-const starts = (p: Piece) => acts(p.data, p.box);
+const starts = (p: Piece) => p.acts;
 /** The length of what is typed up to and with the first key that acts. */
 function throughAct(data: string, box: boolean): number {
+  if (!acts(data, box)) return data.length;
   let length = 0;
   for (const [token] of data.matchAll(TOKENS)) {
     length += token.length;
@@ -159,10 +179,12 @@ function throughAct(data: string, box: boolean): number {
   return length;
 }
 const textOf = (pieces: Piece[]) => pieces.map((p) => p.data).join('');
+const keysIn = (pieces: Piece[]) => pieces.reduce((n, p) => n + p.keys, 0);
+const lengthOf = (pieces: Piece[]) => pieces.reduce((n, p) => n + p.data.length, 0);
 
 export function createTypingQueue(deps: TypingQueueDeps) {
   const maxSent = deps.maxSent ?? MAX_SENT;
-  const maxInput = deps.maxInput ?? Infinity;
+  const maxInput = deps.maxInput ?? MAX_INPUT;
   let run = ++runs;
   let lastSeq = 0;
   let sent: Sent[] = [];
@@ -178,12 +200,10 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   let asItWas: Piece[] = [];
   let changing = 0;
   let waiting: Piece[] = [];
-  let waitingLength = 0;
   let thrown: Piece[] = [];
   let discards = 0;
   let why: AskWhy | null = null;
   let mayBeTyped = false;
-  let refused = 0;
   let linkUp = true;
   /** The session server knows the numbers. False for an older one, and until it has shown it: then nothing is sent again. */
   let numbered = false;
@@ -225,12 +245,6 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   }
 
   function keep(piece: Piece) {
-    // Once one is refused, all that follow are: a line with a hole in it is another line.
-    if (refused > 0 || waitingLength + piece.data.length > MAX_WAITING) {
-      refused += count(piece.data);
-      question('full');
-      return;
-    }
     // A field emptied while it is changed still stands for what waited.
     if (!waiting.length && why !== 'editing') {
       meantFor = place;
@@ -240,14 +254,13 @@ export function createTypingQueue(deps: TypingQueueDeps) {
       question('elsewhere');
     }
     waiting.push(piece);
-    waitingLength += piece.data.length;
   }
 
   /** One input, in two where a key in it acts: what stands behind that is typed at nobody knows what. */
   function piecesOf(data: string, open: boolean, box: boolean, typedAt: number): Piece[] {
-    const piece: Piece = { data, open, box, secret: shows === 'hidden', asked: false, away: !linkUp, at: typedAt };
+    const as = { open, box, secret: shows === 'hidden', asked: false, away: !linkUp, at: typedAt };
     const first = open ? throughAct(data, box) : data.length;
-    return first === data.length ? [piece] : [{ ...piece, data: data.slice(0, first) }, { ...piece, data: data.slice(first), open: false }];
+    return first === data.length ? [pieceOf(data, as)] : [pieceOf(data.slice(0, first), as), pieceOf(data.slice(first), { ...as, open: false })];
   }
 
   /** Nothing behind a key that acts is open, wherever text was put in front of it. */
@@ -262,7 +275,6 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   function setWaiting(pieces: Piece[]) {
     waiting = pieces;
     closeBehindActs();
-    waitingLength = pieces.reduce((n, p) => n + p.data.length, 0);
     if (!pieces.length && why !== 'editing') wasAway = false;
   }
 
@@ -277,7 +289,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
       if (wasAway && deps.now() - waiting[0].at >= ASK_AFTER_MS) return void (why = 'long');
       // Where the program cannot be named, nobody can promise that the keys go to the one they were meant for.
       if (wasAway && meantFor === null) return void (why = 'away');
-      const [chunk, rest] = cut(waiting, Math.min(CHUNK, maxInput));
+      const [chunk, rest] = cut(waiting, maxInput);
       if (!put(chunk, meantFor)) return;
       setWaiting(rest);
     }
@@ -529,10 +541,9 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     if (!pending().length) [late, lingerUntil] = [false, 0];
   }
 
-  /** The text thrown away last, once, in front of what was typed since. Nothing of it goes out without the user. False: no room. */
+  /** The text thrown away last, once, in front of what was typed since. Nothing of it goes out without the user. False: there is none. */
   function bringBack(): boolean {
-    const here = waitingLength + (why === 'editing' && !changing ? textOf(asItWas).length : 0);
-    if (!thrown.length || here + textOf(thrown).length > MAX_WAITING) return false;
+    if (!thrown.length) return false;
     refill();
     setWaiting([...thrown, ...waiting]);
     thrown = [];
@@ -568,7 +579,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     pump();
   }
 
-  /** What waits, as text to change, and it stays here meanwhile. Null when it holds a secret or keys that are no text. */
+  /** What waits, as text to change, and it stays here meanwhile. Null when it holds a secret or keys that are no text, or is too long for that. */
   function edit(): string | null {
     if (why !== 'editing') {
       if (!editable()) return null;
@@ -581,29 +592,26 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   }
 
   // eslint-disable-next-line no-control-regex
-  const editable = () => !elsewhere && waiting.length > 0 && !waiting.some((p) => p.secret || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.data.replace(PASTE_MARKS, '')));
+  const editable = () => !elsewhere && waiting.length > 0 && lengthOf(waiting) <= MAX_EDITED && !waiting.some((p) => p.secret || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.data.replace(PASTE_MARKS, '')));
 
-  /** The text as the user has it so far; nothing goes out. What was typed meanwhile stays behind it. False: too long, nothing changed. */
-  function drafted(text: string): boolean {
-    if (why !== 'editing') return true;
+  /** The text as the user has it so far; nothing goes out. What was typed meanwhile stays behind it. */
+  function drafted(text: string): void {
+    if (why !== 'editing') return;
     const data = keysOf(text, textOf(asItWas), asItWas.every((p) => p.box));
     const later = waiting.slice(changing);
-    if (data.length + textOf(later).length > MAX_WAITING) return false;
     const now = data ? piecesOf(data, (shows === 'shown' || shows === 'box') && asItWas.every((p) => p.open), asItWas.every((p) => p.box), asItWas[0]?.at ?? deps.now()) : [];
     setWaiting([...now, ...later]);
     changing = now.length;
-    return true;
   }
 
-  /** The user is done with it; `null` puts it back as it was. False: too long, and nothing has changed. */
-  function edited(text: string | null): boolean {
-    if (why !== 'editing') return true;
+  /** The user is done with it; `null` puts it back as it was. */
+  function edited(text: string | null): void {
+    if (why !== 'editing') return;
     if (text === null) setWaiting([...asItWas, ...waiting.slice(changing)]);
-    else if (!drafted(text)) return false;
+    else drafted(text);
     asItWas = [];
     why = waiting.length ? whyBefore : null;
     pump();
-    return true;
   }
 
   const revealable = () => !elsewhere && shows !== 'hidden' && !!pending().length && !pending().some((p) => p.secret);
@@ -621,7 +629,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     const now = deps.now();
     const all = pending();
     const since = all.length ? all[0].at : null;
-    if (why || refused || (since !== null && now - since >= SHOW_MS)) late = true;
+    if (why || (since !== null && now - since >= SHOW_MS)) late = true;
     else if (late && since === null) {
       late = false;
       lingerUntil = now + LINGER_MS;
@@ -635,18 +643,17 @@ export function createTypingQueue(deps: TypingQueueDeps) {
       state: why ? 'asking' : waiting.length ? 'waiting' : taken.length && programLate ? 'taken' : sent.length ? 'sent' : taken.length ? 'taken' : 'idle',
       programLate,
       why,
-      taken: taken.reduce((n, s) => n + count(textOf(s.pieces)), 0),
-      sent: sent.reduce((n, s) => n + count(textOf(s.pieces)), 0),
-      waiting: count(textOf(waiting)),
+      taken: taken.reduce((n, s) => n + keysIn(s.pieces), 0),
+      sent: sent.reduce((n, s) => n + keysIn(s.pieces), 0),
+      waiting: keysIn(waiting),
       since,
       pieces: written(all, open),
       asked: all.some(asked) ? written(all, (p) => open(p) || asked(p)) : null,
       at,
       editable: editable(),
       revealable: mayAsk,
-      refused,
       mayBeTyped,
-      thrown: count(textOf(thrown)),
+      thrown: keysIn(thrown),
       discards
     };
   }
@@ -668,16 +675,29 @@ function keysOf(text: string, was: string, box: boolean): string {
   return (pasted && body.includes('\n') ? `\x1b[200~${body.replace(/\n/g, '\r')}\x1b[201~` : body) + enter;
 }
 
-/** The letters of those that may show, and how many keys the others are. */
+/** The first letters of those that may show, how many keys the rest of these are, and how many the others. */
 function written(all: Piece[], may: (p: Piece) => boolean): TypedPiece[] {
   const pieces: TypedPiece[] = [];
+  let room = MAX_SHOWN;
   for (const p of all) {
     const last = pieces.at(-1);
-    if (may(p)) {
-      if (last && 'text' in last) last.text += p.data;
-      else pieces.push({ text: p.data });
-    } else if (last && 'hidden' in last) last.hidden += count(p.data);
-    else pieces.push({ hidden: count(p.data) });
+    if (!may(p)) {
+      if (last && 'hidden' in last) last.hidden += p.keys;
+      else pieces.push({ hidden: p.keys });
+      continue;
+    }
+    // Once some are left out, all that follow are: letters behind a gap would read as one text with those before it.
+    const text = room ? p.data.slice(0, endOfPart(p.data, 0, room)) : '';
+    room = text.length < p.data.length ? 0 : room - text.length;
+    if (text) {
+      if (last && 'text' in last) last.text += text;
+      else pieces.push({ text });
+    }
+    if (text.length === p.data.length) continue;
+    const more = p.keys - count(text);
+    const before = pieces.at(-1);
+    if (before && 'more' in before) before.more += more;
+    else pieces.push({ more });
   }
   return pieces;
 }
@@ -689,7 +709,7 @@ function fold(keys: string, enter: string): { text: string; erased: number } {
   let erased = 0;
   const out: string[] = [];
   // A line end inside a paste is a new line, not an Enter.
-  const plain = keys.replace(PASTE, (_, text: string) => text.replace(/\r\n?/g, '\n')).replace(PASTE_MARKS, '').replace(BOX_LINES, '\n').replace(LONG_KEY, '\x1b');
+  const plain = keys.replace(PASTE_BEGUN, (_, text: string) => text.replace(/\r\n?/g, '\n')).replace(PASTE_MARKS, '').replace(BOX_LINES, '\n').replace(LONG_KEY, '\x1b');
   for (const c of plain) {
     if (c === '\x7f' || c === '\b') {
       if (out.length) out.pop();
@@ -699,22 +719,36 @@ function fold(keys: string, enter: string): { text: string; erased: number } {
   return { text: out.join(''), erased };
 }
 
-/** One input's worth from the front, and the rest. Never between the halves of one character. */
-function cut(pieces: Piece[], room: number): [Piece[], Piece[]] {
-  const chunk: Piece[] = [];
-  for (let i = 0; i < pieces.length; i++) {
-    const p = pieces[i];
-    if (p.data.length <= room) {
-      chunk.push(p);
-      room -= p.data.length;
-      continue;
-    }
-    const half = room > 0 && p.data.charCodeAt(room - 1) >= 0xd800 && p.data.charCodeAt(room - 1) <= 0xdbff;
-    const at = half ? room - 1 : room;
-    if (at > 0) chunk.push({ ...p, data: p.data.slice(0, at) });
-    return [chunk, [{ ...p, data: p.data.slice(at) }, ...pieces.slice(i + 1)]];
+/** One input from the front, of `most` characters at the most, and the rest. */
+function cut(pieces: Piece[], most: number): [Piece[], Piece[]] {
+  const all = pieces[0].data.length > most ? [...partsOf(pieces[0], most), ...pieces.slice(1)] : pieces;
+  let length = all[0].data.length;
+  let n = 1;
+  while (n < all.length && (length += all[n].data.length) <= Math.min(CHUNK, most)) n++;
+  return [all.slice(0, n), all.slice(n)];
+}
+
+/** All parts at once, so that a long text is walked once and not again for each part that leaves. */
+function partsOf(p: Piece, most: number): Piece[] {
+  const parts: Piece[] = [];
+  for (let from = 0; from < p.data.length;) {
+    const end = endOfPart(p.data, from, most);
+    const part = pieceOf(p.data.slice(from, end), p);
+    // The end of a paste may be in another part. Where the whole starts nothing, no part of it does.
+    parts.push({ ...part, acts: p.acts && part.acts });
+    from = end;
   }
-  return [chunk, []];
+  return parts;
+}
+
+/** Where a part that begins at `from` ends: never between the halves of one character, nor inside a key or the mark of a paste. */
+function endOfPart(data: string, from: number, most: number): number {
+  const end = from + most;
+  if (end >= data.length) return data.length;
+  const key = data.slice(Math.max(from, end - LONGEST_KEY), end).lastIndexOf('\x1b');
+  const at = key < 0 ? end : Math.max(from, end - LONGEST_KEY) + key;
+  if (at > from && at < end) return at;
+  return end - 1 > from && isPair(data, end) ? end - 1 : end;
 }
 
 export type TypingQueue = ReturnType<typeof createTypingQueue>;

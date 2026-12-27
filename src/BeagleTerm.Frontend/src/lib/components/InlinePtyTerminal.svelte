@@ -92,7 +92,6 @@
   import { noteExitScreen } from '$lib/stores/exit-resume-hints.svelte';
   import { centerFocus, SPAWN_SETTLE_MS, type SpawnClaim } from '$lib/stores/center-focus.svelte';
   import { desktopOf, focusIsLost } from '$lib/utils/center-focus';
-  import { createPtyTypeahead } from '$lib/utils/pty-typeahead';
 
   interface Props {
     command?: string;
@@ -1281,12 +1280,10 @@
        * Keys typed into the terminal before its process is bound — the spawn is still in flight,
        * which on a WSL or SSH host is a round trip or more. They used to be dropped (onData had no
        * process to send them to), so the first characters typed into a fresh `vim` vanished.
-       * Held here and sent, in order, the moment it binds. Bounded (pty-typeahead.ts): past the cap
-       * the rest is not kept, and the block says so when it binds instead of dropping it silently.
+       * Held here, all of it, and sent, in order, the moment it binds.
        */
-      const PENDING_INPUT_MAX = 64 * 1024;
-      const pendingInput = createPtyTypeahead(PENDING_INPUT_MAX);
-      heldInput = () => (processId ? '' : pendingInput.peek());
+      let pendingInput = '';
+      heldInput = () => (processId ? '' : pendingInput);
 
       function handleSessionReady() {
         const newIgnoreUntil = Date.now() + 1500;
@@ -1298,15 +1295,16 @@
           unbindTyping?.();
           unbindTyping = typingQueues.bind(id, { program: programName, manager: () => routeManager(id), refused: inputRefused });
           boundTerminal = pty?.terminal ?? null;
-          const held = pendingInput.take();
-          if (held.data) sendTyped(processId, held.data);
-          if (held.dropped) writeNotice('\x1b[90m[some input typed before the terminal started was not kept]\x1b[0m');
+          const held = pendingInput;
+          pendingInput = '';
+          if (held) sendTyped(processId, held);
         }
       }
 
       /** The program never started: say that what was held for it went nowhere. */
       function noteNeverSent() {
-        if (!pendingInput.take().data) return;
+        if (!pendingInput) return;
+        pendingInput = '';
         unreadTyping.neverSent({ executionId: _executionId, ownerProcessId, program: programName });
       }
 
@@ -1814,7 +1812,7 @@
         // The block is up before its process is: hold what is typed until the spawn names it,
         // rather than dropping it (a command typed straight after `/x bash` never ran).
         if (!processId) {
-          pendingInput.hold(data);
+          pendingInput += data;
           return;
         }
         // A read-only terminal (fed by a client, docs/features/readonly-terminals.md) sends nothing
@@ -1847,7 +1845,8 @@
       // its claim and held keys to this one.
       const adopted = containerRef ? centerFocus.adoptSpawn(desktopOf(containerRef), attachSessionId ?? null, containerRef) : null;
       if (adopted && containerRef) {
-        if (adopted.pending) pendingInput.prepend(adopted.pending);
+        // Typed in the block before this one, so before anything typed here.
+        if (adopted.pending) pendingInput = adopted.pending + pendingInput;
         ownClaim = adopted.claim;
         ownClaimAt = Date.now();
         ownClaimHost = containerRef;
