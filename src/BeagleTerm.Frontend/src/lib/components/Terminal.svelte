@@ -91,7 +91,10 @@
   import { resolveHostPath } from '$lib/utils/host-path';
   import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
   import { droppedFiles, isClaimedDrop } from '$lib/utils/host-file-transfer';
-  import { appendToInput, attachFilesText } from '$lib/stores/file-attach';
+  import { terminalFiles } from '$lib/stores/terminal-files.svelte';
+  import ChatAttachmentList from './ai/ChatAttachmentList.svelte';
+  import { appendToInput } from '$lib/utils/append-to-input';
+  import { createFileIntake } from '$lib/utils/file-intake.svelte';
   import { pickLocalPaths, type PickKind } from '$lib/utils/pick-local-paths';
   import { classifyUnknownSlashCommand, slashHelpText } from '$lib/utils/ai-commands';
   import { parseCommandLine, stripShellPrefix } from '$lib/utils/command-line';
@@ -1110,6 +1113,24 @@ import type { Execution } from '$lib/types';
   const parkedList = $derived(renderedExecutions.filter((r) => r.pane === 'parked'));
   const desktopForSplit = $derived(desktopId ? desktopStore.desktops.find((d) => d.id === desktopId) : undefined);
   const foregroundId = $derived(desktopForSplit?.foregroundProcessId ?? null);
+
+  /** The console in front, whose command input takes files. A terminal tile takes its own (InlinePtyTerminal). */
+  const consoleFiles = $derived(foregroundId && desktopStore.commandBoxOf(foregroundId) ? foregroundId : null);
+  $effect(() => {
+    const id = consoleFiles;
+    if (!id) return;
+    const hide = untrack(() => terminalFiles.shown(id, (text) => desktopStore.setInputOf(id, appendToInput(desktopStore.inputOf(id), text))));
+    return () => {
+      hide();
+      if (!desktopStore.commandBoxOf(id)) terminalFiles.ended(id);
+    };
+  });
+  const consoleOwner = () => desktopForSplit?.processes.find((p) => p.id === consoleFiles)?.sessionManagerId;
+  const consoleIntake = createFileIntake({
+    takes: () => consoleFiles !== null,
+    attach: (files, folders) => terminalFiles.attach(consoleFiles, consoleOwner(), files, folders),
+    offer: (files) => terminalFiles.offer(consoleFiles, consoleOwner(), files)
+  });
 
   // The CLI's list (docs/features/cli.md, Decision 2): when the desktop's CLI is in front, its rows are one feed
   // across its machines in the daemon's order, finished rows fold away, and with the entry at the top the list is
@@ -2747,11 +2768,8 @@ import type { Execution } from '$lib/types';
     // be read in the page, so a drop that holds one is copied whole into the session's directory, as before.
     const dropped = droppedFiles(event.dataTransfer);
     if (dropped.files.length && !dropped.folders && proc) {
-      const processId = proc.id;
-      void attachFilesText(dropped.files, proc.sessionManagerId).then((text) => {
-        if (text) desktopStore.setInputOf(processId, appendToInput(desktopStore.inputOf(processId), text));
-        commandInputRef?.focus();
-      });
+      terminalFiles.attach(proc.id, proc.sessionManagerId, dropped.files);
+      commandInputRef?.focus();
       return;
     }
 
@@ -3185,7 +3203,9 @@ import type { Execution } from '$lib/types';
     <div class="drop-refused" role="status" data-testid="drop-refused">{backOffer.refused}</div>
   {/if}
 
-  <div class="command-input-slot" class:input-hidden={inputHidden} data-input-hidden={inputHidden || undefined}>
+  <div class="command-input-slot" class:input-hidden={inputHidden} data-input-hidden={inputHidden || undefined}
+    onpaste={consoleIntake.on.onpaste}>
+    {#if consoleFiles}<ChatAttachmentList attachments={terminalFiles.of(consoleFiles)} />{/if}
     <CommandInput bind:this={commandInputRef} {desktopId} onEmptyTab={() => startPageRef?.enter() ?? false}
       busy={showSpinner ? { control: queueControl, onBackground: backgroundCurrentExecution, onStopQueue: stopQueue } : null} />
   </div>

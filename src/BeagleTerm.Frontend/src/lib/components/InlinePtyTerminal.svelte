@@ -44,7 +44,8 @@
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
-  import { attachFilesText } from '$lib/stores/file-attach';
+  import { terminalFiles } from '$lib/stores/terminal-files.svelte';
+  import ChatAttachmentList from './ai/ChatAttachmentList.svelte';
   import { createGpuVisibility, type GpuVisibility } from '$lib/terminal/gpu-renderer';
   import { createOutputFlow, type OutputFlow } from '$lib/terminal/output-flow';
   import { questionAnswersOf, type AnswerName } from '$lib/terminal/question-answers';
@@ -1037,6 +1038,15 @@
     }, 100);
   }
 
+  /** What the files dropped here are kept under: a reattached terminal knows only the process it attaches to. */
+  const filesTerminal = $derived(processId ?? attachSessionId ?? null);
+  const filesOwner = () => sessionManagerId ?? (filesTerminal ? desktopStore.sessionManagerOfSource(filesTerminal) : undefined);
+  $effect(() => {
+    if (!filesTerminal || !boundTerminal || exited) return;
+    const [id, terminal] = [filesTerminal, boundTerminal];
+    return untrack(() => terminalFiles.shown(id, (text) => terminal.paste(text)));
+  });
+
   onMount(() => {
     let unsubProcessSpawned: (() => void) | null = null;
     let unsubProcessExited: (() => void) | null = null;
@@ -1218,14 +1228,8 @@
         ...linkContext(),
         // A file pasted or dropped here (a screenshot, a PDF, …) goes to this terminal's host; its path is what
         // the program gets, typed as the host says to type it.
-        onAttachFiles: (files, folders) => {
-          // A reattached terminal knows only its process; the desktop says whose it is.
-          const source = processId ?? attachSessionId;
-          const owner = sessionManagerId ?? (source ? desktopStore.sessionManagerOfSource(source) : undefined);
-          void attachFilesText(files, owner, { folders }).then((text) => {
-            if (text && pty && !destroyed) pty.terminal.paste(text);
-          });
-        },
+        onAttachFiles: (files, folders) => terminalFiles.attach(filesTerminal, filesOwner(), files, folders),
+        onFilesBesideText: (files) => terminalFiles.offer(filesTerminal, filesOwner(), files),
       });
       watchGpuVisibility();
       /** Names the terminal's own replies, so that with several windows open the program gets each one once. */
@@ -1994,6 +1998,7 @@
   onclick={handleContainerClick}
   onfocusin={handleFocusIn}
   onfocusout={handleFocusOut}
+  onkeydowncapture={(e) => { if (e.key === 'Enter' && containerRef.contains(e.target as Node)) terminalFiles.offer(filesTerminal, filesOwner(), []); }}
 >
   <!--
     A pane whose process another window holds goes quiet with nothing on screen to say so — the
@@ -2032,6 +2037,10 @@
   {/if}
   <div class="pty-container" class:behind-text={textShown} class:readonly={!!readonlyState}
     data-readonly={readonlyState} bind:this={containerRef}></div>
+  {#if filesTerminal && !exited}
+    <!-- Over the terminal, not in the flow: a small file is there for a moment, and the program must not be resized for it. -->
+    <div class="pty-files" data-testid="pty-files"><ChatAttachmentList attachments={terminalFiles.of(filesTerminal)} /></div>
+  {/if}
   {#if processId && boundTerminal && !exited}
     <TypingAtCursor {processId} terminal={boundTerminal} wrapper={wrapperRef} />
   {/if}
@@ -2088,6 +2097,18 @@
     color: var(--text-primary);
     font-size: 18px;
     line-height: 1;
+  }
+  .pty-files {
+    position: absolute;
+    top: 0;
+    right: 0;
+    z-index: 7;
+    max-width: 100%;
+  }
+  .pty-files :global(.attachments) {
+    padding-bottom: var(--spacing-sm);
+    border: 1px solid var(--border-color);
+    border-radius: 0 0 0 6px;
   }
   .secret-badge {
     position: absolute;

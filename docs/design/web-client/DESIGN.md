@@ -583,7 +583,7 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   on Windows), and the client types exactly that.
 - **One GUI relay** (`FileTransferHandler`, `files:uploadBegin/Chunk/Status/End/Abort`, `files:download`), routed like every
   read by `sessionManagerId` (a session manager's id on the desktop, a remote host's route id on the phone), and one
-  client module (`lib/utils/host-file-transfer.ts`) used by the desktop's `file-attach.ts` and the phone's
+  client module (`lib/utils/host-file-transfer.ts`) used by the desktop's `terminal-files.svelte.ts` and the phone's
   `file-transfer.svelte.ts`.
 - **Desktop.** A drop or paste of files on an inline terminal goes to that terminal's program (`pty-setup.ts`,
   `InlinePtyTerminal`); a drop on the rest of the pane puts the paths in the console's command input. A drop that holds
