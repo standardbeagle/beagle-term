@@ -86,6 +86,58 @@ describe('the files on a question', () => {
     expect(h.aborted()).toEqual([]);
   });
 
+  it('are given up when an answer is refused and the question was over meanwhile', async () => {
+    const h = host();
+    const list = await attached(h);
+    await h.files.send(Q, async () => {
+      h.files.over(Q);
+      return { refused: 'The terminal that asked has ended' };
+    });
+    expect(list.items).toEqual([]);
+    expect(h.aborted()).toEqual(['u1']);
+    expect(h.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('go with a page whose agent goes on in another terminal, and not with one that asks something else', async () => {
+    const page = (processId: string, round: number, over: Record<string, unknown> = {}) => ({
+      id: 'n-1', hostKey: 'box', sessionManagerId: 'sm', postedAt: 't1', state: 'open', from: { processId },
+      surface: { id: 'iv', data: { app: 'beagle-interview/1', round }, actions: [] }, ...over
+    }) as unknown as Post;
+    const h = host();
+    const list = await attached(h, postQuestion(page('p1', 1)));
+    h.files.changed(page('p1', 1), page('p2', 1));
+    expect(h.files.of(postQuestion(page('p2', 1)))).toBe(list);
+    expect(h.aborted()).toEqual([]);
+    list.add([shot()]);
+    await vi.waitFor(() => expect(list.items[1].state).toBe('complete'));
+    expect(h.calls.filter((c) => c.method === 'files:uploadBegin').map((c) => c.payload.for)).toEqual(['surface:p1/iv#1', 'surface:p2/iv#1']);
+    // A frame without the page's data says nothing about its round.
+    h.files.changed(page('p2', 1), page('p2', 1, { surface: { id: 'iv', data: null, actions: [] } }));
+    expect(list.items).toHaveLength(2);
+    h.files.changed(page('p2', 1), page('p2', 2));
+    expect(list.items).toEqual([]);
+    expect(h.aborted()).toEqual(['u1', 'u2']);
+  });
+
+  it('are given up when the question is posted again under its id, or closed', async () => {
+    const notice = (postedAt: string, state = 'open') => ({ id: 'n-1', hostKey: 'box', sessionManagerId: 'sm', postedAt, state, surface: null, from: {} }) as unknown as Post;
+    const h = host();
+    const first = await attached(h, postQuestion(notice('t1')));
+    h.files.changed(notice('t1'), notice('t2'));
+    expect(first.items).toEqual([]);
+    const second = await attached(h, postQuestion(notice('t2')));
+    h.files.changed(notice('t2'), notice('t2', 'answered'));
+    expect(second.items).toEqual([]);
+    expect(h.aborted()).toEqual(['u1', 'u2']);
+  });
+
+  it('are at most as many as an answer carries, and the list says so', () => {
+    const list = host().files.of(Q);
+    list.add(Array.from({ length: 33 }, shot));
+    expect(list.items).toHaveLength(32);
+    expect(list.note).toMatch(/at most 32 files/);
+  });
+
   it('are not taken by a session server that would drop them from the answer', async () => {
     const h = host({ older: true });
     const list = h.files.of(Q);

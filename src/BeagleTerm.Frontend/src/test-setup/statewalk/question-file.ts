@@ -59,6 +59,7 @@ export function start(): Scenario {
     },
     taken() { answer({ refused: null }, 'Answered'); },
     refused() { answer({ refused: 'No' }); },
+    refusedAfterAll() { answer({ refused: 'The terminal that asked has ended' }, 'Settled'); },
     tooLate() { answer({ refused: null, settled: true }, 'Settled'); },
     settledElsewhere() {
       over = 'Settled';

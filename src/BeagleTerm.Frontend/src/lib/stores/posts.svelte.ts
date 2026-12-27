@@ -156,7 +156,7 @@ export function createPostsStore() {
     const prior = byHost[n.hostKey] ?? {};
     if (!(n.id in prior) && Object.keys(prior).length >= MAX_NOTICES_PER_HOST) return;
     byHost = { ...byHost, [n.hostKey]: { ...prior, [n.id]: n } };
-    if (n.state !== 'open') questionFiles.over(postQuestion(n));
+    questionFiles.changed(prior[n.id], n);
   }
 
   function drop(host: string, ids: readonly string[], reason: NoticeGoneReason) {
@@ -273,7 +273,11 @@ export function createPostsStore() {
       if (n && Object.keys(next).length < MAX_NOTICES_PER_HOST) next[n.id] = n;
     }
     // What left while this window was not listening: gone, for a reason nobody told us.
-    rememberGone(Object.values(byHost[host] ?? {}).filter((n) => !(n.id in next)), 'removed');
+    const before = byHost[host] ?? {};
+    const left = Object.values(before).filter((n) => !(n.id in next));
+    rememberGone(left, 'removed');
+    for (const n of left) questionFiles.over(postQuestion(n));
+    for (const n of Object.values(next)) questionFiles.changed(before[n.id], n);
     unforget(host, Object.keys(next));
     byHost = { ...byHost, [host]: next };
     if (!listedHosts[host]) listedHosts = { ...listedHosts, [host]: true };

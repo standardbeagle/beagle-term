@@ -257,7 +257,8 @@ function createSurfacesStore() {
     meanwhile.heard(key);
     if (!(key in byKey)) return;
     const { [key]: _gone, ...rest } = byKey;
-    questionFiles.over(fileQuestionOfSurface(_gone));
+    // Its terminal ended: the question may stay open as its post, for the agent to come back to, and then keeps its files. The post says when it is over.
+    if (p.reason !== 'owner-exited') questionFiles.over(fileQuestionOfSurface(_gone));
     byKey = rest;
     flushSync();
   }

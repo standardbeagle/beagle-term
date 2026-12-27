@@ -59,8 +59,25 @@ export const SENDING = 'Your answer is still on its way. Try again in a moment.'
  * @param hold Called while there are files on a question, which a reload of the page would lose; what it returns ends that.
  */
 export function createQuestionFiles(tryRequest: TryRequest, routeTo: (q: FileQuestion) => Record<string, unknown>, hold?: () => () => void) {
-  const held = new Map<string, { files: ChatAttachments; sending: boolean }>();
+  /** `ended`: the question was over while its answer was on the way. `q`: how it is named now (`changed`). */
+  const held = new Map<string, { files: ChatAttachments; q: FileQuestion; sending: boolean; ended: boolean }>();
   const keyOf = (q: FileQuestion) => [q.hostKey, q.for, q.posted ?? ''].join('\u0000');
+
+  function over(q: FileQuestion): void {
+    const entry = held.get(keyOf(q));
+    if (!entry) return;
+    if (entry.sending) entry.ended = true;
+    // Kept in the map: a card that is still up holds these same files.
+    else if (entry.files.items.length) entry.files.clear();
+  }
+
+  function follow(from: FileQuestion, to: FileQuestion): void {
+    const entry = held.get(keyOf(from));
+    if (!entry || held.get(keyOf(to))?.files.items.length) return;
+    held.delete(keyOf(from));
+    entry.q = to;
+    held.set(keyOf(to), entry);
+  }
 
   return {
     /** The files on a question. Made when first asked for, and the same ones from then on. */
@@ -69,16 +86,17 @@ export function createQuestionFiles(tryRequest: TryRequest, routeTo: (q: FileQue
       let entry = held.get(key);
       if (!entry) {
         let release: (() => void) | null = null;
+        const named = { q };
         const files = new ChatAttachments(tryRequest, {
-          for: q.for,
-          route: () => routeTo(q),
+          get for() { return named.q.for; },
+          route: () => routeTo(named.q),
           held(some) {
             if (some) return void (release ??= hold?.() ?? null);
             release?.();
             release = null;
           }
         });
-        held.set(key, (entry = { files, sending: false }));
+        held.set(key, (entry = Object.assign(named, { files, sending: false, ended: false })));
       }
       return entry.files;
     },
@@ -95,20 +113,30 @@ export function createQuestionFiles(tryRequest: TryRequest, routeTo: (q: FileQue
       entry.sending = true;
       try {
         const done = await give(uploads);
-        if (done.settled) entry.files.clear();
+        // Refused, and over meanwhile: nobody can answer it with them any more.
+        if (done.settled || (done.refused && entry.ended)) entry.files.clear();
         else if (!done.refused) entry.files.given(uploads);
         return done;
       } finally {
         entry.sending = false;
+        entry.ended = false;
       }
     },
     /** The question is over: what was attached to it is given up. Not under an answer that is on its way, which decides that itself. */
-    over(q: FileQuestion): void {
-      const key = keyOf(q);
-      const entry = held.get(key);
-      if (!entry || entry.sending) return;
-      // Kept in the map: a card that is still up holds these same files.
-      if (entry.files.items.length) entry.files.clear();
+    over,
+    /**
+     * A post as it was held and as it is now. Asked again, on its next round, or closed: what was attached to the one before is given up.
+     * Its agent goes on in another terminal: the files go with it.
+     */
+    changed(prior: Post | undefined, now: Post): void {
+      const q = postQuestion(now);
+      const before = prior && postQuestion(prior);
+      if (before && keyOf(before) !== keyOf(q)) {
+        const [was, is] = [roundOf(prior.surface?.data), roundOf(now.surface?.data)];
+        if (was !== is ? was !== '' && is !== '' : prior.postedAt !== now.postedAt) over(before);
+        else if (was === is && before.for !== q.for) follow(before, q);
+      }
+      if (now.state !== 'open') over(q);
     },
     reset(): void {
       held.clear();

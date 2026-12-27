@@ -3,10 +3,11 @@
 // that the question is over can come before its reply.
 //
 // Safety: an answer that went with a file still has it on the host (`an-answer-has-its-file`); a file nobody sees any more leaves
-// nothing there (`nothing-is-left-behind`).
+// nothing there (`nothing-is-left-behind`), and a question that is over holds none (`no-file-on-a-question-that-is-over`).
 // Each protection has a variant without it, and statewalk check finds the break in each:
 //   variant `unprotected`  the word that the question is over also gives up the file of the answer that ended it
 //   variant `forgotten`    a refused answer lets go of its file
+//   variant `stuck`        the word that came during a send is lost when that answer is refused
 //
 // Driven against the window's own code by the window driver; the host is played. That the cards put their files there, and that the posts and
 // surfaces stores send them, is tested in QuestionFiles.mounted.test.ts; that the session server takes them only for that question, in
@@ -49,7 +50,7 @@ machine "Answer" {
     state "Sending" observe="the answer is on its way with the file; no second one goes"
     state "SendingTold" observe="the same, and the host has said that the question is over"
     state "Answered" terminal=#true observe="the host took the answer"
-    state "Settled" terminal=#true observe="somebody else answered it"
+    state "Settled" terminal=#true observe="it is over without this answer"
     instance "answer"
 
     action "send" environment=#true description="the user answers" {
@@ -72,6 +73,12 @@ machine "Answer" {
         move from="Sending" to="Open"
         roles "daemon"
     }
+    action "refusedAfterAll" environment=#true description="the reply: it was refused, and the question is over all the same (its asker is gone)" {
+        move from="SendingTold" to="Settled"
+        roles "daemon"
+        effect instance="file" from="Attached" to="None"
+        effect instance="copy" from="Whole" to="None"
+    }
     action "tooLate" environment=#true description="the reply: somebody else was first" {
         move from="Sending" to="Settled"
         move from="SendingTold" to="Settled"
@@ -89,6 +96,7 @@ machine "Answer" {
 
 invariant "an-answer-has-its-file" "answer is Answered => copy is Given"
 invariant "nothing-is-left-behind" "file is None => copy in (None, Given)"
+invariant "no-file-on-a-question-that-is-over" "answer in (Answered, Settled) => file is None"
 
 variant "unprotected" expect="an-answer-has-its-file" description="the word that the question is over gives up its file at once" {
     add "Answer.told" {
@@ -100,4 +108,9 @@ variant "forgotten" expect="nothing-is-left-behind" description="a refused answe
     add "Answer.refused" {
         effect instance="file" from="Attached" to="None"
     }
+}
+
+variant "stuck" expect="no-file-on-a-question-that-is-over" description="the word that came during a send is lost when the answer is refused" {
+    remove "Answer.refusedAfterAll" "effect" instance="file" from="Attached"
+    remove "Answer.refusedAfterAll" "effect" instance="copy" from="Whole"
 }

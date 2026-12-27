@@ -35,6 +35,9 @@ interface Source {
   stop: AbortController | null;
 }
 
+/** As many as an answer carries (`AnswerFiles.MaxFiles` in the session server). */
+const MAX_ANSWER_FILES = 32;
+
 export class ChatAttachments {
   items: ChatAttachment[] = $state([]);
   /** Files that lay on the clipboard beside a pasted text: offered, not taken. */
@@ -68,7 +71,9 @@ export class ChatAttachments {
 
   add(files: readonly File[], folders = 0): void {
     this.note = folders ? 'Folders cannot be attached. Drop a folder on a file listing to copy it.' : null;
-    for (const file of files) {
+    const room = this.#question ? MAX_ANSWER_FILES - this.items.length : files.length;
+    if (files.length > room) this.note = `An answer carries at most ${MAX_ANSWER_FILES} files. The others were not attached.`;
+    for (const file of files.slice(0, room)) {
       const id = crypto.randomUUID();
       this.#sources.set(id, { file, upload: { uploadId: null }, stop: null });
       this.items.push({ id, name: file.name || 'file', size: file.size, state: 'waiting', sent: 0, error: null, file: null });

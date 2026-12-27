@@ -315,7 +315,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     const held = prior ?? before[p.id];
     if (held && held.postedAt !== p.postedAt) setDraft(`post:${p.id}`, '');
     posts = { ...posts, [p.id]: p };
-    if (p.state !== 'open') questionFiles.over(postQuestion(p));
+    questionFiles.changed(held, p);
   }
 
   /** Each host's place in its daemon's post feed (host key → instance and last revision applied). */
@@ -381,6 +381,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     for (const [id, p] of Object.entries(before)) if (p.hostKey !== host) kept[id] = p;
     posts = kept;
     for (const raw of outcome.value.posts ?? []) put(raw, via, before);
+    for (const [id, p] of Object.entries(before)) if (!(id in posts)) questionFiles.over(postQuestion(p));
     listed = true;
     listError = null;
     flushSync();
@@ -783,7 +784,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   }
 
   /** One write about a post: marks its row busy, settles it with the daemon's answer or its refusal. */
-  async function act(p: Post, method: string, payload: Record<string, unknown>, answer?: { id: string; input: PostAnswerInput; uploads: readonly string[] }): Promise<string | null> {
+  async function act(p: Post, method: string, payload: Record<string, unknown>, answer?: { id: string; input: PostAnswerInput; uploads: readonly string[]; lost: () => void }): Promise<string | null> {
     const key = `post:${p.id}`;
     if (rowStatus[key]?.busy) return null;
     setRow(key, { busy: true, error: null });
@@ -806,6 +807,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       if (p.hostKey !== LOCAL && answer && (hostDidNotAnswer(outcome.error) || isOffline(p.hostKey))) return keep(!neverLeft(outcome.error));
       const p2 = outcome.error.payload && typeof outcome.error.payload === 'object' ? (outcome.error.payload as Record<string, unknown>) : null;
       if (typeof p2?.code === 'string' && (SETTLED_ELSEWHERE.has(p2.code) || p2.code === POSTER_GONE)) {
+        if (p2.code !== POSTER_GONE) answer?.lost();
         // First answer wins: it was settled elsewhere. Show the post as it now stands — no error on the row.
         const now = await transport.request<{ post?: unknown }>('post:get', {
           ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}),
@@ -1149,6 +1151,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       if (rowStatus[`post:${p.id}`]?.busy) return null;
       const id = mintGivenId();
       const on = fileQuestionOf(p);
+      let settled = false;
       const give = async (uploads: readonly string[]) => ({ refused: await act(p, 'post:answer', {
         id: p.id,
         ...(input.choices?.length ? { choices: input.choices } : {}),
@@ -1161,7 +1164,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         // The version the user read: a question re-posted since is refused as superseded, never answered blind.
         ...(p.updatedAt && (!p.round || input.answers) ? { seen: p.updatedAt } : {}),
         ...(p.updatedAt && !p.round ? { answerId: id } : {})
-      }, { id, input, uploads }) });
+      }, { id, input, uploads, lost: () => { settled = true; } }), settled });
       return (input.partial ? await give([]) : await questionFiles.send(postQuestion(p), give)).refused;
     },
     /** The files on a question that takes some; null for any other. The phone may attach them only with its Transfer files permission. */
@@ -1507,6 +1510,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
           if (!ids.length) return;
           const rest = { ...posts };
           for (const id of ids) {
+            if (rest[id]) questionFiles.over(postQuestion(rest[id]));
             delete rest[id];
             setDraft(`post:${id}`, '');
           }
