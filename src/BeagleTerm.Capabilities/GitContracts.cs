@@ -59,9 +59,12 @@ public sealed record GitHistoryGoToRequest(string Cwd, long Version, int At, str
 /// when any of them is not the same any more, nothing happens.
 /// </summary>
 public sealed record GitHistoryApplyRequest(string Cwd, string Head, string OntoHash, long Version, string? Onto = null,
-    string? Remembered = null) : GitCwdRequest(Cwd);
+    string? Remembered = null, IReadOnlyList<GitHistoryStackMove>? Stack = null) : GitCwdRequest(Cwd);
+/// <summary>Another branch to move along, if it is still at the commit <c>From</c>.</summary>
+public sealed record GitHistoryStackMove(string Name, string From);
 /// <summary>Put the branch back on the commits of <c>RestorePoint</c>, if it is still at <c>Head</c>.</summary>
-public sealed record GitHistoryGoBackRequest(string Cwd, string RestorePoint, string Head) : GitCwdRequest(Cwd);
+public sealed record GitHistoryGoBackRequest(string Cwd, string RestorePoint, string Head,
+    IReadOnlyList<GitHistoryStackMove>? Stack = null) : GitCwdRequest(Cwd);
 /// <summary>
 /// Put <c>Head</c> on the remote branch <c>Name</c> (<c>origin/feature</c>). When <c>Branch</c> here is not at <c>Head</c>, or
 /// the remote branch not at <c>Tip</c>, nothing happens.

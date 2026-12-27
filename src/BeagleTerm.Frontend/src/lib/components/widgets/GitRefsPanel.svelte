@@ -152,7 +152,7 @@
     if (!restore || goBackBlocked(restore, p) || !confirmed(`back:${p.name}`)) return;
     restoreProblem = null;
     busy = true;
-    const outcome = await client.call<Record<string, unknown>>('git:historyGoBack', { restorePoint: p.name, head: restore.head });
+    const outcome = await client.call<Record<string, unknown>>('git:historyGoBack', { restorePoint: p.name, head: restore.head, stack: p.with });
     busy = false;
     if (!outcome.ok) {
       // It can have been done all the same: only the answer is missing.
@@ -160,7 +160,7 @@
     } else {
       const reply = extractApplied(outcome.value);
       if ('refusal' in reply) restoreProblem = [goBackRefusalText(reply.refusal), reply.message].filter(Boolean).join('\n');
-      else onFeedback(`${reply.branch} is back on ${reply.after.slice(0, 7)}. Where it was is a restore point too.${reply.leftOut || reply.notWritten.length ? ` ${yoursText(reply)}` : ''}`, reply.leftOut || reply.notWritten.length ? 'error' : 'success');
+      else onFeedback(`${reply.branch} is back on ${reply.after.slice(0, 7)}. Where it was is a restore point too.${reply.leftOut || reply.notWritten.length || reply.notMoved.length ? ` ${yoursText(reply)}` : ''}`, reply.leftOut || reply.notWritten.length || reply.notMoved.length ? 'error' : 'success');
     }
     // Also after a refusal or a lost answer: the branch may have moved.
     await Promise.all([reload(), onChanged()]);

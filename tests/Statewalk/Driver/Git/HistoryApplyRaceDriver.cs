@@ -7,10 +7,10 @@ namespace BeagleTerm.Statewalk;
 
 /// <summary>
 /// models/history-apply-race.kdl: the real <see cref="GitHistoryApplyService"/> on a real repository, where a draft folds
-/// the second of two commits into the first.
+/// the second of two commits into the first. The branch "stacked" is on the first, and moves along.
 ///
 /// Bindings: each step of Apply lets it run to its next pause point (<see cref="GitHistoryApplyService.After"/>) or to its
-/// answer; dies ends it there with an exception, so none of its own tidying runs. otherCommits and gc are plain git.
+/// answer; dies ends it there with an exception, so none of its own tidying runs. otherCommits, otherCommitsThere and gc are plain git.
 /// tidy = the same service two days later, looking for what a dead Apply left.
 /// Observed from git alone, apart from Apply's own answer.
 /// </summary>
@@ -25,6 +25,8 @@ sealed class HistoryApplyRaceDriver(string directory) : IScenarioDriver
     private Task<HistoryApplied>? _apply;
     private string? _newTip;
     private string? _theirs;
+    private string? _theirsThere;
+    private string _first = "";
 
     private sealed record Stop(string Step, TaskCompletionSource Go);
     private Stop? _stop;
@@ -50,7 +52,8 @@ sealed class HistoryApplyRaceDriver(string directory) : IScenarioDriver
         }) Git("config", key, value);
         Commit("base");
         Git("checkout", "-q", "-b", "feature");
-        var first = Commit("one");
+        var first = _first = Commit("one");
+        Git("branch", "stacked");
         var second = Commit("two");
         _draft = new HistoryDraft(1, 1, [new HistoryVersion("Fold", new HistoryPlan([[first, second]], []))]);
         var shown = await _preview.PreviewAsync(directory, "main", draftOf: _ => _draft);
@@ -65,14 +68,16 @@ sealed class HistoryApplyRaceDriver(string directory) : IScenarioDriver
         {
             case "store":
             case "storeRefused":
+            case "storeRefusedStacked":
                 var service = new GitHistoryApplyService(_preview) { WorksHere = true, After = ReachedAsync };
-                _apply = Task.Run(() => service.ApplyAsync(directory, "main", _seen, _ => _draft));
+                _apply = Task.Run(() => service.ApplyAsync(directory, "main", _seen, _ => _draft, stack: [new("stacked", _first)]));
                 return await RunOnAsync();
             case "hold":
             case "holdRefused":
             case "save":
             case "move":
             case "moveRefusedBranch":
+            case "moveRefusedStacked":
             case "moveRefusedTidied":
                 if (_stop is not { } at) return Reply.Fault("apply was not at a pause point");
                 _stop = null;
@@ -85,6 +90,10 @@ sealed class HistoryApplyRaceDriver(string directory) : IScenarioDriver
                 return await RunOnAsync();
             case "otherCommits":
                 _theirs = Commit("theirs");
+                return Reply.Done();
+            case "otherCommitsThere":
+                _theirsThere = Git("commit-tree", "-p", "stacked", "-m", "theirs there", "stacked^{tree}");
+                Git("update-ref", "refs/heads/stacked", _theirsThere);
                 return Reply.Done();
             case "gc":
                 Git("gc", "-q", "--prune=now");
@@ -131,19 +140,27 @@ sealed class HistoryApplyRaceDriver(string directory) : IScenarioDriver
                     return Reply.Ok("Died");
                 }
             case "Branch":
-                var tip = Git("rev-parse", "feature");
-                var onNew = _newTip is not null && Exists(_newTip) && Run("merge-base", "--is-ancestor", _newTip, tip).Code == 0;
-                if (_theirs is null) return Reply.Ok(tip == _seen.Head ? "AtOld" : onNew ? "AtNew" : $"Other({tip})");
-                return Reply.Ok(tip != _theirs ? "OtherLost" : onNew ? "OtherOnNew" : "OtherOnTop");
+                return Reply.Ok(Where("feature", _seen.Head, _theirs));
+            case "Stacked":
+                return Reply.Ok(Where("stacked", _first, _theirsThere));
             case "Restore":
-                var kept = Git("for-each-ref", "--format=%(objectname)", GitHistoryApplyService.RestoreRefs);
-                return Reply.Ok(kept.Length == 0 ? "None" : kept == _seen.Head ? "Kept" : $"Other({kept})");
+                var kept = Git("for-each-ref", "--format=%(objectname) %(refname:lstrip=-1)", GitHistoryApplyService.RestoreRefs);
+                return Reply.Ok(kept.Length == 0 ? "None" : kept == $"{_seen.Head} feature\n{_first} stacked" ? "Kept" : $"Other({kept})");
             case "Commits":
                 if (_newTip is null) return Reply.Ok("Private");
                 if (!Exists(_newTip)) return Reply.Ok("Gone");
                 return Reply.Ok(Git("for-each-ref", "--contains", _newTip).Length == 0 ? "Loose" : "Named");
         }
         return Reply.Unsupported($"nothing to observe for {machine}");
+    }
+
+    /// <summary>Both branches go to the one new commit.</summary>
+    private string Where(string branch, string old, string? theirs)
+    {
+        var tip = Git("rev-parse", branch);
+        var onNew = _newTip is not null && Exists(_newTip) && Run("merge-base", "--is-ancestor", _newTip, tip).Code == 0;
+        if (theirs is null) return tip == old ? "AtOld" : onNew ? "AtNew" : $"Other({tip})";
+        return tip != theirs ? "OtherLost" : onNew ? "OtherOnNew" : "OtherOnTop";
     }
 
     private bool Exists(string hash) => Run("cat-file", "-e", hash).Code == 0;
