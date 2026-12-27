@@ -191,7 +191,7 @@ internal static partial class DeviceGate
     /// <c>filetree:*</c> and <c>transfer:*</c> stay on no list.
     /// </summary>
     internal static readonly string[] FileTransfer =
-        ["files:uploadBegin", "files:uploadChunk", "files:uploadEnd", "files:uploadAbort", "files:download"];
+        ["files:uploadBegin", "files:uploadChunk", "files:uploadStatus", "files:uploadEnd", "files:uploadAbort", "files:download"];
 
     /// <summary>
     /// The phone's file browser and viewer (the <see cref="Files"/> scope): where a terminal stands, one directory's

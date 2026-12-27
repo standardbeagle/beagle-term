@@ -1,0 +1,136 @@
+// One file on its way to the agent's host (PasteRpcHandler.Files, paste.file*; docs/design/file-transfer.md). It comes in slices, any
+// answer can be lost, and the sender then asks how far the upload is and sends again what it is not sure of. Between two
+// slices the connection can go, the user can give up, the disk can fill, and the session server can be replaced.
+//
+// Safety: a file that has its name is whole (`no-half-file`, `a-finished-upload-is-a-whole-file`), what counts as received is the
+// start of the file as it was sent (`in-order`), the end asked twice makes one file (`one-file`), and clearing away never
+// takes a finished file (`a-finished-file-stays`). Each protection has a variant without it.
+//
+// Driven: paste.fileBegin, fileAppend, fileStatus, fileEnd and fileAbort, on a real folder.
+// Not modelled: a second request while one is still being written (refused as out of step, PasteFileTests); sixteen uploads
+// at once and which of them makes place; the month after which a finished file goes; how long the sender keeps trying
+// (chat-attachment, host-file-transfer.test.ts).
+model "file-upload"
+fixture "one-file-in-slices"
+
+actor "daemon" role="daemon"
+
+machine "Upload" {
+    state "None" initial=#true terminal=#true observe="there is no upload, and nothing of it on the disk"
+    state "Begun" observe="paste.fileStatus: 0 bytes received"
+    state "Half" observe="paste.fileStatus: the first slice was received"
+    state "All" observe="paste.fileStatus: every byte was received, and the file does not have its name yet"
+    state "Saved" terminal=#true observe="paste.fileEnd was answered with the path"
+    state "Forgotten" terminal=#true observe="a new session server does not know the upload"
+    instance "upload"
+
+    action "begin" environment=#true description="paste.fileBegin {name, size}" {
+        move from="None" to="Begun"
+        roles "daemon"
+        effect instance="file" from="Absent" to="Part"
+    }
+    action "first" environment=#true description="the first slice" {
+        move from="Begun" to="Half"
+        roles "daemon"
+    }
+    action "firstCutOff" environment=#true description="the connection goes while the first slice is written: what is there of it does not count" {
+        move from="Begun" to="Begun"
+        roles "daemon"
+    }
+    action "firstAgain" environment=#true description="the first slice once more, its answer was lost: refused, out of step" {
+        move from="Half" to="Half"
+        roles "daemon"
+    }
+    action "endTooEarly" environment=#true description="paste.fileEnd before the last slice: refused, incomplete" {
+        move from="Half" to="Half"
+        roles "daemon"
+    }
+    action "rest" environment=#true description="the last slice" {
+        move from="Half" to="All"
+        roles "daemon"
+    }
+    action "end" environment=#true description="paste.fileEnd: the file gets its name" {
+        move from="All" to="Saved"
+        roles "daemon"
+        effect instance="file" from="Part" to="Whole"
+    }
+    action "endAgain" environment=#true description="paste.fileEnd once more, its answer was lost: the same path" {
+        move from="Saved" to="Saved"
+        roles "daemon"
+    }
+    action "giveUp" environment=#true description="paste.fileAbort, also for a finished file that was taken off its message" {
+        move from="Begun" to="None"
+        move from="Half" to="None"
+        move from="All" to="None"
+        move from="Saved" to="None"
+        roles "daemon"
+        effect instance="file" from="Part" to="Absent"
+        effect instance="file" from="Whole" to="Absent"
+    }
+    action "diskFills" environment=#true description="there is no room for the next slice: refused, and the upload is given up" {
+        move from="Begun" to="None"
+        move from="Half" to="None"
+        roles "daemon"
+        effect instance="file" from="Part" to="Absent"
+    }
+    action "replaced" environment=#true description="another session server takes over the folder" {
+        move from="Begun" to="Forgotten"
+        move from="Half" to="Forgotten"
+        move from="All" to="Forgotten"
+        move from="Saved" to="Forgotten"
+        roles "daemon"
+    }
+    action "clearAway" environment=#true description="two days later another file is attached, which clears away what was left unfinished" {
+        move from="Forgotten" to="None"
+        roles "daemon"
+        requires "file is Part" bound=#true
+        effect instance="file" from="Part" to="Absent"
+    }
+    action "clearAwayBesideAFile" environment=#true description="the same when the file was finished: it stays" {
+        move from="Forgotten" to="Forgotten"
+        roles "daemon"
+        requires "file is Whole" bound=#true
+    }
+}
+
+machine "File" {
+    state "Absent" initial=#true terminal=#true observe="nothing in the folder"
+    state "Part" terminal=#true observe="only the hidden part file, and the bytes that count are the file's first"
+    state "Whole" terminal=#true observe="one file with its name and every byte"
+    state "Mixed" terminal=#true observe="the part file holds something else than the start of the file"
+    state "Short" terminal=#true observe="a file with its name, and bytes are missing"
+    state "Two" terminal=#true observe="two files of one upload"
+    state "Swept" terminal=#true observe="it was finished, nobody gave it up, and it is gone"
+    instance "file"
+}
+
+invariant "in-order" "count(File, Mixed) == 0"
+invariant "no-half-file" "count(File, Short) == 0"
+invariant "one-file" "count(File, Two) == 0"
+invariant "a-finished-file-stays" "count(File, Swept) == 0"
+invariant "a-finished-upload-is-a-whole-file" "upload is Saved => file is Whole"
+
+variant "unprotected" expect="in-order" description="a slice is added wherever the file ends, so one that is sent again is there twice" {
+    add "Upload.firstAgain" {
+        effect instance="file" from="Part" to="Mixed"
+    }
+}
+
+variant "early" expect="no-half-file" description="the end gives the file its name without counting the bytes" {
+    change "Upload.endTooEarly" "move" from="Half" to="Saved"
+    add "Upload.endTooEarly" {
+        effect instance="file" from="Part" to="Short"
+    }
+}
+
+variant "twice" expect="one-file" description="the end asked again saves the file again" {
+    add "Upload.endAgain" {
+        effect instance="file" from="Whole" to="Two"
+    }
+}
+
+variant "swept" expect="a-finished-file-stays" description="everything the session server does not know is cleared away" {
+    add "Upload.clearAwayBesideAFile" {
+        effect instance="file" from="Whole" to="Swept"
+    }
+}

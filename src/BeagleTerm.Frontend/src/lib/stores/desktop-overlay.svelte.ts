@@ -409,12 +409,20 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     const typed = how.quiet ? slot.session.inputValue : '';
     const opened = how.quiet ? Object.entries(slot.session.openFolds).filter(([, open]) => open).map(([turn]) => turn) : [];
     const about = how.quiet ? withoutItsStart(slot.session.init) : {};
+    const { attachments } = slot.session;
     slot.restarting = true;
+    // Not only a quiet one: an agent cut off by an upgrade, or a resting thread, restarts without the user asking for it.
+    attachments.kept = true;
     slot.session.close();
     await tick();
     // Closed for good while the restart waited: leave it closed.
-    if (!slot.restarting || !_slots[kind].includes(slot)) return;
+    if (!slot.restarting || !_slots[kind].includes(slot)) {
+      attachments.kept = false;
+      attachments.clear();
+      return;
+    }
     slot.session.open({ ...about, ...init, ...(replaced ? { restartOf: replaced } : {}) });
+    attachments.kept = false;
     slot.restarting = false;
     if (typed) slot.session.inputValue = typed;
     for (const turn of opened) slot.session.toggleFold(turn);

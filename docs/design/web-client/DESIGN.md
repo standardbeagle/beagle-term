@@ -575,13 +575,13 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   image), or chosen with the phone's attach button (Files › Attach, a paste into the compose box, a drop on the view),
   is written on the terminal's HOST — where the program in it runs and reads files — and its path is put at the
   prompt. The daemon owns it (`PasteRpcHandler.Files`, `paste.fileBegin/Append/End/Abort`): in chunks of at most
-  192 KB (a phone frame is bounded at 256 KB, and no hop should hold a large file as one message), capped at
-  `FileRpcHandler.MaxFileBytes` (50 MB, declared at begin, each chunk at exactly the offset received so far), under
+  192 KB (a phone frame is bounded at 256 KB, and no hop should hold a large file as one message), each at exactly
+  the offset received so far, with no cap but the room on the disk (docs/design/file-transfer.md), under
   `<data>/pasted-files/<stamp>-<random>/<safe name>` (the name kept, reduced to letters, digits, `.`, `_`, `-`; 0700
-  parent), kept 7 days like pasted images, at most 16 open uploads, an idle one removed after 10 minutes. It answers
+  parent), kept 30 days after the last write or read, at most 16 open uploads. It answers
   `{path, insert}`: `insert` is the path as that host's shells read it (bare, else single-quoted on Unix, double-quoted
   on Windows), and the client types exactly that.
-- **One GUI relay** (`FileTransferHandler`, `files:uploadBegin/Chunk/End/Abort`, `files:download`), routed like every
+- **One GUI relay** (`FileTransferHandler`, `files:uploadBegin/Chunk/Status/End/Abort`, `files:download`), routed like every
   read by `sessionManagerId` (a session manager's id on the desktop, a remote host's route id on the phone), and one
   client module (`lib/utils/host-file-transfer.ts`) used by the desktop's `file-attach.ts` and the phone's
   `file-transfer.svelte.ts`.

@@ -1296,6 +1296,7 @@
   provider={providerConfig}
   onSetup={setup}
   onSendMessage={handleSendMessage}
+  {sessionManagerId}
   onQueueMessage={kept.queueSupported ? handleQueueMessage : undefined}
   queuedCount={kept.queue.items.length}
   onAbortRequest={abortResponse}
