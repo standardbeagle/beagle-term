@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Management.Automation;
 using System.Security;
 using System.Text.Json.Nodes;
@@ -82,7 +83,7 @@ internal sealed class TestRemoteHolder : IAsyncDisposable
         _awaited.Served = true;
         (Target.Hold, Target.Broken) = (null, false);
         foreach (var id in Target.Terminals.Keys.ToList()) await Target.KillAsync(id, CancellationToken.None);
-        if (_running.IsValueCreated && !Running.IsCompleted && await PtyHostClient.ConnectAsync(Pipe, TimeSpan.FromSeconds(1), CancellationToken.None) is { } last)
+        if (_running.IsValueCreated && await ConnectWhileItRunsAsync() is { } last)
             await using (last)
             {
                 foreach (var s in await last.ListAsync(CancellationToken.None))
@@ -93,6 +94,21 @@ internal sealed class TestRemoteHolder : IAsyncDisposable
         await _source.DisposeAsync();
         _log.Dispose();
         Temp.Dispose();
+    }
+
+    /// <summary>
+    /// Null only when the holder has ended. One that merely takes long to answer still has its terminals: without a session server
+    /// that closes them it never ends.
+    /// </summary>
+    private async Task<PtyHostClient?> ConnectWhileItRunsAsync()
+    {
+        var waited = Stopwatch.StartNew();
+        while (!Running.IsCompleted)
+        {
+            if (await PtyHostClient.ConnectAsync(Pipe, TimeSpan.FromSeconds(1), CancellationToken.None) is { } server) return server;
+            if (waited.Elapsed > TestTimeouts.Hang) throw new TimeoutException("the test's holder runs and takes no session server");
+        }
+        return null;
     }
 
     /// <summary>The source, busy until the first session server has connected, so the holder does not count as idle before.</summary>
