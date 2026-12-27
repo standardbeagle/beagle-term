@@ -29,20 +29,22 @@ public static class AtomicFile
     /// <param name="flushToDisk">
     /// False only where nothing is replaced and thousands of files are written: a power cut can then leave a new file empty.
     /// </param>
+    /// <param name="followLinks">False replaces a link instead of writing to the file behind it.</param>
     public static async Task WriteAsync(string path, Func<Stream, CancellationToken, Task> writer,
-        Func<CancellationToken, Task>? beforeReplace, CancellationToken cancellationToken = default, bool flushToDisk = true)
+        Func<CancellationToken, Task>? beforeReplace, CancellationToken cancellationToken = default, bool flushToDisk = true,
+        bool followLinks = true)
     {
         // Write through a symlink rather than replacing the link itself.
         var target = path;
         var info = new FileInfo(path);
-        if (info.LinkTarget is not null)
+        if (followLinks && info.LinkTarget is not null)
         {
             var link = info.ResolveLinkTarget(returnFinalTarget: true);
             if (link is not null) target = link.FullName;
         }
 
         var directory = Path.GetDirectoryName(Path.GetFullPath(target))!;
-        var temp = Path.Combine(directory, $".{Path.GetFileName(target)}.{Guid.NewGuid():N}.tmp");
+        var temp = Path.Combine(directory, TempName());
         try
         {
             var options = new FileStreamOptions
@@ -89,4 +91,7 @@ public static class AtomicFile
             throw;
         }
     }
+
+    /// <summary>Without the target's name: that can be as long as the disk allows, with no room for more.</summary>
+    private static string TempName() => $".{Guid.NewGuid():N}.tmp";
 }
