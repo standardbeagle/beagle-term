@@ -251,10 +251,15 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
         try { await CallAsync("task_get", new { id = reference }, ct).ConfigureAwait(false); }
         catch (SourceUnreachableException ex) { return new SourceClaim.Unreachable(ex.Message); }
         SourceClaim claim;
-        try { (claim, _) = await TakeAsync(source, reference, OursUntil(last, policy), ct).ConfigureAwait(false); }
+        try
+        {
+            (claim, _) = await TakeAsync(source, reference, OursUntil(last, policy), ct).ConfigureAwait(false);
+            // Once more, under the lease: it may have been changed since the last pull, and the agent starts with this text.
+            if (claim is SourceClaim.Claimed ours) claim = ours with { Item = ItemOf(source, reference, await TaskAsync(reference, ct).ConfigureAwait(false)) };
+        }
         catch (Exception ex) when (ex is SourceUnreachableException or OperationCanceledException)
         {
-            // Asked and not answered: worktrack may have granted it, to a session that may be gone.
+            // Asked and not answered: worktrack may have granted it, to a session that may be gone. Or granted, and the task could not be read.
             return new SourceClaim.Unreachable(ex is OperationCanceledException ? "worktrack did not answer in time" : ex.Message, Now + policy.Ttl);
         }
         if (claim is SourceClaim.Claimed)

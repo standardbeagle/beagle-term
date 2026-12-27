@@ -56,6 +56,15 @@ public sealed class BacklogSourcesTests : IDisposable
         /// <summary>What happens on the host while a renewal is under way.</summary>
         public Action? Renewing;
         public readonly Dictionary<string, string[]> Tags = [];
+        /// <summary>A pull's answer is made, and waits for this.</summary>
+        public Task PullAnswered = Task.CompletedTask;
+
+        /// <summary>Somebody changes the task in the tracker.</summary>
+        public void Edit(string reference, string title, string priority = "normal") =>
+            Ready[Ready.FindIndex(r => r.Ref == reference)] = (reference, title, priority);
+
+        private SourceItem Item((string Ref, string Title, string Priority) r) =>
+            new(r.Ref, r.Title, $"{r.Title}\n\nfrom the fake", $"https://fake.example/{r.Ref}", r.Priority, Tags.GetValueOrDefault(r.Ref));
 
         public string Kind => "fake";
 
@@ -71,13 +80,12 @@ public sealed class BacklogSourcesTests : IDisposable
             if (!Reachable) throw new SourceUnreachableException("the fake is down");
         }
 
-        public Task<SourcePull> PullAsync(BacklogSourceConfig source, CancellationToken ct)
+        public async Task<SourcePull> PullAsync(BacklogSourceConfig source, CancellationToken ct)
         {
             Note("pull");
-            var items = Ready.Where(r => !Leases.ContainsKey(r.Ref))
-                .Select(r => new SourceItem(r.Ref, r.Title, $"{r.Title}\n\nfrom the fake", $"https://fake.example/{r.Ref}", r.Priority, Tags.GetValueOrDefault(r.Ref)))
-                .ToList();
-            return Task.FromResult(new SourcePull(items, CompletePull));
+            var items = Ready.Where(r => !Leases.ContainsKey(r.Ref)).Select(Item).ToList();
+            await PullAnswered.WaitAsync(ct);
+            return new SourcePull(items, CompletePull);
         }
 
         public async Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, BacklogLease? last, CancellationToken ct)
@@ -93,7 +101,8 @@ public sealed class BacklogSourcesTests : IDisposable
                 return new SourceClaim.Taken("someone else holds it");
             Leases[reference] = holder;
             await ClaimAnswered.WaitAsync(ct);
-            return new SourceClaim.Claimed(new SourceLease("grant-" + reference, null, RenewEvery));
+            return new SourceClaim.Claimed(new SourceLease("grant-" + reference, null, RenewEvery),
+                Ready.Where(r => r.Ref == reference).Select(Item).FirstOrDefault());
         }
 
         public async Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct)
@@ -134,9 +143,9 @@ public sealed class BacklogSourcesTests : IDisposable
         }
     }
 
-    private (BacklogService Service, BacklogSources Sources) NewBacklog(string? db = null, int maxRunning = 2)
+    private (BacklogService Service, BacklogSources Sources) NewBacklog(string? db = null, int maxRunning = 2, bool plansFirst = false)
     {
-        var service = new BacklogService(new BacklogStore(db), _time, maxRunning)
+        var service = new BacklogService(new BacklogStore(db), _time, maxRunning, plansFirst)
         {
             NudgeOnChange = false,
             InstanceId = "daemon-1",
@@ -1389,5 +1398,202 @@ public sealed class BacklogSourcesTests : IDisposable
         release.SetResult();
         Assert.True(await freeze.WaitAsync(TestTimeouts.Hang));
         Assert.Equal(BacklogLease.Released, Only(service, "T-1").Lease!.State);
+    }
+
+    // ---- the text of a task that is changed in its source (tests/Statewalk/models/checked/backlog-source-text.kdl) ---
+
+    private static (string Title, string Prompt, string Priority) TaskOf(BacklogItem i) => (i.Title, i.Prompt, i.Priority);
+    private static (string Title, string Prompt, string Priority) FakeTask(string title, string priority = "normal") => (title, $"{title}\n\nfrom the fake", priority);
+
+    /// <summary>One task, imported; with <paramref name="plansFirst"/> planned too, so it is ready to run.</summary>
+    private async Task<(BacklogService Service, BacklogSources Sources, string Id)> Imported(bool plansFirst = false)
+    {
+        var (service, sources) = NewBacklog(plansFirst: plansFirst);
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        var id = Only(service, "T-1").Id;
+        if (plansFirst) Plan(service, id, 0);
+        return (service, sources, id);
+    }
+
+    private void Plan(BacklogService service, string id, int revision)
+    {
+        var at = _time.GetUtcNow().UtcDateTime;
+        var plan = new WorkPlan { Summary = "change it", Touches = ["src"], CheckedCommit = new('a', 40), CheckedAt = at, Revision = 0, WrittenBy = "agent", WrittenAt = at };
+        Assert.Equal((BacklogService.Outcome.Done, BacklogStates.Ready), service.SetPlan(id, plan, revision) is var (outcome, item, _) ? (outcome, item?.State) : default);
+    }
+
+    [Fact]
+    public async Task APull_BringsAWaitingItemUpToItsTask()
+    {
+        var (service, sources, id) = await Imported();
+        _fake.Edit("T-1", "second", "high");
+        await sources.PullAsync(CancellationToken.None);
+        Assert.Equal(FakeTask("second", "high"), TaskOf(service.Store.Get(id)!));
+
+        _fake.Edit("T-1", "third", "low");
+        await sources.PullAsync(CancellationToken.None);
+        Assert.Equal(FakeTask("third", "low"), TaskOf(service.Store.Get(id)!));
+        Assert.Single(service.List());
+    }
+
+    [Fact]
+    public async Task ATaskChangedAfterARestart_IsStillFollowed()
+    {
+        var db = Path.Combine(_root, "backlog.db");
+        var (first, sources) = NewBacklog(db);
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        first.Store.LetGo();
+
+        var (service, after) = NewBacklog(db);
+        _fake.Edit("T-1", "second");
+        await after.PullAsync(CancellationToken.None);
+        Assert.Equal(FakeTask("second"), TaskOf(Only(service, "T-1")));
+    }
+
+    [Fact]
+    public async Task AChangedTask_LosesItsPlan_AndIsNoLongerReady()
+    {
+        var (service, sources, id) = await Imported(plansFirst: true);
+        Assert.Equal(BacklogService.Outcome.Done, service.StartNext(id, 1).Outcome);
+        _fake.Edit("T-1", "second");
+        await sources.PullAsync(CancellationToken.None);
+
+        var item = service.Store.Get(id)!;
+        Assert.Equal((BacklogStates.Entered, null, null, 2), (item.State, item.Plan, item.StartAskedAt, item.PlanRevision));
+        // One that was being written for the old text comes too late.
+        Assert.Equal(BacklogService.Outcome.Changed, service.SetPlan(id, new WorkPlan
+        {
+            Summary = "old", Touches = ["src"], CheckedCommit = new('a', 40), CheckedAt = default, Revision = 0, WrittenBy = "agent", WrittenAt = default,
+        }, 1).Outcome);
+    }
+
+    [Fact]
+    public async Task AnotherPriorityAlone_KeepsThePlan()
+    {
+        var (service, sources, id) = await Imported(plansFirst: true);
+        _fake.Edit("T-1", "first", "urgent");
+        await sources.PullAsync(CancellationToken.None);
+        var item = service.Store.Get(id)!;
+        Assert.Equal((BacklogStates.Ready, BacklogPriority.Urgent, 1), (item.State, item.Priority, item.PlanRevision));
+        Assert.NotNull(item.Plan);
+    }
+
+    /// <summary>The copy a move has made has the old text: the move must not take the item out here.</summary>
+    [Fact]
+    public async Task ATaskChangedWhileItsItemMoves_CountsAsEdited()
+    {
+        var (service, sources, id) = await Imported(plansFirst: true);
+        Assert.Equal(BacklogService.Outcome.Done, service.HoldForMove(id, "move-1").Outcome);
+        _fake.Edit("T-1", "second");
+        await sources.PullAsync(CancellationToken.None);
+        Assert.Equal(BacklogService.Outcome.Edited, service.Remove(id, move: "move-1"));
+    }
+
+    [Theory]
+    [InlineData("title")]
+    [InlineData("prompt")]
+    [InlineData("priority")]
+    public async Task WhatWasChangedHere_Stays_AndTheRestFollowsTheTask(string field)
+    {
+        var (service, sources, id) = await Imported();
+        service.Update(id, field == "priority" ? "low" : null, field == "title" ? "mine" : null, field == "prompt" ? "mine" : null);
+        foreach (var (title, priority) in new[] { ("second", "high"), ("third", "urgent") })
+        {
+            _fake.Edit("T-1", title, priority);
+            await sources.PullAsync(CancellationToken.None);
+            var task = FakeTask(title, priority);
+            Assert.Equal(field switch
+            {
+                "title" => task with { Title = "mine" },
+                "prompt" => task with { Prompt = "mine" },
+                _ => task with { Priority = "low" },
+            }, TaskOf(service.Store.Get(id)!));
+        }
+        await service.TickAsync(CancellationToken.None);
+        Assert.StartsWith(field == "prompt" ? "mine" : "third\n", _startedWith[id]);
+    }
+
+    [Fact]
+    public async Task AnItemThatHasStarted_KeepsTheTextItsAgentWasGiven()
+    {
+        var (service, sources, id) = await Imported();
+        await service.TickAsync(CancellationToken.None);
+        _fake.Leases.Clear(); // listed as ready although it runs here
+        _fake.Edit("T-1", "second", "high");
+        await sources.PullAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Running, FakeTask("first")), (service.Store.Get(id)!.State, TaskOf(service.Store.Get(id)!)));
+    }
+
+    /// <summary>The answer was made before the change, and the start that came between has read the task since.</summary>
+    [Fact]
+    public async Task AnAnswerOlderThanTheItem_DoesNotBringTheOldTextBack()
+    {
+        var (service, sources, id) = await Imported();
+        service.Start = (_, _, _, _) => Task.FromResult(BacklogStartResult.Failed("no terminal"));
+        var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _fake.PullAnswered = answered.Task;
+        var pull = sources.PullAsync(CancellationToken.None);
+        _fake.Edit("T-1", "second");
+        await service.TickAsync(CancellationToken.None);
+        await sources.EndingsSettled();
+        answered.SetResult();
+        await pull.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal((BacklogStates.Queued, FakeTask("second")), (service.Store.Get(id)!.State, TaskOf(service.Store.Get(id)!)));
+    }
+
+    [Fact]
+    public async Task AStart_ReadsTheTaskOnceMore()
+    {
+        var (service, _, id) = await Imported();
+        _fake.Edit("T-1", "second", "high");
+        await service.TickAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Running, FakeTask("second", "high")), (service.Store.Get(id)!.State, TaskOf(service.Store.Get(id)!)));
+        Assert.StartsWith("second\n", _startedWith[id]);
+    }
+
+    [Fact]
+    public async Task AStartThatFindsAnotherTask_PutsAPlannedItemBackForANewPlan()
+    {
+        var (service, sources, id) = await Imported(plansFirst: true);
+        var states = new List<string>();
+        service.Changed = i => { if (states.LastOrDefault() != i.State) states.Add(i.State); };
+        _fake.Edit("T-1", "second");
+        await service.TickAsync(CancellationToken.None);
+        await sources.EndingsSettled();
+
+        var item = service.Store.Get(id)!;
+        Assert.Empty(_startedWith);
+        Assert.Equal([BacklogStates.Starting, BacklogStates.Entered], states); // never shown as ready
+        Assert.Equal((FakeTask("second"), null, 0), (TaskOf(item), item.Plan, item.Attempts));
+        Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
+        Assert.Null(item.NotBefore);
+
+        Plan(service, id, 2);
+        await service.TickAsync(CancellationToken.None);
+        Assert.StartsWith("second\n", _startedWith[id]);
+    }
+
+    /// <summary>
+    /// Imported by a build that kept no record: whether text that differs is the user's or only old can't be told, so it stays. What
+    /// matches the task follows it from then on.
+    /// </summary>
+    [Fact]
+    public async Task AnItemWithoutARecord_FollowsOnlyWhatMatchesItsTask()
+    {
+        var (service, sources, id) = await Imported();
+        service.Store.Put(service.Store.Get(id)! with { SourceSaid = null, Title = "perhaps mine" });
+        await sources.PullAsync(CancellationToken.None);
+        _fake.Edit("T-1", "second", "high");
+        await sources.PullAsync(CancellationToken.None);
+        Assert.Equal(FakeTask("second", "high") with { Title = "perhaps mine" }, TaskOf(service.Store.Get(id)!));
+
+        service.Store.Put(service.Store.Get(id)! with { SourceSaid = null });
+        _fake.Edit("T-1", "third");
+        await service.TickAsync(CancellationToken.None);
+        Assert.StartsWith("second\n", _startedWith[id]);
     }
 }

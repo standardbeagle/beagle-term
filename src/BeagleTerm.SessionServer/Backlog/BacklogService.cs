@@ -31,8 +31,9 @@ internal sealed record BacklogStartResult(string? ProcessId, string? Reason, str
 /// What the source of an item said just before it started (DESIGN.md §8): go, with the lease it took (null for an item
 /// no adapter imported); skip it, someone else has the work; or wait, the source could not be asked
 /// (<paramref name="NotSaved"/>: it was not asked, because the claim could not be put on record first).
+/// <paramref name="Said"/> is the task as it was read under that lease.
 /// </summary>
-internal sealed record BacklogClaim(BacklogLease? Lease, string? Skip = null, string? Wait = null, bool NotSaved = false)
+internal sealed record BacklogClaim(BacklogLease? Lease, string? Skip = null, string? Wait = null, bool NotSaved = false, SourceText? Said = null)
 {
     public static readonly BacklogClaim None = new(Lease: null);
 }
@@ -753,11 +754,14 @@ internal sealed partial class BacklogService : IDisposable
             // Its source's lease, taken now and never earlier, so a queued item stays free for others in its source until
             // it really starts (DESIGN.md §8). Taken elsewhere: skip it; source unreachable: it waits, uncounted.
             var claimed = Claim is { } claim ? await claim(next, ct).ConfigureAwait(false) : BacklogClaim.None;
+            var needsPlan = false;
             if (claimed.Lease is { } lease)
             {
                 lock (_gate)
                 {
-                    next = (_store.Get(next.Id) ?? next) with { Lease = lease };
+                    var leased = (_store.Get(next.Id) ?? next) with { Lease = lease };
+                    next = claimed.Said is { } said ? Following(leased, said) : leased;
+                    needsPlan = PlansFirst && next.Prompt != leased.Prompt;
                     _store.Put(next);
                 }
             }
@@ -767,6 +771,8 @@ internal sealed partial class BacklogService : IDisposable
                 result = BacklogStartResult.Waiting(BacklogWaits.NotSaved, NotSavedText);
             else if (claimed.Wait is { } unreachable)
                 result = new BacklogStartResult(null, unreachable, RetryIn: SourceRetry);
+            else if (needsPlan)
+                result = BacklogStartResult.Waiting(BacklogWaits.Behind, "its task was changed, and is planned again first");
             else if (checkout is null || !Directory.Exists(checkout))
                 result = BacklogStartResult.Failed("no-folder: the project has no folder on this host", final: true);
             else
@@ -926,7 +932,7 @@ internal sealed partial class BacklogService : IDisposable
             }
             else if (result.Wait is { } wait)
             {
-                after = current with { State = BackInLine, Attempts = Math.Max(0, current.Attempts - 1) };
+                after = current with { State = BackInLine(current), Attempts = Math.Max(0, current.Attempts - 1) };
                 // A pause says so itself on every item it holds (WaitOf), and one whose files were taken says that when it is weighed
                 // again: neither is what the other items wait for.
                 if (!OnlyItsOwn(wait)) SetBlocked(wait, result.Reason);
@@ -935,7 +941,7 @@ internal sealed partial class BacklogService : IDisposable
             {
                 after = current with
                 {
-                    State = BackInLine, Attempts = Math.Max(0, current.Attempts - 1), Reason = result.Reason,
+                    State = BackInLine(current), Attempts = Math.Max(0, current.Attempts - 1), Reason = result.Reason,
                     NotBefore = Now + later,
                 };
             }
@@ -951,7 +957,7 @@ internal sealed partial class BacklogService : IDisposable
             {
                 after = current with
                 {
-                    State = BackInLine, Reason = result.Reason,
+                    State = BackInLine(current), Reason = result.Reason,
                     NotBefore = Now + RetryBackoff * current.Attempts,
                 };
             }
@@ -980,7 +986,11 @@ internal sealed partial class BacklogService : IDisposable
         }
         Changed?.Invoke(after);
         // Not listed as ready for a moment longer than it is, nor taken again by this loop.
-        if (result.Wait == BacklogWaits.Behind) Settle();
+        if (result.Wait == BacklogWaits.Behind)
+        {
+            Settle();
+            if (after.Plan is null) LookSoon();
+        }
         // A start keeps the loop going this tick, and so does an item that only waits on its source, was paused or lost its files (others
         // may go); a failure waits for the next one.
         return result.ProcessId is not null || result.RetryIn is not null || result.Wait is { } own && OnlyItsOwn(own);
@@ -1337,6 +1347,7 @@ internal sealed partial class BacklogService : IDisposable
                 Arrival = r.MovedBy is { } move ? new BacklogArrival(move, now) : null,
                 PlanAnswers = r.Answers is { Count: > 0 } ? r.Answers : null,
             };
+            if (item.SourceId is not null) item = item with { SourceSaid = new SourceText(item.Title, item.Prompt, item.Priority) };
             if (!_store.Commit(put: [item])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(item);
@@ -1401,6 +1412,41 @@ internal sealed partial class BacklogService : IDisposable
             source.SourceId is not { } from || _store.Source(from) is not { } config ? Outcome.NotFound
             : config.Dismissed.Contains(reference) || items.Any(i => i.Source is { } s && s.Kind == source.Kind && s.Ref == reference)
                 ? Outcome.Duplicate : null).Outcome;
+    }
+
+    /// <summary>
+    /// Brings a waiting item up to what its source says of its task now (<see cref="Following"/>). <c>Changed</c>: it is not as it was
+    /// when the source was asked, so that answer may be older than what the item has; the next pull says it again.
+    /// </summary>
+    /// <param name="asked">The item as it was then.</param>
+    public Outcome FollowSource(BacklogItem asked, SourceText said)
+    {
+        BacklogItem updated;
+        lock (_gate)
+        {
+            if (_store.Get(asked.Id) is not { IsWaiting: true } item || item != asked) return Outcome.Changed;
+            updated = Following(item, said);
+            if (updated == item) return Outcome.Done;
+            if (!_store.Commit(put: [updated])) return Outcome.NotSaved;
+        }
+        ServerLog.Log($"backlog: {updated.Id} follows its task in {updated.Source?.Kind}{(updated.Prompt != asked.Prompt ? ", whose text was changed" : "")}");
+        Changed?.Invoke(updated);
+        Nudge();
+        LookSoon();
+        return Outcome.Done;
+    }
+
+    /// <summary>
+    /// The item with what its source says now, in every field nobody changed here. Where nothing is on record of what the source said (an
+    /// older build's import), one that differs may be the user's, and stays.
+    /// </summary>
+    private static BacklogItem Following(BacklogItem item, SourceText said)
+    {
+        var last = item.SourceSaid;
+        return WithTask(item,
+            item.Priority == last?.Priority ? said.Priority : item.Priority,
+            item.Title == last?.Title ? said.Title : item.Title,
+            item.Prompt == last?.Prompt ? said.Prompt : item.Prompt) with { SourceSaid = said };
     }
 
     /// <summary>

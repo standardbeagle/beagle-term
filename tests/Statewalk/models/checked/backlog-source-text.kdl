@@ -1,0 +1,140 @@
+// Checked only: BacklogSourcesTests (APull_BringsAWaitingItemUpToItsTask, AChangedTask_LosesItsPlan_AndIsNoLongerReady,
+// WhatWasChangedHere_Stays_AndTheRestFollowsTheTask, AStart_ReadsTheTaskOnceMore, AStartThatFindsAnotherTask_PutsAPlannedItemBackForANewPlan,
+// AnAnswerOlderThanTheItem_DoesNotBringTheOldTextBack) and WorktrackSourceTests (Claim_BringsTheTaskAsItIsNow,
+// Claim_WhoseTaskCannotBeReadAfterIt_WaitsWithItsLease) drive the cases.
+//
+// A task of an outside tracker is imported, planned and started (docs/design/backlog/DESIGN.md §8). Until its agent begins, anybody may
+// change the task in the tracker. An agent that begins with the old text builds what nobody wants any more, and a plan written for
+// the old text says nothing about the new one.
+//
+// So a pull brings a waiting item up to its task, and a changed prompt drops the plan in the same write: the item is Entered again.
+// A pull comes once a minute, so the start reads the task once more, after it was claimed. When it finds another text, nothing starts:
+// the item goes from Starting to Entered, with the new text and without a plan, and its lease is given back. Text that was changed
+// in the backlog itself is the user's: from then on the task no longer reaches it.
+//
+// Safety: no agent begins with older text than its task had (`begins-with-the-task`), what is ready, starts or runs has a plan for the
+// text it has (`what-starts-has-its-plan`), and what was written here stays (`what-was-written-here-stays`).
+//
+// Left out: a change to the task after the start has read it, which reaches no agent; the title and the priority, which follow in the
+// same way and leave the plan alone; an answer older than the item, which changes nothing; the user's change to an item that has a plan,
+// which drops the plan too; a backlog that starts work without plans, where the agent begins with the new text at once; and what an older
+// build imported: nothing says what its source said then, so text that differs from the task's counts as written here.
+model "backlog-source-text"
+fixture "one-imported-task"
+
+actor "daemon" role="daemon"
+actor "tracker" role="tracker"
+actor "agent" role="agent"
+actor "user" role="user"
+
+machine "Item" {
+    state "Entered" initial=#true terminal=#true observe="it waits, and is not ready to run"
+    state "Ready" terminal=#true observe="it is ready to run"
+    state "Starting" observe="its task is claimed, and read once more"
+    state "Running" terminal=#true observe="its agent works, with the text the item has"
+    instance "item"
+
+    action "make-ready" description="it has a plan for the text it has" {
+        move from="Entered" to="Ready"
+        roles "daemon"
+        requires "p is Fits" bound=#true
+    }
+    action "start" description="taken, and its task is claimed" {
+        move from="Ready" to="Starting"
+        roles "daemon"
+    }
+    action "begin" description="the task still says what the item has, or the item has the user's own text" {
+        move from="Starting" to="Running"
+        roles "daemon"
+        requires "not (t is Old)" bound=#true
+    }
+    action "plan-again" description="the task says something else: nothing starts, and its lease is given back" {
+        move from="Starting" to="Entered"
+        roles "daemon"
+        requires "t is Old" bound=#true
+        effect instance="t" from="Old" to="Same"
+        effect instance="p" from="Fits" to="None"
+    }
+    action "not-read" environment=#true description="the task can't be read or claimed now: the item waits, and asks again later" {
+        move from="Starting" to="Ready"
+        roles "daemon"
+    }
+}
+
+machine "Text" {
+    state "Same" initial=#true terminal=#true observe="the item has the text of its task"
+    state "Old" terminal=#true observe="the task was changed since the item got its text"
+    state "Mine" terminal=#true observe="the item's text was changed in the backlog"
+    instance "t"
+
+    action "task-changes" environment=#true description="somebody changes the task in the tracker" {
+        move from="Same" to="Old"
+        roles "tracker"
+        requires "not (item is Running)" bound=#true
+    }
+    action "pull" description="a pull brings the new text" {
+        move from="Old" to="Same"
+        roles "daemon"
+        requires "item is Entered and p is None" bound=#true
+    }
+    action "pull-planned" description="a pull brings the new text, and the plan for the old one goes" {
+        move from="Old" to="Same"
+        roles "daemon"
+        requires "item is Entered and p is Fits" bound=#true
+        effect instance="p" from="Fits" to="None"
+    }
+    action "pull-ready" description="a pull brings the new text, the plan for the old one goes, and the item is not ready any more" {
+        move from="Old" to="Same"
+        roles "daemon"
+        requires "item is Ready" bound=#true
+        effect instance="p" from="Fits" to="None"
+        effect instance="item" from="Ready" to="Entered"
+    }
+    action "user-writes" description="the user changes the item's text in the backlog" {
+        move from="Same" to="Mine"
+        move from="Old" to="Mine"
+        roles "user"
+        requires "item is Entered and p is None" bound=#true
+        effect instance="w" from="No" to="Yes"
+    }
+}
+
+machine "Plan" {
+    state "None" initial=#true terminal=#true observe="it has no plan for the text it has"
+    state "Fits" terminal=#true observe="it has a plan for the text it has"
+    instance "p"
+
+    action "planned" environment=#true description="an agent wrote a plan for the text the item has" {
+        move from="None" to="Fits"
+        roles "agent"
+        requires "item is Entered" bound=#true
+    }
+}
+
+machine "Written" {
+    state "No" initial=#true terminal=#true observe="nobody changed its text here"
+    state "Yes" terminal=#true observe="the user changed its text here"
+    instance "w"
+}
+
+invariant "begins-with-the-task" "item is Running => not (t is Old)"
+invariant "what-starts-has-its-plan" "not (item is Entered) => p is Fits"
+invariant "what-was-written-here-stays" "w is Yes => t is Mine"
+
+variant "not-read-again" expect="begins-with-the-task" description="the start goes by what the last pull said" {
+    remove "Item.begin" "requires" from="not (t is Old)"
+}
+
+variant "starts-all-the-same" expect="what-starts-has-its-plan" description="the start takes the new text and goes on without a plan for it" {
+    change "Item.plan-again" "move" from="Starting" to="Running"
+}
+
+variant "stays-ready" expect="what-starts-has-its-plan" description="a pull brings the new text to a ready item, which stays ready" {
+    remove "Text.pull-ready" "effect" instance="item" from="Ready"
+}
+
+variant "overwrites" expect="what-was-written-here-stays" description="a pull goes over what the user wrote" {
+    add "Text.pull" {
+        move from="Mine" to="Same"
+    }
+}

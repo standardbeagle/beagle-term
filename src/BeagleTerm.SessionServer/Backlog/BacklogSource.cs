@@ -92,7 +92,8 @@ internal sealed record SourceLease(string? Grant, DateTime? ExpiresAt, TimeSpan 
 internal abstract record SourceClaim
 {
     /// <summary>The lease is ours: start.</summary>
-    public sealed record Claimed(SourceLease Lease) : SourceClaim;
+    /// <param name="Item">The item as the source has it now, read under the lease: the agent starts with this text. Null: the source can't say.</param>
+    public sealed record Claimed(SourceLease Lease, SourceItem? Item = null) : SourceClaim;
 
     /// <summary>Someone else has it, or it is no longer workable: skip the item, quietly (ordinary contention).</summary>
     public sealed record Taken(string Why) : SourceClaim;
