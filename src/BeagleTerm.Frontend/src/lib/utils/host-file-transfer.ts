@@ -242,8 +242,17 @@ export async function attachToHost(
 
 export interface PlaceOptions extends Pick<UploadOptions, 'onProgress' | 'signal'> {
   /** As for {@link attachToHost}: with the same object a later call goes on, also in the middle of the unpacking. */
-  resume: { uploadId: string | null };
+  resume: PlaceResume;
 }
+
+export interface PlaceResume {
+  uploadId: string | null;
+  /** The host was asked to unpack it. While this is set it is not sent again: a file that is in place may have been edited. */
+  unpacking: boolean;
+}
+
+/** The host will never unpack it, or did all it could: Retry has nothing to go on with. */
+const UPLOAD_USELESS: ReadonlySet<string> = new Set(['cancelled', 'unknown', 'unknown-upload', 'bad-archive']);
 
 export interface PlacedOnHost {
   /** The folder, as the host names it. */
@@ -270,27 +279,29 @@ export async function askForPlace(targetDir: string, size: number, route: Route,
 export async function placeOnHost(tar: ByteSource, folder: string, route: () => Route, tryRequest: TryRequest, options: PlaceOptions): Promise<PlacedOnHost> {
   const { resume, signal } = options;
   let keep = false;
-  // Whether the host may have begun to unpack.
-  let begun = false;
+  // Whether a request to unpack may have arrived without an answer.
+  let asked = resume.unpacking;
   try {
-    await attachToHost(tar, 'dropped.tar', route, tryRequest, { ...options, toPlace: true });
+    if (!resume.unpacking) await attachToHost(tar, 'dropped.tar', route, tryRequest, { ...options, toPlace: true });
+    resume.unpacking = true;
     for (let misses = 0; ; misses++) {
       const outcome = await tryRequest<Partial<PlacedOnHost>>('files:placeTree', { ...route(), targetDir: folder, uploadId: resume.uploadId },
         { timeoutMs: PLACE_TIMEOUT_MS, signal });
       if (signal?.aborted) throw new TransferError('Cancelled', 'cancelled');
       if (outcome.ok) return { path: outcome.value?.path ?? folder, files: outcome.value?.files ?? 0, bytes: outcome.value?.bytes ?? 0 };
       const error = failure(outcome);
-      if (begun && error.code === 'unknown-upload') {
+      if (asked && error.code === 'unknown-upload') {
         throw new TransferError(`BeagleTerm on that computer was restarted while it put the files into ${folder}. Look there before you send them again.`, 'unknown');
       }
       if (!NO_ANSWER.has(error.code ?? '')) throw error;
-      begun = true;
+      asked = true;
       if (misses >= RETRY_WAITS_MS.length) throw new TransferError('The connection was lost. Retry goes on where it stopped.', CONNECTION_LOST);
       await pause(RETRY_WAITS_MS[misses], signal);
       if (signal?.aborted) throw new TransferError('Cancelled', 'cancelled');
     }
   } catch (err) {
-    keep = err instanceof TransferError && err.code === CONNECTION_LOST;
+    const code = err instanceof TransferError ? err.code ?? '' : '';
+    keep = code === CONNECTION_LOST || (resume.unpacking && !UPLOAD_USELESS.has(code));
     if (err instanceof TransferError && err.code === 'changed') {
       throw new TransferError('One of the files changed or can no longer be read. Nothing was written; drop them again.', 'changed');
     }
@@ -300,6 +311,7 @@ export async function placeOnHost(tar: ByteSource, folder: string, route: () => 
       giveUpUpload(resume.uploadId, route(), tryRequest);
       resume.uploadId = null;
     }
+    if (!keep) resume.unpacking = false;
   }
 }
 

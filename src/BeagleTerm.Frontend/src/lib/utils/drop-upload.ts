@@ -1,7 +1,8 @@
 import { isUploadEligible } from '$lib/utils/source';
 import { tryRequest } from '$lib/stores/rpc';
 import { transferStore, type TransferOutcome } from '$lib/stores/transfer.svelte';
-import { askForPlace, placeOnHost, type ByteSource } from '$lib/utils/host-file-transfer';
+import { hostKeyOfSessionManager } from '$lib/stores/host-recovery.svelte';
+import { askForPlace, placeOnHost, type ByteSource, type PlaceResume } from '$lib/utils/host-file-transfer';
 import { tarOf, type DroppedItems } from '$lib/utils/dropped-tree';
 
 /**
@@ -20,13 +21,18 @@ export function getDropEligibilityError(sessionManagerId?: string): string | nul
 
 /**
  * Puts what was dropped, files and whole folders, into `targetDir`, and shows it as a transfer. `manager` names the session manager
- * that reaches the folder's computer. It is asked for every request, because a reconnect changes it, and must never name another
- * computer; while it names none, the last one stands, and the upload waits.
+ * that reaches the folder's computer. It is asked for every request, because a reconnect changes it. It can come to name another
+ * computer, when its view shows something else by then: one that is not known to be on the same host is not used, and the upload waits.
  */
 export function uploadDropped(dropped: DroppedItems, targetDir: string, manager: () => string | null | undefined): Promise<TransferOutcome> {
   let last = manager();
-  const route = () => ({ sessionManagerId: (last = manager() ?? last) });
-  const resume: { uploadId: string | null } = { uploadId: null };
+  const host = hostKeyOfSessionManager(last);
+  const route = () => {
+    const now = manager();
+    if (now && now !== last && host !== undefined && hostKeyOfSessionManager(now) === host) last = now;
+    return { sessionManagerId: last };
+  };
+  const resume: PlaceResume = { uploadId: null, unpacking: false };
   let ready: { tar: ByteSource; folder: string } | null = null;
   return transferStore.runHere({
     filename: dropped.names.length === 1 ? dropped.labels[0] : `${dropped.names.length} items`,

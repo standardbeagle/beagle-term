@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { droppedItems, tarOf, type DroppedEntry } from './dropped-tree';
-import { askForPlace, base64ToBytes, CONNECTION_LOST, placeOnHost, RETRY_WAITS_MS, type TryRequest } from './host-file-transfer';
+import { askForPlace, base64ToBytes, CONNECTION_LOST, placeOnHost, RETRY_WAITS_MS, type PlaceResume, type TryRequest } from './host-file-transfer';
+import { useTestTempDir } from '../../test-setup/temp-dir';
 
 const file = (name: string, content: BlobPart, lastModified = Date.UTC(2024, 4, 6, 7, 8, 9)) => new File([content], name, { lastModified });
 
@@ -46,6 +46,11 @@ describe('droppedItems', () => {
       ['proj/', 'proj/a.txt', 'proj/b.txt', 'proj/c.txt', 'proj/empty/', 'proj/sub/', 'proj/sub/d.txt', 'lone.txt']);
   });
 
+  it('refuses a name with a line break before anything is sent', async () => {
+    const odd = file('a\nb.txt', 'x');
+    await expect(droppedItems(drop([{ entry: leaf(odd), file: odd }])).read()).rejects.toThrow('"a b.txt" has a line break');
+  });
+
   it('says which folder it could not read', async () => {
     const bad = { isDirectory: true, name: 'locked', createReader: () => ({ readEntries: (_: unknown, fail: (e: Error) => void) => fail(new Error('no')) }) };
     await expect(droppedItems(drop([{ entry: bad, file: file('locked', '') }])).read()).rejects.toThrow('"locked" can\'t be read');
@@ -53,8 +58,7 @@ describe('droppedItems', () => {
 });
 
 describe('tarOf', () => {
-  const dirs: string[] = [];
-  afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+  const temp = useTestTempDir('dropped-tree');
 
   const long = `${'a-folder-with-a-long-name/'.repeat(9)}deep.txt`;
   const entries: DroppedEntry[] = [
@@ -68,8 +72,7 @@ describe('tarOf', () => {
   ];
 
   it('is a tar that tar itself unpacks', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'dropped-tree-'));
-    dirs.push(dir);
+    const dir = temp.path;
     writeFileSync(join(dir, 'all.tar'), await bytesOf(entries));
     execFileSync('tar', ['-xf', 'all.tar'], { cwd: dir, stdio: 'pipe' });
     expect(readFileSync(join(dir, 'proj', "it's größe 図.txt"), 'utf8')).toBe('alpha');
@@ -123,7 +126,7 @@ describe('placeOnHost', () => {
 
   it('sends the files as a copy on its way, unpacks them, and takes the copy off the host', async () => {
     const h = host([placed]);
-    expect(await placeOnHost(tar, '/w', route, h.tryRequest, { resume: { uploadId: null } })).toEqual({ path: '/w', files: 1, bytes: 1 });
+    expect(await placeOnHost(tar, '/w', route, h.tryRequest, { resume: { uploadId: null, unpacking: false } })).toEqual({ path: '/w', files: 1, bytes: 1 });
     expect(h.methods()).toEqual(['files:uploadBegin', 'files:uploadChunk', 'files:uploadEnd', 'files:placeTree', 'files:uploadAbort']);
     expect(h.calls[0].payload).toMatchObject({ toPlace: true, size: tar.size, sessionManagerId: 'sm-1' });
     expect(h.calls[3].payload).toEqual({ sessionManagerId: 'sm-1', targetDir: '/w', uploadId: 'u1' });
@@ -132,7 +135,7 @@ describe('placeOnHost', () => {
   it('asks again for an answer that was lost, and sends nothing twice', async () => {
     vi.useFakeTimers();
     const h = host([silent, silent, placed]);
-    const done = placeOnHost(tar, '/w', route, h.tryRequest, { resume: { uploadId: null } });
+    const done = placeOnHost(tar, '/w', route, h.tryRequest, { resume: { uploadId: null, unpacking: false } });
     await vi.runAllTimersAsync();
     expect((await done).files).toBe(1);
     expect(h.methods().filter((m) => m === 'files:uploadChunk')).toHaveLength(1);
@@ -141,7 +144,7 @@ describe('placeOnHost', () => {
   it('keeps the upload when the host stays away, and Retry goes on with it', async () => {
     vi.useFakeTimers();
     const h = host([...Array.from({ length: RETRY_WAITS_MS.length + 1 }, () => silent), placed]);
-    const resume = { uploadId: null as string | null };
+    const resume: PlaceResume = { uploadId: null, unpacking: false };
     const lost = outcome(placeOnHost(tar, '/w', route, h.tryRequest, { resume }));
     await vi.runAllTimersAsync();
     expect(await lost).toMatchObject({ error: { code: CONNECTION_LOST } });
@@ -156,15 +159,35 @@ describe('placeOnHost', () => {
   it('does not say nothing was written when the host may have begun', async () => {
     vi.useFakeTimers();
     const h = host([silent, refused('unknown-upload')]);
-    const end = outcome(placeOnHost(tar, '/w', route, h.tryRequest, { resume: { uploadId: null } }));
+    const end = outcome(placeOnHost(tar, '/w', route, h.tryRequest, { resume: { uploadId: null, unpacking: false } }));
     await vi.runAllTimersAsync();
     expect(await end).toMatchObject({ error: { code: 'unknown', message: expect.stringContaining('Look there') } });
+  });
+
+  it('never sends the files again once the host was asked to unpack them: Retry asks, and says what it does not know', async () => {
+    vi.useFakeTimers();
+    const h = host([...Array.from({ length: RETRY_WAITS_MS.length + 1 }, () => silent), refused('unknown-upload')]);
+    const resume: PlaceResume = { uploadId: null, unpacking: false };
+    const lost = outcome(placeOnHost(tar, '/w', route, h.tryRequest, { resume }));
+    await vi.runAllTimersAsync();
+    await lost;
+    await expect(placeOnHost(tar, '/w', route, h.tryRequest, { resume })).rejects.toMatchObject({ code: 'unknown' });
+    expect(h.methods().filter((m) => m === 'files:uploadBegin' || m === 'files:uploadChunk')).toHaveLength(2);
+  });
+
+  it('keeps the upload when the host stops in the middle, and Retry goes on there', async () => {
+    const h = host([refused('disk-full'), placed]);
+    const resume: PlaceResume = { uploadId: null, unpacking: false };
+    await expect(placeOnHost(tar, '/w', route, h.tryRequest, { resume })).rejects.toMatchObject({ code: 'disk-full' });
+    expect(h.methods()).not.toContain('files:uploadAbort');
+    expect((await placeOnHost(tar, '/w', route, h.tryRequest, { resume })).files).toBe(1);
+    expect(h.methods()).toEqual(['files:uploadBegin', 'files:uploadChunk', 'files:uploadEnd', 'files:placeTree', 'files:placeTree', 'files:uploadAbort']);
   });
 
   it('ends at a cancel during the unpacking, and gives the upload up', async () => {
     const stop = new AbortController();
     const h = host([() => { stop.abort(); return refused('unknown-upload')(); }]);
-    await expect(placeOnHost(tar, '/w', route, h.tryRequest, { resume: { uploadId: null }, signal: stop.signal })).rejects.toMatchObject({ code: 'cancelled' });
+    await expect(placeOnHost(tar, '/w', route, h.tryRequest, { resume: { uploadId: null, unpacking: false }, signal: stop.signal })).rejects.toMatchObject({ code: 'cancelled' });
     expect(h.methods().at(-1)).toBe('files:uploadAbort');
   });
 

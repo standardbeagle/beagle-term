@@ -293,4 +293,27 @@ describe('a transfer the page sends itself', () => {
     expect(transferStore.transfers.size).toBe(1);
     expect(sent).toEqual([]);
   });
+
+  it('lets a cancelled run end before Retry begins', async () => {
+    const log: string[] = [];
+    let clean!: () => void;
+    let tries = 0;
+    void transferStore.runHere({
+      filename: 'a',
+      work: async () => {
+        if (++tries === 2) { log.push('second'); return { files: 1, bytes: 1 }; }
+        await new Promise<void>((resolve) => { clean = resolve; });
+        log.push('first gave up');
+        throw new Error('Cancelled');
+      },
+    });
+    const id = only().transferId;
+    await vi.waitFor(() => expect(tries).toBe(1));
+    transferStore.cancel(id);
+    transferStore.retry(id);
+    expect(only().status).toBe('active');
+    clean();
+    await vi.waitFor(() => expect(only().status).toBe('complete'));
+    expect(log).toEqual(['first gave up', 'second']);
+  });
 });

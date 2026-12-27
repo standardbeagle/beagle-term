@@ -46,6 +46,9 @@ export function droppedItems(data: DataTransfer | null): DroppedItems {
         if (top.folder) await walk(top.folder, top.name, out, signal);
         else out.push({ path: top.name, file: top.file });
       }
+      // The host's reader of tar ends a name at a line break.
+      const broken = out.find((e) => e.path.includes('\n'));
+      if (broken) throw new TransferError(`"${broken.path.replace(/\s+/g, ' ')}" has a line break in its name. Nothing was sent.`, 'bad-name');
       return out;
     },
   };

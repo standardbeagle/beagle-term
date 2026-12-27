@@ -265,12 +265,20 @@ class TransferStore {
   }
 
   /** Transfers this page sends itself, with the files they hold: until they are complete or gone from the list. */
-  private _pageJobs = new Map<string, { job: PageTransfer; stop: AbortController }>();
+  private _pageJobs = new Map<string, { job: PageTransfer; stop: AbortController; ended: Promise<TransferOutcome> }>();
 
   /** Runs a transfer of the page's own, shown and cancelled like every other. Resolves, never rejects. */
   async runHere(job: PageTransfer): Promise<TransferOutcome> {
     const transferId = `page-${crypto.randomUUID()}`;
-    return this._runJob(transferId, job);
+    return this._startJob(transferId, job);
+  }
+
+  /** `after`: the run before it, which may still be giving its upload up. */
+  private _startJob(transferId: string, job: PageTransfer, after?: Promise<unknown>): Promise<TransferOutcome> {
+    const stop = new AbortController();
+    const own = { job, stop, ended: Promise.resolve() as unknown as Promise<TransferOutcome> };
+    this._pageJobs.set(transferId, own);
+    return (own.ended = this._runJob(transferId, job, stop, after));
   }
 
   private _put(transferId: string, change: Partial<TransferEntry>): TransferEntry | undefined {
@@ -285,15 +293,15 @@ class TransferStore {
     return updated;
   }
 
-  private async _runJob(transferId: string, job: PageTransfer): Promise<TransferOutcome> {
-    const stop = new AbortController();
-    this._pageJobs.set(transferId, { job, stop });
+  private async _runJob(transferId: string, job: PageTransfer, stop: AbortController, after?: Promise<unknown>): Promise<TransferOutcome> {
     this.transfers = new Map(this.transfers).set(transferId, {
       transferId, filename: job.filename, direction: 'upload', status: 'active', bytesTransferred: 0, totalBytes: 0,
       startedAt: Date.now(), speedSamples: [], retry: PAGE_RETRY,
     });
     flushSync();
     try {
+      await after;
+      if (stop.signal.aborted) return { ok: false, transferId, error: 'Cancelled' };
       const done = await job.work({
         signal: stop.signal,
         progress: (bytes, total) => {
@@ -320,7 +328,7 @@ class TransferStore {
     if (!entry || (entry.status !== 'error' && entry.status !== 'cancelled')) return;
     const own = this._pageJobs.get(transferId);
     if (own) {
-      void this._runJob(transferId, own.job);
+      void this._startJob(transferId, own.job, own.ended);
       return;
     }
 

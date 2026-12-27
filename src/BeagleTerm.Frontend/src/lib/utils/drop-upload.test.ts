@@ -8,7 +8,16 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
   },
 }));
 
+const { hosts, routes, tryRequest } = vi.hoisted(() => ({
+  hosts: {} as Record<string, string>,
+  routes: [] as unknown[],
+  tryRequest: vi.fn(),
+}));
+vi.mock('$lib/stores/host-recovery.svelte', () => ({ hostKeyOfSessionManager: (id?: string) => (id ? hosts[id] : undefined) }));
+vi.mock('$lib/stores/rpc', () => ({ tryRequest }));
+
 import {
+  uploadDropped,
   getDropEligibilityError,
   getDropZoneLabel,
 } from '$lib/utils/drop-upload';
@@ -58,5 +67,26 @@ describe('getDropZoneLabel', () => {
 
   it('shows generic label when hostname is empty', () => {
     expect(getDropZoneLabel('', '')).toBe('Drop to attach');
+  });
+});
+
+describe('uploadDropped', () => {
+  it('follows a reconnect to the same host, and never goes to another one', async () => {
+    Object.assign(hosts, { 'sm-a': 'host-a', 'sm-a2': 'host-a', 'sm-b': 'host-b' });
+    routes.length = 0;
+    // Each request sees the next one: the view reconnects, then shows a file of another host, then one of a host nobody knows.
+    const named = ['sm-a', 'sm-a', 'sm-a2', 'sm-b', 'sm-new', undefined];
+    let at = 0;
+    tryRequest.mockImplementation(async (method: string, payload: { sessionManagerId?: string; uploadId?: string }) => {
+      routes.push(payload.sessionManagerId);
+      if (method === 'files:uploadBegin') return { ok: true, value: { uploadId: 'u1' } };
+      if (method === 'files:uploadEnd') return { ok: true, value: { path: '/x' } };
+      return { ok: true, value: { path: '/w', files: 1, bytes: 1 } };
+    });
+    const dropped = { names: ['a'], labels: ['a'], read: async () => [{ path: 'a', file: new File(['a'], 'a') }] };
+    const outcome = await uploadDropped(dropped, '/w', () => named[Math.min(at++, named.length - 1)]);
+    expect(outcome.ok).toBe(true);
+    // Asked, begun, sent, ended, unpacked, given up.
+    expect(routes).toEqual(['sm-a', 'sm-a2', 'sm-a2', 'sm-a2', 'sm-a2', 'sm-a2']);
   });
 });
