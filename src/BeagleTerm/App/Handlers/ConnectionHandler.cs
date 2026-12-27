@@ -668,7 +668,8 @@ internal sealed class ConnectionHandler : IMessageHandler
                     ("desktopId", desktopId)));
 
                 if (_ptyCreated is null) SendCreated();
-                else _ptyCreated.AnnounceCreated(session.Id, SendCreated);
+                else if (!_ptyCreated.AnnounceCreated(session.Id, SendCreated))
+                    Fail("The program in this terminal has ended.");
             }
         }
         catch (Exception ex)

@@ -431,7 +431,8 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
             });
 
             if (_ptyCreated is null) SendCreated();
-            else _ptyCreated.AnnounceCreated(session.Id, SendCreated);
+            else if (!_ptyCreated.AnnounceCreated(session.Id, SendCreated))
+                SendError("workspace:error", ids, host, "The program in this terminal has ended.");
         }
         catch (Exception ex)
         {
