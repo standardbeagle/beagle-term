@@ -49,7 +49,7 @@
     <span>{outcome.problem ?? `Pushed to ${outcome.name}.`}</span>
     {#if outcome.gitSaid}<pre>{outcome.gitSaid}</pre>{/if}
     {#if outcome.fetch}<button type="button" disabled={!can} onclick={() => void fetch()}>Fetch</button>{/if}
-    {#if outcome.problem !== null}<button type="button" onclick={() => pusher.close()}>Close</button>{/if}
+    {#if outcome.problem !== null}<button type="button" data-panel-close onclick={() => pusher.close()}>Close</button>{/if}
   </div>
 {/if}
 {#if copy}
