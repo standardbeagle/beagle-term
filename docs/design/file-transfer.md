@@ -1,6 +1,6 @@
 # Files into every agent window and every question
 
-Status: design of 2026-12-26. Built so far: steps 1 and 2.
+Status: design of 2026-12-26. Built so far: steps 1 and 2, and the terminals and consoles of step 3.
 
 ## 1. One path
 
@@ -37,6 +37,8 @@ composer without a second format. Known limit: an agent that asks before it read
 - **A picture beside text.** The text is pasted. The picture is offered: "The clipboard also holds a picture: Attach".
 - **Files stay with their chat.** They are kept in its session, so another desktop or pane shows the same list, and a chat that reconnects still has them.
   Closing the chat gives them up.
+- **A terminal gets each path once.** What arrives while the terminal is being moved, or is behind another pane, is typed when it is
+  drawn again. When its program ends, files that were not typed are given up. A file that fails holds back no other.
 - **The agent's computer or none.** While the session of a chat is not known, an upload waits. It never goes to this computer instead.
 - **How long files stay.** 30 days after they were last written or read. An unfinished upload goes after a day, or after ten idle minutes when the
   host needs its place (16 at once). Not yet covered: an agent that runs longer than that without reading its file (step 4).
@@ -95,4 +97,5 @@ On a phone, attaching needs the Transfer files permission as well as the permiss
 
 - [`file-upload`](../states/file-upload.md): one upload on the host, with lost replies.
 - [`chat-attachment`](../states/chat-attachment.md): one file in a chat, from the drop to the message.
+- [`terminal-file`](../states/terminal-file.md): one file on a terminal, from the drop until its path is typed.
 - [`question-file`](../states/question-file.md): one file on an answer, until the question is over.

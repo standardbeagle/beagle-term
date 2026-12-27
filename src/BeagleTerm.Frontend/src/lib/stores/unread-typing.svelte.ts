@@ -14,7 +14,7 @@
  */
 import { SvelteMap } from 'svelte/reactivity';
 import { on } from '$lib/stores/messages';
-import { appendToInput } from '$lib/stores/file-attach';
+import { appendToInput } from '$lib/utils/append-to-input';
 import { processStore } from '$lib/stores/process.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { centerFocus } from '$lib/stores/center-focus.svelte';

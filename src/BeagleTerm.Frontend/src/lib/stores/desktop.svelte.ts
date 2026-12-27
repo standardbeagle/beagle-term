@@ -61,6 +61,7 @@ import { createHeldElsewhereWatch, type HolderFact } from './held-elsewhere-watc
 import { DAEMON_RESTARTED_CODE, UNMEASURED_SPAWN } from '$lib/utils/pty-attach';
 import { createInlineAttachFailure } from './inline-attach-failure';
 import { ptyReattach } from './pty-reattach';
+import { terminalFiles } from './terminal-files.svelte';
 import { exitResumeHint } from './exit-resume-hints.svelte';
 import { tileArgv } from '$lib/utils/desktop-pty-tile';
 import { claudeSessionIdIn, recordArgv, type RestartChoice, type RestartRecord, type RestartResult, type ResumeCommand } from '$lib/utils/process-resume';
@@ -474,6 +475,8 @@ function createDesktopStore() {
     });
     panes.forgetProcess(desktopId, shellId);
     paneTabs.processLeft(desktopId, shellId);
+    // Its command input is gone, and nothing draws its files any more.
+    terminalFiles.ended(shellId);
   }
 
   /**
@@ -487,6 +490,7 @@ function createDesktopStore() {
     runtime.retireProcess(processId, transcript);
     processStates.delete(processId);
     restoreStatus.clearVerifyFailureOf(processId);
+    terminalFiles.ended(processId);
   }
 
   /** Serializes a frontend process to the backend desktop:* process payload. */
@@ -2043,6 +2047,7 @@ function createDesktopStore() {
     const ids = processIds.filter((id) => !!id);
     if (ids.length === 0) return false;
     processStore.interruptProcesses(ids);
+    for (const id of ids) terminalFiles.ended(id);
     const changed = inlinePtyInterruption.handle({ reason: DAEMON_RESTARTED_CODE, processIds: ids, connectionKey });
     flushSync();
     return changed;
