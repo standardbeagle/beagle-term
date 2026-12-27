@@ -180,7 +180,9 @@ internal sealed partial class ProcessRpcHandler
         || tag.StartsWith(OutsideServiceTagPrefix, StringComparison.Ordinal);
 
     private static bool IsSupervisedTag(string tag) => IsAddonTag(tag) || IsServiceTag(tag)
-        || tag.StartsWith(HistoryTestTagPrefix, StringComparison.Ordinal);
+        || IsHistoryTestTag(tag);
+
+    private static bool IsHistoryTestTag(string tag) => tag.StartsWith(HistoryTestTagPrefix, StringComparison.Ordinal);
 
     /// <summary>
     /// The daemon itself keeps this process running: an add-on, or a service of its own. Not the terminal an outside supervisor
@@ -243,9 +245,10 @@ internal sealed partial class ProcessRpcHandler
         return (command, args);
     }
 
-    /// <summary>A handed-over terminal's tags: an add-on's or a service's only from a donor that kept that tag to itself.</summary>
+    /// <summary>A handed-over terminal's tags: an add-on's, a service's or a test's only from a donor that kept that tag to itself.</summary>
     internal static IReadOnlyList<string>? TagsHandedOver(LiveUpgrade.HandedProcess handed) =>
-        handed.Tags?.Where(t => (handed.AddonTagsReserved || !IsAddonTag(t)) && (handed.ServiceTagsReserved || !IsServiceTag(t))).ToArray();
+        handed.Tags?.Where(t => (handed.AddonTagsReserved || !IsAddonTag(t)) && (handed.ServiceTagsReserved || !IsServiceTag(t))
+            && (handed.HistoryTestTagsReserved || !IsHistoryTestTag(t))).ToArray();
 
     private static string EventsText(string? s) => Events.EventTypes.Bound(s, 64) ?? "";
 }

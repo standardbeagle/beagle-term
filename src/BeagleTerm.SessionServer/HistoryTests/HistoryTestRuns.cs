@@ -27,13 +27,15 @@ internal sealed record HistoryTestResult(string Tree, RunOutcome Outcome, int? E
 /// <summary>A run as the window sees it.</summary>
 /// <param name="Tree">The files it is at now; null between two commits and at the end.</param>
 /// <param name="Problem">Why it ended before all commits were tested (<see cref="HistoryTestProblem"/>); null when it did not.</param>
-/// <param name="Tail">The end of the output of a first command that failed.</param>
+/// <param name="Tail">What was said about that: the end of the first command's output, or git's words.</param>
 internal sealed record HistoryTestRun(
     HistoryTestCommand Command, HistoryTestPhase Phase, int Total, int Finished, string? Tree, string? ProcessId, string? Problem, string? Tail);
 
 internal static class HistoryTestProblem
 {
     public const string CannotPrepare = "cannot-prepare";
+    /// <summary>This machine started no command.</summary>
+    public const string CannotStart = "cannot-start";
     public const string FirstFailed = "first-failed";
     public const string NoRoom = "no-room";
     public const string Stopped = "stopped";
@@ -43,6 +45,9 @@ internal static class HistoryTestProblem
 
 /// <summary>From the code that prepares a run: <see cref="HistoryTestProblem.Changed"/>.</summary>
 internal sealed class HistoryTestChangedException : Exception;
+
+/// <summary>What a run is about. A later version has a higher number.</summary>
+internal sealed record HistoryTestDraft(string OntoHash, long Version);
 
 /// <summary>
 /// Runs a command on every commit of a draft, one after the other, and keeps what it said.
@@ -64,7 +69,7 @@ internal sealed class HistoryTestRuns(string place, IHistoryTestHost host, TimeP
     internal static readonly TimeSpan KeepFolder = TimeSpan.FromDays(1);
 
     /// <summary>This daemon's own, so what is found beside it is from one before.</summary>
-    private readonly string _root = Path.Combine(place, Guid.NewGuid().ToString("N"));
+    private readonly string _root = Path.Combine(place, ShortName());
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly Func<string, long?> _free = freeBytes ?? DiskSpaceGuard.QueryFreeBytes;
     private readonly Lock _gate = new();
@@ -78,6 +83,7 @@ internal sealed class HistoryTestRuns(string place, IHistoryTestHost host, TimeP
         public required HistoryTestRun Run { get; set; }
         public required string Folder { get; init; }
         public required CancellationTokenSource Stop { get; init; }
+        public required HistoryTestDraft Draft { get; set; }
         public IReadOnlySet<string>? Wanted { get; set; }
         public DateTimeOffset Ended { get; set; }
         public Task Loop { get; set; } = Task.CompletedTask;
@@ -85,10 +91,10 @@ internal sealed class HistoryTestRuns(string place, IHistoryTestHost host, TimeP
 
     /// <summary>
     /// Starts a run, or returns false when there is one. <paramref name="prepare"/> makes the commits in the folder it is
-    /// given, oldest first; null when it could not. Files that have a result already are left out unless
+    /// given, oldest first; null when it could not. Files that passed or failed already are left out unless
     /// <paramref name="again"/>.
     /// </summary>
-    public bool Start(string cwd, string? branch, HistoryTestCommand command, bool again,
+    public bool Start(string cwd, string? branch, HistoryTestDraft draft, HistoryTestCommand command, bool again,
         Func<GitHistoryTestFolder, CancellationToken, Task<IReadOnlyList<HistoryTestCommit>?>> prepare)
     {
         lock (_gate)
@@ -98,7 +104,8 @@ internal sealed class HistoryTestRuns(string place, IHistoryTestHost host, TimeP
             var work = new Work
             {
                 Run = new(command, HistoryTestPhase.Preparing, 0, 0, null, null, null, null),
-                Folder = before?.Folder ?? Path.Combine(_root, Guid.NewGuid().ToString("N")),
+                Draft = draft,
+                Folder = before?.Folder ?? Path.Combine(_root, ShortName()),
                 Stop = new CancellationTokenSource(),
             };
             _runs[key] = work;
@@ -117,10 +124,17 @@ internal sealed class HistoryTestRuns(string place, IHistoryTestHost host, TimeP
         lock (_gate) return [.. trees.Distinct(StringComparer.Ordinal).Select(t => _results.GetValueOrDefault((cwd, command, t))).OfType<HistoryTestResult>()];
     }
 
-    /// <summary>The draft has these files now: a run leaves out the commits that are no longer in it.</summary>
-    public void Wants(string cwd, string? branch, IEnumerable<string> trees)
+    /// <summary>
+    /// The draft has these files now: a run leaves out the commits that are no longer in it. Not for a look at another base, nor for
+    /// one at an older version that took longer.
+    /// </summary>
+    public void Wants(string cwd, string? branch, HistoryTestDraft draft, IEnumerable<string> trees)
     {
-        lock (_gate) if (_runs.TryGetValue((cwd, branch ?? ""), out var work)) work.Wanted = trees.ToHashSet(StringComparer.Ordinal);
+        lock (_gate)
+        {
+            if (!_runs.TryGetValue((cwd, branch ?? ""), out var work) || work.Draft.OntoHash != draft.OntoHash || work.Draft.Version > draft.Version) return;
+            (work.Draft, work.Wanted) = (draft, trees.ToHashSet(StringComparer.Ordinal));
+        }
     }
 
     /// <summary>Stops the run and waits until its command has ended, or for as long as the host waits. False without a run.</summary>
@@ -140,8 +154,11 @@ internal sealed class HistoryTestRuns(string place, IHistoryTestHost host, TimeP
         return true;
     }
 
-    /// <summary>Removes folders without a run: this branch's when its draft is over, and any that is old.</summary>
-    public void Tidy(string? cwd = null, string? branch = null)
+    /// <summary>
+    /// Removes folders without a run: this branch's when its draft is over, and any that is old. Nobody has to wait for the
+    /// files to go, and there can be very many.
+    /// </summary>
+    public Task Tidy(string? cwd = null, string? branch = null)
     {
         List<string> folders = [];
         lock (_gate)
@@ -154,7 +171,7 @@ internal sealed class HistoryTestRuns(string place, IHistoryTestHost host, TimeP
                 folders.Add(work.Folder);
             }
         }
-        foreach (var folder in folders) Delete(folder);
+        return folders.Count == 0 ? Task.CompletedTask : Task.Run(() => folders.ForEach(Delete));
     }
 
     /// <summary>Removes what a daemon before this one left.</summary>
@@ -180,6 +197,7 @@ internal sealed class HistoryTestRuns(string place, IHistoryTestHost host, TimeP
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { problem = HistoryTestProblem.Stopped; }
         catch (HistoryTestChangedException) { problem = HistoryTestProblem.Changed; }
+        catch (NotStartedException ex) { (problem, tail) = (HistoryTestProblem.CannotStart, ex.Message); }
         catch (Exception ex)
         {
             ServerLog.Log($"history tests: a run ended ({ex.GetType().Name}: {ex.Message})");
@@ -203,7 +221,7 @@ internal sealed class HistoryTestRuns(string place, IHistoryTestHost host, TimeP
         List<HistoryTestCommit> todo;
         lock (_gate)
         {
-            todo = [.. commits.DistinctBy(c => c.Tree).Where(c => again || !_results.ContainsKey((cwd, command, c.Tree)))];
+            todo = [.. commits.DistinctBy(c => c.Tree).Where(c => again || !IsKnown(_results.GetValueOrDefault((cwd, command, c.Tree))))];
             if (work.Run.Phase == HistoryTestPhase.Preparing) work.Run = work.Run with { Phase = HistoryTestPhase.Running, Total = todo.Count };
         }
         var first = command.First;
@@ -220,14 +238,14 @@ internal sealed class HistoryTestRuns(string place, IHistoryTestHost host, TimeP
                 work.Run = work.Run with { Tree = commit.Tree };
             }
             if (_free(work.Folder) < MinFreeBytes) return (HistoryTestProblem.NoRoom, null);
-            if (!await folder.CheckOutAsync(commit, stop).ConfigureAwait(false)) return (HistoryTestProblem.CannotPrepare, null);
+            if (await folder.CheckOutAsync(commit, stop).ConfigureAwait(false) is { } said) return (HistoryTestProblem.CannotPrepare, said);
             if (first is not null)
             {
                 var ready = await RunOneAsync(work, first, folder.Files, "Before the tests", stop).ConfigureAwait(false);
                 if (ready.Outcome.Outcome != RunOutcome.Passed) return (HistoryTestProblem.FirstFailed, ready.Tail);
                 first = null;
                 // It can have changed files of the commit, such as a lock file.
-                if (!await folder.CheckOutAsync(commit, stop).ConfigureAwait(false)) return (HistoryTestProblem.CannotPrepare, null);
+                if (await folder.CheckOutAsync(commit, stop).ConfigureAwait(false) is { } saidThen) return (HistoryTestProblem.CannotPrepare, saidThen);
             }
             var began = _time.GetTimestamp();
             var (outcome, exit, tail) = await RunOneAsync(work, command.Command, folder.Files, "Test: " + commit.Subject, stop).ConfigureAwait(false);
@@ -248,7 +266,8 @@ internal sealed class HistoryTestRuns(string place, IHistoryTestHost host, TimeP
         try { process = await host.StartAsync(line, folder, title, stop).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return (new(RunOutcome.InfraFailed, "not-started"), null, ex.Message);
+            // Nor would the next one start: the machine is full, or this server is about to end.
+            throw new NotStartedException(ex.Message);
         }
         bool late;
         lock (_gate)
@@ -271,6 +290,14 @@ internal sealed class HistoryTestRuns(string place, IHistoryTestHost host, TimeP
         _results[key] = result;
         while (_order.Count > MaxResults) _results.Remove(_order.Dequeue());
     }
+
+    private sealed class NotStartedException(string message) : Exception(message);
+
+    /// <summary>A command that could not run said nothing about the files: it is worth another try.</summary>
+    private static bool IsKnown(HistoryTestResult? result) => result?.Outcome.Outcome is RunOutcome.Passed or RunOutcome.FailedVerdict;
+
+    /// <summary>Short, because Windows programs often take no path of over 260 characters.</summary>
+    private static string ShortName() => Guid.NewGuid().ToString("N")[..8];
 
     private static void Delete(string folder)
     {

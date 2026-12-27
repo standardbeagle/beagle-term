@@ -1415,7 +1415,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             try
             {
-                foreach (var process in leftTests) await _historyTestHost.StopAsync(process).ConfigureAwait(false);
+                // A folder in use stays until the next start.
+                foreach (var process in leftTests) if (!await _historyTestHost.StopAsync(process).ConfigureAwait(false)) return;
                 _capabilities.Git.Tests!.ClearLeftovers();
             }
             catch (Exception ex) { ServerLog.Log($"history tests: what an earlier server left could not be removed ({ex.GetType().Name}: {ex.Message})"); }

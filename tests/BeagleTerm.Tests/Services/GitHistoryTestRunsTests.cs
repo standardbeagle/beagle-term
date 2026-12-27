@@ -25,7 +25,7 @@ public sealed class GitHistoryTestRunsTests
     }
 
     [SkippableFact]
-    public async Task ACommandThatIsNotThere_IsNoFailedTest()
+    public async Task ACommandThatIsNotThere_IsNoFailedTest_AndIsTriedAgain()
     {
         using var at = new Place();
         at.Host.Answers = _ => 127;
@@ -33,6 +33,19 @@ public sealed class GitHistoryTestRunsTests
         await at.Run(Command);
 
         Assert.All(at.Results(Command), r => Assert.Equal(RunOutcome.InfraFailed, r.Outcome.Outcome));
+        Assert.Equal(3, (await at.Run(Command)).Total);
+    }
+
+    [SkippableFact]
+    public async Task WhenTheMachineStartsNothing_TheRunEnds_AndSaysWhy()
+    {
+        using var at = new Place();
+        at.Host.Refuses = "no room";
+
+        var run = await at.Run(Command);
+
+        Assert.Equal((HistoryTestProblem.CannotStart, "no room", 0), (run.Problem, run.Tail, run.Finished));
+        Assert.Empty(at.Results(Command));
     }
 
     [SkippableFact]
@@ -86,7 +99,10 @@ public sealed class GitHistoryTestRunsTests
         at.Host.Hold = true;
         at.Start(Command);
         await at.Host.Begun.Task.WaitAsync(TestTimeouts.Hang);
-        at.Runs.Wants(at.Repo.Path, "feature", [at.Trees[0], at.Trees[2]]);
+        at.Runs.Wants(at.Repo.Path, "feature", new("base", 3), [at.Trees[0], at.Trees[2]]);
+        // A look at another base, and one at the version before that took longer.
+        at.Runs.Wants(at.Repo.Path, "feature", new("another", 4), []);
+        at.Runs.Wants(at.Repo.Path, "feature", new("base", 2), []);
         at.Host.Hold = false;
         at.Host.EndAll();
         await at.Runs.LoopForTest(at.Repo.Path, "feature").WaitAsync(TestTimeouts.Hang);
@@ -110,20 +126,20 @@ public sealed class GitHistoryTestRunsTests
     {
         using var at = new Place();
         await at.Run(Command);
-        at.Runs.Tidy();
+        await at.Runs.Tidy();
         Assert.Single(Directory.GetDirectories(at.Root));
         at.Time.Advance(HistoryTestRuns.KeepFolder);
-        at.Runs.Tidy();
+        await at.Runs.Tidy();
         Assert.Empty(Directory.GetDirectories(at.Root));
 
         at.Host.Hold = true;
         at.Start(Command, again: true);
         await at.Host.Begun.Task.WaitAsync(TestTimeouts.Hang);
-        at.Runs.Tidy(at.Repo.Path, "feature");
+        await at.Runs.Tidy(at.Repo.Path, "feature");
         Assert.Single(Directory.GetDirectories(at.Root));
         await at.Runs.StopAsync(at.Repo.Path, "feature");
         await at.Runs.LoopForTest(at.Repo.Path, "feature").WaitAsync(TestTimeouts.Hang);
-        at.Runs.Tidy(at.Repo.Path, "feature");
+        await at.Runs.Tidy(at.Repo.Path, "feature");
         Assert.Empty(Directory.GetDirectories(at.Root));
     }
 
@@ -159,7 +175,7 @@ public sealed class GitHistoryTestRunsTests
         /// <summary>The daemon's own folder in there, with one for each run.</summary>
         public string Root => Directory.GetDirectories(Beside).Single();
 
-        public bool Start(HistoryTestCommand command, bool again = false) => Runs.Start(Repo.Path, "feature", command, again, async (folder, ct) =>
+        public bool Start(HistoryTestCommand command, bool again = false) => Runs.Start(Repo.Path, "feature", new("base", 2), command, again, async (folder, ct) =>
         {
             var h = Repo.Git("rev-list", "--reverse", "main..feature").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
             var plan = HistoryPlan.Unedited(h) with { Steps = [[h[1]], [h[0]], [h[2]]] };
@@ -188,10 +204,12 @@ public sealed class GitHistoryTestRunsTests
         public List<string> Started { get; } = [];
         public Func<string, int> Answers { get; set; } = _ => 0;
         public bool Hold { get; set; }
+        public string? Refuses { get; set; }
         public TaskCompletionSource Begun { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task<string> StartAsync(string command, string folder, string title, CancellationToken ct)
         {
+            if (Refuses is not null) throw new InvalidOperationException(Refuses);
             var end = new TaskCompletionSource<(int?, string?)>(TaskCreationOptions.RunContinuationsAsynchronously);
             var id = "p" + Started.Count;
             lock (_running) _running[id] = end;

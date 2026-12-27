@@ -31,6 +31,7 @@ internal sealed class GitHistoryTestFolder : GitServiceBase
 
     /// <summary>Where the files are: the working folder of a test.</summary>
     public string Files => Path.Combine(_root, "files");
+    private string NoHooks => Path.Combine(_root, "no-hooks").Replace('\\', '/');
     private string Objects => Path.Combine(_root, "objects");
 
     /// <summary>
@@ -40,6 +41,7 @@ internal sealed class GitHistoryTestFolder : GitServiceBase
     public async Task<IReadOnlyList<HistoryTestCommit>?> PrepareAsync(string cwd, HistoryResult result, CancellationToken ct)
     {
         if (await Line(cwd, ct, "rev-parse", "--show-object-format").ConfigureAwait(false) is not { } format
+            || await Line(cwd, ct, "rev-parse", "--path-format=absolute", "--git-path", "objects").ConfigureAwait(false) is not { } theirs
             || await Line(cwd, ct, "rev-parse", "--path-format=absolute", "--git-path", "shallow").ConfigureAwait(false) is not { } shallow)
             return null;
         // From the run before only the files stay: its git can be in any state a test left it in.
@@ -68,22 +70,42 @@ internal sealed class GitHistoryTestFolder : GitServiceBase
         if (!await Did(Files, ct, "init", "-q", "--template=", "--object-format=" + format).ConfigureAwait(false)) return null;
         var git = Path.Combine(Files, ".git");
         Directory.CreateDirectory(Path.Combine(git, "objects", "info"));
-        await File.WriteAllTextAsync(Path.Combine(git, "objects", "info", "alternates"), Objects.Replace('\\', '/') + "\n", ct).ConfigureAwait(false);
+        // The user's own too, which the first one names already: git-lfs finds the files of a repository beside the objects named here.
+        await File.WriteAllTextAsync(Path.Combine(git, "objects", "info", "alternates"), $"{Objects}\n{theirs}\n".Replace('\\', '/'), ct).ConfigureAwait(false);
         if (File.Exists(shallow)) File.Copy(shallow, Path.Combine(git, "shallow"));
         foreach (var name in KeptSettings)
             if (await Line(cwd, ct, "config", "--get", name).ConfigureAwait(false) is { } value
                 && !await Did(Files, ct, "config", name, value).ConfigureAwait(false)) return null;
+        // What turns the stored form of a file into the one on disk. Without it a test would judge other files than the user has.
+        var filters = await RunGitAsync(["config", "-z", "--get-regexp", @"^filter\."], cwd, ct).ConfigureAwait(false);
+        foreach (var filter in filters.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries).Select(f => f.Split('\n', 2)).Where(f => f.Length == 2))
+            if (!await Did(Files, ct, "config", filter[0], filter[1]).ConfigureAwait(false)) return null;
+        // A file that LFS does not have here stays the short text that stands for it.
+        if (!await Did(Files, ct, "config", "lfs.skipdownloaderrors", "true").ConfigureAwait(false)) return null;
+        if (OperatingSystem.IsWindows() && !await Did(Files, ct, "config", "core.longpaths", "true").ConfigureAwait(false)) return null;
         // The user's own hooks for all repositories are not for this one either.
-        return await Did(Files, ct, "config", "core.hooksPath", Path.Combine(_root, "no-hooks").Replace('\\', '/')).ConfigureAwait(false) ? commits : null;
+        return await Did(Files, ct, "config", "core.hooksPath", NoHooks).ConfigureAwait(false) ? commits : null;
     }
 
-    /// <summary>Puts the files of <paramref name="commit"/> there, whatever the test before it left. Ignored files stay.</summary>
-    public async Task<bool> CheckOutAsync(HistoryTestCommit commit, CancellationToken ct) =>
-        await Did(Files, ct, "checkout", "-q", "--force", "--detach", commit.Hash).ConfigureAwait(false)
-        // Twice: also repositories that a test made in there.
-        && await Did(Files, ct, "clean", "-q", "-ffd").ConfigureAwait(false);
+    /// <summary>
+    /// Puts the files of <paramref name="commit"/> there, whatever the test before it left. Ignored files stay. Null when they are there,
+    /// else what git said.
+    /// </summary>
+    public async Task<string?> CheckOutAsync(HistoryTestCommit commit, CancellationToken ct)
+    {
+        // Installing packages can switch on hooks here, and those are the project's.
+        var noHooks = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["GIT_CONFIG_COUNT"] = "1", ["GIT_CONFIG_KEY_0"] = "core.hooksPath", ["GIT_CONFIG_VALUE_0"] = NoHooks,
+        };
+        // Clean with two f: also repositories that a test made in there.
+        foreach (var args in new string[][] { ["checkout", "-q", "--force", "--detach", commit.Hash], ["clean", "-q", "-ffd"] })
+            if (await RunGitAsync(args, Files, noHooks, ct).ConfigureAwait(false) is { ExitCode: not 0 } failed)
+                return failed.Stderr.Trim() is { Length: > 0 } said ? said : $"git {args[0]} ended with {failed.ExitCode}";
+        return null;
+    }
 
-    /// <summary>Removes a folder with what git writes read-only, which Windows does not delete.</summary>
+    /// <summary>Removes a folder with what is read-only in it: git's files on Windows, elsewhere folders such as Go's packages.</summary>
     public static void Delete(string folder)
     {
         if (!Directory.Exists(folder)) return;
@@ -91,6 +113,8 @@ internal sealed class GitHistoryTestFolder : GitServiceBase
         var own = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
         if (OperatingSystem.IsWindows())
             foreach (var file in Directory.EnumerateFiles(folder, "*", own)) File.SetAttributes(file, FileAttributes.Normal);
+        else
+            foreach (var inner in Directory.EnumerateDirectories(folder, "*", own)) File.SetUnixFileMode(inner, File.GetUnixFileMode(inner) | UnixFileMode.UserWrite);
         Directory.Delete(folder, recursive: true);
     }
 

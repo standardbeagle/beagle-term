@@ -1489,6 +1489,13 @@ public sealed class GitRpcHandlerTests
         Assert.Equal([(trees[0], "failed-verdict"), (trees[1], "passed")],
             done.GetProperty("results").EnumerateArray().Select(r => (r.GetProperty("tree").GetString()!, r.GetProperty("outcome").GetString()!)));
 
+        // Quotes reach the command, and one that is not there is no failed test.
+        const string quoted = "git grep -q -e \"no such words\" --or -e 1";
+        await InvokeAsync(handler, GitCapabilityMethods.HistoryTest, test with { Command = quoted });
+        Assert.Equal(["failed-verdict", "passed"], (await Until(quoted, "done")).GetProperty("results").EnumerateArray().Select(r => r.GetProperty("outcome").GetString()));
+        await InvokeAsync(handler, GitCapabilityMethods.HistoryTest, test with { Command = "no-such-program-here" });
+        Assert.All((await Until("no-such-program-here", "done")).GetProperty("results").EnumerateArray(), r => Assert.Equal("infra-failed", r.GetProperty("outcome").GetString()));
+
         // On another version of the draft than the one on screen, nothing runs.
         await InvokeAsync(handler, GitCapabilityMethods.HistoryTest, test with { Version = 7, Command = "git --version" });
         Assert.Equal("changed", (await Until("git --version", "done")).GetProperty("run").GetProperty("problem").GetString());
@@ -1502,6 +1509,12 @@ public sealed class GitRpcHandlerTests
         Assert.Equal("stopped", stopped.GetProperty("run").GetProperty("problem").GetString());
         Assert.Empty(stopped.GetProperty("results").EnumerateArray());
         Assert.DoesNotContain(server.ProcessHandlerForTests.LiveProcesses(), p => p.Id == process);
+
+        // Applied, the draft is over, and the run with it.
+        Assert.False((await InvokeAsync(handler, GitCapabilityMethods.HistoryApply, new GitHistoryApplyRequest(repo.Path, test.Head, test.OntoHash, test.Version, "main")))
+            .TryGetProperty("refusal", out var refusal), refusal.ToString());
+        Assert.False((await InvokeAsync(handler, GitCapabilityMethods.HistoryTestResults, new GitHistoryTestResultsRequest(repo.Path, longOne, trees, Branch: "feature")))
+            .TryGetProperty("run", out _));
     }
 
     [SkippableFact]

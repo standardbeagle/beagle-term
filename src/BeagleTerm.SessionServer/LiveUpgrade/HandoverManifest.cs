@@ -139,6 +139,8 @@ internal sealed record HandedProcess
     public bool AddonTagsReserved { get; init; }
     /// <summary>The same of a service's tags, which a donor from before services let any client set.</summary>
     public bool ServiceTagsReserved { get; init; }
+    /// <summary>The same of the tag of a test of a rebase draft's commit.</summary>
+    public bool HistoryTestTagsReserved { get; init; }
     public string? ReportTo { get; init; }
     public string? ReportToCommand { get; init; }
     public string? ProvenParent { get; init; }

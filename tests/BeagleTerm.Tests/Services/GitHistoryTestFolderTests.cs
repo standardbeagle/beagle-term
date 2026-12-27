@@ -22,7 +22,7 @@ public sealed class GitHistoryTestFolderTests
         string[][] expected = [["c.txt"], ["a.txt", "c.txt"], ["a.txt", "b.txt", "c.txt"]];
         foreach (var (commit, files) in commits.Zip(expected))
         {
-            Assert.True(await folder.CheckOutAsync(commit, default));
+            Assert.Null(await folder.CheckOutAsync(commit, default));
             Assert.Equal([".gitignore", .. files, "shared.txt"], Names(folder.Files));
             Assert.Equal(commit.Tree, repo.GitIn(folder.Files, "rev-parse", "HEAD^{tree}"));
             Assert.Equal("", repo.GitIn(folder.Files, "status", "--porcelain"));
@@ -36,7 +36,7 @@ public sealed class GitHistoryTestFolderTests
     {
         using var repo = Feature();
         var (folder, commits) = await Prepare(repo, [1, 0, 2]);
-        Assert.True(await folder.CheckOutAsync(commits[0], default));
+        Assert.Null(await folder.CheckOutAsync(commits[0], default));
         File.WriteAllText(Path.Combine(folder.Files, "shared.txt"), "changed by the test\n");
         Directory.CreateDirectory(Path.Combine(folder.Files, "out"));
         File.WriteAllText(Path.Combine(folder.Files, "out", "cache"), "kept");
@@ -47,7 +47,7 @@ public sealed class GitHistoryTestFolderTests
         // Without the objects in a place of their own this removes the commits that come next.
         repo.GitIn(folder.Files, "gc", "-q", "--prune=now");
 
-        Assert.True(await folder.CheckOutAsync(commits[1], default));
+        Assert.Null(await folder.CheckOutAsync(commits[1], default));
 
         Assert.Equal([".gitignore", "a.txt", "b.txt", "shared.txt"], Names(folder.Files));
         Assert.Equal("shared\n", File.ReadAllText(Path.Combine(folder.Files, "shared.txt")));
@@ -62,9 +62,42 @@ public sealed class GitHistoryTestFolderTests
         repo.Git("config", "core.autocrlf", "true");
         var (folder, commits) = await Prepare(repo, [1, 0, 2]);
 
-        Assert.True(await folder.CheckOutAsync(commits[0], default));
+        Assert.Null(await folder.CheckOutAsync(commits[0], default));
 
         Assert.Equal("b\r\n", File.ReadAllText(Path.Combine(folder.Files, "b.txt")));
+    }
+
+    [SkippableFact]
+    public async Task AFilterOfTheRepository_Works_AndAHookThatATestSwitchedOnDoesNot()
+    {
+        using var repo = Feature();
+        repo.Git("config", "filter.shout.smudge", "tr a-z A-Z");
+        repo.Commit("Shout", (".gitattributes", "b.txt filter=shout\n"));
+        var (folder, commits) = await Prepare(repo, [3, 1, 0, 2]);
+        Assert.Null(await folder.CheckOutAsync(commits[0], default));
+        var hooks = Directory.CreateDirectory(Path.Combine(folder.Files, "out", "hooks")).FullName;
+        File.WriteAllText(Path.Combine(hooks, "post-checkout"), "#!/bin/sh\nexit 1\n");
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(Path.Combine(hooks, "post-checkout"), (UnixFileMode)0b111_101_101);
+        repo.GitIn(folder.Files, "config", "core.hooksPath", hooks);
+
+        Assert.Null(await folder.CheckOutAsync(commits[1], default));
+
+        Assert.Equal("B\n", File.ReadAllText(Path.Combine(folder.Files, "b.txt")));
+    }
+
+    [SkippableFact]
+    public async Task AFolderNobodyMayWriteIn_IsRemovedToo()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Windows has no such folders");
+        using var repo = Feature();
+        var (folder, _) = await Prepare(repo, [1, 0, 2]);
+        var packages = Directory.CreateDirectory(Path.Combine(folder.Files, "packages", "inner")).FullName;
+        File.WriteAllText(Path.Combine(packages, "file"), "");
+        if (!OperatingSystem.IsWindows()) foreach (var path in new[] { packages, Path.GetDirectoryName(packages)! }) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+
+        GitHistoryTestFolder.Delete(repo.Beside("run"));
+
+        Assert.False(Directory.Exists(repo.Beside("run")));
     }
 
     private static ScratchRepo Feature()

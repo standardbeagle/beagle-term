@@ -12,15 +12,26 @@ internal sealed class DaemonHistoryTestHost(
 {
     internal static readonly Addons.SupervisedKind Kind = new("history-test", ProcessRpcHandler.HistoryTestTagPrefix, "test", "Test", "", _ => "", "", 1);
 
+    private const string CommandVariable = "BEAGLE_TEST_COMMAND";
+    /// <summary>What cmd.exe says of a command that is not there.</summary>
+    private const int WindowsNotFound = 9009;
+    /// <summary>
+    /// The command by way of a variable: cmd.exe does not read the <c>\"</c> that a quote becomes in an argument. And its exit code by hand,
+    /// because <c>cmd /c</c> says 1, as a failed test does, for a command that is not there. <c>%^errorlevel%</c> is read by
+    /// <c>call</c>, after the command.
+    /// </summary>
+    private const string WindowsLine = $"%{CommandVariable}%&&exit 0||call exit %^errorlevel%";
+
     public Task<string> StartAsync(string command, string folder, string title, CancellationToken ct) => withSelfClient(async call =>
     {
         ct.ThrowIfCancellationRequested();
         var connected = await call("sm.connect", new { connectionKind = "local", sessionKey = "history-tests" }).ConfigureAwait(false);
-        var (program, args) = StatusCommandRunner.ShellArgv(command);
+        var (program, args) = OperatingSystem.IsWindows() ? StatusCommandRunner.ShellArgv(WindowsLine) : StatusCommandRunner.ShellArgv(command);
+        object env = OperatingSystem.IsWindows() ? new Dictionary<string, string> { [CommandVariable] = Environment.ExpandEnvironmentVariables(command) } : new { };
         var spawned = await call("process.spawn", new
         {
             sessionManagerId = connected.GetProperty("sessionManagerId").GetString(),
-            command = program, args, cwd = folder, title, cols = 120, rows = 40, jobControl = false,
+            command = program, args, env, cwd = folder, title, cols = 120, rows = 40, jobControl = false,
             // Its folder is gone after a restart of the daemon, so it is never run again by itself.
             launch = "operation", once = true,
             tags = new[] { Kind.TagPrefix + Guid.NewGuid().ToString("N") },
@@ -31,7 +42,7 @@ internal sealed class DaemonHistoryTestHost(
     public async Task<(int? ExitCode, string? Tail)> WaitForExitAsync(string processId, CancellationToken ct)
     {
         var exit = await terminals.WaitForExitAsync(processId, ct).ConfigureAwait(false);
-        return (exit.ExitCode, exit.Tail);
+        return (exit.ExitCode == WindowsNotFound && OperatingSystem.IsWindows() ? 127 : exit.ExitCode, exit.Tail);
     }
 
     public Task<bool> StopAsync(string processId) => terminals.StopAsync(processId);

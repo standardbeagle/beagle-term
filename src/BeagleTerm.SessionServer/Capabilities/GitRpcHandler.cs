@@ -1122,9 +1122,10 @@ internal sealed class GitRpcHandler : CapabilityHandler
             if (result is { Branch: { } branch, Head: { } head, Draft.At: 0 })
                 result = result with { RemoteCopy = await _push.CopyAsync(p.Cwd, branch, head, ct).ConfigureAwait(false) };
         }
-        Tests?.Tidy();
+        _ = Tests?.Tidy();
         // Not for a proposal: a run is about the user's own draft.
-        if (p.Proposal is null && result.NewCommits is { } commits) Tests?.Wants(p.Cwd, result.Branch, commits.Select(c => c.Tree));
+        if (p.Proposal is null && result is { NewCommits: { } commits, OntoHash: { } ontoHash })
+            Tests?.Wants(p.Cwd, result.Branch, new(ontoHash, result.Draft?.Version ?? 0), commits.Select(c => c.Tree));
         return result with { CanApply = true, CanTest = Tests is not null, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct).ConfigureAwait(false) };
     }
 
@@ -1280,14 +1281,15 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 applied = applied with { AnswersNotSaved = true };
                 ServerLog.Log($"history drafts: answers could not be remembered ({ex.GetType().Name}: {ex.Message})");
             }
-            Tests?.Tidy(p.Cwd, applied.Branch);
             try { _drafts.Forget(p.Cwd, applied.Branch, p.Version); }
             catch (Exception ex) { ServerLog.Log($"history drafts: an applied draft could not be forgotten ({ex.GetType().Name}: {ex.Message})"); }
+            _ = Tests?.Tidy(p.Cwd, applied.Branch);
         }
         return applied;
     }
 
-    private const int MaxCommandLine = 4000;
+    /// <summary>As much as an environment variable of a terminal takes (<c>process.spawn</c>), which is how it reaches cmd.exe.</summary>
+    private const int MaxCommandLine = 512;
 
     private static void CommandLine(string? value, string name)
     {
@@ -1299,7 +1301,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     {
         if (Tests is null) throw new GitRequestValidationException("this host runs no tests");
         var command = new HistoryTests.HistoryTestCommand(p.Command.Trim(), p.First?.Trim());
-        var started = Tests.Start(p.Cwd, branch, command, p.Again, async (folder, ct) =>
+        var started = Tests.Start(p.Cwd, branch, new(p.OntoHash, p.Version), command, p.Again, async (folder, ct) =>
         {
             IReadOnlyList<HistoryTestCommit>? commits = null;
             var draft = HistoryDraft.None;
