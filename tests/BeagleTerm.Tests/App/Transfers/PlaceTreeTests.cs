@@ -153,14 +153,16 @@ public sealed class PlaceTreeTests : IDisposable
     }
 
     [SkippableTheory]
-    [InlineData("nul.txt")]
-    [InlineData("a:b")]
-    [InlineData("dot.")]
-    public async Task ANameWindowsCantHold_RefusesEverything(string name)
+    [InlineData("nul.txt", "bad-name")]
+    [InlineData("ab:c", "bad-name")]
+    [InlineData("proj/a:b", "bad-name")]
+    [InlineData("dot.", "bad-name")]
+    [InlineData("a:b", "bad-archive")] // "b" on drive A: leaves the folder
+    public async Task ANameWindowsCantHold_RefusesEverything(string name, string code)
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "Windows names");
         var reply = await PlaceAsync(await UploadAsync(Tar(FileEntry("good.txt", "good"), FileEntry(name, "bad"))));
-        Assert.Equal("bad-name", Code(reply));
+        Assert.Equal(code, Code(reply));
         Assert.Empty(There());
     }
 
