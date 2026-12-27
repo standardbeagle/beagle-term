@@ -473,4 +473,27 @@ public sealed class BacklogMainTests : IDisposable
         await Look(s, BacklogMain.FetchEvery);
         Assert.True(s.Store.Get(id)!.HoldsFiles);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // it did something after the user spoke, and its terminal ended before anybody saw that
+    public async Task What_the_user_said_of_an_open_agent_stands_at_its_end_only_if_nothing_was_done_since(bool wentOn)
+    {
+        var first = await NewRepos();
+        var facts = Finished();
+        var (s, id, folder) = await OneAtWork(first, () => facts);
+        await Look(s, TimeSpan.Zero);
+        await Look(s, BacklogService.IdleGrace);
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(id, BacklogLanding.Landed));
+        await Look(s, BacklogMain.FetchEvery);
+        Assert.False(s.Store.Get(id)!.HoldsFiles);
+        if (wentOn) await Save(folder, "src/one/a.cs", "more");
+        s.OnExited("p-" + id, 0);
+        using var hang = TestTimeouts.HangToken();
+        // Held until its folder was looked at; that is where it is cleaned up.
+        while (s.Store.Get(id)!.WorktreeState == "active") await Task.Delay(10, hang.Token);
+        Assert.Equal((BacklogStates.Finished, wentOn ? BacklogLanding.Waiting : BacklogLanding.Landed), (s.Store.Get(id)!.State, s.Store.Get(id)!.Landing));
+        await Look(s, BacklogMain.FetchEvery);
+        Assert.Equal(wentOn, s.Store.Get(id)!.HoldsFiles);
+    }
 }

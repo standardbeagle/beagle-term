@@ -52,7 +52,12 @@ internal sealed partial class BacklogService
         ? items.Where(i => i.State == BacklogStates.Queued).Select(i => i with { State = BacklogStates.Entered })
         : items.Where(i => i.State is BacklogStates.Entered or BacklogStates.Ready && i.HeldAt is null).Select(i => i with { State = BacklogStates.Queued });
 
-    private string? LandingAtEnd(BacklogItem item) => item.LandingSaid || !PlansFirst || item.Plan is not { } plan ? item.Landing
+    /// <summary>
+    /// What the user said of it holds only for what they saw: its agent may have gone on and its terminal ended before anybody looked. So it
+    /// holds its files until its folder was looked at once more (<see cref="LookAtWorkAsync"/>).
+    /// </summary>
+    private string? LandingAtEnd(BacklogItem item) => !PlansFirst || item.Plan is not { } plan ? item.Landing
+        : item.LandingSaid is not null ? item.IsActive && Main is not null && item.Worktree is not null ? BacklogLanding.Waiting : item.Landing
         : plan.CheckedCommit == BacklogMain.NoGit ? BacklogLanding.Landed : BacklogLanding.Waiting;
 
     private PlannedItem AsPlanned(BacklogItem i) => new(i.Id, RepositoryOf(i), i.Plan, i.HoldsFiles, i.ChangedPaths ?? [],
@@ -400,9 +405,11 @@ internal sealed partial class BacklogService
         var updated = Touch(id, i => i.Landing == BacklogLanding.Waiting ? i with { Landing = landing }
             // What it did until now is what the user speaks of: the next look at its folder takes that as it finds it.
             : PlansFirst && !_displaced && i.State == BacklogStates.Running && MayBeFreed(_slots.GetValueOrDefault(i.Id))
-                ? i with { Landing = landing, LandingSaid = true, Tip = null, BranchTips = null } : i);
+                ? i with { Landing = landing, LandingSaid = landing, Tip = null, BranchTips = null } : i);
         if (updated is null) return Outcome.NotFound;
         Settle();
+        // Soon, so that what it does from now on is told from what it had done.
+        if (updated.LandingSaid is not null) LookSoon();
         return updated.Landing == landing ? Outcome.Done : Outcome.NotQueued;
     }
 
@@ -541,8 +548,15 @@ internal sealed partial class BacklogService
         {
             if (i.Worktree?.Path != wt.Path || !(i.HoldsFiles || i.IsActive)) return i;
             var same = i.Tip == work.Tip && SameTips(i.BranchTips);
+            // Git did not say which files: no sign that a freed agent did anything.
+            var unread = work.Paths.Contains(BacklogMain.Everything[0]);
+            if (i.IsFreed && same && unread) return i;
+            var more = !same || unread || work.Paths.Except(i.ChangedPaths ?? []).Any();
+            // Its terminal has ended since the user spoke. Their word stands if nothing was done after it.
+            if (i is { IsActive: false, Landing: BacklogLanding.Waiting, LandingSaid: { } said })
+                i = i.Tip is not null && !more ? i with { Landing = said } : i with { LandingSaid = null };
             // Somebody changed something after its files were freed. Without a tip nobody has looked since the user freed them.
-            if (i.IsFreed && i.Tip is not null && (!same || work.Paths.Except(i.ChangedPaths ?? []).Any() || work.Uncommitted && !i.LandingSaid)) i = HoldAgain(i);
+            if (i.IsFreed && i.Tip is not null && (more || work.Uncommitted && i.LandingSaid is null)) i = HoldAgain(i);
             var worked = i.Worked || work.Paths.Count > 0;
             return same && worked == i.Worked && work.Paths.SequenceEqual(i.ChangedPaths ?? []) ? i
                 : i with { Tip = work.Tip, ChangedPaths = work.Paths, BranchTips = tips, Worked = worked };
