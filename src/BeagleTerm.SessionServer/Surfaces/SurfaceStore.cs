@@ -1207,6 +1207,8 @@ internal sealed partial class SurfaceStore
             foreach (var r in handed.Records)
             {
                 if (r is null || r.OwnerProcessId != handed.OwnerProcessId) continue;
+                // Whoever waited for the answer was connected to the donor, so here nobody could take it.
+                if (UserConsent.IsConsent(r)) continue;
                 var record = r with { Seq = NextSeq() };
                 // An older donor does not say so, but what was submitted is on its post.
                 if (record is { Review.State: SurfaceReview.Submitted, Chosen: { Filed: false } given }) record = record with { Chosen = given with { Filed = true } };

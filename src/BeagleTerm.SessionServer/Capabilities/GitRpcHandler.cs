@@ -133,7 +133,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         GitCapabilityMethods.WorktreeAdd, GitCapabilityMethods.WorktreeRemove,
         GitCapabilityMethods.BranchCreate, GitCapabilityMethods.BranchDelete, GitCapabilityMethods.Dag,
         GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryTry, GitCapabilityMethods.HistoryEdit, GitCapabilityMethods.HistoryGoTo,
-        GitCapabilityMethods.HistoryPropose, GitCapabilityMethods.HistorySettle,
+        GitCapabilityMethods.HistoryPropose, GitCapabilityMethods.HistorySettle, GitCapabilityMethods.HistoryRequestApply,
         GitCapabilityMethods.HistoryApply, GitCapabilityMethods.HistoryGoBack,
         GitCapabilityMethods.HistoryRestorePoints, GitCapabilityMethods.HistoryForget
     ];
@@ -167,13 +167,19 @@ internal sealed class GitRpcHandler : CapabilityHandler
                     return;
                 }
             }
-            // Who proposes is what the token proves, never what the request says.
-            var by = request.Method == GitCapabilityMethods.HistoryPropose && CallerIdentity.Of(client, request).ProcessId is { } process
-                ? OneLine(client.Callers?.NameOf?.Invoke(process) ?? AgentChatCallers.Of(process)?.Name, 80) : null;
-            var result = await Dispatch(request.Method, request.Params, by, ct).ConfigureAwait(false);
-            await client.WriteResponseAsync(request.Id, result, ct).ConfigureAwait(false);
-            if (request.Method == GitCapabilityMethods.HistoryPropose)
+            // Who proposes or asks is what the token proves, never what the request says.
+            var asker = request.Method is GitCapabilityMethods.HistoryPropose or GitCapabilityMethods.HistoryRequestApply
+                && CallerIdentity.Of(client, request).ProcessId is { } process
+                ? new Asker(OneLine(client.Callers?.NameOf?.Invoke(process) ?? AgentChatCallers.Of(process)?.Name, 80),
+                    client.Callers?.Consent is { } consent
+                        ? (title, detail) => consent.AskOnceAsync(client.Id, process, "rewrite a branch from", title, detail, ct, TimeToRead)
+                        : null)
+                : null;
+            var result = await Dispatch(request.Method, request.Params, asker, ct).ConfigureAwait(false);
+            // First, because the caller may have gone and the windows still have to know.
+            if (request.Method is GitCapabilityMethods.HistoryPropose or GitCapabilityMethods.HistoryRequestApply)
                 client.Callers?.TellWindows(JsonRpcProtocol.SerializeNotification(GitCapabilityMethods.HistoryProposed, new { }));
+            await client.WriteResponseAsync(request.Id, result, ct).ConfigureAwait(false);
         }
         catch (GitRequestValidationException ex)
         {
@@ -187,7 +193,13 @@ internal sealed class GitRpcHandler : CapabilityHandler
         }
     }
 
-    private async Task<object?> Dispatch(string method, JsonElement? parameters, string? by, CancellationToken ct)
+    /// <summary>The terminal a request comes from: its name, and how to put a question to the user there.</summary>
+    private sealed record Asker(string? Name, Func<string, string, Task<UserConsent.Outcome>>? Ask);
+
+    /// <summary>The question holds whole messages and files, which takes longer to read than a yes or no.</summary>
+    private static readonly TimeSpan TimeToRead = TimeSpan.FromMinutes(5);
+
+    private async Task<object?> Dispatch(string method, JsonElement? parameters, Asker? asker, CancellationToken ct)
     {
         if (method == GitCapabilityMethods.Version)
         {
@@ -235,8 +247,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.RebaseState => await RebaseState(parameters, ct),
             var m when m == GitCapabilityMethods.HistoryPreview => await HistoryPreview(parameters, ct),
             var m when m == GitCapabilityMethods.HistoryTry => await HistoryTry(P<GitHistoryTryRequest>(parameters), ct).ConfigureAwait(false),
-            var m when m == GitCapabilityMethods.HistoryPropose => await HistoryPropose(P<GitHistoryProposeRequest>(parameters), by, ct).ConfigureAwait(false),
+            var m when m == GitCapabilityMethods.HistoryPropose => await HistoryPropose(P<GitHistoryProposeRequest>(parameters), asker?.Name, ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistorySettle => HistorySettle(P<GitHistorySettleRequest>(parameters)),
+            var m when m == GitCapabilityMethods.HistoryRequestApply => await HistoryRequestApply(P<GitHistoryRequestApplyRequest>(parameters), asker, ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryEdit => HistoryEdit(P<GitHistoryEditRequest>(parameters)),
             var m when m == GitCapabilityMethods.HistoryGoTo => HistoryGoTo(P<GitHistoryGoToRequest>(parameters)),
             var m when m == GitCapabilityMethods.HistoryApply => await HistoryApply(P<GitHistoryApplyRequest>(parameters), ct).ConfigureAwait(false),
@@ -415,6 +428,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.HistoryTry => P<GitHistoryTryRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryPropose => P<GitHistoryProposeRequest>(parameters),
             var m when m == GitCapabilityMethods.HistorySettle => P<GitHistorySettleRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryRequestApply => P<GitHistoryRequestApplyRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryEdit => P<GitHistoryEditRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryGoTo => P<GitHistoryGoToRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryApply => P<GitHistoryApplyRequest>(parameters),
@@ -822,6 +836,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 }
                 break;
             case GitHistorySettleRequest p: Required(p.Cwd, "cwd"); Required(p.Proposal, "proposal"); break;
+            case GitHistoryRequestApplyRequest p: Required(p.Cwd, "cwd"); Required(p.Proposal, "proposal"); break;
             case GitCwdRequest p: Required(p.Cwd, "cwd"); break;
         }
     }
@@ -1078,6 +1093,56 @@ internal sealed class GitRpcHandler : CapabilityHandler
     }
 
     private object HistorySettle(GitHistorySettleRequest p) => DraftReply(_drafts.Settle(p.Cwd, p.Proposal, p.Take));
+
+    /// <summary>
+    /// Asks about exactly one result and applies exactly that one: for another head, base or branch than the one in the
+    /// question, or once the user has settled the proposal in the view, there is no Apply.
+    /// </summary>
+    private async Task<object> HistoryRequestApply(GitHistoryRequestApplyRequest p, Asker? asker, CancellationToken ct)
+    {
+        if (asker?.Ask is not { } ask)
+            throw new GitRequestValidationException("the user is asked on the terminal this comes from: call it from an agent in a BeagleTerm terminal");
+        if (!_apply.WorksHere) return No(HistoryApplyRefusal.NotOnThisHostYet);
+        if (_drafts.ProposalById(p.Cwd, p.Proposal) is not { } proposal) return No(HistoryRequestRefusal.ProposalGone);
+        // An unknown version is refused, and so is another branch that is on the same commit.
+        HistoryDraft Plan(string? branch) => Once(proposal.Plan) is var plan && branch == proposal.Branch ? plan : plan with { Version = -1 };
+
+        HistoryResult? result = null;
+        var preview = await _history.PreviewAsync(p.Cwd, proposal.Summary.Onto, Plan, (_, now) =>
+        {
+            result = now;
+            return Task.CompletedTask;
+        }, ct).ConfigureAwait(false);
+        if (preview.Refusal is not null) return No(preview.Refusal);
+        if (preview.Branch != proposal.Branch || preview.Head != proposal.Head) return No(HistoryApplyRefusal.BranchMoved);
+        if (preview.OntoHash != proposal.OntoHash) return No(HistoryApplyRefusal.BaseMoved);
+        if (preview.Rows.Any(r => r.Outcome == HistoryRowOutcome.Conflict)) return No(HistoryApplyRefusal.OpenQuestion);
+        if (result is null || preview.Rows.All(r => r.Outcome == HistoryRowOutcome.Same)) return No(HistoryApplyRefusal.NothingToApply);
+        if (HistoryApplyQuestion.For(proposal, preview, result, asker.Name, _drafts.Get(p.Cwd, preview.Branch).Plan is not null) is not { } question)
+            return No(HistoryRequestRefusal.TooLongToAsk);
+
+        var answer = await ask(question.Title, question.Detail).ConfigureAwait(false);
+        if (answer != UserConsent.Outcome.Allowed)
+            return No(answer switch
+            {
+                UserConsent.Outcome.Declined => HistoryRequestRefusal.Declined,
+                UserConsent.Outcome.NotAsked => HistoryRequestRefusal.CouldNotAsk,
+                _ => HistoryRequestRefusal.NoAnswer,
+            });
+        if (_drafts.ProposalById(p.Cwd, p.Proposal) is null) return No(HistoryRequestRefusal.ProposalGone);
+
+        // The user has said yes: an agent that leaves now does not take that back.
+        var applied = await _apply.ApplyAsync(p.Cwd, proposal.Summary.Onto, new HistorySeen(proposal.Head, proposal.OntoHash, 0), Plan,
+            CancellationToken.None, result: result.Name).ConfigureAwait(false);
+        if (applied.Refusal is null)
+        {
+            try { _drafts.Settle(p.Cwd, p.Proposal, take: false); }
+            catch (Exception ex) { ServerLog.Log($"history drafts: an applied proposal could not be forgotten ({ex.GetType().Name}: {ex.Message})"); }
+        }
+        return applied;
+
+        static HistoryApplied No(string reason) => new() { Refusal = reason };
+    }
 
     /// <summary>
     /// The user's draft lives through changes of the branch: it keeps a commit it does not know, and a message that

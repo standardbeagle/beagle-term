@@ -3258,7 +3258,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// ignored (<see cref="PtyTermination"/>) — off the caller's thread.
     /// </summary>
     /// <param name="closed">Someone closed it; false when it only ends because its parent is gone.</param>
-    public Task<PtyTermination.Outcome> TerminateAsync(bool closed = true)
+    public Task<PtyTermination.Outcome> TerminateAsync(bool closed = true, TimeSpan? grace = null)
     {
         if (closed) Interlocked.Increment(ref _closes);
         EndHeldReadIfClosed();
@@ -3269,7 +3269,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // suspended terminal into the full grace and a hard kill. Continued, it hands the job the
         // terminal and then dies of the hangup, which reaches the job as well.
         if (UnderJobParent && StoppedProbe(_connection.Pid)) ResumeSignal(_connection.Pid);
-        return Task.Run(() => PtyTermination.Terminate(_connection, KillGrace, KillHardWait));
+        // It blocks for the whole grace. Many services with a long one, all asked at once, would hold up the pool.
+        return Task.Factory.StartNew(() => PtyTermination.Terminate(_connection, grace ?? KillGrace, KillHardWait), CancellationToken.None,
+            grace is null ? TaskCreationOptions.DenyChildAttach : TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
     // ── Suspension (Ctrl+Z under a job-control parent; see JobControlParent) ─────────────────

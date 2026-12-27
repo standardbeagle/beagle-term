@@ -10,12 +10,17 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
 // Client is a JSON-RPC 2.0 client over Unix domain socket.
 type Client struct {
+	// connMu guards closer against Abandon, which another goroutine calls while Call dials again.
+	connMu    sync.Mutex
+	abandoned bool
+
 	closer io.Closer
 	reader *bufio.Reader
 	writer *bufio.Writer
@@ -84,10 +89,10 @@ const ProcessTokenEnv = "BEAGLE_PROCESS_TOKEN"
 // does not back, so an old bctl that sends none acts as no terminal.
 var callerTokenMethods = []string{"msg.", "surface.", "process.", "pane.", "operation.", "window.", "events.", "fleet.", "http.request", "check."}
 
-// git.history.propose says which terminal a proposed rebase comes from; notice.* proves its poster the same way (notice_cli.go); browser.watch passes its caller to the window
+// git.history.propose and .requestapply say which terminal a proposed rebase comes from, where the user is asked; notice.* proves its poster the same way (notice_cli.go); browser.watch passes its caller to the window
 // as window.call does (browser_watch.go).
 func init() {
-	callerTokenMethods = append(callerTokenMethods, "notice.", "browser.", "git.history.propose")
+	callerTokenMethods = append(callerTokenMethods, "notice.", "browser.", "git.history.propose", "git.history.requestapply")
 }
 
 func wantsCallerToken(method string) bool {
@@ -137,6 +142,29 @@ func (c *Client) Close() error {
 	return c.closer.Close()
 }
 
+var errAbandoned = errors.New("the call was given up")
+
+// Abandon ends a Call that runs on another goroutine: its connection closes, and it does not ask again on a new one.
+func (c *Client) Abandon() {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	c.abandoned = true
+	_ = c.closer.Close()
+}
+
+// moveTo takes over the connection of next, unless the call was abandoned meanwhile.
+func (c *Client) moveTo(next *Client) bool {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	if c.abandoned {
+		_ = next.Close()
+		return false
+	}
+	_ = c.closer.Close()
+	c.closer, c.reader, c.writer, c.hint, c.token = next.closer, next.reader, next.writer, next.hint, next.token
+	return true
+}
+
 // upgradeWindow is how long Call keeps asking while the daemon is replaced by a newer one.
 const upgradeWindow = 30 * time.Second
 
@@ -169,8 +197,9 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 		if dialErr != nil {
 			continue // its socket is bound again in a moment
 		}
-		_ = c.closer.Close()
-		c.closer, c.reader, c.writer, c.hint, c.token = next.closer, next.reader, next.writer, next.hint, next.token
+		if !c.moveTo(next) {
+			return nil, errAbandoned
+		}
 		res, err = c.callOnce(method, asked)
 	}
 	return res, err

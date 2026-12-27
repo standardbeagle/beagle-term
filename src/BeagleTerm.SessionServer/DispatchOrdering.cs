@@ -510,7 +510,7 @@ internal static class DispatchOrdering
             G.CherryPick, G.CherryPickAbort, G.CherryPickContinue,
             G.ResolveFile, G.CheckoutConflict,
             G.WorktreeAdd, G.WorktreeRemove, G.BranchCreate, G.BranchDelete,
-            G.HistoryApply, G.HistoryGoBack, G.HistoryForget);
+            G.HistoryApply, G.HistoryRequestApply, G.HistoryGoBack, G.HistoryForget);
         Add(Unordered,
             G.Version, G.Status, G.Diff, G.Blame, G.StashList, G.StashShow, G.Reflog, G.TagList,
             G.CommitDetail, G.BisectStatus, G.Branches, G.Log, G.MergeState, G.RebaseState,
@@ -645,9 +645,10 @@ internal static class DispatchOrdering
 
     /// <summary>
     /// Waits that only look: when their connection ends, they end too. Never add a method that takes or changes something
-    /// (a message, a surface's answer): it would be lost between the two.
+    /// (a message, a surface's answer): it would be lost between the two. <see cref="G.HistoryRequestApply"/> waits for the
+    /// user, and a question nobody waits for must go; once it is allowed, the Apply no longer looks at the connection.
     /// </summary>
-    public static bool EndsWithItsConnection(string method) => method is "operation.wait" or "process.waitActivity";
+    public static bool EndsWithItsConnection(string method) => method is "operation.wait" or "process.waitActivity" or G.HistoryRequestApply;
 
     /// <summary>
     /// Requests a client may abandon with <c>$/cancelRequest</c> (<see cref="ClientRequestCancellations"/>):

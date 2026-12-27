@@ -9,19 +9,22 @@ namespace BeagleTerm.Statewalk;
 /// models/user-consent-race.kdl: the real <see cref="UserConsent"/> and the window's real <c>surface.action</c>.
 ///
 /// Bindings: the agent's request is <c>UserConsent.AskAsync</c>, as OwnershipGuard calls it; timeUp ends its minute, and it
-/// parks at <c>consent.timeUp</c>; endCounts, yesCounts and noCounts let it go on; allow, deny and allowLate are the window's
+/// parks at <c>consent.timeUp</c>; agentLeaves cancels its token, and it parks at <c>consent.gone</c>; the actions that count
+/// let it go on; allow, deny and allowLate are the window's
 /// buttons. Observed: what the asker was given, and the reply the window got.
 /// </summary>
 sealed class UserConsentDriver : IScenarioDriver
 {
     public const string Fixture = "an-agent-asks-the-user";
     private const string Asker = "asker";
-    private const string Point = "consent.timeUp";
+    private const string TimeUp = "consent.timeUp";
+    private const string Gone = "consent.gone";
     private const string Terminal = "held-terminal";
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(20);
 
     private readonly SeamControl _seams = new();
     private readonly OneTimer _minute = new();
+    private readonly CancellationTokenSource _connection = new();
     private readonly Peer _window = new(new ConcurrentDictionary<string, ServerClient>(StringComparer.Ordinal));
     private readonly SurfaceRpcHandler _surfaces = new(_ => null);
     private Task<UserConsent.Outcome> _asked = null!;
@@ -32,17 +35,21 @@ sealed class UserConsentDriver : IScenarioDriver
     {
         _window.Client.TryDeclareWindow();
         _surfaces.Consent.Time = _minute;
-        _seams.Arm(Asker, Point);
+        _seams.Arm(Asker, TimeUp, Gone);
     }
 
-    public void Dispose() => _seams.Dispose();
+    public void Dispose()
+    {
+        _seams.Dispose();
+        _connection.Dispose();
+    }
 
     public async Task<Reply?> StartAsync()
     {
         _asked = Task.Run(() =>
         {
             SeamControl.Actor = Asker;
-            return _surfaces.Consent.AskAsync("agent", _window.Client.Id, Terminal, "An agent", "end", "a shell", CancellationToken.None);
+            return _surfaces.Consent.AskAsync("agent", _window.Client.Id, Terminal, "An agent", "end", "a shell", _connection.Token);
         });
         if (!await Waits.UntilAsync(() => _minute.Armed)) return Reply.Fault("the question was never asked");
         _question = _surfaces.Store.List().Single(UserConsent.IsConsent).Id;
@@ -66,12 +73,19 @@ sealed class UserConsentDriver : IScenarioDriver
         {
             case "timeUp":
                 _minute.Fire();
-                return await _seams.UntilParkedAsync(Asker, Point) ? Reply.Done() : Reply.Fault("the end of the minute never came");
+                return await _seams.UntilParkedAsync(Asker, TimeUp) ? Reply.Done() : Reply.Fault("the end of the minute never came");
+            case "agentLeaves":
+                _ = Task.Run(_connection.Cancel);
+                return await _seams.UntilParkedAsync(Asker, Gone) ? Reply.Done() : Reply.Fault("the end of the connection never came");
             case "endCounts":
             case "yesCounts":
             case "noCounts":
+            case "goneCounts":
+            case "yesStillCounts":
+            case "noStillCounts":
                 if (!_seams.Go(Asker)) return Reply.Fault("the asker was not parked");
-                await _asked.WaitAsync(Bound);
+                try { await _asked.WaitAsync(Bound); }
+                catch (OperationCanceledException) when (_asked.IsCanceled) { }
                 return Reply.Done();
             case "allow":
             case "allowLate":
@@ -84,8 +98,9 @@ sealed class UserConsentDriver : IScenarioDriver
 
     public Task<Reply> ObserveAsync(string machine, string instance) => Task.FromResult(Reply.Ok(machine == "Answer"
         ? _answer ?? "None"
-        : _seams.ParkedAt(Asker) is not null ? "TimeUp"
+        : _seams.ParkedAt(Asker) is { } point ? point == Gone ? "Leaving" : "TimeUp"
         : !_asked.IsCompleted ? "Waiting"
+        : _asked.IsCanceled ? "Gone"
         : _asked.Result switch
         {
             UserConsent.Outcome.Allowed => "Allowed",
