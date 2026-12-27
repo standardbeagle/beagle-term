@@ -42,6 +42,9 @@ internal sealed class GitHistoryTestFolder : GitServiceBase
         if (await Line(cwd, ct, "rev-parse", "--show-object-format").ConfigureAwait(false) is not { } format
             || await Line(cwd, ct, "rev-parse", "--path-format=absolute", "--git-path", "shallow").ConfigureAwait(false) is not { } shallow)
             return null;
+        // From the run before only the files stay: its git can be in any state a test left it in.
+        Delete(Path.Combine(Files, ".git"));
+        Delete(Objects);
         Directory.CreateDirectory(Files);
         CopyFolder(result.Objects, Objects);
 
@@ -79,6 +82,17 @@ internal sealed class GitHistoryTestFolder : GitServiceBase
         await Did(Files, ct, "checkout", "-q", "--force", "--detach", commit.Hash).ConfigureAwait(false)
         // Twice: also repositories that a test made in there.
         && await Did(Files, ct, "clean", "-q", "-ffd").ConfigureAwait(false);
+
+    /// <summary>Removes a folder with what git writes read-only, which Windows does not delete.</summary>
+    public static void Delete(string folder)
+    {
+        if (!Directory.Exists(folder)) return;
+        // Not into links: what a test linked to is not ours.
+        var own = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
+        if (OperatingSystem.IsWindows())
+            foreach (var file in Directory.EnumerateFiles(folder, "*", own)) File.SetAttributes(file, FileAttributes.Normal);
+        Directory.Delete(folder, recursive: true);
+    }
 
     private static void CopyFolder(string from, string to)
     {
