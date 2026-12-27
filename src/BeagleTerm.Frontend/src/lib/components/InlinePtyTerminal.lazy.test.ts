@@ -1044,6 +1044,7 @@ describe('an inline terminal whose first fit had to estimate the cell size', () 
 describe('files for a terminal that is attached again', () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
       { x: 0, y: 0, top: 0, left: 0, right: 808, bottom: 300, width: 808, height: 300, toJSON: () => ({}) } as DOMRect);
@@ -1067,13 +1068,44 @@ describe('files for a terminal that is attached again', () => {
   it('are pasted into a program that draws nothing when the wait for its paint is over', async () => {
     const shown = vi.spyOn(terminalFiles, 'shown');
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    mountBlock({ executionId: 'exec-blank', attachSessionId: 'proc-blank' });
+    mountBlock({ executionId: 'exec-blank' });
     await vi.advanceTimersByTimeAsync(1000);
-    expect(sent('process:attach').length).toBeGreaterThan(0);
+    expect(sent('process:spawn')).toHaveLength(1);
+    deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-blank', pid: 9, sessionManagerId: 'sm-1' });
+    await tick();
     expect(shown).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(4000);
+    await vi.advanceTimersByTimeAsync(2000);
+    deliver('process:output', { processId: 'proc-blank', data: btoa('\x1b[0m') });
+    await vi.advanceTimersByTimeAsync(3000);
     await tick();
     expect(shown).toHaveBeenCalledWith('proc-blank', expect.any(Function));
+  });
+
+  it('wait for the paint of a terminal that had no box for longer than that wait', async () => {
+    const shown = vi.spyOn(terminalFiles, 'shown');
+    const box = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON: () => ({}) } as DOMRect);
+    const observers: (() => void)[] = [];
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(report: () => void) { observers.push(report); }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    FakeTerminal.screen = ['> ready'];
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    mountBlock({ executionId: 'exec-parked', attachSessionId: 'proc-parked' });
+    await vi.advanceTimersByTimeAsync(5000);
+
+    box.mockReturnValue({ x: 0, y: 0, top: 0, left: 0, right: 808, bottom: 300, width: 808, height: 300, toJSON: () => ({}) } as DOMRect);
+    for (const report of [...observers]) report();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(sent('process:attach')).toHaveLength(1);
+    expect(shown).not.toHaveBeenCalled();
+    deliver('process:output', { processId: 'proc-parked', data: btoa('> ready') });
+    await vi.advanceTimersByTimeAsync(200);
+    await tick();
+    expect(shown).toHaveBeenCalledWith('proc-parked', expect.any(Function));
   });
 
   it('are given up when its host says that it no longer runs', async () => {

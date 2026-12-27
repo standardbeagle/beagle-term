@@ -1040,16 +1040,23 @@
 
   /** What the files dropped here are kept under: a reattached terminal knows only the process it attaches to. */
   const filesTerminal = $derived(processId ?? attachSessionId ?? null);
-  const filesOwner = () => routeManager(filesTerminal) ?? (filesTerminal ? desktopStore.sessionManagerOfSource(filesTerminal) : undefined);
-  $effect(() => {
-    const [id, manager] = [filesTerminal, filesOwner()];
-    if (id && manager) untrack(() => terminalFiles.routed(id, manager));
-  });
+  /** The way to this terminal's host, which the files on their way go on asking when this component is gone. */
+  function filesManager() {
+    const [id, known] = [filesTerminal, routeManager(filesTerminal)];
+    return () => (id ? processStore.getProcess(id)?.sessionManagerId ?? known ?? desktopStore.sessionManagerOfSource(id) : undefined);
+  }
   /*
-   * A path is pasted, and a terminal attached again knows only from the daemon's paint that its program takes pastes: before
-   * that, the path would arrive as typed keys. A program that draws nothing gets it when the wait for its paint is over.
+   * A path is pasted, and a terminal attached or reset knows only from the daemon's paint that its program takes pastes: before
+   * that, the path would arrive as typed keys. The first output after the last ask is that paint. A new program that draws
+   * nothing gets the path when the wait for its first drawing is over.
    */
-  const takesPaths = $derived(painted || waitSlow);
+  let paintsAsked = 0;
+  let modesKnown = $state(true);
+  function awaitModes(): void {
+    paintsAsked++;
+    modesKnown = false;
+  }
+  const takesPaths = $derived(modesKnown && (painted || waitSlow));
   $effect(() => {
     if (!filesTerminal || !boundTerminal || !takesPaths || exited) return;
     const [id, terminal] = [filesTerminal, boundTerminal];
@@ -1237,8 +1244,8 @@
         ...linkContext(),
         // A file pasted or dropped here (a screenshot, a PDF, …) goes to this terminal's host; its path is what
         // the program gets, typed as the host says to type it.
-        onAttachFiles: (files, folders) => terminalFiles.attach(filesTerminal, filesOwner(), files, folders),
-        onFilesBesideText: (files) => terminalFiles.offer(filesTerminal, filesOwner(), files),
+        onAttachFiles: (files, folders) => terminalFiles.attach(filesTerminal, filesManager(), files, folders),
+        onFilesBesideText: (files) => terminalFiles.offer(filesTerminal, filesManager(), files),
       });
       watchGpuVisibility();
       /** Names the terminal's own replies, so that with several windows open the program gets each one once. */
@@ -1456,6 +1463,7 @@
         if (reason === 'reattach') startWaiting('reattaching');
         pendingWrites++;
         pty.terminal.write('\x1bc', () => { pendingWrites--; });
+        awaitModes();
         attachCorrelationId = reason === 'reattach'
           ? processStore.attachProcess(id, undefined, lastCols, lastRows)
           : processStore.resyncProcess(id, lastCols, lastRows);
@@ -1503,7 +1511,9 @@
         pendingWrites++;
         const flow = flowFor(processId);
         questionAnswers?.written(seq);
+        const asked = paintsAsked;
         pty.terminal.write(data, () => {
+          if (asked === paintsAsked) modesKnown = true;
           questionAnswers?.parsed();
           pendingWrites--;
           flow?.parsed(data.length);
@@ -1563,6 +1573,7 @@
           // not the one this block was created with: after the link to the backend comes back that
           // id is one the new backend never registered, and an attach under it was asked of the
           // local daemon — whose "not found" for a remote terminal is true of itself only.
+          awaitModes();
           attachCorrelationId = processStore.attachProcess(attachSessionId, routeManager(attachSessionId), lastCols, lastRows);
           listenForReattach(attachSessionId);
           onSessionCreated?.(attachSessionId);
@@ -1688,6 +1699,7 @@
           unreadTyping.ended(payload.processId, true);
         } else if (payload.existing) {
           // Another window started it (the daemon starts a tile's command once): this one attaches, which paints its screen.
+          awaitModes();
           attachCorrelationId = processStore.attachProcess(boundId, routeManager(boundId), lastCols, lastRows);
         }
       });
@@ -2008,7 +2020,7 @@
   onclick={handleContainerClick}
   onfocusin={handleFocusIn}
   onfocusout={handleFocusOut}
-  onkeydowncapture={(e) => { if (e.key === 'Enter' && containerRef.contains(e.target as Node)) terminalFiles.offer(filesTerminal, filesOwner(), []); }}
+  onkeydowncapture={(e) => { if (e.key === 'Enter' && containerRef.contains(e.target as Node)) terminalFiles.offer(filesTerminal, filesManager(), []); }}
 >
   <!--
     A pane whose process another window holds goes quiet with nothing on screen to say so — the

@@ -46,6 +46,8 @@ export class ChatAttachments {
   note: string | null = $state(null);
   /** The session manager of the chat's agent; null is this computer's. Set by the chat; another one after a reconnect. */
   sessionManagerId: string | null = null;
+  /** Asked for every request, where nothing that is drawn keeps `sessionManagerId` right: a terminal's files go on without it. */
+  manager: (() => string | null | undefined) | null = null;
   /** The chat closes only to open again on the same agent (`restartChat`): `clear` leaves the files. */
   kept = false;
   /** Told when no file is on its way any more: each is complete, failed or gone. */
@@ -166,7 +168,8 @@ export class ChatAttachments {
 
   #route(): Record<string, unknown> {
     if (this.#question) return this.#question.route();
-    return this.sessionManagerId ? { sessionManagerId: this.sessionManagerId } : {};
+    const sessionManagerId = this.manager?.() ?? this.sessionManagerId;
+    return sessionManagerId ? { sessionManagerId } : {};
   }
 
   #drop(id: string): void {

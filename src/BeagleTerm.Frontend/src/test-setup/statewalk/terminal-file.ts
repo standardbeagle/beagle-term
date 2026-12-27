@@ -57,7 +57,7 @@ export function start(): Scenario {
   const arrives = () => answerSlice(yes());
 
   const actions: Record<string, () => void> = {
-    drop() { store.attach(TERMINAL, 'sm', [picture()]); },
+    drop() { store.attach(TERMINAL, () => 'sm', [picture()]); },
     arrives,
     arrivesUnseen: arrives,
     noRoom() {

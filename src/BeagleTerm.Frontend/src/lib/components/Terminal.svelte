@@ -1122,15 +1122,12 @@ import type { Execution } from '$lib/types';
     if (!id) return;
     return untrack(() => terminalFiles.shown(id, (text) => desktopStore.setInputOf(id, appendToInput(desktopStore.inputOf(id), text))));
   });
-  const consoleOwner = () => desktopForSplit?.processes.find((p) => p.id === consoleFiles)?.sessionManagerId;
-  $effect(() => {
-    const [id, manager] = [consoleFiles, consoleOwner()];
-    if (id && manager) untrack(() => terminalFiles.routed(id, manager));
-  });
+  /** The way to a process's host, wherever the process is by then. */
+  const managerOf = (id: string | null) => () => (id ? desktopStore.sessionManagerOfSource(id) : undefined);
   const consoleIntake = createFileIntake({
     takes: () => consoleFiles !== null,
-    attach: (files, folders) => terminalFiles.attach(consoleFiles, consoleOwner(), files, folders),
-    offer: (files) => terminalFiles.offer(consoleFiles, consoleOwner(), files)
+    attach: (files, folders) => terminalFiles.attach(consoleFiles, managerOf(consoleFiles), files, folders),
+    offer: (files) => terminalFiles.offer(consoleFiles, managerOf(consoleFiles), files)
   });
 
   // The CLI's list (docs/features/cli.md, Decision 2): when the desktop's CLI is in front, its rows are one feed
@@ -2770,12 +2767,13 @@ import type { Execution } from '$lib/types';
     const dropped = droppedFiles(event.dataTransfer);
     if (dropped.files.length && !dropped.folders && proc) {
       // Beside a terminal tile, on its pane: the tile's program gets them, under the id its terminal draws them by.
-      const taker = proc.type === 'pty' ? proc.daemonProcessId : desktopStore.commandBoxOf(proc.id) ? proc.id : null;
+      const tileOver = proc.state === 'exited' || (!!proc.daemonProcessId && interruptions.reasonFor(proc.daemonProcessId) === 'daemon-restarted');
+      const taker = proc.type === 'pty' ? (tileOver ? null : proc.daemonProcessId) : desktopStore.commandBoxOf(proc.id) ? proc.id : null;
       if (taker === null) {
         notificationStore.showToast('Nothing here takes files', 'Drop them on a terminal, a chat or a command input.', 'error');
         return;
       }
-      terminalFiles.attach(taker, proc.sessionManagerId, dropped.files);
+      terminalFiles.attach(taker, managerOf(proc.id), dropped.files);
       if (proc.type !== 'pty') commandInputRef?.focus();
       return;
     }

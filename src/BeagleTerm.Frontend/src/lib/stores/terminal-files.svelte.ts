@@ -20,6 +20,9 @@ export interface TerminalFilesDeps {
   onEnded(ended: (processId: string) => void): void;
 }
 
+/** The session manager that reaches a terminal now. Asked again for every request: a reconnect changes it. */
+type Manager = () => string | null | undefined;
+
 /** Puts text at a terminal's prompt. */
 type TypeText = (text: string) => void;
 
@@ -73,33 +76,31 @@ export function createTerminalFiles(deps: TerminalFilesDeps) {
       return () => { entry.places = entry.places.filter((p) => p !== place); };
     },
 
-    /** The session manager that reaches the terminal now: another one after its host was connected again. */
-    routed(terminalId: string, sessionManagerId: string): void {
-      const entry = held.get(terminalId);
-      if (entry) entry.files.sessionManagerId = sessionManagerId;
-    },
-
     /**
      * Sends files to the host of a terminal. Never to another one: without a session manager nothing is sent, and the user is told.
      * A page cannot read a folder: `folders` says how many were left out.
      */
-    attach(terminalId: string | null | undefined, sessionManagerId: string | null | undefined, files: readonly File[], folders = 0): void {
+    attach(terminalId: string | null | undefined, manager: Manager, files: readonly File[], folders = 0): void {
       if (folders) deps.notify('Folders are not attached', 'Drop a folder on a directory listing to copy it to the host.');
       if (!files.length) return;
+      const sessionManagerId = manager();
       if (!terminalId || !sessionManagerId) {
         deps.notify(files.length === 1 ? 'Could not attach the file' : 'Could not attach the files', 'This terminal is not connected to its host yet.');
         return;
       }
       const { files: list } = entryOf(terminalId);
       list.sessionManagerId = sessionManagerId;
+      list.manager = manager;
       list.add(files);
     },
 
     /** Files that lay beside a pasted text, which was typed: the picture of what was copied. None takes the last offer back. */
-    offer(terminalId: string | null | undefined, sessionManagerId: string | null | undefined, files: readonly File[]): void {
+    offer(terminalId: string | null | undefined, manager: Manager, files: readonly File[]): void {
+      const sessionManagerId = manager();
       if (!terminalId || !sessionManagerId || (!files.length && !held.has(terminalId))) return;
       const { files: list } = entryOf(terminalId);
       list.sessionManagerId = sessionManagerId;
+      list.manager = manager;
       list.offer(files);
     },
 

@@ -2029,7 +2029,7 @@ describe('resuming an exited tile', () => {
 
 describe('files on their way', () => {
   const onTheWay = (id: string) => {
-    terminalFiles.attach(id, 'sm-1', [new File(['ab'], 'a')]);
+    terminalFiles.attach(id, () => 'sm-1', [new File(['ab'], 'a')]);
     const list = terminalFiles.of(id);
     expect(list.items).toHaveLength(1);
     return list;
@@ -2041,6 +2041,13 @@ describe('files on their way', () => {
     desktopStore.killProcess('d1', 'd1-p0');
     expect(closed.items).toEqual([]);
     expect(other.items).toHaveLength(1);
+  });
+
+  it('to a console are given up when it is folded into the CLI', () => {
+    restoreTwoDesktops();
+    const list = onTheWay('d1-p0');
+    desktopStore.foldShellIntoCli('d1', 'd1-p0', 'd2-p0', 'u@hub:22');
+    expect(list.items).toEqual([]);
   });
 
   it('to a terminal are given up when its daemon was replaced', () => {

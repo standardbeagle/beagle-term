@@ -475,6 +475,8 @@ function createDesktopStore() {
     });
     panes.forgetProcess(desktopId, shellId);
     paneTabs.processLeft(desktopId, shellId);
+    // Its command input is gone, and nothing draws its files any more.
+    terminalFiles.ended(shellId);
   }
 
   /**

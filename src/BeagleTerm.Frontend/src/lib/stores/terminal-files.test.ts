@@ -46,7 +46,7 @@ describe('files on a terminal', () => {
   it("go to the terminal's host, and their paths are typed together, as the host types them", async () => {
     const t = setUp();
     t.files.shown('p1', t.type);
-    t.files.attach('p1', 'sm-wsl', [file('a.pdf'), file('b.png')]);
+    t.files.attach('p1', () => 'sm-wsl', [file('a.pdf'), file('b.png')]);
     await vi.waitFor(() => expect(t.typed).toEqual(["'/h/u1' '/h/u2' "]));
     expect(t.calls.every((c) => c.payload.sessionManagerId === 'sm-wsl')).toBe(true);
     expect(t.files.of('p1').items).toEqual([]);
@@ -56,7 +56,7 @@ describe('files on a terminal', () => {
     const t = setUp();
     const arrive = t.holdSlices();
     const hide = t.files.shown('p1', t.type);
-    t.files.attach('p1', 'sm', [file('a')]);
+    t.files.attach('p1', () => 'sm', [file('a')]);
     hide();
     arrive();
     await vi.waitFor(() => expect(t.files.of('p1').items[0].state).toBe('complete'));
@@ -72,7 +72,7 @@ describe('files on a terminal', () => {
     const hideOld = t.files.shown('p1', () => { throw new Error('gone'); });
     t.files.shown('p1', t.type);
     hideOld();
-    t.files.attach('p1', 'sm', [file('a')]);
+    t.files.attach('p1', () => 'sm', [file('a')]);
     await vi.waitFor(() => expect(t.typed).toHaveLength(1));
   });
 
@@ -80,7 +80,7 @@ describe('files on a terminal', () => {
     const t = setUp();
     t.host.refuse = 'big.iso';
     t.files.shown('p1', t.type);
-    t.files.attach('p1', 'sm', [file('big.iso'), file('b')]);
+    t.files.attach('p1', () => 'sm', [file('big.iso'), file('b')]);
     await vi.waitFor(() => expect(t.typed).toEqual(["'/h/u1' "]));
     const list = t.files.of('p1');
     expect(list.items).toMatchObject([{ name: 'big.iso', state: 'failed', error: 'No room' }]);
@@ -93,7 +93,7 @@ describe('files on a terminal', () => {
     const t = setUp();
     const arrive = t.holdSlices();
     t.files.shown('p1', t.type);
-    t.files.attach('p1', 'sm', [file('a')]);
+    t.files.attach('p1', () => 'sm', [file('a')]);
     await vi.waitFor(() => expect(t.calls.some((c) => c.method === 'files:uploadChunk')).toBe(true));
     t.end('p1');
     arrive();
@@ -105,7 +105,7 @@ describe('files on a terminal', () => {
     const t = setUp();
     t.holdSlices();
     t.files.shown('p1', t.type);
-    t.files.offer('p1', 'sm', [file('image.png')]);
+    t.files.offer('p1', () => 'sm', [file('image.png')]);
     const list = t.files.of('p1');
     list.takeOffer();
     await vi.waitFor(() => expect(t.calls.some((c) => c.method === 'files:uploadChunk')).toBe(true));
@@ -119,7 +119,7 @@ describe('files on a terminal', () => {
     ['process:activity', { processId: 'p1', gone: true }],
     ['process:interrupted', { processIds: ['p0', 'p1'], reason: 'daemon-restarted' }]
   ])('are given up when %s tells of the end', (type, payload) => {
-    terminalFiles.attach('p1', 'sm', [file('a')]);
+    terminalFiles.attach('p1', () => 'sm', [file('a')]);
     const list = terminalFiles.of('p1');
     expect(list.items).toHaveLength(1);
     for (const hear of handlers.get('process:activity')!) hear({ processId: 'p1', state: 'idle' });
@@ -133,7 +133,7 @@ describe('files on a terminal', () => {
     const t = setUp();
     t.files.shown('p1', t.type);
     t.files.shown('p1', () => { throw new Error('gone'); })();
-    t.files.attach('p1', 'sm', [file('a')]);
+    t.files.attach('p1', () => 'sm', [file('a')]);
     await vi.waitFor(() => expect(t.typed).toHaveLength(1));
   });
 
@@ -141,9 +141,10 @@ describe('files on a terminal', () => {
     const t = setUp();
     const arrive = t.holdSlices();
     t.files.shown('p1', t.type);
-    t.files.attach('p1', 'sm-old', [file('a')]);
+    let manager = 'sm-old';
+    t.files.attach('p1', () => manager, [file('a')]);
     await vi.waitFor(() => expect(t.calls.some((c) => c.method === 'files:uploadChunk')).toBe(true));
-    t.files.routed('p1', 'sm-new');
+    manager = 'sm-new';
     arrive();
     await vi.waitFor(() => expect(t.typed).toHaveLength(1));
     expect(t.calls.at(-1)).toMatchObject({ method: 'files:uploadEnd', payload: { sessionManagerId: 'sm-new' } });
@@ -151,7 +152,7 @@ describe('files on a terminal', () => {
 
   it('are sent nowhere while the host of the terminal is not known, and folders are named', () => {
     const t = setUp();
-    t.files.attach('p1', undefined, [file('a')], 1);
+    t.files.attach('p1', () => undefined, [file('a')], 1);
     expect(t.calls).toEqual([]);
     expect(t.notify).toHaveBeenCalledWith('Folders are not attached', expect.stringContaining('directory listing'));
     expect(t.notify).toHaveBeenCalledWith('Could not attach the file', expect.stringContaining('not connected'));
@@ -160,12 +161,12 @@ describe('files on a terminal', () => {
   it('that lay beside a pasted text are offered, until the next paste', async () => {
     const t = setUp();
     t.files.shown('p1', t.type);
-    t.files.offer('p1', 'sm', [file('image.png')]);
+    t.files.offer('p1', () => 'sm', [file('image.png')]);
     expect(t.calls).toEqual([]);
     t.files.of('p1').takeOffer();
     await vi.waitFor(() => expect(t.typed).toHaveLength(1));
-    t.files.offer('p1', 'sm', [file('image.png')]);
-    t.files.offer('p1', 'sm', []);
+    t.files.offer('p1', () => 'sm', [file('image.png')]);
+    t.files.offer('p1', () => 'sm', []);
     expect(t.files.of('p1').offered).toEqual([]);
   });
 });
