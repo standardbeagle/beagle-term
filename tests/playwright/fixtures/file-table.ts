@@ -1,5 +1,5 @@
 /**
- * The table of docs/design/file-transfer.md, section 9: what is pasted into or dropped on a terminal, in each place a terminal can be
+ * The table of docs/design/file-transfer.md, section 10: what is pasted into or dropped on a terminal, in each place a terminal can be
  * shown, on each kind of host. Shared by file-table.spec.ts and its WSL half.
  *
  * A drop is a real browser drag (Input.dispatchDragEvent takes paths, as the system's own drag does), so the page decides from what is
@@ -219,7 +219,7 @@ export async function everyContent(page: Page, sessionManagerId: string, recorde
   await offer.getByRole('button', { name: 'Attach', exact: true }).click();
   await expectFiles(page, sessionManagerId, recorder, [`cat ${token}`], 'a picture copied out of a page');
 
-  // A page cannot read a folder: it says so, and types nothing.
+  // A terminal's program takes no folder: the user is told, and nothing is typed.
   const folder = join(dir, `folder-${token}`);
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, 'inside.txt'), 'inside');
