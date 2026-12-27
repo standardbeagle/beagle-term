@@ -1,0 +1,103 @@
+// A file on the answer to a question, from the moment it is whole on the host until the question is over (question-files.ts,
+// chat-attachments.svelte.ts; docs/design/file-transfer.md, section 5). The answer is on its way for a while, and the host's own word
+// that the question is over can come before its reply.
+//
+// Safety: an answer that went with a file still has it on the host (`an-answer-has-its-file`); a file nobody sees any more leaves
+// nothing there (`nothing-is-left-behind`).
+// Each protection has a variant without it, and statewalk check finds the break in each:
+//   variant `unprotected`  the word that the question is over also gives up the file of the answer that ended it
+//   variant `forgotten`    a refused answer lets go of its file
+//
+// Driven against the window's own code by the window driver; the host is played. That the cards put their files there, and that the posts and
+// surfaces stores send them, is tested in QuestionFiles.mounted.test.ts; that the session server takes them only for that question, in
+// PostTests.Files.cs. The upload itself is chat-attachment.
+//
+// Not modelled: several files (the answer waits for all); a question asked anew under the same id, which has files of its own.
+model "question-file"
+fixture "one-file-on-an-answer"
+
+actor "daemon" role="daemon"
+
+machine "File" {
+    state "None" initial=#true terminal=#true observe="no file on the question"
+    state "Attached" terminal=#true observe="it is listed on the question"
+    instance "file"
+
+    action "attach" environment=#true description="the user attaches a file, and it arrives" {
+        move from="None" to="Attached"
+        roles "daemon"
+        requires "answer is Open" bound=#true
+        effect instance="copy" from="None" to="Whole"
+    }
+    action "remove" environment=#true description="the user takes it off" {
+        move from="Attached" to="None"
+        roles "daemon"
+        requires "answer is Open" bound=#true
+        effect instance="copy" from="Whole" to="None"
+    }
+}
+
+machine "Copy" {
+    state "None" initial=#true terminal=#true observe="nothing on the host"
+    state "Whole" terminal=#true observe="the file, not the agent's yet"
+    state "Given" terminal=#true observe="the file, and an answer took it"
+    instance "copy"
+}
+
+machine "Answer" {
+    state "Open" initial=#true terminal=#true observe="the question waits"
+    state "Sending" observe="the answer is on its way with the file; no second one goes"
+    state "SendingTold" observe="the same, and the host has said that the question is over"
+    state "Answered" terminal=#true observe="the host took the answer"
+    state "Settled" terminal=#true observe="somebody else answered it"
+    instance "answer"
+
+    action "send" environment=#true description="the user answers" {
+        move from="Open" to="Sending"
+        roles "daemon"
+        requires "file is Attached" bound=#true
+    }
+    action "told" environment=#true description="the host says that the question is over, before its reply" {
+        move from="Sending" to="SendingTold"
+        roles "daemon"
+    }
+    action "taken" environment=#true description="the reply: the answer was taken" {
+        move from="Sending" to="Answered"
+        move from="SendingTold" to="Answered"
+        roles "daemon"
+        effect instance="file" from="Attached" to="None"
+        effect instance="copy" from="Whole" to="Given"
+    }
+    action "refused" environment=#true description="the reply: it was refused, and the question still waits" {
+        move from="Sending" to="Open"
+        roles "daemon"
+    }
+    action "tooLate" environment=#true description="the reply: somebody else was first" {
+        move from="Sending" to="Settled"
+        move from="SendingTold" to="Settled"
+        roles "daemon"
+        effect instance="file" from="Attached" to="None"
+        effect instance="copy" from="Whole" to="None"
+    }
+    action "settledElsewhere" environment=#true description="somebody else answers it, and the host says so" {
+        move from="Open" to="Settled"
+        roles "daemon"
+        effect instance="file" from="Attached" to="None"
+        effect instance="copy" from="Whole" to="None"
+    }
+}
+
+invariant "an-answer-has-its-file" "answer is Answered => copy is Given"
+invariant "nothing-is-left-behind" "file is None => copy in (None, Given)"
+
+variant "unprotected" expect="an-answer-has-its-file" description="the word that the question is over gives up its file at once" {
+    add "Answer.told" {
+        effect instance="copy" from="Whole" to="None"
+    }
+}
+
+variant "forgotten" expect="nothing-is-left-behind" description="a refused answer lets go of its file" {
+    add "Answer.refused" {
+        effect instance="file" from="Attached" to="None"
+    }
+}
