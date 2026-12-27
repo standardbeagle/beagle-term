@@ -116,7 +116,7 @@ internal sealed partial class FileRpcHandler
     }
 
     private static async Task WritePlaceErrorAsync(ServerClient client, JsonRpcRequest request, string method, Exception failure, long needed,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string placed = "")
     {
         try { System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure); }
         catch (SessionPathException gone)
@@ -125,16 +125,16 @@ internal sealed partial class FileRpcHandler
         }
         catch (PlaceRefusedException refused)
         {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, refused.Message, new { code = refused.Code }, cancellationToken);
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, refused.Message + placed, new { code = refused.Code }, cancellationToken);
         }
         catch (UnauthorizedAccessException ex)
         {
             RpcErrorScrub.LogFault(method, ex);
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, NotPermittedMessage, new { code = "not-permitted" }, cancellationToken);
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, NotPermittedMessage + placed, new { code = "not-permitted" }, cancellationToken);
         }
         catch (Exception ex) when (DiskRoom.IsDiskFull(ex))
         {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, NoRoom(needed, 0), new { code = "disk-full" }, cancellationToken);
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, NoRoom(needed, 0) + placed, new { code = "disk-full" }, cancellationToken);
         }
         catch (Exception ex)
         {

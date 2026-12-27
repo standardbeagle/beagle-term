@@ -243,7 +243,7 @@ public sealed class PlaceTreeTests : IDisposable
         var id = await UploadAsync(Tar(FileEntry("a.txt", "a"), FileEntry("b.txt", "b"), FileEntry("c.txt", "c")));
         var copied = 0;
         _host.FileRpc.DuringPlaceForTest = () => ++copied == 2 ? throw new IOException("the disk went away") : Task.CompletedTask;
-        Assert.NotNull((await PlaceAsync(id)).Error);
+        Assert.Equal(FileRpcHandler.StoppedMessage + " (1 of the files is in place)", (await PlaceAsync(id)).Error!.Message);
         Assert.Equal(["a.txt"], There());
         await File.WriteAllTextAsync(Path.Combine(_work, "a.txt"), "edited");
         _host.FileRpc.DuringPlaceForTest = null;
@@ -323,5 +323,71 @@ public sealed class PlaceTreeTests : IDisposable
         _host.FileRpc.Room = path => new BeagleTerm.Pty.Transport.DiskRoom(path, () => 300L * 1024 * 1024);
         var reply = await _host.SendRequestAsync("file.placeTree", new { path = _work, size = 100L * 1024 * 1024 });
         Assert.Equal("disk-full", Code(reply));
+    }
+
+    /// <summary>As long as the disk allows, which leaves no room for a temp file named after it.</summary>
+    [Fact]
+    public async Task TheLongestName_Arrives_AndALongerOneRefusesEverything()
+    {
+        var longest = new string('n', 255);
+        Assert.Null((await PlaceAsync(await UploadAsync(Tar(FileEntry(longest, "n"))))).Error);
+        Assert.Equal([longest], There());
+
+        foreach (var name in new[] { longest + "n", string.Join('/', Enumerable.Repeat(new string('d', 200), 25)) })
+            Assert.Equal("bad-name", Code(await PlaceAsync(await UploadAsync(Tar(FileEntry("good.txt", "good"), FileEntry(name, "x"))))));
+        Assert.Equal([longest], There());
+    }
+
+    /// <summary>What a header announces is not believed, and never allocated.</summary>
+    [Fact]
+    public async Task AHeaderThatAnnouncesGigabytes_IsRefused()
+    {
+        var tar = Tar(FileEntry("a.txt", "a"));
+        Assert.Equal((byte)'x', tar[156]);
+        Encoding.ASCII.GetBytes("17777777777").CopyTo(tar, 124);
+        var sum = tar.Take(512).Select((b, i) => i is >= 148 and < 156 ? 32 : b).Sum();
+        Encoding.ASCII.GetBytes(Convert.ToString(sum, 8).PadLeft(6, '0')).CopyTo(tar, 148);
+
+        Assert.Equal("bad-archive", Code(await PlaceAsync(await UploadAsync(tar))));
+        Assert.Empty(There());
+    }
+
+    /// <summary>The look at the headers and the reader have to agree on where each one is, or a header could hide in a file's bytes.</summary>
+    [Fact]
+    public async Task AHeaderHiddenBehindAFalseSize_IsFound()
+    {
+        var hidden = Tar(new PaxTarEntry(TarEntryType.RegularFile, "b.txt", new Dictionary<string, string> { ["note"] = new string('n', 100_000) }));
+        var tar = Tar(new PaxTarEntry(TarEntryType.RegularFile, "a.txt", new Dictionary<string, string> { ["sizf"] = "0" }) { DataStream = new MemoryStream(hidden) });
+        "size"u8.CopyTo(tar.AsSpan(tar.AsSpan().IndexOf("sizf=0"u8)));
+
+        Assert.Equal("bad-archive", Code(await PlaceAsync(await UploadAsync(tar))));
+        Assert.Empty(There());
+    }
+
+    [Fact]
+    public async Task ASizeInsideAnotherRecord_IsNotASize()
+    {
+        var content = new string('x', 5000);
+        var entry = new PaxTarEntry(TarEntryType.RegularFile, "a.txt", new Dictionary<string, string> { ["note"] = "n\n9 size=3\n" })
+        {
+            DataStream = new MemoryStream(Encoding.UTF8.GetBytes(content)),
+        };
+
+        Assert.Null((await PlaceAsync(await UploadAsync(Tar(entry)))).Error);
+        Assert.Equal(content, await File.ReadAllTextAsync(Path.Combine(_work, "a.txt")));
+    }
+
+    /// <summary>Somebody swaps a link in after the look and before the write: the file behind it stays as it is.</summary>
+    [SkippableFact]
+    public async Task AFileThatBecomesALinkMeanwhile_IsNotWrittenThrough()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "making links needs a right on Windows");
+        var theirs = _tmp.File("theirs.txt");
+        await File.WriteAllTextAsync(theirs, "theirs");
+        var place = Path.Combine(_work, "a.txt");
+        _host.FileRpc.DuringPlaceForTest = () => { File.CreateSymbolicLink(place, theirs); return Task.CompletedTask; };
+
+        Assert.Equal("link", Code(await PlaceAsync(await UploadAsync(Tar(FileEntry("a.txt", "mine"))))));
+        Assert.Equal("theirs", await File.ReadAllTextAsync(theirs));
     }
 }
