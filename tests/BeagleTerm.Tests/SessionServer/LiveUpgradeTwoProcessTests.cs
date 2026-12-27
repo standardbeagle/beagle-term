@@ -233,9 +233,11 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
 
             await using (var client = await ConnectAsync(null))
             {
-                var connected = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect",
-                    new { connectionKind = "local", resumeFor = new[] { chat } }), "sm.connect");
-                var record = connected.GetProperty("resumable").GetProperty(chat).GetRawText();
+                var sessionId = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect", new { connectionKind = "local" }), "sm.connect")
+                    .GetProperty("sessionManagerId").GetString()!;
+                var listed = LiveUpgradeTests.Result(await client.RequestAsync("sm.listProcesses",
+                    new { sessionId, resumeFor = new[] { chat } }), "sm.listProcesses");
+                var record = listed.GetProperty("resumable").GetProperty(chat).GetRawText();
                 Assert.Contains("--resume", record);
                 Assert.Contains(conversation, record);
             }
