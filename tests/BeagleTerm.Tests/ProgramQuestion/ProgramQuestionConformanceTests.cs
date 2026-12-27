@@ -441,6 +441,20 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
         Assert.Null(PostOf(id).ReadAt);
     }
 
+    /// <summary>tests/Statewalk/models/post-clear-race.kdl: a clear names the version it was pressed on. The same question again is the same one.</summary>
+    [Fact]
+    public async Task TheSameKey_WithAnotherQuestion_IsAnotherVersion()
+    {
+        var conn = new PqConnection();
+        var id = Ok(await Call(conn, "question.ask", Choice("First", new { key = "deploy-target" }))).GetProperty("id").GetString()!;
+        var shown = PostOf(id).PostedAt!.Value;
+        Ok(await Call(conn, "question.ask", Choice("First", new { key = "deploy-target" })));
+        Assert.True(PostStore.IsVersion(PostOf(id), shown));
+        _time.Advance(TimeSpan.FromSeconds(1));
+        Ok(await Call(conn, "question.ask", Choice("Second", new { key = "deploy-target" })));
+        Assert.False(PostStore.IsVersion(PostOf(id), shown));
+    }
+
     [Fact]
     public async Task List_HasOpenRoundsAndRecentClosedOnes_OfThisTokenOnly()
     {
