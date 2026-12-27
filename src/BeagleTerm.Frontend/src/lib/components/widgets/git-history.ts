@@ -317,8 +317,8 @@ export function barCells(p: HistoryPreview): Cell[] {
   const open = p.changedFiles + p.untrackedFiles;
   if (open) cells.push({ id: 'uncommitted', label: 'Not committed', value: count(open, 'file'), tone: 'plain' });
   const others = [...new Set(p.rows.filter((r) => r.outcome !== 'same').flatMap((r) => r.branches))];
-  // Otherwise they are listed beside Apply, each with what becomes of it.
-  if (others.length && p.stack === null) cells.push({ id: 'branches', label: 'Also on these commits', value: others.join(', '), tone: 'plain' });
+  // With a draft they are listed beside Apply, each with what becomes of it.
+  if (others.length && (p.stack === null || !p.draft)) cells.push({ id: 'branches', label: 'Also on these commits', value: others.join(', '), tone: 'plain' });
   const pushed = p.rows.filter((r) => r.onRemote && r.outcome !== 'same').length;
   if (pushed) cells.push({ id: 'pushed', label: 'Already pushed', value: `${count(pushed, 'commit')}: would need a force push`, tone: 'warn' });
   return cells;

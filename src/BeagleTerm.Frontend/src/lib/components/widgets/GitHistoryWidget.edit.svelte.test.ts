@@ -581,6 +581,23 @@ describe('Apply in GitHistoryWidget', () => {
     expect(h.sent.find(([m]) => m === 'git:historyGoBack')![1].stack).toEqual([{ name: 'lower', from: 'n1' }, { name: 'backup', from: 'n1' }]);
   });
 
+  it('goes back without a branch that has moved since, on the second press', async () => {
+    const h = fakeHost();
+    h.stack = [{ name: 'lower', from: 'l1', at: A, elsewhere: false, moves: true, gains: 0, loses: 0 }];
+    await fold(h);
+    applyButton().click();
+    await waitFor(() => text().includes('lower moved along.'), 'the outcome');
+    await settled();
+    Object.assign(h, { refuse: 'stack-changed', message: 'lower' });
+    button('Go back to the earlier commits').click();
+    await waitFor(() => text().includes('Press the button again'), 'the reason');
+    await settled();
+    h.refuse = null;
+    button('Go back to the earlier commits').click();
+    await waitFor(() => text().includes('is back on its earlier commits.'), 'the way back');
+    expect(h.sent.filter(([m]) => m === 'git:historyGoBack').map(([, p]) => p.stack)).toEqual([[{ name: 'lower', from: 'n1' }], []]);
+  });
+
   it('names a branch that did not move along, and a stack that was cut off', async () => {
     const h = fakeHost();
     h.stack = [{ name: 'lower', from: 'l1', at: A, elsewhere: false, moves: true, gains: 0, loses: 0 }];

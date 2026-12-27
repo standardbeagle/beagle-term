@@ -281,7 +281,8 @@ to the nearest one below. The line says when a branch would get commits it does 
 
 - Branches below the last commit are ticked. One on the last commit itself is not, because it is often a copy that you made
   to be safe. Tick or untick each one before you apply.
-- A branch that is open in another worktree stays, because its files there would no longer fit.
+- A branch that is open in another worktree stays, because its files there would no longer fit. The same goes for one that
+  is opened while Apply is at work.
 - All of them move, or nothing does. If somebody committed to one of them in the meantime, Apply names it and changes
   nothing. Only when files change does git move your branch first and the others right after it. A branch that somebody
   changes in that moment stays, and is named. If git is killed in between, the preview says which branches did not move.

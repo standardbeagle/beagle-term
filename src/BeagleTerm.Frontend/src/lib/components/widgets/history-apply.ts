@@ -93,7 +93,7 @@ export function applyRefusalText(refusal: string): string {
     case 'draft-changed': return 'This draft, or an answer it uses, was changed in another window. Look at the new result, then apply it.';
     case 'in-progress': return 'A merge, rebase, cherry-pick or revert is in progress. Finish or abort it first.';
     case 'other-worktree': return 'This branch is also open in another worktree.';
-    case 'stack-changed': return 'Nothing was changed: another branch that was to move along has moved, is gone, or is open in another worktree. Look at the new result, then try again. It is about:';
+    case 'stack-changed': return 'Nothing was changed: another branch that was to move along has moved, is gone, or is open in a worktree. Look at the new result, then try again. It is about:';
     case 'stack-halfway': return 'git was stopped while it moved the branches. Yours did not move, but these did. Restore points keep where they were:';
     case 'no-identity': return 'git does not know your name and email address on this host. Set user.name and user.email first.';
     case 'signing-failed': return 'git could not sign the new commits.';
@@ -109,7 +109,7 @@ export function applyRefusalText(refusal: string): string {
 export function yoursText(done: Applied): string {
   const lost = done.leftOut === null ? '' : `Something was committed at that very moment, and it is not on ${done.branch} now. To get it back: git cherry-pick ${done.before.slice(0, 10)}..${done.leftOut.slice(0, 10)}`;
   const wrong = done.notWritten.length === 0 ? '' : `But these files are not as the new version has them: ${done.notWritten.join(', ')}. Look at them before you commit. The folder of a submodule still has its earlier commit.${done.message ? ` git said: ${done.message}` : ''}`;
-  const stayed = done.notMoved.length === 0 ? '' : `These branches did not move along, because somebody changed them at that moment or git was stopped: ${done.notMoved.join(', ')}. See where they are before you go on.`;
+  const stayed = done.notMoved.length === 0 ? '' : `These branches did not move along, because somebody changed or opened them at that moment, or git was stopped: ${done.notMoved.join(', ')}. See where they are before you go on.`;
   return [wrong, stayed, lost].filter(Boolean).join(' ') || 'Your uncommitted changes are as you left them.';
 }
 

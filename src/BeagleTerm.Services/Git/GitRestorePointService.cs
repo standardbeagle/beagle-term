@@ -22,7 +22,7 @@ public sealed record HistoryRestorePoint
     public int? Leaving { get; init; }
     /// <summary>
     /// The other branches of the same Apply that would go back along, each with the commit it is on now: those still on a
-    /// commit that would leave the branch, and open in no other worktree.
+    /// commit that would leave the branch, or where an Apply left them, and open in no other worktree.
     /// </summary>
     public IReadOnlyList<HistoryStackMove> With { get; init; } = [];
     /// <summary>git cannot read the commit: the repository is damaged.</summary>
@@ -129,9 +129,18 @@ public sealed class GitRestorePointService(GitHistoryPreviewService preview) : G
         var leaving = await RunGitAsync(["rev-list", head, "^" + hash], cwd, ct).ConfigureAwait(false);
         if (leaving.ExitCode != 0 || leaving.StdoutTruncated) return [];
         var commits = leaving.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
-        return [.. (await preview.OtherBranches(cwd, current: null, ct).ConfigureAwait(false))
-            .Where(b => !b.Elsewhere && commits.Contains(b.Hash) && others.TryGetValue(b.Name, out var back) && back != b.Hash)
-            .Select(b => new HistoryStackMove(b.Name, b.Hash))];
+        var with = new List<HistoryStackMove>();
+        foreach (var b in await preview.OtherBranches(cwd, current: null, ct).ConfigureAwait(false))
+        {
+            if (b.Elsewhere || !others.TryGetValue(b.Name, out var back) || back == b.Hash) continue;
+            // One whose own commit was dropped went to a commit that can stay in the branch.
+            if (commits.Contains(b.Hash)
+                || (await RunGitAsync(["merge-base", "--is-ancestor", b.Hash, back], cwd, ct).ConfigureAwait(false)).ExitCode == 0
+                && (await RunGitAsync(["reflog", "show", "-1", "--format=%gs", "refs/heads/" + b.Name, "--"], cwd, ct).ConfigureAwait(false))
+                    .Stdout.Trim() == GitHistoryApplyService.MoveNote)
+                with.Add(new HistoryStackMove(b.Name, b.Hash));
+        }
+        return with;
     }
 
     private async Task<(string Tree, string Subject)?> ReadOne(string cwd, string hash, CancellationToken ct)

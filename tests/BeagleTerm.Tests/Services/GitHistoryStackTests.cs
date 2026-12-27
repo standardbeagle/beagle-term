@@ -104,6 +104,129 @@ public sealed class GitHistoryStackTests
         Assert.Empty(repo.Git("for-each-ref", "refs/beagle/"));
     }
 
+    [SkippableTheory]
+    [InlineData("switch", false)]
+    [InlineData("switch", true)]
+    [InlineData("worktree", false)]
+    [InlineData("worktree", true)]
+    public async Task ABranchThatIsOpenedMeanwhile_IsNotMovedUnderItsFiles(string how, bool changesFiles)
+    {
+        using var repo = Stack();
+        if (changesFiles) NewOnMain(repo);
+        var (old, tip) = (repo.Git("rev-parse", "lower"), repo.Git("rev-parse", "feature"));
+
+        var applied = await Apply(repo, "b a c", after: at =>
+        {
+            if (at != "saved") return;
+            if (how == "switch") repo.Git("checkout", "-q", "lower");
+            else repo.Git("worktree", "add", "-q", repo.Beside("other"), "lower");
+        });
+
+        Assert.Equal((HistoryApplyRefusal.StackChanged, "lower"), (applied.Refusal, applied.Message));
+        Assert.Equal((old, tip), (repo.Git("rev-parse", "lower"), repo.Git("rev-parse", "feature")));
+        Assert.Equal("", repo.Git("status", "--porcelain"));
+        Assert.Empty(repo.Git("for-each-ref", "refs/beagle/"));
+    }
+
+    [SkippableFact]
+    public async Task ABranchThatIsOpenedWhileGitChangesFiles_Stays_AndTheRestMove()
+    {
+        using var repo = Stack();
+        NewOnMain(repo);
+        repo.Git("branch", "second", "lower");
+        var old = repo.Git("rev-parse", "lower");
+
+        var applied = await Apply(repo, "a b c", after: at => { if (at == "changed") repo.Git("worktree", "add", "-q", repo.Beside("other"), "lower"); });
+
+        Assert.Equal((null, old), (applied.Refusal, repo.Git("rev-parse", "lower")));
+        Assert.Equal(["lower"], applied.NotMoved);
+        Assert.Equal(repo.Git("rev-parse", "feature~1"), repo.Git("rev-parse", "second"));
+    }
+
+    [SkippableFact]
+    public async Task AnotherSessionServerThatLooksMeanwhile_DoesNotHoldTheStackUp()
+    {
+        using var repo = Stack();
+        NewOnMain(repo);
+
+        var applied = await Apply(repo, "a b c", after: at =>
+        {
+            if (at != "saved") return;
+            // What the look of one that takes it for ended would leave.
+            foreach (var line in Ours(repo).Split('\n')) repo.Git("update-ref", "-d", line.Split('\t')[1]);
+        });
+
+        Assert.Null(applied.Refusal);
+        Assert.Empty(applied.NotMoved);
+        Assert.Equal(repo.Git("rev-parse", "feature~1"), repo.Git("rev-parse", "lower"));
+    }
+
+    [SkippableFact]
+    public async Task ALook_LeavesTheRefsOfAnApplyThatCanBeAtWork()
+    {
+        using var repo = Stack();
+        NewOnMain(repo);
+        await Assert.ThrowsAsync<Killed>(() => Apply(repo, "a b c", after: at => { if (at == "saved") throw new Killed(); }));
+        var ours = Ours(repo);
+
+        Assert.Null(await Service().UnfinishedAsync(repo.Path));
+        Assert.Equal(ours, Ours(repo));
+        Assert.Null(await Service(days: 1).UnfinishedAsync(repo.Path));
+        Assert.Empty(Ours(repo));
+    }
+
+    [SkippableFact]
+    public async Task WhatADeadApplyLeft_IsTidied_AlsoWhileALowerBranchIsOpenElsewhere()
+    {
+        using var repo = Stack();
+        await Assert.ThrowsAsync<Killed>(() => Apply(repo, "a+b c", after: at => { if (at == "saved") throw new Killed(); }));
+        repo.Git("worktree", "add", "-q", repo.Beside("other"), "lower");
+
+        await Service(days: 2).RemoveLeftBehind(repo.Path, CancellationToken.None);
+
+        Assert.Empty(repo.Git("for-each-ref", "refs/beagle/"));
+    }
+
+    [SkippableFact]
+    public async Task ANoteAboutFilesPutAside_IsOnlyOnTheUsersOwnBranch()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "sh there cannot kill the git that started it");
+        using var repo = Stack();
+        repo.Git("checkout", "-q", "main");
+        repo.Commit("New on main", ("n.txt", "theirs\n"), ("z.slow", "theirs\n"));
+        repo.Git("checkout", "-q", "feature");
+        File.WriteAllText(Path.Combine(repo.Path, ".git", "info", "attributes"), "*.slow filter=meanwhile\n");
+        repo.Git("config", "filter.meanwhile.smudge", "kill -9 $PPID; cat");
+        Assert.Equal(HistoryApplyRefusal.StoppedHalfway, (await Apply(repo, "a b c")).Refusal);
+        repo.Git("config", "--remove-section", "filter.meanwhile");
+        File.Delete(Path.Combine(repo.Path, ".git", "index.lock"));
+        repo.Git("stash", "push", "-q", "--include-untracked", "-m", (await Service().UnfinishedAsync(repo.Path))!.StashName);
+
+        Assert.NotNull((await Service(days: 1).UnfinishedAsync(repo.Path))?.Stash);
+        repo.Git("checkout", "-q", "lower");
+        Assert.Null(await Service(days: 1).UnfinishedAsync(repo.Path));
+    }
+
+    [SkippableFact]
+    public async Task GoingBack_TakesABranchWhoseCommitWasDropped_UnlessTheUserPutItThere()
+    {
+        using var repo = Stack();
+        var old = repo.Git("rev-parse", "lower");
+        var applied = await Apply(repo, "a c", dropped: "b");
+        async Task<HistoryRestorePoint> Point() => (await new GitRestorePointService(new GitHistoryPreviewService()).ListAsync(repo.Path, CancellationToken.None))
+            .Points.Single(p => p.Branch == "feature");
+        var point = await Point();
+
+        repo.Git("branch", "-f", "lower", "main");
+        Assert.Empty((await Point()).With);
+        repo.Git("update-ref", "-m", GitHistoryApplyService.MoveNote, "refs/heads/lower", "feature~1");
+        var back = await Service().GoBackAsync(repo.Path, point.Name, applied.After!, stack: point.With);
+
+        Assert.Equal([new HistoryStackMove("lower", repo.Git("rev-parse", "feature~2"))], point.With);
+        Assert.Null(back.Refusal);
+        Assert.Equal(old, repo.Git("rev-parse", "lower"));
+    }
+
     [SkippableFact]
     public async Task WhenFilesChange_TheLowerBranchMovesToo()
     {
@@ -159,7 +282,7 @@ public sealed class GitHistoryStackTests
 
         repo.Git("branch", "-f", "lower", "feature~1");
 
-        Assert.Null(await Service().UnfinishedAsync(repo.Path));
+        Assert.Null(await Service(days: 1).UnfinishedAsync(repo.Path));
         Assert.Empty(Ours(repo));
     }
 

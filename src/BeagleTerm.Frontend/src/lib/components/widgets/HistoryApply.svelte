@@ -45,6 +45,11 @@
       if ('refusal' in reply) {
         problem = applyRefusalText(reply.refusal);
         gitSaid = reply.message;
+        if (reply.refusal === 'stack-changed' && method === 'git:historyGoBack' && done) {
+          const moved = (reply.message ?? '').split('\n');
+          done = { ...done, applied: { ...done.applied, stack: done.applied.stack.filter((b) => !moved.includes(b.name)) } };
+          problem = 'Nothing was changed: these branches have moved since, or are open in a worktree. Press the button again to leave them where they are and move only the rest:';
+        }
       }
       else done = { applied: reply, wentBack };
     } else {
