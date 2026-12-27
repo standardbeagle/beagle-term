@@ -102,6 +102,35 @@ public sealed class BacklogPlannerTests : IDisposable
     }
 
     [Fact]
+    public async Task While_the_AI_account_would_run_out_the_spare_planner_writes_unless_its_own_would_too()
+    {
+        var (usual, spare) = (new Writer(r => new(Plan("src/" + r.Item.Id))), new Writer(r => new(Plan("src/" + r.Item.Id))));
+        var s = NewService(usual);
+        s.SparePlanWriter = spare;
+        var (isShort, spareShort) = (true, true);
+        s.AskAccountShort = _ => Task.FromResult(isShort);
+        s.AskSpareShort = _ => Task.FromResult(spareShort);
+        var ids = Enumerable.Range(0, 4).Select(_ => Add(s)).ToList();
+
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        Assert.True(s.AccountShort);
+        s.AskForPlan(ids[3]); // neither has enough, and the user waits: the usual one
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([ids[3]], usual.Asked);
+
+        spareShort = false;
+        s.AskForPlan(ids[2]);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.False(s.AccountShort);
+        Assert.Equal([ids[2], ids[0]], spare.Asked);
+
+        isShort = false;
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([ids[3], ids[1]], usual.Asked);
+    }
+
+    [Fact]
     public async Task Entered_items_are_planned_one_after_the_other_and_become_ready_when_they_fit()
     {
         var n = 0;

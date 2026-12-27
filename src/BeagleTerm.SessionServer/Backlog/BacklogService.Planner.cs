@@ -16,6 +16,14 @@ internal sealed partial class BacklogService
 
     public IPlanWriter? PlanWriter { get; set; }
 
+    /// <summary>Writes them while the account of <see cref="PlanWriter"/> is short and its own is not.</summary>
+    public IPlanWriter? SparePlanWriter { get; set; }
+
+    /// <summary>The same question as <see cref="AskAccountShort"/>, for the spare one's account.</summary>
+    public Func<CancellationToken, Task<bool>>? AskSpareShort { get; set; }
+
+    private volatile bool _spareWrites;
+
     /// <summary>Where the planner reads: a copy of its own, so that nobody's unfinished work is taken for the code.</summary>
     public IBacklogWorktrees? PlanFolders { get; init; }
 
@@ -24,23 +32,31 @@ internal sealed partial class BacklogService
 
     private volatile bool _accountShort;
 
-    /// <summary>What it said last, asked before a plan nobody waits for.</summary>
+    /// <summary>What it said last, asked before a plan nobody waits for. With a spare planner: neither has enough.</summary>
     public bool AccountShort => _accountShort;
 
     private async Task LookAtAccountAsync(CancellationToken ct)
     {
-        // Every look may ask the providers; what the user asked for is planned whatever they say.
-        if (AskAccountShort is not { } ask || !PlanSettings.OnItsOwn) return;
+        // Every look may ask the providers; what the user asked for is planned whatever they say. With two planners they say by which.
+        var hasSpare = SparePlanWriter is not null;
+        if (AskAccountShort is not { } ask || !PlanSettings.OnItsOwn && !hasSpare) return;
         // A ready one whose plan is out of date may be so only because the account was short.
         var toPlan = _store.List().Where(i => i.State == BacklogStates.Entered || i is { State: BacklogStates.Ready, Plan.ChangedSince.Count: > 0 }).ToList();
-        if (toPlan.Count == 0 || toPlan.Exists(i => i.PlanAskedAt is not null)) return;
+        if (toPlan.Count == 0 || !hasSpare && toPlan.Exists(i => i.PlanAskedAt is not null)) return;
         bool now;
-        try { now = await ask(ct).ConfigureAwait(false); }
+        var spare = false;
+        try
+        {
+            now = await ask(ct).ConfigureAwait(false);
+            if (now && hasSpare) (now, spare) = AskSpareShort is { } askSpare && await askSpare(ct).ConfigureAwait(false) ? (true, false) : (false, true);
+        }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             ServerLog.Log($"backlog: what the AI account has left could not be asked ({ex.GetType().Name})");
             return;
         }
+        if (spare != _spareWrites) ServerLog.Log($"backlog: plans are written by {(spare ? "the spare planner, as the AI account is short" : "the usual planner again")}");
+        _spareWrites = spare;
         if (now == _accountShort) return;
         _accountShort = now;
         StateChanged?.Invoke();
@@ -193,6 +209,7 @@ internal sealed partial class BacklogService
     {
         if (!PlansFirst || PlanWriter is not { } writer || IsFrozen || ServerEnds() || _store.SaveError is not null) return false;
         await LookAtAccountAsync(ct).ConfigureAwait(false);
+        if (_spareWrites && SparePlanWriter is { } spare) writer = spare;
         BacklogItem item;
         bool lookFirst;
         lock (_gate)
