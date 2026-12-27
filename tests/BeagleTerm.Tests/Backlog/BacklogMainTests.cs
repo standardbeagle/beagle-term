@@ -383,13 +383,13 @@ public sealed class BacklogMainTests : IDisposable
     }
 
     /// <summary>A service with one item at work in a copy of <paramref name="first"/>, whose agent does what <paramref name="facts"/> says.</summary>
-    private async Task<(BacklogService Service, string Id, string Folder)> OneAtWork(string first, Func<BacklogAgentFacts?> facts)
+    private async Task<(BacklogService Service, string Id, string Folder)> OneAtWork(string first, Func<BacklogAgentFacts?> facts, params string[] branches)
     {
         var folder = "";
         var s = new BacklogService(new BacklogStore(null), _time, 5, plansFirst: true)
         {
             NudgeOnChange = false, InstanceId = "daemon-1", IsLive = _ => true, Worktrees = new GitBacklogWorktrees(), Main = _main,
-            ProjectRoot = _ => Checkout, FactsOf = _ => facts(),
+            ProjectRoot = _ => Checkout, FactsOf = _ => facts(), BranchesOf = _ => branches,
             Start = (item, _, cwd, _) =>
             {
                 folder = cwd;
@@ -481,6 +481,24 @@ public sealed class BacklogMainTests : IDisposable
         await Save(folder, "src/one/a.cs", "more");
         await Look(s, BacklogMain.FetchEvery);
         Assert.True(s.Store.Get(id)!.HoldsFiles);
+    }
+
+    [Fact]
+    public async Task Work_seen_on_a_branch_the_agent_made_itself_counts_as_its_own_when_main_goes_forward_to_it()
+    {
+        var first = await NewRepos();
+        var facts = Finished();
+        var (s, id, folder) = await OneAtWork(first, () => facts, "own");
+        var own = Path.Combine(_temp.Path, "own");
+        await Git(folder, "worktree", "add", "-q", "-b", "own", own, "origin/main");
+        await Save(own, "src/one/a.cs", "better");
+        await Look(s, TimeSpan.Zero);
+        Assert.True(s.Store.Get(id)!.HoldsFiles);
+        // No merge: main is that very commit now, and nothing in git says any more that it was made beside it.
+        await Git(own, "push", "-q", "origin", "own:main");
+        await Look(s, BacklogService.IdleGrace);
+        await Look(s, BacklogMain.FetchEvery);
+        Assert.Equal((BacklogStates.Running, BacklogLanding.Landed), (s.Store.Get(id)!.State, s.Store.Get(id)!.Landing));
     }
 
     [Theory]

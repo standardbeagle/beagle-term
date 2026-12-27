@@ -28,11 +28,10 @@ allow is refused with a reason. Nothing is cut off.
 | `held` | Somebody put it back; what the user put back, only the user lets go on |
 | `planned-again` | A new plan was asked for and is not written yet |
 | `question` | The plan has a question only the user can answer |
-| `code-changed` | Main changed in the plan's area after the commit it was checked against |
-| `keeps-changing` | The same, and an agent has looked again as often as it may for now |
 | `needs-missing`, `waits-for` | An item it depends on is gone or was given up; or it is not on main yet |
 | `unplanned-work` | An item without a plan works in the same repository, so nobody knows which files it needs |
-| `overlaps` | A ready or running item, or one whose work is not on main yet, needs the same files |
+| `overlaps` | A ready or running item, one whose work is not on main yet, or one before it whose plan is looked at again, needs the same files |
+| `code-changed` | Nothing else is in the way, but main changed in the plan's area after the commit it was checked against, and an agent may look |
 
 An item holds its files from the moment it is ready until its work is on main or was given up. What its agent really
 changes counts beside what the plan names. When two ready items turn out to overlap, the one that would start later goes back.
@@ -50,8 +49,17 @@ after the other.
 
 The daemon reads the remote's main at most once a minute, and only while an item depends on it (`BacklogMain`). It
 compares the changed paths with each plan's area. No match: the plan now counts as checked against the new commit. A match: the item is
-Entered again at once, and an agent looks at the plan again. That is limited per item (three times in 24 hours, 30
-minutes apart), and the count outlives a rewritten plan. What cannot be told counts as changed.
+Entered again, and an agent looks at the plan again, but only when nothing else is in its way. That is limited
+per item (three times in 24 hours, 30 minutes apart, the first plan included), and the count outlives a rewritten plan. What cannot be told counts as changed.
+
+**No item waits for that limit.** While an agent may not look again, planning is turned off, the AI account is short, or a look gave no plan, the item is ready all the same: it starts on main
+as it is then, and its agent is told which paths changed since the plan, to compare the two before it edits. Overlaps are still checked. While an item
+waits for its look, or is looked at, items behind it leave its files to it: they would change them once more, and so on for ever. Where nobody
+is going to look (no planner, or the project paused), it keeps nobody waiting. The statewalk model is
+`tests/Statewalk/models/checked/backlog-moving-main.kdl`.
+
+Known limit: an item that needs many files can be passed by smaller ones that share only some of them and start as these come free. Make it urgent, or
+put the smaller ones back.
 
 An item's work is on main when its last commit is, or when one of main's commits has every file it changed exactly as the
 item left them (a squash merge). An agent may also work on a branch it made itself, in another folder: every branch its
@@ -99,8 +107,9 @@ The user's own `claude` writes them, reading a copy of the code with file-readin
 It runs restricted: the project's own settings, whose hooks would run commands, are ignored. A `claude` too old for that plans nothing and the item says so.
 A client or an agent may also send a plan, and it goes through the same rule. What the user decided:
 
-- Plans are written without being asked while the machine has spare room. There is no limit per day, and none on how many items are ready
-  ahead. Planning nobody asked for stops while the AI account would run out before it refills, even at the slower pace measured
+- Plans are written without being asked while the machine has spare room, and only for the next items of each project to start: two more than there are
+  free places (`PlanTurn`). A plan written long before its start meets other code than it was written for. While no place is free, planned items that wait
+  for others count too, but only beside one that is ready or being planned: a project with nothing that could start has its next item planned, so it is never passed for ever. An item whose plan is out of date is looked at wherever it is in line, because it keeps its files from others until then. There is no limit per day. Planning nobody asked for stops while the AI account would run out before it refills, even at the slower pace measured
   (`accounts.outlook`). A host that can't tell goes on.
 - A second and third plan at the same time are written only where a capacity provider measures free room.
 - Only a plan with an open question comes to the user, under "Needs you" (`project.attention`). The answer goes to the planner, which plans the item again at once.
@@ -112,8 +121,8 @@ A client or an agent may also send a plan, and it goes through the same rule. Wh
 - "Back to entered" (`backlog.hold`) keeps an item from being ready, and from being planned, until the user lets it go on or has it
   planned. It never stops one that has begun.
 
-One safeguard stays: the same item is not planned over and over (three times in 24 hours, 30 minutes apart). After that the item says why
-it is not ready. A try that never reached the planner, or was cut short when the daemon stopped, doesn't count; one cut short by a hand-over to another daemon does. What each item's plans used (time, tokens, cost at list prices) is kept on it and shown.
+One safeguard stays: the same item is not planned over and over (three times in 24 hours, 30 minutes apart). An item without any plan then says why
+it is not ready; one with a plan goes on with that. A try that never reached the planner, or was cut short when the daemon stopped, doesn't count; one cut short by a hand-over to another daemon does. What each item's plans used (time, tokens, cost at list prices) is kept on it and shown.
 
 A change of the task drops its plan. Each change of task, plan or answers counts up a revision; a plan names the one it began from,
 so one written for the old task is never taken, and "Start now" never starts a plan the user has not seen.

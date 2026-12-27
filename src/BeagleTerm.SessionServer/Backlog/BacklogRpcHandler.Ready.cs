@@ -75,7 +75,6 @@ internal sealed partial class BacklogRpcHandler
             NotReady.PlannedAgain => "Its plan is written again",
             NotReady.Question => Service.WaitsForPlan(item) ? "You answered; it waits for a new plan" : "The plan has a question for you",
             NotReady.CodeChanged => $"The code it was planned for changed: {why.About}",
-            NotReady.KeepsChanging => $"The code it needs keeps changing: {why.About}. It is looked at again later",
             NotReady.WaitsFor => $"Waits until the work of {other} is on main{rests}",
             NotReady.NeedsMissing => Service.Store.Get(why.ItemId!) is null ? "It needs an item that is no longer in the backlog" : $"It needs the work of {other}, which was given up",
             NotReady.UnplannedWork => $"{other} works in this project without a plan, so it may change the same files{rests}",

@@ -24,7 +24,10 @@ internal sealed record WorkPlan
     public IReadOnlyList<string> DependsOn { get; init; } = [];
     /// <summary>What only the user can answer. While there is one, the item is not ready.</summary>
     public IReadOnlyList<string> Questions { get; init; } = [];
-    /// <summary>What changed in the plan's area after <see cref="CheckedCommit"/>. Until somebody has looked, the plan counts as wrong.</summary>
+    /// <summary>
+    /// What changed in the plan's area since somebody compared the two. Until somebody looks, the item is not ready; when nobody may for now
+    /// (<see cref="PlanChecks"/>), it starts on <see cref="CheckedCommit"/>, which then has these changes, and its agent is told of them.
+    /// </summary>
     public IReadOnlyList<string> ChangedSince { get; init; } = [];
     public required string WrittenBy { get; init; }
     public required DateTime WrittenAt { get; init; }

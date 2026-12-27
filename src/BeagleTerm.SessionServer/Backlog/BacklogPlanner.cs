@@ -22,26 +22,46 @@ internal sealed record PlanUse(int Tries, double Seconds, long InputTokens, long
 }
 
 /// <summary>
-/// Which item's plan is written next. Pure. There is no limit per day or on how many are ready ahead: every entered item is
-/// planned while there is room and the AI account lasts. Only the same item is not planned over and over (<see cref="PlanChecks"/>).
+/// Which item's plan is written next. Pure. Only the next few to start are planned, so that a plan meets the code it was written for: of 27
+/// plans written ahead, 14 had to be written again. Counted per project, as projects take turns. There is no limit per day, and the same item
+/// is not planned over and over (<see cref="PlanChecks"/>).
 /// </summary>
 internal static class PlanTurn
 {
+    /// <summary>How many are planned ahead of the free places, so that the next place finds an item ready.</summary>
+    internal const int Ahead = 2;
+
     /// <param name="why">The rule's word on an entered item (<see cref="BacklogReadiness"/>).</param>
     /// <param name="accountShort">The AI account would run out before it refills.</param>
     /// <param name="room">There is spare room for planning that nobody waits for.</param>
+    /// <param name="places">How many more items could start now.</param>
+    /// <param name="isPlanning">It is being planned now.</param>
+    /// <param name="mayPlan">No, for a while: the last try did not get as far as the planner.</param>
     public static BacklogItem? Next(IReadOnlyList<BacklogItem> items, Func<BacklogItem, ReadyVerdict?> why, BacklogPause pause,
-        PlanSettings settings, PlanChecks checks, bool accountShort, bool room, DateTime now)
+        PlanSettings settings, PlanChecks checks, bool accountShort, bool room, int places,
+        Func<BacklogItem, bool> isPlanning, Func<BacklogItem, bool> mayPlan, DateTime now)
     {
-        var entered = items.Where(i => i.State == BacklogStates.Entered).ToList();
+        var entered = items.Where(i => i.State == BacklogStates.Entered && !isPlanning(i)).ToList();
         if (entered.Where(i => i.PlanAskedAt is not null).MinBy(i => i.PlanAskedAt) is { } asked) return asked;
         if (!settings.OnItsOwn || accountShort) return null;
-        return entered
-            .Where(i => (room || i.Priority == BacklogPriority.Urgent) && !pause.Blocks(i.Project) && checks.NextAt(i.PlanLooks ?? [], now) <= now
+        return BacklogOrder.WithinProject(entered.Where(i => mayPlan(i) && (room || i.Priority == BacklogPriority.Urgent) && !pause.Blocks(i.Project) && checks.NextAt(i.PlanLooks ?? [], now) <= now
                 // An agent can do something about these; the others wait for the user or for another item.
-                && why(i)?.Why is (NotReady.NoPlan or NotReady.CodeChanged or NotReady.KeepsChanging or NotReady.NeedsMissing))
-            .OrderByDescending(i => BacklogPriority.Weight(i.Priority)).ThenBy(i => i.Rank).ThenBy(i => i.CreatedAt).ThenBy(i => i.Id, StringComparer.Ordinal)
-            .FirstOrDefault();
+                && (why(i)?.Why is (NotReady.NoPlan or NotReady.CodeChanged or NotReady.NeedsMissing) || IsUrgentAndChanged(i))))
+            // One whose plan is out of date keeps its files from those behind it until it is looked at, in other projects too, so it is not put off.
+            .FirstOrDefault(i => i.Priority == BacklogPriority.Urgent || why(i)?.Why == NotReady.CodeChanged || AheadOf(i) < Math.Max(0, places) + Ahead);
+
+        // Ready ones count, and those being planned. One that has a plan and waits for another item counts only beside such a one, and while no place
+        // is free. A project with nothing that could start always has its next item planned: a free place would else go to other projects for ever.
+        int AheadOf(BacklogItem item)
+        {
+            var before = BacklogOrder.WithinProject(items.Where(i => i.IsWaiting && i.Project == item.Project)).TakeWhile(i => i.Id != item.Id).ToList();
+            var soon = before.Count(i => isPlanning(i) || i.State == BacklogStates.Ready && BacklogOrder.IsEligible(i, pause, now));
+            return places > 0 || soon == 0 ? soon : soon + before.Count(i => !isPlanning(i) && i is { State: BacklogStates.Entered, HeldAt: null, Plan.Questions.Count: 0 });
+        }
+
+        // Ready items give way to an urgent one only when that is ready but for them, so its plan is looked at first.
+        bool IsUrgentAndChanged(BacklogItem i) => i is { Priority: BacklogPriority.Urgent, Plan.ChangedSince.Count: > 0 }
+            && why(i) is { Why: NotReady.Overlaps, ItemId: { } other } && items.Any(o => o.Id == other && o.GivesWay);
     }
 }
 
