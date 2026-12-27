@@ -21,6 +21,35 @@ export type BacklogActivity = 'working' | 'needs-input' | 'ready';
 
 export const BACKLOG_AGENTS: readonly BacklogAgent[] = ['claude', 'agy'];
 export const BACKLOG_PRIORITIES: readonly BacklogPriority[] = ['urgent', 'high', 'normal', 'low'];
+
+/** What an agent is started on. Null: what its CLI is set to. */
+export interface BacklogStart {
+  agent: BacklogAgent | string;
+  model: string | null;
+  effort: string | null;
+}
+
+/** What a host's daemon can start an agent with. */
+export interface BacklogAgentTakes {
+  agent: string;
+  models: string[];
+  efforts: string[];
+  /** A model's name says the effort: one of the two, never both. */
+  effortInModel: boolean;
+}
+
+/** Items with `tag` in their tracker start on this. */
+export interface BacklogTagRule extends BacklogStart {
+  tag: string;
+}
+
+/** What a source's items start, by their tags. */
+export interface BacklogSourceStart extends BacklogStart {
+  rules: BacklogTagRule[];
+  /** agy runs without permission questions, in a worktree of its own only. */
+  skipPermissions: boolean;
+}
+
 /** The daemon's bounds (wire contract): enforced here only so the form can say so before sending. */
 export const MAX_PROMPT_CHARS = 16_000;
 export const MAX_TITLE_CHARS = 120;
@@ -41,6 +70,10 @@ export interface BacklogItem {
   project: string;
   projectName: string;
   agent: BacklogAgent | string;
+  model: string | null;
+  effort: string | null;
+  /** The daemon's words on an agent that is to run without permission questions. Null: it asks as ever. */
+  permissionsText: string | null;
   prompt: string;
   title: string;
   cwd: string | null;
@@ -98,13 +131,12 @@ export interface BacklogLease {
 }
 
 /** A configured source on a host: an adapter kind bound to a project, and what its last pull found. */
-export interface BacklogSourceInfo {
+export interface BacklogSourceInfo extends BacklogSourceStart {
   id: string;
   kind: string;
   project: string;
   projectName: string;
   settings: Record<string, string>;
-  agent: string;
   createdAt: string;
   dismissed: number;
   status: BacklogSourceStatus;
@@ -175,6 +207,8 @@ export interface BacklogHostState {
   /** Threads of `/claude` chats among `running`: they share the limit. Absent: none, or an older daemon. */
   threads?: number;
   capacity: BacklogCapacity | null;
+  /** What each agent can be started with. Absent: a daemon that takes no model. */
+  agents?: BacklogAgentTakes[];
   /** What the host does about plans. Absent: it starts items without one. */
   plans?: BacklogPlans;
 }
@@ -184,6 +218,20 @@ const ACTIVITIES: readonly BacklogActivity[] = ['working', 'needs-input', 'ready
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 const num = (v: unknown, fallback: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+
+function parseStart(r: Record<string, unknown>): BacklogStart {
+  return { agent: str(r.agent) ?? 'claude', model: str(r.model), effort: str(r.effort) };
+}
+
+function parseAgents(raw: unknown): BacklogAgentTakes[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const names = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x !== '') : []);
+  return raw.flatMap((x) => {
+    const r = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
+    const agent = str(r.agent);
+    return agent ? [{ agent, models: names(r.models), efforts: names(r.efforts), effortInModel: r.effortInModel === true }] : [];
+  });
+}
 
 /** A wire item made safe to hold, or null when it is not one. */
 export function parseBacklogItem(raw: unknown): BacklogItem | null {
@@ -199,7 +247,8 @@ export function parseBacklogItem(raw: unknown): BacklogItem | null {
     id,
     project,
     projectName: str(r.projectName) ?? project,
-    agent: str(r.agent) ?? 'claude',
+    ...parseStart(r),
+    permissionsText: str((r.permissions as { text?: unknown } | null | undefined)?.text),
     prompt,
     title: str(r.title) ?? (prompt.split('\n')[0].slice(0, 60) || id),
     cwd: str(r.cwd),
@@ -294,7 +343,13 @@ export function parseBacklogSource(raw: unknown): BacklogSourceInfo | null {
     project,
     projectName: str(r.projectName) ?? project,
     settings,
-    agent: str(r.agent) ?? 'claude',
+    ...parseStart(r),
+    rules: (Array.isArray(r.rules) ? r.rules : []).flatMap((x): BacklogTagRule[] => {
+      const rule = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
+      const tag = str(rule.tag);
+      return tag ? [{ tag, ...parseStart(rule) }] : [];
+    }),
+    skipPermissions: r.skipPermissions === true,
     createdAt: str(r.createdAt) ?? '',
     dismissed: Math.max(0, Math.trunc(num(r.dismissed, 0))),
     status: {
@@ -416,6 +471,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
   const c = (r.capacity && typeof r.capacity === 'object' ? r.capacity : null) as Record<string, unknown> | null;
   const threads = num(r.threads, prior?.threads ?? 0);
   const choices = parseBacklogChoices(r.choices) ?? prior?.choices;
+  const agents = parseAgents(r.agents) ?? prior?.agents;
   const plans = parsePlans(r.plans) ?? (r.plans === null ? null : prior?.plans);
   return {
     paused: p
@@ -426,6 +482,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
     finishedWaiting: num(r.finishedWaiting, prior?.finishedWaiting ?? 0),
     ...(threads > 0 ? { threads } : {}),
     ...(choices ? { choices } : {}),
+    ...(agents ? { agents } : {}),
     ...(plans ? { plans } : {}),
     capacity: c ? { provider: str(c.provider), state: str(c.state), text: str(c.text) } : (r.capacity === null ? null : (prior?.capacity ?? null))
   };

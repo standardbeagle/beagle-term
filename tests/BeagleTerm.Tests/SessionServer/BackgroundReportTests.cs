@@ -68,7 +68,7 @@ public class BackgroundReportTests
     private sealed record Rig(string Id, ProcessRpcHandler Handler, ManagedProcess Proc, FeedablePty Pty,
         ServerClient Client, MemoryStream Sink);
 
-    private static Rig Make(Func<string?, string?, string?, ActivityClassifier.Verdict>? read = null)
+    private static Rig Make(Func<string?, string?, string?, ActivityClassifier.Verdict>? read = null, string command = "claude")
     {
         // A process id of its own: tokens are process-wide, and a shared "p1" is revoked by other suites.
         var id = "bg-" + Guid.NewGuid().ToString("N");
@@ -81,7 +81,7 @@ public class BackgroundReportTests
         var pty = new FeedablePty();
         var model = new ProcessModel
         {
-            Id = id, SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
+            Id = id, SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = command, Name = command,
             StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
         };
         var proc = new ManagedProcess(model, pty, onExited: null) { ProcessTable = () => [], MatchPrompt = read ?? ActivityClassifier.MatchPrompt };
@@ -195,6 +195,46 @@ public class BackgroundReportTests
         Assert.True(unsaid.TurnEnded);
         Assert.Null(unsaid.Asked);
         Assert.Null(unsaid.WakeUps);
+    }
+
+    /// <summary>What agy 1.6.4 prints over OSC 7501 is all it ever says of a turn: only its `done` ends one, whatever it draws after it.</summary>
+    [Fact]
+    public async Task AgysDone_IsItsAccountOfTheTurn_AndHoldsThroughARedraw_UntilItSaysSomethingElse()
+    {
+        var rig = Make(command: "agy");
+        var screens = 0;
+        async Task<BacklogAgentFacts> Says(string state, string? msg = null, string app = "antigravity")
+        {
+            var words = msg is null ? "" : ":msg=" + Convert.ToBase64String(Encoding.UTF8.GetBytes(msg));
+            var marker = $"screen {++screens}";
+            await ShowAsync(rig, $"\u001b]7501;state={state}:app={app}{words}\u001b\\{marker}\r\n", marker);
+            return rig.Handler.BacklogFactsOf(rig.Id)!;
+        }
+        var idle = await Says("idle"); // at its first prompt, or stopped with Esc
+        Assert.Equal(("ready", false), (idle.Activity, idle.TurnEnded));
+        var busy = await Says("working");
+        Assert.Equal(("working", false), (busy.Activity, busy.TurnEnded));
+
+        var done = await Says("done", "Merged and deployed.");
+        Assert.Equal(("ready", true, true, 0, null), (done.Activity, done.OwnWord, done.TurnEnded, done.WakeUps, done.Asked));
+        Assert.True((await Says("done", "Both work. Which one should I merge?")).Asked);
+
+        // Drawn again long after it said so (a resize): its word stands.
+        rig.Proc.StatusClock = new FakeTimeProvider(DateTimeOffset.UtcNow.AddMinutes(-5));
+        done = await Says("done", "Merged.");
+        Assert.Equal(("ready", true, true), (done.Activity, done.OwnWord, done.TurnEnded));
+
+        rig.Proc.StatusClock = TimeProvider.System;
+        var blocked = await Says("blocked:kind=permission", "npm test");
+        Assert.Equal(("needs-input", false), (blocked.Activity, blocked.TurnEnded));
+        Assert.False((await Says("idle")).TurnEnded);
+        Assert.False((await Says("done", "Merged.", app: "something-else")).TurnEnded);
+
+        // Reported at work after it said so: that is the newer word.
+        Assert.True((await Says("done", "Merged.")) is { TurnEnded: true, NeverSaysAsked: true });
+        rig.Proc.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow.AddSeconds(1));
+        var later = rig.Handler.BacklogFactsOf(rig.Id)!;
+        Assert.Equal(("working", false), (later.Activity, later.TurnEnded));
     }
 
     /// <summary>What the backlog needs to tell a job elsewhere from work here: what runs, whether agents do it, and what it uses.</summary>

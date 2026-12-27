@@ -31,6 +31,8 @@ Where things live follows the tmux model and "core owns decisions":
 | `project`, `projectName` | The daemon's project key (`origin:…`, `repo:…`, `folder:…`; `ProjectRegistry`) and its display name. A client may name the project by key, by name, or by a path inside one of its checkouts. The daemon resolves it. An ambiguous name is refused with the candidates. |
 | host | Implicit: the daemon the item was added to. That host's backlog starts it on that host. Remote `/commands` use remote resources, so a WSL project's item runs in WSL. |
 | `agent` | `claude` or `agy`. Started interactive with the prompt as its first turn (`BacklogAgents.Argv`): `claude "<prompt>"`, and `agy -i "<prompt>"` (`--prompt-interactive`; agy's `-p` is non-interactive print mode). |
+| `model`, `effort` | Optional: what the agent's `--model` and `--effort` get. Null is what its CLI is set to. Checked when the item is added against the one list there is (`BacklogAgents`), because a CLI ends at once on a name it does not know. `backlog.list` and `backlog.sources` answer with that list (`agents`), and no client keeps one of its own. A name of an agy model says its effort, so the two exclude each other there. |
+| `permissions` | Null, or `{skipped, text}` for an item whose agy is to run without permission questions (§5.3): whether it does, in words. |
 | `prompt`, `title` | At most 16,000 characters. The title (at most 120) defaults to the prompt's first line, cut to 60. |
 | `cwd` | Optional absolute folder. Null means the project's most recently active checkout on this host, read at start time (`ProjectRegistry.RootOf`). Either way this is the item's **checkout**; §5.1 decides whether it runs there or in a worktree of it. |
 | `priority` | `urgent`, `high`, `normal` or `low`. |
@@ -158,7 +160,7 @@ answer to a `plugin.backlogCapacity` call over the same seam. Core does not chan
 `ProcessRpcHandler.StartBacklogItemAsync` starts an **ordinary agent terminal**. Nothing about it is
 special once it runs.
 
-- **Program and folder.** It runs `claude "<prompt>"` or `agy -i "<prompt>"` in the folder §5.1 chose:
+- **Program and folder.** It runs `claude "<prompt>"` or `agy -i "<prompt>"`, with `--model` and `--effort` when the item has them, in the folder §5.1 chose:
   the item's checkout, or a worktree of it.
 - **Session manager.** It starts unheld in one of the daemon's live session managers, like "New
   terminal here". No client's disconnect ends it.
@@ -296,9 +298,14 @@ because the same rest goes on for another reason (the question was dismissed, th
 its slot up the same way and keeps its program running. An agent that waits inside a tool call of its turn, with no question open, counts as working. What a container or a service
 does for the agent outside its process trees is not seen, nor is the CPU of children that began and ended between two looks on Windows.
 
+**agy** has no hooks here, but it says its state in the terminal (OSC 7501), and that is its account: `done` is a turn that ended
+with nothing left running, while an interrupt leaves it `idle` and background work keeps it `working`. What `done` does not say is
+whether its closing message asked something, so it is not taken for finished: its slot is given up as for a question, after 15
+minutes with nothing busy behind it. Models: [backlog-slot-agy](../../states/backlog-slot-agy.md).
+
 Any other idle agent keeps its slot. Where the reason is known, `slot.text` names it ("a background job of its
-still runs"). Where the daemon cannot tell (an agent without hooks, such as `agy`, or an older Claude Code that
-leaves a field out), the slot is kept too and the text says what is missing. The item waiting for the cap names the
+still runs"). Where the daemon cannot tell (an older Claude Code that leaves a field out,
+an agy that says nothing of its state), the slot is kept too and the text says what is missing. The item waiting for the cap names the
 holders and since when: `2 of 2 backlog agents running; “Port the parser” idle since Dec 21 14:05: only its screen
 says that its turn is over`.
 
@@ -322,6 +329,22 @@ says that its turn is over`.
 - The lifecycle is modelled in `tests/Statewalk/models/backlog-slot.kdl`; its unprotected variant frees the slot of
   any idle agent, and the check on it fails. `checked/backlog-places.kdl` covers several agents that go on at once while
   another starts, a job that never ends, and a daemon that takes over; its variant starts without counting again.
+
+### 5.3 agy without permission questions
+
+A source can be set to start agy with `--dangerously-skip-permissions`. It is off unless the user turns it on.
+
+- **Only a window can turn it on** (`window-only`): an agent that could would free the next agents from being asked. `bctl` and
+  MCP show it and can turn it off. While it is on, only a window changes which tasks the source gives to agy (its agent and the
+  tags and agents of its rules), and an item whose task an agent rewrites is asked again.
+- **Taken back, it is taken back for all**: what the source imported before and has not started asks too.
+- Who can write the tracker's tasks decides what such an agent does. Turn it on for a tracker whose writers you trust.
+- **Only in a worktree of its own.** Such an item gets one even when nobody works in the checkout. Where none can be made (no git,
+  a failure), it starts in the checkout **without** the flag, and `permissions` says so to every client.
+- A worktree limits what it changes by habit, not what it can reach: agy then runs any command as the user. The window says that
+  beside the choice.
+- agy also asks whether it may trust a folder it has not seen, with the flag or without. For a worktree the daemon made for the
+  item, that folder alone is passed as trusted, for that session (`--settings`). In the user's own checkout the question stays.
 
 ## 6. Pause
 
@@ -392,8 +415,13 @@ interface IBacklogSource
 // SourcePull: (items, complete) - complete when the pull saw everything ready, so an absent ref is no longer ready.
 ```
 
-**A source** is one adapter kind bound to one project on the host: `{id, kind, project, settings, agent}`,
+**A source** is one adapter kind bound to one project on the host: `{id, kind, project, settings, agent, model, effort, rules, skipPermissions}`,
 kept in `backlog.db` (`sources` table). At most 50 per host; settings are at most 16 strings of 512.
+
+**What its items start** is decided once, at import (`BacklogSourceConfig.StartFor`): the first of its `rules`
+`{tag, agent, model?, effort?}` (at most 20) whose tag the task has (letter case counts), else the source's own agent,
+model and effort. `backlog.updateSource` changes them for later imports; what waits already keeps its own. It exists because
+removing a source and adding it again would drop its queued items with their plans.
 
 **The core's rules** (`BacklogSources` and the `Claim` / `LeaseEnded` / `StartNote` / `Dismissed` seams on
 `BacklogService`):
@@ -443,14 +471,15 @@ kept in `backlog.db` (`sources` table). At most 50 per host; settings are at mos
 - **An end waits for a renewal under way**, which may take a lapsed lease again.
 
 **RPCs**: `backlog.sources` → `{sources, kinds, host}`, `backlog.addSource {project, kind, settings,
-agent?}`, `backlog.removeSource {id}`; subscribers hear `backlog.sources {sources}` when a source or its
+agent?, model?, effort?, rules?, skipPermissions?}`, `backlog.updateSource {id, …the same}` (what is left out stays; null or
+empty is the CLI's own; another agent drops the model and effort of the one before), `backlog.removeSource {id}`; subscribers hear `backlog.sources {sources}` when a source or its
 status changes. The GUI relays them as `backlog:listSources` / `backlog:addSource` /
-`backlog:removeSource` / `backlog:sources`.
+`backlog:updateSource` / `backlog:removeSource` / `backlog:sources`.
 
 **Surfaces.** A project's page shows its trackers under "Imported from" (list with last-pull status, add form built from
 the kind's settings, remove) and badges an imported item with its kind and ref, linking back to it; the
-row's meta line says the lease. `bctl backlog source add KIND [--project P] [--agent A] NAME=VALUE…`
-/ `list` / `remove ID`; MCP `backlog_source_add` / `backlog_source_list` / `backlog_source_remove`. Pause,
+row's meta line says the lease. `bctl backlog source add KIND [--project P] [--agent A] [--model M] [--effort E] [--rule TAG=AGENT[:MODEL[:EFFORT]]] NAME=VALUE…`
+/ `set ID` / `list` / `remove ID`; MCP `backlog_source_add` / `backlog_source_update` / `backlog_source_list` / `backlog_source_remove`. Pause,
 priority, reorder and removal apply to imported items as to any other.
 
 ### 8.2 worktrack (built: `WorktrackSource.cs`, `McpStdioClient.cs`)
@@ -580,7 +609,7 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 
 | Method | Params |
 |---|---|
-| `backlog.add` | `{project?, cwd?, agent?, prompt, title?, priority?, estimate?, desktop?, source?, held?, answers?}`: `held` keeps it from starting until it is let go; `answers` are the user's to a plan's questions on another host, from the window only; `moved` with `heldByUser` says that it comes from another host, and whose hold it is; `move` names that move, and for 75 seconds nobody else removes the item |
+| `backlog.add` | `{project?, cwd?, agent?, model?, effort?, prompt, title?, priority?, estimate?, desktop?, source?, held?, answers?}`: `held` keeps it from starting until it is let go; `answers` are the user's to a plan's questions on another host, from the window only; `moved` with `heldByUser` says that it comes from another host, and whose hold it is; `move` names that move, and for 75 seconds nobody else removes the item |
 | `backlog.list` | `{project?, subscribe?, window?}` |
 | `backlog.remove` | `{id, ifHeld?, move?}`: `ifHeld` only one that is still held back, `move` only while it is held for that move and for 60 seconds after the hold (`late`), or the copy that move brought |
 | `backlog.reorder` | `{id, beforeId? \| position?, priority?}`, or `{id, priority, rank, from}` from an `undo`; `order?` |
@@ -594,7 +623,7 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
   `backlog.state {paused, maxRunning, running, finishedWaiting, capacity}`. `running` counts the slots held (§5.2),
   `finishedWaiting` the agents that finished and wait for the user.
 - Refusals carry `data.reason`: `bad-request`, `not-found`, `unknown-project`, `ambiguous-project`
-  (with `candidates`), `bad-agent`, `bad-cwd`, `too-many`, `starting`, `not-queued`, `not-ended` or `not-saved`.
+  (with `candidates`), `bad-agent`, `bad-model`, `bad-rules`, `window-only`, `bad-cwd`, `too-many`, `starting`, `not-queued`, `not-ended` or `not-saved`.
 - None of the methods starts work on the request path: admission starts work on its own loop.
 
 **GUI relay.** `BacklogMessageHandler` bounds each `backlog:*` message and relays it to the routed host.
@@ -610,8 +639,8 @@ The MCP tools are `backlog_add`, `backlog_list`, `backlog_remove`, `backlog_reor
 
 - a global pause toggle, and "running N of M" (with "K waiting for you" for finished agents) and the capacity
   sentence;
-- one section per project, each with its own pause toggle and an Add form (prompt, agent, priority,
-  title);
+- one section per project, each with its own pause toggle and an Add form (prompt, agent, model, effort,
+  priority, title);
 - the Add form opens with the host, project, agent and priority the user last chose. The daemon remembers them
   (`BacklogChoices`, `backlog-choices.json` beside `backlog.db`; `choices` in `backlog.list` and `backlog.state`), from
   adds made in a window only. Which host was last added to is kept by this computer's daemon (`backlog.choseHost`); a

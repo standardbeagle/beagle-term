@@ -2,7 +2,7 @@
  * The Add work form, one for the whole window: the sidebar, the planning pages and the leader command all open it. It starts as
  * the user last chose, and closing it keeps what was typed for the next time, so nothing is lost and nothing has to ask.
  */
-import { BACKLOG_AGENTS, BACKLOG_PRIORITIES, lastChosen, type BacklogAgent, type BacklogPriority } from '$lib/utils/backlog';
+import { BACKLOG_AGENTS, BACKLOG_PRIORITIES, lastChosen, type BacklogAgent, type BacklogPriority, type BacklogStart } from '$lib/utils/backlog';
 import type { PickerChoice } from '$lib/utils/project-picker';
 import { backlogStore } from './backlog.svelte';
 import { notOffered } from './picker-projects';
@@ -13,6 +13,8 @@ function createAddWork() {
   let isOpen = $state(false);
   let place = $state.raw<PickerChoice>({ hostKey: 'local', project: '' });
   let agent = $state<BacklogAgent>('claude');
+  let model = $state<string | null>(null);
+  let effort = $state<string | null>(null);
   let priority = $state<BacklogPriority>('normal');
   /** The agent or the priority was chosen in this form: another project no longer changes them. */
   let byHand = false;
@@ -26,13 +28,25 @@ function createAddWork() {
   function put(c: { hostKey?: string; project?: string }) {
     const last = lastChosen(backlogStore.hosts, c, notOffered);
     place = { hostKey: last.hostKey, project: last.project };
-    if (!byHand) ({ agent, priority } = last);
+    if (!byHand) {
+      if (agent !== last.agent) [model, effort] = [null, null];
+      ({ agent, priority } = last);
+    }
   }
+
+  /** What the chosen host can start; a model it does not know is not sent there. */
+  const takes = $derived(backlogStore.host(place.hostKey)?.agents ?? []);
+  const start = $derived.by((): BacklogStart => {
+    const its = takes.find((t) => t.agent === agent);
+    return { agent, model: model && its?.models.includes(model) ? model : null, effort: effort && its?.efforts.includes(effort) ? effort : null };
+  });
 
   return {
     get isOpen() { return isOpen; },
     get place() { return place; },
     get agent() { return agent; },
+    get start() { return start; },
+    get takes() { return takes; },
     get priority() { return priority; },
     get busy() { return busy; },
     get error() { return error; },
@@ -56,8 +70,9 @@ function createAddWork() {
       if (c.project) put(c);
       else place = c;
     },
-    setAgent(v: string) {
-      if ((BACKLOG_AGENTS as readonly string[]).includes(v)) { agent = v as BacklogAgent; byHand = true; }
+    setStart(v: BacklogStart) {
+      if (!(BACKLOG_AGENTS as readonly string[]).includes(v.agent)) return;
+      [agent, model, effort, byHand] = [v.agent as BacklogAgent, v.model, v.effort, true];
     },
     setPriority(v: string) {
       if ((BACKLOG_PRIORITIES as readonly string[]).includes(v)) { priority = v as BacklogPriority; byHand = true; }
@@ -69,10 +84,10 @@ function createAddWork() {
       error = !prompt.trim() ? 'Write what the agent should do.' : !place.project ? 'Choose a project.' : null;
       if (error) return false;
       busy = true;
-      const now = () => JSON.stringify([prompt, title, place.hostKey, place.project, agent, priority]);
+      const now = () => JSON.stringify([prompt, title, place.hostKey, place.project, start, priority]);
       const sent = now();
       const name = `“${shortened(title.trim() || prompt.trim().split('\n')[0])}”`;
-      error = await backlogStore.add({ hostKey: place.hostKey, project: place.project, prompt, agent, priority, title: title.trim() || undefined });
+      error = await backlogStore.add({ hostKey: place.hostKey, project: place.project, prompt, ...start, agent, priority, title: title.trim() || undefined });
       busy = false;
       const isShown = now() === sent;
       if (error) {
@@ -80,7 +95,7 @@ function createAddWork() {
         return false;
       }
       // What was typed or chosen meanwhile stays: it may be the next piece of work, or a correction that came too late.
-      if (isShown) [prompt, title, byHand, isOpen] = ['', '', false, false];
+      if (isShown) [prompt, title, model, effort, byHand, isOpen] = ['', '', null, null, false, false];
       else told = `${name} was added as it was when you pressed Add. What the form says now was not.`;
       return true;
     }

@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   vault: [] as Record<string, unknown>[],
   calls: [] as { method: string; payload: Record<string, unknown> | undefined }[],
   failNext: null as string | null,
+  profiles: [] as { value: string; browser: string; name: string }[],
   handlers: new Map<string, (p: unknown) => void>(),
 }));
 
@@ -39,6 +40,8 @@ vi.mock('$lib/stores/rpc', () => ({
     switch (method) {
       case 'secret:list':
         return { ok: true, value: { protection: 'dpapi', osProtected: true, secrets: h.vault.map((s) => ({ ...s })) } };
+      case 'browser:profiles':
+        return { ok: true, value: { profiles: h.profiles } };
       case 'secret:usage':
         return { ok: true, value: { usage: [] } };
       case 'secret:put':
@@ -73,6 +76,7 @@ vi.mock('$lib/stores/connection.svelte', () => ({
 import { mount, unmount, tick } from 'svelte';
 import SettingsOverlay from '../SettingsOverlay.svelte';
 import { settingsDialog } from '$lib/stores/settings-dialog.svelte';
+import { browserProfile, browserProfiles } from '$lib/stores/browser-profile.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { secretsStore } from '$lib/stores/secrets.svelte';
 import { secretConsentStore } from '$lib/stores/secret-consent.svelte';
@@ -524,6 +528,27 @@ describe('scalar settings', () => {
     reset.click();
     await settle();
     expect(settingsStore.inputPosition).toBe('bottom');
+  });
+
+  it('the browser profile is offered where there is one, and a chosen one that is gone is still shown', async () => {
+    const select = () => q<HTMLSelectElement>('[data-testid="settings-browser-profile"]');
+    settingsDialog.open({ category: 'general' });
+    await settle();
+    expect(select()).toBeNull();
+
+    h.profiles = [{ value: 'chrome|Profile 3', browser: 'Chrome', name: 'Work' }];
+    await browserProfiles.refresh();
+    await settle();
+    expect([...select()!.options].map((o) => o.text)).toEqual(['System default', 'Chrome: Work']);
+    select()!.value = 'chrome|Profile 3';
+    select()!.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(browserProfile.value).toBe('chrome|Profile 3');
+
+    h.profiles = [];
+    await browserProfiles.refresh();
+    await settle();
+    expect(select()!.selectedOptions[0].text).toBe('Not on this computer');
+    browserProfile.reset();
   });
 
   it('on/off settings are switches', async () => {

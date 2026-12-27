@@ -118,12 +118,11 @@ internal sealed class BacklogSources : IDisposable
     internal sealed record AddOutcome(BacklogSourceConfig? Source, string? Reason, string? Message);
 
     /// <summary>Adds a source for a project the caller has already resolved. Settings are checked here and by the adapter.</summary>
-    public AddOutcome Add(string kind, string project, string projectName, IReadOnlyDictionary<string, string> settings, string? agent)
+    public AddOutcome Add(string kind, string project, string projectName, IReadOnlyDictionary<string, string> settings, SourceStart start)
     {
         if (!_adapters.TryGetValue(kind, out var adapter))
             return new(null, "unknown-kind", $"No source adapter named {kind} (this host has: {string.Join(", ", _adapters.Keys.Order())})");
-        if (agent is not null && !BacklogAgents.IsValid(agent))
-            return new(null, "bad-agent", "The agent must be claude or agy");
+        if (start.Problem() is { } wrong) return new(null, wrong.Reason, wrong.Message);
         var known = adapter.Settings.Select(s => s.Name).ToHashSet(StringComparer.Ordinal);
         var clean = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (name, value) in settings)
@@ -145,25 +144,54 @@ internal sealed class BacklogSources : IDisposable
             if (all.Count >= MaxSources) refused = new(null, "too-many", $"A host keeps at most {MaxSources} sources");
             else if (all.Any(s => s.Kind == kind && s.Project == project && SameSettings(s.Settings, clean)))
                 refused = new(null, "duplicate", "That project already has this source");
-            return refused is not null ? null : new BacklogSourceConfig
+            return refused is not null ? null : With(new BacklogSourceConfig
             {
                 Id = "src_" + Guid.NewGuid().ToString("N")[..10],
                 Kind = kind,
                 Project = project,
                 ProjectName = projectName,
                 Settings = clean,
-                Agent = agent,
                 CreatedAt = Now,
                 // It may offer what was taken out of another source of the kind.
                 Dismissed = all.Where(s => s.Kind == kind).SelectMany(s => s.Dismissed).Distinct(StringComparer.Ordinal)
                     .TakeLast(MaxDismissed).ToList(),
-            };
+            }, start);
         });
         if (source is null) return refused ?? new(null, "not-saved", _service.NotSavedText);
         ServerLog.Log($"backlog: source {source.Id} ({kind}) added for {projectName}");
         Changed?.Invoke();
         // Its first items arrive now rather than at the next poll.
         Kick(source);
+        return new(source, null, null);
+    }
+
+    private static BacklogSourceConfig With(BacklogSourceConfig source, SourceStart start) => source with
+    {
+        Agent = start.Agent, Model = start.Model, Effort = start.Effort, Rules = start.Rules ?? [], SkipPermissions = start.SkipPermissions,
+    };
+
+    /// <summary>
+    /// Changes what a source's items start. Those it imported already keep what they were given: removing the source and adding
+    /// it again, the only way before this, dropped them and their plans.
+    /// </summary>
+    /// <param name="change">Given what they start now, what they are to start.</param>
+    /// <param name="byUser">Only the user widens what runs without permission questions.</param>
+    public AddOutcome Update(string id, Func<SourceStart, SourceStart> change, bool byUser)
+    {
+        (string Reason, string Message)? wrong = null;
+        var (outcome, source) = _service.ChangeSource(id, now =>
+        {
+            var was = new SourceStart(now.Agent, now.Model, now.Effort, now.Rules, now.SkipPermissions);
+            var start = change(was);
+            wrong = start.Problem();
+            if (wrong is null && !byUser && was.SkipPermissions && start.SkipPermissions && !start.StartsTheSameAgentsAs(was))
+                wrong = ("window-only", "The user lets agy run without permission questions here, so only they can change which tasks it gets, in the window; or have it ask again in the same change");
+            return wrong is null ? With(now, start) : null;
+        });
+        if (wrong is { } why) return new(null, why.Reason, why.Message);
+        if (source is null) return outcome == BacklogService.Outcome.NotFound ? new(null, "not-found", "No such source") : new(null, "not-saved", _service.NotSavedText);
+        ServerLog.Log($"backlog: source {id} starts {source.Agent ?? BacklogAgents.Claude} now, with {source.Rules.Count} tag rule(s)");
+        Changed?.Invoke();
         return new(source, null, null);
     }
 
@@ -309,12 +337,14 @@ internal sealed class BacklogSources : IDisposable
             if (string.IsNullOrEmpty(item.Ref) || item.Ref.Length > MaxRefChars || item.Ref.Any(char.IsControl)) continue;
             seen.Add(item.Ref);
             if (notSaved is not null) continue;
+            var (agent, model, effort) = current.StartFor(item.Tags);
             var added = _service.AddFromSource(new BacklogService.AddRequest(
-                current.Project, current.ProjectName, current.Agent ?? BacklogAgents.Claude,
+                current.Project, current.ProjectName, agent,
                 PromptOf(item), TitleOf(item), Cwd: null,
                 BacklogPriority.IsValid(item.Priority) ? item.Priority : BacklogPriority.Normal,
                 Estimate: null, Desktop: null,
-                new BacklogSource(adapter.Kind, item.Ref, UrlOf(item.Url), current.Id)));
+                new BacklogSource(adapter.Kind, item.Ref, UrlOf(item.Url), current.Id),
+                Model: model, Effort: effort, SkipPermissions: current.SkipPermissions && agent == BacklogAgents.Agy));
             if (added == BacklogService.Outcome.Done) imported++;
             // The next pull brings the rest: they are still ready there.
             else if (added == BacklogService.Outcome.NotSaved) notSaved = _service.NotSavedText;

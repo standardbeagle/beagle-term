@@ -1701,6 +1701,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         var dir = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
         // This host's own choice (backlog.kdl); without one no plans, two agents at once.
         var (plansFirst, maxRunning) = Backlog.BacklogSettings.Read(dir, Environment.GetEnvironmentVariable, m => ServerLog.Log(m, "backlog"));
+        var planner = plansFirst ? Backlog.ClaudePlanWriter.Detect() : null;
+        async Task<bool> IsShort(string provider, CancellationToken ct) =>
+            Capabilities.AccountOutlook.AccountOutlookRules.WouldRunOut((await _accountOutlookHandler.OutlookAsync(ct)).Accounts, provider);
         var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), maxRunning: maxRunning, plansFirst: plansFirst,
             owner: Backlog.BacklogOwner.ThisProcess())
         {
@@ -1708,8 +1711,10 @@ public sealed partial class SessionServer : IAsyncDisposable
             BranchesOf = item => item.ProcessId is { } pid
                 ? [.. _projectWorkHandler.Host.Sightings.Of(item.Project).Where(s => s.ProcessId == pid).Select(s => s.Branch).Distinct(StringComparer.Ordinal)] : [],
             PlanFolders = new Backlog.GitBacklogWorktrees("plan"),
-            PlanWriter = plansFirst ? Backlog.ClaudePlanWriter.Detect() : null,
-            AskAccountShort = async ct => Capabilities.AccountOutlook.AccountOutlookRules.WouldRunOut((await _accountOutlookHandler.OutlookAsync(ct)).Accounts, "claude"),
+            PlanWriter = planner,
+            SparePlanWriter = planner is not null ? Backlog.AgyPlanWriter.Detect() : null,
+            AskAccountShort = ct => IsShort("claude", ct),
+            AskSpareShort = ct => IsShort("agy", ct),
             Start = _processHandler.StartBacklogItemAsync,
             IsLive = _processHandler.RunsOrEndIsUntold,
             ActivityOf = _processHandler.ActivityStateOf,

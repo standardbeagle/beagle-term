@@ -4,7 +4,7 @@
   import { BACKLOG_PRIORITIES, canRetry, hasTerminal, leaseText, sourceBadge, worktreeText, type BacklogHostState, type BacklogPriority } from '$lib/utils/backlog';
   import { moveChoices } from '$lib/utils/plan-days';
   import { capitalized } from '$lib/utils/plan-words';
-  import { agentName, needsWords, partOf, placeBeside, rowNote, rowWhen, usageWords, type WorkRow } from '$lib/utils/work-list';
+  import { needsWords, partOf, placeBeside, rowNote, rowWhen, runsWith, usageWords, type WorkRow } from '$lib/utils/work-list';
   import { backlogStore } from '$lib/stores/backlog.svelte';
   import { planShell } from '$lib/stores/plan-shell';
   import { planAccess } from '$lib/stores/plan-access.svelte';
@@ -162,7 +162,8 @@
       {/if}
       {#each planning?.answers ?? [] as a (a.question)}<dt>You answered</dt><dd>{a.question}<br /><b>{a.answer}</b></dd>{/each}
       <dt>Runs with</dt>
-      <dd>{agentName(item.agent)}{manyHosts ? ` on ${hostInText(row.hostLabel)}` : ''}</dd>
+      <dd>{runsWith(item)}{manyHosts ? ` on ${hostInText(row.hostLabel)}` : ''}</dd>
+      {#if item.permissionsText}<dt>Permissions</dt><dd data-testid="work-permissions">{capitalized(item.permissionsText)}</dd>{/if}
       <dt>Priority</dt>
       <dd>
         {#if may.manage && (part === 'entered' || part === 'ready' || part === 'queued')}

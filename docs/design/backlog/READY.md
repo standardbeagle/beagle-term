@@ -128,6 +128,19 @@ Known limit: an item that needs another waits until all of that one's work is on
 
 The user's own `claude` writes them, reading a copy of the code with file-reading tools only (`BacklogPlanner.cs`).
 It runs restricted: the project's own settings, whose hooks would run commands, are ignored. A `claude` too old for that plans nothing and the item says so.
+
+**When the Claude account would run out**, the user's `agy` writes them (`gemini-4-neon-high`, `AgyPlanWriter.cs`), unless its own
+allowance would run out too. The turns, the tries and the time and size limits are the same. It is only ever the spare of the
+Claude planner: a host without one plans nothing with agy.
+
+- agy has no switch that keeps it to reading, so it is started in an empty folder of its own as an agent with one tool,
+  `read_file`, whose permission rules name that folder and the copy of the code. Tried with 1.6.4 against a repository made to
+  break out: it ran no command, wrote nothing, fetched nothing, and followed no link or `..` out. Hooks, MCP servers and
+  instructions of the project were not used, and what the user's own agy settings allow did not count: with every read allowed
+  there, it still read nothing outside. An older agy writes no plans, and neither does one on Windows, where this was not tried.
+- It can't search, so it gets the list of the files, and is told to read at most 25. Without that budget it read until its time was up.
+- A plan it wrote says so (`writtenBy`). The task and the files it reads go to Google, as with any agy session.
+
 A client or an agent may also send a plan, and it goes through the same rule. What the user decided:
 
 - Plans are written without being asked while the machine has spare room, and only for the next items of each project to start: two more than there are

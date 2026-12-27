@@ -512,7 +512,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             new KeyConfigHandler(_dispatcher.Sender),
             new ObjectStyleHandler(_dispatcher.Sender),
 
-            new Browser.BrowserMessageHandler(_dispatcher.Sender, _browserHub),
+            new Browser.BrowserMessageHandler(_dispatcher.Sender, _browserHub, profile: new(
+                () => _services.SessionStore.GetUiPreference(Browser.LinkBrowserProfile.PreferenceKey), new ClaudeAccounts.ProfileBrowsers())),
 
             new PtyMessageHandler(
                 _dispatcher.Sender, _services.PtySessionManager, _services.SessionContextManager,

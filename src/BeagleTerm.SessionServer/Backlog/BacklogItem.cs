@@ -56,6 +56,17 @@ internal sealed record BacklogItem
     public required string Project { get; init; }
     public required string ProjectName { get; init; }
     public required string Agent { get; init; }
+    /// <summary>The model its agent starts on (<see cref="BacklogAgents.Problem"/>); null: the one the CLI is set to.</summary>
+    public string? Model { get; init; }
+    /// <summary>The effort its agent starts with; null: the one the CLI is set to.</summary>
+    public string? Effort { get; init; }
+    /// <summary>
+    /// Its source wants its agent started without permission questions. Only in a worktree of its own: such an item always gets one,
+    /// and is started with the questions when none can be made (<see cref="PermissionsSkipped"/>).
+    /// </summary>
+    public bool SkipPermissions { get; init; }
+    /// <summary>Of its last start: whether the agent was started without permission questions. Null when nobody wanted that, or it has not started.</summary>
+    public bool? PermissionsSkipped { get; init; }
     public required string Prompt { get; init; }
     public required string Title { get; init; }
     public string? Cwd { get; init; }
@@ -225,31 +236,6 @@ internal static class BacklogPriority
     };
 
     public static bool IsValid(string? p) => p is not null && All.Contains(p);
-}
-
-/// <summary>The agent CLIs a backlog item may start, and the argv each is started with.</summary>
-internal static class BacklogAgents
-{
-    public const string Claude = "claude";
-    public const string Agy = "agy";
-
-    public static readonly IReadOnlyList<string> All = [Claude, Agy];
-
-    public static bool IsValid(string? a) => a is not null && All.Contains(a);
-
-    /// <summary>
-    /// The program and arguments, each CLI's way of opening an INTERACTIVE session with a first prompt, so the started
-    /// terminal is an ordinary agent session the user can answer and continue: <c>claude "&lt;prompt&gt;"</c> (a positional
-    /// prompt), <c>agy -i "&lt;prompt&gt;"</c> (<c>--prompt-interactive</c>; agy's <c>-p</c> is non-interactive print mode).
-    /// With no prompt, the CLI alone: an interactive session at its own prompt.
-    /// </summary>
-    public static (string Command, string[] Args) Argv(string agent, string prompt) => (agent, string.IsNullOrWhiteSpace(prompt)) switch
-    {
-        (Agy, true) => (Agy, []),
-        (Agy, false) => (Agy, ["-i", prompt]),
-        (_, true) => (Claude, []),
-        _ => (Claude, [prompt]),
-    };
 }
 
 /// <summary>Why a queued item has not started, as the item's <c>waitingFor</c> says it.</summary>

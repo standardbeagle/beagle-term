@@ -405,7 +405,7 @@ internal static class DispatchOrdering
         Add(Unordered, "backlog.add", "backlog.list", "backlog.plan", "backlog.remove", "backlog.reorder", "backlog.update",
             "backlog.pause", "backlog.resume", "backlog.retry", "backlog.clear", "backlog.choseHost", "backlog.fit",
             "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings",
-            "backlog.sources", "backlog.addSource", "backlog.removeSource");
+            "backlog.sources", "backlog.addSource", "backlog.updateSource", "backlog.removeSource");
         // project.summary reads stores that lock for themselves; turn.report writes the turn ledger, which does too.
         Add(Unordered, "project.summary", "turn.report");
         // project.work waits for GitHub: one shared read per repository, under its own lock. No stream.

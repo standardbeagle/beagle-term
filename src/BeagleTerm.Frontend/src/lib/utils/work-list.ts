@@ -7,7 +7,7 @@ import { hostInText } from './host-name';
 import { dayTime } from './formats.svelte';
 import {
   backlogAsk, backlogDetail, canRetry, compareBacklog, hasTerminal, moveTarget, parseBacklogItem, slotText, type BacklogHostState, type BacklogItem,
-  type ReorderTarget
+  type BacklogStart, type ReorderTarget
 } from './backlog';
 import type { ItemPlan, PlanUsage } from './backlog-planning';
 import { itemWhen, moveByKey, moveChoices } from './plan-days';
@@ -68,6 +68,8 @@ export const allRows = (p: WorkParts): WorkRow[] => [...p.running, ...p.ready, .
 
 const AGENT_NAMES: Record<string, string> = { claude: 'Claude', agy: 'Antigravity' };
 export const agentName = (agent: string): string => AGENT_NAMES[agent] ?? capitalized(agent);
+/** "Antigravity, gemini-helium-high", "Claude, opus, high effort". */
+export const runsWith = (s: BacklogStart): string => [agentName(s.agent), s.model, s.effort ? `${s.effort} effort` : null].filter(Boolean).join(', ');
 const onHost = (label: string) => `on ${hostInText(label)}`;
 
 /** "4 cores, 8 GB". Null: the plan names nothing. */
@@ -87,7 +89,7 @@ const quiet = (text: string): RowNote => ({ text, tone: 'quiet' });
 
 /** The second line of a row. `plans`: what its host does about plans as a whole, for an item that has none. */
 export function rowNote({ item, hostLabel }: WorkRow, now: number, manyHosts: boolean, plans?: BacklogHostState['plans']): RowNote {
-  const agent = `${agentName(item.agent)}${manyHosts ? ` ${onHost(hostLabel)}` : ''}`;
+  const agent = `${runsWith(item)}${manyHosts ? ` ${onHost(hostLabel)}` : ''}`;
   const p = item.planning;
   switch (partOf(item)) {
     case 'running': {
