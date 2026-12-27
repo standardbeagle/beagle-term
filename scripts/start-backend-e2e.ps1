@@ -36,6 +36,10 @@ $env:BEAGLE_E2E_RESET_UI_PREFS = '1'
 # nothing changes: an E2E instance is a development build, so statistics stay off and the card never shows.
 $env:BEAGLE_E2E_TELEMETRY_HOOK = '1'
 
+# How long an Allow / Deny question waits (UserConsent; ten minutes otherwise, which this can only shorten):
+# consent-everywhere.spec.ts lets one lapse.
+$env:BEAGLE_CONSENT_SECONDS = '60'
+
 # The start page lists what a spec writes into this folder, never what the box has (StartE2e; ignored on the default
 # instance). Absent - the normal case - nothing is found. start-page.spec.ts writes it and removes it; a run killed
 # in between leaves it behind, so a backend start clears it.
