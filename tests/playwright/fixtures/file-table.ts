@@ -94,7 +94,7 @@ export interface Recorder {
 export async function startRecorder(page: Page, sessionManagerId: string, posix: boolean, full = false, tile = true): Promise<Recorder> {
   const token = randomUUID().slice(0, 8);
   const path = await putOnHost(page, sessionManagerId, posix ? 'recorder.sh' : 'recorder.cjs', posix ? RECORDER_SH : RECORDER_JS);
-  await textarea(page).fill(`${tile ? '/tile ' : ''}${posix ? 'sh' : 'node'} '${path}' ${full ? 'full' : 'plain'} ${token}`);
+  await textarea(page).fill(`${tile ? '/tile' : '/x'} ${posix ? 'sh' : 'node'} '${path}' ${full ? 'full' : 'plain'} ${token}`);
   await textarea(page).press('Enter');
   await expect.poll(() => readXtermContentIn(inFront(page)), { timeout: 60_000, message: 'the program did not start' }).toContain(`recorder-${token}-up`);
   const id = `recorder-${token}`;
@@ -170,6 +170,7 @@ export async function expectFiles(page: Page, sessionManagerId: string, recorder
   await expect.poll(async () => pathsIn(pastes(await recorder.got()).join(' ')).length,
     { timeout: 60_000, message: `${what}: not every path was typed` }).toBe(contents.length);
   const got = await recorder.got();
+  expect(pastes(got), `${what}: one paste`).toHaveLength(1);
   for (const [i, path] of pathsIn(pastes(got).join(' ')).entries()) {
     expect(path, what).toContain('pasted-files');
     expect((await readOnHost(page, sessionManagerId, path)) === contents[i], `${what}: ${path} is not what was sent`).toBe(true);
@@ -222,8 +223,11 @@ export async function everyContent(page: Page, sessionManagerId: string, recorde
   const folder = join(dir, `folder-${token}`);
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, 'inside.txt'), 'inside');
+  // The word of an earlier place stays for ten seconds.
+  const refused = page.locator('.toast', { hasText: 'Folders are not attached' });
+  await expect(refused).toHaveCount(0, { timeout: 15_000 });
   await dropPaths(page, xterm, [folder]);
-  await expect(page.locator('.toast', { hasText: 'Folders are not attached' }).first()).toBeVisible({ timeout: 10_000 });
+  await expect(refused).toBeVisible({ timeout: 10_000 });
   expect(await recorder.got(), 'a folder typed something').toBe('');
 }
 
@@ -278,11 +282,14 @@ export function terminalTable(test: typeof base, name: string, uri: string, unav
       const split: Recorder = { ...full, xterm: mine.locator('.xterm') };
       await expect(other.locator('.pane')).toHaveClass(/focused/, { timeout: 15_000 });
       // Not in front, whichever way it is drawn then: the pane under the pointer gets the file, never the one in front.
+      // Drawn small, its terminal is not under the pointer: the pane itself has to know whose file it is.
+      await expect(mine).toHaveAttribute('data-pane-mode', /^(?!live$)/, { timeout: 30_000 });
       const content = `for this pane ${randomUUID()}`;
       const path = files('beside.txt');
       writeFileSync(path, content);
       await dropPaths(page, mine, [path]);
       await expectFiles(page, host, split, [content], 'a file dropped on the pane that is not in front');
+      await expect(other, 'the other pane got it too').not.toContainText('pasted-files');
       await mine.click({ position: { x: 40, y: 60 } });
       await expect(split.xterm).toBeVisible({ timeout: 15_000 });
       await everyContent(page, host, split, files('split'));

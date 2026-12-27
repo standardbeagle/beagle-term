@@ -4,14 +4,14 @@
  * (docs/design/file-transfer.md, section 9; the parts are in fixtures/file-table.ts). WSL is file-table-wsl.spec.ts.
  */
 import { randomUUID } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import {
   acpChat, acpChatHeader, acpChatInput, checkSshFixture, checkSshFixturePort, closeAllSessions, isWindows,
   sshFixtureSkipReason, textarea, waitForSession
 } from '../fixtures';
-import { dropPaths, expectFiles, hostInFront, processInFront, startRecorder, terminalTable } from '../fixtures/file-table';
+import { dropPaths, expectFiles, hostInFront, processInFront, readOnHost, startRecorder, terminalTable } from '../fixtures/file-table';
 
 const ssh = async () => ((await checkSshFixture()) ? null : sshFixtureSkipReason());
 
@@ -50,6 +50,40 @@ test.describe('files into terminals', () => {
     await dropPaths(page, small, [path]);
     await expectFiles(page, host, program, [content], 'a file dropped on a small pane');
     await expect(small.locator('.pane')).toHaveClass(/focused/);
+  });
+
+  test('a file dropped on a console goes to the machine its prompt runs on', async ({ page, tempDir }) => {
+    test.setTimeout(120_000);
+    test.skip(!(await checkSshFixture()), sshFixtureSkipReason());
+    await closeAllSessions();
+    await waitForSession(page, '/?auto-session');
+    await hostInFront(page);
+    const machine = await page.evaluate(async () => {
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { activeDesktop: unknown } };
+      const { consoleStore, cliOf } = (await import('/src/lib/stores/console.svelte.ts' as string)) as {
+        cliOf(desktop: unknown): unknown;
+        consoleStore: {
+          addMachine(cli: unknown, other: Record<string, string>): Promise<{ hostKey?: string }>;
+          targetOf(cli: unknown): unknown; sessionManagerOf(machine: unknown, cli: unknown): string | undefined;
+        };
+      };
+      const cli = () => cliOf(desktopStore.activeDesktop);
+      (window as unknown as { __target: () => string | undefined }).__target = () => consoleStore.sessionManagerOf(consoleStore.targetOf(cli()), cli());
+      return (await consoleStore.addMachine(cli(), { kind: 'ssh', uri: 'workspace://testuser@beagle-test-ssh-ed25519', label: 'other', detail: '' })).hostKey;
+    });
+    expect(machine, 'the machine was refused').toBeTruthy();
+    const target = () => page.evaluate(() => (window as unknown as { __target: () => string | undefined }).__target() ?? '');
+    const button = page.locator('.desktop-content:not(.hidden)').getByTestId('console-target');
+    await expect(button).toContainText('other', { timeout: 60_000 });
+    await expect.poll(target, { timeout: 60_000 }).not.toBe('');
+    const content = `for the other machine ${randomUUID()}`;
+    const path = tempDir.file('other.txt');
+    writeFileSync(path, content);
+    await dropPaths(page, page.locator('.desktop-content:not(.hidden) .output-container'), [path]);
+    await expect(textarea(page)).toHaveValue(/pasted-files/, { timeout: 60_000 });
+    const landed = (await textarea(page).inputValue()).trim().replace(/^'|'$/g, '');
+    expect(await readOnHost(page, await target(), landed)).toBe(content);
+    expect(existsSync(landed), 'the file is on the wrong computer').toBe(false);
   });
 
   test('a file let go on the small pane of a chat is attached to that chat', async ({ page, tempDir }) => {

@@ -92,6 +92,7 @@
   import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
   import { attachToChat } from '$lib/stores/chat-attachments.svelte';
   import { droppedFiles, isClaimedDrop } from '$lib/utils/host-file-transfer';
+  import { processStore } from '$lib/stores/process.svelte';
   import { terminalFiles } from '$lib/stores/terminal-files.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import ChatAttachmentList from './ai/ChatAttachmentList.svelte';
@@ -1106,8 +1107,19 @@ import type { Execution } from '$lib/types';
     if (!id) return;
     return untrack(() => terminalFiles.shown(id, (text) => desktopStore.setInputOf(id, appendToInput(desktopStore.inputOf(id), text))));
   });
-  /** The way to a process's host, wherever the process is by then. */
-  const managerOf = (id: string | null) => () => (id ? desktopStore.sessionManagerOfSource(id) : undefined);
+  /**
+   * The way to a process's host, wherever the process is by then. For the desktop's console: the machine its prompt runs on now
+   * (console-target.ts), also when the prompt is put on another one while the files are on their way.
+   */
+  function managerOf(id: string | null): () => string | undefined {
+    const cli = id ? processById.get(id) : undefined;
+    const hostKey = cli && cliRow?.id === cli.id ? consoleStore.targetOf(cli)?.hostKey : undefined;
+    if (!hostKey) return () => (id ? desktopStore.sessionManagerOfSource(id) : undefined);
+    return () => {
+      const now = processById.get(cli!.id);
+      return consoleStore.sessionManagerOf(consoleStore.machinesOf(now).find((m) => m.hostKey === hostKey), now);
+    };
+  }
   const consoleIntake = createFileIntake({
     takes: () => consoleFiles !== null,
     attach: (files, folders) => terminalFiles.attach(consoleFiles, managerOf(consoleFiles), files, folders),
@@ -2703,19 +2715,28 @@ import type { Execution } from '$lib/types';
   function paneUnder(event: DragEvent): string | null {
     return (event.target as Element | null)?.closest?.<HTMLElement>('[data-testid="layout-pane"]')?.dataset.processId ?? null;
   }
-  /** The program whose screen a small pane shows in place of its console: that console's prompt is not on screen. */
+  /** The program shown in place of its console, whose prompt is then not on screen: in a small pane, or full screen. */
   function programShown(proc: { id: string; type: string }): string | undefined {
-    const live = proc.type === 'pty' || modeOf(proc.id) === 'live' ? undefined : newestLivePty(proc.id);
-    return live && liveSessionOf(live.id);
+    if (proc.type === 'pty') return undefined;
+    const shown = fullscreenExecutionId !== null && proc.id === foregroundId ? fullscreenExecutionId
+      : modeOf(proc.id) !== 'live' ? newestLivePty(proc.id)?.id : undefined;
+    return shown && liveSessionOf(shown);
   }
+  /** A console's program can run on another machine than the console. */
+  const managerOfProgram = (program: string) => {
+    const ranOn = renderedExecutions.find((r) => liveSessionOf(r.execution.id) === program)?.execution.sessionManagerId;
+    return () => processStore.getProcess(program)?.sessionManagerId ?? ranOn ?? desktopStore.sessionManagerOfSource(program);
+  };
   const processOfDrag = (pane: string | null) => (pane ? processById.get(pane) : undefined) ?? desktopStore.activeForegroundProcess;
 
   const dropZoneLabel = $derived.by(() => {
     const proc = processOfDrag(dragPane);
     const env = environmentStore.getInfo(proc?.sessionId);
-    const hostname = getHostname(proc?.sessionManagerId) ?? env?.hostname;
+    const program = proc && programShown(proc);
+    const manager = proc && (program ? managerOfProgram(program) : managerOf(proc.id))();
+    const hostname = getHostname(manager) ?? env?.hostname;
     // Only a console takes a folder.
-    const cwd = proc && (proc.type === 'pty' || programShown(proc)) ? undefined : sessionManagerStore.getCwd(proc?.sessionManagerId);
+    const cwd = proc?.type === 'pty' || program ? undefined : sessionManagerStore.getCwd(manager);
     return getDropZoneLabel(hostname, cwd);
   });
 
@@ -2770,30 +2791,30 @@ import type { Execution } from '$lib/types';
       attachToChat(chat, files, folders);
       return toFront(proc!.id);
     }
-    const eligibilityError = getDropEligibilityError(proc?.sessionManagerId);
-    if (eligibilityError) {
-      desktopStore.addSystemInfo('(file drop)', eligibilityError);
-      return;
-    }
-
     // Files (no folder among them) are ATTACHED, as a paste is: put on the session's host, and their paths go at the
     // prompt — the same as a drop on a terminal and the phone's attach button (host-file-transfer.ts). On a console, a drop
     // that holds a folder is copied whole into the session's directory; a terminal's program takes no folder, and the user is told.
     const dropped = droppedFiles(event.dataTransfer);
     const shown = proc && programShown(proc);
+    const manager = proc ? (shown ? managerOfProgram(shown) : managerOf(proc.id)) : () => undefined;
     if (proc && (proc.type === 'pty' || shown || (dropped.files.length && !dropped.folders))) {
       // Beside a terminal tile, on its pane: the tile's program gets them, under the id its terminal draws them by.
       const tileOver = proc.state === 'exited' || (!!proc.daemonProcessId && interruptions.reasonFor(proc.daemonProcessId) === 'daemon-restarted');
       const taker = proc.type === 'pty' ? (tileOver ? null : proc.daemonProcessId) : shown ?? (desktopStore.commandBoxOf(proc.id) ? proc.id : null);
       if (taker === null) return nothingTakesIt();
-      terminalFiles.attach(taker, managerOf(proc.id), dropped.files, dropped.folders);
+      terminalFiles.attach(taker, manager, dropped.files, dropped.folders);
       if (splitActive && proc.id !== foregroundId) focusGlance(proc.id);
-      else if (proc.type !== 'pty') commandInputRef?.focus();
+      else if (proc.type !== 'pty' && !shown) commandInputRef?.focus();
       return;
     }
 
     // In front first: the copy is reported where it was let go.
     if (splitActive && proc) focusPane(proc.id);
+    const eligibilityError = getDropEligibilityError(manager());
+    if (eligibilityError) {
+      desktopStore.addSystemInfo('(file drop)', eligibilityError);
+      return;
+    }
 
     const result = validateDropFiles(event.dataTransfer);
     if (!result.ok) {
@@ -2803,7 +2824,7 @@ import type { Execution } from '$lib/types';
 
     // One tree upload for the whole drop, into the session's current directory. Files and
     // folders alike: the host's transport walks a folder, so nothing is enumerated here.
-    const targetDir = sessionManagerStore.getCwd(proc?.sessionManagerId);
+    const targetDir = sessionManagerStore.getCwd(manager());
     if (!targetDir) {
       desktopStore.addSystemInfo('(file drop)', 'The session has no known working directory yet');
       return;
@@ -2811,7 +2832,7 @@ import type { Execution } from '$lib/types';
     followTransfer('(file drop)', 'Upload', 'transfer:uploadTree', {
       localPaths: result.files.map((f) => f.path),
       targetDir,
-      sessionManagerId: proc?.sessionManagerId,
+      sessionManagerId: manager(),
       sessionId: proc?.sessionId ?? undefined
     }, desktopStore.captureExecutionTarget() ?? undefined);
 
