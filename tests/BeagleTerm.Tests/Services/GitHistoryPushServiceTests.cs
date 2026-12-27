@@ -133,7 +133,7 @@ public sealed class GitHistoryPushServiceTests
 
         var pushed = await Push(repo, (await Copy(repo))!);
 
-        Assert.Equal(HistoryPushRefusal.GitRefused, pushed.Refusal);
+        Assert.Equal(HistoryPushRefusal.NotThere, pushed.Refusal);
         Assert.Contains("tests fail, see https://example.com/x", pushed.Message);
         Assert.Equal(before, There(repo));
     }
@@ -153,6 +153,32 @@ public sealed class GitHistoryPushServiceTests
 
         Assert.Equal(repo.Git("rev-parse", "HEAD"), There(repo));
         Assert.Equal(HistoryPushRefusal.PushedWithProblem, pushed.Refusal);
+    }
+
+    /// <summary>What an https server does whose answer is lost: the commits are there, git fails and says nothing of the branch.</summary>
+    [SkippableFact]
+    public async Task GitSaysNothing_TheRemoteIsAsked()
+    {
+        using var repo = Pushed();
+        repo.Commit("c", ("c.txt", "c\n"));
+        var copy = (await Copy(repo))!;
+        repo.Hook("pre-push", "git push -q --no-verify origin HEAD:refs/heads/feature; exit 1");
+
+        Assert.Equal(HistoryPushRefusal.PushedWithProblem, (await Push(repo, copy)).Refusal);
+        Assert.Equal(repo.Git("rev-parse", "HEAD"), There(repo));
+    }
+
+    [SkippableFact]
+    public async Task TheRemoteThatSaysNo_IsQuoted()
+    {
+        using var repo = Pushed();
+        repo.Git("--git-dir", repo.Beside("origin.git"), "config", "receive.denyNonFastForwards", "true");
+        repo.Git("commit", "-q", "--amend", "-m", "b, said better");
+
+        var pushed = await Push(repo, (await Copy(repo))!);
+
+        Assert.Equal(HistoryPushRefusal.GitRefused, pushed.Refusal);
+        Assert.Contains("[remote rejected]", pushed.Message);
     }
 
     [SkippableFact]

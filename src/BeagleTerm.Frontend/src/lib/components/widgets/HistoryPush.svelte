@@ -45,9 +45,11 @@
 
 {#if outcome}
   <div class="push" class:warn={outcome.problem !== null} role={outcome.problem === null ? 'status' : 'alert'}>
+    {#if outcome.problem !== null && outcome.head !== preview.head}<span>When your branch was at <code>{outcome.head.slice(0, 7)}</code>:</span>{/if}
     <span>{outcome.problem ?? `Pushed to ${outcome.name}.`}</span>
     {#if outcome.gitSaid}<pre>{outcome.gitSaid}</pre>{/if}
     {#if outcome.fetch}<button type="button" disabled={!can} onclick={() => void fetch()}>Fetch</button>{/if}
+    {#if outcome.problem !== null}<button type="button" onclick={() => pusher.close()}>Close</button>{/if}
   </div>
 {/if}
 {#if copy}

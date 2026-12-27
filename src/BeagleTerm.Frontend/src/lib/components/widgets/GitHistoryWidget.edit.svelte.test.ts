@@ -1090,10 +1090,14 @@ describe('pushing from GitHistoryWidget', () => {
     await waitFor(() => text().includes('It was pushed to fork/x/feature, but'), 'the outcome');
     expect(text()).toContain('the remote end hung up');
     expect(text()).not.toContain('Nothing was pushed');
+    // Also when somebody committed meanwhile, with the commit that it is about.
     h.head = 'h9';
     button('Undo').click();
     await settled();
-    await waitFor(() => !text().includes('It was pushed to'), 'another commit on the branch');
+    await waitFor(() => text().includes('When your branch was at h1:'), 'the commit it is about');
+    button('Close').click();
+    await tick();
+    expect(text()).not.toContain('It was pushed to');
   });
 
   it('asks in a shallow clone, where it cannot count them all', async () => {

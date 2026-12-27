@@ -20,10 +20,13 @@ export class Pusher {
   working = $state(false);
   private last = $state.raw<PushOutcome | null>(null);
 
-  /** What became of the push of this branch as it is now, if there was one. */
+  /** What became of the last push of this branch: a problem until it is closed, a success while nothing has changed since. */
   outcomeFor(p: HistoryPreview): PushOutcome | null {
-    return this.last?.branch === p.branch && this.last.head === p.head ? this.last : null;
+    if (this.last?.branch !== p.branch) return null;
+    return this.last.problem !== null || (this.last.head === p.head && !p.remoteCopy) ? this.last : null;
   }
+
+  close(): void { this.last = null; }
 
   async push(client: GitClient, p: HistoryPreview, copy: RemoteCopy): Promise<void> {
     if (this.working || !p.branch || !p.head) return;
@@ -82,6 +85,7 @@ export function pushRefusalText(refusal: string, name: string): string {
     case 'remote-moved': return `Nothing was pushed: ${name} is not where you saw it. Fetch to see what is new there. If the branch was deleted there, run git fetch --prune.`;
     case 'pushed-with-problem': return `It was pushed to ${name}, but then something went wrong. Fetch to see it here.`;
     case 'git-refused': return 'Nothing was pushed.';
+    case 'not-there': return `git did not push it: ${name} was still where you saw it right afterwards.`;
     // Also a word this window does not know.
     default: return 'It is not certain whether it was pushed. Fetch to see.';
   }

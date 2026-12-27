@@ -33,11 +33,13 @@ public static class HistoryPushRefusal
     public const string BranchMoved = "branch-moved";
     /// <summary>The remote branch is not where the user saw it.</summary>
     public const string RemoteMoved = "remote-moved";
-    /// <summary>Nothing was pushed.</summary>
+    /// <summary>The remote or git said no: nothing was pushed.</summary>
     public const string GitRefused = "git-refused";
     /// <summary>The remote took the commits, and git failed all the same.</summary>
     public const string PushedWithProblem = "pushed-with-problem";
-    /// <summary>The connection or git ended before it was said.</summary>
+    /// <summary>git failed without saying it, and the remote, asked afterwards, still had the commit the user saw.</summary>
+    public const string NotThere = "not-there";
+    /// <summary>git did not say, and the remote gave no clear answer either.</summary>
     public const string OutcomeUnknown = "outcome-unknown";
 }
 
@@ -107,21 +109,27 @@ public sealed partial class GitHistoryPushService : GitServiceBase
         var there = $"refs/heads/{branch}";
         var git = await RunGitAsync(
             ["push", "--porcelain", "--no-follow-tags", $"--force-with-lease={there}:{tip}", "--", remote, $"{head}:{there}"], cwd, ct).ConfigureAwait(false);
-        if (git.ExitCode == 0) return new(name);
-
         // One line for the branch, and "!" when it did not go. git can fail after the remote took it.
         var line = git.Stdout.Split('\n').FirstOrDefault(l => l.Contains($":{there}\t", StringComparison.Ordinal))?.TrimEnd();
+        if (git.ExitCode == 0 && line is not null && line[0] != '!') return new(name);
         var refusal = line switch
         {
             not null when line[0] != '!' => HistoryPushRefusal.PushedWithProblem,
             not null when line.Contains("(stale info)", StringComparison.Ordinal) => HistoryPushRefusal.RemoteMoved,
             not null when !line.Contains("[remote failure]", StringComparison.Ordinal) => HistoryPushRefusal.GitRefused,
-            // The pre-push hook said no, before anything was sent.
-            null when git.ExitCode == 1 => HistoryPushRefusal.GitRefused,
-            _ => HistoryPushRefusal.OutcomeUnknown,
+            // A hook here said no, or the answer was lost on the way: over https both look the same.
+            _ => await WhereIs(cwd, remote, there, ct).ConfigureAwait(false) is not { } now ? HistoryPushRefusal.OutcomeUnknown
+                : now == head ? HistoryPushRefusal.PushedWithProblem : now == tip ? HistoryPushRefusal.NotThere : HistoryPushRefusal.OutcomeUnknown,
         };
         var reason = line?.StartsWith('!') == true ? line.Split('\t')[^1] + "\n" : "";
         return new(name, refusal, GitHistoryApplyService.Said(git with { Stderr = Credentials().Replace(reason + git.Stderr, "://") }));
+    }
+
+    /// <summary>The commit of a branch on the remote now, asked where a push goes.</summary>
+    private async Task<string?> WhereIs(string cwd, string remote, string branch, CancellationToken ct)
+    {
+        if (await Line(cwd, ct, "remote", "get-url", "--push", remote).ConfigureAwait(false) is not { } address) return null;
+        return (await Line(cwd, ct, "ls-remote", "--", address, branch).ConfigureAwait(false))?.Split('\t')[0];
     }
 
     /// <summary>Where git would push the branch; without a setting the only remote, or origin.</summary>

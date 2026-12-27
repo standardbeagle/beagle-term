@@ -732,7 +732,7 @@
           {client}
           {connected}
           busy={loading || draft.updating || writingNow}
-          onSettled={() => void load(wanted)}
+          onSettled={() => void load(wanted, looking)}
         />
       {/if}
       {#if !preview.draft}
