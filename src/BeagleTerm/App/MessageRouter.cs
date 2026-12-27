@@ -546,7 +546,6 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
 
             _processWatchHandler = new ProcessWatchHandler(_dispatcher.Sender, _services.SessionContextManager),
 
-            new PasteImageHandler(_dispatcher.Sender, _services.SessionContextManager),
             new CodeIntelMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
             new HttpClientMessageHandler(_dispatcher.Sender, _services.SessionContextManager, runtimeResolver),
 
