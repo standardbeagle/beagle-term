@@ -37,7 +37,7 @@ internal sealed class UserConsent
     internal const int MaxRecent = 64;
     internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(60);
 
-    internal enum Outcome { Allowed, Declined, NoAnswer }
+    internal enum Outcome { Allowed, Declined, NoAnswer, NotAsked }
 
     /// <summary>One answered (or unanswered) question, for the record. <paramref name="By"/> says who answered.</summary>
     internal sealed record Answer(DateTime At, string Id, string ProcessId, string Verb, Outcome Outcome, string By)
@@ -125,7 +125,7 @@ internal sealed class UserConsent
         if (_pending.Count >= MaxPending)
         {
             ServerLog.Log($"consent: {processId} not asked, {MaxPending} questions already open");
-            return Outcome.NoAnswer;
+            return Outcome.NotAsked;
         }
 
         var id = IdPrefix + Interlocked.Increment(ref _seq);
@@ -147,7 +147,7 @@ internal sealed class UserConsent
             if (_store.Put(record, byUser: true) != SurfaceStore.PutResult.Ok)
             {
                 ServerLog.Log($"consent: {processId} could not be asked (surface store refused)");
-                return Outcome.NoAnswer;
+                return Outcome.NotAsked;
             }
             ServerLog.Log($"consent: asked {id} for {processId} verb={verb} caller={Short(callerClientId)}");
             bool allowed;
@@ -167,9 +167,14 @@ internal sealed class UserConsent
             }
             catch (OperationCanceledException)
             {
-                // Whoever asked has gone, so an answer from now on would come to nothing: the window is told so.
-                if (Interlocked.CompareExchange(ref pending.By, "nobody", null) is null)
-                    Record(id, processId, verb, Outcome.NoAnswer, "nobody");
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("consent.gone");
+#endif
+                // Whoever asked has gone, so an answer from now on would come to nothing: the window is told so. One that was
+                // taken before that still counts.
+                if (Interlocked.CompareExchange(ref pending.By, "nobody", null) is not null)
+                    return Settled(await pending.Answer.Task.ConfigureAwait(false));
+                Record(id, processId, verb, Outcome.NoAnswer, "nobody");
                 throw;
             }
             return Settled(allowed);
