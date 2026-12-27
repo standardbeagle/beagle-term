@@ -34,7 +34,7 @@ const addonUsage = `bctl addon — programs that start with this host's session 
   bctl addon restart <name>           End the running copy and start it again now.
 A crashed add-on is started again after 5 s, 10 s, 20 s … up to 5 min; three crashes in ten minutes stop it,
 the Inbox says so once with its last output, and the status bar marks it. What runs with your server is yours to
-choose: add, remove, enable and disable ask you in the BeagleTerm window (60 s; anything but Allow declines). Every command takes --host wsl://[Distro] | ssh://[user@]host[:port].`
+choose: add, remove, enable and disable ask you in the BeagleTerm window (for up to 10 minutes; anything but Allow declines). Every command takes --host wsl://[Distro] | ssh://[user@]host[:port].`
 
 func init() {
 	callerTokenMethods = append(callerTokenMethods, "addon.") // the daemon asks the user on the calling terminal

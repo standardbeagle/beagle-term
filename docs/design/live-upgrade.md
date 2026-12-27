@@ -472,10 +472,11 @@ What can take that long, and why it is waited for or not:
 
 | Request | How long | Rule |
 |---|---|---|
-| any with `force: "user"` (`process.kill`, `pane.kill`, `pane.join`, `operation.cancel`, `process.queue`, `msg.send`) | up to 60 s for the user's answer, before anything is done | `AskAgain` |
+| any with `force: "user"` (`process.kill`, `pane.kill`, `pane.join`, `operation.cancel`, `process.queue`, `msg.send`) | up to 10 minutes for the user's answer, before anything is done | `AskAgain` |
 | `secret.restore`, `secret.store`, `secret.setDelivery` without a vault | until the user answers | `AskAgain` |
 | `secret.backup.configure` | saves the folder, then runs a backup and the user's command after it | `PassOnUnwaited` |
 | `msg.send` typed, or to another host; `leftover.reap` | until the terminal is idle, the other host answers, the processes end | `PassOnUnwaited` |
+| `action.register`, `action.remove` by a terminal, of what is or becomes the user's own | up to 10 minutes for the user's answer, before anything is done | `AskAgain` |
 | `process.kill`, `pane.kill`, `operation.cancel` | 2 s of grace, then a kill. Over 5 s only if the kernel does not let a program go (7 s, then given up), or several in one `pane.kill` do not stop when asked | `PassOn`: what follows the stop is handed over (the check marked cancelled, the chat's queue forgotten) |
 | `desktop.shutdown` | as many stops as the desktop has, one after another; asked by a terminal or `bctl`, until the window has ended what is on other hosts | `PassOn`: its last step forgets the desktop, which the adopter would otherwise bring back |
 | `secret.lease` | no wait: the window asked the user before it lends | `PassOn` |

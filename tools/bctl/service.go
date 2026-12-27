@@ -41,7 +41,7 @@ const serviceUsage = `bctl service — long-running programs this host's session
   bctl service attach <name> [<%N|id|name>]  For --outside: the terminal it runs in now (default: this one), which is
                                       this terminal or one it started.
 A crashed service is started again after 5 s, 10 s, 20 s … up to 5 min; three crashes in ten minutes stop it, with one
-notice. add, remove, stop and start from a terminal ask you in the BeagleTerm window (60 s; anything but Allow
+notice. add, remove, stop and start from a terminal ask you in the BeagleTerm window (for up to 10 minutes; anything but Allow
 declines). list takes --host wsl://[Distro] | ssh://[user@]host[:port]; run the others in a terminal of that host.
 add, start and restart exit 1 when the service could not be started (missing, crash-loop, unsure).`
 

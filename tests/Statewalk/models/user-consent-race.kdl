@@ -1,15 +1,15 @@
 // An agent asks to act on a terminal the user's window holds (`force:"user"`), and the session server puts Allow and Deny on
-// that terminal (UserConsent). The user has a minute, or longer for a long question; then it counts as a no. An agent that
-// leaves meanwhile takes its question with it.
+// that terminal and in front of the user (UserConsent). The user has ten minutes; then it counts as a no. An agent that
+// leaves meanwhile takes its question with it. With no window open nothing is asked, so that is not a state here.
 //
-// The protection: an answer and the end of the minute each settle the question, and only the first of them counts. When the
-// minute ends while an answer was just taken, the answer is what the agent gets. It is the same when the agent leaves: a yes
+// The protection: an answer and the end of the time each settle the question, and only the first of them counts. When the
+// time ends while an answer was just taken, the answer is what the agent gets. It is the same when the agent leaves: a yes
 // that was taken before is still carried out (git.history.requestapply applies it).
 //
 // Safety: a user whose answer was accepted sees it carried out (`an-accepted-yes-counts`, `an-accepted-no-counts`). Without the
 // protection, statewalk check finds timeUp, allow, endCounts: the window says Allow was taken and the action is refused.
 //
-// Driven with two pause points: `consent.timeUp`, after the minute has ended and before that counts, and `consent.gone`, the
+// Driven with two pause points: `consent.timeUp`, after the time has ended and before that counts, and `consent.gone`, the
 // same for an agent that has left.
 model "user-consent-race"
 fixture "an-agent-asks-the-user"
@@ -18,7 +18,7 @@ actor "daemon" role="daemon"
 
 machine "Request" {
     state "Waiting" initial=#true observe="the question is on the terminal; the agent waits"
-    state "TimeUp" observe="the minute is over and does not count yet"
+    state "TimeUp" observe="the time is over and does not count yet"
     state "Allowed" terminal=#true observe="the agent may act"
     state "Declined" terminal=#true observe="the agent was told that the user said no"
     state "Unanswered" terminal=#true observe="the agent was told that nobody answered"
@@ -26,11 +26,11 @@ machine "Request" {
     state "Gone" terminal=#true observe="nobody waits any more, and the question is taken back"
     instance "request"
 
-    action "timeUp" environment=#true description="the minute has passed" {
+    action "timeUp" environment=#true description="the ten minutes have passed" {
         move from="Waiting" to="TimeUp"
         roles "daemon"
     }
-    action "endCounts" environment=#true description="nobody has answered: the end of the minute settles the question" {
+    action "endCounts" environment=#true description="nobody has answered: the end of the time settles the question" {
         move from="TimeUp" to="Unanswered"
         roles "daemon"
         requires "answer is None" bound=#true
@@ -85,7 +85,7 @@ machine "Answer" {
         requires "request in (Waiting, TimeUp, Leaving)" bound=#true
         effect instance="request" from="Waiting" to="Declined"
     }
-    action "allowLate" environment=#true description="the user presses Allow after the end of the minute, or the agent's leaving, has counted" {
+    action "allowLate" environment=#true description="the user presses Allow after the end of the time, or the agent's leaving, has counted" {
         move from="None" to="TooLate"
         roles "daemon"
         requires "request in (Unanswered, Gone)" bound=#true
@@ -95,9 +95,9 @@ machine "Answer" {
 invariant "an-accepted-yes-counts" "not (answer is Yes and request in (Declined, Unanswered, Gone))"
 invariant "an-accepted-no-counts" "not (answer is No and request in (Allowed, Unanswered, Gone))"
 
-variant "unprotected" expect="an-accepted-no-counts an-accepted-yes-counts" description="the end of the minute does not look for an answer" {
+variant "unprotected" expect="an-accepted-no-counts an-accepted-yes-counts" description="the end of the time does not look for an answer" {
     change "Request.endCounts" {
-        description "the end of the minute settles the question, whatever was answered since"
+        description "the end of the time settles the question, whatever was answered since"
     }
     remove "Request.endCounts" "requires" from="answer is None"
     remove "Request.yesCounts"

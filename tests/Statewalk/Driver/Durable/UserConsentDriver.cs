@@ -8,7 +8,7 @@ namespace BeagleTerm.Statewalk;
 /// <summary>
 /// models/user-consent-race.kdl: the real <see cref="UserConsent"/> and the window's real <c>surface.action</c>.
 ///
-/// Bindings: the agent's request is <c>UserConsent.AskAsync</c>, as OwnershipGuard calls it; timeUp ends its minute, and it
+/// Bindings: the agent's request is <c>UserConsent.AskAsync</c>, as OwnershipGuard calls it; timeUp ends its time, and it
 /// parks at <c>consent.timeUp</c>; agentLeaves cancels its token, and it parks at <c>consent.gone</c>; the actions that count
 /// let it go on; allow, deny and allowLate are the window's
 /// buttons. Observed: what the asker was given, and the reply the window got.
@@ -46,6 +46,8 @@ sealed class UserConsentDriver : IScenarioDriver
 
     public async Task<Reply?> StartAsync()
     {
+        // Nothing is asked without a window that is shown it.
+        await Rpc.CallAsync(_surfaces, _window, "surface.list", new JsonObject { ["window"] = true, ["subscribe"] = true });
         _asked = Task.Run(() =>
         {
             SeamControl.Actor = Asker;
@@ -73,7 +75,7 @@ sealed class UserConsentDriver : IScenarioDriver
         {
             case "timeUp":
                 _minute.Fire();
-                return await _seams.UntilParkedAsync(Asker, TimeUp) ? Reply.Done() : Reply.Fault("the end of the minute never came");
+                return await _seams.UntilParkedAsync(Asker, TimeUp) ? Reply.Done() : Reply.Fault("the end of the time never came");
             case "agentLeaves":
                 _ = Task.Run(_connection.Cancel);
                 return await _seams.UntilParkedAsync(Asker, Gone) ? Reply.Done() : Reply.Fault("the end of the connection never came");

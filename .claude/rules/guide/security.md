@@ -94,9 +94,11 @@ SHA-256 so the list does not publish them; add one with `--hash 'name'`. It matc
    token); only a window may act for any terminal, press a surface's actions, or close `by:"user"`.
    **Force is not a bypass of the user.** A process the window holds is user-held: a non-window
    caller's refusal carries `heldBy:"user"` and no client id, and `force:"user"` (or the window's
-   id) posts an Allow/Deny question on that terminal (`UserConsent`, 60s, grant remembered per
-   caller/process/holder) and proceeds only on Allow — deny, dismiss or silence refuse
-   (`user-declined` / `user-no-answer`). Terminals of the same pane session or a proven report-to
+   id) posts an Allow/Deny question on that terminal and in the window's `ConsentDialog`, whatever the
+   user ignores (`UserConsent`, 10 minutes, the asker is told it waits, grant remembered per
+   caller/process/holder) and proceeds only on Allow — deny, dismiss, silence or no
+   window refuse (`user-declined` / `user-no-answer` / `user-no-window` / `user-not-asked`), and an asker that leaves takes its
+   question back. Terminals of the same pane session or a proven report-to
    link (`IsRelated`) may type into each other without asking. Force-by-holder-id between AGENTS is
    kept on purpose: it is an agent-to-agent handover, and both sides are tools. A gone owner's
    pinned surfaces may be closed by anyone and are bounded (`SurfaceStore.MaxEnded` 64, `EndedTtl`
