@@ -383,7 +383,10 @@ The window does not offer this yet. The session server can run a command on ever
 
 - The commits are tested in a repository of their own under BeagleTerm's data folder. It reads the objects of yours and writes nothing
   into it. It has none of your hooks, remotes or branches, no submodules, and no ignored files such as `.env`.
-  Filters such as git-crypt and LFS are those of your repository. An LFS file that you don't have stays the short text that stands for it.
+  The filters of your repository work, such as LFS. An LFS file that you don't have stays the short text that stands for it.
+  With git-crypt nothing can be tested: its key is inside your repository's git folder.
+- On Windows the command runs in `cmd.exe` and can have 512 characters; use a script for more. When a part of it may fail, end
+  that part with `|| exit 0`.
 - Ignored files that a test makes there, such as packages and build output, stay for the next commit. Everything else is put back.
 - A result belongs to the files and the command. After you reorder commits or change a message, only commits with other files are tested again.
 - A command that could not run is not a failed test, and is tried again the next time. When the machine starts nothing at all, the run ends. After **Stop**, no other command starts, and what the stopped one said does not count.

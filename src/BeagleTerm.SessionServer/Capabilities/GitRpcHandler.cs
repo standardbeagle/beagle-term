@@ -1288,13 +1288,16 @@ internal sealed class GitRpcHandler : CapabilityHandler
         return applied;
     }
 
-    /// <summary>As much as an environment variable of a terminal takes (<c>process.spawn</c>), which is how it reaches cmd.exe.</summary>
-    private const int MaxCommandLine = 512;
+    private const int MaxCommandLine = 4000;
+    /// <summary>As much as an environment variable of a terminal takes (<c>process.spawn</c>), which is how a command reaches cmd.exe.</summary>
+    private const int MaxWindowsCommandLine = 512;
 
     private static void CommandLine(string? value, string name)
     {
         if (string.IsNullOrWhiteSpace(value) || value.Length > MaxCommandLine || value.Any(char.IsControl))
             throw new GitRequestValidationException($"'{name}' must be one command line");
+        if (OperatingSystem.IsWindows() && Environment.ExpandEnvironmentVariables(value).Length > MaxWindowsCommandLine)
+            throw new GitRequestValidationException($"'{name}' is over {MaxWindowsCommandLine} characters; put it in a script of the repository");
     }
 
     private object HistoryTest(GitHistoryTestRequest p, string? branch)

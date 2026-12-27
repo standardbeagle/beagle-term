@@ -18,9 +18,9 @@ internal sealed class DaemonHistoryTestHost(
     /// <summary>
     /// The command by way of a variable: cmd.exe does not read the <c>\"</c> that a quote becomes in an argument. And its exit code by hand,
     /// because <c>cmd /c</c> says 1, as a failed test does, for a command that is not there. <c>%^errorlevel%</c> is read by
-    /// <c>call</c>, after the command.
+    /// <c>call</c>, after the command. Not with <c>&amp;&amp;</c>: that takes a <c>.cmd</c> that ended with an error, as npm is one, for a success.
     /// </summary>
-    private const string WindowsLine = $"%{CommandVariable}%&&exit 0||call exit %^errorlevel%";
+    private const string WindowsLine = $"%{CommandVariable}%&call exit %^errorlevel%";
 
     public Task<string> StartAsync(string command, string folder, string title, CancellationToken ct) => withSelfClient(async call =>
     {

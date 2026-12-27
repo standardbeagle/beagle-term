@@ -1460,7 +1460,7 @@ public sealed class GitRpcHandlerTests
     {
         using var repo = new ScratchRepo("git-history-test");
         var one = repo.Commit("One", ("one.txt", "1\n"));
-        var two = repo.Commit("Two", ("two.txt", "2\n"));
+        var two = repo.Commit("Two", ("two.txt", "2\n"), ("fails.cmd", "@exit /b 3\n"));
         await using var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
         var handler = server.GitForTests;
         await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, new GitHistoryEditRequest(repo.Path, 0, "Reorder", [[two], [one]], [], "feature"));
@@ -1495,6 +1495,13 @@ public sealed class GitRpcHandlerTests
         Assert.Equal(["failed-verdict", "passed"], (await Until(quoted, "done")).GetProperty("results").EnumerateArray().Select(r => r.GetProperty("outcome").GetString()));
         await InvokeAsync(handler, GitCapabilityMethods.HistoryTest, test with { Command = "no-such-program-here" });
         Assert.All((await Until("no-such-program-here", "done")).GetProperty("results").EnumerateArray(), r => Assert.Equal("infra-failed", r.GetProperty("outcome").GetString()));
+
+        if (OperatingSystem.IsWindows())
+        {
+            // As npm is one: cmd.exe's own && takes this for a success.
+            await InvokeAsync(handler, GitCapabilityMethods.HistoryTest, test with { Command = "fails.cmd" });
+            Assert.All((await Until("fails.cmd", "done")).GetProperty("results").EnumerateArray(), r => Assert.Equal(3, r.GetProperty("exitCode").GetInt32()));
+        }
 
         // On another version of the draft than the one on screen, nothing runs.
         await InvokeAsync(handler, GitCapabilityMethods.HistoryTest, test with { Version = 7, Command = "git --version" });
