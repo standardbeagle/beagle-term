@@ -27,8 +27,7 @@
   import { composerSendAction } from '$lib/stores/chat-queue';
   import ChatAttachmentList from './ai/ChatAttachmentList.svelte';
   import { messageWithFiles } from '$lib/stores/chat-attachments.svelte';
-  import { claimDrop, droppedFiles } from '$lib/utils/host-file-transfer';
-  import { filesBesideText, pastedFiles } from '$lib/utils/terminal-image-paste';
+  import { createFileIntake } from '$lib/utils/file-intake.svelte';
   import TurnFold from './ai/TurnFold.svelte';
   import { layoutTranscript, type FoldRowDetail } from '$lib/stores/chat-turn-fold';
   import ChatPlaceChip from './ChatPlaceChip.svelte';
@@ -494,8 +493,6 @@
   const attachments = $derived(session.attachments);
   $effect.pre(() => { session.attachments.sessionManagerId = sessionManagerId ?? null; });
   let filePicker: HTMLInputElement;
-  /** Files are being dragged over this chat. */
-  let dropping = $state(false);
 
   function attach(files: readonly File[], folders = 0) {
     if (!files.length && !folders) return;
@@ -506,31 +503,7 @@
     attachments.add(files, folders);
   }
 
-  function onPasteFiles(event: ClipboardEvent) {
-    const files = pastedFiles(event.clipboardData);
-    if (files.length) {
-      event.preventDefault();
-      attach(files);
-    } else if (event.target === inputRef) {
-      attachments.offer(filesBesideText(event.clipboardData));
-    }
-  }
-
-  function onDragFiles(event: DragEvent) {
-    if (!event.dataTransfer?.types.includes('Files')) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = 'copy';
-    dropping = true;
-  }
-
-  function onDropFiles(event: DragEvent) {
-    dropping = false;
-    if (!event.dataTransfer?.types.includes('Files')) return;
-    event.preventDefault();
-    claimDrop(event);
-    const { files, folders } = droppedFiles(event.dataTransfer);
-    attach(files, folders);
-  }
+  const intake = createFileIntake({ takes: () => true, attach, offer: (files) => attachments.offer(files) });
 
   /**
    * @param modifier Ctrl/Cmd held: Interrupt & send, for a provider with a queue.
@@ -832,11 +805,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div class="ai-chat" data-low-power={chatRefresh.current.lowPower || undefined} style="--provider-accent: var(--{provider.accentColor})" bind:this={rootRef} tabindex="-1" role="group" aria-label="{provider.title} chat"
   onkeydown={handleChatKeydown}
-  onpaste={onPasteFiles}
-  ondragenter={onDragFiles}
-  ondragover={onDragFiles}
-  ondragleave={(e) => { if (!(e.relatedTarget instanceof Node && rootRef?.contains(e.relatedTarget))) dropping = false; }}
-  ondrop={onDropFiles}
+  {...intake.on}
   onfocusin={() => (userInChat = true)}
   onfocusout={(e) => { if (!(e.relatedTarget instanceof Node && rootRef?.contains(e.relatedTarget))) userInChat = false; }}
   data-asking={highlightsQuestion(panelState, userInChat) ? '' : undefined}>
@@ -1133,7 +1102,7 @@
     </button>
   </div>
 
-  {#if dropping}
+  {#if intake.dropping}
     <div class="drop-files" data-testid="chat-drop">Drop to attach to your message</div>
   {/if}
 

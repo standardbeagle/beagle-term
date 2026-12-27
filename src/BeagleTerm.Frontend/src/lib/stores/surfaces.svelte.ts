@@ -16,6 +16,8 @@ import { tryRequest } from './rpc';
 import { ownActs, surfaceAskedAs } from '$lib/utils/question-hold.svelte';
 import { gotNoReply, notConfirmed, notSentAway, partNotSent } from './given-list.svelte';
 import { surfaceKey } from '$lib/utils/surface-key';
+import { surfaceQuestion, type FileQuestion, type Given } from '$lib/utils/question-files';
+import { questionFiles } from './question-files';
 import { parseAboutTerminal, type AboutTerminal } from './post-model';
 import type { RepoIdentity } from '$lib/types';
 
@@ -216,8 +218,11 @@ function distinct(list: Surface[]): Surface[] {
  * Answers a surface that is a post's question; null for any other. `settled`: the question had ended before. `shownAs`: it is
  * answered as its surface and shown as its post, which is what the user's own press is known by.
  */
-export type SurfaceAnswerer = (s: Surface, actionId: string, values?: Record<string, unknown>) =>
-  Promise<{ refused: string | null; settled?: boolean }> | { shownAs: string } | null;
+export type SurfaceAnswerer = (s: Surface, actionId: string, values: Record<string, unknown> | undefined, uploads: readonly string[]) =>
+  Promise<Given> | { shownAs: string } | null;
+
+/** The question the files attached to a surface are for. */
+export const fileQuestionOfSurface = (s: Surface): FileQuestion => surfaceQuestion(s, hostKeyOfRoute(s.sessionManagerId) ?? s.sessionManagerId);
 
 function createSurfacesStore() {
   let byKey = $state<Record<string, Surface>>({});
@@ -252,6 +257,7 @@ function createSurfacesStore() {
     meanwhile.heard(key);
     if (!(key in byKey)) return;
     const { [key]: _gone, ...rest } = byKey;
+    questionFiles.over(fileQuestionOfSurface(_gone));
     byKey = rest;
     flushSync();
   }
@@ -294,6 +300,41 @@ function createSurfacesStore() {
     flushSync();
   }
 
+  async function act(s: Surface, actionId: string, values: Record<string, unknown> | undefined,
+    opts: { partial?: boolean; change?: boolean } | undefined, uploads: readonly string[]): Promise<Given> {
+    const given = opts?.partial ? null : answerer?.(s, actionId, values, uploads);
+    if (given && !('shownAs' in given)) {
+      const done = await given;
+      if (done.settled) settleCopy(s);
+      return done;
+    }
+    // A tab on the host keeps its cards here while the connection is gone: nothing is tried, so nothing can have arrived.
+    const host = hostKeyOfRoute(s.sessionManagerId);
+    if (host && hostLinks.isAway(host)) return { refused: notSentAway('its computer') };
+    const pressed = opts?.partial ? [] : [surfaceAskedAs(s), ...(given ? [given.shownAs] : [])];
+    for (const as of pressed) ownActs.mark(as);
+    const outcome = await tryRequest('surface:action', {
+      sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id, actionId,
+      ...(values ? { values } : {}),
+      ...(uploads.length ? { files: uploads.map((uploadId) => ({ uploadId })) } : {}),
+      // Part of an answer still being sent (an interview's upload): it does not complete the review.
+      ...(opts?.partial ? { partial: true } : {}),
+      // The user changes the answer they gave here: without it the daemon refuses a second press.
+      ...(opts?.change ? { change: true } : {})
+    });
+    if (outcome.ok) return { refused: null };
+    if (settledElsewhere(outcome.error.payload)) {
+      settleCopy(s);
+      return { refused: null, settled: true };
+    }
+    // Pressed already, here or in another window: nothing went out twice, and the card shows what was chosen.
+    if (refusalCode(outcome.error.payload) === 'answer-given'
+      && byKey[surfaceKey(s.sessionManagerId, s.ownerProcessId, s.id)]?.chosen?.actionId === actionId) return { refused: null, settled: true };
+    for (const as of pressed) ownActs.undo(as);
+    if (!gotNoReply(outcome.error)) return { refused: outcome.error.message };
+    return { refused: opts?.partial ? partNotSent('its computer') : notConfirmed('Its computer') };
+  }
+
   async function refresh(sessionManagerId: string): Promise<void> {
     const answered = meanwhile.asking();
     const outcome = await tryRequest<ListResult>('surface:list', { sessionManagerId });
@@ -332,36 +373,9 @@ function createSurfacesStore() {
     /** The user pressed an event action or submitted a form. Resolves to the refusal text, or null. */
     async act(s: Surface, actionId: string, values?: Record<string, unknown>,
       opts?: { partial?: boolean; change?: boolean }): Promise<string | null> {
-      const given = opts?.partial ? null : answerer?.(s, actionId, values);
-      if (given && !('shownAs' in given)) {
-        const { refused, settled } = await given;
-        if (settled) settleCopy(s);
-        return refused;
-      }
-      // A tab on the host keeps its cards here while the connection is gone: nothing is tried, so nothing can have arrived.
-      const host = hostKeyOfRoute(s.sessionManagerId);
-      if (host && hostLinks.isAway(host)) return notSentAway('its computer');
-      const pressed = opts?.partial ? [] : [surfaceAskedAs(s), ...(given ? [given.shownAs] : [])];
-      for (const as of pressed) ownActs.mark(as);
-      const outcome = await tryRequest('surface:action', {
-        sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id, actionId,
-        ...(values ? { values } : {}),
-        // Part of an answer still being sent (an interview's upload): it does not complete the review.
-        ...(opts?.partial ? { partial: true } : {}),
-        // The user changes the answer they gave here: without it the daemon refuses a second press.
-        ...(opts?.change ? { change: true } : {})
-      });
-      if (outcome.ok) return null;
-      if (settledElsewhere(outcome.error.payload)) {
-        settleCopy(s);
-        return null;
-      }
-      // Pressed already, here or in another window: nothing went out twice, and the card shows what was chosen.
-      if (refusalCode(outcome.error.payload) === 'answer-given'
-        && byKey[surfaceKey(s.sessionManagerId, s.ownerProcessId, s.id)]?.chosen?.actionId === actionId) return null;
-      for (const as of pressed) ownActs.undo(as);
-      if (!gotNoReply(outcome.error)) return outcome.error.message;
-      return opts?.partial ? partNotSent('its computer') : notConfirmed('Its computer');
+      const { refused } = opts?.partial ? await act(s, actionId, values, opts, [])
+        : await questionFiles.send(fileQuestionOfSurface(s), (uploads) => act(s, actionId, values, opts, uploads));
+      return refused;
     },
     /** The user pressed "Use ticked rows". Resolves to the refusal text, or null. */
     async usePick(s: Surface, rows: readonly string[]): Promise<string | null> {

@@ -6,15 +6,18 @@
    */
   import type { Post, PostSurface } from '$lib/stores/post-model';
   import type { AppSurface, SurfaceAppComponent } from '$lib/components/surfaces/surface-apps';
+  import type { ChatAttachments } from '$lib/stores/chat-attachments.svelte';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
 
   interface Props {
     store: MobileInboxStore;
     post: Post;
     asked: PostSurface;
+    /** The files on this round; null when this phone may not send any. */
+    files?: ChatAttachments | null;
   }
 
-  let { store, post, asked }: Props = $props();
+  let { store, post, asked, files = null }: Props = $props();
 
   // What is written is kept under the host, not its route, which every connect mints anew, and under the post: the
   // agent may start another interview under the same name. The post goes along, so an answer names the round it was
@@ -59,7 +62,7 @@
   {#if failed}
     <p class="note">Answer this one on your computer.</p>
   {:else if Native}
-    <Native {surface} {act} bare />
+    <Native {surface} {act} {files} touch bare />
   {:else}
     <p class="note">Loading…</p>
   {/if}

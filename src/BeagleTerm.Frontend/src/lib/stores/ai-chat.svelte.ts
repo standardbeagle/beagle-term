@@ -12,6 +12,7 @@
 import { tick } from 'svelte';
 import { AgentStats } from './agent-stats.svelte';
 import { ChatAttachments } from './chat-attachments.svelte';
+import { tryRequest } from './rpc';
 import { clearedAsks } from './cleared-asks.svelte';
 import type { ClaudePermissionRequest, ClaudeQuestion } from '$lib/utils/claude-messages';
 import { resolveActivityState, type ActivityState } from '$lib/utils/activity-state';
@@ -472,7 +473,7 @@ export function createAiChatSession(
   // Plain: read by message handlers, never rendered.
   let _turnAbandoned = false;
   const _stats = new AgentStats();
-  const _attachments = new ChatAttachments();
+  const _attachments = new ChatAttachments(tryRequest);
   /** Every write to processing or to a pending prompt goes past here, so the clocks follow it. */
   function syncStats() {
     const blocked = isBlocked();

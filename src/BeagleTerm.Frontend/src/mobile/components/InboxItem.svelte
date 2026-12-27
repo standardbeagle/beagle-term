@@ -47,6 +47,9 @@
   import MicButton from './MicButton.svelte';
   import ConsolePromptCard from './ConsolePromptCard.svelte';
   import MobileInterview from './MobileInterview.svelte';
+  import QuestionFiles from '$lib/components/posts/QuestionFiles.svelte';
+  import { takesFiles } from '$lib/utils/question-files';
+  import { FILES_SCOPE } from '../file-transfer.svelte';
   import MobileRound from './MobileRound.svelte';
   import SnoozeControl from '$lib/components/posts/SnoozeControl.svelte';
   import ErrandActs from '$lib/components/posts/ErrandActs.svelte';
@@ -94,7 +97,14 @@
   const consolePrompt = $derived(!!post && promptIdOf(post) !== null);
   /** The surface's last field is for the user's own words: it goes with whichever button they press. */
   const ownWords = $derived(takesOwnWords(post?.surface));
-  const actions = $derived(post ? surfaceAnswerActions(post).filter((a) => a.id !== OWN_WORDS_ALONE || !ownWords || text.trim()) : []);
+  /** Whether this phone may send files (its Transfer files permission). */
+  let mayAttach = $state(false);
+  const askable = $derived(!!post && !consolePrompt && takesFiles(post));
+  $effect(() => {
+    if (askable) void store.deviceScopes().then((s) => (mayAttach = s.includes(FILES_SCOPE))).catch(() => (mayAttach = false));
+  });
+  const files = $derived(post && askable && mayAttach ? store.filesOf(post) : null);
+  const actions = $derived(post ? surfaceAnswerActions(post).filter((a) => a.id !== OWN_WORDS_ALONE || !ownWords || text.trim() || files?.items.length) : []);
   const question = $derived(post?.question ?? null);
   const canWrite = $derived(!!post && (post.replyable || question?.freeText === true));
   /** A call to act with no question: its own event actions, and "Got it". */
@@ -291,9 +301,9 @@
     {#if consolePrompt}
       <ConsolePromptCard {store} {post} />
     {:else if asksRound}
-      <MobileRound {store} {post} {busy} />
+      <MobileRound {store} {post} {busy} {files} />
     {:else if interview}
-      <MobileInterview {store} {post} asked={interview} />
+      <MobileInterview {store} {post} asked={interview} {files} />
     {:else if actions.length}
       {#if ownWords}
         <label class="reply">
@@ -302,9 +312,10 @@
           <MicButton value={text} onvalue={write} disabled={busy} />
         </label>
       {/if}
+      {#if files}<QuestionFiles {files} disabled={busy} touch />{/if}
       <div class="actions" role="group" aria-label="Answer">
         {#each actions as a (a.id)}
-          <button type="button" class="act" data-style={a.style ?? 'default'} disabled={busy}
+          <button type="button" class="act" data-style={a.style ?? 'default'} disabled={busy || !!files?.blocked}
             onclick={() => void press(post, a.id)}>{a.label}</button>
         {/each}
       </div>
@@ -333,8 +344,9 @@
     {/if}
 
     {#if (question && question.options.length && !actions.length) || canWrite}
+      {#if files && !actions.length}<QuestionFiles {files} disabled={busy} touch />{/if}
       <div class="actions">
-        <button type="button" class="act" data-style="primary" data-testid="mobile-send" disabled={busy || (!picked.length && !text.trim())}
+        <button type="button" class="act" data-style="primary" data-testid="mobile-send" disabled={busy || !!files?.blocked || (!picked.length && !text.trim() && !files?.items.length)}
           onclick={() => void send(post)}>Send</button>
       </div>
     {/if}

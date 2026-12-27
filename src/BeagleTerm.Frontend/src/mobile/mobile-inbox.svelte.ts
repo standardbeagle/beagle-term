@@ -43,6 +43,9 @@ import { hostWorthShowing } from '$lib/utils/card-identity';
 import { createRunCommand, type RunProject } from './run-command.svelte';
 import { buildTerminalGroups, parseProject, parseProjects, type HostGroup, type HostProject } from './terminals-model';
 import { ownActs } from '$lib/utils/question-hold.svelte';
+import { createQuestionFiles, fileQuestionOf, postQuestion, takesFiles } from '$lib/utils/question-files';
+import type { ChatAttachments } from '$lib/stores/chat-attachments.svelte';
+import { holdUpdates } from './update-holds';
 import { answerPrompt, type PromptAnswerResult } from '$lib/utils/prompt-answer';
 import type { PromptChoice } from '$lib/types/project-summary';
 import { summaryOf, SUMMARY_TIMEOUT_MS, type MobileSummary } from './project-summary-model';
@@ -262,6 +265,12 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   /** Whether a card names its host: the one rule (`hostWorthShowing`) over every terminal the phone holds. */
   const showsHost = $derived(hostWorthShowing(Object.values(activity).map((a) => a.hostKey)));
 
+  /** The files on questions, sent with their answers. */
+  const questionFiles = createQuestionFiles((method, payload, opts) => transport.request(method, payload, opts), (q) => {
+    const via = listVia.get(q.hostKey) ?? (q.hostKey === LOCAL ? null : q.sessionManagerId);
+    return via ? { sessionManagerId: via } : {};
+  }, holdUpdates);
+
   let unsubs: Array<() => void> = [];
   let timers: Array<ReturnType<typeof setInterval>> = [];
   let retry: ReturnType<typeof setTimeout> | null = null;
@@ -306,6 +315,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     const held = prior ?? before[p.id];
     if (held && held.postedAt !== p.postedAt) setDraft(`post:${p.id}`, '');
     posts = { ...posts, [p.id]: p };
+    if (p.state !== 'open') questionFiles.over(postQuestion(p));
   }
 
   /** Each host's place in its daemon's post feed (host key → instance and last revision applied). */
@@ -773,14 +783,15 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   }
 
   /** One write about a post: marks its row busy, settles it with the daemon's answer or its refusal. */
-  async function act(p: Post, method: string, payload: Record<string, unknown>, answer?: { id: string; input: PostAnswerInput }): Promise<string | null> {
+  async function act(p: Post, method: string, payload: Record<string, unknown>, answer?: { id: string; input: PostAnswerInput; uploads: readonly string[] }): Promise<string | null> {
     const key = `post:${p.id}`;
     if (rowStatus[key]?.busy) return null;
     setRow(key, { busy: true, error: null });
     // Kept on the user's computer while the host is away, under the id the live answer has: one that arrived all the same is given once.
     const keep = async (tried: boolean): Promise<string | null> => {
       const unsaid = (!tried ? notSentAway : answer?.input.partial ? partNotSent : notConfirmed)(hostLabelOf(p.hostKey));
-      const notKept = answer && keepsAnswerTo(p) ? await given.give(answerToGive(p, answer.input, answer.id, postHeadline(p))) : unsaid;
+      // Files are on that host, and an answer kept here would arrive without them.
+      const notKept = answer && !answer.uploads.length && keepsAnswerTo(p) ? await given.give(answerToGive(p, answer.input, answer.id, postHeadline(p))) : unsaid;
       // Not kept, but tried before: that try may have arrived.
       return settleInput(key, notKept && tried ? unsaid : notKept);
     };
@@ -850,6 +861,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       setDraft(`post:${id}`, '');
       const p = next[id];
       if (!p) continue;
+      questionFiles.over(postQuestion(p));
       if (asks(p)) next[id] = { ...p, dismissedAt: p.dismissedAt ?? at, state: p.state === 'open' ? 'dismissed' : p.state };
       else delete next[id];
     }
@@ -1133,9 +1145,11 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       return loadPostPage(p, p.sessionManagerId || null, 'post:get', (method, payload) => transport.request(method, payload), onProgress);
     },
     /** Answer a question: its options, its text, one of its surface's actions, or a program's round. Resolves to a refusal, or null. */
-    answer(p: Post, input: PostAnswerInput): Promise<string | null> {
+    async answer(p: Post, input: PostAnswerInput): Promise<string | null> {
+      if (rowStatus[`post:${p.id}`]?.busy) return null;
       const id = mintGivenId();
-      return act(p, 'post:answer', {
+      const on = fileQuestionOf(p);
+      const give = async (uploads: readonly string[]) => ({ refused: await act(p, 'post:answer', {
         id: p.id,
         ...(input.choices?.length ? { choices: input.choices } : {}),
         ...(input.text?.trim() ? { text: input.text.trim() } : {}),
@@ -1143,10 +1157,16 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         ...(input.values ? { values: input.values } : {}),
         ...(input.answers ? { answers: input.answers } : {}),
         ...(input.partial ? { partial: true } : {}),
+        ...(uploads.length ? { files: uploads.map((uploadId) => ({ uploadId, ...(on ? { question: on } : {}) })) } : {}),
         // The version the user read: a question re-posted since is refused as superseded, never answered blind.
         ...(p.updatedAt && (!p.round || input.answers) ? { seen: p.updatedAt } : {}),
         ...(p.updatedAt && !p.round ? { answerId: id } : {})
-      }, { id, input });
+      }, { id, input, uploads }) });
+      return (input.partial ? await give([]) : await questionFiles.send(postQuestion(p), give)).refused;
+    },
+    /** The files on a question that takes some; null for any other. The phone may attach them only with its Transfer files permission. */
+    filesOf(p: Post): ChatAttachments | null {
+      return takesFiles(p) ? questionFiles.of(postQuestion(p)) : null;
     },
     /** Whether consent cards can be answered from this page at all (the web host, with WebAuthn). */
     get canApprove(): boolean {

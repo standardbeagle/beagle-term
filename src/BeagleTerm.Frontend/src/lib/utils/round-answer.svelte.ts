@@ -4,6 +4,8 @@
  * go. Call it while the card's component is being made; it lives as long as the card.
  */
 import type { Post } from '$lib/stores/post-model';
+import type { ChatAttachments } from '$lib/stores/chat-attachments.svelte';
+import { fileQuestionOf } from './question-files';
 import { draftKeyOf, roundDrafts } from '$lib/stores/post-drafts';
 import {
   ARMING_MS, canSubmit, carryDrafts, collectRoundAnswers, initialDrafts, roundFingerprint, type PostRound, type QuestionDraft
@@ -13,8 +15,11 @@ export type RoundAnswers = ReturnType<typeof collectRoundAnswers>;
 
 const NOTHING: QuestionDraft = { choices: [], text: '' };
 
-/** `send` resolves to a refusal in words, or null when the answer was taken. */
-export function createRoundAnswer(of: () => Post, send: (post: Post, answers: RoundAnswers) => Promise<string | null>) {
+/**
+ * `send` resolves to a refusal in words, or null when the answer was taken. `files`: those on the round, which `send` puts with the
+ * answer; they are words of the one question that takes them.
+ */
+export function createRoundAnswer(of: () => Post, send: (post: Post, answers: RoundAnswers) => Promise<string | null>, files: () => ChatAttachments | null = () => null) {
   const post = $derived(of());
   const round = $derived(post.round as PostRound);
 
@@ -60,6 +65,11 @@ export function createRoundAnswer(of: () => Post, send: (post: Post, answers: Ro
   });
 
   const armed = $derived(now >= armedAt);
+  /** The drafts as the answer will have them: a file alone answers its question. */
+  const withFiles = $derived.by(() => {
+    const on = files()?.items.length ? fileQuestionOf(post) : null;
+    return on === null || drafts[on]?.text.trim() ? drafts : { ...drafts, [on]: { ...(drafts[on] ?? NOTHING), text: 'file' } };
+  });
 
   function keep() {
     roundDrafts.keep(draftKeyOf(post), { drafts: $state.snapshot(drafts) as Record<string, QuestionDraft>, round, fingerprint });
@@ -91,7 +101,7 @@ export function createRoundAnswer(of: () => Post, send: (post: Post, answers: Ro
       return sending;
     },
     get canSend(): boolean {
-      return armed && !sending && canSubmit(round, drafts);
+      return armed && !sending && !files()?.blocked && canSubmit(round, withFiles);
     },
     /** Something is written that was not sent: a closed card keeps showing it. */
     get unsent(): boolean {
