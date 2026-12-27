@@ -656,9 +656,27 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
 
         var preview = await Preview("feature~4", plan: Plan("b+a c d", ""));
 
-        Assert.Equal([HistoryRowOutcome.Known, HistoryRowOutcome.Known, HistoryRowOutcome.Replayed, HistoryRowOutcome.Replayed],
-            preview.Rows.Select(r => r.Outcome));
+        Assert.All(preview.Rows, r => Assert.Equal(HistoryRowOutcome.Replayed, r.Outcome));
         Assert.Empty(preview.Files!);
+    }
+
+    /// <summary>a changes a line that b changes again, here on a newer main: a goes into b, and b's line has to stay.</summary>
+    [SkippableTheory]
+    [InlineData("line 3")]
+    [InlineData("again")]
+    public async Task FoldingIntoANewerCommit_KeepsWhatThatOneMadeOfTheLine(string later)
+    {
+        StartFeature();
+        Commit("a", ("shared.txt", Lines(20, (3, "changed"))));
+        Commit("b", ("shared.txt", Lines(20, (3, later), (17, "b"))));
+        Git("checkout", "-q", "main");
+        Commit("Upstream", ("main.txt", "m\n"));
+        Git("checkout", "-q", "feature");
+
+        var preview = await Preview(plan: Plan("b+a", ""));
+
+        Assert.Equal([HistoryRowOutcome.Replayed, HistoryRowOutcome.Replayed], preview.Rows.Select(r => r.Outcome));
+        Assert.Equal(["main.txt"], preview.Files!.Select(f => f.Path));
     }
 
     /// <summary>a, b and c take one line from 0 to 1 to 2 and back: the files at the end are those of the base.</summary>

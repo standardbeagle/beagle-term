@@ -18,7 +18,7 @@ func historyMCPTools() []mcpTool {
 			"onto": str("Branch, tag or commit to put the commits on. Default: the repository's main branch. Give the reply's " +
 				"mergeBase to keep the branch where it is."),
 			"steps": {"type": "array", "items": hashes, "description": "The commits to end up with, oldest first; each is the list " +
-				"of full hashes it is made of: the first gives the message, the others are folded into it. Every row must be in " +
+				"of full hashes it is made of: the first gives the message, the others are folded into it, played in the order they have on the branch. Every row must be in " +
 				"steps or in dropped. Omit to keep all that are not dropped, as they are."},
 			"dropped": {"type": "array", "items": hash, "description": "Full hashes of the commits to leave out."},
 			"messages": {"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"hash": hash, "text": hash},
