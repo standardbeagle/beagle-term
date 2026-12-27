@@ -2,7 +2,7 @@
  * Clean-ups that the commit messages themselves ask for, by fixed rules: git's `fixup!`, `squash!` and `amend!`
  * titles, and a commit that says it reverts an earlier one. Only offered: each is an ordinary edit of the draft.
  */
-import { pieceOf } from './history-split';
+import { commitOf, pieceOf } from './history-split';
 import { drop, joinMessages, leads, short, stepOf, type Edit, type Plan, type Texts } from './history-edit';
 
 export interface Suggestion {
@@ -69,8 +69,10 @@ class Branch {
     if (!rest) return null;
     const older = this.older(hash);
     const named = /^[0-9a-f]{4,64}$/i.test(rest) ? older.filter((c) => c.hash.startsWith(rest.toLowerCase())) : [];
-    const target = older.find((c) => c.subject === rest) ?? (named.length === 1 ? named[0] : older.find((c) => c.subject.startsWith(rest)));
-    return target ? { kind, target: target.hash } : null;
+    const one = new Set(named.map((c) => commitOf(c.hash))).size === 1;
+    const target = older.find((c) => c.subject === rest) ?? (one ? named[0] : older.find((c) => c.subject.startsWith(rest)));
+    // Of a commit that is split, the last piece is the one that is still that commit.
+    return target ? { kind, target: older.filter((c) => commitOf(c.hash) === commitOf(target.hash)).at(-1)!.hash } : null;
   }
 
   /** The one earlier commit that it says it reverts, whole. Null when it names any other: that one's change would come back. */

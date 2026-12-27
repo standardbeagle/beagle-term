@@ -250,10 +250,12 @@ no change can get lost.
 - The parts are commits like the others: move, fold, reword or drop them, or split one again. Both columns say "part 1 of 2".
 - To move a change to another commit, split it off and fold it into that commit with `F` or `Shift+F`.
 - Changes with an unchanged line between them can be told apart; lines changed directly under each other are one change.
-- A new, deleted, renamed or binary file goes as a whole. A renamed file shows as one deleted and one new file: tick both.
+- A new, deleted, renamed or binary file goes as a whole, and so does one that was made executable. A renamed file shows as
+  one deleted and one new file: tick both. The same goes for a file that took the place of a folder, or the reverse.
 - Taking a change away from the ones it builds on can give a conflict. The preview shows it, as for every other change.
 - Another branch on a commit that you split goes to its last part.
-- One draft can split off up to 50 parts. A commit with more than 16 MB of changes cannot be split here.
+- One draft can split off up to 50 parts, with up to 10,000 changes chosen one by one. A commit cannot be split here with more than
+  16 MB of changes, files of more than 256 MB together, or a file name that is not UTF-8.
 - Agents cannot split commits in the plans they propose.
 
 ### Put a changed file into an older commit

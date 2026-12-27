@@ -291,7 +291,7 @@ export function refusalText(p: HistoryPreview): string {
     case 'merge-commits': return `Your branch has ${count(p.mergeCount, 'merge commit')} that ${base} does not have. `
       + 'This view cannot show the result for merge commits yet.';
     case 'too-long': return `${p.commitCount} commits are too many for this view.`;
-    case 'cannot-split': return 'A commit of your draft cannot be split like this, or its changes are too large. Undo that step.';
+    case 'cannot-split': return 'A commit of your draft cannot be split like this, or its changes are too large. Press Undo until the split is gone.';
     default: return 'git could not work out the result.';
   }
 }
@@ -319,7 +319,7 @@ export function title(p: HistoryPreview, plan: Plan = p.plan): string {
   const words = written ? `, ${written} with a new message` : '';
   if (!sameOrder(p, plan)) {
     const after = resultRows(p, plan).length;
-    if (after === p.commitCount) return `${count(after, 'commit')} ${plan.splits?.length ? 'with changes moved between them' : 'in a new order'}${where}${words}`;
+    if (after === p.commitCount) return `${count(after, 'commit')} ${!plan.splits?.length ? 'in a new order' : plan.dropped.length ? 'with some changes left out' : 'with changes moved between them'}${where}${words}`;
     return `${count(p.commitCount, 'commit becomes', 'commits become')} ${after || 'none'}${after ? where + words : ''}`;
   }
   if (inPlace(p)) return `${count(p.commitCount, 'commit')}, on the base they have now${words}`;
@@ -330,8 +330,11 @@ export function title(p: HistoryPreview, plan: Plan = p.plan): string {
 }
 
 /** Every commit is its own and in its place; the messages can still differ. */
-const sameOrder = (p: HistoryPreview, plan: Plan): boolean =>
-  !plan.splits?.length && plan.steps.length === p.rows.length && plan.steps.every((s, i) => s.length === 1 && s[0] === p.rows[i].hash);
+const sameOrder = (p: HistoryPreview, plan: Plan): boolean => {
+  // The pieces of a commit that are together again are that commit.
+  const rows = wholeRows(p.rows);
+  return !plan.dropped.length && plan.steps.length === rows.length && plan.steps.every((s, i) => s.every((h) => commitOf(h) === rows[i].hash));
+};
 
 /** What the commits are called with this plan. */
 export function textsOf(p: HistoryPreview | null, plan: Plan): Texts {

@@ -433,11 +433,11 @@ test('A commit is split, a part of it goes into another commit, and Go back puts
   await after.getByRole('button', { name: /Add help/ }).click();
   await expect(after.getByRole('button')).toHaveText([/Sort the list/, /Shout at the end/, /Add help.*1 folded in/s]);
   await expect(view.locator('[data-cell=files]')).toContainText('The same as now');
+  const apply = view.getByRole('button', { name: /^Apply/ });
+  await expect(apply).toBeEnabled();
   await picture('rebase-split-moved');
   expect([git('rev-parse', 'feature'), files()]).toEqual([old, before]);
 
-  const apply = view.getByRole('button', { name: /^Apply/ });
-  await expect(apply).toBeEnabled();
   await apply.click();
   await expect(view).toContainText('Applied to feature');
   expect(git('log', '--format=%s', 'main..feature')).toBe('Sort the list\nShout at the end\nAdd help');

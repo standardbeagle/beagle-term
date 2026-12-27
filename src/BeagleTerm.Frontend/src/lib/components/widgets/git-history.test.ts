@@ -33,6 +33,15 @@ describe('extractHistory', () => {
   });
 });
 
+it('names what became of a branch with a commit in parts', () => {
+  const said = (steps: string[][], names = ['a', 'b/1', 'b/2', 'c']) =>
+    title(make({ rows: names.map((n) => row(n, 'replayed')), steps, splits: [{ hash: 'b', pieces: [[{ path: 'x' }]] }] }));
+  expect(said([['a'], ['b/1'], ['b/2'], ['c']])).toBe('3 commits become 4 on top of main');
+  expect(said([['a', 'b/1'], ['b/2'], ['c']])).toBe('3 commits with changes moved between them on top of main');
+  expect(said([['a'], ['b/2'], ['c']])).toBe('3 commits with some changes left out on top of main');
+  expect(said([['a'], ['b/1', 'b/2'], ['c']])).toBe('3 commits on top of main');
+});
+
 describe('the bar', () => {
   it('says a clean result is clean, and which files differ', () => {
     const p = make({ rows: [row('a', 'replayed')], files: [{ status: 'M', path: 'x' }], fileCount: 1, changedFiles: 1, untrackedFiles: 1 });

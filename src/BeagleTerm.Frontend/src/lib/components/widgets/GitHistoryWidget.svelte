@@ -22,7 +22,7 @@
   import { Pusher } from './history-push.svelte';
   import HistoryQuestion from './HistoryQuestion.svelte';
   import HistorySplit from './HistorySplit.svelte';
-  import { commitOf, partText, splitOff, type ChangedFile } from './history-split';
+  import { commitOf, partText, pieceKey, splitOff, type ChangedFile } from './history-split';
   import { dateText } from '$lib/utils/formats.svelte';
   import { type Answer, answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
   import { nextRead, type OnPanelData } from '$lib/utils/read-order';
@@ -340,7 +340,8 @@
   /** The message being written. It stays open, whatever else is selected, until it is saved or left. */
   let writing = $state<string | null>(null);
   /** A message being written was started from the old one: saving it would undo a joined one. */
-  const writingNow = $derived(writing !== null && order.includes(writing));
+  let writingAs = $state('');
+  const writingNow = $derived(writing !== null && order.includes(writing) && pieceKey(plan, writing) === writingAs);
   /** Not cleared with `writing`: the text field reads it once more after its last input. */
   let written = $state('');
   let messageField = $state<HTMLTextAreaElement | null>(null);
@@ -349,8 +350,9 @@
   async function write(hash: string): Promise<void> {
     if (!canWrite(hash)) return;
     // One at a time: what is written already is not thrown away for another commit.
-    if (!writing || !order.includes(writing)) {
+    if (!writingNow) {
       writing = hash;
+      writingAs = pieceKey(plan, hash);
       written = texts.message(hash)!;
     }
     await tick();
@@ -364,7 +366,7 @@
   }
 
   function saveMessage(): void {
-    if (!writing || !canEdit || !written.trim()) return;
+    if (!writing || !writingNow || !canEdit || !written.trim()) return;
     const hash = writing;
     const original = preview?.rows.find((r) => r.hash === hash)?.message ?? '';
     const next = reword(plan, hash, written, original);
@@ -383,16 +385,25 @@
 
   /** The commit being taken apart. It stays, whatever else is selected, until it is split or left. */
   let splitting = $state<string | null>(null);
-  const splittingNow = $derived(splitting !== null && canSplit(splitting) ? splitting : null);
-  function canSplit(hash: string): boolean {
-    return !!preview?.canSplit && !!preview.draft && !peeking && order.includes(hash) && stepOf(plan, hash) >= 0;
-  }
+  let splittingAs = $state('');
+  const canSplit = (hash: string): boolean =>
+    !!preview?.canSplit && !!preview.draft && order.includes(hash) && stepOf(plan, hash) >= 0;
+  const splittingNow = $derived(splitting !== null && canSplit(splitting) && pieceKey(plan, splitting) === splittingAs ? splitting : null);
+  let splitChosen = $state.raw<ReadonlySet<string>>(new Set());
+  let splitMessage = $state('');
 
-  function startSplit(hash: string): void {
+  async function startSplit(hash: string): Promise<void> {
     if (!canEdit || writingNow || !canSplit(hash)) return;
-    selected = hash;
-    anchor = null;
-    splitting = hash;
+    // One at a time: what is chosen already is not thrown away for another commit.
+    if (!splittingNow || (splittingNow !== hash && !splitChosen.size && !splitMessage.trim())) {
+      selected = splitting = hash;
+      splittingAs = pieceKey(plan, hash);
+      anchor = null;
+      splitChosen = new Set();
+      splitMessage = '';
+    }
+    await tick();
+    root?.querySelector<HTMLElement>('.split')?.focus();
   }
 
   function stopSplit(): void {
@@ -521,7 +532,7 @@
     if (picking && plain && event.key === 'Enter') { foldTo(hash); return true; }
     if (!picking && plain && key === 'r' && !event.shiftKey) { void write(hash); return true; }
     if (!picking && plain && key === 'u' && !event.shiftKey) { void chooseFile(hash); return true; }
-    if (!picking && plain && key === 'x' && !event.shiftKey) { startSplit(hash); return true; }
+    if (!picking && plain && key === 'x' && !event.shiftKey) { void startSplit(hash); return true; }
     if (!picking && plain && key === 'f' && event.shiftKey) {
       if (canEdit && leads(plan, hash)) pickTarget(hash);
       return true;
@@ -687,7 +698,7 @@
 
 {#snippet splitButton(hash: string)}
   {#if preview?.canSplit}
-    <button type="button" title="Split… (X)" disabled={!canEdit || writingNow || !canSplit(hash)} onclick={() => startSplit(hash)}>Split…</button>
+    <button type="button" title="Split… (X)" disabled={!canEdit || writingNow || !canSplit(hash)} onclick={() => void startSplit(hash)}>Split…</button>
   {/if}
 {/snippet}
 
@@ -926,15 +937,19 @@
 
       {#if splittingNow}
         {#key splittingNow}
-          <HistorySplit
-            {client}
-            {plan}
-            name={splittingNow}
-            subject={quoted(splittingNow)}
-            disabled={!canEdit || writingNow}
-            onSplit={split}
-            onClose={stopSplit}
-          />
+          <div hidden={peeking}>
+            <HistorySplit
+              {client}
+              {plan}
+              name={splittingNow}
+              subject={quoted(splittingNow)}
+              disabled={!canEdit || writingNow}
+              bind:chosen={splitChosen}
+              bind:message={splitMessage}
+              onSplit={split}
+              onClose={stopSplit}
+            />
+          </div>
         {/key}
       {/if}
 

@@ -23,6 +23,9 @@ export function partText(plan: Plan, name: string): string | null {
   return split ? `part ${pieceOf(name)} of ${split.pieces.length + 1}` : null;
 }
 
+/** Changes when the commit is split in another way: the same name then stands for something else. */
+export const pieceKey = (plan: Plan, name: string): string => `${name} ${JSON.stringify(splitOf(plan, name)?.pieces ?? [])}`;
+
 /** One change that can be chosen: the file's place, and the change's, or none for a file that only goes whole. */
 export const idOf = (file: number, part?: number): string => (part === undefined ? `${file}` : `${file}:${part}`);
 export const idsOf = (files: readonly ChangedFile[], file: number): string[] =>

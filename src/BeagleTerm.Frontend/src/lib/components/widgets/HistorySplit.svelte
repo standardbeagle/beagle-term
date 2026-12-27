@@ -14,20 +14,20 @@
     /** What it is called, in quotes. */
     subject: string;
     disabled: boolean;
+    /** Kept by the view, which can take this panel away for a while. */
+    chosen: ReadonlySet<string>;
+    message: string;
     onSplit: (files: ChangedFile[], chosen: ReadonlySet<string>, message: string) => void;
     onClose: () => void;
   }
 
-  let { client, plan, name, subject, disabled, onSplit, onClose }: Props = $props();
+  let { client, plan, name, subject, disabled, chosen = $bindable(), message = $bindable(), onSplit, onClose }: Props = $props();
   const id = `split-${crypto.randomUUID()}`;
   /** With more changes than this the files are closed at first. */
   const MANY = 60;
 
   let files = $state.raw<ChangedFile[] | null>(null);
   let problem = $state<string | null>(null);
-  let message = $state('');
-  let section = $state<HTMLElement | null>(null);
-  let chosen = $state.raw<ReadonlySet<string>>(new Set());
   /** Files opened or closed by hand. */
   let toggled = $state.raw<ReadonlySet<number>>(new Set());
 
@@ -44,7 +44,6 @@
 
   onMount(() => {
     let gone = false;
-    section?.focus();
     void client.call('git:historyChanges', { hash: commitOf(name) }).then((outcome) => {
       if (gone) return;
       const read = outcome.ok ? extractChanges(outcome.value) : null;
@@ -77,7 +76,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<section class="split" tabindex="-1" aria-labelledby={id} bind:this={section} {onkeydown}>
+<section class="split" tabindex="-1" aria-labelledby={id} {onkeydown}>
   <h4 {id}>Split {subject}</h4>
   {#if problem}
     <p role="alert">{problem}</p>
@@ -102,7 +101,7 @@
               />
               <code>{file.path}</code>
             </label>
-            <span class="muted">{file.parts.length ? count(ids.length, 'change') : `${fileStatus(file.status)}${file.binary ? ', not text' : ''}: only as a whole`}</span>
+            <span class="muted">{file.parts.length ? count(ids.length, 'change') : `${fileStatus(file.status)}${file.binary ? ', not text' : 'AD'.includes(file.status) ? '' : ', also its type or mode'}: only as a whole`}</span>
             {#if file.parts.length}
               <button type="button" aria-expanded={isOpen(at)} aria-label="{isOpen(at) ? 'Hide' : 'Show'} the changes in {file.path}" onclick={() => toggle(at)}>{isOpen(at) ? 'Hide' : 'Show'}</button>
             {/if}
@@ -153,9 +152,10 @@
   ul { display: grid; gap: 6px; max-height: 420px; margin: 0; padding: 0; overflow: auto; list-style: none; }
   code { overflow-wrap: anywhere; }
   .muted { color: var(--text-muted); }
-  .file { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
-  .file label { min-width: 0; }
-  .part { display: flex; align-items: baseline; gap: 8px; margin: 2px 0 2px 20px; }
+  .file { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+  .file label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+  .part { display: flex; align-items: flex-start; gap: 8px; margin: 2px 0 2px 20px; }
+  input { flex: none; margin: 2px 0; }
   .part > .muted:first-of-type { flex: none; min-width: 36px; text-align: right; }
   pre {
     flex: 1;

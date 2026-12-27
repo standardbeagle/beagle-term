@@ -255,10 +255,11 @@ describe('splitting a commit in GitHistoryWidget', () => {
   const box = (name: string) => [...panel()!.querySelectorAll<HTMLInputElement>('input[type=checkbox]')]
     .find((b) => (b.getAttribute('aria-label') ?? b.closest('label')!.textContent!.trim()) === name)!;
   async function open(h: ReturnType<typeof fakeHost>, row = 1) {
-    render(h);
+    const props = render(h);
     after()[row].focus();
     press('x');
     await waitFor(() => !!panel()?.querySelector('ul'), 'the changes');
+    return props;
   }
 
   it('makes a commit of what was chosen, shows it at once, and moves the part into another commit', async () => {
@@ -302,6 +303,51 @@ describe('splitting a commit in GitHistoryWidget', () => {
     button('As it is now').click();
     await settled();
     expect(host!.querySelectorAll('[data-side=before]')).toHaveLength(3);
+  });
+
+  it('keeps what was chosen while the branch is looked at, another commit is asked for, or the view is away', async () => {
+    const h = fakeHost();
+    const props = await open(h);
+    box('src/a.ts, line 9').click();
+    const message = panel()!.querySelector('textarea')!;
+    message.value = 'More of it';
+    message.dispatchEvent(new Event('input', { bubbles: true }));
+    const kept = () => [box('src/a.ts, line 9').checked, panel()!.querySelector('textarea')!.value];
+    after()[0].focus();
+    press('b');
+    await tick();
+    expect(panel()!.closest('[hidden]')).not.toBeNull();
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'b' }));
+    await tick();
+    expect(panel()!.closest('[hidden]')).toBeNull();
+    expect(kept()).toEqual([true, 'More of it']);
+    after()[2].focus();
+    press('x');
+    await tick(); await tick();
+    expect(document.activeElement).toBe(panel());
+    expect(panel()!.textContent).toContain('Split “Sort list”');
+    props.data = { refusal: 'in-progress', branch: 'feature', draft: h.draft(), rows: [] };
+    await tick();
+    expect(panel()).toBeNull();
+    props.data = h.preview();
+    await waitFor(() => !!panel()?.querySelector('ul'), 'the changes again');
+    expect(kept()).toEqual([true, 'More of it']);
+  });
+
+  it('does not save a message to what has the same name after Undo', async () => {
+    const h = fakeHost();
+    h.save({ name: 'x', steps: [[A], [`${B}/1`], [`${B}/2`], [C]], dropped: [], splits: [{ hash: B, pieces: [[{ path: 'src/a.ts' }]] }] });
+    h.save({ name: 'y', steps: [[A], [`${B}/1`], [`${B}/2`], [`${B}/3`], [C]], dropped: [], splits: [{ hash: B, pieces: [[{ path: 'src/a.ts', parts: [0] }], [{ path: 'src/a.ts', parts: [1] }]] }] });
+    render(h);
+    after()[2].focus();
+    press('r');
+    await waitFor(() => !!host!.querySelector('form.detail'), 'the message');
+    button('Undo').click();
+    await settled();
+    expect(host!.querySelector('form.detail')).toBeNull();
+    button('Redo').click();
+    await settled();
+    expect(host!.querySelector('form.detail')).not.toBeNull();
   });
 
   it('shows only what is in the piece, and leaves something in both', async () => {
