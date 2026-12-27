@@ -648,6 +648,13 @@ internal sealed partial class PostStore
         InboxRule.IsQuestion(n) && n.InQueue && n.State == Post.Open && n.Answer is null && n.Pressed is null && n.Resolved is null
         && (n.Round is null || !ProgramQuestion.RoundState.IsClosed(n));
 
+    /// <summary>
+    /// Whether this is the version the user acted on: the one posted at <paramref name="postedAt"/>. Another posted since under its key
+    /// has its id and was not seen. Null is a client that does not say, and means whatever stands there.
+    /// Model: <c>tests/Statewalk/models/post-clear-race.kdl</c>.
+    /// </summary>
+    internal static bool IsVersion(Post n, DateTime? postedAt) => postedAt is not { } at || at == (n.PostedAt ?? n.CreatedAt);
+
     private bool OverBoundsLocked() => _posts.Count > _maxPosts || TotalBytesLocked() > _maxBytes;
 
     private List<Post> EvictLocked(Post adding)
@@ -705,9 +712,9 @@ internal sealed partial class PostStore
 
     /// <summary>
     /// Marks posts read (by id, or every one in a project): seen, or with <paramref name="clear"/> also taken off the user's lists
-    /// (<see cref="Cleared"/>). Returns the ones that changed.
+    /// (<see cref="Cleared"/>). Returns the ones that changed. <paramref name="allow"/> is asked under the lock, about the post as it is then.
     /// </summary>
-    public IReadOnlyList<Post> MarkRead(IReadOnlyCollection<string>? ids, string? projectKey, bool clear = false)
+    public IReadOnlyList<Post> MarkRead(IReadOnlyCollection<string>? ids, string? projectKey, bool clear = false, Func<Post, bool>? allow = null)
     {
         List<Post> changed = [], kept = [];
         lock (_lock)
@@ -716,10 +723,11 @@ internal sealed partial class PostStore
             for (var i = 0; i < _posts.Count; i++)
             {
                 var n = _posts[i];
+                if (!Matches(n, ids, projectKey) || allow?.Invoke(n) == false) continue;
                 // What only the user can do elsewhere is not put away, only done or put off.
                 var clears = clear && !ErrandWaits(n);
-                if (clear && !clears && n.ReadAt is not null && Matches(n, ids, projectKey)) kept.Add(n);
-                if ((n.ReadAt is not null && (!clears || n.ClearedAt is not null)) || !Matches(n, ids, projectKey)) continue;
+                if (clear && !clears && n.ReadAt is not null) kept.Add(n);
+                if (n.ReadAt is not null && (!clears || n.ClearedAt is not null)) continue;
                 _posts[i] = n with { ReadAt = n.ReadAt ?? now, ClearedAt = clears ? n.ClearedAt ?? now : n.ClearedAt, SnoozedUntil = clears ? null : n.SnoozedUntil };
                 changed.Add(_posts[i]);
             }

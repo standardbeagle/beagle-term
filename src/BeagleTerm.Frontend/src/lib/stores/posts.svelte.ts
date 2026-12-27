@@ -40,7 +40,7 @@ export type {
 } from './post-model';
 export { parsePost, inQueue, asks, isCurrent, needsUser, needsYou, putsQuestion } from './post-model';
 import { resetPostDrafts } from './post-drafts';
-import { noticeHeadline, parseOver, parsePost, asRead, asSnoozed, errandWaits, snoozedOf, asks, inQueue, isCurrent, objOf, putsQuestion, type Post, type Notice, type PostAnswerInput } from './post-model';
+import { noticeHeadline, parseOver, parsePost, asRead, asSnoozed, errandWaits, snoozedOf, asks, inQueue, isCurrent, objOf, putsQuestion, versionsOf, type Post, type Notice, type PostAnswerInput } from './post-model';
 
 /** Bounds what one window holds from one host (the daemon keeps 2000). */
 export const MAX_NOTICES_PER_HOST = 2000;
@@ -286,7 +286,7 @@ export function createPostsStore() {
     syncAttention();
     let refused: string | null = null;
     for (const [sessionManagerId, group] of byManager(todo)) {
-      const outcome = await tryRequest(postHosts.has(group[0].hostKey) ? 'post:read' : 'notice:read', { sessionManagerId, ids: group.map((n) => n.id), ...(clear ? { clear } : {}) });
+      const outcome = await tryRequest(postHosts.has(group[0].hostKey) ? 'post:read' : 'notice:read', { sessionManagerId, ids: group.map((n) => n.id), ...(clear ? { clear, ...versionsOf(group) } : {}) });
       if (outcome.ok) continue;
       refused ??= outcome.error.message;
       // Refused: what asks is still to be dealt with, so it is listed again.
@@ -503,7 +503,7 @@ export function createPostsStore() {
       let refused: string | null = null;
       for (const n of list) ownActs.mark(askedAs(n));
       for (const [sessionManagerId, group] of byManager(list)) {
-        const outcome = await tryRequest(postHosts.has(group[0].hostKey) ? 'post:dismiss' : 'notice:dismiss', { sessionManagerId, ids: group.map((n) => n.id) });
+        const outcome = await tryRequest(postHosts.has(group[0].hostKey) ? 'post:dismiss' : 'notice:dismiss', { sessionManagerId, ids: group.map((n) => n.id), ...versionsOf(group) });
         if (!outcome.ok) {
           for (const n of group) ownActs.undo(askedAs(n));
           refused ??= outcome.error.message;

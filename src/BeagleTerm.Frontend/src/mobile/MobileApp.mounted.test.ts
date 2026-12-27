@@ -439,7 +439,7 @@ describe('MobileApp', () => {
       await tick();
       expect(done.querySelector('[data-surface-id="rv-1"]')).toBeNull();
     });
-    expect(sent.filter(([m]) => m === 'post:dismiss').map(([, p]) => p)).toEqual([{ sessionManagerId: 'sm-1', ids: ['n-ask'], closed: true }]);
+    expect(sent.filter(([m]) => m === 'post:dismiss').map(([, p]) => p)).toEqual([{ sessionManagerId: 'sm-1', ids: ['n-ask'], versions: { 'n-ask': now }, closed: true }]);
     expect(done.querySelector('[data-testid="mobile-clear-all"]')).toBeNull();
   });
 
@@ -463,7 +463,7 @@ describe('MobileApp', () => {
       await tick();
       expect(section()).toBeNull();
     });
-    expect(sent.filter(([m]) => m === 'post:dismiss').map(([, p]) => p)).toEqual([{ sessionManagerId: 'sm-1', ids: ['n-todo'] }]);
+    expect(sent.filter(([m]) => m === 'post:dismiss').map(([, p]) => p)).toEqual([{ sessionManagerId: 'sm-1', ids: ['n-todo'], versions: { 'n-todo': now } }]);
   });
 
   it('shows the words of a reply its terminal ended before hearing, and how the notice closed', async () => {

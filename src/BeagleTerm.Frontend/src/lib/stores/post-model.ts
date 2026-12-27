@@ -367,6 +367,14 @@ export function parseOver(raw: unknown, hostKey: string, sessionManagerId: strin
   return before?.cleared && before.postedAt === p.postedAt ? { ...p, cleared: true } : p;
 }
 
+/**
+ * Which version of each post the user cleared, for its host: one asked again under the same key keeps the id, and nobody has seen it.
+ * A host from before this clears by id.
+ */
+export function versionsOf(list: readonly Pick<Post, 'id' | 'postedAt'>[]): { versions: Record<string, string> } {
+  return { versions: Object.fromEntries(list.filter((p) => p.postedAt).map((p) => [p.id, p.postedAt])) };
+}
+
 /** A post the user answers: by choosing, writing, or pressing one of its surface's actions. */
 export interface PostAnswerInput {
   choices?: string[];

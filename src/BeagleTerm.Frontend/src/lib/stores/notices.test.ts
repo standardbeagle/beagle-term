@@ -128,7 +128,9 @@ describe('notices', () => {
     expect(notices.unread).toEqual([]);
 
     await notices.dismiss(notices.forProject('origin:github.com/acme/app'));
-    expect(mockTryRequest).toHaveBeenLastCalledWith('post:dismiss', { sessionManagerId: 'sm1', ids: expect.arrayContaining(['a', 'b']) });
+    expect(mockTryRequest).toHaveBeenLastCalledWith('post:dismiss', {
+      sessionManagerId: 'sm1', ids: expect.arrayContaining(['a', 'b']), versions: { a: '2026-12-01T09:00:00Z', b: '2026-12-01T09:00:00Z' }
+    });
     expect(notices.all).toEqual([]);
   });
 
@@ -147,7 +149,7 @@ describe('notices', () => {
     expect(ids()).toEqual(['ask']);
 
     await notices.clear(notices.inInbox);
-    expect(mockTryRequest).toHaveBeenLastCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['ask'], clear: true });
+    expect(mockTryRequest).toHaveBeenLastCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['ask'], clear: true, versions: { ask: '2026-12-01T09:00:00Z' } });
     expect(ids()).toEqual([]);
     expect(notices.find('local', 'ask')).toMatchObject({ answerable: true, waits: 'seen' });
   });
