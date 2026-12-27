@@ -5,6 +5,7 @@
   import { count, extractChanges, fileStatus } from './git-history';
   import type { Plan } from './history-edit';
   import { changesIn, commitOf, idOf, idsOf, type ChangedFile } from './history-split';
+  import HistoryParts from './HistoryParts.svelte';
 
   interface Props {
     client: GitClient;
@@ -117,26 +118,14 @@
             {/if}
           </div>
           {#if file.parts.length && isOpen(at)}
-            {#each file.parts as part, i}
-              {@const change = idOf(at, i)}
-              {#if ids.includes(change)}
-                <label class="part">
-                  <input
-                    type="checkbox"
-                    {disabled}
-                    aria-label="{file.path}, line {part.line}"
-                    checked={chosen.has(change)}
-                    onchange={(e) => choose([change], e.currentTarget.checked)}
-                  />
-                  <span class="muted">{part.line}</span>
-                  {#if part.text === null}
-                    <span class="muted">{count(part.removed, 'line')} removed, {part.added} added: too much to show</span>
-                  {:else}
-                    <pre>{#each part.text.replace(/\n$/, '').split('\n') as line}<span class={line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : 'muted'}>{line}{'\n'}</span>{/each}</pre>
-                  {/if}
-                </label>
-              {/if}
-            {/each}
+            <HistoryParts
+              path={file.path}
+              parts={file.parts}
+              ids={file.parts.map((_, i) => (ids.includes(idOf(at, i)) ? idOf(at, i) : null))}
+              {chosen}
+              {disabled}
+              onChoose={(change, on) => choose([change], on)}
+            />
           {/if}
         </li>
       {/each}
@@ -165,22 +154,7 @@
   .muted { color: var(--text-muted); }
   .file { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
   .file label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-  .part { display: flex; align-items: flex-start; gap: 8px; margin: 2px 0 2px 20px; }
   input { flex: none; margin: 2px 0; }
-  .part > .muted:first-of-type { flex: none; min-width: 36px; text-align: right; }
-  pre {
-    flex: 1;
-    min-width: 0;
-    max-height: 240px;
-    margin: 0;
-    overflow: auto;
-    background: var(--surface-base);
-    border-radius: 4px;
-    font-family: var(--font-mono);
-  }
-  pre span { display: block; width: max-content; min-width: 100%; }
-  .added { background: var(--diff-added-bg); }
-  .removed { background: var(--diff-removed-bg); }
   .message { display: grid; gap: 2px; }
   textarea {
     box-sizing: border-box;

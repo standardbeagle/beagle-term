@@ -13,7 +13,7 @@
     <p>
       Nothing is lost. {unfinished.branch} ends with a commit <code>{unfinished.onTop.slice(0, 10)}</code> that holds those files, and
       they are on disk too. To make them uncommitted again, in a terminal: <code>git reset --soft HEAD~1</code>. It changes no file, and
-      those files are then staged, with everything you had staged. If git has files half changed, <code>git status</code> shows them.
+      those files are then staged, with everything you had staged. Of a file with chosen changes, only those are staged, and the rest is on disk. If git has files half changed, <code>git status</code> shows them.
     </p>
   {:else if unfinished.stack.length}
     <p><strong>git was stopped while it moved the branches of a stack.</strong></p>

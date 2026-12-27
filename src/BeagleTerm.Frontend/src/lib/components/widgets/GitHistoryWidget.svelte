@@ -11,7 +11,7 @@
   import { startPointerDrag } from '$lib/utils/pointer-drag';
   import { refillOnChange } from './git-watch';
   import { DraftEditor } from './history-draft.svelte';
-  import { actionForKey, editAll, foldAllInto, leads, moveAllAfter, putIn, reword, short, stepOf, type Action, type Edit } from './history-edit';
+  import { actionForKey, editAll, foldAllInto, leads, moveAllAfter, putIn, reword, short, stepOf, type Action, type Chosen, type Edit } from './history-edit';
   import HistoryApply from './HistoryApply.svelte';
   import { foldAll, suggest, type Suggestion } from './history-suggest';
   import HistoryUnfinished from './HistoryUnfinished.svelte';
@@ -319,10 +319,18 @@
   const takes = $derived(canEdit && chosen.length === 1 && stepOf(plan, chosen[0]) >= 0 ? chosen[0] : null);
 
   /** The list as it will be once the host has worked out the last edit. */
-  const openFiles = $derived((preview?.openFiles ?? []).map((f) => ({ ...f, into: plan.uncommitted?.find((u) => u.path === f.path)?.into ?? null })));
+  const openFiles = $derived((preview?.openFiles ?? []).map((f) => {
+    const put = plan.uncommitted?.find((u) => u.path === f.path);
+    return {
+      status: f.status, path: f.path, into: put?.into ?? null, parts: put?.parts, diff: put?.diff,
+      // It was about an earlier choice.
+      problem: f.problem === 'saved-again' && put?.diff !== f.diff ? null : f.problem,
+      all: f.all && put?.diff === f.diff && `${put?.parts}` === `${f.parts}`,
+    };
+  }));
 
-  function putFile(path: string, into: string | null): void {
-    const made = canEdit && !writingNow && putIn(plan, path, into, texts);
+  function putFile(path: string, into: string | null, chosen: Chosen | null = null): void {
+    const made = canEdit && !writingNow && putIn(plan, path, into, texts, chosen);
     if (!made) return;
     draft.edit(made);
     // The button that was used goes, and the keys act on the focused commit.
@@ -937,9 +945,11 @@
         </section>
       {/if}
 
-      {#if preview.draft && openFiles.length && !peeking}
-        <div class="open-files">
+      {#if preview.draft && openFiles.length}
+        <div class="open-files" hidden={peeking}>
           <HistoryOpenFiles
+            {client}
+            canChoose={preview.canPutParts}
             files={openFiles}
             total={preview.changedFiles + preview.untrackedFiles}
             target={takes}

@@ -3,7 +3,7 @@
  * worked out by the host (`git.history.preview`) without changing the repository.
  */
 import { extractAnswer, extractQuestion, type Answer, type Question } from './history-answers';
-import { leads, titleOf, type Plan, type Texts } from './history-edit';
+import { leads, titleOf, type Chosen, type Plan, type Texts } from './history-edit';
 import { commitOf, rowsInPieces, wholeRows, type ChangedFile, type Split } from './history-split';
 
 export type RowOutcome = 'same' | 'replayed' | 'known' | 'already-there' | 'dropped' | 'empty' | 'conflict' | 'unknown';
@@ -91,7 +91,7 @@ export interface RemoteCopy {
 }
 
 /** `into`: the commit the draft puts it in. `problem`: why it cannot go into one. */
-export interface OpenFile { status: string; path: string; into: string | null; problem: string | null }
+export interface OpenFile extends Partial<Chosen> { status: string; path: string; into: string | null; problem: string | null; /** `parts` are all it has. */ all?: boolean }
 
 export interface HistoryPreview {
   refusal: string | null;
@@ -102,6 +102,8 @@ export interface HistoryPreview {
   canApply: boolean;
   /** The host can take commits apart. */
   canSplit: boolean;
+  /** This host can put some of a file's changes into a commit. */
+  canPutParts: boolean;
   /** The host can remember answers; `remembered` names the ones this result uses. */
   canRemember: boolean;
   remembered: string | null;
@@ -132,7 +134,7 @@ export interface HistoryPreview {
 }
 
 const OUTCOMES: readonly string[] = ['same', 'replayed', 'known', 'already-there', 'dropped', 'empty', 'conflict', 'unknown'];
-const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+export const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 const records = (v: unknown): Record<string, unknown>[] =>
@@ -180,9 +182,9 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
   const steps = Array.isArray(data.steps) ? data.steps.map(strings).filter((s) => s.length) : rows.map((r) => [str(r.hash)]);
   const kept = new Set(steps.flat());
   const openFiles = records(data.openFiles).filter((f) => str(f.path))
-    .map((f) => ({ status: str(f.status), path: str(f.path), into: str(f.into) || null, problem: str(f.problem) || null }));
+    .map((f) => ({ status: str(f.status), path: str(f.path), into: str(f.into) || null, problem: str(f.problem) || null, ...choiceOf(f), all: f.all === true }));
   const splits = extractSplits(data.splits);
-  const uncommitted = openFiles.flatMap(({ path, into }) => (into ? [{ path, into }] : []));
+  const uncommitted = openFiles.flatMap((f) => (f.into ? [{ path: f.path, into: f.into, ...choiceOf(f) }] : []));
   return {
     mergeBase: str(data.mergeBase) || null,
     plan: {
@@ -203,6 +205,7 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
     ontoHash: str(data.ontoHash) || null,
     canApply: data.canApply === true,
     canSplit: data.canSplit === true,
+    canPutParts: data.canPutParts === true,
     canRemember: data.canRemember === true,
     remembered: str(data.remembered) || null,
     unfinished: extractUnfinished(data.unfinished),
@@ -235,6 +238,9 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
     uncommitted: str(data.uncommitted) || null,
   };
 }
+
+const choiceOf = (f: { parts?: unknown; diff?: unknown }): Chosen | null =>
+  (Array.isArray(f.parts) && str(f.diff) ? { parts: f.parts.map(num), diff: str(f.diff) } : null);
 
 function extractSplits(value: unknown): Split[] {
   return records(value).filter((s) => str(s.hash) && Array.isArray(s.pieces)).map((s) => ({

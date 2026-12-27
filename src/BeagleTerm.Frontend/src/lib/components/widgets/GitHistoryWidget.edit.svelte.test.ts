@@ -50,7 +50,7 @@ const [A, B, C] = ['a', 'b', 'c'].map((x) => x.repeat(40));
 const applyButton = () => host!.querySelector<HTMLButtonElement>('.apply button')!;
 const text = () => host!.textContent!.replace(/\s+/g, ' ');
 
-interface Version { name: string; steps: string[][]; dropped: string[]; messages?: { hash: string; text: string }[]; answers?: Record<string, unknown>[]; uncommitted?: { path: string; into: string }[]; splits?: Split[] }
+interface Version { name: string; steps: string[][]; dropped: string[]; messages?: { hash: string; text: string }[]; answers?: Record<string, unknown>[]; uncommitted?: { path: string; into: string; parts?: number[]; diff?: string }[]; splits?: Split[] }
 
 /** A host that keeps drafts as the real one does: an edit on an older state is refused. */
 function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort list'], [C, 'Explain it']]) {
@@ -81,9 +81,10 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     /** The branch on the remote, as the last fetch left it. */
     copy: null as Record<string, unknown> | null,
     /** What is not committed. */
-    open: [] as { status: string; path: string; problem?: string }[],
+    open: [] as { status: string; path: string; problem?: string; all?: boolean }[],
     failNext: false,
     /** What each commit changes. */
+    canPutParts: false,
     changes: { files: [
       { path: 'src/a.ts', status: 'M', parts: [{ line: 3, removed: 1, added: 1, text: '-old\n+new\n' }, { line: 9, removed: 0, added: 1, text: '+more\n' }] },
       { path: 'logo.png', status: 'A', binary: true, parts: [] },
@@ -125,7 +126,8 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
           ...(i !== 1 || !h.question ? {} : given ? { answered: [{ ...given, text: null }], ...(given.take === 'below' ? { outcome: 'already-there' } : {}) }
             : { outcome: 'conflict', conflictFiles: [h.question.path], questions: [{ ...h.question, remembered: !!h.kept }] }),
         })),
-        openFiles: h.open.map((f) => ({ ...f, into: now.uncommitted?.find((u) => u.path === f.path)?.into })), changedFiles: h.open.length, untrackedFiles: 0,
+        canPutParts: h.canPutParts,
+        openFiles: h.open.map((f) => ({ ...now.uncommitted?.find((u) => u.path === f.path), ...f })), changedFiles: h.open.length, untrackedFiles: 0,
         uncommitted: now.uncommitted?.length ? 'texts1' : null,
         steps: now.steps, messages: now.messages, draft: h.draft(), proposal: h.offer(false), remoteCopy: state.at ? null : h.copy,
       };
@@ -219,6 +221,72 @@ describe('changed files in GitHistoryWidget', () => {
     applyButton().click();
     await waitFor(() => h.sent.some(([m]) => m === 'git:historyApply'), 'Apply');
     expect(h.sent.find(([m]) => m === 'git:historyApply')![1]).toMatchObject({ uncommitted: 'texts1' });
+  });
+
+  it('puts only the chosen changes of a file into the commit', async () => {
+    const h = fakeHost();
+    const part = (line: number) => ({ line, removed: 1, added: 1, text: `-old ${line}\n+new ${line}\n` });
+    const texts = { files: [{ path: 'a.ts', status: 'M', parts: [part(3), part(15), part(40)] }], diff: 't1..t2' };
+    Object.assign(h, { canPutParts: true, changes: texts, open: [{ status: 'M', path: 'a.ts' }, { status: '?', path: 'new.ts' }] });
+    const props = render(h);
+    const box = (line: number) => host!.querySelector<HTMLInputElement>(`[aria-label="a.ts, line ${line}"]`)!;
+    const choose = () => host!.querySelector<HTMLButtonElement>('[aria-label="Choose changes of a.ts"]')!;
+    const put = () => button('Put chosen changes into this commit');
+    const open = async () => {
+      choose().click();
+      await waitFor(() => !!box(3), 'the changes');
+    };
+    expect(host!.querySelector('[aria-label="Choose changes of new.ts"]')).toBeNull();
+
+    await open();
+    box(15).click(); box(3).click();
+    await tick();
+    expect(list()).toContain('2 of 3 changes chosen. Choose a commit for them.');
+    expect(put().disabled).toBe(true);
+    after()[2].click();
+    await tick();
+    expect(list()).toContain('They go into “Add filter”; the rest stays uncommitted.');
+    put().click();
+    await settled();
+    expect(h.state.versions.at(-1)).toMatchObject({ name: 'Put 2 changes of a.ts into “Add filter”', uncommitted: [{ path: 'a.ts', into: A, parts: [0, 1], diff: 't1..t2' }] });
+    expect(list()).toContain('2 changes go into “Add filter”, the rest stays uncommitted');
+    expect(host!.querySelector('.apply')!.textContent).toContain('The chosen changes of 1 file become part of your commits.');
+
+    // What was chosen is chosen again, and Escape changes nothing.
+    await open();
+    await waitFor(() => box(3).checked && box(15).checked && !box(40).checked, 'the earlier choice');
+    box(40).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await tick();
+    expect(box(3)).toBeNull();
+    expect(document.activeElement).toBe(choose());
+
+    h.open = [{ status: 'M', path: 'a.ts', problem: 'saved-again' }];
+    props.data = h.preview();
+    await tick();
+    expect(list()).toContain('None of it goes in until you choose again.');
+    expect(host!.querySelector('.apply')!.textContent).not.toContain('chosen changes');
+
+    // All of them, but only of the text that was read.
+    h.changes = { ...texts, diff: 't1..t3' };
+    await open();
+    expect(box(3).checked).toBe(false);
+    for (const line of [3, 15, 40]) box(line).click();
+    await tick();
+    put().click();
+    await settled();
+    expect(h.state.versions.at(-1)!.uncommitted).toEqual([{ path: 'a.ts', into: A, parts: [0, 1, 2], diff: 't1..t3' }]);
+    h.open = [{ status: 'M', path: 'a.ts', all: true }];
+    props.data = h.preview();
+    await tick();
+    expect(list()).toContain('goes into “Add filter”');
+    expect(list()).not.toContain('the rest stays');
+  });
+
+  it('offers no single changes on a host that would take the whole file', () => {
+    const h = fakeHost();
+    h.open = [{ status: 'M', path: 'a.ts' }];
+    render(h);
+    expect(host!.querySelector('[aria-label="Choose changes of a.ts"]')).toBeNull();
   });
 
   it('goes to a file that is in no commit yet', async () => {

@@ -2242,6 +2242,45 @@ public sealed class GitRpcHandlerTests
     }
 
     [SkippableFact]
+    public async Task ChosenChangesOfAFile_AreKept_AlsoWhenAnOlderWindowEdits()
+    {
+        InstalledGit.SkipUnlessItPreviews();
+        using var repo = new ScratchRepo("git-history-parts");
+        var below = Directory.CreateDirectory(Path.Combine(repo.Path, "below")).FullName;
+        var one = repo.Commit("one", ("below/a.txt", "1\n2\n3\n"));
+        repo.Write("below/a.txt", "one\n2\nthree\n");
+        var handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
+        var version = 0L;
+        async Task<string> Put(params GitHistoryUncommitted[] files)
+        {
+            var reply = await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit,
+                new GitHistoryEditRequest(below, version, "Put", [[one]], [], "feature", Uncommitted: files));
+            Assert.True(reply.GetProperty("accepted").GetBoolean());
+            var shown = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(below, "main"));
+            Assert.True(shown.GetProperty("canPutParts").GetBoolean());
+            version = shown.GetProperty("draft").GetProperty("version").GetInt64();
+            return shown.GetProperty("openFiles")[0].TryGetProperty("parts", out var parts) ? parts.ToString() : "";
+        }
+
+        var changes = await InvokeAsync(handler, GitCapabilityMethods.HistoryChanges, new GitHistoryChangesRequest(below, Path: "below/a.txt"));
+        Assert.Equal(2, changes.GetProperty("files")[0].GetProperty("parts").GetArrayLength());
+        var diff = changes.GetProperty("diff").GetString()!;
+        foreach (var bad in new GitHistoryChangesRequest[] { new(below), new(below, one, "below/a.txt"), new(below, Path: ""), new(below, Path: "a\0") })
+            await Assert.ThrowsAnyAsync<Exception>(() => InvokeAsync(handler, GitCapabilityMethods.HistoryChanges, bad));
+        foreach (var bad in new GitHistoryUncommitted[]
+        {
+            new("below/a.txt", one, []), new("below/a.txt", one, [-1], diff), new("below/a.txt", one, [0]), new("below/a.txt", one, [0], "x..y"),
+            new("below/a.txt", one, null, diff), new("below/a.txt", one, [0], diff, Whole: true),
+            new("below/a.txt", one, [.. Enumerable.Range(0, GitHistoryPreviewService.MaxChoices + 1)], diff),
+        }) await Assert.ThrowsAnyAsync<Exception>(() => Put(bad));
+
+        Assert.Equal("[1]", await Put(new GitHistoryUncommitted("below/a.txt", one, [1], diff)));
+        // As a window sends it that knows only whole files.
+        Assert.Equal("[1]", await Put(new GitHistoryUncommitted("below/a.txt", one)));
+        Assert.Equal("", await Put(new GitHistoryUncommitted("below/a.txt", one, Whole: true)));
+    }
+
+    [SkippableFact]
     public async Task ACommit_IsSplitByTheChangesTheHostListed()
     {
         InstalledGit.SkipUnlessItPreviews();

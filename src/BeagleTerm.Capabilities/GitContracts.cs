@@ -36,10 +36,17 @@ public sealed record GitHistoryEditRequest(string Cwd, long Version, string Name
 public sealed record GitHistorySplit(string Hash, IReadOnlyList<IReadOnlyList<GitHistoryChoice>> Pieces);
 /// <summary>Changes of one file by their places in the reply to <see cref="GitHistoryChangesRequest"/>; without <c>Parts</c> the whole file.</summary>
 public sealed record GitHistoryChoice(string Path, IReadOnlyList<int>? Parts = null);
-/// <summary>What the commit <c>Hash</c> changes, file by file, to choose from when it is split.</summary>
-public sealed record GitHistoryChangesRequest(string Cwd, string Hash) : GitCwdRequest(Cwd);
-/// <summary>The changed file <c>Path</c>, as the preview names it, goes into the commit <c>Into</c>.</summary>
-public sealed record GitHistoryUncommitted(string Path, string Into);
+/// <summary>
+/// What the commit <c>Hash</c> changes, file by file, to choose from when it is split; or instead of it <c>Path</c>, a file that is not
+/// committed, as the preview names it.
+/// </summary>
+public sealed record GitHistoryChangesRequest(string Cwd, string? Hash = null, string? Path = null) : GitCwdRequest(Cwd);
+/// <summary>
+/// The changed file <c>Path</c>, as the preview names it, goes into the commit <c>Into</c>. With <c>Parts</c> only these of its changes,
+/// by their places in the reply to <see cref="GitHistoryChangesRequest"/>, whose <c>Diff</c> goes with them. A window that does not know
+/// parts leaves out <c>Whole</c>: a choice the draft has for this file then stays, so that nothing goes in that nobody chose.
+/// </summary>
+public sealed record GitHistoryUncommitted(string Path, string Into, IReadOnlyList<int>? Parts = null, string? Diff = null, bool Whole = false);
 /// <summary>
 /// A plan in the form of <see cref="GitHistoryEditRequest"/>, worked out and not kept. It names every commit of the
 /// branch, in <c>Steps</c> or in <c>Dropped</c>; without <c>Steps</c>, those not dropped stay as they are.

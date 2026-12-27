@@ -248,7 +248,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.MergeState => await MergeState(parameters, ct),
             var m when m == GitCapabilityMethods.RebaseState => await RebaseState(parameters, ct),
             var m when m == GitCapabilityMethods.HistoryPreview => await HistoryPreview(parameters, ct),
-            var m when m == GitCapabilityMethods.HistoryChanges => await _history.ChangesAsync(P<GitHistoryChangesRequest>(parameters).Cwd, P<GitHistoryChangesRequest>(parameters).Hash, ct).ConfigureAwait(false),
+            var m when m == GitCapabilityMethods.HistoryChanges => P<GitHistoryChangesRequest>(parameters) is { Path: { } open } of
+                ? await _history.OpenChangesAsync(of.Cwd, open, ct).ConfigureAwait(false)
+                : await _history.ChangesAsync(P<GitHistoryChangesRequest>(parameters).Cwd, P<GitHistoryChangesRequest>(parameters).Hash!, ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryTry => await HistoryTry(P<GitHistoryTryRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryPropose => await HistoryPropose(P<GitHistoryProposeRequest>(parameters), asker?.Name, ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistorySettle => HistorySettle(P<GitHistorySettleRequest>(parameters)),
@@ -827,7 +829,13 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 Required(p.Name, "name"); FullHash(p.Head, "head"); FullHash(p.Tip, "tip");
                 break;
             case GitHistoryForgetRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Hash, "hash"); break;
-            case GitHistoryChangesRequest p: Required(p.Cwd, "cwd"); FullHash(p.Hash, "hash"); break;
+            case GitHistoryChangesRequest p:
+                Required(p.Cwd, "cwd");
+                if (p.Path is null) FullHash(p.Hash, "hash");
+                // It only ever picks out a file that git itself reported as changed.
+                else if (p.Hash is not null || p.Path is not { Length: > 0 and <= 4096 } || p.Path.Contains('\0'))
+                    throw new GitRequestValidationException("give the 'hash' of a commit or the 'path' of a changed file");
+                break;
             case GitHistoryEditRequest p:
                 Required(p.Cwd, "cwd");
                 Required(p.Name, "name");
@@ -840,6 +848,10 @@ internal sealed class GitRpcHandler : CapabilityHandler
                     || p.Uncommitted?.Any(u => u?.Path is not { Length: > 0 and <= 4096 } || u.Path.Contains('\0') || !IsCommitOrPiece(u.Into)) == true
                     || p.Uncommitted?.DistinctBy(u => u.Path).Count() < p.Uncommitted?.Count)
                     throw new GitRequestValidationException("each file in 'uncommitted' needs its path, once, and the full hash of a commit");
+                if (p.Uncommitted?.Any(u => u.Parts is null ? u.Diff is not null : u.Whole || u.Parts.Count == 0 || u.Parts.Any(i => i < 0)
+                        || u.Diff?.Split("..") is not [var from, var to] || !IsFullHash(from) || !IsFullHash(to)) == true
+                    || p.Uncommitted?.Sum(u => u.Parts?.Count ?? 0) > GitHistoryPreviewService.MaxChoices)
+                    throw new GitRequestValidationException("chosen changes of a file need their places and the 'diff' they are places in");
                 break;
             case GitHistoryTryRequest p:
                 Required(p.Cwd, "cwd");
@@ -1200,15 +1212,22 @@ internal sealed class GitRpcHandler : CapabilityHandler
             throw new GitRequestValidationException($"the message for {inside} would not be used: give it for the first commit of a step");
     }
 
-    private object HistoryEdit(GitHistoryEditRequest p) =>
-        DraftReply(_drafts.Edit(p.Cwd, p.Branch, p.Version, new HistoryVersion(p.Name,
+    private object HistoryEdit(GitHistoryEditRequest p)
+    {
+        var now = _drafts.Get(p.Cwd, p.Branch).Plan;
+        // See GitHistoryUncommitted.
+        HistoryChosen[]? chosen = p.Uncommitted is null ? null : [.. p.Uncommitted.Select(u => u.Parts is not null ? new HistoryChosen(u.Path, u.Into, u.Parts, u.Diff!)
+            : u.Whole || now?.Chosen.LastOrDefault(c => c.Path == u.Path) is not { } kept ? null : kept with { Into = u.Into }).OfType<HistoryChosen>()];
+        return DraftReply(_drafts.Edit(p.Cwd, p.Branch, p.Version, new HistoryVersion(p.Name,
             new HistoryPlan(p.Steps, p.Dropped, MessagesOf(p.Messages),
-                p.Answers is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Answers : AnswersOf(p.Answers),
-                p.Uncommitted is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Uncommitted
-                    : [.. p.Uncommitted.Select(u => new HistoryUncommitted(u.Path, u.Into))],
-                p.Splits is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Splits
+                p.Answers is null ? now?.Answers : AnswersOf(p.Answers),
+                p.Uncommitted is null ? now?.Uncommitted
+                    : [.. p.Uncommitted.Where(u => !chosen!.Any(c => c.Path == u.Path)).Select(u => new HistoryUncommitted(u.Path, u.Into))],
+                p.Splits is null ? now?.Splits
                     : [.. p.Splits.Select(s => new HistorySplit(s.Hash, [.. s.Pieces.Select(piece =>
-                        (IReadOnlyList<HistoryChoice>)[.. piece.Select(c => new HistoryChoice(c.Path, c.Parts))])]))]))));
+                        (IReadOnlyList<HistoryChoice>)[.. piece.Select(c => new HistoryChoice(c.Path, c.Parts))])]))],
+                chosen ?? now?.Chosen))));
+    }
 
     private static HistoryMessage[] MessagesOf(IReadOnlyList<GitHistoryMessage>? messages) =>
         [.. (messages ?? []).Select(m => new HistoryMessage(m.Hash, m.Text))];

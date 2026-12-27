@@ -15,7 +15,7 @@ public static class HistoryApplyRefusal
     /// <summary>A changed file that goes into a commit was saved or staged after the user looked at the result.</summary>
     public const string FilesChanged = "files-changed";
     /// <summary>
-    /// Going back would lose a version that is only staged, in no commit and not on disk. <see cref="HistoryApplied.Message"/> names the files.
+    /// Going back, or Apply when only a part goes in, would lose a version that is only staged, in no commit and not on disk. <see cref="HistoryApplied.Message"/> names the files.
     /// </summary>
     public const string StagedInPart = "staged-in-part";
     /// <summary>
@@ -23,6 +23,11 @@ public static class HistoryApplyRefusal
     /// nowhere. <see cref="HistoryApplied.Message"/> names them.
     /// </summary>
     public const string FilterChanges = "filter-changes";
+    /// <summary>
+    /// Only some changes of a file go into a commit, and git would have to write that file, where the rest is that is not committed.
+    /// <see cref="HistoryApplied.Message"/> names them.
+    /// </summary>
+    public const string RestInTheWay = "rest-in-the-way";
     public const string NothingToApply = "nothing-to-apply";
     /// <summary>A conflict has no answer yet.</summary>
     public const string OpenQuestion = "open-question";
@@ -332,8 +337,16 @@ public sealed class GitHistoryApplyService : GitServiceBase
         var ct = CancellationToken.None;
         HistoryApplied No(string reason) => Refused(reason) with { Branch = p.Branch };
         if (await Between(cwd, p.Head!, onTop, ct).ConfigureAwait(false) is not { } changes) return No(HistoryPreviewRefusal.Failed);
+        // Of these the commit on top has only some changes, and the rest is on disk.
+        var inPart = p.OpenFiles.Where(f => f.Parts is not null && !f.All && changes.Any(c => c.Path == f.Path)).ToDictionary(f => f.Path, f => f.Staged, StringComparer.Ordinal);
         if (changesFiles)
         {
+            if (inPart.Count > 0)
+            {
+                if (await Differ(cwd, onTop, tip, ct).ConfigureAwait(false) is not { } differ) return No(HistoryPreviewRefusal.Failed);
+                string[] inTheWay = [.. differ.Select(d => d.Path).Where(inPart.ContainsKey).Distinct()];
+                if (inTheWay.Length > 0) return No(HistoryApplyRefusal.RestInTheWay) with { Message = Named(inTheWay) };
+            }
             if (await FilteredOut(cwd, onTop, tip, changes, ct).ConfigureAwait(false) is not { } filtered) return No(HistoryPreviewRefusal.Failed);
             if (filtered.Count > 0) return No(HistoryApplyRefusal.FilterChanges) with { Message = Named(filtered) };
         }
@@ -342,8 +355,17 @@ public sealed class GitHistoryApplyService : GitServiceBase
         if (Half(open.Files, changes).Length > 0) return No(HistoryApplyRefusal.FilesChanged);
         if (await _preview.BranchHere(cwd, ct).ConfigureAwait(false) != p.Branch) return No(HistoryApplyRefusal.BranchMoved);
         if (await InIndex(cwd, p.Head!, ct).ConfigureAwait(false) is not { } staged) return No(HistoryPreviewRefusal.Failed);
-        if (changes.Any(c => staged.TryGetValue(c.Path, out var e) && e.Index != c.New || PushesOut(staged, c.Path, c.New))) return No(HistoryApplyRefusal.FilesChanged);
-        List<Entry> entries = [.. changes.Select(c => new Entry(c.Path, c.New, staged.ContainsKey(c.Path) ? c.New : null))];
+        // All of a file can be staged while only a part goes in: that text is on disk too.
+        if (changes.Any(c => staged.TryGetValue(c.Path, out var e) && e.Index != c.New && e.Index != inPart.GetValueOrDefault(c.Path)
+            || PushesOut(staged, c.Path, c.New))) return No(HistoryApplyRefusal.FilesChanged);
+        // For a file marked assume-unchanged or skip-worktree git status does not look at the disk, so the staged text may be nowhere else.
+        foreach (var (path, full) in inPart)
+        {
+            if (full is null) continue;
+            var mark = await RunGitAsync(["--literal-pathspecs", "ls-files", "-v", "-z", "--", path], cwd, ct).ConfigureAwait(false);
+            if (mark.ExitCode != 0 || !mark.Stdout.StartsWith("H ", StringComparison.Ordinal)) return No(HistoryApplyRefusal.StagedInPart) with { Message = path };
+        }
+        List<Entry> entries = [.. changes.Select(c => new Entry(c.Path, c.New, staged.TryGetValue(c.Path, out var e) ? e.Index : null))];
 
         // The index first: cut off here, the files are staged and nothing else.
         var git = await SetIndex(cwd, changes.Select(c => (c.New, c.Path)), ct).ConfigureAwait(false);
@@ -500,7 +522,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
     private async Task<string?> MakeOnTop(string cwd, HistoryPreview p, string files, string objects, CancellationToken ct)
     {
         var dropped = p.Rows.Where(r => r.Outcome == HistoryRowOutcome.Dropped).Select(r => r.Hash).ToHashSet(StringComparer.Ordinal);
-        string[] names = [.. p.OpenFiles.Where(f => f.Into is not null && !dropped.Contains(f.Into)).Select(f => f.Path[(f.Path.LastIndexOf('/') + 1)..])];
+        string[] names = [.. p.OpenFiles.Where(f => f.Into is not null && f.Problem is null && !dropped.Contains(f.Into)).Select(f => f.Path[(f.Path.LastIndexOf('/') + 1)..])];
         var title = names.Length == 1 ? "Not committed: " + new string([.. names[0].Where(c => !char.IsControl(c)).Take(50)])
             : string.Create(CultureInfo.InvariantCulture, $"Not committed: {names.Length} files");
         var made = await RunGitAsync(["-c", "i18n.commitEncoding=UTF-8", "commit-tree", "--no-gpg-sign", "-p", p.Head!, "-F", "-", files], cwd,

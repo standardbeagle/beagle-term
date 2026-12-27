@@ -8,18 +8,21 @@ namespace BeagleTerm.PowerShell.Git;
 /// <see cref="Answers"/> stay too: one whose texts do not come up now may fit again after the next edit.
 /// <see cref="Uncommitted"/> are changed files that go into one of the commits, last in its step. While that commit is
 /// dropped they stay out, and so uncommitted.
+/// <see cref="Chosen"/> are files of which only some changes do.
 /// <see cref="Splits"/> are commits taken apart. Everywhere else in the plan such a commit is named by its pieces.
 /// </summary>
 public sealed record HistoryPlan(
     IReadOnlyList<IReadOnlyList<string>> Steps, IReadOnlyList<string> Dropped, IReadOnlyList<HistoryMessage>? Messages = null,
     IReadOnlyList<HistoryAnswer>? Answers = null, IReadOnlyList<HistoryUncommitted>? Uncommitted = null,
-    IReadOnlyList<HistorySplit>? Splits = null)
+    IReadOnlyList<HistorySplit>? Splits = null, IReadOnlyList<HistoryChosen>? Chosen = null)
 {
     /// <summary>Never null: a draft saved before messages could be edited has none.</summary>
     public IReadOnlyList<HistoryMessage> Messages { get; init; } = Messages ?? [];
     public IReadOnlyList<HistoryAnswer> Answers { get; init; } = Answers ?? [];
     public IReadOnlyList<HistoryUncommitted> Uncommitted { get; init; } = Uncommitted ?? [];
     public IReadOnlyList<HistorySplit> Splits { get; init; } = Splits ?? [];
+    /// <summary>Not in <see cref="Uncommitted"/>: a session server that does not know chosen changes would put in the whole file.</summary>
+    public IReadOnlyList<HistoryChosen> Chosen { get; init; } = Chosen ?? [];
 
     /// <summary>Every commit the plan names, itself or by a piece.</summary>
     public IEnumerable<string> Commits => Steps.SelectMany(s => s).Concat(Dropped).Select(HistorySplit.CommitOf).Distinct(StringComparer.Ordinal);
@@ -67,11 +70,13 @@ public sealed record HistoryPlan(
         string Now(string name) => inRange.Contains(name) ? name
             : HistorySplit.CommitOf(name) is var commit && piecesOf.TryGetValue(commit, out var pieces) ? pieces[^1] : commit;
         return new HistoryPlan(steps, dropped, [.. Messages.Where(m => inRange.Contains(m.Hash))], Answers,
-            [.. Uncommitted.Select(u => u with { Into = Now(u.Into) }).Where(u => inRange.Contains(u.Into))], splits);
+            [.. Uncommitted.Select(u => u with { Into = Now(u.Into) }).Where(u => inRange.Contains(u.Into))], splits,
+            [.. Chosen.Select(u => u with { Into = Now(u.Into) }).Where(u => inRange.Contains(u.Into))]);
     }
 
     public bool ChangesNothing(IReadOnlyList<string> range) =>
         Dropped.Count == 0 && !Splits.Any(s => range.Contains(s.Hash)) && !Messages.Any(m => range.Contains(m.Hash)) && !Uncommitted.Any(u => range.Contains(u.Into))
+        && !Chosen.Any(u => range.Contains(u.Into))
         && Steps.Count == range.Count && Steps.Select((s, i) => s.Count == 1 && s[0] == range[i]).All(same => same);
 }
 
@@ -80,6 +85,13 @@ public sealed record HistoryMessage(string Hash, string Text);
 
 /// <summary>The changed file <see cref="Path"/>, from the top of the worktree, goes into the commit <see cref="Into"/>.</summary>
 public sealed record HistoryUncommitted(string Path, string Into);
+
+/// <summary>
+/// Only these changes of the file <see cref="Path"/> go into the commit <see cref="Into"/>: <see cref="Parts"/> are their places in the
+/// diff that <see cref="Diff"/> names (<see cref="HistoryCommitChanges.Diff"/>). Once the file is saved again they could mean other
+/// lines, so then they count for nothing.
+/// </summary>
+public sealed record HistoryChosen(string Path, string Into, IReadOnlyList<int> Parts, string Diff);
 
 /// <summary>
 /// The commit <see cref="Hash"/> in pieces, first to last. <see cref="Pieces"/> says what goes into each but the last: that one

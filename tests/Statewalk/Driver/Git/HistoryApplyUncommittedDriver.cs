@@ -6,7 +6,7 @@ namespace BeagleTerm.Statewalk;
 
 /// <summary>
 /// models/history-apply-uncommitted.kdl: the real <see cref="GitHistoryApplyService"/> on a real repository, with a draft that
-/// puts the changed file "mine" into the commit that made it.
+/// puts the changed file "mine" into the commit that made it, and one of the two changes in "half", all of it staged.
 ///
 /// Bindings: stage runs Apply until the pause point <c>staged</c>, putOnTop to <c>on-top</c>, and the others to its answer. dies ends it at a
 /// pause point with an exception, so none of its own tidying runs. Observed from git and the disk, apart from Apply's own answer
@@ -31,6 +31,10 @@ sealed class HistoryApplyUncommittedDriver(string directory) : IScenarioDriver
     private TaskCompletionSource<Stop> _next = NewNext();
     private static TaskCompletionSource<Stop> NewNext() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     private string Mine => Path.Combine(directory, "mine");
+    private string Half => Path.Combine(directory, "half");
+    // Of the first change only, of both, and as the user saves it later.
+    private const string Chosen = "one\n2\n3\n", Both = "one\n2\nthree\n", Later = "zero\n" + Both;
+    private string _savedHalf = Both;
 
     public void Dispose()
     {
@@ -53,9 +57,14 @@ sealed class HistoryApplyUncommittedDriver(string directory) : IScenarioDriver
         }) Git("config", key, value);
         Commit("base");
         Git("checkout", "-q", "-b", "feature");
+        File.WriteAllText(Half, "1\n2\n3\n");
+        Git("add", "half");
         var mine = Commit("mine");
         File.WriteAllText(Mine, _saved);
-        _draft = new HistoryDraft(1, 1, [new HistoryVersion("Put", new HistoryPlan([[mine]], [], Uncommitted: [new("mine", mine)]))]);
+        File.WriteAllText(Half, _savedHalf);
+        Git("add", "half");
+        var diff = (await _preview.OpenChangesAsync(directory, "half")).Diff;
+        _draft = new HistoryDraft(1, 1, [new HistoryVersion("Put", new HistoryPlan([[mine]], [], Uncommitted: [new("mine", mine)], Chosen: [new("half", mine, [0], diff!)]))]);
         var shown = await _preview.PreviewAsync(directory, "main", draftOf: _ => _draft);
         if (shown.Refusal is { } refusal) return Reply.Fault($"no preview: {refusal}");
         _seen = new HistorySeen(shown.Head!, shown.OntoHash!, _draft.Version, Uncommitted: shown.Uncommitted);
@@ -68,6 +77,7 @@ sealed class HistoryApplyUncommittedDriver(string directory) : IScenarioDriver
         {
             case "stage":
             case "stageRefused":
+            case "stageRefusedSaved":
                 var service = new GitHistoryApplyService(_preview) { After = ReachedAsync };
                 _apply = Task.Run(() => service.ApplyAsync(directory, "main", _seen, _ => _draft));
                 return await RunOnAsync();
@@ -89,6 +99,7 @@ sealed class HistoryApplyUncommittedDriver(string directory) : IScenarioDriver
                 return Reply.Done();
             case "save":
                 File.WriteAllText(Mine, _saved = "saved again\n");
+                File.WriteAllText(Half, _savedHalf = Later);
                 return Reply.Done();
         }
         return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
@@ -146,10 +157,13 @@ sealed class HistoryApplyUncommittedDriver(string directory) : IScenarioDriver
                 var onOld = _theirs is not null && Run("merge-base", "--is-ancestor", _seen.Head, _theirs).Code == 0
                     && (_onTop is null || Run("merge-base", "--is-ancestor", _onTop, _theirs).Code != 0);
                 var committed = Git("show", "HEAD:mine");
+                // As far as the second file is not what this state of the first one goes with, it is told.
+                var half = Git("show", ":half") + "\n";
+                if (half != (text == "seen" ? Chosen : Both)) return Reply.Ok($"Half({text}, {half})");
                 return Reply.Ok(onOld && committed == "seen" ? text == "seen" ? "InTheirs" : text == "mine" ? "Undoes" : $"Other({text})"
                     : text == "mine" ? "AsBefore" : text == "seen" ? "Taken" : $"Other({text})");
             case "Disk":
-                return Reply.Ok(File.ReadAllText(Mine) != _saved ? "Lost" : _saved == "seen\n" ? "Seen" : "SavedAgain");
+                return Reply.Ok(File.ReadAllText(Mine) != _saved || File.ReadAllText(Half) != _savedHalf ? "Lost" : _saved == "seen\n" ? "Seen" : "SavedAgain");
         }
         return Reply.Unsupported($"nothing to observe for {machine}");
     }
