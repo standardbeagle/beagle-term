@@ -45,19 +45,12 @@ public class PowerShellHostTests : IClassFixture<SharedPowerShellHostFixture>
     [Fact]
     public void GetChildren_OfAFolderWithBracketsInItsName_ListsThatFolder()
     {
-        var dir = Directory.CreateTempSubdirectory("bt-brackets-");
-        try
-        {
-            var brackets = dir.CreateSubdirectory("app[id]");
-            File.WriteAllText(Path.Combine(brackets.FullName, "page.tsx"), "1");
-            File.WriteAllText(Path.Combine(dir.CreateSubdirectory("appi").FullName, "other.tsx"), "1");
+        using var dir = TestTempDir.Create("brackets");
+        var brackets = dir.Directory("app[id]");
+        File.WriteAllText(Path.Combine(brackets, "page.tsx"), "1");
+        File.WriteAllText(Path.Combine(dir.Directory("appi"), "other.tsx"), "1");
 
-            Assert.Equal("page.tsx", Assert.Single(_host.GetChildren(brackets.FullName)).DisplayName);
-        }
-        finally
-        {
-            dir.Delete(recursive: true);
-        }
+        Assert.Equal("page.tsx", Assert.Single(_host.GetChildren(brackets)).DisplayName);
     }
 
     [Fact]
