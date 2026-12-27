@@ -508,6 +508,19 @@ public sealed class GitHistoryApplyServiceTests
         Assert.Equal($"rebase\n{old} {applied.After}\n", File.ReadAllText(Path.Combine(repo.Path, ".git", "heard")));
     }
 
+    [SkippableFact]
+    public async Task AHookThatWritesWindowsLineEnds_LeavesNoneInTheCommit()
+    {
+        using var repo = Feature();
+        repo.Hook("commit-msg", """awk '{ printf "%s\r\n", $0 }' "$1" > "$1.new" && mv "$1.new" "$1" """);
+        var plan = Plan(repo, "a b c");
+
+        Assert.Null((await Apply(repo, plan with { Messages = [new(plan.Steps[2][0], "better\n\nwhy")] })).Refusal);
+
+        Assert.DoesNotContain('\r', repo.Git("cat-file", "commit", "feature"));
+        Assert.EndsWith("better\n\nwhy", repo.Git("cat-file", "commit", "feature"));
+    }
+
     /// <summary>git killed right after it moved the branch, with and without a commit of another terminal on top.</summary>
     [SkippableTheory]
     [InlineData(false)]

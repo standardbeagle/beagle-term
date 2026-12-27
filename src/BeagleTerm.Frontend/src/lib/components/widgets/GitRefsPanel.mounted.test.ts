@@ -106,6 +106,12 @@ describe('GitRefsPanel restore points', () => {
     await vi.waitFor(() => expect(p.onFeedback).toHaveBeenCalledWith(expect.stringMatching(/kept\.txt.*error: kept.*git cherry-pick bbbbbbbbbb\.\.cccccccccc/), 'error'));
   });
 
+  it('says so when git could not check the files afterwards', async () => {
+    const p = await open(list, { 'git:historyGoBack': { branch: 'feature', before: list.head, after: point.hash, restorePoint: 'refs/r/2', notChecked: true } });
+    await p.press('Go back');
+    await vi.waitFor(() => expect(p.onFeedback).toHaveBeenCalledWith(expect.stringContaining('Look at git status before you go on'), expect.anything()));
+  });
+
   it('goes back from the commit on screen after saying what leaves, and reads everything again', async () => {
     const p = await open(list, { 'git:historyGoBack': { branch: 'feature', before: list.head, after: point.hash, restorePoint: 'refs/r/2' } });
     expect(host!.textContent).toContain('2 commits on no branch or tag here');
@@ -124,6 +130,8 @@ describe('GitRefsPanel restore points', () => {
     [{ refusal: 'git-refused', message: 'error: a.txt' }, 'error: a.txt'],
     [{ refusal: 'submodule-goes' }, 'a submodule would go'],
     [{ refusal: 'brings-back', message: 'gone.txt' }, 'gone.txt'],
+    [{ refusal: 'case-clash', message: 'README' }, 'README'],
+    [{ refusal: 'branch-case', message: 'feature' }, 'with its own name first'],
     [{ refusal: 'path-too-long', message: 'deep/f.txt' }, 'deep/f.txt'],
     [{ refusal: 'stopped-halfway' }, 'The branch was not moved'],
     [{ refusal: 'outcome-unknown' }, 'did not say whether it moved the branch'],

@@ -132,6 +132,42 @@ public sealed class GitHistoryApplyPlatformTests
         Assert.True(File.Exists(Path.Combine(repo.Path, name)));
     }
 
+    /// <summary>With the setting that git makes on such a disk, so this runs everywhere.</summary>
+    [SkippableTheory]
+    [InlineData("Shared.txt")]
+    [InlineData("SHARED.txt/f.txt")]
+    public async Task ANameThatDiffersFromAnotherOnlyInCase_StopsApplyBeforeAnythingChanges(string name)
+    {
+        using var repo = new ScratchRepo("history-apply-clash");
+        repo.Git("config", "core.ignorecase", "true");
+        var head = repo.Commit("a", ("a.txt", "a\n"));
+        OnMain(repo, name);
+
+        var applied = await Apply(repo);
+
+        Assert.Equal((HistoryApplyRefusal.CaseClash, name), (applied.Refusal, applied.Message));
+        Assert.Equal(head, repo.Git("rev-parse", "feature"));
+        Assert.Equal("shared\n", File.ReadAllText(Path.Combine(repo.Path, "shared.txt")));
+        Assert.Equal("", repo.Git("status", "--porcelain"));
+        Assert.Equal("", repo.Git("for-each-ref", "refs/beagle/"));
+    }
+
+    [SkippableFact]
+    public async Task ABranchCheckedOutWithOtherCase_IsNotMoved()
+    {
+        using var repo = new ScratchRepo("history-apply-branch-case");
+        repo.Git("config", "core.ignorecase", "true");
+        repo.Commit("a", ("a.txt", "a\n"));
+        var head = repo.Commit("b", ("b.txt", "b\n"));
+        if (OperatingSystem.IsLinux()) repo.Git("branch", "Feature");
+        repo.Git("checkout", "-q", "Feature");
+
+        var applied = await Apply(repo, drop: "b");
+
+        Assert.Equal((HistoryApplyRefusal.BranchCase, "feature"), (applied.Refusal, applied.Message));
+        Assert.Equal(head, repo.Git("rev-parse", "feature"));
+    }
+
     /// <summary>On a disk that tells the two names apart, the old file is one that was left behind.</summary>
     [SkippableFact]
     public async Task WhereTheDiskTellsCaseApart_AFileThatStayed_IsStillNamed()
@@ -159,7 +195,7 @@ public sealed class GitHistoryApplyPlatformTests
     private static void OnMain(ScratchRepo repo, string name)
     {
         repo.Git("checkout", "-q", "main");
-        repo.Git("-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", $"100644,{repo.Git("rev-parse", "main:shared.txt")},{name}");
+        repo.Git("-c", "core.protectNTFS=false", "-c", "core.ignorecase=false", "update-index", "--add", "--cacheinfo", $"100644,{repo.Git("rev-parse", "main:shared.txt")},{name}");
         var tree = repo.Git("-c", "core.protectNTFS=false", "write-tree");
         repo.Git("reset", "-q");
         repo.Git("checkout", "-q", "feature");
