@@ -1442,12 +1442,29 @@ internal sealed class GitRpcHandler : CapabilityHandler
             return path.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase) ? path[4..] : path;
         }
 
-        var fdPath = OperatingSystem.IsLinux()
-            ? $"/proc/self/fd/{handle.DangerousGetHandle()}"
-            : $"/dev/fd/{handle.DangerousGetHandle()}";
-        return File.ResolveLinkTarget(fdPath, returnFinalTarget: true)?.FullName
+        if (OperatingSystem.IsMacOS()) return MacPath(handle);
+        return File.ResolveLinkTarget($"/proc/self/fd/{handle.DangerousGetHandle()}", returnFinalTarget: true)?.FullName
             ?? throw new IOException("Unable to resolve opened file path");
     }
+
+    /// <summary>
+    /// <c>/dev/fd/N</c> is no link on macOS, so the kernel is asked: <c>vnode_fdinfowithpath</c>, a 24-byte <c>proc_fileinfo</c>, a
+    /// 152-byte <c>vnode_info</c> and the path. Not <c>fcntl(F_GETPATH)</c>: its last argument is variadic, which P/Invoke passes in
+    /// the wrong place on Apple silicon.
+    /// </summary>
+    private static string MacPath(SafeFileHandle handle)
+    {
+        const int vnodePathInfo = 2, pathAt = 24 + 152, maxPath = 1024;
+        var info = new byte[pathAt + maxPath];
+        if (ProcPidFdInfo(Environment.ProcessId, (int)handle.DangerousGetHandle(), vnodePathInfo, info, info.Length) != info.Length)
+            throw new IOException("Unable to resolve opened file path");
+        var path = info.AsSpan(pathAt);
+        var end = path.IndexOf((byte)0);
+        return end > 0 ? Encoding.UTF8.GetString(path[..end]) : throw new IOException("Unable to resolve opened file path");
+    }
+
+    [DllImport("libproc", EntryPoint = "proc_pidfdinfo")]
+    private static extern int ProcPidFdInfo(int pid, int fd, int flavor, byte[] buffer, int size);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder filePath,
