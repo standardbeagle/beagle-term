@@ -81,7 +81,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     /** The branch on the remote, as the last fetch left it. */
     copy: null as Record<string, unknown> | null,
     /** What is not committed. */
-    open: [] as { status: string; path: string; problem?: string }[],
+    open: [] as { status: string; path: string; problem?: string; all?: boolean }[],
     failNext: false,
     /** What each commit changes. */
     canPutParts: false,
