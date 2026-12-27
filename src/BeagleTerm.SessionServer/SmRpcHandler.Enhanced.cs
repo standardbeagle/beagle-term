@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Git;
 using BeagleTerm.SessionServer.Enhanced;
 using BeagleTerm.Sessions;
