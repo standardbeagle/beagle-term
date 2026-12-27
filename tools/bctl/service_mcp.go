@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,7 +14,7 @@ func serviceMCPTools() []mcpTool {
 		{
 			Name: "service_list",
 			Description: "The services of a host: long-running programs its session server keeps running by a restart rule. Each with its state " +
-				"(running, backoff = waiting to restart, crash-loop, ended, stopped by the user, missing, unsure ...), processId, last error and output, and next try.",
+				"(running, backoff = waiting to restart, crash-loop, ended, stopped by the user, missing, unsure ...), processId, last error and output, next try, and recycling (how it stands, the last one, a leak).",
 			InputSchema: schema(nil),
 			Annotations: readOnly,
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
@@ -35,6 +36,9 @@ func serviceMCPTools() []mcpTool {
 					"description": "Names of keys from Settings > Secrets to set in its environment (secret_list)."},
 				"about":   str("What it does, in a few words, for the user."),
 				"outside": flag("Something else restarts it: it is only shown, nothing is started, and the user is not asked. Then service_control attach."),
+				"recycle": {"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "When tman ends it and starts it anew before it does harm, " +
+					"on a host whose tman can (recycling.state says needs-tman when not). Any of after \"24h\", mem \"1g\", growth \"50%\", stall \"10m\", health \"<shell line>\" " +
+					"with healthEvery \"30s\" and healthFails \"3\"; window \"02:00-05:00\" and wait \"1h\" for after and growth."},
 				"replace": flag("Replace the service of that name. A copy that runs goes on as it was until service_control restart."),
 			}, "name", "command"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
@@ -64,6 +68,12 @@ func serviceMCPTools() []mcpTool {
 				}
 				if len(secrets) > 0 {
 					params["secrets"] = secrets
+				}
+				if rules, given := a["recycle"]; given && rules != nil {
+					if _, ok := rules.(map[string]any); !ok {
+						return "", errors.New("recycle must be an object")
+					}
+					params["recycle"] = rules
 				}
 				if boolArg(a, "outside") {
 					params["supervisedBy"] = "outside"
@@ -139,6 +149,13 @@ func serviceTool(s *mcpServer, a map[string]any, sub string, params map[string]a
 		r, err := c.Call("service."+sub, params)
 		if err != nil {
 			return "", serviceRefusal(err)
+		}
+		var changed struct {
+			Service serviceEntry `json:"service"`
+		}
+		_ = json.Unmarshal(r, &changed)
+		if note := recycleIgnored(sub, params, changed.Service); note != "" {
+			return string(r) + "\n" + note, nil
 		}
 		return string(r), nil
 	})

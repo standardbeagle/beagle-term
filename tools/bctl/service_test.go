@@ -208,3 +208,31 @@ func TestServiceToolsSendWhatTheyWereGiven(t *testing.T) {
 		t.Fatalf("sent %v", got)
 	}
 }
+
+func TestServiceRecycleRulesAreSentAndTheirStateIsSaid(t *testing.T) {
+	p, err := parseServiceAdd([]string{"lane", "--recycle-after", "24h", "--health=curl -fs localhost/up", "--health-fails", "5", "--", "agent", "--recycle-mem", "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, _ := p["recycle"].(map[string]any)
+	if len(rules) != 3 || rules["after"] != "24h" || rules["health"] != "curl -fs localhost/up" || rules["healthFails"] != "5" {
+		t.Fatalf("sent %v", p)
+	}
+	add := func(reply string) string {
+		var out, errOut bytes.Buffer
+		runService(&fakeAddonCaller{reply: reply}, "add", []string{"lane", "--recycle-after", "24h", "--", "agent"}, false, &out, &errOut)
+		return out.String()
+	}
+	if said := add(`{"service":{"name":"lane","state":"running"}}`); !strings.Contains(said, "were not kept") {
+		t.Fatalf("an older session server dropped the rules, and it said %q", said)
+	}
+	if said := add(`{"service":{"name":"lane","state":"running","recycling":{"state":"on"}}}`); strings.Contains(said, "recycle") {
+		t.Fatalf("said %q", said)
+	}
+	said := add(`{"service":{"name":"lane","state":"running","recycling":{"state":"needs-tman","count":3,"last":{"at":"2026-12-27T10:00:00Z","reason":"memory"},"leak":{"mbPerHour":12.5}}}}`)
+	for _, want := range []string{"lane: not recycled: that needs a tman", "recycled 3 times, last ", "(memory)", "leak memory (about 12.5 MB an hour)"} {
+		if !strings.Contains(said, want) {
+			t.Errorf("no %q in %q", want, said)
+		}
+	}
+}

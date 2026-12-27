@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 )
 
 // bctl service …: the long-running programs this host's session server keeps running by a restart rule
@@ -20,7 +21,7 @@ const serviceUsage = `bctl service — long-running programs this host's session
 
   bctl service list [--json]          Each service: its state, restart rule, terminal, command and last error.
   bctl service add <name> [--restart always|on-failure|never] [--cwd <dir>] [--secret NAME]... [--about TEXT]
-                   [--cores N] [--mem MB] [--direct] [--off] [--on <machine>] [--replace] [--outside]
+                   [recycle flags] [--cores N] [--mem MB] [--direct] [--off] [--on <machine>] [--replace] [--outside]
                    -- <command> [args...]
         Declare one: it starts now, and again after a crash, a server restart, a live upgrade and a reboot, never
         twice at once. --restart says when it starts again: always (the default), on-failure (not after exit code 0),
@@ -28,6 +29,11 @@ const serviceUsage = `bctl service — long-running programs this host's session
         are what tman books for it, --direct starts it without a booking, --off declares it stopped.
         --replace changes a service of that name; a copy that runs goes on as it was until service restart.
         --outside: something else restarts it, and BeagleTerm only shows it; nothing is started here.
+        Recycle flags have tman end it and start it anew before it does harm, on a host whose tman can (list says when not):
+          --recycle-after 24h      it has run that long         --recycle-mem 1g       it holds more memory than that
+          --recycle-growth 50%     its memory keeps growing     --recycle-stall 10m    no output and no work for that long
+          --health "<shell line>"  that failed 3 times in a row [--health-every 30s] [--health-fails 3]
+          --recycle-window 02:00-05:00, --recycle-wait 1h: when age and growth may act, and how long they wait for quiet
   bctl service stop <name>            End it. It stays stopped, also after a server restart, until you start it.
   bctl service start <name>           Start it, also after a crash loop or an end.
   bctl service restart <name>         End the running copy and start it again now.
@@ -56,6 +62,23 @@ type serviceEntry struct {
 	ProcessID    string `json:"processId"`
 	RetryAt      string `json:"retryAt"`
 	LastError    string `json:"lastError"`
+	Recycling    *struct {
+		State string `json:"state"`
+		Count int    `json:"count"`
+		Last  *struct {
+			At     string `json:"at"`
+			Reason string `json:"reason"`
+		} `json:"last"`
+		Leak *struct {
+			MbPerHour *float64 `json:"mbPerHour"`
+		} `json:"leak"`
+	} `json:"recycling"`
+}
+
+// recycleFlags are tman's own flags, and the word each has in service.add's recycle object. The daemon checks the values.
+var recycleFlags = map[string]string{
+	"--recycle-after": "after", "--recycle-mem": "mem", "--recycle-growth": "growth", "--recycle-stall": "stall", "--health": "health",
+	"--health-every": "healthEvery", "--health-fails": "healthFails", "--recycle-window": "window", "--recycle-wait": "wait",
 }
 
 func isRestartRule(rule string) bool {
@@ -81,7 +104,8 @@ func parseServiceAdd(args []string) (map[string]any, error) {
 			break
 		}
 		switch flag {
-		case "--restart", "--cwd", "--secret", "--about", "--cores", "--mem", "--on":
+		case "--restart", "--cwd", "--secret", "--about", "--cores", "--mem", "--on", "--recycle-after", "--recycle-mem", "--recycle-growth",
+			"--recycle-stall", "--health", "--health-every", "--health-fails", "--recycle-window", "--recycle-wait":
 			if !inline {
 				if i+1 >= len(args) || args[i+1] == "--" {
 					return nil, fmt.Errorf("%s needs a value", flag)
@@ -134,6 +158,15 @@ func parseServiceAdd(args []string) (map[string]any, error) {
 		case "--outside":
 			params["supervisedBy"] = "outside"
 		default:
+			if word, ok := recycleFlags[flag]; ok {
+				rules, _ := params["recycle"].(map[string]any)
+				if rules == nil {
+					rules = map[string]any{}
+					params["recycle"] = rules
+				}
+				rules[word] = value
+				continue
+			}
 			if strings.HasPrefix(flag, "--") {
 				return nil, fmt.Errorf("unknown flag %s (bctl service --help)", flag)
 			}
@@ -270,7 +303,48 @@ func callService(c caller, sub string, params map[string]any, asJSON bool, out, 
 			fmt.Fprintf(out, "A copy that was already running goes on as it was until: bctl service restart %s\n", changed.Service.Name)
 		}
 	}
+	if note := recycleIgnored(sub, params, changed.Service); note != "" {
+		fmt.Fprintln(out, note)
+	}
 	return code
+}
+
+// recycleIgnored says that the daemon that answered does not know recycle rules: an older one drops them without a word.
+func recycleIgnored(sub string, params map[string]any, s serviceEntry) string {
+	if sub != "add" || params["recycle"] == nil || s.Recycling != nil || s.State == "other-host" {
+		return ""
+	}
+	return "The recycle rules were not kept: this host's session server is too old for them. Update it, then declare the service again with --replace."
+}
+
+// recycleNotes is what there is to say of a service's recycling, a line each.
+func recycleNotes(s serviceEntry) []string {
+	r := s.Recycling
+	if r == nil {
+		return nil
+	}
+	var notes []string
+	switch r.State {
+	case "needs-tman":
+		notes = append(notes, "not recycled: that needs a tman on this host that can, and a program that runs under it")
+	case "next-start":
+		notes = append(notes, "recycled by its rules only after: bctl service restart "+s.Name)
+	}
+	if r.Last != nil {
+		when := r.Last.At
+		if at, err := time.Parse(time.RFC3339, when); err == nil {
+			when = clockText(at, time.Now())
+		}
+		notes = append(notes, fmt.Sprintf("recycled %d times, last %s (%s)", r.Count, when, r.Last.Reason))
+	}
+	if r.Leak != nil {
+		rate := ""
+		if r.Leak.MbPerHour != nil {
+			rate = fmt.Sprintf(" (about %.1f MB an hour)", *r.Leak.MbPerHour)
+		}
+		notes = append(notes, "seems to leak memory"+rate)
+	}
+	return notes
 }
 
 // formatServices is `service list`'s table, then each service's last error and the file's problems.
@@ -295,6 +369,9 @@ func formatServices(list []serviceEntry, problems []string) string {
 		for _, s := range list {
 			if s.LastError != "" {
 				fmt.Fprintf(&b, "%s: last error: %s\n", s.Name, cleanLine(s.LastError))
+			}
+			for _, note := range recycleNotes(s) {
+				fmt.Fprintf(&b, "%s: %s\n", s.Name, cleanLine(note))
 			}
 		}
 	}
