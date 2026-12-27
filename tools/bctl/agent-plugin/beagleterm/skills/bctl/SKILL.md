@@ -31,6 +31,7 @@ the Inbox or the user's phone.
 | see what each AI account has left and when it runs out or fills up | `account_outlook` / `bctl accounts` | bctl accounts --help |
 | show the user a file, a diff or git state | `ui {domain:"editor"}`, `bctl edit --git HEAD f` | beagleterm-window |
 | run a build, test or server that takes a while | `run_command`, then `events_watch` / `operation_wait` | beagleterm-operations |
+| keep a long-running program on, through crashes and reboots | `service_add`, `service_list` / `bctl service add` | beagleterm-operations |
 | ask or tell another agent something | `message_send`, `message_read` (never type into its prompt) | beagleterm-messaging |
 | use an API key or token | `secret_list`, `run_command` with `secrets` | beagleterm-secrets |
 | spawn a helper agent | `tmux split-window`, `terminal_split` with a template | beagleterm-agent-teams |

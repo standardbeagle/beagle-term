@@ -10,7 +10,8 @@ paths:
 **Every spec says where it runs, on its own first line.** `// e2e: linux` specs (platform-neutral UI and
 daemon behaviour, and the SSH/Docker specs, whose fixtures are Linux containers) run per change on the Linux
 fleet runners; `// e2e: windows: <why>` specs (WSL, ConPTY, a `win32` branch, the local Windows shell) run on
-the Windows E2E boxes, which can run everything and do nightly. Off Windows, `tman e2e` hands over to
+the Windows E2E boxes, which can run everything and do nightly. `// e2e: linux and windows: <why>` specs take
+another way on Windows (a `.cmd` program, `bctl.exe`): they run per change on Linux, and nightly on both. Off Windows, `tman e2e` hands over to
 `scripts/run-e2e-linux.ps1`, which runs only the linux tier, on its own ports and app directories, one stack
 per machine. Give a new spec that line. Fast Checks (`node tests/playwright/scripts/check-e2e-platforms.mjs`)
 fails a spec without it, a malformed one, or a `linux` spec that drives WSL. dev-setup's

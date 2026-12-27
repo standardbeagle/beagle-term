@@ -10,7 +10,7 @@ import { askText } from '$lib/utils/ask-text';
 import { compareNames } from '$lib/utils/formats.svelte';
 import { ACTIVITY_STATE_LABEL, type ActivityState } from '$lib/utils/activity-state';
 import { noStatusWord } from '$lib/utils/activity-why';
-import { isQuiet, LOCAL_HOST, terminalName, type TerminalActivity } from './inbox-model';
+import { inBackground, isQuiet, LOCAL_HOST, terminalName, type TerminalActivity } from './inbox-model';
 
 /** A project a host's daemon knows (`project:list`), as the phone holds it. */
 export interface HostProject {
@@ -159,6 +159,7 @@ export function buildTerminalGroups(input: TerminalsInput): HostGroup[] {
   const groups = new Map<string, ProjectGroup>();
 
   for (const a of input.activity) {
+    if (inBackground(a)) continue;
     const host = hostOf(a.hostKey, a.via);
     const id = `${a.hostKey}|${a.project?.key ?? ''}`;
     let g = groups.get(id);

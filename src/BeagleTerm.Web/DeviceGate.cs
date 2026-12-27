@@ -171,14 +171,14 @@ internal static partial class DeviceGate
     // --- Add-ons (docs/features/addons.md, "On the phone") -----------------------------------------------------------
 
     /// <summary>Observe: what is hooked up to each host, how it is doing and why. Command lines come with credentials replaced.</summary>
-    private static readonly string[] AddonReads = ["addon:hooked"];
+    private static readonly string[] AddonReads = ["addon:hooked", "service:list"];
 
     /// <summary>
     /// Start agents, or Full terminal: turn something already hooked up on or off, or run it again. It starts a program as the
     /// user, as either scope does already, and can name none that is not on the host's own list. Adding, changing and
     /// removing are on no list, and the session server refuses them from a remote window as well.
     /// </summary>
-    private static readonly string[] AddonSwitch = ["addon:switch"];
+    private static readonly string[] AddonSwitch = ["addon:switch", "service:start", "service:stop", "service:restart"];
 
     // ------------------------------------------------------------------------------------------------------------
 
@@ -240,7 +240,7 @@ internal static partial class DeviceGate
     /// </summary>
     public static bool IsPrivateReply(string type) =>
         type.StartsWith("files:", StringComparison.Ordinal) || type.StartsWith("process:messages", StringComparison.Ordinal) || type.StartsWith("screen:commands", StringComparison.Ordinal)
-        || type.StartsWith("addon:", StringComparison.Ordinal)
+        || type.StartsWith("addon:", StringComparison.Ordinal) || type.StartsWith("service:", StringComparison.Ordinal)
         || (type.StartsWith("chat:", StringComparison.Ordinal)
             && !type.StartsWith("chat:watch", StringComparison.Ordinal) && !type.StartsWith("chat:event", StringComparison.Ordinal));
 

@@ -363,18 +363,29 @@ internal sealed partial class SmRpcHandler
     /// holds. Answers the link's state, and <c>sm.connectionState</c> reports what comes of it. It takes no credential:
     /// what was refused is not sent again.
     /// </summary>
-    private async Task HandleSmReconnect(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    private Task HandleSmReconnect(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        AnswerWithLinkAsync(client, request, "reconnect", sm => sm.RetryRemoteNow(), ct);
+
+    /// <summary>
+    /// <c>sm.cancelReconnect {sessionManagerId}</c>: the user no longer wants that link tried. Answers the link's state as
+    /// <c>sm.reconnect</c> does. A try already on its way may still bring the link back.
+    /// </summary>
+    private Task HandleSmCancelReconnect(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        AnswerWithLinkAsync(client, request, "cancel", sm => sm.StopRetryingRemote(), ct);
+
+    private async Task AnswerWithLinkAsync(ServerClient client, JsonRpcRequest request, string verb,
+        Func<SessionManagerInstance, PsRemote.RemoteLinkReport> act, CancellationToken ct)
     {
         if (request.IsNotification) return;
         var id = request.GetStringParam("sessionManagerId");
         if (string.IsNullOrEmpty(id) || !_registry.TryGet(id, out var sm))
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                "Unknown session manager; nothing to reconnect", ct);
+                $"Unknown session manager; nothing to {verb}", ct);
             return;
         }
         if (await OwnershipGuard.RefuseIfForeignAsync(client, request, LiveHolderOf(sm), ct)) return;
-        var link = sm.RetryRemoteNow();
+        var link = act(sm);
         await client.WriteResponseAsync(request.Id, new { sessionManagerId = sm.Id, state = link.State, error = link.Error }, ct);
     }
 

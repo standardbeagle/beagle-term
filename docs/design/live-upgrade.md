@@ -119,7 +119,7 @@ The handover moves **terminals**: `process.*` PTY processes (`ManagedProcess` wi
 | An exit the old daemon already collected | its code |
 | An agent terminal's fleet slot | the hold itself where tman has `tman hold transfer` and the adopter's `hello` says `slots: "transfer"`: the manifest's `agentSlot` names the booking (`tmanId`, `holdLabel`), the donor moves it to the successor's pid once it serves (`--from <donor> --to <successor>`), and the adopter claims it (`--to <self>`, a success if it is already there) once the donor has exited (or after 30 s) — the booking never leaves the queue, so no waiter takes the slot in between. Otherwise (an older tman or peer, a failed move) the donor releases it once the successor serves and the adopter books it again with `tman hold --running`; that rebook left a gap a waiter could take. Either way exactly one daemon books each terminal. A second upgrade before the claim hands the record on |
 | Session managers that own a terminal | id, index key, connection kind/URI, cwd — the new daemon rebuilds each (a fresh runspace) under the **same id and index key**, so a reconnecting GUI's `sm.connect` reattaches it and `sm.stop` still finds its terminals |
-| The agent's activity | `HandedActivity`: the lifecycle report its hooks sent (`ReportLifecycle`) with the number of writes since it — the input mark is a per-process counter, so it moves as a distance and is re-based on the adopter's counter; an RPC report; the background work it reported and the hold that put the verdict under; when output last came; and the questions waiting on the user (below). Also what the screen was last read as (a prompt or an idle footer holds through its repaints only against the reading before it), the steps of its task list, which background tasks its last report said run, and how long the user's unsent line is with their last key (never its text), so a typed message still waits for it |
+| The agent's activity | `HandedActivity`: the lifecycle report its hooks sent (`ReportLifecycle`) with the number of writes since it — the input mark is a per-process counter, so it moves as a distance and is re-based on the adopter's counter; an RPC report; the background work it reported and the hold that put the verdict under; when output last came; and the questions waiting on the user (below). Also what the screen was last read as (a prompt or an idle footer holds through its repaints only against the reading before it), the steps of its task list, which background tasks its last report said run, and how long the user's unsent line is with their last key (never its text), so a typed message still waits for it; and a question an answer button answered that is still on the screen, so it is not offered again |
 | The agent's turns | `HandedTurn`, what the activity tick keeps (`ActivityPublisher.Describe` / `Restore`): the state and since when, when the current turn began (`turnStartedAt`), when it last needed input, and the ended turn nobody has read (the "To review" row). No output says any of it again. The new daemon used to make it up at its first tick, so every agent had "worked" since the upgrade, and an unread ended turn left every Inbox. It is restored before the terminal is indexed, with the tick held, and the events already raised are not raised again. A donor that does not say (an older build) leaves the time **unknown** (`turnStartedAt` and `stateSinceMs` null) until the turn ends, also on the daemon after that one; never the upgrade's time. The time totals by state are per daemon, and say so |
 | A linked child's needs-input note | `HandedAttention`: whether this wait was told to its parent, so it is told once |
 | Questions waiting on the user | each open `BeginUserWait` (a `surface.waitEvent` long-poll, a notice's answer thread) and the last lapsed one with its time. The long-poll itself was a connection to the donor and dies with it, so the adopter holds each handed question (`HandedUserWaitHold`, 3 min — `bctl`'s reconnect window) until it is settled, its caller polls again (the poll's own wait takes over), or the hold runs out. An unanswered question therefore reads `needs-input` across the upgrade (#134), never `working` |
@@ -268,8 +268,8 @@ The sequence is written once (`AutoLiveUpgrade.RunAsync`) and filled per transpo
   has started again. "Keep older server" on the host's own row (`connection:cancelReplace`) holds the same way, until the user asks for the upgrade
   ([kept-older-server](../states/kept-older-server.md)). Chosen while the host is reconnecting, it is told to
   the server on the next connection, which ends the plan that waits there; chosen just after the go-ahead, it
-  stops the upgrade as long as nothing was replaced. The button on the shutdown alert only cancels the server's
-  plan (`shutdown:cancel`): the next connection starts the upgrade again.
+  stops the upgrade as long as nothing was replaced. The button on the shutdown alert is the same choice and
+  goes the same way; for this computer's own daemon, and for a stop, it cancels the daemon's plan (`shutdown:cancel`).
 - **Local.** `LocalSessionBridgeManager` compares the daemon's `server.capabilities` version with the
   server binary the app would start; a different build runs the same sequence, upgrading with
   `server.upgrade {program}` (no stop fallback exists there). A handover that fails and takes the connection
@@ -486,6 +486,24 @@ the connect of `msg.registerInbox` 5 s).
 The order of the calls is a checked model, [handover-requests-race](../states/handover-requests-race.md). `server.log` has
 how long the terminals were paused and how many requests were held.
 
+### Choices that are not on disk yet
+
+What the user chooses (which projects are trusted, an agent's permission level, what a project does with messages that look like separate
+work, the fleet's machines, a task's worktree) applies at once and is written to a small file (`ChoiceFile`). When that fails, because
+another program holds the file or the disk is full, `UnsavedChoices` writes it again after 2 seconds, then after twice that each time, up
+to a minute. From the second failure the window says which choice is not saved and why, until it is.
+
+- An upgrade waits while a choice is not saved, but for ten minutes at most: a file that can never be written must not keep an old
+  daemon on. After that the choice may be lost, and the next daemon says so.
+- From the hand-over on, and once another daemon has its place, a daemon writes none of these files: a late try would put its old
+  choices over newer ones. If the upgrade fails, it writes what is behind.
+- A choice made on a daemon that another one has displaced is not saved at all, and the window says that at once.
+- The ten minutes count from the first choice that failed, not from the last.
+- A daemon killed within the first 2 seconds after a failed write loses the choice without a word.
+- A remembered answer for reviews (`ReviewRuleStore`) is not kept this way: it is refused on the spot when it cannot be saved.
+
+Model: [choices-saved-later](../states/choices-saved-later.md).
+
 ## 6. Failure: never lose a process silently
 
 | Where it fails | What happens |
@@ -502,6 +520,11 @@ how long the terminals were paused and how many requests were held.
 | The donor is stopped before `serving` (a signal, `server.shutdown`) | it records everything that runs, the moving terminals too. Before `released` the hand-over is called off at once. After it the donor waits up to 3 s for the outcome (`HandoverStopBound`) before it ends anything. Handed over: both sides drop the records of what moved. Still undecided: the donor ends the adopter first, so that it cannot take over terminals that are dying, and the records stay for the next daemon. An adopter that cannot be ended is left the terminals; it drops the records when it adopts them |
 | The donor dies after `serving` | nothing: the adopter holds every master |
 | The donor dies before `serving` (killed) | its masters close; the adopter, if it has `released`, holds its own copies and keeps them. Before `released` the adopter has not bound anything and exits; the terminals die with the donor — exactly today's kill, and the ledger, written at announce time when a plan exists, brings them back |
+
+Until it has said `serving`, the adopter sends nothing by itself to what it was handed: the queues of `/claude` chats and the lines
+that resume an agent go on only then (`SessionServer.GoOnWithWhatWasTakenOver`). A donor that takes the chats back sends their
+queued prompts itself, and one the adopter had sent already would arrive twice
+([chat-queue-handover](../states/chat-queue-handover.md)).
 
 The adopter never kills a terminal it was handed: on any failure it only closes its copies. The
 donor never forgets a terminal before `serving`. The non-movers of §4 are written to the ledger

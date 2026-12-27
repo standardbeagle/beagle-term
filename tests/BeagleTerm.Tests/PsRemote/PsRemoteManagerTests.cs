@@ -416,6 +416,61 @@ public sealed class PsRemoteManagerTests : IAsyncLifetime
         Assert.Equal(sm.Id, window.States.Last().GetProperty("sessionId").GetString());
     }
 
+    /// <summary>The user's Cancel reaches the link: the window is told, and nothing is tried until Reconnect.</summary>
+    [Fact]
+    public async Task ACancelledReconnect_IsNotTriedAgain_UntilTheUserAsks()
+    {
+        var window = new Window();
+        await ConnectAsync(window);
+        var sm = Manager;
+        _host.Failure = new PsRemoteException(PsRemoteFailure.HostUnreachable, "no answer");
+        FakeRemoteHost.Drop(sm.Remote!);
+        await UntilAsync(() => window.States.Any(s => s.GetProperty("state").GetString() == "reconnecting"), "it is tried");
+
+        var cancelled = await CallAsync(window, "sm.cancelReconnect", new { sessionManagerId = sm.Id });
+
+        Assert.Equal("failed", cancelled.GetProperty("state").GetString());
+        Assert.Contains("Stopped reconnecting to srv01", cancelled.GetProperty("error").GetString());
+        await UntilAsync(() => window.States.Last().GetProperty("state").GetString() == "failed", "the window is told");
+        Assert.True(sm.Remote!.LinkDown);
+
+        // A stop of the session that its caller gave up on brings back only what the stop itself had ended.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sm.StopAsync(new CancellationToken(true)));
+        Assert.Equal(RemoteLinkPhase.Stopped, sm.RemoteRecoveryPhase);
+
+        _host.Failure = null;
+        Assert.Equal("reconnecting", (await CallAsync(window, "sm.reconnect", new { sessionManagerId = sm.Id })).GetProperty("state").GetString());
+        await UntilAsync(() => window.States.Last().GetProperty("state").GetString() == "connected", "the link is back");
+    }
+
+    /// <summary>
+    /// Cancel while the host is answering, then a stop of the session that its caller gave up on: the session that opens
+    /// after all is told to the window, and its next drop is tried again.
+    /// </summary>
+    [Fact]
+    public async Task ACancelledTryThatAGivenUpStopLetGoOf_StillTellsItsLink()
+    {
+        var window = new Window();
+        await ConnectAsync(window);
+        var sm = Manager;
+        var handsOver = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _host.HandsOver = handsOver.Task;
+        var opened = _host.Opened.Length;
+        FakeRemoteHost.Drop(sm.Remote!);
+        await UntilAsync(() => _host.Opened.Length > opened, "the host answers");
+        await CallAsync(window, "sm.cancelReconnect", new { sessionManagerId = sm.Id });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sm.StopAsync(new CancellationToken(true)));
+        Assert.Equal(RemoteLinkPhase.Stopped, sm.RemoteRecoveryPhase);
+
+        handsOver.SetResult();
+
+        await UntilAsync(() => window.States.Last().GetProperty("state").GetString() == "connected", "the window is told");
+        Assert.False(sm.Remote!.LinkDown);
+        _host.Failure = new PsRemoteException(PsRemoteFailure.HostUnreachable, "no answer");
+        FakeRemoteHost.Drop(sm.Remote!);
+        await UntilAsync(() => window.States.Last().GetProperty("state").GetString() == "reconnecting", "the next drop is tried");
+    }
+
     /// <summary>The refused password is not sent again by a reload or a press, and the user is told what to do instead.</summary>
     [Fact]
     public async Task ARefusedCredential_IsNotSentAgain_AndTheUserIsToldWhatToDo()

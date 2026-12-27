@@ -24,7 +24,7 @@ internal sealed partial class ProcessRpcHandler
     {
         var facts = process.WhyFacts(verdict, now);
         // A terminal the user ignores is not in the Needs you list either.
-        var asks = process.CurrentSurface().Inferred is { State: StateSummary.InferredStatus.NeedsInput } guess
+        var asks = !process.IsService && process.CurrentSurface().Inferred is { State: StateSummary.InferredStatus.NeedsInput } guess
             && AttentionOf?.Invoke(process.Model.Id) is not { Ignored: true } ? guess.Title : null;
         return ActivityWhy.Decide(new ActivityWhy.Facts(verdict, quiet, facts.LastActivityAt, facts.RunningTool,
             facts.Tools, facts.Subagents, process.IsSuspended, facts.ChildBusy, Waits.Of(process.Model.Id, now), now, facts.Steps,

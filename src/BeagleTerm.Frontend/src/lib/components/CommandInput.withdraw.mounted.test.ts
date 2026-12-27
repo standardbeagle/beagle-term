@@ -100,7 +100,7 @@ beforeEach(async () => {
   vi.spyOn(consoleStore, 'statusOf').mockImplementation(() => (failed ? 'failed' : sm ? 'ready' : 'connecting'));
   vi.spyOn(consoleStore, 'shellInfo').mockReturnValue({} as never);
   vi.spyOn(consoleStore, 'claim').mockResolvedValue(true);
-  vi.spyOn(desktopStore, 'addSystemError').mockImplementation(() => {});
+  vi.spyOn(desktopStore, 'addCommandError').mockImplementation(() => {});
   vi.spyOn(consoleStore, 'sessionManagerOf').mockImplementation(() => sm);
   vi.spyOn(consoleStore, 'onShellSettled').mockImplementation((fn) => { settle = fn; return () => { settle = null; }; });
   vi.spyOn(consoleStore, 'accept').mockImplementation(() => accept.promise);
@@ -151,7 +151,7 @@ describe('Ctrl+C before the line was sent', () => {
     claim.resolve('taken');
     await flush();
     expect(consoleStore.withdraw).not.toHaveBeenCalled();
-    expect(desktopStore.addSystemError).toHaveBeenCalledWith('Start-Sleep 60', expect.stringContaining('another window'), expect.objectContaining({ desktopId: 'd1' }));
+    expect(desktopStore.addCommandError).toHaveBeenCalledWith('Start-Sleep 60', expect.stringContaining('another window'), expect.objectContaining({ desktopId: 'd1' }));
   });
 
   it.each([
@@ -165,7 +165,7 @@ describe('Ctrl+C before the line was sent', () => {
     claim.resolve(answer);
     await flush();
     expect(consoleStore.withdraw).toHaveBeenCalledTimes(given);
-    expect(desktopStore.addSystemError).not.toHaveBeenCalled();
+    expect(desktopStore.addCommandError).not.toHaveBeenCalled();
     expect(desktopStore.executeOn).not.toHaveBeenCalled();
   });
 
@@ -216,7 +216,7 @@ describe('Ctrl+C before the line was sent', () => {
     accept.resolve({ seq: 3, acceptId: 'a1' });
     await flush();
     vi.mocked(consoleStore.withdraw).mock.calls[0][2]!();
-    expect(desktopStore.addSystemError).toHaveBeenCalledWith('Start-Sleep 60', expect.stringContaining('another window'), expect.objectContaining({ desktopId: 'd1' }));
+    expect(desktopStore.addCommandError).toHaveBeenCalledWith('Start-Sleep 60', expect.stringContaining('another window'), expect.objectContaining({ desktopId: 'd1' }));
   });
 
   it('a machine that failed while the line was accepted is not waited for', async () => {
@@ -228,7 +228,7 @@ describe('Ctrl+C before the line was sent', () => {
     await flush();
     expect(settle).toBeNull();
     expect(consoleStore.claim).toHaveBeenCalledWith(cli, 'a1', 'failed', 'never-connected');
-    expect(desktopStore.addSystemError).toHaveBeenCalledWith('ls', 'failed · box never connected', expect.objectContaining({ desktopId: 'd1' }));
+    expect(desktopStore.addCommandError).toHaveBeenCalledWith('ls', 'failed · box never connected', expect.objectContaining({ desktopId: 'd1' }));
     expect(unsentLines.withdrawNewest('p1')).toBe(false);
   });
 

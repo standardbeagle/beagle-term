@@ -13,12 +13,17 @@
   import { DraftEditor } from './history-draft.svelte';
   import { actionForKey, editAll, foldAllInto, leads, moveAllAfter, reword, short, type Action, type Edit } from './history-edit';
   import HistoryApply from './HistoryApply.svelte';
-  import HistoryRecovered from './HistoryRecovered.svelte';
+  import { foldAll, suggest, type Suggestion } from './history-suggest';
+  import HistoryUnfinished from './HistoryUnfinished.svelte';
   import HistoryFind from './HistoryFind.svelte';
+  import HistoryProposal from './HistoryProposal.svelte';
+  import HistoryQuestion from './HistoryQuestion.svelte';
+  import { dateText } from '$lib/utils/formats.svelte';
+  import { type Answer, answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
   import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import {
     asItIs, barCells, baseName, count, extractHistory, fateText, fileStatus, findCommits, foldRuns, hasColumns, inPlace, isRun, layout,
-    outcomeText, refusalText, requestedOnto, rowMiddle, textsOf, title, GAP, ROW, type HistoryRow, type ResultRow, type Run,
+    outcomeText, refusalText, requestedOnto, rowMiddle, textsOf, title, whoseAnswers, GAP, ROW, type HistoryRow, type ResultRow, type Run,
   } from './git-history';
 
   interface Props {
@@ -34,6 +39,8 @@
 
   /** The base asked for last; replies for an earlier one are dropped. Null = the host picks. */
   let wanted = $state<string | null>(untrack(() => requestedOnto(data)));
+  /** The proposal asked for last, in the same way. */
+  let looking: string | null = untrack(() => (extractHistory(data)?.proposal?.shown ? String(data.requestedProposal) : null));
   let typed = $state('');
   let loading = $state(false);
   let loadError = $state<string | null>(null);
@@ -48,6 +55,11 @@
   let branchNames = $state<string[]>([]);
   let run = 0;
   let shown = untrack(() => requestedOnto(data));
+
+  /** Answers being typed, by question, so that looking at another commit does not lose them. */
+  const typing = new Map<string, string>();
+  /** Whether to remember an answer that is not given yet, by question. */
+  const ticked = new Map<string, boolean>();
 
   const preview = $derived(extractHistory(data));
   const draft = new DraftEditor(() => client, () => preview, () => void load(wanted), () => { run++; loading = false; });
@@ -87,32 +99,71 @@
       run++;
       loading = false;
       wanted = next;
+      looking = null;
     });
   });
 
   $effect(() => {
     if (!connected || !onData) return;
     const push = onData;
-    return refillOnChange('gitHistory', client, () => ({ ...data, requestedOnto: wanted }), (next, read) => {
-      if (requestedOnto(next) === wanted && draft.accepts(extractHistory(next))) push(next, read);
+    return refillOnChange('gitHistory', client, () => ({ requestedOnto: wanted, requestedProposal: looking }), (next, read) => {
+      if (requestedOnto(next) === wanted && (next.requestedProposal ?? null) === looking && draft.accepts(extractHistory(next))) push(next, read);
     });
   });
 
-  async function load(onto: string | null): Promise<void> {
+  const GONE = 'That proposal is no longer there. A newer one may have taken its place.';
+  /** The host sends a text once, with the plan, not again with each commit it is used in. */
+  const answerTexts = $derived(new Map(preview?.plan.answers?.map((a) => [keyOf(a), a.text])));
+
+  /** The base of the user's own preview, from before a proposal was looked at. */
+  let ownBase: string | null = null;
+
+  async function look(id: string): Promise<void> {
+    ownBase = preview?.onto ?? null;
+    selected = anchor = folding = null;
+    await load(wanted, id);
+    root?.querySelector<HTMLElement>('.proposal button:not(.commit)')?.focus();
+  }
+
+  async function settle(take: boolean): Promise<void> {
+    const offer = preview?.proposal;
+    if (!offer || loading) return;
+    const mine = ++run;
+    loading = true;
+    loadError = null;
+    const outcome = await client.call<{ accepted?: boolean }>('git:historySettle', { proposal: offer.id, take });
+    if (mine !== run) return;
+    loading = false;
+    if (!outcome.ok) { loadError = outcome.error.message; return; }
+    // On the base the proposal was made for, so that what was looked at is what the draft now shows.
+    const accepted = outcome.value.accepted === true;
+    await load(accepted && take && offer.onto !== ownBase ? offer.onto : wanted);
+    if (!accepted) loadError ??= GONE;
+  }
+
+  async function load(onto: string | null, proposal: string | null = null): Promise<void> {
     const mine = ++run;
     const asked = nextRead();
     wanted = onto;
+    looking = proposal;
     loading = true;
     loadError = null;
-    const args = panelArgs('gitHistory', { requestedOnto: onto });
+    const args = panelArgs('gitHistory', { requestedOnto: onto, requestedProposal: proposal });
     const request = refillRequest('gitHistory', args)!;
     const outcome = await client.call<Record<string, unknown>>(request.method, request.params);
     if (mine !== run) return;
     loading = false;
-    if (outcome.ok) onData?.(normalizeRefill('gitHistory', outcome.value, args), { asked });
+    if (outcome.ok) {
+      onData?.(normalizeRefill('gitHistory', outcome.value, args), { asked });
+      if (proposal && !extractHistory(outcome.value)?.proposal?.shown) {
+        looking = null;
+        loadError = GONE;
+      }
+    }
     else {
       // Still showing the earlier base, so that is the one to follow.
       wanted = requestedOnto(data);
+      looking = preview?.proposal?.shown ? preview.proposal.id : null;
       if (outcome.error.code !== 'aborted') loadError = outcome.error.message;
     }
   }
@@ -151,14 +202,58 @@
   }
 
   const canEdit = $derived(connected && draft.editable && !peeking);
+
+  /** Without `take` the question is open again, also when the host remembers an answer. */
+  function answerQuestion(question: QuestionKey, take?: Take, text?: string, remember: boolean | null = null): void {
+    const used = preview?.rows.flatMap((r) => [...r.answered, ...r.questions]);
+    draft.edit({ name: `${take ? 'Answered' : 'Asked again'}: ${fileName(question.path)}`, plan: answer(plan, question, take ?? (preview?.canRemember ? 'ask' : undefined), text ?? null, used, remember) });
+    // Kept with a whole side: after Undo the text is there again.
+    if (take === 'text') typing.delete(keyOf(question));
+    // The button that was used goes, and the keys act on the focused commit.
+    if (selected) void focusRow(selectedResult ? 'after' : 'before', selectedResult?.hash ?? selected);
+    answeredIn = selected;
+  }
+
+  function askAgain(given: Answer): void {
+    if (typeof given.remember === 'boolean') ticked.set(keyOf(given), given.remember);
+    answerQuestion(given);
+  }
+
+  /** The commit whose edit is still being worked out. When nothing is left of it, its line on the right goes with the focus. */
+  let answeredIn: string | null = null;
+  $effect(() => {
+    if (draft.updating || !answeredIn) return;
+    const hash = answeredIn;
+    answeredIn = null;
+    if (selected === hash && !selectedResult && document.activeElement === document.body) void focusRow('before', hash);
+  });
+
   /** The whole selection when the commit is part of it. */
   const targets = (hash: string): string[] => (chosen.includes(hash) ? chosen : [hash]);
   const editFor = (action: Action, hash: string) =>
-    (canEdit ? editAll(action, plan, targets(hash), order, (p) => textsOf(preview, p)) : null);
+    (canEdit && !(action === 'squash' && writingNow) ? editAll(action, plan, targets(hash), order, (p) => textsOf(preview, p)) : null);
   const quoted = (hash: string): string => `“${short(texts.subject(hash))}”`;
   /** The commit on the right that this one is, or is folded into. */
   function resultWith(hash: string | null): ResultRow | undefined {
     return all?.after.find((r) => r.sources.some((s) => s.hash === hash));
+  }
+
+  const suggestions = $derived(preview?.draft && !peeking ? suggest(plan, preview.rows, texts) : []);
+  let allSuggestions = $state(false);
+  const folds = $derived(suggestions.length && preview ? foldAll(plan, preview.rows, (p) => textsOf(preview, p)) : null);
+
+  /** One suggestion, or every fold. The button that was used goes, and the keys act on a commit. */
+  function take(one: Suggestion | null): void {
+    if (!canEdit || writingNow) return;
+    const made = one?.edit ?? folds;
+    if (!made) return;
+    folding = null;
+    draft.edit({ name: made.name, plan: made.plan });
+    selected = one ? one.target ?? one.hash : made.plan.steps.at(-1)?.[0] ?? null;
+    anchor = null;
+    // What was dropped is only on the left.
+    if (selected) void focusRow(one && !one.target ? 'before' : 'after', selected);
+    answeredIn = selected;
   }
 
   function act(action: Action, hash: string, refocus: boolean): void {
@@ -193,6 +288,8 @@
 
   /** The message being written. It stays open, whatever else is selected, until it is saved or left. */
   let writing = $state<string | null>(null);
+  /** A message being written was started from the old one: saving it would undo a joined one. */
+  const writingNow = $derived(writing !== null && order.includes(writing));
   /** Not cleared with `writing`: the text field reads it once more after its last input. */
   let written = $state('');
   let messageField = $state<HTMLTextAreaElement | null>(null);
@@ -330,6 +427,11 @@
     const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
     if (all && plain && event.key === '/') { finding = true; return true; }
     if (all && plain && !event.shiftKey && key === 'b') { peek(row); return true; }
+    if (plain && key === 'a' && !picking && suggestions.length) {
+      if (event.shiftKey) take(null);
+      else root?.querySelector<HTMLElement>('.suggestions button')?.focus();
+      return true;
+    }
     if (!row) return false;
     const { hash, side } = row.dataset;
     if (!hash || !side) return false;
@@ -465,7 +567,7 @@
     <span class="meta">
       {#if row.sources.length > 1}<span>{row.sources.length - 1} folded in</span>{/if}
       {#if row.reworded}<span>new message</span>{/if}
-      <span class="outcome">{outcomeText(row, base)}</span>
+      <span class="outcome">{outcomeText(row, base, whoseAnswers(preview))}</span>
     </span>
   </button>
 {/snippet}
@@ -485,7 +587,7 @@
   >
     <span class="subject">{count(run.hashes.length, 'commit')}</span>
     <span class="meta">
-      {#if side === 'after'}<span class="outcome">{outcomeText({ ...run, conflictFiles: [] }, base)}</span>
+      {#if side === 'after'}<span class="outcome">{outcomeText({ ...run, conflictFiles: [] }, base, whoseAnswers(preview))}</span>
       {:else}<span class="fate">from “{short(run.oldest)}” to “{short(run.newest)}”</span>{/if}
     </span>
   </button>
@@ -575,7 +677,19 @@
     </div>
   {/if}
 
-  <HistoryRecovered {client} reply={preview} recovered={preview?.recovered ?? null} />
+  {#if preview?.unfinished}<HistoryUnfinished unfinished={preview.unfinished} />{/if}
+  {#if preview?.proposal}
+    <HistoryProposal
+      proposal={preview.proposal}
+      {preview}
+      disabled={!connected || loading || draft.updating}
+      subject={(hash) => texts.subject(hash)}
+      onLook={() => void look(preview.proposal!.id)}
+      onBack={() => void load(wanted)}
+      onSettle={(take) => void settle(take)}
+      onSelect={(hash) => { selected = hash; anchor = null; }}
+    />
+  {/if}
   {#if !preview}
     <div class="empty">Working out the result…</div>
   {:else if preview.refusal}
@@ -594,17 +708,21 @@
           </div>
         {/each}
       </div>
-      {#if preview.draft && result}
+      {#if result && (preview.draft || preview.proposal?.shown)}
+        <!-- Kept while a proposal is looked at: it has what Apply answered, and the way back. -->
+        <div hidden={!preview.draft}>
         <HistoryApply
           {preview}
           {client}
           {connected}
           after={result.after.length}
           busy={loading || draft.updating}
-          writing={writing !== null && order.includes(writing)}
-          onSettled={() => void load(wanted)}
+          writing={writingNow}
+          onSettled={(applied) => { if (applied) ticked.clear(); void load(wanted); }}
         />
-      {:else}
+        </div>
+      {/if}
+      {#if !preview.draft}
         <p class="note">Preview only: nothing has been changed.</p>
       {/if}
       {#if preview.draft?.gone}
@@ -640,7 +758,31 @@
         </div>
       {/if}
 
-      {#if writing && order.includes(writing)}
+      {#if suggestions.length}
+        <section class="suggestions" aria-labelledby="{listId}-suggestions">
+          <h4 id="{listId}-suggestions">Suggested clean-up</h4>
+          <ul>
+            {#each allSuggestions ? suggestions : suggestions.slice(0, 3) as one (one.hash + one.text)}
+              <li>
+                <button type="button" title="A goes to the first suggestion" disabled={!canEdit || writingNow} aria-label="Put in the draft: {one.text}" onclick={() => take(one)}>Put in the draft</button>
+                <span>{one.text}. <span class="why">{one.reason}</span></span>
+              </li>
+            {/each}
+          </ul>
+          {#if suggestions.length > 3 || (folds && folds.count > 1)}
+            <div class="actions">
+              {#if folds && folds.count > 1}
+                <button type="button" title="Put all folds in the draft (Shift+A)" disabled={!canEdit || writingNow} onclick={() => take(null)}>Put all {folds.count} folds in the draft</button>
+              {/if}
+              {#if suggestions.length > 3}
+                <button type="button" aria-expanded={allSuggestions} onclick={() => (allSuggestions = !allSuggestions)}>{allSuggestions ? 'Show fewer' : `Show all ${suggestions.length}`}</button>
+              {/if}
+            </div>
+          {/if}
+        </section>
+      {/if}
+
+      {#if writing && writingNow}
         <form class="detail" onsubmit={(e) => { e.preventDefault(); saveMessage(); }}>
           <label for="{listId}-message">Message of {quoted(writing)}</label>
           <textarea
@@ -678,11 +820,42 @@
           <strong>{texts.subject(selectedRow.hash)}</strong>
           <span>
             {selectedRow.author}, <code>{selectedRow.hash.slice(0, 7)}</code>:
-            {fate ?? outcomeText(selectedResult ?? selectedRow, base)}
+            {fate ?? outcomeText(selectedResult ?? selectedRow, base, whoseAnswers(preview))}
           </span>
           {#if texts.message(selectedRow.hash)?.includes('\n')}<pre>{texts.message(selectedRow.hash)}</pre>{/if}
           {#if selectedResult?.conflictFiles.length}
             <ul>{#each selectedResult.conflictFiles as file}<li><code>{file}</code></li>{/each}</ul>
+          {/if}
+          {#if !draft.updating}
+            <!-- A commit that its answer left nothing of has no line on the right. -->
+            {#each selectedResult?.sources ?? [selectedRow] as source (source.hash)}
+              {#each source.questions as question (keyOf(question))}
+                <HistoryQuestion
+                  {question} subject={source.subject} disabled={!canEdit} typed={typing.get(keyOf(question))}
+                  onType={(text) => (text === null ? typing.delete(keyOf(question)) : typing.set(keyOf(question), text))}
+                  canRemember={preview.canRemember} ticked={ticked.get(keyOf(question))}
+                  onTick={(on) => ticked.set(keyOf(question), on)}
+                  onAnswer={(take, text, remember) => answerQuestion(question, take, text, remember)}
+                />
+              {/each}
+              {#each source.answered as given (keyOf(given))}
+                <div class="actions">
+                  <span>
+                    {#if given.rememberedAt}
+                      The conflict in <code>{given.path}</code> is answered as on {dateText(Date.parse(given.rememberedAt))}.
+                    {:else if preview.proposal?.shown}
+                      The proposal answers the conflict in <code>{given.path}</code>{given.take === 'below' ? ' with the file as it was before this commit' : given.take === 'commit' ? ' with the file of this commit' : ', with this text:'}
+                      {#if given.take === 'text'}<pre>{answerTexts.get(keyOf(given))}</pre>{/if}
+                    {:else}
+                      You answered the conflict in <code>{given.path}</code>.{given.remember ? ' Apply remembers the answer.' : given.remember === false ? ' Apply forgets the earlier answer.' : ''}
+                    {/if}
+                  </span>
+                  {#if preview.draft}
+                    <button type="button" disabled={!canEdit} onclick={() => askAgain(given)}>{given.rememberedAt ? 'Change' : 'Ask again'}</button>
+                  {/if}
+                </div>
+              {/each}
+            {/each}
           {/if}
           {#if selectedResult && selectedResult.sources.length > 1 && leads(plan, selectedRow.hash)}
             <span>Folded in: {selectedResult.sources.slice(1).map((s) => s.subject).join(', ')}</span>
@@ -775,7 +948,7 @@
     padding: 4px 6px;
     resize: vertical;
   }
-  .base button, .cell button, .actions button, .versions button, .refused button {
+  .base button, .cell button, .actions button, .versions button, .refused button, .suggestions button {
     background: var(--surface-raised);
     color: var(--text-primary);
     border: 1px solid var(--border);
@@ -795,6 +968,14 @@
   .bar.updating { opacity: 0.5; }
   .refused, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .actions { margin-top: 4px; }
+  .suggestions { margin-bottom: 10px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; }
+  .suggestions h4 { margin: 0 0 4px; font: inherit; font-weight: 600; }
+  .suggestions ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+  .suggestions li { display: flex; align-items: baseline; gap: 8px; }
+  .suggestions li button { flex: none; }
+  .suggestions li > span { min-width: 0; overflow-wrap: anywhere; }
+  .suggestions .why { color: var(--text-muted); }
+  .suggestions .actions { margin-top: 6px; }
   .versions { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
   .versions ol { display: flex; gap: 4px; min-width: 0; margin: 0; padding: 2px; overflow-x: auto; list-style: none; }
   .versions .version { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

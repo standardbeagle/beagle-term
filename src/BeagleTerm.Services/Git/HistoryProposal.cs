@@ -1,0 +1,23 @@
+namespace BeagleTerm.PowerShell.Git;
+
+public sealed record HistoryReason(string Hash, string Text);
+
+/// <summary>What the user is told about a proposal before looking at it, as it was worked out when it was made.</summary>
+/// <param name="By">The name of the terminal it came from; null when that is not known.</param>
+/// <param name="FileCount">Files that would end up different; null when a conflict leaves that open.</param>
+/// <param name="Answers">Conflicts the proposal itself answers.</param>
+public sealed record HistoryProposalSummary(
+    string Id, string? By, string Title, string Onto, int Commits, int Becomes, bool Conflicts, int? FileCount, int Answers);
+
+/// <summary>
+/// A plan somebody else made for the user's branch. It is a fixed copy: nothing changes it, a newer one for the same
+/// branch takes its place. <see cref="Head"/> and <see cref="OntoHash"/> are the commits the summary is true for.
+/// </summary>
+public sealed record HistoryProposal(
+    HistoryProposalSummary Summary, string? Branch, string Head, string OntoHash, HistoryPlan Plan, IReadOnlyList<HistoryReason> Reasons);
+
+/// <summary>A proposal as the view gets it.</summary>
+/// <param name="Current">False once the branch or its new base moved: the summary is then about commits that are not there.</param>
+/// <param name="Shown">The preview it comes with is the proposal's, not the draft's.</param>
+/// <param name="Reasons">Only with <paramref name="Shown"/>.</param>
+public sealed record HistoryProposalOffer(HistoryProposalSummary Summary, bool Current, bool Shown, IReadOnlyList<HistoryReason>? Reasons);

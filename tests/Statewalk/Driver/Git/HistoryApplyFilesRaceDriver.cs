@@ -1,33 +1,34 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 using BeagleTerm.PowerShell.Git;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.Statewalk;
 
 /// <summary>
-/// models/history-apply-files-race.kdl: the real <see cref="GitHistoryApplyService"/> and <see cref="GitHistoryFileMove"/> on a
-/// real repository, where a rebase removes gone.txt, changes edit.txt and brings in new.env, which .gitignore names.
+/// models/history-apply-files-race.kdl: the real <see cref="GitHistoryApplyService"/> and the real git checkout, where the new
+/// base has two files that the branch does not have.
 ///
-/// Bindings: each step of Apply lets it run to its next pause point (<see cref="GitHistoryFileMove.After"/>) or to its answer;
-/// dies ends it there with an exception, so nothing of its own runs on and its lock is let go. Every step with the next
-/// server is one <see cref="GitHistoryFileMove.RecoverAsync"/>. userSaves writes new.env. The rest is plain git.
-/// Observed from git and the disk alone, apart from Apply's own answer.
+/// Bindings: prepare and the answers let Apply run to its next pause point or its answer. write runs until git has written the
+/// first file and waits in a filter for the second one; gitFinishes lets that go on, gitKilled kills git there. dies ends Apply at a
+/// pause point with an exception, so none of its own tidying runs. otherCommits makes a commit without the index, which git holds.
+/// Observed from git and the disk, apart from Apply's own answer and what <see cref="GitHistoryApplyService.UnfinishedAsync"/> tells.
 /// </summary>
 sealed class HistoryApplyFilesRaceDriver(string directory) : IScenarioDriver
 {
     public const string Fixture = "a-draft-that-changes-files";
-    private const string Mine = "MY TEXT\n";
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(50);
 
     private readonly GitHistoryPreviewService _preview = new();
+    private HistoryDraft _draft = HistoryDraft.None;
     private HistorySeen _seen = new("", "", 0);
-    private string _index = "";
     private Task<HistoryApplied>? _apply;
-    private string _server = "Up";
-    private HistoryRecovery? _recovered;
+    private string? _newTip;
     private string? _theirs;
-    private bool _saved, _staged, _unlocked;
+    private bool _writing;
+    private volatile bool _over;
+    /// <summary>Holds git's process id once the filter waits, and the file it waits for.</summary>
+    private string Waiting => Path.Combine(directory, ".git", "statewalk-waiting");
+    private string GoOn => Path.Combine(directory, ".git", "statewalk-go-on");
 
     private sealed record Stop(string Step, TaskCompletionSource Go);
     private Stop? _stop;
@@ -36,7 +37,10 @@ sealed class HistoryApplyFilesRaceDriver(string directory) : IScenarioDriver
 
     public void Dispose()
     {
-        if (_server == "Up") _stop?.Go.TrySetException(new ScenarioOver());
+        _over = true;
+        _stop?.Go.TrySetException(new ScenarioOver());
+        if (Directory.Exists(directory)) File.WriteAllText(GoOn, "");
+        try { _apply?.Wait(Bound); } catch (AggregateException) { }
         // git writes loose objects read-only.
         foreach (var file in Directory.Exists(directory) ? Directory.GetFiles(directory, "*", SearchOption.AllDirectories) : [])
             File.SetAttributes(file, FileAttributes.Normal);
@@ -51,25 +55,19 @@ sealed class HistoryApplyFilesRaceDriver(string directory) : IScenarioDriver
         {
             ("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false"), ("core.hooksPath", ".git/hooks"), ("gc.auto", "0"),
         }) Git("config", key, value);
-        Write(".gitignore", "new.env\n");
-        Write("edit.txt", "old\n");
-        Write("gone.txt", "old\n");
         Commit("base");
         Git("checkout", "-q", "-b", "feature");
-        Write("one.txt", "one\n");
-        Commit("one");
+        var mine = Commit("mine");
         Git("checkout", "-q", "main");
-        Write("edit.txt", "new\n");
-        Write("new.env", "new\n");
-        File.Delete(At("gone.txt"));
-        Git("add", "-f", "new.env");
-        Commit("main moved on");
+        Commit("n1", "n2.slow");
         Git("checkout", "-q", "feature");
-        Write("extra.txt", "extra\n");
-        _index = IndexHash();
-        var shown = await _preview.PreviewAsync(directory, "main");
+        File.WriteAllText(Path.Combine(directory, ".git", "info", "attributes"), "*.slow filter=slow\n");
+        Git("config", "filter.slow.smudge",
+            "echo $PPID > .git/statewalk-pid; mv .git/statewalk-pid .git/statewalk-waiting; while [ ! -e .git/statewalk-go-on ]; do sleep 0.02; done; cat");
+        _draft = new HistoryDraft(1, 1, [new HistoryVersion("As it is", new HistoryPlan([[mine]], []))]);
+        var shown = await _preview.PreviewAsync(directory, "main", draftOf: _ => _draft);
         if (shown.Refusal is { } refusal) return Reply.Fault($"no preview: {refusal}");
-        _seen = new HistorySeen(shown.Head!, shown.OntoHash!, shown.Draft?.Version ?? 0);
+        _seen = new HistorySeen(shown.Head!, shown.OntoHash!, _draft.Version);
         return null;
     }
 
@@ -77,92 +75,66 @@ sealed class HistoryApplyFilesRaceDriver(string directory) : IScenarioDriver
     {
         switch (r.Action)
         {
-            case "plan":
-            case "planFindsOwn":
-            case "planFindsCommit":
-                var service = new GitHistoryApplyService(_preview, files: new GitHistoryFileMove(_preview) { After = ReachedAsync })
-                {
-                    WorksHere = true, ChangesFilesHere = true,
-                };
-                _apply = Task.Run(() => service.ApplyAsync(directory, "main", _seen));
+            case "prepare":
+                var service = new GitHistoryApplyService(_preview) { WorksHere = true, After = ReachedAsync };
+                _apply = Task.Run(() => service.ApplyAsync(directory, "main", _seen, _ => _draft));
                 return await RunOnAsync();
-            case "swap" or "swapUnlocked" or "swapLeavesTheirs" when _server == "Back":
-            case "recoverNothing":
-            case "recoverSome":
-            case "recoverAll":
-            case "recoverAsks":
-            case "recoverAsksFirst":
-            case "recoverAsksAll":
-                _recovered = (await new GitHistoryFileMove(_preview).RecoverAsync(directory).WaitAsync(Bound)).Outcome;
-                return Told(r.Action, _recovered == HistoryRecovery.FinishedIndexLeft);
-            case "begin":
-            case "beginFindsTheirs":
-            case "stepped":
-            case "stepFindsTheirs":
-            case "stepMeetsOwn":
-            case "check":
-            case "checkFindsTheirs":
-            case "move":
-            case "moveRefused":
-            case "swap":
-            case "swapUnlocked":
-            case "swapLeavesTheirs":
-            case "returnNone":
-            case "returnSome":
-            case "returnAll":
+            case "write":
+            case "writeRefused":
+            case "answer":
+            case "answerNaming":
+            case "answerHalfway":
                 if (_stop is not { } at) return Reply.Fault("apply was not at a pause point");
                 _stop = null;
                 at.Go.SetResult();
-                var ran = await RunOnAsync();
-                return r.Action is "swap" or "swapUnlocked" or "swapLeavesTheirs" ? Told(r.Action, (await _apply!.WaitAsync(Bound)).IndexLeft) : ran;
+                return await RunOnAsync();
+            case "gitFinishes":
+            case "gitFinishesOver":
+            case "gitKilled":
+                if (!_writing) return Reply.Fault("git was not writing");
+                if (r.Action == "gitKilled")
+                {
+                    using var git = Process.GetProcessById(int.Parse(File.ReadAllText(Waiting)));
+                    git.Kill();
+                }
+                _writing = false;
+                File.WriteAllText(GoOn, "");
+                return await RunOnAsync();
             case "dies":
                 if (_stop is not { } last) return Reply.Fault("apply was not at a pause point");
+                _stop = null;
                 last.Go.SetException(new ScenarioOver());
-                await Task.WhenAny(_apply!).WaitAsync(Bound);
-                if (_apply!.Exception?.InnerException is not ScenarioOver) return Reply.Fault("apply survived its server");
-                _server = "Dead";
-                return Reply.Done();
-            case "starts":
-                _server = "Back";
-                return Reply.Done();
+                return await RunOnAsync();
             case "otherCommits":
-                var tip = Git("rev-parse", "feature");
-                _theirs = Git("commit-tree", tip + "^{tree}", "-p", tip, "-m", "theirs");
-                Git("update-ref", "refs/heads/feature", _theirs, tip);
-                return Reply.Done();
-            case "userSaves":
-                Write("new.env", Mine);
-                _saved = true;
-                return Reply.Done();
-            case "otherDeletesLock":
-                File.Delete(At(".git/index.lock"));
-                _unlocked = true;
-                return Reply.Done();
-            case "otherDeletesLockAndStages":
-                File.Delete(At(".git/index.lock"));
-                Git("add", "extra.txt");
-                _staged = true;
+                _theirs = Git("commit-tree", "-p", "feature", "-m", "theirs", "feature^{tree}");
+                Git("update-ref", "refs/heads/feature", _theirs);
                 return Reply.Done();
         }
         return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
     }
 
-    /// <summary>The model's note on swapLeavesTheirs: the user hears of it, and only then.</summary>
-    private static Reply Told(string action, bool told) =>
-        told == (action == "swapLeavesTheirs") ? Reply.Done() : Reply.Fault($"{action}: said {told} to an index that was left");
-
-    private Task ReachedAsync(string step)
+    private Task ReachedAsync(string step, string tip)
     {
+        _newTip = tip;
+        if (step is not ("saved" or "changed")) return Task.CompletedTask;
+        if (_over) throw new ScenarioOver();
         var stop = new Stop(step, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
         _next.SetResult(stop);
         return stop.Go.Task;
     }
 
-    /// <summary>Until Apply stands at its next pause point or has ended.</summary>
+    /// <summary>Until Apply stands at its next pause point, git waits in the filter, or Apply has ended.</summary>
     private async Task<Reply> RunOnAsync()
     {
         var next = _next.Task;
-        if (await Task.WhenAny(next, _apply!).WaitAsync(Bound) != next) return Reply.Done();
+        for (var since = Stopwatch.StartNew(); !next.IsCompleted && !_apply!.IsCompleted; await Task.Delay(10))
+        {
+            if (since.Elapsed > Bound) return Reply.Fault("apply neither went on nor ended");
+            if (File.Exists(GoOn) || !File.Exists(Waiting)) continue;
+            _writing = true;
+            return Reply.Done();
+        }
+        if (!next.IsCompleted) return Reply.Done();
         _stop = await next;
         _next = NewNext();
         return Reply.Done();
@@ -173,47 +145,46 @@ sealed class HistoryApplyFilesRaceDriver(string directory) : IScenarioDriver
         switch (machine)
         {
             case "Apply":
-                if (_recovered is { } recovered)
-                    return Reply.Ok(recovered switch
-                    {
-                        HistoryRecovery.WentBack => "Refused", HistoryRecovery.Finished or HistoryRecovery.FinishedIndexLeft => "Applied", HistoryRecovery.Asks => "Asked", _ => $"Other({recovered})",
-                    });
                 if (_apply is null) return Reply.Ok("Ready");
-                if (_stop is { } at) return Reply.Ok(char.ToUpperInvariant(at.Step[0]) + at.Step[1..]);
-                return Reply.Ok((await _apply.WaitAsync(Bound)).Refusal is null ? "Applied" : "Refused");
+                if (_writing) return Reply.Ok("Writing");
+                if (_stop is { } at) return Reply.Ok(at.Step == "saved" ? "Saved" : "GitEnded");
+                try
+                {
+                    return Reply.Ok((await _apply.WaitAsync(Bound)).Refusal switch
+                    {
+                        null => "Applied", HistoryApplyRefusal.StoppedHalfway => "Halfway", _ => "Refused",
+                    });
+                }
+                catch (ScenarioOver)
+                {
+                    return Reply.Ok("Died");
+                }
             case "Branch":
                 var tip = Git("rev-parse", "feature");
-                var onNew = Run("merge-base", "--is-ancestor", "main", tip).Code == 0;
+                var onNew = _newTip is not null && Run("merge-base", "--is-ancestor", _newTip, tip).Code == 0;
                 if (_theirs is null) return Reply.Ok(tip == _seen.Head ? "AtOld" : onNew ? "AtNew" : $"Other({tip})");
-                return Reply.Ok(tip != _theirs ? "OtherLost" : onNew ? "OtherOnNew" : "OtherOnTop");
-            case "Files":
-                var (gone, edit, added) = (Read("gone.txt"), Read("edit.txt"), Read("new.env"));
-                var newIn = added == "new\n";
-                return Reply.Ok(gone == "old\n" && edit == "old\n" && !newIn ? "Old" : gone is null && edit == "new\n" && newIn ? "New" : "Part");
-            case "OwnText":
-                return Reply.Ok(!_saved ? "Elsewhere" : Read("new.env") == Mine ? "InTheWay" : "Lost");
-            case "Index":
-                if (_staged) return Reply.Ok(Git("ls-files", "--", "extra.txt").Length > 0 ? "Theirs" : "TheirsLost");
-                return Reply.Ok(IndexHash() == _index ? (_unlocked ? "Unlocked" : "Old")
-                    : Run("diff-index", "--cached", "--quiet", "main", "--", "edit.txt", "gone.txt", "new.env").Code == 0 ? "New" : "Other");
+                if (onNew && Run("merge-base", "--is-ancestor", _theirs, tip).Code != 0)
+                    return Reply.Ok(_apply is { IsCompletedSuccessfully: true } && (await _apply).LeftOut == _theirs ? "OtherNamed" : "OtherLost");
+                return Reply.Ok(onNew ? "OtherOnNew" : "OtherOnTop");
             case "Restore":
                 var kept = Git("for-each-ref", "--format=%(objectname)", GitHistoryApplyService.RestoreRefs);
                 return Reply.Ok(kept.Length == 0 ? "None" : kept == _seen.Head ? "Kept" : $"Other({kept})");
-            case "Server":
-                return Reply.Ok(_server);
+            case "Files":
+                var there = (File.Exists(Path.Combine(directory, "n1")), File.Exists(Path.Combine(directory, "n2.slow")));
+                if (there != (true, false)) return Reply.Ok(there == (false, false) ? "Old" : there == (true, true) ? "New" : "Other");
+                if (_writing || _stop is not null) return Reply.Ok("Mixed");
+                var told = await new GitHistoryApplyService(_preview) { WorksHere = true }.UnfinishedAsync(directory);
+                return Reply.Ok(told?.Files is ["n1"] ? "Mixed" : "MixedUntold");
         }
         return Reply.Unsupported($"nothing to observe for {machine}");
     }
 
-    private string At(string name) => Path.Combine(directory, name);
-    private void Write(string name, string text) => File.WriteAllText(At(name), text);
-    private string? Read(string name) => File.Exists(At(name)) ? File.ReadAllText(At(name)) : null;
-    private string IndexHash() => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(At(".git/index"))));
-
-    private void Commit(string name)
+    private string Commit(params string[] names)
     {
-        Git("add", "-A");
-        Git("commit", "-q", "-m", name);
+        foreach (var name in names) File.WriteAllText(Path.Combine(directory, name), name + "\n");
+        Git(["add", "--", .. names]);
+        Git("commit", "-q", "-m", names[0]);
+        return Git("rev-parse", "HEAD");
     }
 
     private string Git(params string[] args)

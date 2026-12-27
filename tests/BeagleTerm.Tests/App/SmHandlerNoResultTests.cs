@@ -357,6 +357,22 @@ public sealed class SmHandlerNoResultTests : IDisposable
         Assert.Equal("failed", payload.GetProperty("state").GetString());
     }
 
+    /// <summary>Cancel stopped nothing for such a session: it looked for an attempt of this process's own.</summary>
+    [Fact]
+    public async Task CancelReconnect_OfASessionTheLocalDaemonHolds_AsksTheDaemon()
+    {
+        _registry.Register("sm-ps", TransportConfig.Parse("psremote://ops@srv01?transport=wsman")!);
+        _bridge.NextResult = """{ "sessionManagerId": "sm-ps", "state": "failed", "error": "stopped" }""";
+
+        await Dispatch("sm:cancel-reconnect", """{ "sessionManagerId": "sm-ps", "correlationId": "c1" }""");
+
+        Assert.Equal("sm.cancelReconnect", Assert.Single(_bridge.Sent));
+        Assert.Equal("sm-ps", _bridge.SentParams[0].GetProperty("sessionManagerId").GetString());
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:cancel-reconnect:result", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+    }
+
     [Fact]
     public async Task GetHistory_ResultWithoutEntries_AnswersWithAnEmptyTranscript()
     {

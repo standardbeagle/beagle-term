@@ -28,6 +28,23 @@ internal sealed class FakeRemoteHost
     /// <summary>Every dial waits for this first.</summary>
     public volatile Task Answers = Task.CompletedTask;
 
+    /// <summary>A session that has just opened is handed over after this. Nothing cuts it short, as with the SDK's own connect.</summary>
+    public volatile Task HandsOver = Task.CompletedTask;
+
+    /// <summary>
+    /// The folder its sessions are in, as a host has its own. A runspace opens in this process's current folder, and tests that run
+    /// beside this one move that: a session found again was then in another folder than the one that was lost.
+    /// </summary>
+    private static readonly string s_folder = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+
+    private static Runspace OpenRunspace()
+    {
+        var runspace = RunspaceFactory.CreateRunspace(InitialSessionState.CreateDefault2());
+        runspace.Open();
+        runspace.SessionStateProxy.Path.SetLocation(s_folder);
+        return runspace;
+    }
+
     public Guid[] Opened { get { lock (_gate) return [.. _opened]; } }
     public Guid[] AskedFor { get { lock (_gate) return [.. _askedFor]; } }
     public int Dials => Volatile.Read(ref _dials);
@@ -36,9 +53,9 @@ internal sealed class FakeRemoteHost
         async (_, _, ct) =>
         {
             await DialAsync(ct);
-            var runspace = RunspaceFactory.CreateRunspace(InitialSessionState.CreateDefault2());
-            runspace.Open();
+            var runspace = OpenRunspace();
             lock (_gate) _opened.Add(runspace.InstanceId);
+            await HandsOver;
             return runspace;
         },
         async (_, _, id, ct) =>
@@ -47,8 +64,7 @@ internal sealed class FakeRemoteHost
             await DialAsync(ct);
             if (StillRuns is { } running)
             {
-                var kept = RunspaceFactory.CreateRunspace(InitialSessionState.CreateDefault2());
-                kept.Open();
+                var kept = OpenRunspace();
                 kept.AvailabilityChanged += (_, e) => { if (e.RunspaceAvailability == RunspaceAvailability.Busy) Asked?.Invoke(); };
                 return (kept, running);
             }

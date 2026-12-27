@@ -14,10 +14,40 @@ internal sealed class AddonRecord
     public string? NotifiedFingerprint { get; set; }
     /// <summary>Which problem that was (<see cref="AddonStates.Missing"/>, <see cref="AddonStates.CrashLoop"/> or <see cref="AddonStates.Unsure"/>).</summary>
     public string? NotifiedState { get; set; }
-    /// <summary>The configuration a stop (missing, crash loop, may be running) is for: a different one starts again.</summary>
+    /// <summary>The configuration a stop (missing, crash loop, may be running, ended) is for: a different one starts again.</summary>
     public string? StoppedFingerprint { get; set; }
     /// <summary>The entry (<see cref="AddonEntry.Stamp"/>) somebody added or changed through the daemon: any other one is a hand edit, said once.</summary>
     public string? KnownFingerprint { get; set; }
+    /// <summary>
+    /// The configuration that was started and must not be started again by itself (<see cref="RestartRules.Never"/>): written
+    /// before the start, so a server or a computer that goes away under it cannot make it run twice.
+    /// </summary>
+    public string? RanFingerprint { get; set; }
+    /// <summary>
+    /// Set: a tman run of it may live, so nothing is started before tman has said that none does. A run started before this time
+    /// says nothing about the service.
+    /// </summary>
+    public DateTimeOffset? RunsSince { get; set; }
+    /// <summary>What it said when it reported an error, while the notice of it stands.</summary>
+    public string? SaidError { get; set; }
+    /// <summary><see cref="RunsSince"/> is there only because the records were lost: on a host without tman it means nothing.</summary>
+    public bool RunsGuessed { get; set; }
+    /// <summary>The terminal it was started in without tman: a live tman run beside it is a second copy.</summary>
+    public string? Direct { get; set; }
+    /// <summary>The tman run that was last shown as the service.</summary>
+    public string? RunId { get; set; }
+    /// <summary>The last runs whose end has no word on the service any more: decided on, or asked for by a server.</summary>
+    public List<string>? DoneRuns { get; set; }
+    /// <summary>The configuration (<see cref="AddonEntry.Fingerprint"/>) the last tman run was started with.</summary>
+    public string? RunFor { get; set; }
+    /// <summary>tman has no live run of it, or the user said so.</summary>
+    public void NoRun() => (RunsSince, RunId, RunsGuessed) = (null, null, false);
+
+    /// <summary>For an entry of the same name that is added again: new, except that a run of the old one may still live.</summary>
+    public AddonRecord ForNewEntry() => new() { RunsSince = RunsSince, RunsGuessed = RunsGuessed, DoneRuns = DoneRuns };
+
+    /// <summary>The file does not name it any more; kept until tman names no live run of it.</summary>
+    public bool Removed { get; set; }
     /// <summary>The process the daemon last ran it as: the next one takes the record its shutdown left for it.</summary>
     public string? ProcessId { get; set; }
 }
@@ -35,14 +65,22 @@ internal sealed class AddonStateFile(string? path)
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    private const int MaxBytes = 256 * 1024;
+    private const int MaxBytes = 1024 * 1024;
+
+    /// <summary>There was a file, and it could not be read: what already ran once is not known.</summary>
+    public bool Unread { get; private set; }
 
     public Dictionary<string, AddonRecord> Load()
     {
         if (path is null) return New();
         try
         {
-            if (!File.Exists(path) || AddonConfigFile.ReadBounded(path, MaxBytes) is not { } text) return New();
+            if (!File.Exists(path)) return New();
+            if (AddonConfigFile.ReadBounded(path, MaxBytes) is not { } text)
+            {
+                Unread = true;
+                return New();
+            }
             var records = New();
             foreach (var (name, record) in JsonSerializer.Deserialize<Dictionary<string, AddonRecord>>(text, Json) ?? [])
                 if (record is not null) records[name] = record;
@@ -50,6 +88,7 @@ internal sealed class AddonStateFile(string? path)
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
+            Unread = true;
             ServerLog.Log($"addons: {path} not read ({ex.GetType().Name}); starting without the last states");
             return New();
         }
@@ -58,19 +97,22 @@ internal sealed class AddonStateFile(string? path)
     /// <summary>By name whatever its case, as the add-ons are.</summary>
     private static Dictionary<string, AddonRecord> New() => new(StringComparer.OrdinalIgnoreCase);
 
-    public void Save(IReadOnlyDictionary<string, AddonRecord> records)
+    /// <summary>False when the records are not on disk.</summary>
+    public bool Save(IReadOnlyDictionary<string, AddonRecord> records)
     {
-        if (path is null) return;
+        if (path is null) return true;
         try
         {
             if (Path.GetDirectoryName(path) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
-            var text = JsonSerializer.Serialize(records.Take(AddonEntry.MaxAddons * 2).ToDictionary(), Json);
-            if (text.Length > MaxBytes) { ServerLog.Log("addons: state not saved: larger than its bound"); return; }
+            var text = JsonSerializer.Serialize(records.Take(SupervisedKind.Service.Max * 2).ToDictionary(), Json);
+            if (text.Length > MaxBytes) { ServerLog.Log("addons: state not saved: larger than its bound"); return false; }
             BeagleTerm.Utilities.AtomicFile.WriteAllTextAsync(path, text).GetAwaiter().GetResult();
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             ServerLog.Log($"addons: state not saved ({ex.GetType().Name})");
+            return false;
         }
     }
 }

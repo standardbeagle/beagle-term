@@ -707,6 +707,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private string? _foundAgent;
     private DateTime _agentLookedUpAt = DateTime.MinValue;
     private DateTime? _agentLookupOutputAt;
+    private bool _agentTableRead;
 
     /// <summary>Test hook: how the process table is read.</summary>
     internal Func<IReadOnlyList<AgentProcessDetector.ProcInfo>> ProcessTable { get; set; } = AgentProcessDetector.SharedSnapshot;
@@ -732,6 +733,19 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             var spawned = ActivityClassifier.ProgramName(Model.Command)?.ToLowerInvariant();
             if (ActivityClassifier.IsAgentProgram(spawned)) return spawned;
             lock (_activityLock) return _foundAgent;
+        }
+    }
+
+    /// <summary>
+    /// Whether <see cref="DetectedAgent"/> says something when it is null: that no agent runs here. Until the first lookup, as
+    /// right after a live upgrade, it only means that nobody has looked.
+    /// </summary>
+    internal bool AgentLookedUp
+    {
+        get
+        {
+            if (ActivityClassifier.IsAgentProgram(ActivityClassifier.ProgramName(Model.Command))) return true;
+            lock (_activityLock) return _agentTableRead;
         }
     }
 
@@ -782,6 +796,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             if (readable)
             {
+                _agentTableRead = true;
                 // The agent under the shell has gone (quit, killed, swapped for another): what it said it was doing
                 // went with it, as on the terminal's own exit — a shell with no shell integration shows no prompt
                 // mark to drop it, and a quit claude left its working records up for days.
@@ -1241,6 +1256,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     internal ActivityQuiet.Quiet? QuietOf(ActivityClassifier.Verdict? verdict, DateTime utcNow)
     {
+        if (IsService) return null; // it may be silent for days
         ActivityQuiet.Facts facts;
         lock (_activityLock)
             facts = new ActivityQuiet.Facts(_pump.LastOutputAt, _work.LastHeardAt, _work.Running(), IsSuspended,
@@ -1638,7 +1654,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             _handedWaits.RemoveAll(h => utcNow >= h.Until);
             if (_programStatus.ExpireStaleWorking(utcNow, ProgramStatusSet.StaleWorkingAge, _runningTaskIds))
                 ServerLog.Log($"activity: {Model.Id} expired working status records older than {ProgramStatusSet.StaleWorkingAge.TotalHours:0}h");
-            if (!_pump.HasScreen || SpokenLocked(_pump.LastOutputAt).Verdict is not null)
+            if (!_pump.HasScreen || IsService || SpokenLocked(_pump.LastOutputAt).Verdict is not null)
                 return DecidedLocked(ActivityClassifier.Verdict.UnknownVerdict, utcNow, out changes);
             reading = ++_screenReadings;
         }
@@ -1703,7 +1719,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             var sinceOutput = last is null ? (TimeSpan?)null : utcNow - last.Value;
             verdict = match;
-            if (_pump.HasScreen)
+            if (_pump.HasScreen && !IsService)
             {
                 // The screen's own verdict is what holds a prompt or an idle through its repaints; the
                 // background hold goes on top, so an idle footer's ticking timers do not unsettle it.
@@ -2240,8 +2256,24 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// with a key that can answer it, whether that came before the model's answer or after.
     /// </summary>
     private StateSummary.InferredStatus? CurrentInferredLocked() =>
-        _inferred is not var (guess, answers) || OwnWordAtLocked() is { } said && guess.At <= said
+        IsService || _inferred is not var (guess, answers) || OwnWordAtLocked() is { } said && guess.At <= said
             || guess.State == StateSummary.InferredStatus.NeedsInput && AnswersReadLocked > answers ? null : guess;
+
+    /// <summary>
+    /// The program that spoke has ended and another copy of it runs in this terminal (tman starts a service again): nothing said
+    /// up to then holds.
+    /// </summary>
+    internal void ForgetSaidUntil(DateTime until)
+    {
+        lock (_activityLock)
+        {
+            var changed = _programStatus.RemoveWhere(r => r.UpdatedAt <= until);
+            if (_reported is { } said && said.At <= until) (_reported, changed) = (null, true);
+            if (_lifecycle is { } report && report.At <= until) (_lifecycle, changed) = (null, true);
+            if (!changed) return;
+        }
+        NudgeActivity();
+    }
 
     /// <summary>Takes a guess for this terminal. False (and nothing kept) once it has exited.</summary>
     /// <param name="guess">What the model made of the screen.</param>
@@ -2853,6 +2885,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>
     /// The last question on this terminal's screen that a press answered (<c>process.answerPrompt</c>). Kept so that the same
     /// press from a second device is told so, and so that a question which stays up after its answer is not offered again.
+    /// A live upgrade hands it over while its question has not left the screen.
     /// </summary>
     internal AnsweredPrompt? AnsweredPrompt { get => Volatile.Read(ref _answeredPrompt); set => Volatile.Write(ref _answeredPrompt, value); }
     private AnsweredPrompt? _answeredPrompt;
@@ -3247,6 +3280,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>The PTY's session leader is a <see cref="JobControlParent"/>, not the program itself.</summary>
     internal bool UnderJobParent { get; set; }
+
+    /// <summary>
+    /// It runs a declared service (docs/features/services.md): its state is what it says itself, never read off its screen, and
+    /// a turn of its that ends is no news to the user.
+    /// </summary>
+    internal bool IsService { get => Volatile.Read(ref _isService); set => Volatile.Write(ref _isService, value); }
+    private bool _isService;
 
     /// <summary>What a Windows shell's terminal is called, its computer included (<c>WindowsShellCommand.TitleOf</c>); null for any other.</summary>
     internal string? ShellTitle { get; init; }
@@ -4057,7 +4097,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 Draft = Draft.ForHandover(),
                 Suspended = IsSuspended,
                 Unread = _unreadAnswers is { } unread ? new LiveUpgrade.HandedUnread(Math.Max(0, Draft.AnswerSeq - unread.ReadThrough), unread.At) : null,
-                Arrow = UnseenArrow is { } arrow ? new LiveUpgrade.HandedArrow(arrow.Fingerprint, arrow.From, arrow.OutputAt) : null,
+                Arrow = UnseenArrow is { } arrow ? new LiveUpgrade.HandedArrow(arrow.Fingerprint, arrow.From, arrow.SeenAt) : null,
+                Answer = AnsweredPrompt is { Left: false } answer ? new LiveUpgrade.HandedAnswer(answer.PromptId, answer.Fingerprint, answer.SeenAt) : null,
             };
             return activity.IsEmpty ? null : activity;
         }
@@ -4073,6 +4114,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (state is null) return;
         _pump.RestoreLastOutputAt(state.LastOutputAt);
         if (state.Arrow is { Fingerprint: not null } arrow) UnseenArrow = new UnseenArrow(arrow.Fingerprint, arrow.From, arrow.OutputAt);
+        if (state.Answer is { PromptId: not null, Fingerprint: not null } answer) AnsweredPrompt = new AnsweredPrompt(answer.PromptId, answer.Fingerprint, answer.OutputAt);
         lock (_activityLock)
         {
             if (state.Lifecycle is { } lc && !string.IsNullOrEmpty(lc.State))

@@ -44,6 +44,14 @@ public sealed class AddonStartsTests
     }
 
     [Fact]
+    public async Task A_late_copy_that_may_run_only_once_is_the_answer_also_when_it_has_ended()
+    {
+        await GiveUpAsync();
+        _slow.SetResult("p1");
+        Assert.Equal("p1", await _starts.RunAsync("addon:a", () => Task.FromResult("again"), _live.Contains, TestTimeouts.Hang, CancellationToken.None, once: true));
+    }
+
+    [Fact]
     public async Task A_late_failure_is_forgotten()
     {
         await GiveUpAsync();

@@ -63,6 +63,7 @@ internal sealed partial class ChatQueueService
     /// <summary>In fixed words: a system message can hold a path.</summary>
     internal static string ProblemOf(Exception ex)
     {
+        if (ex is QueueUnreadException) return ex.Message;
         if (DiskRoom.IsDiskFull(ex)) return "the disk is full";
         var readOnly = ex is UnauthorizedAccessException
             || (ex is IOException io && (OperatingSystem.IsWindows() ? (io.HResult & 0xFFFF) == 19 : io.HResult == 30)); // WRITE_PROTECT, EROFS
@@ -90,11 +91,13 @@ internal sealed partial class ChatQueueService
         {
             if (items.Count > 0 || st.Persisted)
             {
+                if (_store.IsUnread(st.ChatId)) throw new QueueUnreadException();
                 if (HasFilesOf(st.ChatId, except: st, s => s.OldQueueIds))
                     throw new IOException("the file still holds the prompts of the chat that continued this one");
-                await _store.SaveAsync(st.ChatId, items, stopped).ConfigureAwait(false);
+                await _store.SaveAsync(st.ChatId, items, stopped, st.OldQueueIds).ConfigureAwait(false);
                 st.StoppedOnDisk = stopped;
                 st.Persisted = items.Count > 0;
+                st.UnprovenIds = st.UnprovenIds.Remove(st.ChatId); // an id it got back: the file is its own now
                 wrote = true;
                 lock (st.Items)
                 {
@@ -104,6 +107,13 @@ internal sealed partial class ChatQueueService
             }
             foreach (var id in st.OldQueueIds)
             {
+                if (_store.IsUnread(id)) throw new QueueUnreadException();
+                if (st.UnprovenIds.Contains(id)) // settled without a look at its prompts: no queue, or another chat has taken it in
+                {
+                    st.UnprovenIds = st.UnprovenIds.Remove(id);
+                    st.OldQueueIds = st.OldQueueIds.Remove(id);
+                    continue;
+                }
                 await _store.DeleteAsync(id).ConfigureAwait(false);
                 st.OldQueueIds = st.OldQueueIds.Remove(id);
             }
@@ -118,10 +128,12 @@ internal sealed partial class ChatQueueService
             _log?.Invoke($"[queue] not saved for {st.ChatId}: {ex.GetType().Name}: {ex.Message}");
             st.SaveProblem = ProblemOf(ex);
             st.Unsaved = true;
-            // Whatever is still there is behind: if this daemon ends before a save works, the next one must ask.
+            // Whatever is still there is behind: if this daemon ends before a save works, the next one must ask. So may be an unread copy of
+            // this queue, and a prompt can leave the queue before that is read.
             foreach (var id in !wrote && st.Persisted ? st.OldQueueIds.Add(st.ChatId) : st.OldQueueIds)
-                if (!_store.MarkUnsure(id)) _log?.Invoke($"[queue] nor could it be marked as behind: {id}");
+                if ((!_store.IsUnread(id) || st.UnprovenIds.Contains(id)) && !_store.MarkUnsure(id)) _log?.Invoke($"[queue] nor could it be marked as behind: {id}");
             ArmSaveRetry(st);
+            if (ex is QueueUnreadException) ArmLateRead();
             return false;
         }
     }
@@ -218,7 +230,8 @@ internal sealed partial class ChatQueueService
             {
                 // A chat has that id again and has written there, or had it and still needs the file: it is that chat's own.
                 if (!HasFilesOf(file.Id, except: null, file.ThreadList ? s => s.OldThreadIds : s => s.OldQueueIds)
-                    && (!_chats.TryGetValue(file.Id, out var again) || !(file.ThreadList ? again.Threads.Count > 0 : again.Persisted || again.Items.Count > 0)))
+                    && (!_chats.TryGetValue(file.Id, out var again) || !(file.ThreadList ? again.Threads.Count > 0 : again.Persisted || again.Items.Count > 0)
+                        || (!file.ThreadList && _store!.IsUnread(file.Id)))) // still the closed chat's: nothing is written over it
                     await (file.ThreadList ? ThreadStore!.DeleteAsync(file.Id) : _store!.DeleteAsync(file.Id)).ConfigureAwait(false);
                 lock (_deletes) _deletes.Remove(file);
             }
@@ -294,6 +307,7 @@ internal sealed partial class ChatQueueService
         _writesHeld = false;
         foreach (var st in _chats.Values) Fire(() => SaveAgainAsync(st, whatever: true));
         ArmDeleteRetry();
+        ArmLateRead();
     }
 
     private static bool IsBehind(ChatState st) => st.Unsaved || st.ThreadsUnsaved;
@@ -308,6 +322,23 @@ internal sealed partial class ChatQueueService
     /// <summary>Goes through every chat's gate, so a prompt just being sent is recorded as sent.</summary>
     private async Task<bool> SaveAllAsync(bool lastBeforeHandover, CancellationToken ct)
     {
+        var all = await SaveEachAsync(lastBeforeHandover, ct).ConfigureAwait(false);
+        // A closed chat's file: the next daemon would show its prompts again. It keeps nobody from going on.
+        if (!lastBeforeHandover && HasDeletes) await DeleteAgainAsync().WaitAsync(ct).ConfigureAwait(false);
+        // What waits only for a file that could not be read. Last, as a held file takes its time. While the files are handed over, that one
+        // is the next daemon's to read.
+        if (!all && !lastBeforeHandover && _chats.Values.Any(NeedsUnread))
+        {
+            await ReadLateAsync().WaitAsync(ct).ConfigureAwait(false);
+            all = await SaveEachAsync(lastBeforeHandover, ct).ConfigureAwait(false);
+        }
+        return all;
+    }
+
+    private bool NeedsUnread(ChatState st) => st.Unsaved && _store is not null && (_store.IsUnread(st.ChatId) || st.OldQueueIds.Any(_store.IsUnread));
+
+    private async Task<bool> SaveEachAsync(bool lastBeforeHandover, CancellationToken ct)
+    {
         var all = true;
         foreach (var st in _chats.Values)
         {
@@ -321,8 +352,6 @@ internal sealed partial class ChatQueueService
             }
             finally { st.Gate.Release(); }
         }
-        // A closed chat's file: the next daemon would show its prompts again. It keeps nobody from going on.
-        if (!lastBeforeHandover && HasDeletes) await DeleteAgainAsync().WaitAsync(ct).ConfigureAwait(false);
         return all;
     }
 }

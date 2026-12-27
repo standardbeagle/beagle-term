@@ -13,35 +13,59 @@ public sealed record GitBlameRequest(string Cwd, string Path, int? StartLine = n
 public sealed record GitIndexRequest(string Cwd, int? Index = null, string? Hash = null) : GitCwdRequest(Cwd);
 public sealed record GitStashPushRequest(string Cwd, string? Message = null, bool IncludeUntracked = false) : GitCwdRequest(Cwd);
 public sealed record GitCountRequest(string Cwd, int Count = 50) : GitCwdRequest(Cwd);
-/// <summary><c>Onto</c>: the branch, tag or commit to replay onto; without it the host picks the main branch.</summary>
-public sealed record GitHistoryPreviewRequest(string Cwd, string? Onto = null) : GitCwdRequest(Cwd);
+/// <summary>
+/// <c>Onto</c>: the branch, tag or commit to replay onto; without it the host picks the main branch.
+/// <c>Remembers</c>: the window can show and change remembered answers; without it they are not used.
+/// <c>Proposal</c>: show this proposal, on its own base, in place of the user's draft. One that is gone shows the draft.
+/// </summary>
+public sealed record GitHistoryPreviewRequest(string Cwd, string? Onto = null, bool Remembers = false, string? Proposal = null) : GitCwdRequest(Cwd);
 /// <summary>
 /// The commits the branch should become, oldest first, each as the hashes it is made of, and the ones taken out.
 /// <c>Branch</c> (null for a detached HEAD) and <c>Version</c> are the ones the preview gave; an edit on an older
 /// version is not accepted. <c>Name</c> is what the version is called. <c>Messages</c> are the new commit messages,
-/// for commits in <c>Steps</c> or <c>Dropped</c>.
+/// for commits in <c>Steps</c> or <c>Dropped</c>. <c>Answers</c> are the user's
+/// answers to conflicts; null, from a window that does not know them, keeps the ones the draft has.
 /// </summary>
 public sealed record GitHistoryEditRequest(string Cwd, long Version, string Name, IReadOnlyList<IReadOnlyList<string>> Steps,
-    IReadOnlyList<string> Dropped, string? Branch = null, IReadOnlyList<GitHistoryMessage>? Messages = null) : GitCwdRequest(Cwd);
-/// <summary><c>Text</c>: the whole message, title and body.</summary>
+    IReadOnlyList<string> Dropped, string? Branch = null, IReadOnlyList<GitHistoryMessage>? Messages = null,
+    IReadOnlyList<GitHistoryAnswer>? Answers = null) : GitCwdRequest(Cwd);
+/// <summary>
+/// A plan in the form of <see cref="GitHistoryEditRequest"/>, worked out and not kept. It names every commit of the
+/// branch, in <c>Steps</c> or in <c>Dropped</c>; without <c>Steps</c>, those not dropped stay as they are.
+/// </summary>
+public record GitHistoryTryRequest(string Cwd, string? Onto = null, IReadOnlyList<IReadOnlyList<string>>? Steps = null,
+    IReadOnlyList<string>? Dropped = null, IReadOnlyList<GitHistoryMessage>? Messages = null,
+    IReadOnlyList<GitHistoryAnswer>? Answers = null) : GitCwdRequest(Cwd);
+/// <summary>The same plan, for the user to decide on: <c>Title</c> says what it is for, <c>Reasons</c> why, per commit.</summary>
+public sealed record GitHistoryProposeRequest(string Cwd, string Title, IReadOnlyList<GitHistoryMessage>? Reasons = null, string? Onto = null,
+    IReadOnlyList<IReadOnlyList<string>>? Steps = null, IReadOnlyList<string>? Dropped = null, IReadOnlyList<GitHistoryMessage>? Messages = null,
+    IReadOnlyList<GitHistoryAnswer>? Answers = null) : GitHistoryTryRequest(Cwd, Onto, Steps, Dropped, Messages, Answers);
+/// <summary><c>Take</c>: put the proposal in the draft of its branch, as one more version. Either way it is then gone.</summary>
+public sealed record GitHistorySettleRequest(string Cwd, string Proposal, bool Take) : GitCwdRequest(Cwd);
+/// <summary><c>Text</c>: the whole message, title and body; in a proposal's reasons, one line.</summary>
 public sealed record GitHistoryMessage(string Hash, string Text);
+/// <summary>
+/// For the file <c>Path</c> and the three objects the question named (null or left out: that side has no such file). <c>Take</c> is
+/// "below" (the file as the result has it so far), "commit" (the commit's own), "text", with the whole file in <c>Text</c>, or
+/// "ask", to be asked although there is a remembered answer. Apply remembers the answer when <c>Remember</c> is true, and
+/// forgets the one it remembered before when it is false.
+/// </summary>
+public sealed record GitHistoryAnswer(string Path, string? Base = null, string? BelowHash = null, string? CommitHash = null, string Take = "", string? Text = null, bool? Remember = null);
 /// <summary><c>At</c>: 0 is the branch as it is, n the n-th version of its draft.</summary>
 public sealed record GitHistoryGoToRequest(string Cwd, long Version, int At, string? Branch = null) : GitCwdRequest(Cwd);
 /// <summary>
-/// Make the result on screen real. <c>Head</c>, <c>OntoHash</c> and <c>Version</c> are the ones its preview gave;
+/// Make the result on screen real. <c>Head</c>, <c>OntoHash</c>, <c>Version</c> and <c>Remembered</c> are the ones its preview gave;
 /// when any of them is not the same any more, nothing happens.
 /// </summary>
-public sealed record GitHistoryApplyRequest(string Cwd, string Head, string OntoHash, long Version, string? Onto = null) : GitCwdRequest(Cwd);
+public sealed record GitHistoryApplyRequest(string Cwd, string Head, string OntoHash, long Version, string? Onto = null,
+    string? Remembered = null) : GitCwdRequest(Cwd);
 /// <summary>Put the branch back on the commits of <c>RestorePoint</c>, if it is still at <c>Head</c>.</summary>
 public sealed record GitHistoryGoBackRequest(string Cwd, string RestorePoint, string Head) : GitCwdRequest(Cwd);
 /// <summary>
 /// Delete <c>RestorePoint</c>, if it still names the commit <c>Hash</c> and no more commits are on no branch or tag
-/// than <c>OnlyHere</c>, the number the user was shown; null when they were shown that it is not known. With <c>Copies</c>
-/// the user was told that the copies of files kept with it go too; without it they stay.
+/// than <c>OnlyHere</c>, the number the user was shown; null when they were shown that it is not known.
 /// </summary>
-public sealed record GitHistoryForgetRequest(string Cwd, string RestorePoint, string Hash, int? OnlyHere = null, bool Copies = false) : GitCwdRequest(Cwd);
-/// <summary><c>Id</c> names the note, as the reply that told it did.</summary>
-public sealed record GitHistorySeenRequest(string Cwd, string Id) : GitCwdRequest(Cwd);
+public sealed record GitHistoryForgetRequest(string Cwd, string RestorePoint, string Hash, int? OnlyHere = null) : GitCwdRequest(Cwd);
 /// <summary>The commit graph: the last <c>Count</c> commits of HEAD, or of every ref when <c>All</c>.</summary>
 public sealed record GitDagRequest(string Cwd, int Count = 50, bool All = false) : GitCwdRequest(Cwd);
 public sealed record GitNameRequest(string Cwd, string Name) : GitCwdRequest(Cwd);

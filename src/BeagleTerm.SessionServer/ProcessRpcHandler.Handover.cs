@@ -72,6 +72,7 @@ internal sealed partial class ProcessRpcHandler
             GivenName = managed.GivenName,
             Tags = _tags.TryGetValue(id, out var tags) ? tags.ToList() : null,
             AddonTagsReserved = true,
+            ServiceTagsReserved = true,
             ReportTo = reportTo.Parent,
             ReportToCommand = reportTo.Command,
             ProvenParent = _provenParent.TryGetValue(id, out var parent) ? parent : null,
@@ -127,6 +128,18 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     internal Action<ManagedProcess, IReadOnlyList<string>?>? ChatWaitsForSecrets { get; set; }
 
+    /// <summary>The chats taken over whose queues have not gone on yet.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> _queuesTakenOver = new();
+
+    /// <summary>
+    /// The queues of the chats taken over go on. Only once this daemon serves: the donor may take the chats back until then, and it
+    /// would send the same prompt again. Model: chat-queue-handover.kdl.
+    /// </summary>
+    internal void ContinueQueuesTakenOver()
+    {
+        while (_queuesTakenOver.TryDequeue(out var id)) _chatQueue.Post(q => q.ContinueAfterHandoverAsync(id));
+    }
+
     /// <summary>
     /// The adopter's half: indexes a terminal it was handed, restoring its record, and starts reading.
     /// Nobody holds it until a client attaches (exactly a detached terminal after a reload), but one the user's window held stays
@@ -138,7 +151,7 @@ internal sealed partial class ProcessRpcHandler
         ProcessTokens.Restore(id, handed.Token, handed.QuestionToken);
         if (handed.PaneNumber is { } number)
             _panes.Restore(id, new PaneRegistry.Pane(number, handed.PaneWindow ?? number, handed.PaneTitle, handed.PaneCwd));
-        SetInitialTags(id, TagsHandedOver(handed));
+        SetInitialTags(managed, TagsHandedOver(handed));
         managed.GivenName = handed.GivenName;
         managed.RestoreReportedCwd(handed.ReportedCwd, handed.ReportedCwdHost);
         if (handed.ReportTo is { } reportTo) _reportTo[id] = (reportTo, handed.ReportToCommand ?? "");
@@ -160,7 +173,7 @@ internal sealed partial class ProcessRpcHandler
             // The donor's place in the line it was reading; without it (an older one) the first line is skipped.
             if (handed.PipeState is { WatcherTail: { } tail } pipe)
                 managed.StreamWatcher!.RestoreFromHandover(Convert.FromBase64String(tail), pipe.WatcherDiscarding);
-            _chatQueue.Post(q => q.ContinueAfterHandoverAsync(id));
+            _queuesTakenOver.Enqueue(id); // sends only once this daemon serves (ContinueQueuesTakenOver)
         }
         _operations?.Begin("process", id, managed.Model.SessionManagerId, managed.Model.Command);
         CameBackAs(id, id);
@@ -172,6 +185,7 @@ internal sealed partial class ProcessRpcHandler
         managed.ReadStoredToReaders();
         managed.AttachAndStartReading(null);
         if (managed.UnseenArrow is { } arrow) StartArrowWatch(managed, arrow);
+        if (managed.AnsweredPrompt is { Left: false } answered) StartAnswerWatch(managed, answered);
         ServerLog.Log($"process.adopt: id={id} pid={handed.Pid} sm={managed.Model.SessionManagerId} (live upgrade)");
     }
 }

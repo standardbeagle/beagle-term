@@ -2,7 +2,6 @@
  * Pure utility functions for GitStatusWidget.
  * Extracted for testability and reusability.
  */
-import { extractRecovered } from './git-history';
 
 /** A single file entry in git status with path and state code. */
 export interface FileEntry {
@@ -227,7 +226,6 @@ export interface GitStatusReply {
   unstaged?: Array<{ path?: string; state?: unknown; oldPath?: string | null }>;
   untracked?: Array<{ path?: string; state?: unknown; oldPath?: string | null }>;
   hasConflicts?: boolean;
-  recovered?: unknown;
 }
 
 /**
@@ -274,6 +272,5 @@ export function normalizeStatusReply(reply: GitStatusReply): Record<string, unkn
     Unstaged: normalizeFiles(reply.unstaged),
     Untracked: normalizeFiles(reply.untracked),
     HasConflicts: reply.hasConflicts ?? false,
-    Recovered: extractRecovered(reply.recovered),
   };
 }

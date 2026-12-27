@@ -78,8 +78,8 @@ The panel has seven tabs. Number keys `1` to `7` switch between them when the pa
   - The commits each branch had before you applied a [rebase preview](#apply-it), newest first, with how many of them
     are on none of your branches and tags. A copy on a remote doesn't count, because your next push can take it away.
   - **Go back** puts the branch you are on back on those commits, after telling you how many commits leave the branch.
-    Where it was becomes a restore point too. It is grey, with the reason below it, when files on disk would change;
-    **Branch here** works then.
+    Where it was becomes a restore point too. When files differ, `git checkout` changes them, under the same rules as
+    for [Apply](#apply-it).
   - A restore point stays until you **Delete** it. After that, git can clean up the commits that are on no branch or tag.
     If more commits depend on it by then than you were shown, nothing is deleted and the list is read again.
     If you rewrote history to take a secret out, the old commits still hold it until you do.
@@ -151,8 +151,8 @@ repository changes until you choose **Apply**: no branch, no file and nothing yo
 
 Above the two columns, the bar says:
 
-- **Conflicts:** none, or that there is at least one. The first commit that conflicts names its files.
-  The commits after it depend on how you resolve it, so they say so instead of guessing.
+- **Conflicts:** none, or how many there are. A commit that conflicts names its files. When the commits after it
+  depend on how you resolve it, they say so instead of guessing, and the bar says "At least 1".
 - **Final files:** which files would differ from what you have committed now.
 - **Not committed:** how many changed or untracked files you have. The preview is about commits only: git
   itself can still refuse to start a rebase because of these files.
@@ -174,7 +174,37 @@ after every change, still without touching the repository.
 | `R` | **Edit message** | Write a new message. `Ctrl+Enter` saves it, `Escape` leaves it as it was |
 | `D` | **Drop** | Leave the commit out. It stays on the left, crossed out, with **Put back** |
 | `Shift+J` / `Shift+K` | `Shift`+click | Select several commits next to each other on the right. The keys and buttons above, and dragging, then act on all of them |
+| `A` / `Shift+A` | **Put in the draft** / **Put all folds in the draft** | Go to the first suggested clean-up, or take every suggested fold |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | **Undo** / **Redo** | Go back and forward through your changes |
+
+**Suggested clean-up** lists what your commit messages ask for. Nothing happens until you choose **Put in the draft**, and
+then it is a change like the others.
+
+- A title that starts with `fixup!`, `squash!` or `amend!` is folded into the commit it names, by title
+  or hash, as with `git rebase --autosquash`. `squash!` joins the messages and `amend!` uses the new one. A message you wrote
+  in the draft is never replaced.
+- A commit and a later one that says "This reverts commit …" are dropped together. Not when it names several
+  commits, or says more on that line. Anything else the later one changed goes too, which **Final files**
+  shows. These are chosen one by one, never with **Put all folds in the draft**. So is a fold that
+  leaves a message out.
+
+To answer a conflict, choose its commit. For each file you see the places where both sides changed the same lines:
+**Already in the result** on one side, **From your commit** on the other. Choose **Use this** for each place, edit the
+file in the box below them if neither side is right, and choose **Save answer**. Or take one side for the whole file.
+Nothing is chosen for you, and the file on disk stays as it is until you choose **Apply**.
+
+- An answer is a change like the others: **Undo** takes it back, and **Ask again** on that commit does so later.
+- It counts only for the exact texts you saw. When one of them changes, because of a new order or a newer base, you are
+  asked again. Back in the old order, your earlier answer is used again.
+- Tick **Remember my answer** to be asked only once: from **Apply** on, the same conflict in the same file of this
+  repository is answered that way, in all its worktrees. The commit then says "answered as before", with the date and
+  **Change**. To forget it, choose **Change**, take the tick away, answer and apply. The answers are kept on the
+  repository's host (`history-drafts.db`, the latest 2000, fewer when they are very long). An answer that the result
+  does not use, for example because you dropped its commit, is not remembered. Git's own `rerere` is not used or changed.
+- A file that is not plain text, is longer than 256 KB, mixes two kinds of line ends or has lines that look like
+  conflict marks (a heading underlined with seven `=` at the conflict, for example) can only be taken whole. The same goes for a file that one side deleted.
+- A file that both sides renamed differently, two files renamed to one name, a file where one side has a folder, and a
+  file name that is not UTF-8 cannot be answered here yet.
 
 Two keys help you look around. `/` (or **Find**, on longer branches) finds a commit by its message or the start of
 its hash; `Enter` goes to the next one and `Escape` closes it. While you hold `B`, the right side shows your
@@ -187,10 +217,20 @@ Every change is also a button in the row of versions above the columns, so you c
 **As it is now** is your branch without changes. To take a folded commit out again, choose it on the left.
 **Where it started** keeps your commits on the base they have now, for when you only want to tidy them up.
 
+There you are asked less than by `git rebase`. Where git would stop with a conflict, or an earlier conflict is still
+open, BeagleTerm first looks whether the oldest commits of your branch are all in the result again, in whatever order.
+If so, it uses the files your branch already had at that point instead of asking, and the commit says "no question:
+files as in your history now". Where git has no conflict, the result is the one `git rebase` gives, even if that
+changes files; the bar then says so. For example, when you swap two
+commits that change the same line, only the first of them has a conflict and the final files stay the same. When you
+fold those two commits into one, there is no conflict at all. This does not apply on another base, or above a commit
+that you dropped.
+
 The session server of the repository's host keeps this draft (`history-drafts.db`), one for each branch in each
 worktree, so it is still there after a restart. New commits on the branch are added to it, and commits that left
 the branch leave it too. When two windows change the same draft, the second one is told and nothing is
-overwritten: it shows the first one's version and offers **Use mine instead**.
+overwritten: it shows the first one's version and offers **Use mine instead**. The last 100 changes are kept, fewer when
+you wrote very long answers.
 
 A commit whose change is already in the new base is crossed out, because git leaves it out. Type another
 branch, tag or commit to put your commits on that instead. The preview needs git 2.38 or newer on the
@@ -200,9 +240,24 @@ seconds for a long branch.
 
 ### Apply it
 
-**Apply** makes the result real when the files stay as they are now, which is so for most tidying up: folding, new
-messages, a new order. Your branch moves to the new commits. No file on disk, nothing you staged and no uncommitted
-change is touched. **Where it started** leaves out the changes of the new base, so that Apply can do the rest.
+**Apply** makes the result real: your branch moves to the new commits. For most tidying up (folding, new messages, a new
+order) the files stay as they are now. Then no file on disk, nothing you staged and no uncommitted change is touched.
+
+When files do change, git changes them, with `git checkout --no-overwrite-ignore -B`. BeagleTerm never writes, moves or
+puts back a file of yours itself.
+
+- If an uncommitted change, or an untracked or ignored file, is in the way, git refuses and nothing changes. You see
+  git's own message. Your changes in other files stay as they are.
+- git would bring back a file you deleted without committing that, so Apply stops there too. It also stops when a submodule
+  would go, because git can delete that folder with your work in it. A submodule's own folder is never changed: when the new version has another commit of it, Apply names
+  it and leaves its folder on the earlier one. Before you update it, look there for commits and ignored files of your own.
+- If git moves the branch but cannot write a file, for example without permission, the file is named, with git's message.
+- If git is killed halfway, for example by a power cut, your branch and your commits are safe, but the folder can hold
+  files of both versions. The preview then names those files and the restore point, and shows the git commands that help.
+  BeagleTerm does not repair the folder, because your own changes can be among those files.
+- As with git itself, a file you save in the very moment git replaces it can be lost. A commit made in that moment is no
+  longer on the branch; BeagleTerm names it and shows how to get it back, if the repository keeps a reflog (it does unless
+  you switched that off).
 
 - Apply does exactly the result you see, or nothing. When the branch, the new base or the draft has changed in the
   meantime, it says so and shows the new result.
@@ -214,13 +269,38 @@ change is touched. **Where it started** leaves out the changes of the new base, 
   Notes go along when `notes.rewriteRef` is set, as with `git rebase`.
 - A commit with text or a date that git would change on the way is not rewritten: Apply says so and does nothing.
 - Other branches on the commits that are replaced stay where they are.
+- Only you do this, in a BeagleTerm window. The session server refuses a terminal or an agent that asks it to change your
+  draft, to apply it, to go back, to settle a proposal or to delete a restore point. That does not stop a program from
+  changing the branch in another way, for example by running `git` itself.
 
-An Apply that is cut off, for example by a crash, is finished or undone the next time a git status panel or the
-rebase preview on that repository opens or refreshes. The panel says which until you close the note, and names files you saved in between. Copies of files that could not go back are kept in
-`.git/beagle-kept`; the **Restore points** tab shows which restore point they belong to.
-
-Apply is grey, with the reason beside it, when files would change, when there is a conflict, or when you are not on a
+Apply is grey, with the reason beside it, when a conflict has no answer, or when you are not on a
 branch. It works on Linux hosts, WSL and SSH included. On Windows and macOS use `git rebase` for now.
+
+### For agents
+
+An agent in a BeagleTerm terminal can work out a clean-up with the MCP tool `history_draft`. It gives the tool the whole
+plan: which commits to keep, fold, reorder, reword or drop, and its answers to conflicts. It gets back what your preview
+shows: the new commits, each conflict with the file's text, and which files would end up different. An empty list of files
+means the branch ends with exactly the files it has now. The reply also says which answers were not used.
+
+Nothing is kept and nothing in the repository changes, except that git may download missing files in a partial clone. The
+agent's plan never touches your own draft, and your remembered answers are not used for it. The tool calls
+`git.history.try` on the session server.
+
+With `history_propose` the agent offers you such a plan, with a title and a reason for each change. The session server
+keeps it beside your draft, and the history view shows it as one line, such as "Claude proposes: Tidy up the search work.
+9 commits become 3. Final files: the same."
+
+- **Look at it** shows the proposal's result and its reasons. You can't change anything there.
+- **Work on from here** puts the plan into your draft as one more version. **Undo** brings your own back. If the proposal
+  is for another base, the view moves to that base.
+- **Back to mine** returns to your draft, and the proposal stays.
+- **Dismiss** deletes the proposal.
+
+To apply a proposal, choose **Work on from here** and then **Apply**. Only you can do that; an agent can't take over,
+apply or dismiss a proposal. A branch has one proposal at a time: a newer one replaces it. When your branch or the base has
+changed since, the line says so, and **Look at it** works the plan out again on what is there now. A proposal is no longer
+shown once none of its commits is on the branch. The name in the line is that of the terminal the proposal came from.
 
 ## Panels follow the repository
 
@@ -266,8 +346,7 @@ fetches its contents fresh:
 | Apply it | `git:historyApply` | `head`, `ontoHash`, `version`, `onto` |
 | Go back to a restore point | `git:historyGoBack` | `restorePoint`, `head` |
 | List the restore points | `git:historyRestorePoints` | none |
-| Delete a restore point | `git:historyForget` | `restorePoint`, `hash`, `onlyHere`, `copies` |
-| Close the note about an Apply that was cut off | `git:historySeen` | `id` |
+| Delete a restore point | `git:historyForget` | `restorePoint`, `hash`, `onlyHere` |
 
 A blame object that names no file can't be refilled, so it is not stored. A panel you
 disconnected comes back disconnected.

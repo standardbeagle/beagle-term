@@ -237,13 +237,15 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     internal bool Dismiss(string ownerId, string thread)
     {
         var open = Posts.OpenIn(ownerId, thread);
+        // An interview's waiter is told which round was dismissed: it may have started on an earlier one.
+        JsonElement? values = Surfaces.Get(ownerId, thread)?.InterviewRound is { } round ? JsonSerializer.SerializeToElement(new { round }) : null;
         var removed = Surfaces.Remove(ownerId, thread, "dismissed");
         var closed = open is not null && Posts.Dismiss([open.Id], null, allow: p => p.State == Post.Open, reason: "dismissed").Count > 0
             ? Posts.Get(open.Id) : null;
         // Answered since it was read: the answer stands, and the terminal has it. The surface still leaves, as asked.
         if (closed is null && (open is not null || !removed)) return removed;
         Settle(ownerId, thread);
-        Tell(ownerId, thread, "dismissed", null, open?.Id);
+        Tell(ownerId, thread, "dismissed", null, open?.Id, values);
         if (closed is not null) Closed(closed);
         return true;
     }
@@ -272,10 +274,10 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// Queues an act that carries no answer (a button on a notice, a dismissal), on disk first. One that cannot be
     /// saved is still told, from memory: the user's act already stands, and there is nothing to ask them again.
     /// </summary>
-    private void Tell(string ownerId, string thread, string type, string? actionId, string? postId)
+    private void Tell(string ownerId, string thread, string type, string? actionId, string? postId, JsonElement? values = null)
     {
         SurfaceEvent? queued = null;
-        var raised = Surfaces.Raise(ownerId, thread, type, actionId, null, IsLive(ownerId), e =>
+        var raised = Surfaces.Raise(ownerId, thread, type, actionId, values, IsLive(ownerId), e =>
         {
             queued = e;
             return Posts.Answers.IsDurable ? Posts.Answers.Add(ownerId, e, IsLive) : UnheardAnswers.AddResult.Added;

@@ -1403,9 +1403,28 @@ describe('updating one execution leaves the others as they were', () => {
     });
   });
 
-  it('keeps the identity of every execution the update did not touch', async () => {
+  // A block's id keys the console's list and is how every update finds it.
+  it('two app messages in the same millisecond have ids of their own', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      desktopStore.addSystemInfo('one', 'first');
+      desktopStore.addSystemError('two', 'second');
+    } finally {
+      vi.useRealTimers();
+    }
+    const [first, second] = desktopStore.executionsForDesktop('d1');
+    expect(second.startTime.getTime()).toBe(first.startTime.getTime());
+    expect(second.id).not.toBe(first.id);
+
+    desktopStore.updateExecutionRenderState(second.id, { shrunkHeight: '40px' });
+
+    const [firstAfter, secondAfter] = desktopStore.executionsForDesktop('d1');
+    expect(firstAfter.renderState).toBeUndefined();
+    expect(secondAfter.renderState).toEqual({ shrunkHeight: '40px' });
+  });
+
+  it('keeps the identity of every execution the update did not touch', () => {
     desktopStore.addSystemInfo('one', 'first');
-    await new Promise((r) => setTimeout(r, 2));
     desktopStore.addSystemInfo('two', 'second');
     const [first, second] = desktopStore.executionsForDesktop('d1');
     expect(first.id).not.toBe(second.id);

@@ -10,9 +10,10 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 
+const heard = vi.hoisted(() => new Map<string, () => void>());
 vi.mock('$lib/stores/messages', () => ({
   send: vi.fn(),
-  on: () => () => {},
+  on: (type: string, handler: () => void) => { heard.set(type, handler); return () => {}; },
   onConnectionChange: () => () => {},
   discardQueued: () => {}
 }));
@@ -45,7 +46,10 @@ async function waitFor(cond: () => boolean, what: string, ms = HANG_MS) {
 }
 
 const [A, B, C] = ['a', 'b', 'c'].map((x) => x.repeat(40));
-interface Version { name: string; steps: string[][]; dropped: string[]; messages?: { hash: string; text: string }[] }
+const applyButton = () => host!.querySelector<HTMLButtonElement>('.apply button')!;
+const text = () => host!.textContent!.replace(/\s+/g, ' ');
+
+interface Version { name: string; steps: string[][]; dropped: string[]; messages?: { hash: string; text: string }[]; answers?: Record<string, unknown>[] }
 
 /** A host that keeps drafts as the real one does: an edit on an older state is refused. */
 function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort list'], [C, 'Explain it']]) {
@@ -58,29 +62,56 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     head: 'h1',
     files: 0,
     canApply: true,
-    canChangeFiles: false,
-    /** Told once, as the real host does. */
-    recovered: null as Record<string, unknown> | null,
     /** What Apply and going back answer instead of doing it. */
     refuse: null as string | null,
-    refuseFile: undefined as string | undefined,
+    message: undefined as string | undefined,
+    unfinished: null as Record<string, unknown> | null,
     earlier: commits,
+    /** A conflict in the second commit, until the draft has an answer to it. */
+    question: null as Record<string, unknown> | null,
+    canRemember: false,
+    /** The answer the host remembers to it. */
+    kept: null as Record<string, unknown> | null,
+    /** What an agent proposes, on the base it names. */
+    proposal: null as (Version & { onto: string; answers?: Record<string, unknown>[] }) | null,
     failNext: false,
-    /** Hold every answer until `go`. */
-    hold() { const gate = new Promise<void>((r) => { release = r; }); h.gate = gate; },
+    /** Hold every answer until `go`, or the answers up to the next `hold` until the function it returns. */
+    hold() { h.gate = new Promise<void>((r) => { release = r; }); return release!; },
     go() { h.gate = null; release?.(); },
     gate: null as Promise<void> | null,
     save(v: Version) { state.versions = [...state.versions.slice(0, state.at), v]; state.at = state.versions.length; state.version++; },
     draft: () => ({ version: state.version, at: state.at, versions: state.versions.map((v) => v.name), gone: 0 }),
-    preview() {
+    offer(shown: boolean) {
+      const p = h.proposal;
+      return p && {
+        current: true, shown, ...(shown ? { reasons: [{ hash: B, text: 'It fixes the first' }] } : {}),
+        summary: { id: 'p1', by: 'Claude', title: p.name, onto: p.onto, commits: commits.length, becomes: p.steps.length, conflicts: false, fileCount: 0, answers: 0 },
+      };
+    },
+    preview(proposal?: string): Record<string, unknown> {
+      if (proposal && h.proposal) {
+        const p = h.proposal;
+        h.proposal = null;
+        const own = { at: state.at, versions: state.versions };
+        Object.assign(state, { at: 1, versions: [p] });
+        const { draft: _, ...rest } = h.preview();
+        Object.assign(state, own);
+        h.proposal = p;
+        return { ...rest, onto: p.onto, proposal: h.offer(true) };
+      }
       const now: Omit<Version, 'name'> = state.at ? state.versions[state.at - 1] : { steps: commits.map(([hash]) => [hash]), dropped: [] };
+      const own = now.answers?.find((a) => a.path === h.question?.path);
+      const given = own?.take === 'ask' ? undefined : own ?? h.kept;
       return {
+        answers: now.answers, canRemember: h.canRemember, remembered: given && given === h.kept ? 'r1' : null,
         branch: 'feature', onto: 'main', mergeBase: '0'.repeat(40), newOnBase: 1, commitCount: commits.length, files: [], fileCount: h.files,
-        head: h.head, ontoHash: 'base', canApply: h.canApply, canChangeFiles: h.canChangeFiles,
-        rows: commits.map(([hash, subject]) => ({
+        head: h.head, ontoHash: 'base', canApply: h.canApply, unfinished: h.unfinished,
+        rows: commits.map(([hash, subject], i) => ({
           hash, subject, message: `${subject}\n\nWhy.`, author: 'A', outcome: now.dropped.includes(hash) ? 'dropped' : 'replayed', conflictFiles: [], branches: [], onRemote: false,
+          ...(i !== 1 || !h.question ? {} : given ? { answered: [{ ...given, text: null }], ...(given.take === 'below' ? { outcome: 'already-there' } : {}) }
+            : { outcome: 'conflict', conflictFiles: [h.question.path], questions: [{ ...h.question, remembered: !!h.kept }] }),
         })),
-        steps: now.steps, messages: now.messages, draft: h.draft(),
+        steps: now.steps, messages: now.messages, draft: h.draft(), proposal: h.offer(false),
       };
     },
     async call(method: string, p: Record<string, any>) {
@@ -88,12 +119,15 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
       h.sent.push([method, p]);
       await h.gate;
       if (h.failNext) { h.failNext = false; return { ok: false, error: { code: 'x', message: 'Git command failed' } }; }
-      if (method === 'git:historyPreview') {
-        return { ok: true, value: { ...h.preview(), recovered: h.recovered } };
+      if (method === 'git:historyPreview') return { ok: true, value: h.preview(p.proposal) };
+      if (method === 'git:historySettle') {
+        const offered = h.proposal;
+        h.proposal = null;
+        if (offered && p.take) h.save({ ...offered, name: `Proposal: ${offered.name}` });
+        return { ok: true, value: { accepted: !!offered, draft: h.draft() } };
       }
-      if (method === 'git:historySeen') return { ok: true, value: { success: true } };
       if (method === 'git:historyApply' || method === 'git:historyGoBack') {
-        if (h.refuse) return { ok: true, value: { refusal: h.refuse, file: h.refuseFile, branch: 'feature' } };
+        if (h.refuse) return { ok: true, value: { refusal: h.refuse, message: h.message, branch: 'feature' } };
         const before = h.head;
         h.head = method === 'git:historyApply' ? 'h2' : 'h1';
         const commitsBefore = commits.length;
@@ -105,7 +139,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
         return { ok: true, value: { branch: 'feature', before, after: h.head, restorePoint: `refs/${before}`, commitsBefore, commitsAfter: commits.length } };
       }
       const accepted = p.version === state.version;
-      if (accepted && method === 'git:historyEdit') h.save({ name: p.name, steps: p.steps, dropped: p.dropped, messages: p.messages });
+      if (accepted && method === 'git:historyEdit') h.save({ name: p.name, steps: p.steps, dropped: p.dropped, messages: p.messages, answers: p.answers });
       else if (accepted) { state.at = p.at; state.version++; }
       return { ok: true, value: { accepted, draft: h.draft() } };
     },
@@ -113,10 +147,10 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
   return h;
 }
 
-function render(h: ReturnType<typeof fakeHost>) {
+function render(h: ReturnType<typeof fakeHost>, target?: { sessionManagerId: string; repoPath: string }) {
   host = document.createElement('div');
   document.body.appendChild(host);
-  const props = $state({ data: h.preview() as Record<string, unknown>, client: { call: h.call }, onData: (d: Record<string, unknown>) => { props.data = d; } });
+  const props = $state({ data: h.preview() as Record<string, unknown>, client: { call: h.call, target }, onData: (d: Record<string, unknown>) => { props.data = d; } });
   mounted = mount(GitHistoryWidget as never, { target: host, props }) as Record<string, unknown>;
 }
 
@@ -481,8 +515,6 @@ describe('editing in GitHistoryWidget', () => {
 });
 
 describe('Apply in GitHistoryWidget', () => {
-  const applyButton = () => host!.querySelector<HTMLButtonElement>('.apply button')!;
-  const text = () => host!.textContent!.replace(/\s+/g, ' ');
   async function fold(h: ReturnType<typeof fakeHost>) {
     render(h);
     after()[0].focus();
@@ -522,6 +554,35 @@ describe('Apply in GitHistoryWidget', () => {
     expect(h.calls.filter((m) => m === 'git:historyPreview').length).toBe(before + 1);
   });
 
+  it('says that git changes files, and passes on why git did not', async () => {
+    const h = fakeHost();
+    Object.assign(h, { files: 2, refuse: 'git-refused', message: 'error: would be overwritten by checkout: a.txt' });
+    await fold(h);
+    expect(text()).toContain('git changes 2 files on disk.');
+    applyButton().click();
+    await waitFor(() => !!host!.querySelector('[role=alert]'), 'the reason');
+    expect(host!.querySelector('[role=alert]')!.textContent).toContain('nothing was changed. It said:error: would be overwritten by checkout: a.txt');
+  });
+
+  it('explains an Apply that was cut off, for as long as the host says so', async () => {
+    const h = fakeHost();
+    // Every click only makes the view ask again.
+    h.refuse = 'branch-moved';
+    h.unfinished = { branch: 'feature', restorePoint: 'refs/beagle/restore/20261226T1-ab/heads/feature', fileCount: 3, files: ['a.txt', 'b.txt'], stashName: 'beagle-1', stash: null };
+    await fold(h);
+    expect(text()).toContain('git was stopped while it changed files on disk.');
+    expect(text()).toContain('3 files are not as feature has them: a.txt, b.txt and 1 more file.');
+    expect(text()).toContain('git stash push --include-untracked -m beagle-1');
+    expect(text()).not.toContain('git restore --overlay');
+    h.unfinished = { ...h.unfinished, fileCount: 0, files: [], stash: 'd'.repeat(40) };
+    applyButton().click();
+    await waitFor(() => text().includes("git restore --overlay --source='dddddddddd^3' -- FILE"), 'the way back');
+    expect(text()).not.toContain('git stash push');
+    h.unfinished = null;
+    applyButton().click();
+    await waitFor(() => !text().includes('git was stopped'), 'the note to go');
+  });
+
   it('does not go back over newer commits', async () => {
     const h = fakeHost();
     await fold(h);
@@ -537,7 +598,6 @@ describe('Apply in GitHistoryWidget', () => {
   });
 
   it.each([
-    ['files would change', (h: ReturnType<typeof fakeHost>) => { h.files = 2; }, 'This would change 2 files on disk, which Apply cannot do yet. To only tidy up your commits, choose “Where it started”.'],
     ['the host cannot', (h: ReturnType<typeof fakeHost>) => { h.canApply = false; }, 'Apply does not work on this host yet.'],
   ])('is off with the reason when %s', async (_what, change, why) => {
     const h = fakeHost();
@@ -545,58 +605,6 @@ describe('Apply in GitHistoryWidget', () => {
     await fold(h);
     expect(applyButton().disabled).toBe(true);
     expect(text()).toContain(why);
-  });
-
-  it('says how many files change, and names the one that stops it', async () => {
-    const h = fakeHost();
-    Object.assign(h, { files: 2, canChangeFiles: true, refuse: 'file-in-the-way', refuseFile: 'src/a.txt' });
-    await fold(h);
-    expect(text()).toContain('Apply moves your branch and changes 2 files on disk.');
-    expect(applyButton().disabled).toBe(false);
-    applyButton().click();
-    await waitFor(() => text().includes('The file: src/a.txt'), 'the file in the way');
-  });
-
-  it('says what became of an Apply that stopped halfway, until it is closed', async () => {
-    const h = fakeHost();
-    await fold(h);
-    h.recovered = { outcome: 'went-back', branch: 'feature', kept: '/repo/.git/beagle-kept/1', id: 'n1' };
-    applyButton().click();
-    await waitFor(() => text().includes('An Apply stopped halfway'), 'what recovery did');
-    expect(text()).toContain('feature and your files are as they were before. Copies of files that could not go back are in /repo/.git/beagle-kept/1.');
-    after()[0].focus();
-    press('j', { altKey: true, code: 'KeyJ' });
-    await settled();
-    expect(text()).toContain('An Apply stopped halfway');
-    button('Close').click();
-    await tick();
-    expect(text()).not.toContain('An Apply stopped halfway');
-    expect(h.sent).toContainEqual(['git:historySeen', { id: 'n1' }]);
-    // The next reply can have been on its way before the host heard of it.
-    after()[0].focus();
-    press('j', { altKey: true, code: 'KeyJ' });
-    await settled();
-    expect(text()).not.toContain('An Apply stopped halfway');
-  });
-
-  it('names the files that did not go back', async () => {
-    const h = fakeHost();
-    await fold(h);
-    h.recovered = { outcome: 'went-back', branch: 'feature', saved: ['a', 'b', 'c', 'd', 'e', 'f', 'g'], id: 'n1' };
-    applyButton().click();
-    await waitFor(() => text().includes('feature and your other files are as they were before. Not as before: a, b, c, d, e and 2 more files.'), 'the files');
-  });
-
-  it('stops saying that an Apply is unfinished once the host no longer does', async () => {
-    const h = fakeHost();
-    await fold(h);
-    h.recovered = { outcome: 'busy' };
-    h.refuse = 'unfinished-apply';
-    applyButton().click();
-    await waitFor(() => text().includes('git is busy here'), 'that it is not finished');
-    h.recovered = null;
-    applyButton().click();
-    await waitFor(() => !text().includes('git is busy here'), 'that to go');
   });
 
   it('waits for a message that is being written', async () => {
@@ -608,5 +616,386 @@ describe('Apply in GitHistoryWidget', () => {
     button('Cancel').click();
     await tick();
     expect(applyButton().disabled).toBe(false);
+  });
+});
+
+describe('suggested clean-up', () => {
+  const D = 'd'.repeat(40);
+  const messy: [string, string][] = [[A, 'Add filter'], [B, 'Sort list'], [C, 'fixup! Add filter'], [D, 'fixup! Sort list']];
+  const cards = () => [...host!.querySelectorAll('.suggestions li')];
+
+  it('changes nothing by itself, and puts one in the draft', async () => {
+    const h = fakeHost(messy);
+    render(h);
+    expect(cards()).toHaveLength(2);
+    expect(h.calls).toEqual([]);
+    cards()[0].querySelector('button')!.click();
+    await settled();
+    expect(h.state.versions.at(-1)).toMatchObject({ name: 'Folded “fixup! Add filter” into “Add filter”', steps: [[A, C], [B], [D]] });
+    expect((document.activeElement as HTMLElement).dataset.hash).toBe(A);
+    expect(cards()).toHaveLength(1);
+    button('Undo').click();
+    await settled();
+    expect(cards()).toHaveLength(2);
+  });
+
+  it('goes to the first with A, and takes all with Shift+A as one change', async () => {
+    const h = fakeHost(messy);
+    render(h);
+    await tick();
+    after()[0].focus();
+    press('a');
+    expect(document.activeElement).toBe(cards()[0].querySelector('button'));
+    press('A', { shiftKey: true });
+    await settled();
+    expect(h.state.versions).toHaveLength(1);
+    expect(h.state.versions[0]).toMatchObject({ name: 'Took 2 suggested folds', steps: [[A, C], [B, D]] });
+    expect(host!.querySelector('.suggestions')).toBeNull();
+  });
+
+  it('waits while a message is being written', async () => {
+    const h = fakeHost(messy);
+    render(h);
+    await tick();
+    after()[3].focus();
+    press('r');
+    await tick();
+    expect(cards()[0].querySelector('button')!.disabled).toBe(true);
+    after()[0].focus();
+    press('A', { shiftKey: true });
+    press('s');
+    await tick();
+    expect(h.calls).toEqual([]);
+    button('Cancel').click();
+    await tick();
+    expect(cards()[0].querySelector('button')!.disabled).toBe(false);
+  });
+
+  it('ends choosing a commit to fold into, and shows only the first few', async () => {
+    const many = [...messy, ...['1', '2'].map((c): [string, string] => [c.repeat(40), 'fixup! Sort list'])];
+    const h = fakeHost(many);
+    render(h);
+    await tick();
+    expect(cards()).toHaveLength(3);
+    button('Show all 4').click();
+    await tick();
+    expect(cards()).toHaveLength(4);
+    after()[0].focus();
+    press('F', { shiftKey: true });
+    await tick();
+    cards()[0].querySelector('button')!.click();
+    await settled();
+    press('Enter');
+    await settled();
+    expect(h.state.versions).toHaveLength(1);
+  });
+});
+
+describe('answering a conflict', () => {
+  const question = {
+    path: 'src/list.ts', base: A, belowHash: B, commitHash: C, canAnswer: true,
+    merged: `top\n<<<<<<< ${A}\nmain\n=======\nmine\n>>>>>>> ${B}\nend\n`,
+  };
+  const area = () => host!.querySelector<HTMLTextAreaElement>('.question textarea')!;
+  const open = async (q: Record<string, unknown> = question) => {
+    const h = fakeHost();
+    h.question = q;
+    render(h);
+    after()[1].click();
+    await waitFor(() => !!host!.querySelector('.question'), 'the question');
+    return h;
+  };
+  const uses = () => [...host!.querySelectorAll<HTMLButtonElement>('.place button')];
+
+  it('chooses nothing by itself, and saves once every place is settled', async () => {
+    const h = await open();
+    expect(host!.textContent).toContain('From your commit “Sort list”');
+    expect(host!.textContent).toContain('Choose the commit to answer it');
+    expect(button('Save answer').disabled).toBe(true);
+    expect(h.calls).toEqual([]);
+    uses()[1].click();
+    await tick();
+    expect(area().value).toBe('top\nmine\nend\n');
+    expect(document.activeElement).toBe(area());
+    button('Start again').click();
+    await tick();
+    expect(uses()).toHaveLength(2);
+    uses()[1].click();
+    await tick();
+    expect(h.calls).toEqual([]);
+    button('Save answer').click();
+    await settled();
+    expect(h.state.versions.at(-1)).toMatchObject({
+      name: 'Answered: list.ts', answers: [{ path: 'src/list.ts', base: A, belowHash: B, commitHash: C, take: 'text', text: 'top\nmine\nend\n' }],
+    });
+    expect(after()[1].textContent).toContain('with your answer');
+    expect((document.activeElement as HTMLElement).dataset.hash).toBe(B);
+    expect(host!.querySelector('.question')).toBeNull();
+    button('Ask again').click();
+    await settled();
+    expect(host!.querySelector('.question')).not.toBeNull();
+  });
+
+  it('remembers only what was ticked, and a remembered answer can be changed', async () => {
+    const h = fakeHost();
+    Object.assign(h, { question, canRemember: true });
+    render(h);
+    after()[1].click();
+    await waitFor(() => !!host!.querySelector('.question'), 'the question');
+    const box = () => host!.querySelector<HTMLInputElement>('.remember input')!;
+    expect(box().checked).toBe(false);
+    box().click();
+    after()[0].click();
+    await waitFor(() => !host!.querySelector('.question'), 'the other commit');
+    after()[1].click();
+    await waitFor(() => !!host!.querySelector('.question'), 'the question');
+    expect(box().checked).toBe(true);
+    box().click();
+    button('Whole file from your commit').click();
+    await settled();
+    expect(h.state.versions.at(-1)!.answers).toMatchObject([{ take: 'commit', remember: null }]);
+    button('Ask again').click();
+    await settled();
+    expect(h.state.versions.at(-1)!.answers).toMatchObject([{ take: 'ask' }]);
+    box().click();
+    button('Whole file from your commit').click();
+    await settled();
+    expect(h.state.versions.at(-1)!.answers).toMatchObject([{ take: 'commit', remember: true }]);
+    expect(text()).toContain('Apply remembers the answer.');
+    // Another window has only the draft to know the tick from.
+    await unmount(mounted!);
+    host!.remove();
+    render(h);
+    after()[1].click();
+    await waitFor(() => text().includes('Apply remembers the answer.'), 'the answer');
+    button('Ask again').click();
+    await settled();
+    expect(box().checked).toBe(true);
+  });
+
+  it('says that an answer was remembered, and Apply names it', async () => {
+    const h = fakeHost();
+    const { merged: _merged, canAnswer: _canAnswer, ...about } = question;
+    h.refuse = 'branch-moved';
+    Object.assign(h, { question, canRemember: true, kept: { ...about, take: 'commit', rememberedAt: '2026-12-12T12:00:00Z' } });
+    render(h);
+    after()[1].click();
+    await waitFor(() => text().includes('is answered as on'), 'the remembered answer');
+    expect(after()[1].textContent).toContain('answered as before');
+    expect(text()).toMatch(/Answered as before ?1/);
+    button('Change').click();
+    await settled();
+    expect(host!.querySelector<HTMLInputElement>('.remember input')!.checked).toBe(true);
+    host!.querySelector<HTMLInputElement>('.remember input')!.click();
+    button('Whole file from your commit').click();
+    await settled();
+    expect(h.state.versions.at(-1)!.answers).toMatchObject([{ take: 'commit', remember: false }]);
+    expect(text()).toContain('Apply forgets the earlier answer.');
+    button('Undo').click();
+    button('Undo').click();
+    await settled();
+    applyButton().click();
+    await waitFor(() => h.sent.some(([m]) => m === 'git:historyApply'), 'Apply');
+    expect(h.sent.find(([m]) => m === 'git:historyApply')![1]).toMatchObject({ remembered: 'r1' });
+  });
+
+  it('can ask again about a commit that the answer left nothing of', async () => {
+    await open();
+    button('Whole file as already in the result').click();
+    await settled();
+    expect(after()).toHaveLength(2);
+    expect(host!.textContent).toContain('nothing left of it after your answer, left out');
+    expect(host!.textContent).not.toContain('already in main');
+    await waitFor(() => (document.activeElement as HTMLElement).dataset.hash === B, 'the focus on the left');
+    button('Ask again').click();
+    await settled();
+    expect(host!.querySelector('.question')).not.toBeNull();
+  });
+
+  it('keeps the answers through another edit', async () => {
+    const h = await open();
+    button('Whole file from your commit').click();
+    await settled();
+    after()[0].focus();
+    press('j', { altKey: true, code: 'KeyJ' });
+    await settled();
+    expect(h.state.versions.at(-1)!.answers).toMatchObject([{ take: 'commit', text: null }]);
+  });
+
+  it('keeps what was typed while another commit is looked at', async () => {
+    await open();
+    area().value = 'half done';
+    area().dispatchEvent(new Event('input', { bubbles: true }));
+    after()[0].click();
+    await waitFor(() => !host!.querySelector('.question'), 'the other commit');
+    after()[1].click();
+    await waitFor(() => !!host!.querySelector('.question'), 'the question');
+    expect(area().value).toBe('half done');
+  });
+
+  it('undoes one choice at a time, and never what was typed', async () => {
+    const h = await open();
+    const undo = () => press('z', { ctrlKey: true });
+    uses()[0].click();
+    await tick();
+    undo();
+    await tick();
+    expect(uses()).toHaveLength(2);
+    area().value = 'a long answer';
+    area().dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    button('Save answer').focus();
+    undo();
+    await tick();
+    expect(area().value).toBe('a long answer');
+    button('Start again').click();
+    await tick();
+    undo();
+    await tick();
+    expect(area().value).toBe('a long answer');
+    expect(h.calls).toEqual([]);
+  });
+
+  it('offers whole sides only for a deleted file, and nothing where one file is not the whole question', async () => {
+    await open({ ...question, commitHash: null, merged: null });
+    expect(area()).toBeNull();
+    expect(button('Delete the file, as your commit does')).toBeTruthy();
+    await unmount(mounted!);
+    mounted = null;
+    host!.remove();
+    await open({ ...question, canAnswer: false });
+    expect(host!.querySelectorAll('.question button')).toHaveLength(0);
+    expect(host!.textContent).toContain('cannot be answered here yet');
+  });
+});
+
+describe('a proposal in GitHistoryWidget', () => {
+  const line = () => host!.querySelector('.proposal')?.textContent!.replace(/\s+/g, ' ');
+  const open = (onto = 'main') => {
+    const h = fakeHost();
+    h.save({ name: 'Mine', steps: [[B], [A], [C]], dropped: [] });
+    h.proposal = { name: 'Tidy up', steps: [[A, B], [C]], dropped: [], onto };
+    render(h);
+    return h;
+  };
+  const click = async (name: string) => { button(name).click(); await settled(); };
+
+  it('is one line beside the draft, and is looked at without changing anything', async () => {
+    const h = open();
+    expect(line()).toContain('Claude proposes: Tidy up 3 commits become 2. Final files: the same.');
+    expect(subjects()).toEqual(['Explain it', 'Add filter', 'Sort list']);
+    await click('Look at it');
+    expect(subjects()).toEqual(['Explain it', 'Add filter']);
+    expect(line()).toContain('Sort list: It fixes the first');
+    expect(document.activeElement!.textContent).toBe('Work on from here');
+    expect(button('Undo')).toBeUndefined();
+    expect(applyButton().closest('[hidden]')).not.toBeNull();
+    after()[0].focus();
+    press('d');
+    await tick();
+    expect(subjects()).toEqual(['Explain it', 'Add filter']);
+    await click('Back to mine');
+    expect(subjects()).toEqual(['Explain it', 'Add filter', 'Sort list']);
+    expect(line()).toContain('Tidy up');
+    expect(h.calls).toEqual(['git:historyPreview', 'git:historyPreview']);
+  });
+
+  it('goes into the draft as one version, which Undo takes back', async () => {
+    const h = open();
+    await click('Look at it');
+    await click('Work on from here');
+    expect(line()).toBeUndefined();
+    expect(subjects()).toEqual(['Explain it', 'Add filter']);
+    expect(h.sent.at(-1)![1]).toEqual({ remembers: true });
+    await click('Undo');
+    expect(subjects()).toEqual(['Explain it', 'Add filter', 'Sort list']);
+  });
+
+  it('moves to the base the proposal was made for', async () => {
+    const h = open('dev');
+    await click('Look at it');
+    await click('Work on from here');
+    expect(h.sent.at(-1)).toEqual(['git:historyPreview', { remembers: true, onto: 'dev' }]);
+  });
+
+  it('is dismissed, or says that it is gone', async () => {
+    const h = open();
+    await click('Dismiss');
+    expect(line()).toBeUndefined();
+    expect(h.state.versions.map((v) => v.name)).toEqual(['Mine']);
+    h.proposal = { name: 'Again', steps: [[A, B, C]], dropped: [], onto: 'main' };
+    await unmount(mounted!);
+    mounted = null;
+    host!.remove();
+    render(h);
+    await click('Look at it');
+    h.proposal = null;
+    await click('Work on from here');
+    expect(text()).toContain('no longer there');
+    expect(subjects()).toEqual(['Explain it', 'Add filter', 'Sort list']);
+  });
+
+  it('stays, or stays away, when a refresh starts before the answer is there', async () => {
+    const h = fakeHost();
+    h.save({ name: 'Mine', steps: [[B], [A], [C]], dropped: [] });
+    h.proposal = { name: 'Tidy up', steps: [[A, B], [C]], dropped: [], onto: 'main' };
+    render(h, { sessionManagerId: 'sm1', repoPath: '/repo' });
+    await waitFor(() => heard.has('git:historyProposed'), 'the watch');
+    for (const [name, shown] of [['Look at it', ['Explain it', 'Add filter']], ['Back to mine', ['Explain it', 'Add filter', 'Sort list']]] as const) {
+      const before = h.calls.length;
+      const answer = h.hold();
+      button(name).click();
+      await waitFor(() => h.calls.length === before + 1, 'the question');
+      h.hold();
+      heard.get('git:historyProposed')!();
+      await waitFor(() => h.calls.length === before + 2, 'the refresh');
+      answer();
+      await waitFor(() => subjects().join() === shown.join(), 'the answer');
+      h.go();
+      // Everything the late answer sets off runs before the next timer.
+      await new Promise((r) => setTimeout(r));
+      await settled();
+      expect(subjects()).toEqual(shown);
+    }
+  });
+
+  it('says where it goes, and marks a reason whose commit is gone', async () => {
+    const h = open('dev');
+    expect(line()).toContain('3 commits become 2 on dev.');
+    const offer = h.offer.bind(h);
+    h.offer = (shown) => ({ ...offer(shown)!, ...(shown ? { reasons: [{ hash: 'd'.repeat(40), text: 'Gone' }] } : {}) });
+    await click('Look at it');
+    expect(line()).toContain('ddddddd (no longer on your branch): Gone');
+  });
+
+  it('shows the text that a proposal answers a conflict with', async () => {
+    const h = fakeHost();
+    const key = { path: 'f.txt', base: '1'.repeat(40), belowHash: '2'.repeat(40), commitHash: '3'.repeat(40) };
+    h.question = { ...key, canAnswer: true, merged: 'x' };
+    h.proposal = { name: 'Answered', steps: [[A], [B], [C]], dropped: [], onto: 'main', answers: [{ ...key, take: 'text', text: 'both lines' }] };
+    render(h);
+    await click('Look at it');
+    after()[1].click();
+    await tick();
+    expect(host!.querySelector('.detail')!.textContent).toContain('The proposal answers the conflict in f.txt, with this text:');
+    expect(host!.querySelector('.detail .actions pre')!.textContent).toBe('both lines');
+    expect(after()[1].textContent).toContain('with its answer');
+    expect(button('Ask again')).toBeUndefined();
+  });
+
+  it('keeps the way back after Apply while a proposal is looked at', async () => {
+    const h = fakeHost();
+    h.save({ name: 'Mine', steps: [[A, B], [C]], dropped: [] });
+    render(h);
+    applyButton().click();
+    await waitFor(() => !!button('Go back to the earlier commits'), 'the way back');
+    h.proposal = { name: 'More', steps: [[A, C]], dropped: [], onto: 'main' };
+    host!.querySelector<HTMLInputElement>('.base input')!.value = 'main';
+    host!.querySelector<HTMLInputElement>('.base input')!.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    await click('Preview');
+    await click('Look at it');
+    await click('Back to mine');
+    expect(button('Go back to the earlier commits').closest('[hidden]')).toBeNull();
   });
 });

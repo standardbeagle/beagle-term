@@ -121,6 +121,7 @@ func init() {
 		{name: "shutdown", run: cmdShutdown},
 		{name: "procs", run: cmdProcs},
 		{name: "addon", aliases: []string{"addons"}, run: cmdAddon},
+		{name: "service", aliases: []string{"services"}, run: cmdService},
 		{name: "tag", run: cmdTag},
 		{name: "secret", run: cmdSecret},
 		{name: "fleet", run: cmdFleet},
@@ -199,7 +200,8 @@ Usage:
                                 "--end-with-parent" ends it with its parent instead; "--rerun": run it again by itself
                                 if the session server stops while it runs - without it, it stays ended; "--once":
                                 never, whatever else is given; "--service": it never ends - a watcher, a feed, a
-                                local server - so tman books it as a service, not a queued run)
+                                local server - so tman books it as a service, not a queued run; with "--restart always|on-failure|never"
+                                and "--name <name>" it is declared instead, as bctl service add does)
   bctl op start --template <name> [--name <title>] [--cwd <dir>] [--host <uri>] "<task>"   Start an agent template:
                                 the host's daemon fills in its command and role, the task is one argument
   bctl serve [list] [<path>] [--json]   What a folder or page can be served with (its web-app config's commands,
@@ -304,6 +306,8 @@ Usage:
   bctl addon list|add|remove|enable|disable|restart   Programs that start with this host's session server and
                                 keep running (a status-bar feed, a watcher): started once, restarted after a crash,
                                 stopped and reported after three crashes in ten minutes (bctl addon --help)
+  bctl service list|add|stop|start|restart|remove|attach   Long-running programs this host's session server keeps
+                                running by a restart rule, through crashes, updates and reboots (bctl service --help)
   bctl events watch|query|emit   What happens on this host's daemon as it happens: terminals starting, changing
                                 state, exiting; messages, operations, desktops, panes; custom events (bctl events --help)
   bctl fleet lease|renew|release|status|resources   Take turns on shared machines (E2E boxes): wait for one,

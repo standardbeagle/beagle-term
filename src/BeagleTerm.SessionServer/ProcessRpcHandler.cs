@@ -738,6 +738,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             if (start is not null) start.Refusal = admission.Refusal;
             return;
         }
+        if (admission.NoResume) (extraEnv ??= new Dictionary<string, string>())["TMAN_NO_RESUME"] = "1";
         var processId = SessionManagerInstance.NewProcessId();
         if (start is not null)
         {
@@ -795,7 +796,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             if (usePty && CellPixelSize.FromRequest(request) is { } cell) managed.ApplyCellSize(cell);
             RecordLink(managed.Id, args is { Length: > 0 } ? command + " " + string.Join(' ', args) : command, link);
             RecordStarter(managed.Id, CallerIdentity.Of(client, request).ProcessId);
-            SetInitialTags(managed.Id, tags);
+            SetInitialTags(managed, tags);
             WireIndexed(managed);
             // A restart of what a stop or replace cut off takes its ledger record now, once (ShutdownLedger).
             // Whoever has mail for that one finds this one from here on: with the record gone it would count as gone for good.
@@ -1094,6 +1095,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             nameSource = name.Source,
             commandLine = name.CommandLine,
             spawnName = m.Name,
+            // A service's terminal, as process.activity says it.
+            service = managed.IsService,
             state = verdict?.State ?? ActivityClassifier.Unknown,
             phase = ActivityPublisher.PhaseOf(verdict),
             // When the current turn began (the agent went from idle or waiting to working): "time on task", never the
@@ -1906,6 +1909,15 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         if (_panes.SameSession(callerPid, targetPid)) return true;
         if (_provenParent.TryGetValue(callerPid, out var up) && up == targetPid) return true;
         return _provenParent.TryGetValue(targetPid, out var down) && down == callerPid;
+    }
+
+    /// <summary>Whether <paramref name="ancestorPid"/> started <paramref name="processId"/>, by proven links only, however many steps up.</summary>
+    internal bool IsStartedBy(string processId, string ancestorPid)
+    {
+        // Bounded: the links of terminals that call each other parent must not make a circle of this.
+        for (var steps = 0; steps < 32 && _provenParent.TryGetValue(processId, out var parent); steps++, processId = parent)
+            if (parent == ancestorPid) return true;
+        return false;
     }
 
     /// <summary>

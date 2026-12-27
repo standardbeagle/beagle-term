@@ -51,12 +51,12 @@ internal sealed class GitMessageHandler : IMessageHandler
             ["git:rebaseState"] = GitCapabilityMethods.RebaseState,
             ["git:historyPreview"] = GitCapabilityMethods.HistoryPreview,
             ["git:historyEdit"] = GitCapabilityMethods.HistoryEdit,
+            ["git:historySettle"] = GitCapabilityMethods.HistorySettle,
             ["git:historyGoTo"] = GitCapabilityMethods.HistoryGoTo,
             ["git:historyApply"] = GitCapabilityMethods.HistoryApply,
             ["git:historyGoBack"] = GitCapabilityMethods.HistoryGoBack,
             ["git:historyRestorePoints"] = GitCapabilityMethods.HistoryRestorePoints,
             ["git:historyForget"] = GitCapabilityMethods.HistoryForget,
-            ["git:historySeen"] = GitCapabilityMethods.HistorySeen,
             ["git:conflictFile"] = GitCapabilityMethods.ConflictFile,
             ["git:merge"] = GitCapabilityMethods.Merge,
             ["git:merge:abort"] = GitCapabilityMethods.MergeAbort,
@@ -80,6 +80,9 @@ internal sealed class GitMessageHandler : IMessageHandler
             ["git:branch:create"] = GitCapabilityMethods.BranchCreate,
             ["git:branch:delete"] = GitCapabilityMethods.BranchDelete
         };
+
+    /// <summary>Which of the user's windows this is: the one on this computer, or one on another device.</summary>
+    public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
 
     private readonly MessageSender _sender;
     private readonly Func<string?, Task<(ISessionBridge Bridge, string? Cwd)?>> _resolveSession;
@@ -142,7 +145,7 @@ internal sealed class GitMessageHandler : IMessageHandler
                     // Reporting that beats running git in whatever directory happened to be
                     // lying around: the wrong repository answers just as confidently.
                     ? new GitProxyResult(null, "Session working directory unavailable")
-                    : await new GitProxy(session.Value.Bridge)
+                    : await new GitProxy(session.Value.Bridge) { Window = Window }
                         .InvokeAsync(capabilityMethod, payload, cwd)
                         .ConfigureAwait(false);
         }

@@ -223,6 +223,38 @@ public partial class SurfaceRpcTests
     }
 
     [Fact]
+    public async Task AnAnsweredInterview_IsNotPutUpAgainByAWait_AndAWaiterThatAsksIsTold()
+    {
+        var rig = NewRig();
+        Result(await CallAsync(rig, rig.Cli, "surface.post", Interview("asking")));
+        var waiting = CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "iv", waitMs = 10_000 });
+        Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "iv", actionId = "answer", values = new { round = 1 } }));
+        var heard = Assert.Single(Result(await waiting.WaitAsync(Bound)).GetProperty("events").EnumerateArray()).GetProperty("eventId").GetString();
+
+        // The same waiter goes on, having acknowledged the answer: what put the answered page back on screen.
+        Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "iv", ack = new[] { heard }, waitMs = 20 }));
+        Assert.Equal(SurfaceReview.Submitted, rig.Handler.Store.Get("p-agent", "iv")!.Review!.State);
+        Assert.Null(rig.Handler.Delivery.Posts.OpenIn("p-agent", "iv"));
+
+        var told = Result(await CallAsync(rig, rig.Cli, "surface.waitEvent",
+            new { @as = "p-agent", surfaceId = "iv", tellAnswered = true, waitMs = 60_000 }).WaitAsync(Bound));
+        Assert.True(told.GetProperty("answered").GetBoolean());
+        Assert.Empty(told.GetProperty("events").EnumerateArray());
+        Assert.Null(rig.Handler.Delivery.Posts.OpenIn("p-agent", "iv"));
+    }
+
+    [Fact]
+    public async Task DismissingAnInterview_SaysWhichRound()
+    {
+        var rig = NewRig();
+        Result(await CallAsync(rig, rig.Cli, "surface.post", Interview("asking")));
+        Result(await CallAsync(rig, rig.Gui, "surface.close", new { ownerProcessId = "p-agent", id = "iv", by = "user" }));
+
+        var events = Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent" })).GetProperty("events");
+        Assert.Equal(1, Assert.Single(events.EnumerateArray()).GetProperty("values").GetProperty("round").GetInt32());
+    }
+
+    [Fact]
     public async Task Dismiss_FilesItAsDismissed()
     {
         var rig = await RigWithAPendingReviewAsync();

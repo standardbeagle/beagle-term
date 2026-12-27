@@ -85,9 +85,10 @@ internal sealed partial class ChatQueueService
             else
             {
                 used = true;
-                item.Place = place;
+                // The timer first: a snapshot is read without the gate, and whoever sees the folder may count on the timeout.
                 item.MoveTimer = _time.CreateTimer(_ => Fire(() => ReleaseThreadAsync(chatId, itemId, place, ChatQueuePauses.ThreadNotStarted)),
                     null, ThreadStartTimeout, Timeout.InfiniteTimeSpan);
+                item.Place = place;
             }
             Publish(st);
         });
@@ -222,7 +223,11 @@ internal sealed partial class ChatQueueService
         ChatThread? thread;
         lock (st.Items) thread = st.Threads.FirstOrDefault(t => t.Id == threadId);
         if (thread is null || ThreadHost is null) throw new ChatQueueRefusedException("That thread is no longer listed here.");
-        if (_chats.TryGetValue(thread.ChatId, out var running))
+        // Its file may list this very message, and others.
+        var known = _chats.TryGetValue(thread.ChatId, out var running);
+        if (_store is not null && (_store.IsUnread(thread.ChatId) || (known && running!.OldQueueIds.Any(_store.IsUnread))))
+            throw new ChatQueueRefusedException("The file with that thread's prompts can't be read yet; another program may be holding it. Try again in a minute.");
+        if (running is not null)
             lock (running.Items)
                 if (running.Items.Any(i => i.Id != thread.Id))
                     throw new ChatQueueRefusedException("That thread has other prompts waiting. Send or remove them first.");
@@ -369,6 +374,7 @@ internal sealed partial class ChatQueueService
                 item.State = ChatQueueStates.Queued;
                 item.Recovered = true;
             }
+        foreach (var id in moving) _movingAtStart.TryAdd(id, 0);
         if (moving.Count > 0)
             foreach (var (chatId, st) in _chats)
             {

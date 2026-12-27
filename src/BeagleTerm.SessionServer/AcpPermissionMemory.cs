@@ -11,7 +11,7 @@ namespace BeagleTerm.SessionServer;
 ///
 /// <para>
 /// Persisted in <c>acp-permissions.json</c> in the daemon's data directory, the same way <see cref="TerminalNameMemory"/>
-/// keeps titles: staged, flushed and renamed over the old file; bounded at <see cref="MaxEntries"/> (least recently set
+/// keeps titles (<see cref="ChoiceFile"/>); bounded at <see cref="MaxEntries"/> (least recently set
 /// first) and <see cref="MaxBytes"/> on read; an unreadable file is logged and read as empty, which means every chat
 /// starts at the user's default — the safe side. A null path keeps choices in memory only (tests).
 /// </para>
@@ -30,14 +30,15 @@ internal sealed class AcpPermissionMemory
     internal sealed record Entry(string Key, string Level, DateTime At);
 
     private readonly Lock _lock = new();
-    private readonly string? _path;
     private readonly TimeProvider _time;
     private readonly List<Entry> _entries = [];
-    private DiskSpaceGuard? _space;
+    private readonly ChoiceFile _file;
 
-    public AcpPermissionMemory(string? path, TimeProvider? time = null)
+    /// <param name="what">What the user is told is not saved, when it is not.</param>
+    public AcpPermissionMemory(string? path, TimeProvider? time = null, string what = "the permission level you chose for an agent",
+        UnsavedChoices? unsaved = null)
     {
-        _path = path;
+        _file = new ChoiceFile(path, what, Content, unsaved);
         _time = time ?? TimeProvider.System;
         if (path is not null) _entries.AddRange(Load(path));
     }
@@ -83,7 +84,6 @@ internal sealed class AcpPermissionMemory
     {
         if (string.IsNullOrEmpty(key)) return;
         var wire = AcpPermissionPolicy.Wire(level);
-        List<Entry> snapshot;
         lock (_lock)
         {
             var i = _entries.FindLastIndex(e => e.Key == key);
@@ -91,9 +91,8 @@ internal sealed class AcpPermissionMemory
             if (i >= 0) _entries.RemoveAt(i);
             _entries.Add(new Entry(key, wire, _time.GetUtcNow().UtcDateTime));
             while (_entries.Count > MaxEntries) _entries.RemoveAt(0);
-            snapshot = [.. _entries];
         }
-        Save(snapshot);
+        _file.Save();
     }
 
     internal int Count { get { lock (_lock) return _entries.Count; } }
@@ -118,34 +117,8 @@ internal sealed class AcpPermissionMemory
         }
     }
 
-    private void Save(List<Entry> entries)
+    private byte[] Content()
     {
-        if (_path is null) return;
-        lock (_lock)
-        {
-            var tmp = _path + ".tmp";
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-                _space ??= new DiskSpaceGuard(_path, DiskSpaceGuard.FloorFromEnvironment(), "acp permission writes");
-                if (!_space.HasRoom(out var transition))
-                {
-                    if (transition is not null) ServerLog.Log($"acp permissions: {transition}; choices are kept for this daemon's life only");
-                    return;
-                }
-                var bytes = JsonSerializer.SerializeToUtf8Bytes(new Doc(Version, entries), Json);
-                using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
-                {
-                    fs.Write(bytes);
-                    fs.Flush(flushToDisk: true);
-                }
-                SharedFile.Replace(tmp, _path);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                ServerLog.Log($"acp permissions: {_path} could not be written: {ex.GetType().Name}; choices are kept for this daemon's life only");
-                try { File.Delete(tmp); } catch (Exception) { /* nothing more to do */ }
-            }
-        }
+        lock (_lock) return JsonSerializer.SerializeToUtf8Bytes(new Doc(Version, [.. _entries]), Json);
     }
 }

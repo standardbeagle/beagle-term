@@ -500,6 +500,9 @@ public sealed class ReadonlyTerminalTests : IDisposable
         };
         Assert.Equal(["team:dev"], ProcessRpcHandler.TagsHandedOver(handed)!);
         Assert.Equal(["addon:ai-usage", "team:dev"], ProcessRpcHandler.TagsHandedOver(handed with { AddonTagsReserved = true })!);
+        var service = handed with { Tags = ["service:lane", "service-outside:lane", "team:dev"], AddonTagsReserved = true };
+        Assert.Equal(["team:dev"], ProcessRpcHandler.TagsHandedOver(service)!);
+        Assert.Equal(service.Tags, ProcessRpcHandler.TagsHandedOver(service with { ServiceTagsReserved = true })!);
     }
 
     [Fact]

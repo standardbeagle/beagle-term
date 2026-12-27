@@ -277,6 +277,446 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Equal(["a.txt"], preview.Rows[1].ConflictFiles);
     }
 
+    /// <summary>a, b and c change the same line and d another file; b's own second change goes along untouched.</summary>
+    private void SameLine()
+    {
+        StartFeature();
+        Commit("a", ("shared.txt", Lines(20, (3, "a"))));
+        Commit("b", ("shared.txt", Lines(20, (3, "b"))), ("b.txt", "b\n"));
+        Commit("c", ("shared.txt", Lines(20, (3, "c"))));
+        Commit("d", ("d.txt", "d\n"));
+    }
+
+    [SkippableTheory]
+    [InlineData("2.38")]
+    [InlineData("2.45")]
+    [InlineData("2.49")]
+    public async Task SwappingTwoCommitsOnOneLine_AsksOnce_AndKnowsHowTheBranchEnds(string replayAs)
+    {
+        SameLine();
+        var before = Snapshot();
+
+        var preview = await Preview("feature~4", replayAs, Plan("b a c d", ""));
+
+        Assert.Equal(before, Snapshot());
+        Assert.Equal([HistoryRowOutcome.Known, HistoryRowOutcome.Conflict, HistoryRowOutcome.Replayed, HistoryRowOutcome.Replayed],
+            preview.Rows.Select(r => r.Outcome));
+        Assert.Empty(preview.Files!);
+    }
+
+    /// <summary>The fixup case: c belongs into a, b sits between them. Only what b looks like in the middle is open.</summary>
+    [SkippableFact]
+    public async Task FoldingAcrossACommitOnTheSameLine_AsksOnce()
+    {
+        SameLine();
+
+        var preview = await Preview("feature~4", plan: Plan("a+c b d", ""));
+
+        Assert.Equal([HistoryRowOutcome.Replayed, HistoryRowOutcome.Known, HistoryRowOutcome.Conflict, HistoryRowOutcome.Replayed],
+            preview.Rows.Select(r => r.Outcome));
+        Assert.Empty(preview.Files!);
+    }
+
+    [SkippableFact]
+    public async Task FoldingTwoNeighboursTheOtherWayRound_AsksNothing()
+    {
+        SameLine();
+
+        var preview = await Preview("feature~4", plan: Plan("b+a c d", ""));
+
+        Assert.Equal([HistoryRowOutcome.Known, HistoryRowOutcome.Known, HistoryRowOutcome.Replayed, HistoryRowOutcome.Replayed],
+            preview.Rows.Select(r => r.Outcome));
+        Assert.Empty(preview.Files!);
+    }
+
+    /// <summary>a, b and c take one line from 0 to 1 to 2 and back: the files at the end are those of the base.</summary>
+    [SkippableFact]
+    public async Task ACommitAfterAnOpenQuestion_IsNotCalledEmpty_BecauseTheFilesLookLikeBeforeIt()
+    {
+        StartFeature();
+        Commit("a", ("shared.txt", Lines(20, (3, "one"))));
+        Commit("b", ("shared.txt", Lines(20, (3, "two"))));
+        Commit("c", ("shared.txt", Lines(20)));
+
+        var preview = await Preview("feature~3", plan: Plan("b c a", ""));
+
+        Assert.Equal([HistoryRowOutcome.Known, HistoryRowOutcome.Conflict, HistoryRowOutcome.Unknown], preview.Rows.Select(r => r.Outcome));
+        Assert.Empty(preview.Files!);
+    }
+
+    /// <summary>
+    /// b takes a back, so the other way round git merges both without a question and ends elsewhere. That stays git's
+    /// result; the first commit git does ask about gets the files the branch has.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("b a", "c", HistoryRowOutcome.Dropped, 1)]
+    [InlineData("b a c", "", HistoryRowOutcome.Known, 0)]
+    public async Task WhereGitHasNoQuestion_ItsResultStays(string steps, string dropped, string last, int files)
+    {
+        StartFeature();
+        Commit("a", ("shared.txt", Lines(20, (3, "one"))));
+        Commit("b", ("shared.txt", Lines(20)));
+        Commit("c", ("shared.txt", Lines(20, (3, "five"))));
+
+        var preview = await Preview("feature~3", plan: Plan(steps, dropped));
+
+        Assert.Equal([HistoryRowOutcome.Replayed, HistoryRowOutcome.Empty, last], preview.Rows.Select(r => r.Outcome));
+        Assert.Equal(files, preview.Files!.Count);
+    }
+
+    /// <summary>
+    /// The same answer given to a real rebase makes the same commits, byte for byte: a byte order mark, Windows line
+    /// ends, letters outside ASCII and a missing last line end included.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("2.38", HistoryAnswer.Below)]
+    [InlineData("2.38", HistoryAnswer.Written)]
+    [InlineData("2.45", HistoryAnswer.Commit)]
+    [InlineData("2.45", HistoryAnswer.Written)]
+    [InlineData("2.49", HistoryAnswer.Below)]
+    [InlineData("2.49", HistoryAnswer.Commit)]
+    [InlineData("2.49", HistoryAnswer.Written)]
+    public async Task AnAnswer_GivesTheCommitsARealRebaseGivesWithIt(string replayAs, string take)
+    {
+        StartFeature();
+        Commit("a", ("shared.txt", Lines(20, (3, "a"))), ("a.txt", "a\n"));
+        Commit("b", ("shared.txt", Lines(20, (3, "a"), (15, "b"))));
+        OnMain("Upstream", ("shared.txt", Lines(20, (3, "main"))));
+        const string written = "\uFEFFé\r\nno end";
+        // Both would leave traces in the repository: half of an index, and what the hook writes.
+        Git("config", "core.splitIndex", "true");
+        var hook = Path.Combine(Repo, ".git", "hooks", "post-index-change");
+        Directory.CreateDirectory(Path.GetDirectoryName(hook)!);
+        File.WriteAllText(hook, "#!/bin/sh\necho ran >> \"$(git rev-parse --git-common-dir)/hook-ran\"\n");
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var before = Snapshot();
+
+        var asked = await Preview("main", replayAs);
+        var question = Assert.Single(asked.Rows[0].Questions);
+        var (preview, result) = await Answered("main", replayAs, Plan("a b", "") with { Answers = [Answer(question, take, written)] });
+
+        Assert.Equal(before, Snapshot());
+        Assert.True(question.CanAnswer);
+        Assert.Equal((Git("rev-parse", "main~1:shared.txt"), Git("rev-parse", "main:shared.txt"), Git("rev-parse", "feature~1:shared.txt")),
+            (question.Base, question.BelowHash, question.CommitHash));
+        // The view tells its marks by this form (history-answers.ts).
+        Assert.Matches("(?m)^<<<<<<< [0-9a-f]{40}(:.*)?$", question.Merged);
+        Assert.Matches("(?m)^>>>>>>> [0-9a-f]{40}(:.*)?$", question.Merged);
+        // Written over the whole file, so b no longer finds its line. The first commit is what is compared then.
+        var whole = take != HistoryAnswer.Written;
+        Assert.Equal([HistoryRowOutcome.Replayed, whole ? HistoryRowOutcome.Replayed : HistoryRowOutcome.Conflict], preview.Rows.Select(r => r.Outcome));
+        Assert.Equal([Answer(question, take)], preview.Rows[0].Answered);
+        Assert.Equal(whole, result is not null);
+
+        Assert.NotEqual(0, Run("rebase", "-q", "main").Code);
+        File.WriteAllText(Path.Combine(Repo, "shared.txt"),
+            take switch { HistoryAnswer.Below => Lines(20, (3, "main")), HistoryAnswer.Commit => Lines(20, (3, "a")), _ => written },
+            new System.Text.UTF8Encoding(false));
+        Git("add", "shared.txt");
+        Assert.Equal(whole ? 0 : 1, Run("-c", "core.editor=true", "rebase", "--continue").Code);
+        if (whole)
+            Assert.Equal(Git("log", "--reverse", "--format=%T", "main..feature"), string.Join('\n', result!.Commits.Select(c => c.Tree)));
+        else
+            Assert.Equal(Git("rev-parse", "HEAD:shared.txt"), Assert.Single(preview.Rows[1].Questions).BelowHash);
+    }
+
+    [SkippableTheory]
+    [InlineData(HistoryAnswer.Below)]
+    [InlineData(HistoryAnswer.Commit)]
+    public async Task AFileDeletedOnOneSide_IsKeptOrNot(string take)
+    {
+        StartFeature();
+        Commit("a", ("shared.txt", Lines(20, (3, "a"))), ("a.txt", "a\n"));
+        OnMain("Upstream", ("main.txt", "main\n"));
+        Git("checkout", "-q", "main");
+        Git("rm", "-q", "shared.txt");
+        Git("commit", "-q", "-m", "Gone");
+        Git("checkout", "-q", "feature");
+
+        var question = Assert.Single((await Preview()).Rows[0].Questions);
+        var (_, result) = await Answered("main", null, Plan("a", "") with { Answers = [Answer(question, take)] });
+
+        Assert.True(question is { CanAnswer: true, Merged: null, BelowHash: null });
+        Run("rebase", "-q", "main");
+        Git(take == HistoryAnswer.Below ? "rm" : "add", "shared.txt");
+        Git("-c", "core.editor=true", "rebase", "--continue");
+        Assert.Equal(Git("rev-parse", "feature^{tree}"), Assert.Single(result!.Commits).Tree);
+    }
+
+    [SkippableFact]
+    public async Task WhatIsNotText_CanOnlyBeTakenWhole()
+    {
+        StartFeature();
+        Commit("base", ("b.bin", "0\0"));
+        Commit("a", ("b.bin", "1\0"));
+        Commit("b", ("b.bin", "2\0"));
+        var plan = Plan("base b", "a");
+
+        var question = Assert.Single((await Preview("feature~3", plan: plan)).Rows[2].Questions);
+
+        Assert.True(question is { CanAnswer: true, Merged: null });
+        var (_, result) = await Answered("feature~3", null, plan with { Answers = [Answer(question, HistoryAnswer.Commit)] });
+        Assert.Equal(Git("rev-parse", "feature^{tree}"), result!.Commits[^1].Tree);
+    }
+
+    /// <summary>Each of the three paths has one side, so choosing one of them would answer half a question.</summary>
+    [SkippableFact]
+    public async Task AFileRenamedTwoWays_CannotBeAnsweredHere()
+    {
+        StartFeature();
+        Git("mv", "shared.txt", "mine.txt");
+        Git("commit", "-q", "-m", "a");
+        OnMain("Upstream", ("main.txt", "main\n"));
+        Git("checkout", "-q", "main");
+        Git("mv", "shared.txt", "theirs.txt");
+        Git("commit", "-q", "-m", "Renamed");
+        Git("checkout", "-q", "feature");
+
+        var asked = await Preview();
+        var (preview, result) = await Answered("main", null,
+            Plan("a", "") with { Answers = [.. asked.Rows[0].Questions.Select(q => Answer(q, HistoryAnswer.Commit))] });
+
+        Assert.All(asked.Rows[0].Questions, q => Assert.False(q.CanAnswer));
+        Assert.Equal(HistoryRowOutcome.Conflict, preview.Rows[0].Outcome);
+        Assert.Null(result);
+    }
+
+    /// <summary>Git keeps the file beside the folder under a name it makes up. Nobody chose that name.</summary>
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFileWhereTheOtherSideHasAFolder_CannotBeAnsweredHere(bool folderOnMain)
+    {
+        StartFeature();
+        void Folder()
+        {
+            Git("rm", "-q", "shared.txt");
+            Directory.CreateDirectory(Path.Combine(Repo, "shared.txt"));
+            File.WriteAllText(Path.Combine(Repo, "shared.txt", "x"), "x\n");
+            Git("add", "-A");
+            Git("commit", "-q", "-m", "Folder");
+        }
+        if (folderOnMain) Commit("a", ("shared.txt", Lines(20, (3, "a")))); else Folder();
+        Git("checkout", "-q", "main");
+        if (folderOnMain) Folder(); else Commit("Upstream", ("shared.txt", Lines(20, (3, "main"))));
+        Git("checkout", "-q", "feature");
+
+        await NothingToAnswer();
+    }
+
+    /// <summary>What git offers as a side is then a merge of its own, with marks in it.</summary>
+    [SkippableFact]
+    public async Task TwoFilesRenamedToOneName_CannotBeAnsweredHere()
+    {
+        StartFeature();
+        Git("checkout", "-q", "main");
+        Commit("Two", ("one.txt", Lines(20)), ("two.txt", Lines(20).Replace("line", "row")));
+        Git("checkout", "-q", "feature");
+        Git("reset", "-q", "--hard", "main");
+        Git("mv", "one.txt", "both.txt");
+        Commit("a", ("both.txt", Lines(20, (3, "a"))), ("two.txt", Lines(20, (5, "a")).Replace("line", "row")));
+        Git("checkout", "-q", "main");
+        Git("mv", "two.txt", "both.txt");
+        Commit("Upstream", ("both.txt", Lines(20, (5, "main")).Replace("line", "row")), ("one.txt", Lines(20, (3, "main"))));
+        Git("checkout", "-q", "feature");
+
+        await NothingToAnswer();
+    }
+
+    [SkippableFact]
+    public async Task ANameThatIsNotUtf8_CannotBeAnsweredHere()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "only there a name can be any bytes");
+        StartFeature();
+        // The name cannot be written from .NET, so git's own quoting puts it in.
+        void Odd(string text)
+        {
+            var blob = Path.Combine(Repo, "text.tmp");
+            File.WriteAllText(blob, text);
+            var hash = Git("hash-object", "-w", "text.tmp");
+            File.Delete(blob);
+            var list = Path.Combine(Repo, "list.tmp");
+            File.WriteAllBytes(list, [.. System.Text.Encoding.ASCII.GetBytes($"100644 {hash}\tcaf"), 0xE9, (byte)'\n']);
+            RunShell("git update-index --index-info < list.tmp && rm list.tmp");
+            Git("commit", "-q", "-m", text);
+        }
+        Odd("base\n");
+        Git("branch", "-f", "side");
+        Odd("a\n");
+        Git("checkout", "-q", "-f", "side");
+        Odd("main\n");
+        Git("branch", "-f", "main");
+        Git("checkout", "-q", "-f", "feature");
+
+        try { await NothingToAnswer(); }
+        // .NET cannot name the file, and so not delete the folder either.
+        finally { RunShell("rm -f ./caf*"); }
+    }
+
+    private async Task NothingToAnswer()
+    {
+        var asked = (await Preview()).Rows[^1];
+        Assert.NotEmpty(asked.Questions);
+        Assert.Contains(asked.Questions, q => !q.CanAnswer);
+        foreach (var take in new[] { HistoryAnswer.Below, HistoryAnswer.Commit })
+        {
+            var plan = new HistoryPlan([.. (await Preview()).Steps], [], null, [.. asked.Questions.Select(q => Answer(q, take))]);
+            var (preview, result) = await Answered("main", null, plan);
+            Assert.Equal(HistoryRowOutcome.Conflict, preview.Rows[^1].Outcome);
+            Assert.Null(result);
+        }
+    }
+
+    /// <summary>Read as text, a UTF-16 file would come back as another file, and a byte order mark would be lost.</summary>
+    [SkippableFact]
+    public async Task AByteOrderMark_IsKept_AndUtf16IsNotTakenForText()
+    {
+        StartFeature();
+        var utf8 = new System.Text.UTF8Encoding(true);
+        void Both(string word, string subject)
+        {
+            File.WriteAllText(Path.Combine(Repo, "mark.txt"), Lines(9, (3, word)), utf8);
+            // Three bytes more than in UTF-8, as with a byte order mark there, so counting would not tell.
+            File.WriteAllText(Path.Combine(Repo, "wide.txt"), "a" + word, System.Text.Encoding.Unicode);
+            Git("add", "-A");
+            Git("commit", "-q", "-m", subject);
+        }
+        Both("é", "a");
+        Git("checkout", "-q", "main");
+        Both("ü", "Upstream");
+        Git("checkout", "-q", "feature");
+
+        var questions = (await Preview()).Rows[0].Questions;
+
+        Assert.StartsWith("\uFEFF", questions.Single(q => q.Path == "mark.txt").Merged, StringComparison.Ordinal);
+        Assert.Null(questions.Single(q => q.Path == "wide.txt").Merged);
+    }
+
+    /// <summary>An answer belongs to three exact texts. With another base the question is a new one.</summary>
+    [SkippableFact]
+    public async Task AnAnswerToOtherTexts_IsNotUsed()
+    {
+        StartFeature();
+        Commit("a", ("shared.txt", Lines(20, (3, "a"))));
+        OnMain("Upstream", ("shared.txt", Lines(20, (3, "main"))));
+        var question = Assert.Single((await Preview()).Rows[0].Questions);
+        var plan = Plan("a", "") with { Answers = [Answer(question, HistoryAnswer.Commit)] };
+        Assert.NotNull((await Answered("main", null, plan)).Result);
+
+        OnMain("More", ("shared.txt", Lines(20, (3, "main"), (18, "more"))));
+        var (preview, result) = await Answered("main", null, plan);
+
+        Assert.Equal(HistoryRowOutcome.Conflict, preview.Rows[0].Outcome);
+        Assert.Empty(preview.Rows[0].Answered);
+        Assert.Null(result);
+    }
+
+    [SkippableFact]
+    public async Task ANameThatLooksLikeAPattern_IsANameOnly()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "no file there can have a colon in its name");
+        StartFeature();
+        Commit("a", ("s.txt", "a\n"), (":(x)y", "a\n"));
+        OnMain("Upstream", ("s.txt", "main\n"), (":(x)y", "main\n"));
+
+        var questions = (await Preview()).Rows[0].Questions;
+
+        Assert.Equal([":(x)y", "s.txt"], questions.Select(q => q.Path));
+        Assert.All(questions, q => Assert.True(q.CanAnswer));
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAnswerThatLeavesNothingOfTheCommit_IsStillNamed(bool edited)
+    {
+        StartFeature();
+        Commit("a", ("shared.txt", Lines(20, (3, "a"))));
+        Commit("b", ("b.txt", "b\n"));
+        OnMain("Upstream", ("shared.txt", Lines(20, (3, "main"))));
+        var question = Assert.Single((await Preview("main")).Rows[0].Questions);
+        var plan = edited ? Plan("b a", "") : Plan("a b", "");
+
+        var (preview, result) = await Answered("main", null, plan with { Answers = [Answer(question, HistoryAnswer.Below)] });
+
+        Assert.NotNull(result);
+        var row = preview.Rows.Single(r => r.Subject == "a");
+        Assert.Contains(row.Outcome, new[] { HistoryRowOutcome.Empty, HistoryRowOutcome.AlreadyThere });
+        Assert.Equal([Answer(question, HistoryAnswer.Below)], row.Answered);
+    }
+
+    [SkippableFact]
+    public async Task WithOneFileOfTwoAnswered_TheOtherIsStillAsked()
+    {
+        StartFeature();
+        Commit("a", ("shared.txt", Lines(20, (3, "a"))), ("two.txt", "a\n"));
+        OnMain("Upstream", ("shared.txt", Lines(20, (3, "main"))), ("two.txt", "main\n"));
+        var questions = (await Preview()).Rows[0].Questions;
+
+        var (preview, result) = await Answered("main", null, Plan("a", "") with { Answers = [Answer(questions[0], HistoryAnswer.Commit)] });
+
+        Assert.Equal(["shared.txt", "two.txt"], questions.Select(q => q.Path));
+        Assert.Equal(["shared.txt"], preview.Rows[0].Answered.Select(a => a.Path));
+        Assert.Equal(["two.txt"], preview.Rows[0].ConflictFiles);
+        Assert.Null(result);
+    }
+
+    /// <summary>
+    /// "The same, whatever the answer" has to hold for an answer after which git merges on without a question too:
+    /// here one that leaves a's line as it was before both.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(HistoryAnswer.Below)]
+    [InlineData(HistoryAnswer.Commit)]
+    [InlineData(HistoryAnswer.Written)]
+    public async Task AnAnswerInTheMiddle_NeverChangesHowTheBranchEnds(string take)
+    {
+        SameLine();
+        var plan = Plan("b a c d", "");
+        var asked = await Preview("feature~4", plan: plan);
+
+        var (preview, result) = await Answered("feature~4", null,
+            plan with { Answers = [Answer(Assert.Single(asked.Rows[1].Questions), take, Lines(20, (9, "other")))] });
+
+        Assert.Empty(asked.Files!);
+        Assert.Empty(preview.Files!);
+        // With all of b taken the files are already those after b, so a has nothing left to change.
+        Assert.Equal(take == HistoryAnswer.Commit ? HistoryRowOutcome.Empty : HistoryRowOutcome.Known, preview.Rows[0].Outcome);
+        Assert.All(preview.Rows.Skip(1), r => Assert.Equal(HistoryRowOutcome.Replayed, r.Outcome));
+        Assert.Equal(Git("rev-parse", "feature^{tree}"), result!.Commits[^1].Tree);
+    }
+
+    private static HistoryAnswer Answer(HistoryQuestion q, string take, string? text = null) =>
+        new(q.Path, q.Base, q.BelowHash, q.CommitHash, take, take == HistoryAnswer.Written ? text : null);
+
+    /// <summary>The preview, and the commits Apply would make of it: null while something is open.</summary>
+    private async Task<(HistoryPreview Preview, HistoryResult? Result)> Answered(string onto, string? replayAs, HistoryPlan plan)
+    {
+        HistoryResult? result = null;
+        var git = replayAs is null ? null : Version.Parse(replayAs);
+        var preview = await new GitHistoryPreviewService { AnswerAs = git > InstalledGit.Version ? InstalledGit.Version : git }.PreviewAsync(
+            Repo, onto, _ => new HistoryDraft(7, 1, [new HistoryVersion("edit", plan)]),
+            (_, made) => { result = made; return Task.CompletedTask; }, CancellationToken.None);
+        return (preview, result);
+    }
+
+    /// <summary>With a commit gone or another base, the branch never had these files, so nothing is known.</summary>
+    [SkippableTheory]
+    [InlineData("feature~4", "c b d", "a")]
+    [InlineData("main", "b a c d", "")]
+    public async Task WithoutTheSameCommitsOnTheSameBase_WhatFollowsStaysOpen(string onto, string steps, string dropped)
+    {
+        SameLine();
+        OnMain("Upstream", ("main.txt", "main\n"));
+
+        var preview = await Preview(onto, plan: Plan(steps, dropped));
+
+        Assert.DoesNotContain(preview.Rows, r => r.Outcome == HistoryRowOutcome.Known);
+        Assert.Contains(preview.Rows, r => r.Outcome == HistoryRowOutcome.Conflict);
+        Assert.Equal(HistoryRowOutcome.Unknown, preview.Rows[3].Outcome);
+        Assert.Null(preview.Files);
+    }
+
     [SkippableFact]
     public async Task FoldingAChangeIntoItsRevert_LeavesNothing_AndSaysSo()
     {
@@ -415,7 +855,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         foreach (var (path, text) in files)
         {
             Write(path, text);
-            Git("add", "--", path);
+            Git("--literal-pathspecs", "add", "--", path);
         }
         Git("commit", "-q", "-m", subject);
     }
@@ -437,6 +877,13 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         var (code, output) = Run(args);
         Assert.True(code == 0, $"git {string.Join(' ', args)}: {output}");
         return output.Trim();
+    }
+
+    private void RunShell(string command)
+    {
+        using var shell = System.Diagnostics.Process.Start(new ProcessStartInfo("/bin/sh", ["-c", command]) { WorkingDirectory = Repo })!;
+        Assert.True(shell.WaitForExit(TestTimeouts.Hang));
+        Assert.Equal(0, shell.ExitCode);
     }
 
     private (int Code, string Output) Run(params string[] args)

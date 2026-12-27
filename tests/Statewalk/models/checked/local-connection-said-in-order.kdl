@@ -1,0 +1,91 @@
+// What the window is told about its local session server (LocalSessionBridgeManager `_toSay`), when the server is lost at the
+// moment a reconnect is about to say "connected".
+//
+// The reconnect and the loss run on two threads. The reconnect took the right to say "connected" and said it a moment later;
+// the loss said "reconnecting" and, the fifth time, "left stopped" at once. In between, the old "connected" came last: the
+// window showed a connection to a server that was gone, and nothing was going to correct it.
+//
+// So what is told goes into one queue, in the same step as the change it tells of, and one thread at a time empties it.
+//
+// Safety: once the stop is told, it stays the last word (`left-stopped-is-the-last-word`).
+//
+// Checked only: LocalSessionBridgeManagerReconnectTests loses the server from inside the announcement of "connected".
+model "local-connection-said-in-order"
+
+actor "reconnect" role="reconnect"
+actor "server" role="server"
+
+machine "Server" {
+    state "There" initial=#true terminal=#true observe="the reconnect has published a bridge to it"
+    state "LeftStopped" terminal=#true observe="lost too often; no other is started"
+    instance "server"
+
+    action "stops" environment=#true description="the loss is queued in the step that takes the bridge away" {
+        move from="There" to="LeftStopped"
+        roles "server"
+        effect instance="stop" from="Unsaid" to="Queued"
+    }
+}
+
+machine "Connected" {
+    state "Unsaid" initial=#true terminal=#true observe="nobody has taken the announcement" description="Resting only when the server was lost first: there is nothing to announce."
+    state "Queued" observe="the announcement is taken, and not told yet"
+    state "Said" terminal=#true
+    instance "connected"
+
+    action "take" description="only for the bridge that is still the published one" {
+        move from="Unsaid" to="Queued"
+        roles "reconnect"
+        requires "server is There" bound=#true
+    }
+}
+
+machine "Stop" {
+    state "Unsaid" initial=#true terminal=#true observe="there is no loss to tell"
+    state "Queued" observe="the loss is known, and not told yet"
+    state "Said" terminal=#true
+    instance "stop"
+}
+
+machine "Window" {
+    state "Reconnecting" initial=#true observe="the window says it is reconnecting"
+    state "Connected" terminal=#true observe="the window says it is connected"
+    state "Stopped" terminal=#true observe="the window says that the server is left stopped, and offers to start it"
+    instance "window"
+
+    action "hearsConnected" {
+        move from="Reconnecting" to="Connected"
+        roles "reconnect"
+        requires "connected is Queued" bound=#true
+        effect instance="connected" from="Queued" to="Said"
+    }
+    action "hearsStopped" description="in its turn: whatever was queued before it has been told" {
+        move from="Reconnecting" to="Stopped"
+        move from="Connected" to="Stopped"
+        roles "server"
+        requires "stop is Queued" bound=#true
+        requires "connected in (Unsaid, Said)" bound=#true
+        effect instance="stop" from="Queued" to="Said"
+    }
+}
+
+invariant "left-stopped-is-the-last-word" "stop is Said => window is Stopped"
+
+variant "unprotected" expect="left-stopped-is-the-last-word" description="each thread tells its own part at once" {
+    remove "Window.hearsStopped"
+    add "Window" {
+        action "hearsStoppedAtOnce" {
+            move from="Reconnecting" to="Stopped"
+            move from="Connected" to="Stopped"
+            roles "server"
+            requires "stop is Queued" bound=#true
+            effect instance="stop" from="Queued" to="Said"
+        }
+        action "hearsConnectedLate" description="the announcement that was taken before the loss" {
+            move from="Stopped" to="Connected"
+            roles "reconnect"
+            requires "connected is Queued" bound=#true
+            effect instance="connected" from="Queued" to="Said"
+        }
+    }
+}

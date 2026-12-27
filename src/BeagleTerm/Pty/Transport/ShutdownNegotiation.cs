@@ -230,10 +230,12 @@ internal static class ShutdownNegotiation
     /// </summary>
     /// <param name="ownPlan">The plan this window started there, if it did.</param>
     /// <param name="onlyAWindowsReplace">Leave a stop alone, and what this window or, when it started none, any window did not announce.</param>
-    internal static async Task KeepServerAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send, string? ownPlan, bool onlyAWindowsReplace, CancellationToken ct)
+    /// <param name="shownPlan">The plan the user was shown: another one that has taken its place stays. Null: whichever waits.</param>
+    internal static async Task KeepServerAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send, string? ownPlan, bool onlyAWindowsReplace, CancellationToken ct,
+        string? shownPlan = null)
     {
         const string reason = "kept the older server";
-        string? id = null;
+        var id = shownPlan;
         if (onlyAWindowsReplace)
         {
             var status = await send("server.shutdownStatus", null, ct).ConfigureAwait(false);

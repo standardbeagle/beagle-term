@@ -46,6 +46,9 @@ public sealed partial class SessionServer
     /// <summary>Tells the user when new terminals would not survive this server. Program only: the route to the PTY host is the process's.</summary>
     internal void SayWhenTerminalsWontSurvive() => PtyHostRouting.ReportTo(_hostNotices.TerminalHost, _hostNotices.TerminalHostNotLooked);
 
+    /// <summary>Tells the user which choices the server before this one could not save. Once this one serves: until then that one may carry on, and save them.</summary>
+    internal void SayWhichChoicesMayBeLost() => _hostNotices.ChoicesMayBeLost();
+
     /// <summary>
     /// It looks for a crashed predecessor's terminals at start. Not for a live upgrade's successor: what it finds unheld
     /// is what its donor is handing it at that moment.
@@ -228,7 +231,12 @@ public sealed partial class SessionServer
         {
             Process = p with
             {
-                Activity = p.Activity is { } activity ? activity with { LastOutputAt = null } : null,
+                Activity = p.Activity is { } activity ? activity with
+                {
+                    LastOutputAt = null,
+                    Arrow = activity.Arrow is { } arrow ? arrow with { OutputAt = null } : null,
+                    Answer = activity.Answer is { } answer ? answer with { OutputAt = null } : null,
+                } : null,
                 Turn = p.Turn is { } turn ? turn with { LastNeedsInputAt = null } : null,
                 PipeState = p.PipeState is { } pipe ? pipe with { LastOutputAt = null } : null,
             },
@@ -288,7 +296,7 @@ public sealed partial class SessionServer
             foreach (var r in taken) _adoptedAttempts[r.Note.Process!.Id] = r.Note.Attempts;
             using var package = PackageOf(taken);
             AdoptHandover(package);
-            StartHeldResumes();
+            GoOnWithWhatWasTakenOver();
             ServerLog.Log($"crash-recovery: session server {Short(package.Manifest.DonorInstanceId)} ended without a word; took over {taken.Count} terminal(s) it had running");
         }
         catch (Exception ex) { ServerLog.Log($"crash-recovery: failed: {ex.GetType().Name}: {ex.Message}"); }
@@ -645,7 +653,7 @@ public sealed partial class SessionServer
                 var lineage = PredecessorInstanceIds;
                 using var package = PackageOf(taken);
                 AdoptHandover(package);
-                StartHeldResumes();
+                GoOnWithWhatWasTakenOver();
                 PredecessorInstanceIds = [.. lineage.Concat(PredecessorInstanceIds).Distinct(StringComparer.Ordinal)];
             }
             await _handoverRebuild.ConfigureAwait(false);

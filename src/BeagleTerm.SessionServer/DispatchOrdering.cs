@@ -227,6 +227,9 @@ internal static class DispatchOrdering
         // (the supervisor's own gate orders them across clients).
         Add(Unordered, "addon.list", "addon.hooked", "addon.offers");
         Add((_, _) => "addon", "addon.add", "addon.switch", "addon.remove", "addon.enable", "addon.disable", "addon.restart");
+        // Services: the same, over services.kdl.
+        Add(Unordered, "service.list");
+        Add((_, _) => "service", "service.add", "service.remove", "service.start", "service.stop", "service.restart", "service.attach");
         // A pending shutdown is one state: starting, joining, answering and ending it keep the order they were sent in. The answer
         // (GoOn) tries to save once more before it goes on, so what the same client sends after it waits for that.
         Add((_, _) => "server:shutdown", Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.GoOn, Shutdown.ShutdownRpcHandler.Cancel,
@@ -238,7 +241,7 @@ internal static class DispatchOrdering
         Add(Stop, "sm.stop");
         Add(Cancel, "sm.cancel");
         Add(Manager,
-            "sm.attach", "sm.reconnect", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.getHistory", "sm.clearOutput", "sm.markCleared", "sm.markExecutionsCleared",
+            "sm.attach", "sm.reconnect", "sm.cancelReconnect", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.getHistory", "sm.clearOutput", "sm.markCleared", "sm.markExecutionsCleared",
             "sm.listProcesses", "sm.get-env", "sm.disconnect", "sm.getCompletions", "sm.getChildren", "sm.commandHelp", "sm.historySearch", SmRpcHandler.LaunchCheckMethod,
             "sm.jobs.list", "sm.jobs.output", "sm.jobs.stop", "sm.jobs.seen", "sm.jobs.remove", "sm.variable.get",
             "sm.widget.get", "sm.status", "sm.modules.list", "sm.modules.installed",
@@ -495,7 +498,7 @@ internal static class DispatchOrdering
         Add(Unordered, WebDeviceRpcHandler.HostRegister, WebDeviceRpcHandler.HostList, WebDeviceRpcHandler.HostCall,
             WebDeviceRpcHandler.HostReply);
 
-        // Git: writes per worktree, reads unordered (they own no state; the recovery a status can start has its own lock).
+        // Git: writes per worktree, reads unordered (they own no state).
         Add(GitWrite,
             G.Stage, G.Unstage, G.StageHunk, G.Commit,
             G.StashPush, G.StashPop, G.StashDrop, G.StashApply,
@@ -513,7 +516,7 @@ internal static class DispatchOrdering
             G.CommitDetail, G.BisectStatus, G.Branches, G.Log, G.MergeState, G.RebaseState,
             G.ConflictFile, G.DiffSinceBase, G.ChangesSinceBase, G.WorktreeList, G.WorktreeStatus, G.Dag,
             // A draft edit names the version it was made on, which decides the order.
-            G.HistoryPreview, G.HistoryEdit, G.HistoryGoTo, G.HistoryRestorePoints, G.HistorySeen);
+            G.HistoryPreview, G.HistoryTry, G.HistoryPropose, G.HistorySettle, G.HistoryEdit, G.HistoryGoTo, G.HistoryRestorePoints);
 
         // Stateless capability reads.
         Add(Unordered,

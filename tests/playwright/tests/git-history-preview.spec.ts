@@ -1,6 +1,6 @@
 // e2e: linux
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, runCommand } from '../fixtures';
@@ -49,7 +49,7 @@ test('Preview rebase shows the result beside the branch as it is, can be edited,
     /Sort the list.*Conflict in list\.txt/s,
     /Add a filter.*no conflict/s,
   ]);
-  await expect(view).toContainText('A commit has a conflict, so this cannot be applied.');
+  await expect(view).toContainText('A commit has a conflict. Choose the commit to answer it, then this can be applied.');
   const shot = test.info().outputPath('rebase-preview.png');
   await view.screenshot({ path: shot });
   await test.info().attach('rebase-preview', { path: shot, contentType: 'image/png' });
@@ -139,7 +139,7 @@ test('Apply moves the branch to the result, leaves uncommitted work alone, and g
   commit('list.txt', 'one\n', 'Start');
   git('checkout', '-qb', 'feature');
   commit('filter.txt', 'filter\n', 'Add a filter');
-  commit('help.txt', 'help\n', 'Fix the filter');
+  commit('help.txt', 'help\n', 'fixup! Add a filter');
   writeFileSync(join(repo, 'filter.txt'), 'not committed\n');
   writeFileSync(join(repo, 'staged.txt'), 'staged\n');
   git('add', 'staged.txt');
@@ -157,8 +157,16 @@ test('Apply moves the branch to the result, leaves uncommitted work alone, and g
   await expect(view.getByRole('button', { name: /^Apply/ })).toBeDisabled();
   await expect(view).toContainText('Nothing to apply');
 
-  await after.getByRole('button', { name: /Fix the filter/ }).click();
-  await page.keyboard.press('f');
+  // Its title asks for the fold, so the view offers it: A goes there and Enter takes it.
+  await after.getByRole('button', { name: /fixup! Add a filter/ }).click();
+  const suggested = view.getByRole('region', { name: 'Suggested clean-up' });
+  const suggestedShot = test.info().outputPath('rebase-suggested.png');
+  await view.screenshot({ path: suggestedShot });
+  await test.info().attach('rebase-suggested', { path: suggestedShot, contentType: 'image/png' });
+  await page.keyboard.press('a');
+  await expect(suggested.getByRole('button', { name: /Put in the draft/ })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(suggested).toHaveCount(0);
   const apply = view.getByRole('button', { name: 'Apply: 2 commits become 1' });
   await expect(apply).toBeEnabled();
   expect(git('rev-parse', 'feature')).toBe(old);
@@ -174,7 +182,7 @@ test('Apply moves the branch to the result, leaves uncommitted work alone, and g
 
   await view.getByRole('button', { name: 'Go back to the earlier commits' }).click();
   await expect(view).toContainText('feature is back on its earlier commits.');
-  await expect(after.getByRole('button')).toHaveText([/Fix the filter/, /Add a filter/]);
+  await expect(after.getByRole('button')).toHaveText([/fixup! Add a filter/, /Add a filter/]);
   expect(git('rev-parse', 'feature')).toBe(old);
   expect(files()).toBe(before);
 
@@ -202,4 +210,113 @@ test('Apply moves the branch to the result, leaves uncommitted work alone, and g
   expect(points()).toHaveLength(2);
   expect(files()).toBe(before);
   expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe('not committed\n');
+});
+
+test('Apply lets git change files, stops at a file of yours, and goes back', async ({ localPage: page, tempDir }) => {
+  const repo = tempDir.path;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const commit = (file: string, message: string) => {
+    writeFileSync(join(repo, file), `${message}\n`);
+    git('add', file);
+    git('commit', '-qm', message);
+  };
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  commit('list.txt', 'Start');
+  git('checkout', '-qb', 'feature');
+  commit('filter.txt', 'Add a filter');
+  git('checkout', '-q', 'main');
+  commit('help.txt', 'Add help');
+  git('checkout', '-q', 'feature');
+  const old = git('rev-parse', 'feature');
+  writeFileSync(join(repo, 'help.txt'), 'mine\n');
+  writeFileSync(join(repo, 'filter.txt'), 'not committed\n');
+
+  await runCommand(page, `cd '${repo}'`);
+  await runCommand(page, 'Get-GitStatus');
+  const status = page.getByTestId('widget-panel-view').filter({ hasText: 'Branches' });
+  await status.getByRole('button', { name: /Branches/ }).first().click();
+  await status.getByRole('button', { name: 'Preview rebase' }).press('Enter');
+  const view = page.getByRole('region', { name: 'Rebase preview' });
+  const apply = view.getByRole('button', { name: 'Apply: 1 commit' });
+  await expect(view).toContainText('git changes 1 file on disk');
+  await apply.click();
+  await expect(view.getByRole('alert')).toContainText('help.txt');
+  const shot = test.info().outputPath('rebase-in-the-way.png');
+  await view.screenshot({ path: shot });
+  await test.info().attach('rebase-in-the-way', { path: shot, contentType: 'image/png' });
+  expect(git('rev-parse', 'feature')).toBe(old);
+  expect(readFileSync(join(repo, 'help.txt'), 'utf8')).toBe('mine\n');
+  expect(git('for-each-ref', 'refs/beagle')).toBe('');
+
+  rmSync(join(repo, 'help.txt'));
+  await apply.click();
+  await expect(view).toContainText('Applied to feature: 1 commit.');
+  expect(readFileSync(join(repo, 'help.txt'), 'utf8')).toBe('Add help\n');
+  expect(git('status', '--porcelain')).toBe('M filter.txt');
+
+  await view.getByRole('button', { name: 'Go back to the earlier commits' }).click();
+  await expect(view).toContainText('feature is back on its earlier commits.');
+  expect(existsSync(join(repo, 'help.txt'))).toBe(false);
+  expect(git('rev-parse', 'feature')).toBe(old);
+  expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe('not committed\n');
+});
+
+test('A conflict is answered in the preview, and Apply uses the answer', async ({ localPage: page, tempDir }) => {
+  const repo = tempDir.path;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+  const commit = (text: string, message: string) => {
+    writeFileSync(join(repo, 'list.txt'), text);
+    git('add', 'list.txt');
+    git('commit', '-qm', message);
+  };
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  commit('one\ntwo\nthree\n', 'Start');
+  git('checkout', '-qb', 'feature');
+  commit('one\ntwo, sorted\nthree\n', 'Sort the list');
+  git('checkout', '-q', 'main');
+  commit('one\ntwo, paged\nthree\n', 'Page the list');
+  git('checkout', '-q', 'feature');
+
+  await runCommand(page, `cd '${repo}'`);
+  await runCommand(page, 'Get-GitStatus');
+  const status = page.getByTestId('widget-panel-view').filter({ hasText: 'Branches' });
+  await status.getByRole('button', { name: /Branches/ }).first().click();
+  await status.getByRole('button', { name: 'Preview rebase' }).press('Enter');
+
+  const view = page.getByRole('region', { name: 'Rebase preview' });
+  const after = view.getByRole('region', { name: 'After the rebase' });
+  await after.getByRole('button', { name: /Sort the list.*Conflict in list\.txt/s }).click();
+  const question = view.getByRole('region', { name: 'Conflict in list.txt' });
+  await expect(question.getByRole('button', { name: 'Save answer' })).toBeDisabled();
+  const shot = test.info().outputPath('rebase-question.png');
+  await view.screenshot({ path: shot });
+  await test.info().attach('rebase-question', { path: shot, contentType: 'image/png' });
+
+  await question.getByRole('button', { name: 'Use this' }).last().click();
+  const box = question.getByRole('textbox');
+  await expect(box).toHaveValue('one\ntwo, sorted\nthree\n');
+  await box.fill('one\ntwo, sorted and paged\nthree\n');
+  await question.getByRole('checkbox', { name: /Remember my answer/ }).check();
+  await question.getByRole('button', { name: 'Save answer' }).click();
+  await expect(view.locator('[data-cell=conflicts]')).toContainText('None');
+  await expect(after.getByRole('button', { name: /Sort the list.*with your answer/s })).toBeVisible();
+  expect(readFileSync(join(repo, 'list.txt'), 'utf8')).toBe('one\ntwo, sorted\nthree\n');
+
+  await view.getByRole('button', { name: /^Apply/ }).click();
+  await expect.poll(() => git('log', '--format=%s', 'feature')).toBe('Sort the list\nPage the list\nStart\n');
+  expect(readFileSync(join(repo, 'list.txt'), 'utf8')).toBe('one\ntwo, sorted and paged\nthree\n');
+  expect(git('status', '--porcelain')).toBe('');
+
+  // The same conflict again: the answer is there, and can still be changed.
+  await view.getByRole('button', { name: /^Go back/ }).first().click();
+  await expect.poll(() => git('log', '--format=%s', 'feature')).toBe('Sort the list\nStart\n');
+  // It is still selected, as before Apply.
+  await expect(after.getByRole('button', { name: /Sort the list.*answered as before/s })).toBeVisible();
+  await expect(view.locator('[data-cell=remembered]')).toContainText('1');
+  await view.getByRole('button', { name: 'Change', exact: true }).click();
+  await expect(question.getByRole('checkbox', { name: /Remember my answer/ })).toBeChecked();
 });

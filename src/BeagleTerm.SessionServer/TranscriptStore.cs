@@ -37,6 +37,8 @@ internal sealed record TranscriptHeader
     public string? Model { get; init; }
     /// <summary>A chat queue's: why it was paused, or <see cref="ChatQueueStore.Running"/>. Null from a server that did not write it.</summary>
     public string? QueueState { get; init; }
+    /// <summary>A chat queue's: the ids the chat had before, whose files were still there when this one was written. Null when there were none.</summary>
+    public IReadOnlyList<string>? FormerKeys { get; init; }
     public DateTime Created { get; init; } = DateTime.UtcNow;
 }
 
@@ -474,6 +476,21 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// </summary>
     public Task<RecoveredTranscript?> LoadAsync(string kind, string key, CancellationToken ct = default)
         => LoadAsync(kind, key, includeArchive: false, ct);
+
+    /// <summary>The same by path, for a file whose key is not known because it could not be read (<see cref="FilesOf"/>).</summary>
+    internal async Task<RecoveredTranscript?> LoadFileAsync(string path)
+    {
+        var tcs = new TaskCompletionSource<RecoveredTranscript?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Enqueue(new ReadOp(path, tcs));
+        return await tcs.Task.ConfigureAwait(false);
+    }
+
+    /// <summary>The live files of a kind. Throws when the folder is there and cannot be listed.</summary>
+    internal string[] FilesOf(string kind)
+    {
+        try { return Directory.GetFiles(Path.Combine(_root, SafeKind(kind)), "*.jsonl"); }
+        catch (DirectoryNotFoundException) { return []; }
+    }
 
     /// <summary>
     /// <see cref="LoadAsync(string,string,CancellationToken)"/>, with <paramref name="includeArchive"/>

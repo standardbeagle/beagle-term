@@ -86,6 +86,18 @@ describe('GitRefsPanel restore points', () => {
     return { ...props, call, button, press, alert: () => host!.querySelector('[role=alert]')?.textContent ?? '' };
   }
 
+  it('says that no commit leaves when the restore point is ahead', async () => {
+    const p = await open({ ...list, points: [{ ...point, leaving: 0 }] }, { 'git:historyGoBack': { refusal: 'branch-moved' } });
+    expect(await p.press('Go back')).toContain('No commit leaves feature. A new restore point keeps where it is now.');
+  });
+
+  it('says that files change, and names a commit that was made at that moment', async () => {
+    const p = await open({ ...list, points: [{ ...point, sameFiles: false }] },
+      { 'git:historyGoBack': { branch: 'feature', before: list.head, after: point.hash, restorePoint: 'refs/r/2', leftOut: 'c'.repeat(40), notWritten: ['kept.txt'], message: 'error: kept' } });
+    expect(await p.press('Go back')).toContain('git changes the files on disk to that version.');
+    await vi.waitFor(() => expect(p.onFeedback).toHaveBeenCalledWith(expect.stringMatching(/kept\.txt.*error: kept.*git cherry-pick bbbbbbbbbb\.\.cccccccccc/), 'error'));
+  });
+
   it('goes back from the commit on screen after saying what leaves, and reads everything again', async () => {
     const p = await open(list, { 'git:historyGoBack': { branch: 'feature', before: list.head, after: point.hash, restorePoint: 'refs/r/2' } });
     expect(host!.textContent).toContain('2 commits on no branch or tag here');
@@ -101,12 +113,11 @@ describe('GitRefsPanel restore points', () => {
 
   it.each([
     [{ refusal: 'branch-moved' }, 'Nothing was changed: the branch has moved'],
+    [{ refusal: 'git-refused', message: 'error: a.txt' }, 'error: a.txt'],
+    [{ refusal: 'submodule-goes' }, 'a submodule would go'],
+    [{ refusal: 'brings-back', message: 'gone.txt' }, 'gone.txt'],
+    [{ refusal: 'stopped-halfway' }, 'The branch was not moved'],
     [{ refusal: 'outcome-unknown' }, 'did not say whether it moved the branch'],
-    [{ refusal: 'file-in-the-way', file: 'src/a.txt' }, 'would have to be replaced. Commit or stash them first. The file: src/a.txt'],
-    [{ refusal: 'staged-in-the-way' }, 'staged changes'],
-    [{ refusal: 'cannot-do-files' }, 'cannot change the files'],
-    [{ refusal: 'lock-taken' }, 'was not moved'],
-    [{ refusal: 'files-left' }, 'See git status'],
     [new Error('Timed out.'), 'Timed out. See in the Log tab where the branch is'],
   ])('keeps on screen why a go back did not happen, in words of its own', async (answer, words) => {
     const p = await open(list, { 'git:historyGoBack': answer });
@@ -120,7 +131,6 @@ describe('GitRefsPanel restore points', () => {
     ['another branch', { branch: 'main' }, 'You are not on feature now.'],
     ['a rebase under way', { branch: null, inProgress: true }, 'in progress'],
     ['the same commits', { head: point.hash }, 'is on these commits now'],
-    ['other files on a host that cannot change them', { points: [{ ...point, sameFiles: false }] }, 'would change files on disk'],
     ['a host that cannot', { canGoBack: false }, 'on this host yet'],
   ])('is grey with the reason beside it for %s', async (_, change, reason) => {
     const p = await open({ ...list, ...change });
@@ -130,23 +140,10 @@ describe('GitRefsPanel restore points', () => {
     expect(p.onBranchAt).toHaveBeenCalledWith(point.hash);
   });
 
-  it('goes back to other files where the host can, after saying so', async () => {
-    const p = await open({ ...list, canChangeFiles: true, points: [{ ...point, sameFiles: false }] },
-      { 'git:historyGoBack': { branch: 'feature', before: list.head, after: point.hash, restorePoint: 'refs/r/2', indexLeft: true } });
-    expect(await p.press('Go back')).toContain('Files on disk change to that version.');
-    await vi.waitFor(() => expect(p.onFeedback).toHaveBeenCalledWith(expect.stringContaining('What is staged was changed meanwhile'), 'success'));
-  });
-
   it('says what a delete can lose, and sends the number it showed', async () => {
     const p = await open(list, { 'git:historyForget': { success: true } });
     expect(await p.press('Delete')).toContain('2 commits are on no branch or tag here');
     await vi.waitFor(() => expect(p.call).toHaveBeenCalledWith('git:historyForget', { restorePoint: 'refs/r/1', hash: point.hash, onlyHere: 2 }));
-  });
-
-  it('says that copies of files go too, and only then asks for it', async () => {
-    const p = await open({ ...list, points: [{ ...point, kept: '/repo/.git/beagle-kept/1' }] }, { 'git:historyForget': { success: true } });
-    expect(await p.press('Delete')).toContain('The copies of files in /repo/.git/beagle-kept/1 are deleted too.');
-    await vi.waitFor(() => expect(p.call).toHaveBeenCalledWith('git:historyForget', { restorePoint: 'refs/r/1', hash: point.hash, onlyHere: 2, copies: true }));
   });
 
   it.each([[{ success: false, error: 'Nothing was deleted' }], [new Error('Nothing was deleted')]])(

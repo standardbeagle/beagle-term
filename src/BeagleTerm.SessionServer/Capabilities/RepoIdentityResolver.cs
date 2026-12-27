@@ -85,21 +85,20 @@ internal static class RepoIdentityResolver
         return Directory.Exists(gitDir) ? gitDir : null;
     }
 
-    /// <summary>The git directory that all worktrees of the repository share. Null when a linked one names none that exists.</summary>
-    internal static string? CommonDirOf(string gitDir)
-    {
-        var commonFile = Path.Combine(gitDir, "commondir");
-        if (!File.Exists(commonFile)) return gitDir;
-        var rel = ReadCapped(commonFile, MaxSmallFileBytes)?.Trim();
-        if (string.IsNullOrEmpty(rel)) return null;
-        var common = Path.GetFullPath(Path.IsPathRooted(rel) ? rel : Path.Combine(gitDir, rel));
-        return Directory.Exists(common) ? common : null;
-    }
-
     private static RepoIdentity FromGitDir(string root, string gitDir)
     {
-        if (CommonDirOf(gitDir) is not { } commonDir) return RepoIdentity.Failed;
-        var linked = File.Exists(Path.Combine(gitDir, "commondir"));
+        // A linked worktree's git directory names the repository's common directory.
+        var commonDir = gitDir;
+        var linked = false;
+        var commonFile = Path.Combine(gitDir, "commondir");
+        if (File.Exists(commonFile))
+        {
+            var rel = ReadCapped(commonFile, MaxSmallFileBytes)?.Trim();
+            if (string.IsNullOrEmpty(rel)) return RepoIdentity.Failed;
+            commonDir = Path.GetFullPath(Path.IsPathRooted(rel) ? rel : Path.Combine(gitDir, rel));
+            if (!Directory.Exists(commonDir)) return RepoIdentity.Failed;
+            linked = true;
+        }
 
         var head = ReadCapped(Path.Combine(gitDir, "HEAD"), MaxSmallFileBytes)?.Trim();
         if (string.IsNullOrEmpty(head)) return RepoIdentity.Failed;

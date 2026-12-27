@@ -118,7 +118,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _startHandler, _firstTaskHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _serviceHandler, _formatsHandler,
     ];
 
     /// <summary>
@@ -231,6 +231,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Shutdown.ShutdownPlanner _shutdown = null!;
     /// <summary>The daemon's own notices about this host (shutdown, upgrade, busy), in the host's post queue.</summary>
     private Posts.HostNotices _hostNotices = null!;
+    private readonly UnsavedChoices _unsavedChoices = new();
     private Shutdown.ShutdownRpcHandler _shutdownHandler = null!;
 
     /// <summary>
@@ -283,7 +284,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Leftovers.LeftoverWatch? _leftovers;
     private Leftovers.LeftoverRpcHandler _leftoverHandler = null!;
     private Addons.AddonSupervisor? _addons;
+    private Addons.AddonSupervisor? _services;
     private Addons.AddonRpcHandler _addonHandler = null!;
+    private Addons.ServiceRpcHandler _serviceHandler = null!;
     private readonly Surfaces.SurfaceRpcHandler _surfaceHandler;
     private IDisposable? _autoContinueRegistration;
     private readonly Projects.ProjectRpcHandler _projectHandler;
@@ -409,7 +412,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
 
     private static (Projects.ProjectRpcHandler Projects, Posts.PostRpcHandler Notices) OpenProjects(string? isolatedStateRoot,
-        Capabilities.RepoIdentityCache repos, ProcessRpcHandler processes)
+        Capabilities.RepoIdentityCache repos, ProcessRpcHandler processes, UnsavedChoices unsaved)
     {
         var dir = isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
         // A test daemon's projects are all in temp folders: it judges none unless the test does.
@@ -447,7 +450,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // The user's own config is ~/.beagleterm/config; a test daemon reads its own temp root, never the developer's.
         var userConfig = isolatedStateRoot is null ? BeagleTermPaths.UserToolConfigDirectory() : Path.Combine(isolatedStateRoot, "user-config");
         var config = new Projects.ProjectConfigService(
-            new Projects.ProjectTrustStore(Path.Combine(dir, "project-trust.json")), notices.Store, handler.Registry,
+            new Projects.ProjectTrustStore(Path.Combine(dir, "project-trust.json"), unsaved: unsaved), notices.Store, handler.Registry,
             userDirectory: userConfig)
         {
             ResolveRepo = cwd => repos.Get(cwd),
@@ -793,9 +796,10 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.RowsRenamed = _desktopHandler.NameRowsOf;
         _processHandler.NameMemory = new TerminalNameMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "terminal-names.json"));
         // The permission level the user last chose per agent and project (AcpPermissionMemory), beside it.
-        _acpHandler.PermissionMemory = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-permissions.json"));
+        _acpHandler.PermissionMemory = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-permissions.json"), unsaved: _unsavedChoices);
         _acpHandler.ReviewRules = new ReviewRuleStore(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "review-rules.json"));
-        _acpHandler.ChatLevels = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-chat-permissions.json"));
+        _acpHandler.ChatLevels = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-chat-permissions.json"),
+            what: "the permission level of an agent chat", unsaved: _unsavedChoices);
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
         _desktopHandler.Window.ProjectOf = _processHandler.ProjectKeyOf;
         _browserWatchHandler = new BrowserWatchRpcHandler(_desktopHandler.Window);
@@ -806,7 +810,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         };
         _processHandler.Repos = _smHandler.Repos;
         _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
-        (_projectHandler, _noticeHandler) = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler);
+        (_projectHandler, _noticeHandler) = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler, _unsavedChoices);
         WireChatPlaces();
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
@@ -826,7 +830,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         // A new web device's approval card: asked by the web host, answered only in the local window.
         _webDeviceHandler = new WebDeviceRpcHandler(_clients);
-        _capabilities = Capabilities.CapabilityComposition.Create(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory);
+        _capabilities = Capabilities.CapabilityComposition.Create(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, _unsavedChoices);
         _formatsHandler = new FormatsRpcHandler(new ViewerFormatsBook(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "viewer-formats.json")));
         // `bctl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
@@ -934,9 +938,10 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.RowsRenamed = _desktopHandler.NameRowsOf;
         _processHandler.NameMemory = new TerminalNameMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "terminal-names.json"));
         // The permission level the user last chose per agent and project (AcpPermissionMemory), beside it.
-        _acpHandler.PermissionMemory = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-permissions.json"));
+        _acpHandler.PermissionMemory = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-permissions.json"), unsaved: _unsavedChoices);
         _acpHandler.ReviewRules = new ReviewRuleStore(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "review-rules.json"));
-        _acpHandler.ChatLevels = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-chat-permissions.json"));
+        _acpHandler.ChatLevels = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-chat-permissions.json"),
+            what: "the permission level of an agent chat", unsaved: _unsavedChoices);
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
         _desktopHandler.Window.ProjectOf = _processHandler.ProjectKeyOf;
         _browserWatchHandler = new BrowserWatchRpcHandler(_desktopHandler.Window);
@@ -947,7 +952,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         };
         _processHandler.Repos = _smHandler.Repos;
         _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
-        (_projectHandler, _noticeHandler) = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler);
+        (_projectHandler, _noticeHandler) = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler, _unsavedChoices);
         WireChatPlaces();
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
@@ -986,7 +991,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         // A new web device's approval card: asked by the web host, answered only in the local window.
         _webDeviceHandler = new WebDeviceRpcHandler(_clients);
-        _capabilities = Capabilities.CapabilityComposition.Create(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory);
+        _capabilities = Capabilities.CapabilityComposition.Create(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, _unsavedChoices);
         _formatsHandler = new FormatsRpcHandler(new ViewerFormatsBook(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "viewer-formats.json")));
         // `bctl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
@@ -1126,6 +1131,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireRestartRecord(ledger);
         // The host's own notices are posts the daemon writes; the window renders them from the post feed.
         _hostNotices = new Posts.HostNotices(_noticeHandler.Store) { ShutdownChoice = ChooseShutdownAsync };
+        _unsavedChoices.FilesAreAnothers = () => _displaced;
+        _unsavedChoices.Tell = _hostNotices.ChoicesNotSaved;
         // A console prompt nobody answered at once is said where a phone sees it, with where to answer it.
         _smHandler.Prompts.Waiting = (id, question) => _hostNotices.PromptWaiting(id, question);
         _smHandler.Prompts.Closed = (id, outcome, on) => _hostNotices.PromptClosed(id, outcome, on);
@@ -1181,6 +1188,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireFleet();
         WireLeftovers();
         WireAddons();
+        WireServices();
         // Auto-continue (AutoContinue): the coordinator, its pinned note's action, and the spawn param.
         _autoContinueRegistration = _processHandler.WireAutoContinue(new AutoContinue(), _surfaceHandler);
         // Tags outlast a restart on the desktop row (docs/features/events.md): a change is mirrored
@@ -1234,10 +1242,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         var statePath = _isolatedStateRoot is { } root2
             ? Path.Combine(root2, BeagleTermPaths.AddonsStateFileName)
             : BeagleTermPaths.AddonsStatePathFor(BeagleTermPaths.InstanceName, settings);
-        var host = new Addons.DaemonAddonHost(_processHandler, _operations, SpawnAsSelfAsync,
-            stopping: () => Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver,
-            draining: () => _shutdown?.Draining() is not null,
-            _hostNotices, _processHandler.Ledger, _statusHandler.Store);
+        var host = AddonHostFor(Addons.SupervisedKind.Addon);
         _addons = new Addons.AddonSupervisor(host, configPath, new Addons.AddonStateFile(statePath));
         _addons.SwitchesChanged = off =>
         {
@@ -1268,14 +1273,51 @@ public sealed partial class SessionServer : IAsyncDisposable
             EndTerminal = host.StopAsync,
             OutputOf = pid => _processHandler.TryGetLiveProcess(pid, out var m)
                 ? (m.Preview(), m.LastOutputAt is { } at ? new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)) : null) : (null, null),
-            // A Windows machine name has no case of its own; the window shows it in small letters.
-            HostName = OperatingSystem.IsWindows() ? Posts.PostRpcHandler.HostName().ToLowerInvariant() : Posts.PostRpcHandler.HostName(),
+            HostName = ShownHostName(),
             HasPromptTable = () => _isolatedStateRoot is null && PromptTable.Shipped(ServerImage.ToolDirectory),
             Agents = _isolatedStateRoot is null ? new Addons.AgentIntegrations(AcpMcpOffer.BctlPath(ServerImage.ToolDirectory)) : null,
             AgentPluginSwitchedOff = () => AcpMcpOffer.SwitchedOff(Environment.GetEnvironmentVariable),
             Offers = () => Addons.AddonCatalog.List(offers, [Path.Combine(home, ".local", "bin"), Path.Combine(home, "bin")], host.Resolve),
             AskUser = async (clientId, pid, title, md, ct) =>
                 await _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your add-ons", title, md, ct).ConfigureAwait(false)
+                == UserConsent.Outcome.Allowed,
+        });
+    }
+
+    /// <summary>What a supervisor of <paramref name="kind"/> asks of this daemon.</summary>
+    private Addons.DaemonAddonHost AddonHostFor(Addons.SupervisedKind kind) => new(_processHandler, _operations, SpawnAsSelfAsync,
+        stopping: () => Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver,
+        draining: () => _shutdown?.Draining() is not null,
+        _hostNotices, _processHandler.Ledger, _statusHandler.Store, kind);
+
+    /// <summary>A Windows machine name has no case of its own; the window shows it in small letters.</summary>
+    private static string ShownHostName() =>
+        OperatingSystem.IsWindows() ? Posts.PostRpcHandler.HostName().ToLowerInvariant() : Posts.PostRpcHandler.HostName();
+
+    /// <summary>
+    /// Services (docs/features/services.md): the add-ons' supervisor again, over <c>services.kdl</c>. Started, isolated in a
+    /// test daemon and stopped with the add-ons (<see cref="WireAddons"/>).
+    /// </summary>
+    private void WireServices()
+    {
+        var settings = BeagleTerm.Utilities.PathSettings.Current;
+        var configPath = _isolatedStateRoot is { } root
+            ? Path.Combine(root, BeagleTermPaths.ServicesFileName)
+            : BeagleTermPaths.ServicesConfigPathFor(BeagleTermPaths.InstanceName, settings);
+        var statePath = _isolatedStateRoot is { } root2
+            ? Path.Combine(root2, BeagleTermPaths.ServicesStateFileName)
+            : BeagleTermPaths.ServicesStatePathFor(BeagleTermPaths.InstanceName, settings);
+        _services = new Addons.AddonSupervisor(AddonHostFor(Addons.SupervisedKind.Service), configPath,
+            new Addons.AddonStateFile(statePath), kind: Addons.SupervisedKind.Service);
+        _serviceHandler = new Addons.ServiceRpcHandler(_services, new Addons.HookedSources
+        {
+            NameOf = _processHandler.NameOf,
+            HostName = ShownHostName(),
+            IsStartedBy = _processHandler.IsStartedBy,
+            MarkOutside = _processHandler.TagOutsideService,
+            LocateTerminal = who => _surfaceHandler.LocateTerminal(who),
+            AskUser = async (clientId, pid, title, md, ct) =>
+                await _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your services", title, md, ct).ConfigureAwait(false)
                 == UserConsent.Outcome.Allowed,
         });
     }
@@ -1296,11 +1338,18 @@ public sealed partial class SessionServer : IAsyncDisposable
         finally { await CleanupDisconnectedClientAsync(self.Client).ConfigureAwait(false); }
     }
 
-    /// <summary>Starts the add-ons (<see cref="Addons.AddonSupervisor"/>). Called by Program for the real daemon only.</summary>
-    internal void StartAddons() => _addons?.Start();
+    /// <summary>Starts the add-ons and the services (<see cref="Addons.AddonSupervisor"/>). Called by Program for the real daemon only.</summary>
+    internal void StartAddons()
+    {
+        _addons?.Start();
+        _services?.Start();
+    }
 
     /// <summary>The add-on supervisor, for tests that drive it on an isolated daemon.</summary>
     internal Addons.AddonSupervisor? AddonsForTests => _addons;
+
+    /// <summary>The same for the services' supervisor.</summary>
+    internal Addons.AddonSupervisor? ServicesForTests => _services;
 
     private void WireChecks()
     {
@@ -1527,7 +1576,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             file = new Fleet.FleetResourceFile(_isolatedStateRoot is null
                 ? BeagleTermPaths.FleetResourcesPath
-                : Path.Combine(_isolatedStateRoot, "fleet-resources.json"));
+                : Path.Combine(_isolatedStateRoot, "fleet-resources.json"), _unsavedChoices);
             table = new Fleet.FleetLeaseTable(resources: file.Load());
         }
         // Fleet allocation (docs/features/fleet-allocation.md): every production daemon gates agent
@@ -1570,7 +1619,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         var dir = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
         // This host's own choice (backlog.kdl); without one no plans, two agents at once.
         var (plansFirst, maxRunning) = Backlog.BacklogSettings.Read(dir, Environment.GetEnvironmentVariable, m => ServerLog.Log(m, "backlog"));
-        var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), maxRunning: maxRunning, plansFirst: plansFirst)
+        var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), maxRunning: maxRunning, plansFirst: plansFirst,
+            owner: Backlog.BacklogOwner.ThisProcess())
         {
             Main = plansFirst ? new Backlog.BacklogMain() : null,
             BranchesOf = item => item.ProcessId is { } pid
@@ -1939,7 +1989,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             // Once, though a stop comes by here twice, and both at a time: whoever stops this server waits only a few seconds.
             if (Interlocked.Exchange(ref _queuesSavedForStop, 1) == 0)
                 Parallel.Invoke(() => _processHandler.SaveQueuesBeforeStop(TimeSpan.FromSeconds(1)),
-                    () => _acpHandler.SaveQueuesBeforeStop(TimeSpan.FromSeconds(1)));
+                    () => _acpHandler.SaveQueuesBeforeStop(TimeSpan.FromSeconds(1)),
+                    () => _unsavedChoices.SaveBeforeStop(TimeSpan.FromSeconds(1)));
         }
         // The transcripts are written continuously; this only drains what is still queued, so a
         // signal-driven exit does not lose the last few seconds of every session.
@@ -2155,7 +2206,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             var modes = Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, ThreadJudgeModes.FileName);
             var repos = _smHandler.Repos;
             _processHandler.UseThreadJudge(judge, new ThreadJudgeCounts(counts, m => ServerLog.Log(m)),
-                new ThreadJudgeModes(modes, m => ServerLog.Log(m)), cwd => Projects.ProjectRegistry.KeyOf(repos.Get(cwd), cwd));
+                new ThreadJudgeModes(modes, m => ServerLog.Log(m), _unsavedChoices), cwd => Projects.ProjectRegistry.KeyOf(repos.Get(cwd), cwd));
         }
         catch (Exception ex) { ServerLog.Log($"thread judge: could not start ({ex.GetType().Name})"); }
     });
@@ -3078,6 +3129,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _leftovers?.Dispose();
         // Before anything below ends a terminal: an add-on the teardown ends is not a crash to restart.
         _addons?.Dispose();
+        _services?.Dispose();
         _fleetHandler?.Dispose();
         _statusHandler.Dispose();
         await RunDisposeStepAsync("project-overview", () => _projectOverviewHandler.DisposeAsync().AsTask());
@@ -3126,6 +3178,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // Dispose all AI sessions
         RunDisposeStep("ai", _aiManager.Dispose);
 
+        _unsavedChoices.Dispose();
         await RunDisposeStepAsync("acp", () => _acpHandler.DisposeAsync().AsTask());
         await RunDisposeStepAsync("claude queue", () => { _processHandler.DisposeChatQueue(); return Task.CompletedTask; });
 

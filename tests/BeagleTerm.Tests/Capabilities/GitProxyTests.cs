@@ -54,6 +54,29 @@ public sealed class GitProxyTests
         Assert.Equal("a.txt", Assert.IsType<JsonElement>(parameters["paths"])[0].GetString());
     }
 
+    [Theory]
+    [InlineData(GitCapabilityMethods.HistoryApply, false, true)]
+    [InlineData(GitCapabilityMethods.HistoryApply, true, true)]
+    [InlineData(GitCapabilityMethods.Push, true, false)]
+    [InlineData(GitCapabilityMethods.Pull, true, false)]
+    [InlineData(GitCapabilityMethods.Fetch, false, false)]
+    public async Task InvokeAsync_SaysWhichWindowAsks_AndNeverTakesThePagesWordForIt(string method, bool remote, bool declares)
+    {
+        using var request = JsonDocument.Parse("""{"window":false,"remote":"elsewhere","callerToken":"x","head":"h"}""");
+        using var response = JsonDocument.Parse("{}");
+        var bridge = new FakeBridge();
+        bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, response.RootElement.Clone(), null));
+
+        await new GitProxy(bridge) { Window = BeagleTerm.App.WindowDeclaration.For(remote) }.InvokeAsync(method, request.RootElement, "/repo");
+
+        var sent = Assert.IsAssignableFrom<IReadOnlyDictionary<string, object?>>(bridge.SentRequests[0].Params);
+        Assert.Equal(declares ? (object)true : null, sent.GetValueOrDefault("window"));
+        if (declares) Assert.Equal(remote ? (object)true : null, sent.GetValueOrDefault("remote"));
+        else Assert.Equal("elsewhere", Assert.IsType<JsonElement>(sent["remote"]).GetString()); // git's own remote
+        Assert.False(sent.ContainsKey("callerToken"));
+        Assert.True(sent.ContainsKey("head"));
+    }
+
     [Fact]
     public async Task InvokeAsync_ReturnsRpcErrorWithoutFallback()
     {

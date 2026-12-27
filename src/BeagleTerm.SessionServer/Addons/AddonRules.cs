@@ -21,8 +21,13 @@ internal static class AddonStates
     /// <summary>Turned off (or restarted) and asked to end, and its process has not ended yet: asked again until it has.</summary>
     public const string Stopping = "stopping";
     public const string Disabled = "disabled";
+    /// <summary>A service that ended, and is not started again by its restart rule (or whose outside supervisor runs it nowhere now).</summary>
+    public const string Ended = "ended";
     /// <summary>Declared for another machine (<see cref="AddonEntry.Host"/>).</summary>
     public const string OtherHost = "other-host";
+
+    /// <summary>Whether it stays as it is until the user acts or its entry changes, also across a restart of the server.</summary>
+    public static bool WaitsForUser(string? state) => state is Missing or CrashLoop or Unsure or Ended;
 }
 
 /// <summary>
@@ -174,6 +179,7 @@ internal static class AddonRules
     /// <summary>An add-on's name whatever its case: the one key of its tag, its record, its notice and its tman run.</summary>
     public static string Key(string name) => name.ToLowerInvariant();
 
-    /// <summary>The process tag the daemon puts on an add-on's process: how the next server finds it still running.</summary>
-    public static string Tag(string name) => ProcessRpcHandler.AddonTagPrefix + Key(name);
+    /// <summary>Whether a service may name this folder: a full path or one under <c>~</c>, on one line. Never relative: to what?</summary>
+    public static bool IsCwd(string path) => path.Length <= 1024 && !path.Any(char.IsControl)
+        && (path == "~" || path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal) || Path.IsPathFullyQualified(path));
 }
