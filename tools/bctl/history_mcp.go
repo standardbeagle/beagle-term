@@ -51,7 +51,8 @@ func historyMCPTools() []mcpTool {
 			"exactly the same files, which can be so although conflicts is true. Absent: a conflict leaves it open.\n" +
 			"unusedAnswers: answers you gave that decided nothing, because no such question came up.\n" +
 			"When it cannot be worked out there is a refusal and no rows: no-commits, unknown-base, nothing-in-common, " +
-			"in-progress (finish the rebase or merge first), merge-commits, too-long, git-too-old or failed.",
+			"in-progress (finish the rebase or merge first), merge-commits, too-long, git-too-old, cannot-split (only the user's own " +
+			"draft can split commits) or failed.",
 		InputSchema: schema(plan(nil), "path"),
 		Annotations: readOnly,
 		handler: func(s *mcpServer, a map[string]any) (string, error) {

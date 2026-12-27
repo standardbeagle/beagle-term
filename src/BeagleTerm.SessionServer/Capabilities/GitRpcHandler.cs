@@ -134,7 +134,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         GitCapabilityMethods.WorktreeList, GitCapabilityMethods.WorktreeStatus,
         GitCapabilityMethods.WorktreeAdd, GitCapabilityMethods.WorktreeRemove,
         GitCapabilityMethods.BranchCreate, GitCapabilityMethods.BranchDelete, GitCapabilityMethods.Dag,
-        GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryTry, GitCapabilityMethods.HistoryEdit, GitCapabilityMethods.HistoryGoTo,
+        GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryChanges, GitCapabilityMethods.HistoryTry, GitCapabilityMethods.HistoryEdit, GitCapabilityMethods.HistoryGoTo,
         GitCapabilityMethods.HistoryPropose, GitCapabilityMethods.HistorySettle, GitCapabilityMethods.HistoryRequestApply,
         GitCapabilityMethods.HistoryApply, GitCapabilityMethods.HistoryGoBack, GitCapabilityMethods.HistoryPush,
         GitCapabilityMethods.HistoryRestorePoints, GitCapabilityMethods.HistoryForget
@@ -248,6 +248,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.MergeState => await MergeState(parameters, ct),
             var m when m == GitCapabilityMethods.RebaseState => await RebaseState(parameters, ct),
             var m when m == GitCapabilityMethods.HistoryPreview => await HistoryPreview(parameters, ct),
+            var m when m == GitCapabilityMethods.HistoryChanges => await _history.ChangesAsync(P<GitHistoryChangesRequest>(parameters).Cwd, P<GitHistoryChangesRequest>(parameters).Hash, ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryTry => await HistoryTry(P<GitHistoryTryRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryPropose => await HistoryPropose(P<GitHistoryProposeRequest>(parameters), asker?.Name, ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistorySettle => HistorySettle(P<GitHistorySettleRequest>(parameters)),
@@ -428,6 +429,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.Blame => P<GitBlameRequest>(parameters),
             var m when m == GitCapabilityMethods.Dag => P<GitDagRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryPreview => P<GitHistoryPreviewRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryChanges => P<GitHistoryChangesRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryTry => P<GitHistoryTryRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryPropose => P<GitHistoryProposeRequest>(parameters),
             var m when m == GitCapabilityMethods.HistorySettle => P<GitHistorySettleRequest>(parameters),
@@ -825,15 +827,17 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 Required(p.Name, "name"); FullHash(p.Head, "head"); FullHash(p.Tip, "tip");
                 break;
             case GitHistoryForgetRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Hash, "hash"); break;
+            case GitHistoryChangesRequest p: Required(p.Cwd, "cwd"); FullHash(p.Hash, "hash"); break;
             case GitHistoryEditRequest p:
                 Required(p.Cwd, "cwd");
                 Required(p.Name, "name");
                 if (p.Name.Length > 200 || p.Name.Any(char.IsControl)) throw new GitRequestValidationException("'name' must be one short line");
                 if (p.Steps is null || p.Dropped is null) throw new GitRequestValidationException("'steps' must name the commits to keep");
-                PlanIsValid(p.Steps, p.Dropped, p.Messages, p.Answers);
+                PlanIsValid(p.Steps, p.Dropped, p.Messages, p.Answers, pieces: true);
+                SplitsAreValid(p.Splits ?? []);
                 // A path only ever picks out a file that git itself reported as changed, so it is not checked as a path.
                 if (p.Uncommitted?.Count > GitHistoryPreviewService.MaxFiles
-                    || p.Uncommitted?.Any(u => u?.Path is not { Length: > 0 and <= 4096 } || u.Path.Contains('\0') || !IsFullHash(u.Into)) == true
+                    || p.Uncommitted?.Any(u => u?.Path is not { Length: > 0 and <= 4096 } || u.Path.Contains('\0') || !IsCommitOrPiece(u.Into)) == true
                     || p.Uncommitted?.DistinctBy(u => u.Path).Count() < p.Uncommitted?.Count)
                     throw new GitRequestValidationException("each file in 'uncommitted' needs its path, once, and the full hash of a commit");
                 break;
@@ -865,6 +869,27 @@ internal sealed class GitRpcHandler : CapabilityHandler
 
     private static bool IsFullHash(string? hash) => hash is { Length: 40 or 64 } && hash.All(char.IsAsciiHexDigitLower);
 
+    /// <summary>A commit, or a piece of one that is split.</summary>
+    private static bool IsCommitOrPiece(string? name) =>
+        IsFullHash(name) || (name is not null && HistorySplit.PieceOf(name) is > 0 and <= GitHistoryPreviewService.MaxPieces + 1 and var piece
+            && HistorySplit.CommitOf(name) is var commit && IsFullHash(commit) && name == $"{commit}/{piece}");
+
+    /// <summary>A choice that names what the commit does not have is for the preview to refuse: only git knows.</summary>
+    private static void SplitsAreValid(IReadOnlyList<GitHistorySplit> splits)
+    {
+        if (splits.Any(s => !IsFullHash(s?.Hash) || s!.Pieces is not { Count: > 0 }) || splits.DistinctBy(s => s.Hash).Count() < splits.Count)
+            throw new GitRequestValidationException("each of the 'splits' needs the full hash of a commit, once, and its pieces");
+        if (splits.Sum(s => (long)s.Pieces.Count) > GitHistoryPreviewService.MaxPieces)
+            throw new GitRequestValidationException("the commits are split into too many pieces");
+        GitHistoryChoice[] choices = [.. splits.SelectMany(s => s.Pieces).SelectMany(p => p is { Count: > 0 } ? p
+            : throw new GitRequestValidationException("a piece needs at least one change"))];
+        // A path only ever picks out a file of the commit's own diff, so it is not checked as a path.
+        if (choices.Any(c => c?.Path is not { Length: > 0 and <= 4096 } || c.Path.Contains('\0') || c.Parts?.Count == 0 || c.Parts?.Any(i => i < 0) == true))
+            throw new GitRequestValidationException("a choice needs its file, and the places of the changes when it is not all of them");
+        if (choices.Sum(c => 1L + (c.Parts?.Count ?? 0)) > GitHistoryPreviewService.MaxChoices)
+            throw new GitRequestValidationException("the pieces name too many changes");
+    }
+
     private static void FullHash(string? value, string name)
     {
         if (!IsFullHash(value)) throw new GitRequestValidationException($"'{name}' must be a full commit hash");
@@ -873,7 +898,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     /// <summary>Hashes only, each once: a plan never carries text that git could read as something else.</summary>
     /// <param name="steps">Null when the plan does not say which commits it keeps.</param>
     private static void PlanIsValid(IReadOnlyList<IReadOnlyList<string>>? steps, IReadOnlyList<string> dropped,
-        IReadOnlyList<GitHistoryMessage>? messages, IReadOnlyList<GitHistoryAnswer>? answers)
+        IReadOnlyList<GitHistoryMessage>? messages, IReadOnlyList<GitHistoryAnswer>? answers, bool pieces = false)
     {
         // More than the preview handles, because the branch can lose commits after the draft was made.
         const int maxCommits = 2 * GitHistoryPreviewService.MaxCommits;
@@ -882,7 +907,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var hash in (steps ?? []).SelectMany(s => s).Concat(dropped))
         {
-            if (!IsFullHash(hash) || !seen.Add(hash) || seen.Count > maxCommits)
+            if (!(pieces ? IsCommitOrPiece(hash) : IsFullHash(hash)) || !seen.Add(hash) || seen.Count > maxCommits)
                 throw new GitRequestValidationException("a commit in 'steps' or 'dropped' is not a full hash, or is there twice");
         }
         // Bounded because every version of a draft keeps its own copy.
@@ -1180,7 +1205,10 @@ internal sealed class GitRpcHandler : CapabilityHandler
             new HistoryPlan(p.Steps, p.Dropped, MessagesOf(p.Messages),
                 p.Answers is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Answers : AnswersOf(p.Answers),
                 p.Uncommitted is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Uncommitted
-                    : [.. p.Uncommitted.Select(u => new HistoryUncommitted(u.Path, u.Into))]))));
+                    : [.. p.Uncommitted.Select(u => new HistoryUncommitted(u.Path, u.Into))],
+                p.Splits is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Splits
+                    : [.. p.Splits.Select(s => new HistorySplit(s.Hash, [.. s.Pieces.Select(piece =>
+                        (IReadOnlyList<HistoryChoice>)[.. piece.Select(c => new HistoryChoice(c.Path, c.Parts))])]))]))));
 
     private static HistoryMessage[] MessagesOf(IReadOnlyList<GitHistoryMessage>? messages) =>
         [.. (messages ?? []).Select(m => new HistoryMessage(m.Hash, m.Text))];

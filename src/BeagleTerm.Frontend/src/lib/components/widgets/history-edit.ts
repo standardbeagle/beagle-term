@@ -4,13 +4,14 @@
  */
 
 import type { Answer } from './history-answers';
+import type { Split } from './history-split';
 
 /**
  * Oldest first. Each step becomes one commit, made of its hashes, with the first one's message. `messages` are
  * the ones the user wrote, by commit: they stay while that commit is folded or dropped, and count again after.
  * `answers` stay too, also those that fit no question now.
  */
-export interface Plan { steps: string[][]; dropped: string[]; messages: Record<string, string>; answers?: Answer[]; uncommitted?: Uncommitted[] }
+export interface Plan { steps: string[][]; dropped: string[]; messages: Record<string, string>; answers?: Answer[]; uncommitted?: Uncommitted[]; splits?: Split[] }
 
 /** A changed file that goes into the commit `into`. */
 export interface Uncommitted { path: string; into: string }

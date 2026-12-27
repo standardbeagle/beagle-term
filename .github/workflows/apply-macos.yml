@@ -18,11 +18,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, git: homebrew, part: all, filter: "FullyQualifiedName~GitHistory|FullyQualifiedName~HistoryDraft|FullyQualifiedName~GitRpcHandlerTests|FullyQualifiedName~EnhancedRebase|FullyQualifiedName~SmEnhancedExec" }
-          - { os: macos-latest, git: apple, part: all, filter: "FullyQualifiedName~GitHistory|FullyQualifiedName~HistoryDraft|FullyQualifiedName~GitRpcHandlerTests|FullyQualifiedName~EnhancedRebase|FullyQualifiedName~SmEnhancedExec" }
+          - { os: macos-latest, git: homebrew, part: all, filter: "FullyQualifiedName~GitHistory|FullyQualifiedName~HistoryDraft|FullyQualifiedName~HistoryChanges|FullyQualifiedName~HistoryPlan|FullyQualifiedName~GitRpcHandlerTests|FullyQualifiedName~EnhancedRebase|FullyQualifiedName~SmEnhancedExec" }
+          - { os: macos-latest, git: apple, part: all, filter: "FullyQualifiedName~GitHistory|FullyQualifiedName~HistoryDraft|FullyQualifiedName~HistoryChanges|FullyQualifiedName~HistoryPlan|FullyQualifiedName~GitRpcHandlerTests|FullyQualifiedName~EnhancedRebase|FullyQualifiedName~SmEnhancedExec" }
           - { os: macos-15-intel, git: homebrew, part: apply, filter: "FullyQualifiedName~GitHistoryApply" }
           - { os: macos-15-intel, git: homebrew, part: preview, filter: "FullyQualifiedName~GitHistoryPreview|FullyQualifiedName~GitHistoryPush" }
-          - { os: macos-15-intel, git: homebrew, part: rest, filter: "(FullyQualifiedName~GitHistory&FullyQualifiedName!~GitHistoryApply&FullyQualifiedName!~GitHistoryPreview&FullyQualifiedName!~GitHistoryPush)|FullyQualifiedName~HistoryDraft|FullyQualifiedName~GitRpcHandlerTests|FullyQualifiedName~EnhancedRebase|FullyQualifiedName~SmEnhancedExec" }
+          - { os: macos-15-intel, git: homebrew, part: rest, filter: "(FullyQualifiedName~GitHistory&FullyQualifiedName!~GitHistoryApply&FullyQualifiedName!~GitHistoryPreview&FullyQualifiedName!~GitHistoryPush)|FullyQualifiedName~HistoryDraft|FullyQualifiedName~HistoryChanges|FullyQualifiedName~HistoryPlan|FullyQualifiedName~GitRpcHandlerTests|FullyQualifiedName~EnhancedRebase|FullyQualifiedName~SmEnhancedExec" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:

@@ -1040,7 +1040,9 @@ public sealed class GitHistoryApplyService : GitServiceBase
     private async Task PostRewrite(string cwd, List<(string Old, string New)> rewritten)
     {
         var ct = CancellationToken.None;
-        var pairs = string.Concat(rewritten.Select(r => $"{r.Old} {r.New}\n"));
+        // For a commit that was split git names the last one made of it.
+        var pairs = string.Concat(rewritten.GroupBy(r => HistorySplit.CommitOf(r.Old), StringComparer.Ordinal)
+            .Select(g => $"{g.Key} {g.MaxBy(r => HistorySplit.PieceOf(r.Old)).New}\n"));
         try
         {
             await RunGitAsync(["notes", "copy", "--for-rewrite=rebase", "--stdin"], cwd, pairs, ct).ConfigureAwait(false);

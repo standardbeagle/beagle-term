@@ -18,7 +18,7 @@ public sealed class GitRpcHandlerTests
     {
         // 45 migrated legacy operations, the version probe, the 7 worktree/branch methods, the
         // task review inventory (changesSinceBase), and the rebase preview with its draft (history.*).
-        Assert.Equal(67, GitRpcHandler.AllMethods.Count);
+        Assert.Equal(68, GitRpcHandler.AllMethods.Count);
         Assert.Contains(GitCapabilityMethods.Dag, GitRpcHandler.AllMethods);
         Assert.Equal(GitRpcHandler.AllMethods.Count, GitRpcHandler.AllMethods.Distinct().Count());
         Assert.Contains(GitCapabilityMethods.Status, GitRpcHandler.AllMethods);
@@ -1579,7 +1579,7 @@ public sealed class GitRpcHandlerTests
     public async Task EveryHistoryRequest_IsTheUsers_ExceptThoseThatLook()
     {
         string[] looks = [GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryRestorePoints, GitCapabilityMethods.HistoryTry, GitCapabilityMethods.HistoryPropose,
-            GitCapabilityMethods.HistoryRequestApply];
+            GitCapabilityMethods.HistoryRequestApply, GitCapabilityMethods.HistoryChanges];
         var history = GitRpcHandler.ValidatedMethods.Where(m => m.StartsWith("git.history.", StringComparison.Ordinal)).ToArray();
         Assert.Equal(looks.Order(), history.Where(m => !GitCapabilityMethods.IsTheUsers(m)).Order());
 
@@ -2239,6 +2239,56 @@ public sealed class GitRpcHandlerTests
         Assert.False(applied.TryGetProperty("refusal", out var refusal) && refusal.ValueKind == JsonValueKind.String);
         Assert.Equal("fixed", repo.Git("show", "HEAD~1:below/a.txt"));
         Assert.Equal("", repo.Git("status", "--porcelain"));
+    }
+
+    [SkippableFact]
+    public async Task ACommit_IsSplitByTheChangesTheHostListed()
+    {
+        InstalledGit.SkipUnlessItPreviews();
+        using var repo = new ScratchRepo("git-history-split");
+        var below = Directory.CreateDirectory(Path.Combine(repo.Path, "below")).FullName;
+        repo.Commit("one", ("below/a.txt", "1\n2\n3\n"), ("gone.txt", "x\n"));
+        repo.Git("rm", "-q", "gone.txt");
+        var two = repo.Commit("two", ("below/a.txt", "caf\u00e9\n2\nthree\nfour\n"), ("new.txt", "new\n"));
+        var handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
+        async Task<JsonElement> Look() => await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(below, "main"));
+        string[] Shown(JsonElement preview) => [.. preview.GetProperty("steps").EnumerateArray().Select(s => s[0].GetString()!)];
+
+        var changes = await InvokeAsync(handler, GitCapabilityMethods.HistoryChanges, new GitHistoryChangesRequest(below, two));
+        Assert.Equal(["below/a.txt M 2", "gone.txt D 0", "new.txt A 0"], changes.GetProperty("files").EnumerateArray()
+            .Select(f => $"{f.GetProperty("path").GetString()} {f.GetProperty("status").GetString()} {f.GetProperty("parts").GetArrayLength()}"));
+        Assert.Equal(["1 1 1 -1\n+caf\u00e9\n", "3 1 2 -3\n+three\n+four\n"], changes.GetProperty("files")[0].GetProperty("parts").EnumerateArray()
+            .Select(p => $"{p.GetProperty("line")} {p.GetProperty("removed")} {p.GetProperty("added")} {p.GetProperty("text").GetString()}"));
+
+        var before = await Look();
+        Assert.True(before.GetProperty("canSplit").GetBoolean());
+        var one = Shown(before)[0];
+        var edit = new GitHistoryEditRequest(below, 0, "Split", [[one], [two + "/2"], [two + "/1"]], [], "feature",
+            Splits: [new(two, [[new("below/a.txt", [1]), new("new.txt")]])]);
+        GitHistorySplit[][] bad = [[new("short", [[new("a")]])], [new(two, [])], [new(two, [[]])], [new(two, [[new("")]])], [new(two, [[new("a", [-1])]])],
+            [new(two, [[new("a", [])]])], [new(two, [[new("a")]]), new(two, [[new("b")]])],
+            [new(two, [.. Enumerable.Repeat<IReadOnlyList<GitHistoryChoice>>([new("a")], GitHistoryPreviewService.MaxPieces + 1)])],
+            [new(two, [[new("a", [.. Enumerable.Range(0, GitHistoryPreviewService.MaxChoices)])]])]];
+        foreach (var splits in bad)
+            await Assert.ThrowsAnyAsync<Exception>(() => InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit with { Splits = splits }));
+        foreach (var name in new[] { two + "/0", two + "/01", two + "/x", two + "/", two + "/99", "/1" })
+            await Assert.ThrowsAnyAsync<Exception>(() => InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit with { Steps = [[name]] }));
+        // An agent's plan is about whole commits.
+        await Assert.ThrowsAnyAsync<Exception>(() => InvokeAsync(handler, GitCapabilityMethods.HistoryTry, new GitHistoryTryRequest(below, "main", edit.Steps)));
+        Assert.True((await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit)).GetProperty("accepted").GetBoolean());
+        // A window that does not know about splits leaves them in the draft.
+        await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit with { Version = 1, Splits = null });
+
+        var shown = await Look();
+        Assert.Equal([one, two + "/2", two + "/1"], Shown(shown));
+        Assert.Equal("new.txt", shown.GetProperty("splits")[0].GetProperty("pieces")[0][1].GetProperty("path").GetString());
+        var applied = await InvokeAsync(handler, GitCapabilityMethods.HistoryApply, new GitHistoryApplyRequest(below, shown.GetProperty("head").GetString()!,
+            shown.GetProperty("ontoHash").GetString()!, shown.GetProperty("draft").GetProperty("version").GetInt64(), "main"));
+
+        Assert.False(applied.TryGetProperty("refusal", out var refusal) && refusal.ValueKind == JsonValueKind.String);
+        Assert.Equal("caf\u00e9\n2\n3", repo.Git("show", "HEAD~1:below/a.txt"));
+        Assert.Equal("below/a.txt\nnew.txt", repo.Git("diff-tree", "-r", "--name-only", "HEAD~1", "HEAD"));
+        Assert.Equal(repo.Git("rev-parse", two + "^{tree}"), repo.Git("rev-parse", "HEAD^{tree}"));
     }
 
     [SkippableFact]
