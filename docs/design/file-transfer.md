@@ -82,17 +82,37 @@ has on the host (section 4), not the original one. The type comes from the sende
 
 On a phone, attaching needs the Transfer files permission as well as the permission to answer.
 
-## 6. Steps
+## 6. A file for a place the user names (`/upload`)
+
+This is no attachment: the user says where the file goes. It takes the same way to the host (`paste.file*`), sent by the window's backend
+(`HostFileUpload`), which goes on after a lost connection as `attachToHost` does. One more request puts it in its place:
+
+`file.place {path, name, size?, uploadId?, sessionManagerId?}` answers with the absolute path.
+
+- **Asked first without an upload.** It then writes nothing and says where the file would go. A path that can't be used, and a session server too
+  old for this, are known before the first byte is sent. The later steps name that absolute path, so a `cd` meanwhile changes nothing.
+- **It writes as `file.write` does:** the same reading of the path, no pipe or device, through a link, with the permissions the file had. The new
+  file is copied beside the old one and takes its place in one step.
+- **A folder takes the file under its name.** Such a name is one plain name, or it is refused.
+- **A cancel gives the upload up**, and that ends a copy that is under way. The staged copy also goes after success and failure.
+- **For a moment the host holds the file twice**, once staged and once at its place. Both are checked against the free disk.
+- An upload that belongs to a question can't be placed.
+
+Dropped files and folders, and `/sync up`, go through the transport (`ITreeUploader`). They have no size cap either.
+
+## 7. Steps
 
 1. The chats, on this computer and on a remote host.
 2. Questions: cards, interviews and pages, in the window and on the phone.
-3. Terminals, listings, docked and split panes move to this path, and the old copies go: `transfer:upload` with its 50 MB cap, `paste.saveImage`.
+3. Terminals, listings, docked and split panes move to this path, and the old copies go. `/upload` lost its 50 MB cap (section 6).
+   Nothing in the window sends `paste.saveImage` any more; the session server keeps it for windows older than 11 December 2026.
    The end of each transfer is shown where it was started, and a listing shows the new file.
 4. Files stay as long as the agent they were given to runs.
 5. The table window x host x content, run on Linux and Windows.
 
-## 7. Models
+## 8. Models
 
 - [`file-upload`](../states/file-upload.md): one upload on the host, with lost replies.
+- [`file-place`](../states/file-place.md): an uploaded file takes the place the user named.
 - [`chat-attachment`](../states/chat-attachment.md): one file in a chat, from the drop to the message.
 - [`question-file`](../states/question-file.md): one file on an answer, until the question is over.
