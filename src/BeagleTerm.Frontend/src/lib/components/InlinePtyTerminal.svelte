@@ -158,12 +158,18 @@
   /**
    * The session manager every request about `id` goes to: the process's binding in the store (the
    * manager whose answer last proved it alive — a re-verify rebinds it), else the one that answered
-   * this block's spawn, else the prop. ONE route for attach, input and paths. Input used to send
+   * this block's spawn, else the prop. ONE route for attach, input, sizes, acks and paths. Input used to send
    * through the prop while attach used the binding, so after a rebind the block re-attached on the
-   * new manager and then typed into the old one, which the backend no longer knew.
+   * new manager and then typed into the old one, which the backend no longer knew. A size sent with no
+   * manager, for a program this page did not start, went to this computer's daemon: refused there, unseen.
    */
   function routeManager(id: string | null | undefined): string | undefined {
     return (id ? processStore.getProcess(id)?.sessionManagerId : undefined) ?? answeringManager ?? sessionManagerId;
+  }
+
+  /** Tells the program the size this terminal has now. */
+  function tellSize() {
+    if (processId && !exited) processStore.resizeProcess(processId, lastCols, lastRows, routeManager(processId));
   }
 
   /**
@@ -544,7 +550,7 @@
     if (!result || (result.cols === lastCols && result.rows === lastRows)) return;
     lastCols = result.cols;
     lastRows = result.rows;
-    if (processId) processStore.resizeProcess(processId, lastCols, lastRows);
+    tellSize();
   }
   const onDesktopShow = () => {
     if (!pty || !containerRef || destroyed || exited) return;
@@ -1000,7 +1006,7 @@
       if (!result || (result.cols === lastCols && result.rows === lastRows)) return;
       lastCols = result.cols;
       lastRows = result.rows;
-      if (!exited) processStore.resizeProcess(processId, lastCols, lastRows);
+      tellSize();
     });
   }
 
@@ -1033,7 +1039,7 @@
       pty.terminal.resize(dims.cols, dims.rows);
       lastCols = dims.cols;
       lastRows = dims.rows;
-      processStore.resizeProcess(processId, dims.cols, dims.rows);
+      tellSize();
     }, 100);
   }
 
@@ -1313,8 +1319,8 @@
         if (!id || exited || destroyed) return null;
         if (!outputFlow) {
           outputFlow = createOutputFlow(
-            (bytes) => processStore.ackOutput(id, { bytes }),
-            () => processStore.ackOutput(id, { stop: true })
+            (bytes) => processStore.ackOutput(id, { bytes }, routeManager(id)),
+            () => processStore.ackOutput(id, { stop: true }, routeManager(id))
           );
         }
         return outputFlow;
@@ -1463,8 +1469,8 @@
         pty.terminal.write('\x1bc', () => { pendingWrites--; });
         awaitModes();
         attachCorrelationId = reason === 'reattach'
-          ? processStore.attachProcess(id, undefined, lastCols, lastRows)
-          : processStore.resyncProcess(id, lastCols, lastRows);
+          ? processStore.attachProcess(id, routeManager(id), lastCols, lastRows)
+          : processStore.resyncProcess(id, lastCols, lastRows, routeManager(id));
         if (reason === 'reattach') typingQueues.reattached(id);
         softAttachCorrelationId = soft ? attachCorrelationId : null;
       }
@@ -1553,7 +1559,7 @@
         if (ourSessionCreated || spawnCorrelationId) {
           // Started unseen: the program learns its real size now, or once its spawn is answered (spawnAdopted).
           growLiveFit();
-          if (processId && !exited) processStore.resizeProcess(processId, lastCols, lastRows);
+          tellSize();
         } else if (attachSessionId) {
           processId = attachSessionId;
           ourSessionCreated = true;
@@ -1680,7 +1686,7 @@
         if (payload.sessionManagerId) answeringManager = payload.sessionManagerId;
         ourSessionCreated = true;
         handleSessionReady();
-        if (spawnAdopted && !payload.existing && !exited && lastCols > 0 && lastRows > 0) processStore.resizeProcess(payload.processId, lastCols, lastRows);
+        if (spawnAdopted && !payload.existing && lastCols > 0 && lastRows > 0) tellSize();
 
         const boundId = payload.processId;
         unsubProcessOutput = processStore.onOutput(boundId, receiveOutput, () => resyncFromScreen(boundId, 'gap'));
