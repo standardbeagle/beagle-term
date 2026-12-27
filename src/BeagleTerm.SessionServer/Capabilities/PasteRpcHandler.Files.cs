@@ -452,7 +452,8 @@ internal sealed partial class PasteRpcHandler
         foreach (var file in new DirectoryInfo(dir).EnumerateFileSystemInfos("*", s_ownTree))
         {
             if (file.LastWriteTimeUtc > last) last = file.LastWriteTimeUtc;
-            if (file.LastAccessTimeUtc > last) last = file.LastAccessTimeUtc;
+            // A folder's own access time is this look at it.
+            if (file is FileInfo && file.LastAccessTimeUtc > last) last = file.LastAccessTimeUtc;
         }
         return last;
     }

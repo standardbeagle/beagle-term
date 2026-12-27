@@ -186,7 +186,11 @@ public sealed class PasteFileTests : IDisposable
         Directory.SetLastWriteTimeUtc(dir, old);
         handler.PruneFiles();
         Assert.True(File.Exists(work));
-        Directory.Delete(Path.GetDirectoryName(work)!, recursive: true);
+        // Nobody works there any more; that the folder itself was listed today is no use of it.
+        File.SetLastWriteTimeUtc(work, old);
+        File.SetLastAccessTimeUtc(work, old);
+        Directory.SetLastWriteTimeUtc(Path.GetDirectoryName(work)!, old);
+        Directory.SetLastAccessTimeUtc(Path.GetDirectoryName(work)!, DateTime.UtcNow);
         Directory.SetLastWriteTimeUtc(dir, old);
         handler.PruneFiles();
         Assert.False(Directory.Exists(dir));
