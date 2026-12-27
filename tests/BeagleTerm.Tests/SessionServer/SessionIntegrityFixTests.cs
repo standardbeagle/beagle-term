@@ -80,7 +80,12 @@ public sealed class SessionIntegrityFixTests : IDisposable
 
         var before = await RunAsync(sm, tool);
         Assert.Empty(before.Errors);
-        Assert.NotEmpty(before.Out);
+        // Seen once on a Windows CI runner: no output and no error. The exit codes tell a tool that failed
+        // from output lost on the way; LASTEXITCODE unset means the tool never ran.
+        Assert.True(before.Out.Count > 0,
+            $"{tool} gave no output and no error; LastExitCode={sm.LastExitCode} "
+            + $"LASTEXITCODE={sm.GetRunspace().SessionStateProxy.GetVariable("LASTEXITCODE") ?? "unset"} "
+            + $"launcher={sm.Env.DiffersFromProcess}");
 
         await RunAsync(sm, $"$env:PATH = '{empty}'");
         var after = await RunAsync(sm, tool);
