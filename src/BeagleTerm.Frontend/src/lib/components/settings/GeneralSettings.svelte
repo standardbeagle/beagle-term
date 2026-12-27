@@ -28,6 +28,12 @@
   const openedAt = Date.now();
   void browserProfiles.refresh();
   const openTargets = OPEN_TARGET_CHOICES.map((c) => ({ value: c.value as OpenTarget, label: c.label }));
+
+  // One list, keyed by value: the chosen option stays selected when its profile goes, only its label changes.
+  const profileOptions = $derived([
+    ...browserProfiles.list.map((p) => ({ value: p.value, label: profileLabel(p) })),
+    ...(browserProfile.modified && !browserProfiles.chosen ? [{ value: browserProfile.value, label: 'Not on this computer' }] : []),
+  ]);
 </script>
 
 {#snippet browserDesc()}
@@ -78,8 +84,7 @@
         <select class="sk-select" aria-labelledby={labelId} aria-describedby={describedBy} value={browserProfile.value}
           onchange={(e) => browserProfile.set(e.currentTarget.value)} data-testid="settings-browser-profile">
           <option value="">System default</option>
-          {#each browserProfiles.list as p (p.value)}<option value={p.value}>{profileLabel(p)}</option>{/each}
-          {#if browserProfile.modified && !browserProfiles.chosen}<option value={browserProfile.value}>Not on this computer</option>{/if}
+          {#each profileOptions as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
         </select>
       {/snippet}
     </SettingRow>
