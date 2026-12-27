@@ -1,4 +1,4 @@
-using BeagleTerm.Core.Utilities;
+using BeagleTerm.Utilities;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
