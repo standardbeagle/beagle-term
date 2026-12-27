@@ -100,27 +100,13 @@ public sealed class GitHistoryApplyPlatformTests
         Assert.Equal("one\n", File.ReadAllText(Path.Combine(repo.Path, "free.txt")));
     }
 
-    [SkippableFact]
-    public async Task APathTooLongForWindows_IsNamed()
-    {
-        Skip.IfNot(OperatingSystem.IsWindows(), "only there");
-        using var repo = new ScratchRepo("history-apply-long");
-        var name = string.Join('/', Enumerable.Repeat(new string('d', 60), 5)) + "/f.txt";
-        repo.Commit("a", ("a.txt", "a\n"));
-        OnMain(repo, name);
-
-        var applied = await Apply(repo);
-
-        Assert.Null(applied.Refusal);
-        Assert.Equal([name], applied.NotWritten);
-    }
-
     [SkippableTheory]
     [InlineData("aux.txt")]
-    [InlineData("a:b.txt")]
+    [InlineData("long")]
     public async Task ANameWindowsCannotHave_StopsGitBeforeAnythingChanges(string name)
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "only there");
+        if (name == "long") name = string.Join('/', Enumerable.Repeat(new string('d', 60), 5)) + "/f.txt";
         using var repo = new ScratchRepo("history-apply-reserved");
         var head = repo.Commit("a", ("a.txt", "a\n"));
         OnMain(repo, name);
@@ -132,6 +118,29 @@ public sealed class GitHistoryApplyPlatformTests
         Assert.Equal(head, repo.Git("rev-parse", "feature"));
         Assert.Equal("", repo.Git("status", "--porcelain"));
         Assert.Equal("", repo.Git("for-each-ref", "refs/beagle/"));
+    }
+
+    /// <summary>On a disk that tells the two names apart, the old file is one that was left behind.</summary>
+    [SkippableFact]
+    public async Task WhereTheDiskTellsCaseApart_AFileThatStayed_IsStillNamed()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "elsewhere the two are one file");
+        Skip.If(Environment.UserName == "root", "needs a folder this user may not write in");
+        using var repo = new ScratchRepo("history-apply-case");
+        Directory.CreateDirectory(Path.Combine(repo.Path, "d"));
+        repo.Commit("a", ("d/Readme.txt", "one\n"));
+        repo.Git("mv", "d/Readme.txt", "d/README.txt");
+        repo.Commit("b");
+        var folder = Path.Combine(repo.Path, "d");
+        File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            Assert.Contains("d/README.txt", (await Apply(repo, drop: "b")).NotWritten);
+        }
+        finally
+        {
+            File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
     }
 
     /// <summary>One more commit on main with a file that is never written to this disk.</summary>

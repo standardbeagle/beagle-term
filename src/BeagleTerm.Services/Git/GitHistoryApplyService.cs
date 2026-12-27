@@ -363,7 +363,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
             }
             // git moves the branch and reports success even when it could not write a file.
             string[] wrong = [.. (await Uncommitted(cwd, differ, ct).ConfigureAwait(false) ?? []).Select(w => w[3..])
-                .Union(differ.Where(d => d.New == Nothing && FileAt(cwd, d.Path) is not null).Select(d => d.Path))];
+                .Union(differ.Where(d => d.New == Nothing && IsLeft(cwd, d, differ.Where(o => o.New != Nothing))).Select(d => d.Path))];
             if (wrong.Length > 0) done = done with { NotWritten = [.. wrong.Take(MaxNamed)], Message = Said(git) };
             done = done with { LeftOut = await LeftOut(cwd, branch, from, to, ct).ConfigureAwait(false) };
             // Each on its own, so that one that cannot move holds up no other.
@@ -433,6 +433,14 @@ public sealed class GitHistoryApplyService : GitServiceBase
     /// <summary>What tells whether git has written any of these paths, one entry for each: null where there is no file.</summary>
     private static List<string?> OnDisk(string top, List<Difference> differ) => [.. differ.Select(d => FileAt(top, d.Path))];
 
+    /// <summary>
+    /// Whether there is a file that this version does not have. Not when it is one of <paramref name="others"/>, which it
+    /// does have: <c>Readme</c> finds <c>README</c> on most disks of Windows and macOS, and on theirs under WSL.
+    /// </summary>
+    private static bool IsLeft(string top, Difference file, IEnumerable<Difference> others) =>
+        FileAt(top, file.Path) is { } there
+        && !others.Any(o => string.Equals(o.Path.Normalize(), file.Path.Normalize(), StringComparison.OrdinalIgnoreCase) && FileAt(top, o.Path) == there);
+
     private static string? FileAt(string top, string path)
     {
         // Through a folder that is a link it is another file.
@@ -482,7 +490,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
                 if (await Differ(cwd, now, to, ct).ConfigureAwait(false) is not { Count: > 0 } differ
                     || await Uncommitted(cwd, differ, ct).ConfigureAwait(false) is not { } changed) continue;
                 // A file that only the new version has is no tracked one here, and can be ignored.
-                string[] files = [.. changed.Select(c => c[3..]).Union(differ.Where(d => d.Old == Nothing && FileAt(cwd, d.Path) is not null).Select(d => d.Path))];
+                string[] files = [.. changed.Select(c => c[3..]).Union(differ.Where(d => d.Old == Nothing && IsLeft(cwd, d, differ.Where(o => o.Old != Nothing))).Select(d => d.Path))];
                 if (files.Length > 0)
                     return new HistoryUnfinished(name, restore, files.Length, [.. files.Take(MaxNamed)], StashPrefix + id, stashes.GetValueOrDefault(id));
             }
