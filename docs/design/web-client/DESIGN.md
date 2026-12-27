@@ -115,7 +115,8 @@ Paths are relative to the repository root.
   capability takes the agent it detected and the directory the terminal runs in, and returns names and one-line
   frontmatter descriptions — never a file's body (bounded: 1500 files, 8 KB of head each, links not followed). It is
   respond's (`screen:commands`, a reply to the asking socket only), read again each time the sheet opens. A tap puts
-  `/name ` in the compose box for arguments; ▶ (or a press and hold) sends it like a message, Enter included.
+  `/name ` in front of what is in the compose box, which becomes its arguments (a command already there is replaced);
+  ▶ (or a press and hold) sends it like a message, Enter included.
 - **Drag to scroll the program** (2026-12-11, user: "see if you can drag scroll within claude code"). A one-finger
   vertical drag on the screen sends what a mouse wheel over the desktop's xterm sends in the same program, read
   from the modes the daemon reports on the watch (`input`: mouse tracking, its encoding, DECCKM; `drag-scroll.ts`):

@@ -4,6 +4,8 @@
  * order, then the commands and skills its files define on that host. Pure: the sheet filters and shows it.
  */
 
+import { unsent } from './unsent';
+
 export type CommandSource = 'builtin' | 'user' | 'project' | 'plugin';
 
 export interface AgentCommand {
@@ -75,7 +77,42 @@ export function filterCommands(list: readonly AgentCommand[], query: string): Ag
   return [...starts, ...inName, ...inDescription];
 }
 
-/** What a tap puts in the compose box: the command and a space, ready for arguments. */
+/** A picked command as it stands in the compose box: the command and a space, ready for arguments. */
 export function commandText(c: Pick<AgentCommand, 'name'>): string {
   return `/${c.name} `;
+}
+
+/** `draft` without the command it starts with. Only one of `known` is a command: a path (`/etc/hosts`) is text. */
+function withoutCommand(draft: string, known: readonly AgentCommand[]): string {
+  const text = draft.trimStart();
+  const first = /^\/(\S+)\s*/.exec(text);
+  return first && known.some((c) => c.name === first[1]) ? text.slice(first[0].length) : text;
+}
+
+/** A command picked while a line of the box was still on its way: the words of that line now stand behind it. */
+export interface PickedOver {
+  /** What the pick put in front (`commandText`). */
+  command: string;
+  /** The words of the line on its way, as they stand behind the command. */
+  words: string;
+}
+
+/**
+ * What a tap makes of the compose box: the command in front of `draft`, which becomes its arguments. A command the
+ * draft already starts with is replaced. `onWay` is the line last sent from the box and not known to be typed, `over`
+ * what an earlier pick made of it.
+ */
+export function pickInto(draft: string, c: Pick<AgentCommand, 'name'>, known: readonly AgentCommand[],
+  onWay: string | null = null, over: PickedOver | null = null): { text: string; over: PickedOver | null } {
+  const command = commandText(c);
+  let words: string | null = null;
+  if (over && draft.startsWith(over.command)) words = over.words;
+  else if (onWay && unsent(draft, onWay) !== draft) words = withoutCommand(onWay, known);
+  return { text: command + withoutCommand(draft, known), over: words === null ? null : { command, words } };
+}
+
+/** `unsent`, also where a command was picked in front of the line meanwhile: the command stays, the sent words go. */
+export function unsentBehind(now: string, sent: string, over: PickedOver | null): string {
+  if (!over || !now.startsWith(over.command)) return unsent(now, sent);
+  return over.command + unsent(now.slice(over.command.length), over.words);
 }
