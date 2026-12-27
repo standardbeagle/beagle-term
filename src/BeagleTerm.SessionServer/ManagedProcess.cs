@@ -2716,7 +2716,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     }
 
     /// <summary>How long a key that waited lets another input finish before its user is asked where it goes.</summary>
-    private static readonly TimeSpan OtherInputWait = TimeSpan.FromSeconds(1);
+    internal TimeSpan OtherInputWait { get; set; } = TimeSpan.FromSeconds(1);
 
     private readonly AnsweredQuestions _answeredQuestions = new();
 
