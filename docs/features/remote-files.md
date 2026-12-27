@@ -172,7 +172,12 @@ there is replaced only when the whole new one has arrived, and keeps its permiss
 connection drops during `/upload local-path`, BeagleTerm waits about two minutes for it and goes on
 where it stopped. BeagleTerm on the host must be up to date for this command.
 
-No transfer has a size limit. A folder is copied as a tree:
+Files and folders you drop are sent by the window, so it does not matter where they lie. The computer they go to holds them twice
+for a moment. Nothing is written if a name can't be used there or if a link is in the way. A file with the same name is replaced only when the
+whole new one is there. If you cancel in the middle, the files that have arrived stay. Files that can be run lose that mark: use `/sync up`
+to keep it.
+
+No transfer has a size limit. A folder sent with `/sync up` or the **Upload folder** button is copied as a tree:
 
 | Session | How the folder is copied |
 | --- | --- |

@@ -1,6 +1,6 @@
 # Files into every agent window and every question
 
-Status: design of 2026-12-26. Built: steps 1 to 4. Step 5 has run on Linux and Windows, except one host on Windows (section 9).
+Status: design of 2026-12-26. Built: steps 1 to 4. Step 5 has run on Linux and Windows, except one host on Windows (section 10).
 
 ## 1. One path
 
@@ -122,9 +122,29 @@ This is no attachment: the user says where the file goes. It takes the same way 
   nobody knows whether the file is there: the upload stops and says so.
 - Only an upload begun with `toPlace` can be placed: never a file of a question or a chat.
 
-Dropped files and folders, and `/sync up`, go through the transport (`ITreeUploader`). They have no size cap either.
+`/sync up`, and files and folders chosen in the system's dialog, go through the transport (`ITreeUploader`). They have no size cap either.
 
-## 7. Steps
+## 7. Files and folders dropped into a folder
+
+Files dropped on a listing go into the folder it shows; a drop with a folder in it, on a console, goes into the console's directory. The
+page learns no path of what is dropped, only its content. So it sends one upload: a plain tar of everything that was dropped, put
+together while it is sent (`lib/utils/dropped-tree.ts`). One upload goes on after a lost connection as a single file does, and keeps empty folders.
+
+`file.placeTree {path, size?, uploadId?, sessionManagerId?}` unpacks it and answers with `{path, files, bytes}`.
+
+- **Asked first without an upload**, as `file.place`. The folder has to exist.
+- **The whole archive is judged before anything is written.** One bad entry refuses all of it: something that is no plain file or folder,
+  a name that leaves the folder or that this disk can't hold, two entries of one name (also `a` and `A` on Windows and macOS), a
+  link on the way, or a folder where a file should go.
+- **Nothing is written through a link below the folder.** Each path is looked at again right before it is written. Known limit: someone else
+  who may write to the folder can still win the instant between that look and the write.
+- **Each file is replaced in one step**, and one that is there keeps its permissions. A new file gets the usual ones: a page does not see
+  what may be run. Files that are there and were not dropped stay.
+- **A cancel or a fault in the middle** leaves the files that are whole by then. Retry goes on after the last one.
+- **Asked again, it does not write again**, as `file.place`. An upload goes into one folder only.
+- **Only the desktop window can ask.** A phone has no such request.
+
+## 8. Steps
 
 1. The chats, on this computer and on a remote host.
 2. Questions: cards, interviews and pages, in the window and on the phone.
@@ -135,17 +155,18 @@ Dropped files and folders, and `/sync up`, go through the transport (`ITreeUploa
 4. Files stay as long as the agent they were given to runs (section 3).
 5. The table window x host x content, run on Linux and Windows.
 
-## 8. Models
+## 9. Models
 
 - [`file-upload`](../states/file-upload.md): one upload on the host, with lost replies.
 - [`file-kept`](../states/file-kept.md): how long an attached file stays.
 - [`file-place`](../states/file-place.md): an uploaded file takes the place the user named.
+- [`folder-place`](../states/folder-place.md): dropped files are put into a folder, one after the other.
 - [`chat-attachment`](../states/chat-attachment.md): one file in a chat, from the drop to the message.
 - [`terminal-file`](../states/terminal-file.md): one file on a terminal, from the drop until its path is typed.
 - [`phone-send`](../states/phone-send.md): files sent from the phone as one send, with Cancel and Retry.
 - [`question-file`](../states/question-file.md): one file on an answer, until the question is over.
 
-## 9. The table: window x host x content
+## 10. The table: window x host x content
 
 What a test has shown, and nothing else. State of 2026-12-27, on Linux; the WSL column on Windows. "Not checked" means that no test shows it, not that it fails.
 
@@ -184,11 +205,12 @@ go there goes to the program or the chat it shows, on this computer (`file-table
 
 A file dropped on a console whose prompt runs on another machine goes to that machine (`file-table`, an SSH host).
 
+Files and folders dropped on a listing, and a folder dropped on a console, arrive whole, empty folders too, on this computer and on an
+SSH host (`drop-upload`).
+
 A file let go beside every pane (sidebar, status bar) is refused, and the window stays (`file-table`).
 
 **Not checked:**
 
 - Real agents: a program that records its input stands in for them in a terminal, and a mock agent in the chats.
 - A drag from the system's file manager into the real window. The tests drag inside a browser.
-- Files and folders dropped on a listing, and a folder dropped on a console. Both need each file's path on this computer. `drop-upload`
-  supplies that path itself, so it does not show that the window gets it.
