@@ -119,7 +119,11 @@ func turnHook(args []string, in io.Reader, out, errOut io.Writer, getenv func(st
 	if getenv(ProcessTokenEnv) == "" {
 		return 0
 	}
-	raw, _ := io.ReadAll(io.LimitReader(in, 4<<20))
+	raw, err := readHookInput(in, hookInputLimit)
+	if err != nil {
+		fmt.Fprintf(errOut, "bctl: turn hook %s: %v; not reported\n", event, err)
+		return 0
+	}
 	params := turnReportParams(event, raw)
 	if params == nil {
 		return 0
