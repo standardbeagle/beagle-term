@@ -656,6 +656,24 @@ public sealed partial class SessionServer : IAsyncDisposable
     internal static string? TestStateRootParent { get; set; }
 
     /// <summary>
+    /// Where test daemons' sockets go: the test run's own short directory, which the test assembly sets at load and
+    /// removes when the run ends; the per-user socket directory otherwise. Every daemon leaves its bind lock
+    /// (<see cref="LocalSocketGuard.LockForBindAsync"/>) beside its socket, because deleting it would reopen the race it
+    /// closes. A real daemon reuses one name; every test daemon has its own. A production daemon never reads this.
+    /// </summary>
+    internal static string? TestSocketRoot { get; set; }
+
+    /// <summary>
+    /// A test daemon's socket path, by the product's own rule with <see cref="TestSocketRoot"/> as the runtime root. One
+    /// directory for all of them, not one each: two daemons of the same seed must name the same socket.
+    /// </summary>
+    private static string TestSocketPath(string name)
+    {
+        var inputs = BeagleTerm.Utilities.SocketPathBuilder.CurrentInputs(BeagleTerm.Utilities.PathSettings.Current);
+        return BeagleTerm.Utilities.SocketPathBuilder.Build(name, TestSocketRoot is { } root ? inputs with { RuntimeRoot = root } : inputs);
+    }
+
+    /// <summary>
     /// A test daemon's private state root: a new, randomly named directory in the run's temp root, as
     /// <c>mktemp -d</c> makes one, removed on dispose — and with the run's root if a dispose never ran.
     /// Never a fixed shared parent: every root used to sit under <c>$TMPDIR/beagleterm-test-daemon/</c>,
@@ -725,9 +743,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         _isolatedStateRoot = isolatedStateRoot;
         _hubForTests = hubForTests;
-        _socketPath = BeagleTerm.Utilities.SocketPathBuilder.Build(isolatedStateRoot is null
-            ? "session-server"
-            : $"session-server-{Path.GetFileName(isolatedStateRoot)}");
+        _socketPath = isolatedStateRoot is null
+            ? BeagleTerm.Utilities.SocketPathBuilder.Build("session-server")
+            : TestSocketPath($"session-server-{Path.GetFileName(isolatedStateRoot)}");
         _pidPath = Path.ChangeExtension(_socketPath, ".pid");
         _authKeyPath = _socketPath + ".key";
 #pragma warning disable CS0618
@@ -858,8 +876,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     public SessionServer(int port, SessionStore? desktops = null)
     {
         _localMode = true;
-        _socketPath = BeagleTerm.Utilities.SocketPathBuilder.Build(
-            port == 0 ? "local-server" : $"local-server-{port}-{Environment.ProcessId}");
+        _socketPath = port == 0
+            ? BeagleTerm.Utilities.SocketPathBuilder.Build("local-server")
+            : TestSocketPath($"local-server-{port}-{Environment.ProcessId}");
         _pidPath = string.Empty;
         _authKeyPath = string.Empty;
         AuthKey = string.Empty;
