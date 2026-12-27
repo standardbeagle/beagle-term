@@ -431,9 +431,12 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                 var replayed = new List<Commit>();
                 placed += step.Count;
                 last = Math.Max(last, step.Max(h => place[h]));
+                // In the order they have on the branch, whichever leads the step: a commit played before one it was made on would
+                // undo its own change to the same line, or ask about it.
+                List<string> inOrder = [.. step.OrderBy(h => place[h])];
                 // Last in the step, because a changed file was changed on top of all the commits.
-                List<(string Row, Commit Commit)> parts = [.. step.Select(h => (h, byHash[h])),
-                    .. step.Where(putIn.Changes.ContainsKey).Select(h => (h, putIn.Changes[h]))];
+                List<(string Row, Commit Commit)> parts = [.. inOrder.Select(h => (h, byHash[h])),
+                    .. inOrder.Where(putIn.Changes.ContainsKey).Select(h => (h, putIn.Changes[h]))];
                 added |= parts.Count > step.Count;
                 foreach (var (hash, commit) in parts)
                 {
@@ -505,7 +508,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                     var first = byHash[step[0]];
                     var message = written.GetValueOrDefault(first.Id);
                     made.Add(new HistoryNewCommit(tip, message ?? first.Message, message is not null,
-                        first.Author, first.Email, first.Date, [.. replayed.Select(c => parts.Find(p => p.Commit == c).Row).Distinct()]));
+                        first.Author, first.Email, first.Date, [.. step.Where(h => parts.Exists(p => p.Row == h && replayed.Contains(p.Commit)))]));
                 }
             }
             if (stopped) return Done();

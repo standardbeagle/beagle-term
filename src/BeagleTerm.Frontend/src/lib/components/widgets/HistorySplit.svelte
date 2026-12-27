@@ -18,10 +18,12 @@
     chosen: ReadonlySet<string>;
     message: string;
     onSplit: (files: ChangedFile[], chosen: ReadonlySet<string>, message: string) => void;
+    /** The commit to move them into is chosen in the view. */
+    onMove: (files: ChangedFile[], chosen: ReadonlySet<string>) => void;
     onClose: () => void;
   }
 
-  let { client, plan, name, subject, disabled, chosen = $bindable(), message = $bindable(), onSplit, onClose }: Props = $props();
+  let { client, plan, name, subject, disabled, chosen = $bindable(), message = $bindable(), onSplit, onMove, onClose }: Props = $props();
   const id = `split-${crypto.randomUUID()}`;
   /** With more changes than this the files are closed at first. */
   const MANY = 60;
@@ -66,8 +68,16 @@
     if (files && canSplit) onSplit(files, new Set(taken), message);
   }
 
+  /** The commit they go into keeps its own message, so one written here would be lost. */
+  const canMove = $derived(canSplit && !message.trim());
+  function move(): void {
+    if (files && canMove) onMove(files, new Set(taken));
+  }
+
   function onkeydown(event: KeyboardEvent): void {
+    const plain = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
     if (event.key === 'Escape') onClose();
+    else if (plain && event.key.toLowerCase() === 'm' && !(event.target as Element).matches('textarea')) move();
     else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) split();
     else return;
     event.preventDefault();
@@ -83,9 +93,9 @@
   {:else if !files}
     <p class="muted" role="status">Reading its changes…</p>
   {:else if mine.length < 2}
-    <p>It has only one change, so there is nothing to split.</p>
+    <p>It has only one change, so there is nothing to split. To move it, fold the whole commit into another one (Shift+F).</p>
   {:else}
-    <p class="muted">Choose what goes into a new commit. The rest stays in this one, right after it.</p>
+    <p class="muted">Choose what goes into a new commit, right before this one, or into another commit. The rest stays here.</p>
     <ul>
       {#each shown as { file, at, ids } (file.path)}
         {@const on = ids.filter((c) => chosen.has(c)).length}
@@ -139,7 +149,8 @@
   <div class="actions">
     {#if mine.length > 1}
       <button type="button" title="Split (Ctrl+Enter)" disabled={!canSplit} onclick={split}>Split</button>
-      <span class="muted" aria-live="polite">{taken.length === mine.length ? 'Leave at least one change in this commit.' : `${taken.length} of ${mine.length} changes chosen`}</span>
+      <button type="button" title="Move to another commit… (M)" disabled={!canMove} onclick={move}>Move to another commit…</button>
+      <span class="muted" aria-live="polite">{taken.length === mine.length ? 'Leave at least one change in this commit, or fold all of it into another one (Shift+F).' : `${taken.length} of ${mine.length} changes chosen${canSplit && !canMove ? '. The message is for a new commit: clear it to move them into another one.' : ''}`}</span>
     {/if}
     <button type="button" title="Cancel (Escape)" onclick={onClose}>Cancel</button>
   </div>

@@ -305,6 +305,68 @@ describe('splitting a commit in GitHistoryWidget', () => {
     expect(host!.querySelectorAll('[data-side=before]')).toHaveLength(3);
   });
 
+  it('moves a change into the commit chosen for it, as one step', async () => {
+    const h = fakeHost();
+    render(h);
+    after()[1].focus();
+    press('m');
+    await waitFor(() => !!panel()?.querySelector('ul'), 'the changes');
+    const move = () => button('Move to another commit…');
+    expect(move().disabled).toBe(true);
+    box('src/a.ts, line 9').click();
+    await tick();
+    const message = panel()!.querySelector('textarea')!;
+    message.focus();
+    press('m');
+    await tick();
+    expect(panel()!.closest('[hidden]')).toBeNull();
+    message.value = 'Mine';
+    message.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    expect([move().disabled, button('Split').disabled]).toEqual([true, false]);
+    expect(panel()!.textContent).toContain('clear it to move them');
+    message.value = '';
+    message.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    const asked = () => host!.textContent!.includes('Move 1 change from “Sort list” into which commit?');
+    box('src/a.ts, line 9').focus();
+    press('m');
+    await tick(); await tick();
+    expect(asked()).toBe(true);
+    expect(panel()!.closest('[hidden]')).not.toBeNull();
+    expect((document.activeElement as HTMLElement).dataset.hash).toBe(B);
+
+    // Not into itself, and nothing else can be done to a commit now.
+    press('Enter');
+    press('d');
+    press('r');
+    await tick();
+    expect(asked()).toBe(true);
+    press('Escape');
+    await tick(); await tick();
+    expect(document.activeElement).toBe(panel());
+    expect(box('src/a.ts, line 9').checked).toBe(true);
+
+    move().click();
+    await tick(); await tick();
+    const saved = h.state.versions.length;
+    press('j');
+    await tick();
+    press('Enter');
+    await settled();
+    expect(panel()).toBeNull();
+    expect(h.state.versions).toHaveLength(saved + 1);
+    expect(h.state.versions.at(-1)).toMatchObject({
+      name: 'Moved 1 change from “Sort list” into “Add filter”', steps: [[A, `${B}/1`], [`${B}/2`], [C]],
+      splits: [{ hash: B, pieces: [[{ path: 'src/a.ts', parts: [1] }]] }],
+    });
+    expect((document.activeElement as HTMLElement).dataset.hash).toBe(A);
+    button('Undo').click();
+    await settled();
+    expect(subjects()).toEqual(['Explain it', 'Sort list', 'Add filter']);
+    expect(host!.textContent).not.toContain('into which commit?');
+  });
+
   it('keeps what was chosen while the branch is looked at, another commit is asked for, or the view is away', async () => {
     const h = fakeHost();
     const props = await open(h);

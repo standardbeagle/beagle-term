@@ -2,7 +2,7 @@
  * A commit in pieces, as the host's plan has it (HistorySplit): `<hash>/1` … `<hash>/n` are used wherever a
  * commit is. What goes into each piece is written down for all but the last, which has the rest.
  */
-import { stepOf, type Plan } from './history-edit';
+import { foldInto, stepOf, type Plan } from './history-edit';
 
 /** Changes of one file by their place in the commit's own diff; without `parts` the whole file. */
 export interface Choice { path: string; parts?: number[] }
@@ -92,6 +92,15 @@ export function splitOff(plan: Plan, name: string, files: readonly ChangedFile[]
       splits: [...(plan.splits ?? []).filter((s) => s.hash !== hash), { hash, pieces }],
     },
   };
+}
+
+/** `chosen` out of `name` and into the commit `target`; `into` is what that is called now. Null as for a split, or when both are one commit. */
+export function moveInto(plan: Plan, name: string, files: readonly ChangedFile[], chosen: ReadonlySet<string>, target: string): { plan: Plan; into: string } | null {
+  if (stepOf(plan, name) === stepOf(plan, target)) return null;
+  const off = splitOff(plan, name, files, chosen);
+  const into = renamed(target, name);
+  const next = off && foldInto(off.plan, off.made, into);
+  return next && { plan: next, into };
 }
 
 /** The rows as `splits` has them, for the time until the host has worked out an edit: a piece looks like its commit. */
