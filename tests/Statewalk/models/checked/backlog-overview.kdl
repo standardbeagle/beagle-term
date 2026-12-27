@@ -1,0 +1,151 @@
+// Checked only: one look over everything that waits in a repository says what each item needs first, before any of them gets a plan
+// (docs/design/backlog/READY.md). BacklogOverviewTests drives it.
+//
+// `a` is followed from the moment it was taken in to its plan; `d` is the item it needs. The look takes minutes, and meanwhile items
+// come, go, land and are changed. So what it says is kept per item, and holds for that item as long as its task is the one the look was
+// given. The overview as a whole is never out of date: an item that comes or changes asks for another look when its turn to be planned
+// comes, and all the others keep what was said of them.
+//
+// The plan is written once what the item needs is on main, against the code it will meet. An item that was given up is not waited for. A look
+// may fail; then the item is planned as before there were any, so no item waits for a look that never comes.
+//
+// `t` is not set back when the task changes: from the first look that failed on, the rule about needs says nothing more here.
+//
+// Safety: what is known of an item was said of its task as it is (`known-of-the-task-as-it-is`), and a plan is begun only after what the
+// item needs (`planned-after-its-needs`). Nobody is left waiting for an answer: that is the check for a deadlock.
+// The variants, each without one protection: an answer is taken though the task was changed meanwhile (`late-answer`); a plan does not
+// wait for what the item needs (`too-early`); an item whose look failed has no other way (`no-way-round`).
+model "backlog-overview"
+fixture "an-item-that-needs-another"
+
+actor "daemon" role="daemon"
+actor "user" role="user"
+actor "host" role="host"
+
+machine "Item" {
+    state "Unread" initial=#true observe="nobody has said what it needs"
+    state "Asked" observe="a look was given its task"
+    state "Known" terminal=#true observe="it is known what it needs first, or that nobody could say"
+    state "Planning" observe="its plan is being written"
+    state "Planned" terminal=#true observe="it has a plan"
+    state "Gone" terminal=#true observe="it was removed"
+    instance "a"
+
+    action "plan" description="nothing it needs is still to come: its plan is begun" {
+        move from="Known" to="Planning"
+        roles "daemon"
+        requires "d is Landed or d is GivenUp or t is Failed" bound=#true
+    }
+    action "planned" description="the plan is stored" {
+        move from="Planning" to="Planned"
+        roles "daemon"
+    }
+    action "change-known" environment=#true description="its task is changed: what was said of it no longer counts" {
+        move from="Known" to="Unread"
+        roles "user"
+    }
+    action "change-while-planned" environment=#true description="its task is changed: the plan being written is not taken" {
+        move from="Planning" to="Unread"
+        roles "user"
+    }
+    action "change-planned" environment=#true description="its task is changed: its plan is dropped" {
+        move from="Planned" to="Unread"
+        roles "user"
+    }
+    action "remove" environment=#true description="the user removes it" {
+        move from="Known" to="Gone"
+        roles "user"
+    }
+}
+
+machine "Text" {
+    state "AsGiven" initial=#true terminal=#true observe="its task is the one the look was given"
+    state "Changed" observe="its task was changed while the look went on"
+    instance "x"
+
+    action "change-meanwhile" environment=#true description="its task is changed during the look" {
+        move from="AsGiven" to="Changed"
+        roles "user"
+        requires "a is Asked" bound=#true
+    }
+}
+
+machine "Need" {
+    state "Open" initial=#true terminal=#true observe="the item it needs is not on main"
+    state "Landed" terminal=#true observe="that is on main"
+    state "GivenUp" terminal=#true observe="that was given up, held back or removed"
+    instance "d"
+
+    action "land" environment=#true description="its work lands" {
+        move from="Open" to="Landed"
+        roles "host"
+    }
+    action "give-up" environment=#true description="the user gives it up, holds it back or removes it" {
+        move from="Open" to="GivenUp"
+        roles "user"
+    }
+}
+
+machine "Answers" {
+    state "Good" initial=#true terminal=#true observe="every look so far gave an answer"
+    state "Failed" terminal=#true observe="a look gave none"
+    instance "t"
+}
+
+machine "Look" {
+    state "Idle" initial=#true terminal=#true observe="nobody looks at the backlog"
+    state "Running" observe="an agent reads what waits"
+    instance "l"
+
+    action "begin" description="it is this item's turn and nobody has looked at it: a look begins, over all that waits" {
+        move from="Idle" to="Running"
+        roles "daemon"
+        requires "a is Unread" bound=#true
+        effect instance="a" from="Unread" to="Asked"
+    }
+    action "begin-for-others" environment=#true description="another item came: a look begins, and this one keeps what was said of it" {
+        move from="Idle" to="Running"
+        roles "daemon"
+        requires "a is Known" bound=#true
+    }
+    action "answer" description="it is written what the item needs" {
+        move from="Running" to="Idle"
+        roles "daemon"
+        requires "a is Asked and x is AsGiven" bound=#true
+        effect instance="a" from="Asked" to="Known"
+    }
+    action "answer-late" description="its task was changed meanwhile: nothing is written of it, and it is looked at again" {
+        move from="Running" to="Idle"
+        roles "daemon"
+        requires "a is Asked and x is Changed" bound=#true
+        effect instance="a" from="Asked" to="Unread"
+        effect instance="x" from="Changed" to="AsGiven"
+    }
+    action "answer-for-others" description="what the look said of the others is written" {
+        move from="Running" to="Idle"
+        roles "daemon"
+        requires "not (a is Asked)" bound=#true
+    }
+    action "fail" environment=#true description="the look gives no answer that can be used: the item is planned without one" {
+        move from="Running" to="Idle"
+        roles "host"
+        requires "a is Asked and x is AsGiven and t is Good" bound=#true
+        effect instance="a" from="Asked" to="Known"
+        effect instance="t" from="Good" to="Failed"
+    }
+}
+
+invariant "known-of-the-task-as-it-is" "a is Known => x is AsGiven"
+invariant "planned-after-its-needs" "(a is Planning and t is Good) => not (d is Open)"
+
+variant "late-answer" expect="known-of-the-task-as-it-is" description="an answer is taken though the task was changed meanwhile" {
+    change "Look.answer" "requires" from="a is Asked and x is AsGiven" to="a is Asked"
+}
+
+variant "too-early" expect="planned-after-its-needs" description="a plan does not wait for what the item needs" {
+    change "Item.plan" "requires" from="d is Landed or d is GivenUp or t is Failed" to="l is Idle"
+}
+
+variant "no-way-round" expect="deadlock" description="an item whose look failed goes on waiting for its answer" {
+    remove "Look.fail" "effect" instance="a" from="Asked"
+}
