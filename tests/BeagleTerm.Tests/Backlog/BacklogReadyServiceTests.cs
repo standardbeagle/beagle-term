@@ -348,7 +348,7 @@ public sealed class BacklogReadyServiceTests : IDisposable
 
     private BacklogAgentFacts Rests(bool said = true) => new("ready", OwnWord: said, TurnEnded: said, WakeUps: said ? 0 : null, Asked: said ? false : null,
         IdleSince: said ? _time.GetUtcNow().UtcDateTime : null);
-    private static readonly BacklogAgentFacts Works = new("working", OwnWord: true);
+    private static readonly BacklogAgentFacts Works = new("working", OwnWord: true), AtAPrompt = new("needs-input", OwnWord: true);
 
     /// <summary>One whose agent rests with its terminal open, freed by the user, and one with the same files that is ready because of it.</summary>
     private async Task<(BacklogService Service, string Open, string Next, Dictionary<string, BacklogAgentFacts?> Facts)> OneOpenOneReady()
@@ -362,6 +362,8 @@ public sealed class BacklogReadyServiceTests : IDisposable
         var next = Add(s);
         Give(s, next, Plan("src/one"));
         facts["p-" + open] = Works;
+        Assert.Equal(BacklogService.Outcome.NotQueued, s.SetLanding(open, BacklogLanding.Landed));
+        facts["p-" + open] = AtAPrompt;
         Assert.Equal(BacklogService.Outcome.NotQueued, s.SetLanding(open, BacklogLanding.Landed));
         Assert.Equal((BacklogStates.Entered, NotReady.Overlaps), (State(s, next), Why(s, next)));
         facts["p-" + open] = Rests();
@@ -381,13 +383,14 @@ public sealed class BacklogReadyServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)] // it is seen to work
-    [InlineData(true)] // it worked between two looks, and rests again
-    public async Task An_open_agent_that_goes_on_holds_its_files_again(bool restsAgain)
+    [InlineData("works")]
+    [InlineData("rests")] // it worked between two looks, and rests again
+    [InlineData("asks")] // its turn stands at a prompt already
+    public async Task An_open_agent_that_goes_on_holds_its_files_again(string seen)
     {
         var (s, open, next, facts) = await OneOpenOneReady();
         _time.Advance(TimeSpan.FromSeconds(30));
-        facts["p-" + open] = restsAgain ? Rests() : Works;
+        facts["p-" + open] = seen switch { "rests" => Rests(), "asks" => AtAPrompt, _ => Works };
         await s.TickAsync(CancellationToken.None);
         Assert.Equal([open], _started);
         Assert.Equal((null, BacklogStates.Entered, NotReady.Overlaps), (s.Store.Get(open)!.Landing, State(s, next), Why(s, next)));

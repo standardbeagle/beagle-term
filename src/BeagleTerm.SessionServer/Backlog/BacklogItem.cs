@@ -136,8 +136,11 @@ internal sealed record BacklogItem
     /// terminal open (<see cref="IsFreed"/>); null before that, and again once such an agent goes on.
     /// </summary>
     public string? Landing { get; init; }
-    /// <summary>The user said so of an agent whose terminal is open, so it stands when that ends; otherwise git is asked again.</summary>
-    public bool LandingSaid { get; init; }
+    /// <summary>
+    /// What the user said of an agent whose terminal is open. It stands when that ends, once a look at the folder shows that nothing was done since;
+    /// null: nobody said anything, and git is asked again.
+    /// </summary>
+    public string? LandingSaid { get; init; }
     /// <summary>Its agent was seen with changes that were not on main: one that rests has done something.</summary>
     public bool Worked { get; init; }
     /// <summary>The newest commit seen in its folder: what must get to main.</summary>

@@ -94,9 +94,10 @@ internal static class BacklogSlotRule
 /// (<paramref name="Asks"/>: for the user), which the grace counts from (a daemon that just took over starts it afresh);
 /// <paramref name="Since"/> is when it went idle, for people. <paramref name="Free"/>: it does not count towards the
 /// running cap, because it is <paramref name="Finished"/> or has long been waiting for something that is not work here.
+/// <paramref name="MidTurn"/>: it stopped at a prompt within a turn, which may have changed files already.
 /// </summary>
 internal sealed record BacklogSlot(BacklogSlotKind Kind, string? Why, DateTime Since, DateTime SeenAt, bool Finished,
-    bool Free = false, bool Asks = false)
+    bool Free = false, bool Asks = false, bool MidTurn = false)
 {
     /// <summary>How long an agent that only waits for work elsewhere keeps its slot, and how long this host must be quiet.</summary>
     internal static readonly TimeSpan QuietGrace = TimeSpan.FromMinutes(5);
@@ -130,6 +131,6 @@ internal sealed record BacklogSlot(BacklogSlotKind Kind, string? Why, DateTime S
         // A free slot is not taken back because the same rest goes on for another reason: a question dismissed (its agent then
         // says nothing of how the turn ended), a job that ended.
         var free = was is { Free: true } && !newRest ? wait is not null || kind == BacklogSlotKind.Unsure : now - seen >= wait;
-        return new BacklogSlot(kind, why, since, seen, finished, free, asks);
+        return new BacklogSlot(kind, why, since, seen, finished, free, asks, MidTurn: facts.Activity == "needs-input");
     }
 }

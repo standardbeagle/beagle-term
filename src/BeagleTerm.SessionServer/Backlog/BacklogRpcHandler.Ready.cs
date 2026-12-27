@@ -183,7 +183,7 @@ internal sealed partial class BacklogRpcHandler
     private string NothingToFinish(BacklogItem? item) => item switch
     {
         { State: BacklogStates.Starting } => "It is just starting, so it needs its files",
-        { State: BacklogStates.Running } when Service.PlansFirst => "Its agent is at work, or something it started still runs, so it needs its files. Say so once it has stopped",
+        { State: BacklogStates.Running } when Service.PlansFirst => "Its agent is at work or stands at a prompt within its turn, or something it started still runs, so it needs its files. Say so once its turn is over",
         { Landing: BacklogLanding.Landed } => "Its work already counts as on main",
         { Landing: BacklogLanding.GivenUp } => "Its work was given up already",
         { IsWaiting: true } => "It has not started, so there is no work to finish",
