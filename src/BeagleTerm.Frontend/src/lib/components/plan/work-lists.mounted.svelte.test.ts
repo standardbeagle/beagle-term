@@ -478,6 +478,14 @@ describe('the backlog on Next days', () => {
     expect(one('work-remove')).not.toBeNull();
   });
 
+  it('says which model an item runs on, and whether it asks for permissions', async () => {
+    await seed([wire('m', { state: 'running', agent: 'agy', model: 'gemini-helium-high', permissions: { skipped: false, text: 'asks: no worktree could be made for it' } })]);
+    await render();
+    expect(words(one('work-row'))).toContain('Antigravity, gemini-helium-high');
+    await click(titleOf('m'));
+    expect(words(one('work-permissions'))).toBe('Asks: no worktree could be made for it');
+  });
+
   it('says where an imported item came from, its lease and the folder it works in', async () => {
     await seed([wire('t', {
       state: 'running', activity: 'working', processId: 'p9', worktree: { path: '/w/app-t', branch: 'bl/t', state: 'active' },
@@ -628,6 +636,11 @@ describe('the backlog from the keyboard', () => {
   });
 });
 
+const AGENTS = [
+  { agent: 'claude', models: ['opus', 'sonnet'], efforts: ['low', 'high'], effortInModel: false },
+  { agent: 'agy', models: ['gemini-helium-high', 'gemini-4-neon-high'], efforts: ['low'], effortInModel: true }
+];
+
 describe('adding work', () => {
   const field = <T extends HTMLElement>(name: string) => one<T>(`add-work-${name}`)!;
   async function open(at?: { hostKey?: string; project?: string }) {
@@ -681,6 +694,30 @@ describe('adding work', () => {
     await answer('backlog:add', { item: wire('new') });
     expect(addWork.isOpen).toBe(false);
     expect(addWork.prompt).toBe('');
+  });
+
+  it('offers the models and efforts the host names for the agent, and none where it names none', async () => {
+    await seed([]);
+    await open({ hostKey: 'local', project: APP });
+    expect(one('add-work-model')).toBeNull();
+    backlogStore.stateChanged({ sessionManagerId: 'sm1', agents: AGENTS });
+    await settle();
+    await choose(field<HTMLSelectElement>('model'), 'opus');
+    await choose(field<HTMLSelectElement>('effort'), 'high');
+    // Another agent has other models.
+    await choose(field<HTMLSelectElement>('agent'), 'agy');
+    expect(field<HTMLSelectElement>('model').value).toBe('');
+    await choose(field<HTMLSelectElement>('effort'), 'low');
+    // An agy model's name says its effort.
+    await choose(field<HTMLSelectElement>('model'), 'gemini-helium-high');
+    expect(one('add-work-effort')).toBeNull();
+    await type(field<HTMLTextAreaElement>('prompt'), 'Fix it');
+    await click(field('submit'));
+    const add = sent('backlog:add').at(-1)!;
+    expect(add).toMatchObject({ agent: 'agy', model: 'gemini-helium-high' });
+    expect(add).not.toHaveProperty('effort');
+    await answer('backlog:add', { item: wire('new') });
+    expect(addWork.start).toMatchObject({ model: null, effort: null });
   });
 
   it('starts as the user last chose, and another project brings its own until one is chosen by hand', async () => {
@@ -837,6 +874,43 @@ describe('the trackers a project imports from', () => {
   });
 
   const TRACKER = { kind: 'worktrack', settings: [{ name: 'workspace', required: true, help: 'its workspace' }] };
+
+  it('imports with a model of its own, other agents for a tag, and agy without questions only when that is ticked', async () => {
+    await seed([]);
+    backlogStore.stateChanged({ sessionManagerId: 'sm1', agents: AGENTS });
+    await answer('backlog:listSources', { sources: [], kinds: [TRACKER] });
+    mounted.push(mount(WorkSources, { target: host, props: { queues: [{ hostKey: 'local', project: APP }], name: 'app', now: NOW } }) as Record<string, unknown>);
+    await settle();
+    await click(one('work-source-add'));
+    const form = one('work-source-form')!;
+    const submit = () => click(form.querySelector('button[type="submit"]'));
+    await type(form.querySelector('input')!, 'beta');
+    await choose(one<HTMLSelectElement>('source-model')!, 'opus');
+    expect(one('source-skip')).toBeNull();
+    await click(one('source-rule-add'));
+    await submit();
+    expect(words(one('work-sources')!.querySelector('[role="alert"]'))).toBe('Fill in the tag of each rule, or remove it.');
+    await type(one('source-rule')!.querySelector('input')!, ' neon ');
+    await choose(one<HTMLSelectElement>('rule-model')!, 'gemini-4-neon-high');
+    expect(one<HTMLInputElement>('source-skip')!.checked).toBe(false);
+    await submit();
+    const start = { agent: 'claude', model: 'opus', effort: null, rules: [{ tag: 'neon', agent: 'agy', model: 'gemini-4-neon-high', effort: null }], skipPermissions: false };
+    expect(sent('backlog:addSource').at(-1)).toMatchObject(start);
+    const source = { id: 'src_2', kind: 'worktrack', project: APP, projectName: 'app', settings: { workspace: 'beta' }, ...start };
+    await answer('backlog:addSource', { source });
+    expect(words(one('work-source'))).toContain('New ones run with Claude, opus');
+    expect(words(one('work-source-rules'))).toBe('Tagged neon: Antigravity, gemini-4-neon-high');
+
+    // Changed later, with what it has filled in.
+    await click(one('work-source-change'));
+    expect(one('source-rule')!.querySelector('input')!.value).toBe('neon');
+    await click(one('source-skip'));
+    await click(one('work-source-form')!.querySelector('button[type="submit"]'));
+    expect(sent('backlog:updateSource').at(-1)).toMatchObject({ id: 'src_2', ...start, skipPermissions: true });
+    await answer('backlog:updateSource', { source: { ...source, skipPermissions: true } });
+    expect(one('work-source-form')).toBeNull();
+    expect(words(one('work-source-rules'))).toContain('without permission questions');
+  });
 
   it('keeps what is filled in when the host goes away, and says so when it is sent', async () => {
     await seed([]);
