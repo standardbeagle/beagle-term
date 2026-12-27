@@ -1,6 +1,6 @@
 # Files into every agent window and every question
 
-Status: design of 2026-12-26. Built: steps 1 to 4. Step 5 has run on Linux and Windows, except one host on Windows (section 10).
+Status: design of 2026-12-26. Built: steps 1 to 4. Step 5 has run on Linux and Windows (section 10).
 
 ## 1. One path
 
@@ -192,8 +192,7 @@ compared with what was sent.
 | A picture copied out of a web page | its text is pasted, the picture is offered |
 | A folder | refused with a message, nothing typed |
 
-On Windows the same table passed for this computer, an SSH host and WSL (`file-table-wsl.spec.ts`). For a host behind another it has
-passed on Linux only.
+On Windows the same table passed for all four hosts (WSL: `file-table-wsl.spec.ts`).
 
 **Other windows**
 
@@ -204,7 +203,7 @@ passed on Linux only.
 | Questions on the phone | works | not checked | not checked | not checked | `question-attach` |
 
 A pane that is not in front can be too small to draw its terminal or chat. It then shows the screen as text, or a last line. A file let
-go there goes to the program or the chat it shows, on this computer (`file-table`).
+go there goes to the program or the chat it shows, on this computer (`file-table`; the chat on Linux only).
 
 A file dropped on a console whose prompt runs on another machine goes to that machine (`file-table`, an SSH host).
 
