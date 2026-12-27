@@ -29,7 +29,8 @@ namespace BeagleTerm.SessionServer.Capabilities;
 /// never meet. The name is reduced to a safe file name here (<see cref="SafeName"/>): no separators, no leading dot,
 /// nothing a shell would read as syntax. At most <see cref="MaxPendingUploads"/> uploads are open at once; one left idle for
 /// <see cref="PendingIdle"/> gives its place to a new one that needs it, and goes after <see cref="PendingKept"/> in any case.
-/// Attached files are kept for <see cref="FileRetention"/> after they were last written or read.
+/// Attached files are kept as long as a program runs that may have been given them (<see cref="OldestProgram"/>), and for
+/// <see cref="FileRetention"/> after they were last written, read or held by one. The rules are tests/Statewalk/models/file-kept.kdl.
 /// </para>
 /// </summary>
 internal sealed partial class PasteRpcHandler
@@ -46,8 +47,21 @@ internal sealed partial class PasteRpcHandler
     /// <summary>An upload nobody has added to for this long is removed.</summary>
     internal static readonly TimeSpan PendingKept = TimeSpan.FromDays(1);
 
-    /// <summary>How long an attached file stays after it was last written or read.</summary>
+    /// <summary>How long an attached file stays after it was last written or read, or held by a program that runs.</summary>
     internal static readonly TimeSpan FileRetention = TimeSpan.FromDays(30);
+
+    /// <summary>How often a file that is held is marked as used, and how much later than the file a program may have begun: clocks are set back.</summary>
+    internal static readonly TimeSpan HeldMark = TimeSpan.FromDays(1);
+
+    /// <summary>
+    /// When the oldest program that runs on this host for a window began (UTC): a terminal's, or an agent chat's. Null when none
+    /// runs; <see cref="DateTime.MinValue"/> while that is not known, which holds every file.
+    /// <para>
+    /// Nobody says which agent a file was for: an older window doesn't, and one agent hands a path on to another. But a file
+    /// is only sent to a program that runs, so one that began after the file came was not given it.
+    /// </para>
+    /// </summary>
+    internal Func<DateTime?>? OldestProgram { get; set; }
 
     /// <summary>How often the folder is looked through for what can go.</summary>
     internal static readonly TimeSpan PruneEvery = TimeSpan.FromMinutes(5);
@@ -481,7 +495,7 @@ internal sealed partial class PasteRpcHandler
 
     /// <summary>
     /// Removes uploads idle past <see cref="PendingKept"/>, what an earlier session server left unfinished for as long, and
-    /// attached files neither written nor read for <see cref="FileRetention"/>. Best effort: a file in use stays until the next begin.
+    /// attached files neither written, read nor held for <see cref="FileRetention"/>. Best effort: a file in use stays until the next begin.
     /// </summary>
     internal void PruneFiles()
     {
@@ -498,13 +512,21 @@ internal sealed partial class PasteRpcHandler
         foreach (var u in idle) TryDelete(u.Directory);
 
         if (!Directory.Exists(_filesDirectory)) return;
+        var oldest = OldestProgram?.Invoke();
         foreach (var dir in Directory.EnumerateDirectories(_filesDirectory))
         {
             if (open.Contains(dir)) continue;
             try
             {
-                var kept = File.Exists(Path.Combine(dir, PartName)) || File.Exists(Path.Combine(dir, ToPlaceName)) ? PendingKept : FileRetention;
-                if (LastUsed(dir) < now.UtcDateTime - kept) TryDelete(dir);
+                var unfinished = File.Exists(Path.Combine(dir, PartName)) || File.Exists(Path.Combine(dir, ToPlaceName));
+                // The folder is written when its file takes its name, and when an answer takes the file: from then on somebody has it.
+                var held = !unfinished && oldest is { } began && began <= Directory.GetLastWriteTimeUtc(dir) + HeldMark;
+                var used = LastUsed(dir);
+                if (held)
+                {
+                    if (used < now.UtcDateTime - HeldMark) MarkUsed(dir, now.UtcDateTime);
+                }
+                else if (used < now.UtcDateTime - (unfinished ? PendingKept : FileRetention)) TryDelete(dir);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
@@ -524,6 +546,15 @@ internal sealed partial class PasteRpcHandler
             if (file is FileInfo && file.LastAccessTimeUtc > last) last = file.LastAccessTimeUtc;
         }
         return last;
+    }
+
+    /// <summary>
+    /// A program that may have been given the file runs now. Marked on the file, so that one which is started again and goes on with
+    /// its conversation still finds it. Never on the folder: its time says since when the file is there.
+    /// </summary>
+    private static void MarkUsed(string dir, DateTime now)
+    {
+        if (new DirectoryInfo(dir).EnumerateFiles().FirstOrDefault(f => f.LinkTarget is null) is { } file) file.LastAccessTimeUtc = now;
     }
 
     private static readonly EnumerationOptions s_ownTree = new() { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };

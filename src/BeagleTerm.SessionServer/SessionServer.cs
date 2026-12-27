@@ -706,6 +706,9 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
     internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
+
+    /// <summary>Test seam: a chat whose agent runs, without one.</summary>
+    internal void SeedChatForTests(string sessionId) => _acpHandler.SeedAttachedJournalSessionForTest(sessionId, "window");
     internal DesktopRpcHandler DesktopsForTests => _desktopHandler;
 
     internal System.Collections.Concurrent.ConcurrentDictionary<string, SessionManagerInstance> SessionManagersForTests => _sessionManagers;
@@ -1122,6 +1125,20 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
 
     /// <summary>
+    /// When the oldest program that runs here began, null when none does: attached files stay as long as one may have been given them.
+    /// <see cref="DateTime.MinValue"/> while a terminal that is not here may still run.
+    /// </summary>
+    internal DateTime? OldestProgram()
+    {
+        // Asked before the list is read: a terminal taken over in between is then in it.
+        if (!_follow.Settled()) return DateTime.MinValue;
+        return _processHandler.LiveProcesses().Select(p => (DateTime?)p.Model.StartedAt)
+            .Concat(_acpHandler.AgentStarts().Select(at => (DateTime?)at))
+            .Concat(_sessionHandler.HandoverCandidates().Select(s => (DateTime?)s.Created))
+            .Min();
+    }
+
+    /// <summary>
     /// Connects the event bus to its producers and its log. One place for both constructors: a producer
     /// wired in one and missed in the other is an event a remote daemon (or a local one) never raises.
     /// </summary>
@@ -1132,6 +1149,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _fileHandler.StagedUploads = _capabilities.Paste.StagedUploadOf;
         _fileHandler.MakeRoomForUploads = _capabilities.Paste.MakeRoom;
         _capabilities.Paste.PostBehind = question => Posts.AnswerFiles.PageKeyOf(question, _noticeHandler.Store.OpenIn);
+        _capabilities.Paste.OldestProgram = OldestProgram;
         SayWhenChatsWaitForSecrets();
         _eventLog = _isolatedStateRoot is null
             ? Events.EventLog.Open(BeagleTermPaths.DataDirectory)

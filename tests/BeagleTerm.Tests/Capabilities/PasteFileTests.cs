@@ -209,6 +209,37 @@ public sealed class PasteFileTests : IDisposable
         Assert.False(Directory.Exists(left));
     }
 
+    /// <summary>The rest of the rule is tests/Statewalk/models/file-kept.kdl.</summary>
+    [Fact]
+    public async Task AFileIsHeldByAProgramThatRuns_AndFor30DaysMore_AndAnUnfinishedUploadIsNot()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var (handler, id) = await BeginAsync("a.bin", 1, time);
+        await Append(handler, id, 0, 1);
+        var path = (await Dispatch(handler, PasteFileMethods.End, new { uploadId = id })).GetProperty("result").GetProperty("path").GetString()!;
+        var came = Directory.GetLastWriteTimeUtc(Path.GetDirectoryName(path)!);
+        var left = Directory.CreateDirectory(Path.Combine(Files, "20260101-000000-abcdef01")).FullName;
+        await File.WriteAllBytesAsync(Path.Combine(left, ".upload.part"), [1]);
+
+        // A session server that does not have its terminals yet knows of none, and says that it does not know.
+        handler.OldestProgram = () => DateTime.MinValue;
+        time.Advance(TimeSpan.FromDays(40));
+        handler.PruneFiles();
+        Assert.True(File.Exists(path));
+        Assert.False(Directory.Exists(left));
+        // Marked on the file only: the folder still says when it came.
+        Assert.Equal(came, Directory.GetLastWriteTimeUtc(Path.GetDirectoryName(path)!));
+
+        // Its agent was started again and goes on with the conversation: 30 days from when it was last held.
+        handler.OldestProgram = () => time.GetUtcNow().UtcDateTime;
+        time.Advance(TimeSpan.FromDays(29));
+        handler.PruneFiles();
+        Assert.True(File.Exists(path));
+        time.Advance(TimeSpan.FromDays(2));
+        handler.PruneFiles();
+        Assert.False(File.Exists(path));
+    }
+
     [Fact]
     public async Task MoreBytesThanDeclared_AChunkOutOfStep_AndAnEarlyEnd_AreRefused()
     {
