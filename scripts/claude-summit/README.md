@@ -20,3 +20,14 @@ scripts/claude-summit/run.sh --prepare && scripts/claude-summit/run.sh   # direc
 - Task 9 (expired sign-in, used-up limit) talks to a stand-in server on loopback with a made-up token. Yesterday's
   session in task 6 is real, but dated back 26 hours.
 - Needs `bwrap`, `tmux`, `node` and a Claude Code sign-in; `ttyd` is fetched once and checked by its hash.
+
+## Judging
+
+```bash
+R=~/.cache/agent-work/claude-summit
+scripts/claude-summit/judge-evidence.py $R/judge $R/<run> ...    # a later run replaces the tasks of an earlier one
+```
+
+It writes one text file for all judges and one sheet of pictures per task. `judge-intro.md` stands at its top: bring it
+up to date for the round (versions, what was mocked, what went differently), and read the result before it goes out.
+Then run the summit panel with `docs/design/claude-panel-summit/scoring-sheet.md`, unchanged.
