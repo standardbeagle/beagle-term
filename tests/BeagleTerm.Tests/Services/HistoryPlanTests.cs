@@ -59,4 +59,13 @@ public sealed class HistoryPlanTests
     }
 
     private static string[] Words(string text) => text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+    [Fact]
+    public void AChangedFile_StaysInThePlan_WhileItsCommitIsOnTheBranch()
+    {
+        var plan = new HistoryPlan([["a"]], ["b"], Uncommitted: [new("x.txt", "a"), new("y.txt", "b"), new("z.txt", "gone")]);
+
+        Assert.Equal(["x.txt", "y.txt"], plan.For(["a", "b"]).Uncommitted.Select(u => u.Path));
+        Assert.False(new HistoryPlan([["a"]], [], Uncommitted: [new("x.txt", "a")]).ChangesNothing(["a"]));
+    }
 }

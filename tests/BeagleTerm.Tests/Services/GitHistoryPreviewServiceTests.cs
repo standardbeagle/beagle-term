@@ -121,6 +121,113 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Equal(before, Snapshot());
     }
 
+    [SkippableTheory]
+    [InlineData("2.38")]
+    [InlineData("2.45")]
+    [InlineData("2.49")]
+    public async Task AChangedFile_GoesIntoAnOlderCommit_AndNothingInTheRepositoryChanges(string replayAs)
+    {
+        StartFeature();
+        Commit("Add a", ("a.txt", "a\n"));
+        Commit("Add b", ("b.txt", "b\n"));
+        Write("a.txt", "a, fixed\n");
+        Write("new.txt", "new\n");
+        Write("other.txt", "stays\n");
+        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+        var before = Snapshot();
+
+        var preview = await Preview(replayAs: replayAs, plan: Into(commits, ("a.txt", commits[0]), ("new.txt", commits[0])));
+
+        Assert.Equal(before, Snapshot());
+        Assert.Null(preview.Refusal);
+        Assert.Equal([HistoryRowOutcome.Replayed, HistoryRowOutcome.Replayed], preview.Rows.Select(r => r.Outcome));
+        // What is on disk is what the branch then has.
+        Assert.Equal([], preview.Files);
+        Assert.NotNull(preview.Uncommitted);
+        Assert.Equal([new("M", "a.txt", commits[0]), new("?", "new.txt", commits[0]), new HistoryOpenFile("?", "other.txt")], preview.OpenFiles);
+    }
+
+    [SkippableFact]
+    public async Task AChangedFile_ThatIsSavedAgain_IsAnotherResult()
+    {
+        StartFeature();
+        Commit("Add a", ("a.txt", "a\n"));
+        Write("a.txt", "one\n");
+        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+        var plan = Into(commits, ("a.txt", commits[0]));
+
+        var first = (await Preview(plan: plan)).Uncommitted;
+        var again = (await Preview(plan: plan)).Uncommitted;
+        Write("a.txt", "two\n");
+
+        Assert.Equal(first, again);
+        Assert.NotEqual(first, (await Preview(plan: plan)).Uncommitted);
+    }
+
+    [SkippableFact]
+    public async Task AChangedFile_ThatDoesNotFitTheOlderCommit_IsAConflictThere_AndTheAnswerSettlesIt()
+    {
+        StartFeature();
+        Commit("Add a", ("a.txt", "one\n"));
+        Commit("Edit a", ("a.txt", "two\n"));
+        Write("a.txt", "three\n");
+        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+        var plan = Into(commits, ("a.txt", commits[0]));
+
+        var preview = await Preview(plan: plan);
+
+        Assert.Equal([HistoryRowOutcome.Conflict, HistoryRowOutcome.Unknown], preview.Rows.Select(r => r.Outcome));
+        Assert.Equal(["a.txt"], preview.Rows[0].ConflictFiles);
+        var question = Assert.Single(preview.Rows[0].Questions);
+        var answered = await Preview(plan: plan with { Answers = [Answer(question, "commit")] });
+        Assert.NotEqual(HistoryRowOutcome.Conflict, answered.Rows[0].Outcome);
+        Assert.Single(answered.Rows[0].Answered);
+    }
+
+    [SkippableFact]
+    public async Task ChangedFiles_InTwoCommits_AndWithNewCommitsOnTheBase()
+    {
+        StartFeature();
+        Commit("Add a", ("a.txt", "a\n"));
+        Commit("Add b", ("b.txt", "b\n"));
+        OnMain("Upstream", ("shared.txt", Lines(20, (2, "main"))));
+        Write("a.txt", "a2\n");
+        Write("shared.txt", Lines(20, (18, "mine")));
+        File.Delete(Path.Combine(Repo, "b.txt"));
+        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+
+        var preview = await Preview(plan: Into(commits, ("a.txt", commits[1]), ("shared.txt", commits[0]), ("b.txt", commits[1])));
+
+        // Only main's change is not on disk yet, also in the file the user changed too.
+        Assert.Equal([new HistoryPreviewFile("M", "shared.txt")], preview.Files);
+        Assert.Equal(["D b.txt", "M a.txt", "M shared.txt"],
+            preview.OpenFiles.Select(f => $"{f.Status} {f.Path}").Order(StringComparer.Ordinal));
+    }
+
+    [SkippableFact]
+    public async Task AFileStagedInPart_IsNotTaken_AndADroppedCommitTakesNone()
+    {
+        StartFeature();
+        Commit("Add a", ("a.txt", "a\n"));
+        Commit("Add b", ("b.txt", "b\n"));
+        Write("a.txt", "staged\n");
+        Git("add", "a.txt");
+        Write("a.txt", "later\n");
+        Write("new.txt", "new\n");
+        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+
+        var part = await Preview(plan: Into(commits, ("a.txt", commits[0])));
+        var dropped = await Preview(plan: new HistoryPlan([[commits[0]]], [commits[1]], Uncommitted: [new("new.txt", commits[1])]));
+
+        Assert.Null(part.Uncommitted);
+        Assert.Equal(new HistoryOpenFile("M", "a.txt", null, HistoryOpenProblem.StagedInPart), part.OpenFiles.Single(f => f.Path == "a.txt"));
+        Assert.Null(dropped.Uncommitted);
+        Assert.Equal([new HistoryPreviewFile("D", "b.txt")], dropped.Files);
+    }
+
+    private static HistoryPlan Into(string[] commits, params (string Path, string Commit)[] files) =>
+        new([.. commits.Select(c => (IReadOnlyList<string>)[c])], [], Uncommitted: [.. files.Select(f => new HistoryUncommitted(f.Path, f.Commit))]);
+
     [SkippableFact]
     public async Task NothingNewOnTheBase_KeepsEveryCommit()
     {
