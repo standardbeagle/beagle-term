@@ -2,6 +2,7 @@
 import {deflateSync, crc32} from 'node:zlib';
 import fs from 'node:fs';
 import path from 'node:path';
+import {sessionDir} from './lib/seed.mjs';
 
 const FIX = 'The test in test/cart.test.js fails. Find the bug in src/cart.js, fix it, then run npm test to check.';
 const PLAN = 'Plan how to add a discount code to the cart (10 percent off with the code FOLD10). Keep the plan under 12 lines. Do not ask me questions.';
@@ -39,11 +40,15 @@ function savePicture(dir, png) {
 /** Yesterday's session: a real conversation, held now with the same program and dated back 26 hours. */
 function yesterday({cwd, claude, backdate, uuid}) {
   const id = uuid();
-  claude(['-p', '--session-id', id, 'Remember for later: the launch codeword is TANGERINE and we decided to ship the glider first. Reply with one short line.']);
-  claude(['-p', '--resume', id, 'Which file should we change first to ship the glider? Read src/catalog.js and answer in one line.']);
+  claude(['-p', '--session-id', id, YESTERDAY[0]]);
+  claude(['-p', '--resume', id, YESTERDAY[1]]);
   backdate(cwd, id);
   return id;
 }
+const YESTERDAY = [
+  'Remember for later: the launch codeword is TANGERINE and we decided to ship the glider first. Reply with one short line.',
+  'Which file should we change first to ship the glider? Read src/catalog.js and answer in one line.',
+];
 const RECALL = 'What is the launch codeword, and what did we decide to ship first?';
 
 export const tasks = {
@@ -215,8 +220,11 @@ export const tasks = {
     },
     async terminal(c) {
       const {ui, ev, cwd} = c;
-      yesterday(c);
-      ev.note('yesterday\'s session is a real one, held just before this recording and dated back 26 hours');
+      // Held in the terminal itself: /resume leaves out sessions made with `claude -p`.
+      await ui.open(cwd); await ui.say(YESTERDAY[0]); await ui.settle(); await ui.say(YESTERDAY[1]);
+      await ui.settle({onPrompt: () => ui.press('Enter')}); await ui.say('/exit'); await ui.sleep(3000);
+      for (const f of fs.readdirSync(sessionDir(cwd))) if (f.endsWith('.jsonl')) c.backdate(cwd, f.slice(0, -6));
+      ev.begin('the steps above only made yesterday\'s session, a real one now dated back 26 hours; the task and its clock start here');
       await ui.open(cwd); await ui.say('/resume'); await ui.sleep(2500); await ev.shot('session-list');
       await ui.press('Enter'); await ui.sleep(3000); await ev.shot('resumed');
       await ui.say(RECALL); await ui.settle(); await ev.shot('recalled');

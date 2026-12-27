@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the nine tasks on THIS machine (a fleet runner) and leaves the evidence in scripts/claude-summit/out/.
 #
-#   run.sh --prepare                         build the app, frontend deps and bctl
+#   run.sh --prepare                         build the app, frontend deps and bctl (the panel side needs it)
 #   run.sh [--side panel|terminal] [--tasks 1,2,9]
 #
 # The app and Claude Code run in a bubblewrap sandbox that changes names only: the host is `devbox`, the user is
@@ -28,15 +28,31 @@ if [ -z "$ttyd" ]; then
   fi
 fi
 
+# Claude Code: this version for every run, in a place of its own, so a round compares like with like on any runner.
+version="${SUMMIT_CLAUDE_VERSION:-2.1.358}"
+claude_dir="$HOME/.cache/claude-summit/claude-$version"
+claude="$claude_dir/node_modules/.bin/claude"
+if [ ! -x "$claude" ]; then
+  mkdir -p "$claude_dir"
+  exec 9>"$claude_dir/.lock"; flock 9
+  [ -x "$claude" ] || npm install --silent --no-audit --no-fund --prefix "$claude_dir" "@anthropic-ai/claude-code@$version" >&2
+  exec 9>&-
+fi
+
 names="$(mktemp -d)"
 trap 'rm -f "$names/passwd"; rmdir "$names"' EXIT
 sed "s#^$(id -un):\(.*\):$HOME:#demo:\1:/home/demo:#" /etc/passwd > "$names/passwd"
 in_demo() { printf '%s' "${1/#$HOME//home/demo}"; }
+# The machine's own Claude Code install is read-only in here: an update from inside would point it at /home/demo.
+locked=()
+for d in .local/bin .local/share/claude; do
+  [ -d "$HOME/$d" ] && locked+=(--ro-bind "$HOME/$d" "$HOME/$d" --ro-bind "$HOME/$d" "/home/demo/$d")
+done
 status=0
-bwrap --dev-bind / / --tmpfs /home --bind "$HOME" "$HOME" --bind "$HOME" /home/demo \
+bwrap --dev-bind / / --tmpfs /home --bind "$HOME" "$HOME" --bind "$HOME" /home/demo "${locked[@]}" \
   --unshare-user --unshare-uts --hostname devbox --ro-bind "$names/passwd" /etc/passwd --die-with-parent \
   --setenv HOME /home/demo --setenv USER demo --setenv LOGNAME demo \
-  --setenv SUMMIT_TTYD "$ttyd" --setenv SUMMIT_ENGINE "$AGNT_ENGINE_DIR" --setenv SUMMIT_CLAUDE "$(command -v claude)" \
+  --setenv SUMMIT_TTYD "$ttyd" --setenv SUMMIT_ENGINE "$AGNT_ENGINE_DIR" --setenv TZ UTC --setenv SUMMIT_CLAUDE "$(in_demo "$claude")" \
   --setenv BEAGLE_DEMO_CONTAINER 0 \
   --chdir "$(in_demo "$here")" node run.mjs "$@" || status=$?
 exit $status

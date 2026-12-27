@@ -17,6 +17,8 @@ case "${1:-}" in
     case " $* " in *' --model '*) ;; *) extra+=(--model "$SUMMIT_MODEL");; esac
     extra+=(--setting-sources project,local --strict-mcp-config) ;;
 esac
+# Typed in the terminal without arguments: ask before edits, like the panel's own "Ask". Its default is auto mode.
+[ $# -eq 0 ] && extra+=(--permission-mode manual)
 # The driver types nothing until it has read here that this wrapper ran, and in which mode.
 echo "$mode" > "$SUMMIT_MODE_FILE"
 exec "$SUMMIT_CLAUDE" "${extra[@]}" "$@"

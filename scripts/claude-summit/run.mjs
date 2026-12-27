@@ -4,6 +4,7 @@
 import {execFileSync, spawn} from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import {pathToFileURL, fileURLToPath} from 'node:url';
 import {openEvidence} from './lib/evidence.mjs';
@@ -20,11 +21,15 @@ const sides = flag('--side', 'panel,terminal').split(',');
 const wanted = flag('--tasks', '1,2,3,4,5,6,7,8,9').split(',').map(Number);
 const model = flag('--model', 'haiku');
 const out = path.join(here, 'out');
+fs.rmSync(out, {recursive: true, force: true});   // never mix an earlier run's evidence with this one's
 fs.mkdirSync(out, {recursive: true});
 
-const frontPort = process.env.BEAGLE_DEMO_FRONTEND_PORT || '5473';
-const backPort = process.env.BEAGLE_DEMO_BACKEND_PORT || '5480';
-const termPort = Number(process.env.SUMMIT_TERM_PORT || 5490);
+// Free ports: several runs can share a runner.
+const servers = [0, 0, 0].map(() => net.createServer().listen(0, '127.0.0.1'));
+await Promise.all(servers.map((s) => new Promise((r) => (s.listening ? r() : s.once('listening', r)))));
+const [frontPort, backPort, termPort] = servers.map((s) => String(s.address().port));
+await Promise.all(servers.map((s) => new Promise((r) => s.close(r))));
+const withPanel = sides.includes('panel');
 const base = `http://127.0.0.1:${frontPort}/`;
 const rootFile = path.join(out, '.root');
 fs.rmSync(rootFile, {force: true});
@@ -42,7 +47,7 @@ const wrapper = path.join(bin, 'claude');
 fs.writeFileSync(wrapper, fs.readFileSync(path.join(here, 'claude-wrapper.sh'), 'utf8')
   .replace('\n', '\n' + Object.entries(vars).map(([k, v]) => `export ${k}='${v}'`).join('\n') + '\n'), {mode: 0o755});
 
-const stack = spawn('node', [path.join(repo, 'scripts/demo-video/start-demo-stack.mjs')], {
+const stack = withPanel && spawn('node', [path.join(repo, 'scripts/demo-video/start-demo-stack.mjs')], {
   stdio: ['ignore', fs.openSync(path.join(out, 'stack.log'), 'w'), 'inherit'],
   env: {...process.env, BEAGLE_DEMO_CONTAINER: '0', BEAGLE_DEMO_ROOT_FILE: rootFile,
     BEAGLE_DEMO_FRONTEND_PORT: frontPort, BEAGLE_DEMO_BACKEND_PORT: backPort},
@@ -50,13 +55,13 @@ const stack = spawn('node', [path.join(repo, 'scripts/demo-video/start-demo-stac
 let term, browser, mock, failed = 0;
 try {
   const up = Date.now() + 180_000;
-  while (!(await new Promise((r) => http.get(base, (x) => { x.resume(); r(true); }).on('error', () => r(false))))) {
+  while (withPanel && !(await new Promise((r) => http.get(base, (x) => { x.resume(); r(true); }).on('error', () => r(false))))) {
     if (Date.now() > up || stack.exitCode !== null) throw new Error('the app never came up; see out/stack.log');
     await new Promise((r) => setTimeout(r, 300));
   }
-  const root = fs.readFileSync(rootFile, 'utf8').trim();
+  const root = withPanel ? fs.readFileSync(rootFile, 'utf8').trim() : path.join(side, 'terminal');
   // The demo stack installs a scripted stand-in as `claude`; this comparison needs the real one.
-  fs.copyFileSync(wrapper, path.join(root, 'bin', 'claude'));
+  if (withPanel) fs.copyFileSync(wrapper, path.join(root, 'bin', 'claude'));
   const env = {PATH: process.env.PATH, HOME: '/home/demo', USER: 'demo', LOGNAME: 'demo', SHELL: '/bin/bash', LANG: 'C.UTF-8',
     TERM: 'xterm-256color', COLORTERM: 'truecolor', TMPDIR: side, SUMMIT_TTYD: process.env.SUMMIT_TTYD, ...vars};
   term = startTerminal({root: side, bin, env, port: termPort});
@@ -70,7 +75,7 @@ try {
     `Claude Code ${claude(side, ['--version']).trim()}`, `model ${model}`, `viewport 1440x900`].join('\n') + '\n');
 
   // Warm the page once, so no task pays for Vite's first load.
-  const warm = await browser.newPage(); await warm.goto(base, {timeout: 180_000}); await warm.waitForTimeout(8000); await warm.close();
+  if (withPanel) { const warm = await browser.newPage(); await warm.goto(base, {timeout: 180_000}); await warm.waitForTimeout(8000); await warm.close(); }
 
   for (const n of wanted) for (const s of sides) {
     const cwd = seedProject(path.join(root, 'home', 'work', `task${n}-${s}`, 'paper-planes'));
@@ -96,7 +101,7 @@ try {
   await browser?.close().catch(() => {});
   term?.stop();
   mock?.close();
-  if (stack.exitCode === null) { const gone = new Promise((r) => stack.once('exit', r)); stack.kill('SIGTERM'); await gone; }
+  if (stack && stack.exitCode === null) { const gone = new Promise((r) => stack.once('exit', r)); stack.kill('SIGTERM'); await gone; }
   fs.rmSync(rootFile, {force: true});
   fs.rmSync(side, {recursive: true, force: true});
 }
