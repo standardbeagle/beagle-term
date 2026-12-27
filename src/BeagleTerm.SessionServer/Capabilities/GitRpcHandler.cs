@@ -1,3 +1,4 @@
+using BeagleTerm.Core.Utilities;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -1460,7 +1461,11 @@ internal sealed class GitRpcHandler : CapabilityHandler
             throw new IOException("Unable to resolve opened file path");
         var path = info.AsSpan(pathAt);
         var end = path.IndexOf((byte)0);
-        return end > 0 ? Encoding.UTF8.GetString(path[..end]) : throw new IOException("Unable to resolve opened file path");
+        // Of a path that does not fit the kernel gives the end, which looks like a whole one: it has to lead to this very file.
+        if (end > 0 && Encoding.UTF8.GetString(path[..end]) is var found
+            && UnixStat.MacFile(found) == (BitConverter.ToUInt32(info, 24), BitConverter.ToUInt64(info, 32)))
+            return found;
+        throw new IOException("Unable to resolve opened file path");
     }
 
     [DllImport("libproc", EntryPoint = "proc_pidfdinfo")]
