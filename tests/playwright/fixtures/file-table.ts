@@ -26,6 +26,17 @@ export async function hostInFront(page: Page): Promise<string> {
   return read();
 }
 
+/** The process of what is in front: a pane is known by it, also after its terminal was drawn anew. */
+async function processInFront(page: Page): Promise<string> {
+  const id = await page.evaluate(async () => {
+    const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as
+      { desktopStore: { activeForegroundProcess: { id: string } | null } };
+    return desktopStore.activeForegroundProcess?.id;
+  });
+  expect(id, 'nothing is in front').toBeTruthy();
+  return id!;
+}
+
 export async function readOnHost(page: Page, sessionManagerId: string, path: string): Promise<string> {
   const base64 = await page.evaluate(async ({ sessionManagerId, path }) => {
     const rpc = (await import('/src/lib/stores/rpc.ts' as string)) as { tryRequest: unknown };
@@ -89,7 +100,18 @@ export async function startRecorder(page: Page, sessionManagerId: string, posix:
   const id = `recorder-${token}`;
   await inFront(page).locator('.xterm').first().evaluate((el, id) => el.setAttribute('data-recorder', id), id);
   let seen = 0;
-  const all = async () => (await readOnHost(page, sessionManagerId, `${path}.log`)).replace(/\x1b\[(?!20[01]~)[0-9;?>]*[A-Za-z~]/g, '');
+  const log = async (): Promise<string> => {
+    for (;;) {
+      try {
+        return await readOnHost(page, sessionManagerId, `${path}.log`);
+      } catch (e) {
+        // The program is still writing it. Whatever else goes wrong is a fault.
+        if (!String(e).includes('changed while it was read')) throw e;
+        await page.waitForTimeout(100);
+      }
+    }
+  };
+  const all = async () => (await log()).replace(/\x1b\[(?!20[01]~)[0-9;?>]*[A-Za-z~]/g, '');
   return {
     xterm: page.locator(`[data-recorder="${id}"]`),
     got: async () => (await all()).slice(seen),
@@ -205,7 +227,7 @@ export async function everyContent(page: Page, sessionManagerId: string, recorde
   expect(await recorder.got(), 'a folder typed something').toBe('');
 }
 
-/** A terminal in front, one with a full-screen program, one in a split and one brought back from the dock: all contents in each. */
+/** A terminal in front, the same one back from the dock, one with a full-screen program, and that one in a split: all contents in each. */
 export function terminalTable(test: typeof base, name: string, uri: string, unavailable: () => Promise<string | null>): void {
   test(`every content, in every place a terminal can be, on ${name}`, async ({ page, tempDir }) => {
     test.setTimeout(420_000);
@@ -242,26 +264,29 @@ export function terminalTable(test: typeof base, name: string, uri: string, unav
       await everyContent(page, host, plain, files('dock'));
     });
 
+    const full = await start(true);
+    await test.step('a full-screen program', () => everyContent(page, host, full, files('full')));
+
     await test.step('in a split', async () => {
+      const process = await processInFront(page);
       await inFront(page).getByTestId('pane-more').click();
       await page.getByTestId('pane-menu-split-right').click();
       await expect(page.getByTestId('split-panes')).toHaveAttribute('data-pane-count', '2', { timeout: 30_000 });
-      const mine = page.getByTestId('layout-pane').filter({ has: plain.xterm });
-      const other = page.getByTestId('layout-pane').filter({ hasNot: plain.xterm });
+      // The split draws every terminal anew, so the pane is found by its process.
+      const mine = page.locator(`[data-testid="layout-pane"][data-process-id="${process}"]`);
+      const other = page.locator(`[data-testid="layout-pane"]:not([data-process-id="${process}"])`);
+      const split: Recorder = { ...full, xterm: mine.locator('.xterm') };
       await expect(other.locator('.pane')).toHaveClass(/focused/, { timeout: 15_000 });
       // Not in front, whichever way it is drawn then: the pane under the pointer gets the file, never the one in front.
       const content = `for this pane ${randomUUID()}`;
       const path = files('beside.txt');
       writeFileSync(path, content);
       await dropPaths(page, mine, [path]);
-      await expectFiles(page, host, plain, [content], 'a file dropped on the pane that is not in front');
+      await expectFiles(page, host, split, [content], 'a file dropped on the pane that is not in front');
       await mine.click({ position: { x: 40, y: 60 } });
-      await expect(plain.xterm).toBeVisible({ timeout: 15_000 });
-      await everyContent(page, host, plain, files('split'));
+      await expect(split.xterm).toBeVisible({ timeout: 15_000 });
+      await everyContent(page, host, split, files('split'));
     });
-
-    const full = await start(true);
-    await test.step('a full-screen program', () => everyContent(page, host, full, files('full')));
     await closeAllSessions();
   });
 }
