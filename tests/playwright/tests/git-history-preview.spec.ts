@@ -375,3 +375,78 @@ test('A changed file goes into the older commit chosen for it, and is uncommitte
   expect([git('rev-parse', 'feature'), files()]).toEqual([old, before]);
   expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe('fixed\n');
 });
+
+test('A commit is split, a part of it goes into another commit, and Go back puts it together again', async ({ localPage: page, tempDir }) => {
+  const repo = tempDir.path;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trimEnd();
+  const commit = (message: string, files: Record<string, string>) => {
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(repo, file), text);
+    git('add', '.');
+    git('commit', '-qm', message);
+  };
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  git('config', 'core.autocrlf', 'false');
+  commit('Start', { 'list.txt': 'one\ntwo\nthree\nfour\nfive\n' });
+  git('checkout', '-qb', 'feature');
+  commit('Add help', { 'help.txt': 'help\n' });
+  commit('Sort the list', { 'list.txt': 'ONE\ntwo\nthree\nfour\nFIVE\n', 'help.txt': 'help\nmore help\n', 'notes.txt': 'new\n' });
+  writeFileSync(join(repo, 'notes.txt'), 'not committed\n');
+  const old = git('rev-parse', 'feature');
+  const files = () => [git('--no-optional-locks', 'status', '--porcelain'), readFileSync(join(repo, 'notes.txt'), 'utf8')];
+  const before = files();
+
+  await runCommand(page, `cd '${repo}'`);
+  await runCommand(page, 'Get-GitStatus');
+  const status = page.getByTestId('widget-panel-view').filter({ hasText: 'Branches' });
+  await status.getByRole('button', { name: /Branches/ }).first().click();
+  await status.getByRole('button', { name: 'Preview rebase' }).press('Enter');
+  const view = page.getByRole('region', { name: 'Rebase preview' });
+  const after = view.getByRole('region', { name: 'After the rebase' });
+  const split = view.getByRole('region', { name: 'Split “Sort the list”' });
+  const picture = async (name: string) => {
+    const shot = test.info().outputPath(`${name}.png`);
+    await view.screenshot({ path: shot });
+    await test.info().attach(name, { path: shot, contentType: 'image/png' });
+  };
+
+  // The last line of the list becomes a commit of its own.
+  await after.getByRole('button', { name: /Sort the list/ }).click();
+  await page.keyboard.press('x');
+  await split.getByRole('checkbox', { name: 'list.txt, line 5' }).check();
+  await expect(split).toContainText('1 of 4 changes chosen');
+  await split.getByRole('textbox').fill('Shout at the end');
+  await picture('rebase-split');
+  await split.getByRole('textbox').press('Control+Enter');
+  await expect(after.getByRole('button')).toHaveText([/Sort the list.*part 2 of 2/s, /Shout at the end.*part 1 of 2/s, /Add help/]);
+  await expect(view.getByRole('heading', { name: /2 commits become 3/ })).toBeVisible();
+
+  // The help goes to where it belongs.
+  await after.getByRole('button', { name: /Sort the list/ }).click();
+  await page.keyboard.press('x');
+  await split.getByRole('checkbox', { name: 'help.txt', exact: true }).check();
+  await split.getByRole('button', { name: 'Split', exact: true }).click();
+  await expect(after.getByRole('button')).toHaveCount(4);
+  await page.keyboard.press('Shift+F');
+  await after.getByRole('button', { name: /Add help/ }).click();
+  await expect(after.getByRole('button')).toHaveText([/Sort the list/, /Shout at the end/, /Add help.*1 folded in/s]);
+  await expect(view.locator('[data-cell=files]')).toContainText('The same as now');
+  await picture('rebase-split-moved');
+  expect([git('rev-parse', 'feature'), files()]).toEqual([old, before]);
+
+  const apply = view.getByRole('button', { name: /^Apply/ });
+  await expect(apply).toBeEnabled();
+  await apply.click();
+  await expect(view).toContainText('Applied to feature');
+  expect(git('log', '--format=%s', 'main..feature')).toBe('Sort the list\nShout at the end\nAdd help');
+  expect(git('show', 'feature~2:help.txt')).toBe('help\nmore help');
+  expect(git('show', 'feature~1:list.txt')).toBe('one\ntwo\nthree\nfour\nFIVE');
+  expect(git('diff', old, 'feature')).toBe('');
+  expect(files()).toEqual(before);
+
+  await view.getByRole('button', { name: 'Go back to the earlier commits' }).click();
+  await expect(view).toContainText('feature is back on its earlier commits.');
+  expect([git('rev-parse', 'feature'), files()]).toEqual([old, before]);
+});

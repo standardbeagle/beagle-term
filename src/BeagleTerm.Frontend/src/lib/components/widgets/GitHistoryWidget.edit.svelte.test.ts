@@ -20,6 +20,7 @@ vi.mock('$lib/stores/messages', () => ({
 
 import { mount, unmount, tick } from 'svelte';
 import GitHistoryWidget from './GitHistoryWidget.svelte';
+import { rowsInPieces, type Split } from './history-split';
 import { HANG_MS } from '../../../test-setup/test-timeouts';
 
 if (typeof globalThis.ResizeObserver === 'undefined') {
@@ -49,7 +50,7 @@ const [A, B, C] = ['a', 'b', 'c'].map((x) => x.repeat(40));
 const applyButton = () => host!.querySelector<HTMLButtonElement>('.apply button')!;
 const text = () => host!.textContent!.replace(/\s+/g, ' ');
 
-interface Version { name: string; steps: string[][]; dropped: string[]; messages?: { hash: string; text: string }[]; answers?: Record<string, unknown>[]; uncommitted?: { path: string; into: string }[] }
+interface Version { name: string; steps: string[][]; dropped: string[]; messages?: { hash: string; text: string }[]; answers?: Record<string, unknown>[]; uncommitted?: { path: string; into: string }[]; splits?: Split[] }
 
 /** A host that keeps drafts as the real one does: an edit on an older state is refused. */
 function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort list'], [C, 'Explain it']]) {
@@ -82,6 +83,11 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     /** What is not committed. */
     open: [] as { status: string; path: string; problem?: string }[],
     failNext: false,
+    /** What each commit changes. */
+    changes: { files: [
+      { path: 'src/a.ts', status: 'M', parts: [{ line: 3, removed: 1, added: 1, text: '-old\n+new\n' }, { line: 9, removed: 0, added: 1, text: '+more\n' }] },
+      { path: 'logo.png', status: 'A', binary: true, parts: [] },
+    ] } as Record<string, unknown>,
     /** Hold every answer until `go`, or the answers up to the next `hold` until the function it returns. */
     hold() { h.gate = new Promise<void>((r) => { release = r; }); return release!; },
     go() { h.gate = null; release?.(); },
@@ -113,7 +119,8 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
         answers: now.answers, canRemember: h.canRemember, remembered: given && given === h.kept ? 'r1' : null,
         branch: 'feature', onto: 'main', mergeBase: '0'.repeat(40), newOnBase: 1, commitCount: commits.length, files: [], fileCount: h.files,
         head: h.head, ontoHash: 'base', canApply: h.canApply, unfinished: h.unfinished, stack: h.stack,
-        rows: commits.map(([hash, subject], i) => ({
+        canSplit: true, splits: now.splits,
+        rows: rowsInPieces(commits.map(([hash, subject]) => ({ hash, subject })), now.splits).map(({ hash, subject }, i) => ({
           hash, subject, message: `${subject}\n\nWhy.`, author: 'A', outcome: now.dropped.includes(hash) ? 'dropped' : 'replayed', conflictFiles: [], branches: [], onRemote: false,
           ...(i !== 1 || !h.question ? {} : given ? { answered: [{ ...given, text: null }], ...(given.take === 'below' ? { outcome: 'already-there' } : {}) }
             : { outcome: 'conflict', conflictFiles: [h.question.path], questions: [{ ...h.question, remembered: !!h.kept }] }),
@@ -129,6 +136,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
       await h.gate;
       if (h.failNext) { h.failNext = false; return { ok: false, error: { code: 'x', message: 'Git command failed' } }; }
       if (method === 'git:historyPreview') return { ok: true, value: h.preview(p.proposal) };
+      if (method === 'git:historyChanges') return { ok: true, value: h.changes };
       if (method === 'git:fetch') return { ok: true, value: { success: true } };
       if (method === 'git:historyPush') {
         if (h.refuse) return { ok: true, value: { name: p.name, refusal: h.refuse, message: h.message } };
@@ -155,7 +163,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
           stack: p.stack.map((b: { name: string }) => ({ name: b.name, after: 'n1' })), notMoved: h.notMoved } };
       }
       const accepted = p.version === state.version;
-      if (accepted && method === 'git:historyEdit') h.save({ name: p.name, steps: p.steps, dropped: p.dropped, messages: p.messages, answers: p.answers, uncommitted: p.uncommitted });
+      if (accepted && method === 'git:historyEdit') h.save({ name: p.name, steps: p.steps, dropped: p.dropped, messages: p.messages, answers: p.answers, uncommitted: p.uncommitted, splits: p.splits });
       else if (accepted) { state.at = p.at; state.version++; }
       return { ok: true, value: { accepted, draft: h.draft() } };
     },
@@ -239,6 +247,114 @@ describe('changed files in GitHistoryWidget', () => {
     h.unfinished = { branch: 'feature', restorePoint: '', fileCount: 0, files: [], stashName: '', stack: [], onTop: 'f'.repeat(40) };
     render(h);
     expect(host!.querySelector('.unfinished')!.textContent).toContain('git reset --soft HEAD~1');
+  });
+});
+
+describe('splitting a commit in GitHistoryWidget', () => {
+  const panel = () => host!.querySelector<HTMLElement>('.split');
+  const box = (name: string) => [...panel()!.querySelectorAll<HTMLInputElement>('input[type=checkbox]')]
+    .find((b) => (b.getAttribute('aria-label') ?? b.closest('label')!.textContent!.trim()) === name)!;
+  async function open(h: ReturnType<typeof fakeHost>, row = 1) {
+    render(h);
+    after()[row].focus();
+    press('x');
+    await waitFor(() => !!panel()?.querySelector('ul'), 'the changes');
+  }
+
+  it('makes a commit of what was chosen, shows it at once, and moves the part into another commit', async () => {
+    const h = fakeHost();
+    await open(h);
+    expect(h.sent.at(-1)).toEqual(['git:historyChanges', { hash: B }]);
+    expect(document.activeElement).toBe(panel());
+    expect(panel()!.textContent).toContain('added, not text: only as a whole');
+    expect(button('Split').disabled).toBe(true);
+    box('src/a.ts, line 9').click();
+    await tick();
+    expect(box('src/a.ts').indeterminate).toBe(true);
+    const message = panel()!.querySelector('textarea')!;
+    message.value = 'More of it';
+    message.dispatchEvent(new Event('input', { bubbles: true }));
+    h.hold();
+    message.focus();
+    press('Enter', { ctrlKey: true });
+    await tick(); await tick();
+    expect(subjects()).toEqual(['Explain it', 'Sort list', 'More of it', 'Add filter']);
+    expect(panel()).toBeNull();
+    expect((document.activeElement as HTMLElement).dataset.hash).toBe(`${B}/1`);
+    h.go();
+    await settled();
+    expect(h.state.versions.at(-1)).toMatchObject({
+      name: 'Split “Sort list”', steps: [[A], [`${B}/1`], [`${B}/2`], [C]], messages: [{ hash: `${B}/1`, text: 'More of it' }],
+      splits: [{ hash: B, pieces: [[{ path: 'src/a.ts', parts: [1] }]] }],
+    });
+    expect(host!.querySelector('h3')!.textContent).toBe('3 commits become 4 on top of main, 1 with a new message');
+    expect(after()[2].textContent).toContain('part 1 of 2');
+
+    press('f');
+    await settled();
+    expect(subjects()).toEqual(['Explain it', 'Sort list', 'Add filter']);
+    expect(host!.querySelector('h3')!.textContent).toBe('3 commits with changes moved between them on top of main');
+    press('b');
+    await tick();
+    expect(host!.querySelectorAll('[data-side=before]')).toHaveLength(3);
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'b' }));
+    await tick();
+    button('As it is now').click();
+    await settled();
+    expect(host!.querySelectorAll('[data-side=before]')).toHaveLength(3);
+  });
+
+  it('shows only what is in the piece, and leaves something in both', async () => {
+    const h = fakeHost();
+    h.save({ name: 'x', steps: [[A], [`${B}/1`], [`${B}/2`], [C]], dropped: [], splits: [{ hash: B, pieces: [[{ path: 'src/a.ts' }]] }] });
+    await open(h, 2);
+    expect(panel()!.textContent).not.toContain('logo.png');
+    box('src/a.ts').click();
+    await tick();
+    expect(panel()!.textContent).toContain('Leave at least one change');
+    expect(button('Split').disabled).toBe(true);
+    box('src/a.ts, line 3').click();
+    await tick();
+    button('Split').click();
+    await settled();
+    expect(h.state.versions.at(-1)!.splits).toEqual([{ hash: B, pieces: [[{ path: 'src/a.ts', parts: [1] }], [{ path: 'src/a.ts', parts: [0] }]] }]);
+    after()[1].focus();
+    press('x');
+    await waitFor(() => !!panel()?.textContent!.includes('only one change'), 'the last piece');
+    press('Escape');
+    await tick();
+    expect(panel()).toBeNull();
+  });
+
+  it('says why when the host cannot list the changes, or cannot split like that', async () => {
+    const h = fakeHost();
+    h.changes = { refusal: 'cannot-split', files: [] };
+    const props = render(h);
+    after()[1].focus();
+    press('x');
+    await waitFor(() => !!panel()?.textContent!.includes('too large to split'), 'the reason');
+    h.save({ name: 'x', steps: [[A], [B], [C]], dropped: [] });
+    props.data = { refusal: 'cannot-split', branch: 'feature', draft: h.draft(), rows: [] };
+    await tick();
+    expect(text()).toContain('cannot be split like this');
+    button('Undo').click();
+    await settled();
+    expect(h.state.at).toBe(0);
+    expect(subjects()).toHaveLength(3);
+  });
+
+  it('is not offered by a host that cannot do it', async () => {
+    const h = fakeHost();
+    const props = render(h);
+    props.data = { ...h.preview(), canSplit: undefined };
+    await tick();
+    after()[1].click();
+    await tick();
+    expect(button('Split…')).toBeUndefined();
+    after()[1].focus();
+    press('x');
+    await tick();
+    expect(panel()).toBeNull();
   });
 });
 

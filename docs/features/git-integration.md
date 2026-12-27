@@ -173,6 +173,7 @@ after every change, still without touching the repository.
 | `Shift+F` | **Fold into…** | Then choose any other commit: click it, or go to it and press `Enter`. That one keeps its place and message |
 | `R` | **Edit message** | Write a new message. `Ctrl+Enter` saves it, `Escape` leaves it as it was |
 | `U` | **Put into this commit** | Go to the list of changed files, to [put one into this commit](#put-a-changed-file-into-an-older-commit) |
+| `X` | **Split…** | [Make two commits of one](#split-a-commit), or take a part of it to another commit |
 | `D` | **Drop** | Leave the commit out. It stays on the left, crossed out, with **Put back** |
 | `Shift+J` / `Shift+K` | `Shift`+click | Select several commits next to each other on the right. The keys and buttons above, and dragging, then act on all of them |
 | `A` / `Shift+A` | **Put in the draft** / **Put all folds in the draft** | Go to the first suggested clean-up, or take every suggested fold |
@@ -238,6 +239,22 @@ branch, tag or commit to put your commits on that instead. The preview needs git
 host. It does not work for a branch with merge commits of its own, or with more than 200 commits.
 With git 2.49 or newer one git process does the whole branch; an older git on Windows can need several
 seconds for a long branch.
+
+### Split a commit
+
+A commit does two things, or a part of it belongs in another one. Choose the commit and press `X`, or **Split…**. You see
+its changes, file by file. Tick what goes into a commit of its own, write its message if you like, and press **Split**. The new
+commit comes right before the one it was in. That one keeps its message and everything you did not tick, so
+no change can get lost.
+
+- The parts are commits like the others: move, fold, reword or drop them, or split one again. Both columns say "part 1 of 2".
+- To move a change to another commit, split it off and fold it into that commit with `F` or `Shift+F`.
+- Changes with an unchanged line between them can be told apart; lines changed directly under each other are one change.
+- A new, deleted, renamed or binary file goes as a whole. A renamed file shows as one deleted and one new file: tick both.
+- Taking a change away from the ones it builds on can give a conflict. The preview shows it, as for every other change.
+- Another branch on a commit that you split goes to its last part.
+- One draft can split off up to 50 parts. A commit with more than 16 MB of changes cannot be split here.
+- Agents cannot split commits in the plans they propose.
 
 ### Put a changed file into an older commit
 
@@ -420,7 +437,8 @@ fetches its contents fresh:
 | Commit graph | `git:dag` | `count`, `all` |
 | Blame | `git:blame` | `path`, `startLine`, `endLine` |
 | Rebase preview | `git:historyPreview` | `onto` (nothing when the host picks the main branch) |
-| Edit the rebase preview | `git:historyEdit` | `version`, `name`, `steps`, `dropped`, `messages`, `branch` |
+| Edit the rebase preview | `git:historyEdit` | `version`, `name`, `steps`, `dropped`, `messages`, `splits`, `branch` |
+| List what a commit changes | `git:historyChanges` | `hash` |
 | Go to a version of it | `git:historyGoTo` | `version`, `at`, `branch` |
 | Apply it | `git:historyApply` | `head`, `ontoHash`, `version`, `onto`, `stack` |
 | Go back to a restore point | `git:historyGoBack` | `restorePoint`, `head`, `stack` |

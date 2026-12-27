@@ -2,6 +2,7 @@
  * Clean-ups that the commit messages themselves ask for, by fixed rules: git's `fixup!`, `squash!` and `amend!`
  * titles, and a commit that says it reverts an earlier one. Only offered: each is an ordinary edit of the draft.
  */
+import { pieceOf } from './history-split';
 import { drop, joinMessages, leads, short, stepOf, type Edit, type Plan, type Texts } from './history-edit';
 
 export interface Suggestion {
@@ -162,7 +163,8 @@ function undo(plan: Plan, hash: string, branch: Branch): Suggestion | null {
   const target = branch.reverted(hash);
   // With something folded in, dropping would take that along.
   const alone = (h: string): boolean => plan.steps[stepOf(plan, h)]?.length === 1;
-  if (!target || !alone(hash) || !alone(target)) return null;
+  // The message speaks of the whole commit, not of a part of it.
+  if (!target || pieceOf(hash) || pieceOf(target) || !alone(hash) || !alone(target)) return null;
   // Reverted in turn: those two go together, and the first commit stays with its message.
   if (plan.steps.some((s) => branch.reverted(s[0]) === hash)) return null;
   const names = `“${short(branch.texts.subject(target))}” and “${short(branch.texts.subject(hash))}”`;

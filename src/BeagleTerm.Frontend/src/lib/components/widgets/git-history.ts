@@ -4,6 +4,7 @@
  */
 import { extractAnswer, extractQuestion, type Answer, type Question } from './history-answers';
 import { leads, titleOf, type Plan, type Texts } from './history-edit';
+import { commitOf, rowsInPieces, wholeRows, type ChangedFile, type Split } from './history-split';
 
 export type RowOutcome = 'same' | 'replayed' | 'known' | 'already-there' | 'dropped' | 'empty' | 'conflict' | 'unknown';
 
@@ -99,6 +100,8 @@ export interface HistoryPreview {
   head: string | null;
   ontoHash: string | null;
   canApply: boolean;
+  /** The host can take commits apart. */
+  canSplit: boolean;
   /** The host can remember answers; `remembered` names the ones this result uses. */
   canRemember: boolean;
   remembered: string | null;
@@ -178,6 +181,7 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
   const kept = new Set(steps.flat());
   const openFiles = records(data.openFiles).filter((f) => str(f.path))
     .map((f) => ({ status: str(f.status), path: str(f.path), into: str(f.into) || null, problem: str(f.problem) || null }));
+  const splits = extractSplits(data.splits);
   const uncommitted = openFiles.flatMap(({ path, into }) => (into ? [{ path, into }] : []));
   return {
     mergeBase: str(data.mergeBase) || null,
@@ -188,6 +192,7 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
       // Kept from a newer session server; this one would refuse every edit that has it.
       answers: answers(data.answers).filter((a) => a.take !== 'ask' || data.canRemember === true),
       ...(uncommitted.length ? { uncommitted } : {}),
+      ...(splits.length ? { splits } : {}),
     },
     draft: extractDraft(data.draft),
     proposal: extractProposal(data.proposal),
@@ -197,6 +202,7 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
     head: str(data.head) || null,
     ontoHash: str(data.ontoHash) || null,
     canApply: data.canApply === true,
+    canSplit: data.canSplit === true,
     canRemember: data.canRemember === true,
     remembered: str(data.remembered) || null,
     unfinished: extractUnfinished(data.unfinished),
@@ -229,6 +235,28 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
     uncommitted: str(data.uncommitted) || null,
   };
 }
+
+function extractSplits(value: unknown): Split[] {
+  return records(value).filter((s) => str(s.hash) && Array.isArray(s.pieces)).map((s) => ({
+    hash: str(s.hash),
+    pieces: (s.pieces as unknown[]).map((piece) => records(piece).map((c) => ({
+      path: str(c.path), ...(Array.isArray(c.parts) ? { parts: c.parts.map(num) } : {}),
+    }))),
+  }));
+}
+
+/** What a commit changes, or null when the host cannot list it. */
+export function extractChanges(value: Record<string, unknown>): ChangedFile[] | null {
+  if (str(value.refusal) || !Array.isArray(value.files)) return null;
+  return records(value.files).map((f) => ({
+    path: str(f.path), status: str(f.status), binary: f.binary === true,
+    parts: records(f.parts).map((p) => ({ line: num(p.line), removed: num(p.removed), added: num(p.added), text: typeof p.text === 'string' ? p.text : null })),
+  }));
+}
+
+/** The preview with a row for every piece of `plan`, also while the host has not answered for it yet. */
+export const inPieces = (p: HistoryPreview | null, plan: Plan): HistoryPreview | null =>
+  (p && plan !== p.plan ? { ...p, rows: rowsInPieces(p.rows, plan.splits) } : p);
 
 function extractCopy(value: unknown, branch: string): RemoteCopy | null {
   if (!value || typeof value !== 'object') return null;
@@ -263,7 +291,7 @@ export function refusalText(p: HistoryPreview): string {
     case 'merge-commits': return `Your branch has ${count(p.mergeCount, 'merge commit')} that ${base} does not have. `
       + 'This view cannot show the result for merge commits yet.';
     case 'too-long': return `${p.commitCount} commits are too many for this view.`;
-    case 'cannot-split': return 'A commit of your draft cannot be split like this, or its changes are too large. Undo the split.';
+    case 'cannot-split': return 'A commit of your draft cannot be split like this, or its changes are too large. Undo that step.';
     default: return 'git could not work out the result.';
   }
 }
@@ -291,7 +319,7 @@ export function title(p: HistoryPreview, plan: Plan = p.plan): string {
   const words = written ? `, ${written} with a new message` : '';
   if (!sameOrder(p, plan)) {
     const after = resultRows(p, plan).length;
-    if (after === p.commitCount) return `${count(after, 'commit')} in a new order${where}${words}`;
+    if (after === p.commitCount) return `${count(after, 'commit')} ${plan.splits?.length ? 'with changes moved between them' : 'in a new order'}${where}${words}`;
     return `${count(p.commitCount, 'commit becomes', 'commits become')} ${after || 'none'}${after ? where + words : ''}`;
   }
   if (inPlace(p)) return `${count(p.commitCount, 'commit')}, on the base they have now${words}`;
@@ -303,11 +331,12 @@ export function title(p: HistoryPreview, plan: Plan = p.plan): string {
 
 /** Every commit is its own and in its place; the messages can still differ. */
 const sameOrder = (p: HistoryPreview, plan: Plan): boolean =>
-  plan.steps.length === p.rows.length && plan.steps.every((s, i) => s.length === 1 && s[0] === p.rows[i].hash);
+  !plan.splits?.length && plan.steps.length === p.rows.length && plan.steps.every((s, i) => s.length === 1 && s[0] === p.rows[i].hash);
 
 /** What the commits are called with this plan. */
 export function textsOf(p: HistoryPreview | null, plan: Plan): Texts {
-  const row = (hash: string) => p?.rows.find((r) => r.hash === hash);
+  // A proposal names whole commits, also one that the draft has in pieces.
+  const row = (hash: string) => p?.rows.find((r) => r.hash === hash) ?? p?.rows.find((r) => commitOf(r.hash) === hash);
   return {
     subject: (hash) => (hash in plan.messages ? titleOf(plan.messages[hash]) : row(hash)?.subject ?? ''),
     message: (hash) => plan.messages[hash] ?? row(hash)?.message ?? null,
@@ -334,7 +363,7 @@ export function barCells(p: HistoryPreview): Cell[] {
   const others = [...new Set(p.rows.filter((r) => r.outcome !== 'same').flatMap((r) => r.branches))];
   // With a draft they are listed beside Apply, each with what becomes of it.
   if (others.length && (p.stack === null || !p.draft)) cells.push({ id: 'branches', label: 'Also on these commits', value: others.join(', '), tone: 'plain' });
-  const pushed = p.rows.filter((r) => r.onRemote && r.outcome !== 'same').length;
+  const pushed = new Set(p.rows.filter((r) => r.onRemote && r.outcome !== 'same').map((r) => commitOf(r.hash))).size;
   if (pushed) cells.push({ id: 'pushed', label: 'Already pushed', value: `${count(pushed, 'commit')}: would need a force push`, tone: 'warn' });
   return cells;
 }
@@ -384,6 +413,7 @@ export interface Columns { before: HistoryRow[]; after: ResultRow[]; joins: Join
 
 /** The branch without any change, in the same shape, to look at in place of the result. */
 export function asItIs(p: HistoryPreview): Columns {
+  p = { ...p, rows: wholeRows(p.rows) };
   const { before, after, joins } = layout(p, { steps: p.rows.map((r) => [r.hash]), dropped: [], messages: {} });
   return { before, after: after.map((r) => ({ ...r, outcome: 'same' })), joins: joins.map((j) => ({ ...j, outcome: 'same' })) };
 }
