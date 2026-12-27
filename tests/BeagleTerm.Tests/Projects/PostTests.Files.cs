@@ -107,6 +107,38 @@ public sealed partial class PostTests
     }
 
     [Fact]
+    public async Task A_file_the_agent_was_told_of_stays_when_its_notice_changed_meanwhile()
+    {
+        var (rig, paste) = FilesRig();
+        var cwd = Repo("app");
+        object Ask(string title) => new { cwd, kind = "action", key = "q", title };
+        var id = await AskedAsync(rig, Ask("Which log?"));
+        var upload = Uploaded(paste, "log.txt", AnswerFiles.PostKey(id), "text/plain");
+        rig.Handler.MailReply = async (pid, _, text, _, _) =>
+        {
+            rig.Mail.Add((pid, text));
+            if (rig.Mail.Count == 1) await AskedAsync(rig, Ask("Which branch?"));
+            return true;
+        };
+
+        Assert.Contains("superseded", (await CallAsync(rig, rig.Window, "post.answer", new { id, files = new[] { new { uploadId = upload } } })).ToString());
+
+        Assert.False(PasteUploads.GiveUp(paste, upload));
+        var path = rig.Mail[0].Text.Split("\n- ")[1].Split(" (3 bytes")[0];
+        Assert.Equal([1, 2, 3], await File.ReadAllBytesAsync(path));
+    }
+
+    [Fact]
+    public void A_message_that_is_cut_says_so_and_where_the_rest_is()
+    {
+        var e = new SurfaceEvent("e1", "page", "action", "answer", null, _time.GetUtcNow().UtcDateTime);
+        Assert.Equal("short", AnswerMail.Cut("short", null, e, 200));
+        var cut = AnswerMail.Cut(new string('x', 500), null, e, 200);
+        Assert.Equal(200, cut.Length);
+        Assert.EndsWith("[Cut here. The whole answer: `bctl surface wait page`]", cut);
+    }
+
+    [Fact]
     public void A_file_an_answer_is_taking_cannot_be_given_up_or_taken_twice()
     {
         var (_, paste) = FilesRig();

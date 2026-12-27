@@ -116,6 +116,14 @@ internal static class AnswerMail
         return b.ToString();
     }
 
+    /// <summary>A message too long for a mailbox says that it was cut, and what has the whole answer.</summary>
+    internal static string Cut(string text, Post? post, SurfaceEvent e, int max)
+    {
+        if (text.Length <= max) return text;
+        var rest = $"\n[Cut here. The whole answer: {(post is null ? $"`bctl surface wait {e.SurfaceId}`" : $"notice_wait {{id: \"{post.Round?.RoundId ?? post.Id}\"}}")}]";
+        return text[..(max - rest.Length)] + rest;
+    }
+
     /// <summary>
     /// The files on an act: a surface's values hold them, a notice's answer has them inside its own (<see cref="PostAsks.AnswerWire"/>).
     /// Inside only there, where the daemon wrote it: what a page sends can hold anything at that place.

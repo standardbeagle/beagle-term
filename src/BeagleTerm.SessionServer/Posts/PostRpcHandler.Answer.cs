@@ -178,20 +178,21 @@ internal sealed partial class PostRpcHandler
     {
         // Here, because an answer comes from a window, a button and another host alike.
         if (AnswerFiles.Forged(a.Values)) return (Unfit(AnswerFiles.ReservedMessage), false);
-        if (a.Files.Count == 0) return await AnswerWithAsync(a, [], taken, ct);
+        if (a.Files.Count == 0) return await AnswerWithAsync(a, null, taken, ct);
         if (a.Partial) return (Unfit("A part of an answer carries no files"), false);
         if (Store.Get(a.PostId) is not { } post) return (No("not-found", "No such notice"), false);
         // A page's card may have been the live page when the file was attached.
         var questions = post.Surface is { } page ? AnswerFiles.PageKeys(post.From.ProcessId, page.Id, post, a.Values) : [AnswerFiles.PostKey(post.Id)];
         using var files = FileSource?.TakeForAnswer(a.Files, questions);
         if (files is null) return (No(AnswerFiles.GoneReason, AnswerFiles.GoneMessage), false);
-        var result = await AnswerWithAsync(a, files.Files, taken, ct);
+        var result = await AnswerWithAsync(a, files, taken, ct);
         if (result.Result.Via is not null) files.Given();
         return result;
     }
 
-    private async Task<(AnswerResult Result, bool Saved)> AnswerWithAsync(UserAnswer a, IReadOnlyList<AnswerFile> files, MailboxStore.Taken? taken, CancellationToken ct)
+    private async Task<(AnswerResult Result, bool Saved)> AnswerWithAsync(UserAnswer a, AnswerFiles.Taking? taking, MailboxStore.Taken? taken, CancellationToken ct)
     {
+        var files = taking?.Files ?? [];
         if (a.Values is { } v && Utf8(v.GetRawText()) > Surfaces.SurfaceStore.MaxValuesBytes)
             return (new(null, null, "Values are too large", new { reason = "too-large", maxBytes = Surfaces.SurfaceStore.MaxValuesBytes }, "too-large"), false);
         if (Store.Get(a.PostId) is not { } post) return (No("not-found", "No such notice"), false);
@@ -261,6 +262,8 @@ internal sealed partial class PostRpcHandler
             poster = now;
         }
         if (!delivered) return (a.Starting || !Store.Hears(Store.Get(post.Id) ?? post) ? PosterGone() : No("undelivered", "The reply could not be delivered to the terminal that asked"), false);
+        // The agent has been told their paths, whether or not the answer is recorded below.
+        taking?.Given();
         var reply = Answer("mailbox");
         var (queued, answered) = Deliver(reply);
         if (queued == AnswerDelivery.Result.Delivered) return (new("mailbox", answered), Store.Answers.IsDurable);
