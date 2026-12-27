@@ -983,6 +983,10 @@ describe('a proposal in GitHistoryWidget', () => {
     await tick();
     expect(text()).toContain('Waiting for the rebase onto main. Below is the preview from before.');
     expect(applyButton().disabled).toBe(true);
+    props.data = { ...props.data, pending: 'failed' };
+    await tick();
+    expect(text()).toContain('Could not load the rebase onto main.');
+    expect(applyButton().disabled).toBe(true);
     props.connected = false;
     await tick();
     expect(text()).toContain('Reconnect this panel to see the rebase onto main.');

@@ -172,7 +172,8 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             || await OperationInProgress(cwd, ct).ConfigureAwait(false)
             || await Line(cwd, ct, "merge-base", ontoHash, head).ConfigureAwait(false) is not { } mergeBase) return false;
         // Without a base git leaves out what the upstream had once and dropped since.
-        if (onto is null && await Line(cwd, ct, "merge-base", "--fork-point", Upstream, "HEAD").ConfigureAwait(false) is { } fork && fork != mergeBase)
+        if (onto is null && await Line(cwd, ct, "config", "--type=bool", "rebase.forkPoint").ConfigureAwait(false) != "false"
+            && await Line(cwd, ct, "merge-base", "--fork-point", Upstream, "HEAD").ConfigureAwait(false) is { } fork && fork != mergeBase)
             return false;
         var range = $"{ontoHash}..{head}";
         if (await Count(cwd, ct, range).ConfigureAwait(false) is not (> 0 and <= MaxCommits)

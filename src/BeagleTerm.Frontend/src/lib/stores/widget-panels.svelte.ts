@@ -405,6 +405,7 @@ function createWidgetPanelStore() {
     if (outcome.error.code === 'aborted' || panel.client !== client || !panel.connected) return;
     if (!find(desktopId, panel.id)) return;
     panel.loadError = outcome.error.message;
+    if (panel.data.pending) panel.data = { ...panel.data, pending: 'failed' };
     flushSync();
   }
 

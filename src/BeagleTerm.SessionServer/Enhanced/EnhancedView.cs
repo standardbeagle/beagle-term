@@ -95,6 +95,9 @@ internal sealed record EnhancedView(string Id, string Title, Func<IReadOnlyList<
         text.Length is > 0 and <= 9 && text.All(char.IsAsciiDigit) && int.Parse(text) is > 0 and var n ? n : null;
 }
 
+/// <summary>Whether a view stands for the line it would replace. <c>Unknown</c>: git did not answer, and opening the view is the safe side.</summary>
+internal enum ViewFit { No, Yes, Unknown }
+
 /// <param name="Onto">Null when the line named no base.</param>
 internal sealed record RebaseLine(string? Onto, bool Interactive);
 
@@ -137,21 +140,21 @@ internal sealed record ViewCall(string Line)
     private static readonly TimeSpan GitBudget = TimeSpan.FromSeconds(3);
 
     /// <summary>Whether the view has something to show. Starts git, so only a rule that already matched asks.</summary>
-    internal async Task<bool> AppliesAsync(string cwd, CancellationToken ct)
+    internal async Task<ViewFit> AppliesAsync(string cwd, CancellationToken ct)
     {
-        if (!NeedsConflicts && Rebase is null) return true;
-        if (Rebase is not null && !GitHistoryApplyService.WorksOnThisHost) return false;
-        if (Unavailable(cwd) is not null) return false;
+        if (!NeedsConflicts && Rebase is null) return ViewFit.Yes;
+        if (Rebase is not null && !GitHistoryApplyService.WorksOnThisHost) return ViewFit.No;
+        if (Unavailable(cwd) is not null) return ViewFit.No;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(GitBudget);
         try
         {
             if (Rebase is { } rebase)
-                return await new GitHistoryPreviewService().StandsForRebaseAsync(DirectoryIn(cwd), rebase.Onto, rebase.Interactive, budget.Token);
-            return (await new GitService().GetMergeState(DirectoryIn(cwd), budget.Token)).ConflictedFiles is { Count: > 0 };
+                return await new GitHistoryPreviewService().StandsForRebaseAsync(DirectoryIn(cwd), rebase.Onto, rebase.Interactive, budget.Token) ? ViewFit.Yes : ViewFit.No;
+            return (await new GitService().GetMergeState(DirectoryIn(cwd), budget.Token)).ConflictedFiles is { Count: > 0 } ? ViewFit.Yes : ViewFit.No;
         }
         // The view changes nothing and says itself what is wrong; the rebase would rewrite the branch the user wanted to look at.
-        catch (Exception) when (!ct.IsCancellationRequested) { return Rebase is not null; }
+        catch (Exception) when (!ct.IsCancellationRequested) { return Rebase is not null ? ViewFit.Unknown : ViewFit.No; }
     }
 
     private string DirectoryIn(string cwd) =>

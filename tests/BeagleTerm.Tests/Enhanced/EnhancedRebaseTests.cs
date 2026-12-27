@@ -9,11 +9,11 @@ namespace BeagleTerm.Tests.Enhanced;
 /// <summary>A typed <c>git rebase</c> opens the preview only where that has something to show and to apply.</summary>
 public sealed class EnhancedRebaseTests
 {
-    private static Task<bool> Opens(ScratchRepo repo, string line)
+    private static async Task<bool> Opens(ScratchRepo repo, string line)
     {
         var none = new SessionCommandAliases(new Dictionary<string, string>(), new Dictionary<string, string>());
         var match = EnhancedCommands.Match(line, true, EnhancedRules.Read(null), () => none);
-        return match!.View!.AppliesAsync(repo.Path, CancellationToken.None);
+        return await match!.View!.AppliesAsync(repo.Path, CancellationToken.None) == ViewFit.Yes;
     }
 
     /// <summary><c>feature</c>, two commits ahead of <c>main</c>, which has one more too.</summary>
@@ -84,6 +84,9 @@ public sealed class EnhancedRebaseTests
 
         Assert.False(await Opens(repo, "git rebase"));
         Assert.True(await Opens(repo, "git rebase main")); // named, git takes both commits too
+        repo.Git("config", "rebase.forkPoint", "false");
+        Assert.True(await Opens(repo, "git rebase"));
+        repo.Git("config", "--unset", "rebase.forkPoint");
         repo.Git("rebase", "-q");
         Assert.Equal("Mine\nWritten again", repo.Git("log", "-2", "--format=%s"));
     }

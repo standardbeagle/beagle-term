@@ -68,7 +68,8 @@
 
   const preview = $derived(extractHistory(data));
   /** Another base was asked for from outside, and what is on screen is still from before. */
-  const pending = $derived(data.pending === true);
+  const pending = $derived(!!data.pending);
+  const failed = $derived(data.pending === 'failed');
   const draft = new DraftEditor(() => client, () => preview, () => void load(wanted), () => { run++; loading = false; });
   const plan = $derived(draft.plan);
   const base = $derived(preview ? baseName(preview) : 'the new base');
@@ -100,7 +101,8 @@
     const next = requestedOnto(data);
     const now = data;
     untrack(() => {
-      if (now.pending === true) {
+      if (now.pending === 'failed') return;
+      if (now.pending) {
         // Also on the same base: a proposal that was looked at makes room for the user's own preview.
         run++;
         loading = false;
@@ -683,7 +685,7 @@
 
   {#if pending && preview}
     <div class="problem" role="status">
-      {connected ? 'Waiting for' : 'Reconnect this panel to see'} the rebase onto <strong>{wanted ?? 'the main branch'}</strong>. Below is the preview from before.
+      {!connected ? 'Reconnect this panel to see' : failed ? 'Could not load' : 'Waiting for'} the rebase onto <strong>{wanted ?? 'the main branch'}</strong>. Below is the preview from before.
     </div>
   {/if}
   {#if loadError ?? draft.error}
@@ -718,7 +720,7 @@
     />
   {/if}
   {#if !preview}
-    <div class="empty">{connected ? 'Working out the result…' : 'Reconnect this panel to see the result.'}</div>
+    <div class="empty">{!connected ? 'Reconnect this panel to see the result.' : failed ? 'Could not work out the result.' : 'Working out the result…'}</div>
   {:else if preview.refusal}
     <div class="problem" role="status">{refusalText(preview)}</div>
   {:else}

@@ -673,7 +673,7 @@ describe('a rebase preview opened on another base', () => {
     emit(gitResultEvent('git:historyPreview'), { correlationId: asked.correlationId, error: 'busy' });
     await settled();
     expect(panel.loadError).toBe('busy');
-    expect(panel.data).toMatchObject({ requestedOnto: 'release', pending: true });
+    expect(panel.data).toMatchObject({ requestedOnto: 'release', pending: 'failed' });
     expect(panel.args).toEqual({ onto: 'release' });
   });
 

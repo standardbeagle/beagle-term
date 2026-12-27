@@ -1350,19 +1350,19 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             var execCts = record.Cts;
             try
             {
-                // What runs may differ from what was typed (EnhancedCommands). Whether a view can open is asked here, in
-                // the command's own turn, because the command before this one may have changed the folder.
-                var (line, lineIsBash, instead, note) = await RunInsteadAsync(record.Enhanced, command, bashMode,
-                    string.IsNullOrEmpty(cwd) ? sm.Cwd : cwd, execCts.Token);
-                var effectiveCommand = lineIsBash
-                    ? sm.TranspileBash(line) ?? line
-                    : line;
-
                 // Only the running execution is recorded in _runningExecutionBySession, so an
                 // untargeted sm.cancel knows which one to stop.
                 _runningExecutionBySession[sessionId] = executionId;
                 try
                 {
+                    // What runs may differ from what was typed (EnhancedCommands). Whether a view can open is asked here, in
+                    // the command's own turn, because the command before this one may have changed the folder.
+                    var (line, lineIsBash, instead, note) = await RunInsteadAsync(record.Enhanced, command, bashMode,
+                        string.IsNullOrEmpty(cwd) ? sm.Cwd : cwd, execCts.Token);
+                    var effectiveCommand = lineIsBash
+                        ? sm.TranspileBash(line) ?? line
+                        : line;
+
                     // The boundary the transcript is rebuilt from: without this the history is a
                     // flat stream of output nobody can attribute to a command. Recorded as TYPED
                     // (the original), not as transpiled — the transcript shows what the user did.

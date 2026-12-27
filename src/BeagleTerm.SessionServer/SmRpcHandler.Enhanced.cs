@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.PowerShell.Git;
 using BeagleTerm.SessionServer.Enhanced;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
@@ -44,9 +45,16 @@ internal sealed partial class SmRpcHandler
         // Off the client's read loop: reading the aliases can wait for the session's runspace host.
         var match = await Task.Run(() => EnhancedCommands.Match(command, bashMode, EnhancedRules.Read(rules), () => sm.CommandAliases(ct)), ct);
         // `git checkout topic` may still be running: judged now, the rebase after it would be about the branch before.
-        if (starts && match?.View?.Rebase is not null && !sm.ExecQueue.IsIdle) return match with { AskInTurn = true };
-        return match?.View is { } view && !await view.AppliesAsync(string.IsNullOrEmpty(cwd) ? sm.Cwd : cwd, ct) ? null : match;
+        if (starts && match?.View?.Rebase is not null && GitHistoryApplyService.WorksOnThisHost && !sm.ExecQueue.IsIdle) return match with { AskInTurn = true };
+        return match?.View is { } view ? Fitted(match, await view.AppliesAsync(string.IsNullOrEmpty(cwd) ? sm.Cwd : cwd, ct)) : match;
     }
+
+    private static EnhancedMatch? Fitted(EnhancedMatch match, ViewFit fit) =>
+        fit == ViewFit.No ? null : match with { Unchecked = fit == ViewFit.Unknown };
+
+    private const string NothingRan = "Nothing ran. After the command before it, this line has nothing to preview here. "
+        + "Run it again, or use Ctrl+Enter for the standard command.";
+    private const string NotCompared = "git took too long to answer, so BeagleTerm did not check that this preview shows what git rebase would do.";
 
     /// <summary>
     /// The line of one execution: the typed one, or what its rule runs instead with the title the transcript keeps. A
@@ -58,10 +66,15 @@ internal sealed partial class SmRpcHandler
         if (match is null) return (typed, bashMode, null, null);
         if (match.View?.Unavailable(cwd) is { } reason)
             return (typed, bashMode, null, $"{match.Title} could not open: {reason}. The standard command ran.");
-        if (match is { AskInTurn: true, View: { } view } && !await view.AppliesAsync(cwd, ct))
-            return (typed, bashMode, null, $"{match.Title} has nothing to show for this line. The standard command ran.");
+        if (match is { AskInTurn: true, View: { } view })
+        {
+            // Not git's own rebase: the user was told that a preview opens, and the branch may be another one by now.
+            if (Fitted(match, await view.AppliesAsync(cwd, ct)) is not { } fitted)
+                return ($"Write-Error {TypedCommandWords.QuotePowerShell(NothingRan)}", false, match.Title, null);
+            match = fitted;
+        }
         var (line, bash) = match.LineIn(cwd, bashMode);
-        return (line, bash, match.Title, null);
+        return (line, bash, match.Title, match.Unchecked ? NotCompared : null);
     }
 
     /// <summary>One line of the server's own in the command's block, kept in its transcript like the command's output.</summary>

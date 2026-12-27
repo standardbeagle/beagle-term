@@ -212,7 +212,7 @@ public sealed class SmEnhancedExecTests : IAsyncLifetime
 
         var said = string.Join('\n', frames.Select(f => f.GetRawText()));
         Assert.Equal(opens, said.Contains("BeagleGitHistory"));
-        Assert.Equal(!opens, said.Contains("The standard command ran."));
+        Assert.Equal(!opens, said.Contains("Nothing ran."));
         Assert.Equal(tip, File.ReadAllText(Path.Combine(Repo, ".git", "refs", "heads", "feature")));
     }
 
