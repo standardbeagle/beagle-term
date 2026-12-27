@@ -42,7 +42,6 @@ stored per line, keyed by column: `BufferLine.GetHyperlink`), and the OSC 52 set
 
 - Height change (2026-12-25). Making the terminal lower cut the newest lines when the scrollback was full, and otherwise
   left the cursor on another line than xterm.js; so did making it taller. See `README.md`, "Local modifications".
-  Still different: a scroll region (DECSTBM) survives a height change here, while xterm.js resets it to the full screen.
 
 - ED 3 (2026-12-25). `CSI 3 J` blanked the screen and kept the scrollback, the opposite of xterm.js. It now drops the lines
   above the screen and leaves the screen and the cursor; on the alternate screen, which has none, it does nothing. See
