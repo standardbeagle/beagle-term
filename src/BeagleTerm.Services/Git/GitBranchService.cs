@@ -219,9 +219,11 @@ public sealed class GitBranchService : GitServiceBase
     private static void ValidateRemote(string? remote)
     {
         if (remote is null) return;
-        if (!Regex.IsMatch(remote, "^[A-Za-z0-9][A-Za-z0-9._-]*$", RegexOptions.CultureInvariant))
-            throw new ArgumentException("'remote' must be a configured remote name", nameof(remote));
+        if (!IsRemoteName(remote)) throw new ArgumentException("'remote' must be a configured remote name", nameof(remote));
     }
+
+    internal static bool IsRemoteName(string remote) =>
+        Regex.IsMatch(remote, "^[A-Za-z0-9][A-Za-z0-9._-]*$", RegexOptions.CultureInvariant);
 
     // ── Merge / Rebase / Conflict Resolution ────────────────────────────
 

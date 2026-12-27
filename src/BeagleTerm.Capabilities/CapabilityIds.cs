@@ -134,16 +134,18 @@ public static class GitCapabilityMethods
     public const string HistoryGoTo = "git.history.goto";
     public const string HistoryApply = "git.history.apply";
     public const string HistoryGoBack = "git.history.goback";
+    /// <summary>Puts the branch on the remote, if the remote branch is still where the user saw it.</summary>
+    public const string HistoryPush = "git.history.push";
     public const string HistoryRestorePoints = "git.history.restorepoints";
     public const string HistoryForget = "git.history.forget";
 
     /// <summary>
-    /// What only the user does, in a window: change the draft, make it real, go back, delete a restore point,
-    /// settle a proposal. The session server refuses these to every other caller; looking (preview, restore points),
+    /// What only the user does, in a window: change the draft, make it real, go back, push it, delete a restore
+    /// point, settle a proposal. The session server refuses these to every other caller; looking (preview, restore points),
     /// trying a plan out, proposing one and asking the user to apply it are anyone's.
     /// </summary>
     public static bool IsTheUsers(string method) =>
-        method is HistoryEdit or HistoryGoTo or HistoryApply or HistoryGoBack or HistoryForget or HistorySettle;
+        method is HistoryEdit or HistoryGoTo or HistoryApply or HistoryGoBack or HistoryForget or HistorySettle or HistoryPush;
     public const string ConflictFile = "git.conflictFile";
     public const string Merge = "git.merge";
     public const string MergeAbort = "git.merge.abort";

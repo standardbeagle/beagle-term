@@ -17,6 +17,8 @@
   import HistoryUnfinished from './HistoryUnfinished.svelte';
   import HistoryFind from './HistoryFind.svelte';
   import HistoryProposal from './HistoryProposal.svelte';
+  import HistoryPush from './HistoryPush.svelte';
+  import { Pusher } from './history-push.svelte';
   import HistoryQuestion from './HistoryQuestion.svelte';
   import { dateText } from '$lib/utils/formats.svelte';
   import { type Answer, answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
@@ -51,6 +53,7 @@
   let peeking = $state(false);
   /** The commits of the lines that were opened: they stay open. */
   let opened = $state.raw<ReadonlySet<string>>(new Set());
+  const pusher = new Pusher();
   let filesOpen = $state(false);
   let branchNames = $state<string[]>([]);
   let run = 0;
@@ -721,6 +724,16 @@
           onSettled={(applied) => { if (applied) ticked.clear(); void load(wanted); }}
         />
         </div>
+      {/if}
+      {#if preview.draft}
+        <HistoryPush
+          {preview}
+          {pusher}
+          {client}
+          {connected}
+          busy={loading || draft.updating || writingNow}
+          onSettled={() => void load(wanted, looking)}
+        />
       {/if}
       {#if !preview.draft}
         <p class="note">Preview only: nothing has been changed.</p>
