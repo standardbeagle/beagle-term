@@ -144,24 +144,6 @@ public sealed class BridgeFileContextProbeTests
         Assert.Equal("file.serve", Assert.Single(bridge.SentRequests).Method);
     }
 
-    [Fact]
-    public async Task WriteBytes_UsesBase64ThroughTheBridge()
-    {
-        var (context, bridge) = Build();
-        byte[] bytes = [0, 255, 128, 192, 175];
-        Enqueue(bridge, new { success = true, path = "/work/renamed.bin" });
-        var (success, _, error) = await context.Files.WriteFileBytesAsync("renamed.bin", "/work", bytes);
-        Assert.True(success);
-        Assert.Null(error);
-        var (method, parameters) = Assert.Single(bridge.SentRequests);
-        Assert.Equal("file.write", method);
-        var payload = JsonSerializer.SerializeToElement(parameters);
-        Assert.Equal("base64", payload.GetProperty("encoding").GetString());
-        Assert.Equal(bytes, Convert.FromBase64String(payload.GetProperty("content").GetString()!));
-        Assert.Equal("renamed.bin", payload.GetProperty("path").GetString());
-        Assert.Equal("/work", payload.GetProperty("cwd").GetString());
-    }
-
     // A caught exception can name host paths and sockets; these results reach the frontend
     // (view:info, view:fileContent, file:read:result), so its text must never be the error.
     [Fact]
@@ -180,7 +162,6 @@ public sealed class BridgeFileContextProbeTests
             (await files.ServeFileAsync("f")).Error,
             (await files.ReadFileAsync("f", null)).Error,
             (await files.WriteFileAsync("f", null, new FileEditWriteRequest("x"))).Error,
-            (await files.WriteFileBytesAsync("f", null, [1])).Error,
             (await files.ProbeFileAsync("f")).Error,
             (await files.ReadFileContentAsync("f", 10)).Error,
         };

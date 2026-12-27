@@ -63,6 +63,12 @@ internal sealed partial class PasteRpcHandler
 
     private const string PartName = ".upload.part";
 
+    /// <summary>
+    /// Lies beside a file that <c>file.place</c> copies to its real place (<c>paste.fileBegin {toPlace: true}</c>). Nobody works with
+    /// this copy, so what a sender that went away leaves of it goes after <see cref="PendingKept"/>, whole or not.
+    /// </summary>
+    private const string ToPlaceName = ".upload.toplace";
+
     // Public (allowlisted) messages.
     internal const string TooLargeMessage = "The upload is larger than it said it would be";
     internal const string UnknownUploadMessage = "That upload is not open on this host (it finished, was cancelled or timed out)";
@@ -82,6 +88,8 @@ internal sealed partial class PasteRpcHandler
         /// <summary>The post that question was shown as when the upload began, which outlives its terminal.</summary>
         public string? ForPost { get; init; }
         public string? Type { get; init; }
+        /// <summary>It is a copy on its way to a place the user named.</summary>
+        public bool ToPlace { get; init; }
         public long Received { get; set; }
         public DateTimeOffset Touched { get; set; }
         public bool Busy { get; set; }
@@ -90,7 +98,7 @@ internal sealed partial class PasteRpcHandler
     /// <summary>Finished uploads by id: the reply to an end can be lost, and asking again must not make a second file.</summary>
     private readonly Dictionary<string, SavedUpload> _saved = new(StringComparer.Ordinal);
 
-    private sealed record SavedUpload(SavedFileResponse File, string Directory, DateTimeOffset At, string? For = null, string? Type = null, string? ForPost = null);
+    private sealed record SavedUpload(SavedFileResponse File, string Directory, DateTimeOffset At, string? For = null, string? Type = null, string? ForPost = null, StagedUpload? Staged = null);
 
     private async Task HandleFileBegin(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
@@ -108,8 +116,16 @@ internal sealed partial class PasteRpcHandler
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "'for' names the question the file is attached to", ct);
             return;
         }
+        var toPlace = request.GetParam("toPlace") is { ValueKind: System.Text.Json.JsonValueKind.True };
+        if (toPlace && question is not null)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "A file is for a question or for a place, not for both", ct);
+            return;
+        }
         try
         {
+            // Before the room is looked at: what is old may be what fills the disk.
+            PruneNowAndThen();
             // What the uploads that are going still need is not free: otherwise the one that is nearly done finds the disk full.
             var promised = Promised();
             if (!_room(_filesDirectory).HasRoomFor(size > long.MaxValue - promised ? long.MaxValue : size + promised, out var free))
@@ -117,7 +133,7 @@ internal sealed partial class PasteRpcHandler
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, NoSpace(size, Math.Max(0, free - promised)), new { code = "disk-full" }, ct);
                 return;
             }
-            var upload = Begin(name, size, question, CleanType(request.GetStringParam("type")));
+            var upload = Begin(name, size, question, CleanType(request.GetStringParam("type")), toPlace);
             if (upload is null)
             {
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, BusyMessage, new { code = "busy" }, ct);
@@ -289,7 +305,8 @@ internal sealed partial class PasteRpcHandler
             if (kept)
             {
                 if (_saved.Count >= MaxSaved) _saved.Remove(_saved.MinBy(s => s.Value.At).Key);
-                _saved[upload.Id] = new(file, upload.Directory, _time.GetUtcNow(), upload.For, upload.Type, upload.ForPost);
+                _saved[upload.Id] = new(file, upload.Directory, _time.GetUtcNow(), upload.For, upload.Type, upload.ForPost,
+                    upload.ToPlace ? new StagedUpload(file.Path, file.Bytes) : null);
             }
         }
         if (!kept)
@@ -321,6 +338,8 @@ internal sealed partial class PasteRpcHandler
             {
                 // Out of the list and without its record in one step: no answer takes a file that is being deleted.
                 directory = finished.Directory;
+                // Also when it can't be deleted now: a copy to its place that is under way ends.
+                if (finished.Staged is { } staged) staged.GivenUp = true;
                 DeleteRecord(Path.Combine(directory, RecordName));
             }
         }
@@ -337,11 +356,26 @@ internal sealed partial class PasteRpcHandler
         return directory is not null;
     }
 
+    /// <summary>
+    /// A finished upload that was begun for a place, for <c>file.place</c> to copy there; null for any other, and once it was given up.
+    /// </summary>
+    internal StagedUpload? StagedUploadOf(string uploadId)
+    {
+        lock (_uploadsLock)
+            return _saved.TryGetValue(uploadId, out var saved) && saved.Staged is { GivenUp: false } staged ? staged : null;
+    }
+
+    /// <summary>Free bytes on the disk uploads go to first, once what is too old is gone; -1 when the system does not say.</summary>
+    internal long MakeRoom()
+    {
+        PruneNowAndThen();
+        return _room(_filesDirectory).Free;
+    }
+
     /// <summary>Opens an upload of <paramref name="size"/> bytes under <paramref name="name"/>; null when too many are open.</summary>
-    internal string? Begin(string name, long size, string? question = null, string? type = null)
+    internal string? Begin(string name, long size, string? question = null, string? type = null, bool toPlace = false)
     {
         BeagleTerm.Utilities.PrivateDirectory.Ensure(_filesDirectory);
-        PruneNowAndThen();
         if (!MakePlace()) return null;
         var now = _time.GetLocalNow();
         var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
@@ -349,7 +383,8 @@ internal sealed partial class PasteRpcHandler
         Directory.CreateDirectory(dir);
         var part = Path.Combine(dir, PartName);
         using (new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
-        var upload = new PendingUpload { Id = id, Directory = dir, PartPath = part, Name = name, Size = size, For = question, ForPost = question is null ? null : PostBehind?.Invoke(question), Type = type, Touched = _time.GetUtcNow() };
+        if (toPlace) File.WriteAllBytes(Path.Combine(dir, ToPlaceName), []);
+        var upload = new PendingUpload { Id = id, Directory = dir, PartPath = part, Name = name, Size = size, For = question, ForPost = question is null ? null : PostBehind?.Invoke(question), Type = type, ToPlace = toPlace, Touched = _time.GetUtcNow() };
         lock (_uploadsLock)
         {
             if (_uploads.Count >= MaxPendingUploads)
@@ -468,7 +503,7 @@ internal sealed partial class PasteRpcHandler
             if (open.Contains(dir)) continue;
             try
             {
-                var kept = File.Exists(Path.Combine(dir, PartName)) ? PendingKept : FileRetention;
+                var kept = File.Exists(Path.Combine(dir, PartName)) || File.Exists(Path.Combine(dir, ToPlaceName)) ? PendingKept : FileRetention;
                 if (LastUsed(dir) < now.UtcDateTime - kept) TryDelete(dir);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
@@ -495,7 +530,14 @@ internal sealed partial class PasteRpcHandler
 
     private static void TryDelete(string dir)
     {
-        try { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); }
+        try
+        {
+            if (!Directory.Exists(dir)) return;
+            // The mark goes last: a file that can't be deleted now must not lose it, or it would stay for FileRetention.
+            if (File.Exists(Path.Combine(dir, ToPlaceName)))
+                foreach (var file in Directory.EnumerateFiles(dir).Where(f => Path.GetFileName(f) != ToPlaceName).ToList()) File.Delete(file);
+            Directory.Delete(dir, recursive: true);
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 

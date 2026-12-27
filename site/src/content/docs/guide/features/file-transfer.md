@@ -10,7 +10,7 @@ After this page you can move files and folders to and from a host and you know t
 | Action | What it does |
 | --- | --- |
 | Drop files or folders on a directory listing or the terminal | Uploads them to that directory on the session's host. |
-| `/upload local-path [remote-path]` | Uploads one file. Capped at 50 MiB. |
+| `/upload local-path [remote-path]` | Uploads one file of any size. The default target is the session's working directory. |
 | `/sync up local-folder [remote-dir]` | Uploads a folder tree. The default target is the session's working directory. |
 | `/download remote-path [local-path]` | Downloads one file. |
 | `/sync down remote-dir [local-dir]` | Downloads a whole folder, recursively. The default destination is your `Downloads` folder. |
