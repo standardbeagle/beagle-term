@@ -31,8 +31,9 @@ internal sealed partial class BacklogService
     {
         // Every look may ask the providers; what the user asked for is planned whatever they say.
         if (AskAccountShort is not { } ask || !PlanSettings.OnItsOwn) return;
-        var entered = _store.List().Where(i => i.State == BacklogStates.Entered).ToList();
-        if (entered.Count == 0 || entered.Exists(i => i.PlanAskedAt is not null)) return;
+        // A ready one whose plan is out of date may be so only because the account was short.
+        var toPlan = _store.List().Where(i => i.State == BacklogStates.Entered || i is { State: BacklogStates.Ready, Plan.ChangedSince.Count: > 0 }).ToList();
+        if (toPlan.Count == 0 || toPlan.Exists(i => i.PlanAskedAt is not null)) return;
         bool now;
         try { now = await ask(ct).ConfigureAwait(false); }
         catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -43,6 +44,8 @@ internal sealed partial class BacklogService
         if (now == _accountShort) return;
         _accountShort = now;
         StateChanged?.Invoke();
+        // Whether anybody will look at a plan again has changed.
+        Settle();
     }
 
     /// <summary>The items whose plans are being written now. Under the lock.</summary>
@@ -115,13 +118,22 @@ internal sealed partial class BacklogService
     private string PlanNote(BacklogItem item)
     {
         if (item.Plan is not { } plan) return "";
-        var sb = new StringBuilder("\n\nThis work was planned against commit ").Append(plan.CheckedCommit).Append(", which this folder has. The plan: ").Append(plan.Summary);
+        var sb = new StringBuilder("\n\nThis folder is at commit ").Append(plan.CheckedCommit)
+            .Append(plan.ChangedSince.Count > 0 ? "; this work was planned against an earlier one. The plan: " : ", which this work was planned against. The plan: ").Append(plan.Summary);
         if (plan.TestedBy is { Length: > 0 } tested) sb.Append("\nTested by: ").Append(tested);
         foreach (var a in item.PlanAnswers ?? []) sb.Append("\nThe user was asked: ").Append(a.Question).Append("\nand answered: ").Append(a.Answer);
         if (plan.CheckedCommit == BacklogMain.NoGit) return sb.ToString();
         sb.Append("\n\nOther agents change this repository at the same time, in other files. The plan expects changes in: ").AppendJoin(", ", plan.Touches.Take(50));
         if (plan.Touches.Count > 50) sb.Append(" and ").Append(plan.Touches.Count - 50).Append(" more");
-        sb.Append(". Stay within that where you can.\nFiles that nearly every change touches, and how to merge them:");
+        sb.Append(". Stay within that where you can.");
+        if (plan.ChangedSince.Count > 0)
+        {
+            sb.Append("\nMain changed after the plan was written, where it works, and nobody has compared the two. This folder has those changes. Before you edit, read them and correct the plan where it no longer fits. Changed: ")
+                .AppendJoin(", ", plan.ChangedSince.Take(50).Select(p => p.Length > 0 ? p : "any file (git could not say which)"));
+            if (plan.ChangedSince.Count > 50) sb.Append(" and ").Append(plan.ChangedSince.Count - 50).Append(" more");
+            sb.Append('.');
+        }
+        sb.Append("\nFiles that nearly every change touches, and how to merge them:");
         foreach (var by in SharedIn(RepositoryOf(item)).All.GroupBy(f => f.Merge)) sb.Append("\n- ").AppendJoin(", ", by.Select(f => f.Path)).Append(": ").Append(by.Key);
         return sb.ToString();
     }
@@ -176,10 +188,12 @@ internal sealed partial class BacklogService
         {
             if (_planning.Count >= MaxPlanners) return false;
             var items = _store.List();
-            var facts = items.Select(AsPlanned).ToList();
-            var free = items.Where(i => !_planning.Contains(i.Id) && (i.PlanAskedAt is not null || !_planAgain.TryGetValue(i.Id, out var at) || at <= Now)).ToList();
-            var room = free.FirstOrDefault(i => i.State == BacklogStates.Entered) is { } some && RoomToPlan(some);
-            if (PlanTurn.Next(free, i => Weigh(i, facts), _store.Pause, PlanSettings, PlanChecks, _accountShort, room, Now) is not { } next) return false;
+            var facts = Facts(items);
+            bool IsBeingPlanned(BacklogItem i) => _planning.Contains(i.Id);
+            bool MayPlan(BacklogItem i) => !_planAgain.TryGetValue(i.Id, out var at) || at <= Now;
+            var room = items.FirstOrDefault(i => i.State == BacklogStates.Entered && !IsBeingPlanned(i) && (i.PlanAskedAt is not null || MayPlan(i))) is { } some && RoomToPlan(some);
+            if (PlanTurn.Next(items, i => Weigh(i, facts), _store.Pause, PlanSettings, PlanChecks, _accountShort, room, MaxRunning - SlotsHeld(items),
+                    IsBeingPlanned, MayPlan, Now) is not { } next) return false;
             // Counted before it begins: a daemon that dies over it every time must not begin it for ever.
             item = next with { PlanLooks = [.. (next.PlanLooks ?? []).Where(t => Now - t < TimeSpan.FromDays(1)), Now] };
             if (!_store.Commit(put: [item])) return false;
@@ -260,7 +274,8 @@ internal sealed partial class BacklogService
                 folder = made.Path;
             }
             var beside = _store.List().Where(i => i.Id != item.Id && (i.IsWaiting || i.HoldsFiles) && RepositoryOf(i) == RepositoryOf(item)).ToList();
-            var asked = item.Plan is { } old && main.Changed.Count > 0 ? item with { Plan = old with { ChangedSince = main.Changed } } : item;
+            var asked = item.Plan is { } old && main.Changed.Count > 0
+                ? item with { Plan = old with { ChangedSince = [.. old.ChangedSince.Union(main.Changed)] } } : item;
             begins(true);
             var (plan, problem, use, begun) = await writer.WriteAsync(new PlanRequest(asked, beside, SharedIn(RepositoryOf(item))), folder, head, ct).ConfigureAwait(false);
             begins(begun);

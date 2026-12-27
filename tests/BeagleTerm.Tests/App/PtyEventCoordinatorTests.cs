@@ -61,6 +61,64 @@ public class PtyEventCoordinatorTests
         Assert.False(coordinator.PtyCreatedSent.ContainsKey("attached"));
     }
 
+    // An attach to a session that has already ended: its exit comes before the handler has registered the context.
+    [Fact]
+    public void AnnounceCreated_OfASessionThatEndedBeforeItWasRegistered_LeavesNoContextBehind()
+    {
+        using var ptyManager = new PtySessionManager();
+        var registered = new HashSet<string>();
+        using var coordinator = new PtyEventCoordinator(ptyManager, (_, _) => { }, id => registered.Remove(id));
+
+        ptyManager.RaiseSessionExited("attached", 7);
+        registered.Add("attached");
+        coordinator.AnnounceCreated("attached", () => { });
+
+        Assert.Empty(registered);
+    }
+
+    // The same, on a host so slow that the held exit was told on its timeout first.
+    [Fact]
+    public void AnnounceCreated_AfterTheExitWasToldOnItsTimeout_SaysNothingMoreAndLeavesNoContext()
+    {
+        using var ptyManager = new PtySessionManager();
+        var registered = new HashSet<string>();
+        var sent = new List<string>();
+        using var coordinator = new PtyEventCoordinator(ptyManager, (type, _) => sent.Add(type), id => registered.Remove(id));
+
+        ptyManager.RaiseSessionExited("attached", 7);
+        coordinator.FlushDeferredPtyExit("attached");
+        registered.Add("attached");
+        coordinator.FlushDeferredPtyExit("attached"); // the sweep comes by as well, and changes nothing
+        Assert.False(coordinator.AnnounceCreated("attached", () => sent.Add("a late created")));
+
+        Assert.Equal(["pty:created", "pty:exited"], sent); // the timeout's own two
+        Assert.Empty(registered);
+        Assert.False(coordinator.PtyCreatedSent.ContainsKey("attached"));
+    }
+
+    // The timeout comes while created is on its way out: the exit waits for created and is told once.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnnounceCreated_WhileTheTimeoutComes_TellsCreatedFirstAndTheExitOnce(bool endedBefore)
+    {
+        using var ptyManager = new PtySessionManager();
+        var sent = new List<string>();
+        using var coordinator = new PtyEventCoordinator(ptyManager, (type, _) => sent.Add(type), _ => { });
+
+        if (endedBefore) ptyManager.RaiseSessionExited("attached", 7);
+        Assert.True(coordinator.AnnounceCreated("attached", () =>
+        {
+            if (!endedBefore) ptyManager.RaiseSessionExited("attached", 7);
+            coordinator.FlushDeferredPtyExit("attached");
+            sent.Add("pty:created");
+        }));
+        coordinator.FlushDeferredPtyExit("attached");
+
+        Assert.Equal(["pty:created", "pty:exited"], sent);
+        Assert.False(coordinator.PtyCreatedSent.ContainsKey("attached"));
+    }
+
     [Fact]
     public void AnnounceCreated_WithNothingHeld_SendsCreatedAndMarksIt()
     {

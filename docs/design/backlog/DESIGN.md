@@ -213,8 +213,9 @@ agent still works in that checkout gets a fresh worktree.**
   an item's worktree stands for the checkout that worktree was made from, and a thread's worktree is never a
   project's root.
 - **Made by `IBacklogWorktrees`** (`GitBacklogWorktrees`, over the host's `git`):
-  `git worktree add -b bl/<id> <parent>/<repo>-bl-<id> <HEAD>`, beside the checkout rather than inside
-  it. Where an earlier start still has that folder or branch, the next free name is taken (`-bl-<id>-2`, `bl/<id>-2`, …).
+  `git worktree add -b bl/<id> <parent>/.worktrees/<repo>-bl-<id> <HEAD>`: not inside the checkout, and all in one
+  folder beside it, so the folder that holds the user's projects does not fill with them. One made beside the checkout by an
+  earlier version stays where its item says it is. Where an earlier start still has that folder or branch, the next free name is taken (`-bl-<id>-2`, `bl/<id>-2`, …).
 - **On record before it is made** ([backlog-worktree](../../states/backlog-worktree.md)). The item says which worktree it is
   about to get (`worktree {path, branch, baseSha, checkout}`, state `active`), so a daemon killed in between leaves nothing
   that nobody knows of. If that cannot be saved, nothing is made and the item waits (`not-saved`). The terminal starts in
