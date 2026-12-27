@@ -458,6 +458,8 @@ internal sealed class ShutdownPlanner : IDisposable
         public string? Trigger;
         public DateTimeOffset ProceededAt;
         public readonly HashSet<string> Mailed = new(StringComparer.Ordinal);
+        /// <summary>The terminals whose note asks them to stop (guarded by _gate): a cancel tells the agents among these to carry on, and no other.</summary>
+        public readonly HashSet<string> ToldToStop = new(StringComparer.Ordinal);
         public string LastSignature = "";
         public int Refused;
         public bool AskUnsaved;
@@ -847,7 +849,7 @@ internal sealed class ShutdownPlanner : IDisposable
             current = ReferenceEquals(_plan, plan);
             if (current) _host.NotifyClients(PendingEvent, view.Wire());
         }
-        if (!current) { ForgetRecorded(plan, told: false); return; }
+        if (!current) { ForgetRecorded(plan); return; }
         _host.Emit(PendingEvent, EventData(view));
         NoticeIfPending(plan);
         await MailAllAsync(plan, terminals, ct).ConfigureAwait(false);
@@ -866,8 +868,10 @@ internal sealed class ShutdownPlanner : IDisposable
         var sent = await Task.WhenAll(terminals.Select(async t =>
         {
             // A terminal that moves is told it keeps running, never to park: stopping its work is what live upgrade spares it.
-            var note = readiness is { } r && r.Moves(t) ? liveText : text;
-            try { return await _host.MailAsync(t.ProcessId, note, ct).ConfigureAwait(false); }
+            var moves = readiness is { } r && r.Moves(t);
+            // Before the note lands: a cancel in between must not leave an agent stopped that has just read it.
+            if (!moves) lock (_gate) plan.ToldToStop.Add(t.ProcessId);
+            try { return await _host.MailAsync(t.ProcessId, moves ? liveText : text, ct).ConfigureAwait(false); }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 ServerLog.Log($"shutdown plan {plan.Id}: mailing {t.ProcessId} failed: {ex.GetType().Name}");
@@ -1052,18 +1056,28 @@ internal sealed class ShutdownPlanner : IDisposable
         try
         {
             if (_ledger is not null)
-                foreach (var decision in _ledger.ForgetOwn())
-                {
-                    if (!decision.Continue) continue;
-                    ServerLog.Log($"shutdown plan {plan.Id}: {decision.ProcessId} is told to carry on ({decision.Why})");
-                    _host.ContinueParked(decision with { Action = ShutdownLedger.ActionCancelled });
-                }
+                CarryOn(plan, _ledger.ForgetOwn());
         }
         catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: ledger not cleared: {ex.GetType().Name}"); }
         var data = new { id = plan.Id, action = plan.Action, reason, by, instanceId = SessionServer.InstanceId };
         _host.Emit(CancelledEvent, data);
         _host.NotifyClients(CancelledEvent, data);
         Notice(plan, ShutdownNotice.Cancelled);
+    }
+
+    /// <summary>
+    /// Tells the agents that were at work and were asked to stop to carry on. One that was told it keeps running never stopped:
+    /// told to continue once its turn is over, it would do finished work again.
+    /// </summary>
+    private void CarryOn(Plan plan, IReadOnlyList<LedgerDecision> dropped)
+    {
+        HashSet<string> stopped;
+        lock (_gate) stopped = new(plan.ToldToStop, StringComparer.Ordinal);
+        foreach (var decision in dropped.Where(d => d.Continue && stopped.Contains(d.ProcessId)))
+        {
+            ServerLog.Log($"shutdown plan {plan.Id}: {decision.ProcessId} is told to carry on ({decision.Why})");
+            _host.ContinueParked(decision with { Action = ShutdownLedger.ActionCancelled });
+        }
     }
 
     // ---- the tick -----------------------------------------------------------------------------------------
@@ -1104,7 +1118,7 @@ internal sealed class ShutdownPlanner : IDisposable
                 // Telling them takes time: the plan may be over, and an idle terminal at work again.
                 bool current;
                 lock (_gate) current = ReferenceEquals(_plan, plan);
-                if (!current) { ForgetRecorded(plan, told: true); return; }
+                if (!current) { ForgetRecorded(plan); return; }
                 terminals = _host.Terminals();
             }
 
@@ -1354,8 +1368,7 @@ internal sealed class ShutdownPlanner : IDisposable
     /// What was recorded for a plan after its cancel had dropped the records: nothing is cut off, so none may stay. Left alone when
     /// another plan is in force, whose records these are now.
     /// </summary>
-    /// <param name="told">The terminals were told to park: an agent among them is told to carry on.</param>
-    private void ForgetRecorded(Plan plan, bool told)
+    private void ForgetRecorded(Plan plan)
     {
         if (_ledger is null) return;
         try
@@ -1366,7 +1379,7 @@ internal sealed class ShutdownPlanner : IDisposable
                 if (_plan is not null) return;
                 dropped = _ledger.ForgetOwn();
             }
-            if (told) foreach (var decision in dropped.Where(d => d.Continue)) _host.ContinueParked(decision with { Action = ShutdownLedger.ActionCancelled });
+            CarryOn(plan, dropped);
         }
         catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: ledger not cleared: {ex.GetType().Name}"); }
     }
