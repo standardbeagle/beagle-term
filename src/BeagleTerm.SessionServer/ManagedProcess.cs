@@ -1407,14 +1407,34 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>
     /// What the agent's Stop said about the turn it ended, beside the tasks still running: how many wake-ups it scheduled
     /// for itself, whether its closing message ends on a question to the user, and when. Null members: it did not say.
-    /// Only its <c>hook:Stop</c> lifecycle report makes one (<see cref="ReportLifecycle"/>), never a background report alone.
+    /// Only its <c>hook:Stop</c> lifecycle report makes one (<see cref="ReportLifecycle"/>), never a background report alone;
+    /// for agy, its program status does (<see cref="AgyAccountLocked"/>).
     /// </summary>
     internal sealed record StopAccount(int? WakeUps, bool? Asked, DateTime At);
 
     /// <summary>The agent's Stop account in force and what its hooks say still runs (<see cref="Backlog.BacklogSlotRule"/>).</summary>
     internal (StopAccount? Stop, int Subtasks, int Subagents) RestAccount
     {
-        get { lock (_activityLock) return (_stopAccount, _work.ToolCount + _work.SubagentCount, _work.SubagentCount); }
+        get { lock (_activityLock) return (_stopAccount ?? AgyAccountLocked(), _work.ToolCount + _work.SubagentCount, _work.SubagentCount); }
+    }
+
+    /// <summary>The app Google Antigravity's CLI (agy) names itself by in its OSC 7501 records.</summary>
+    private const string AgyApp = "antigravity";
+
+    /// <summary>
+    /// The account agy's own <c>done</c> gives. agy has no Stop hook here: it stays at <c>working</c> while anything it left runs
+    /// or is scheduled, and says <c>idle</c>, not <c>done</c>, for a turn stopped with Esc (measured on 1.6.4). Its message is only
+    /// the first line of the answer: a question there was asked, none there says nothing about the rest. It stands until agy says
+    /// something else, whatever a redraw prints meanwhile. Under <c>_activityLock</c>.
+    /// </summary>
+    private StopAccount? AgyAccountLocked()
+    {
+        if (_programStatus.Count == 0) return null;
+        foreach (var v in _programStatus.Snapshot)
+            if (v.Record is { State: ProgramStatusProtocol.Done, Source: ProgramStatusProtocol.SourceOsc7501 } r
+                && string.IsNullOrEmpty(r.Id) && v.EffectiveApp == AgyApp)
+                return new StopAccount(WakeUps: 0, Asked: Posts.TextQuestion.Find(r.Msg) is null ? null : true, r.UpdatedAt);
+        return null;
     }
 
     /// <summary>

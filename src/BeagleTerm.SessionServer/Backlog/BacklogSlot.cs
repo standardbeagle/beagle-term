@@ -44,7 +44,7 @@ internal enum BacklogSlotKind
 /// <summary>
 /// Whether a running item still needs its slot (DESIGN.md §5.2). Only an agent that says itself that its turn is over,
 /// with nothing running behind it, nothing scheduled and nothing asked, is done; whatever is missing from that account
-/// keeps the slot and says so.
+/// keeps the slot and says so. An agent that leaves only open whether it asked something is treated as if it had.
 /// </summary>
 internal static class BacklogSlotRule
 {
@@ -65,9 +65,16 @@ internal static class BacklogSlotRule
         if (f.WakeUps > 0) return (BacklogSlotKind.Waiting, "it scheduled itself to go on");
         if (f.AutoContinue) return (BacklogSlotKind.Waiting, "it is about to be continued after a restart");
         if (!f.OwnWord) return (BacklogSlotKind.Unsure, "only its screen says that its turn is over");
+        if (EndedUntold(f)) return (BacklogSlotKind.Unsure, "its turn is over, and it may have asked you something");
         if (!f.TurnEnded || f.WakeUps is null || f.Asked is null) return (BacklogSlotKind.Unsure, "it did not say whether it goes on by itself or asked something");
         return (BacklogSlotKind.Done, null);
     }
+
+    /// <summary>
+    /// It says that its turn is over and that nothing goes on, and not whether it asked something: all that agy ever says. It
+    /// gets the time a question gets.
+    /// </summary>
+    internal static bool EndedUntold(BacklogAgentFacts f) => f is { OwnWord: true, TurnEnded: true, WakeUps: 0, Asked: null };
 
     /// <summary>
     /// How long an agent that waits like this keeps its slot, or null for one that keeps it: a slot counts work that uses this
@@ -127,7 +134,12 @@ internal sealed record BacklogSlot(BacklogSlotKind Kind, string? Why, DateTime S
         var asks = BacklogSlotRule.AsksUser(facts);
         var seen = !newRest && was is not null && was.Kind == kind && was.Asks == asks ? was.SeenAt : now;
         var finished = kind == BacklogSlotKind.Done && now - seen >= grace;
-        var wait = kind switch { BacklogSlotKind.Done => grace, BacklogSlotKind.Waiting => BacklogSlotRule.WaitGrace(facts, now), _ => null };
+        var wait = kind switch
+        {
+            BacklogSlotKind.Done => grace,
+            BacklogSlotKind.Waiting => BacklogSlotRule.WaitGrace(facts, now),
+            _ => BacklogSlotRule.EndedUntold(facts) ? AnswerGrace : (TimeSpan?)null,
+        };
         // A free slot is not taken back because the same rest goes on for another reason: a question dismissed (its agent then
         // says nothing of how the turn ended), a job that ended.
         var free = was is { Free: true } && !newRest ? wait is not null || kind == BacklogSlotKind.Unsure : now - seen >= wait;

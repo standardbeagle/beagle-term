@@ -89,6 +89,10 @@ internal sealed partial class ProcessRpcHandler
         var now = ActivityClock.GetUtcNow().UtcDateTime;
         var verdict = p.CurrentActivity(now);
         var (stop, subtasks, subagents) = p.RestAccount;
+        // An agent that said its turn is over and is read off its screen again (agy redraws it) has not begun another: it says so.
+        if (stop is not null && verdict is { InBackground: false, State: not ActivityClassifier.NeedsInput }
+            && !ActivityClassifier.IsOwnWord(verdict) && !ActivityClassifier.HasPromptRules(p.DetectedAgent))
+            verdict = new ActivityClassifier.Verdict(ActivityClassifier.Idle, Source: ActivityClassifier.OwnWordOsc, ReportedAt: stop.At);
         var behind = verdict?.Background;
         var children = LiveUnder(processId);
         var helpers = HasHelpers(verdict, subagents) || children.Any(c => IsAgentAtWork(c, now));

@@ -1,0 +1,99 @@
+// When a running backlog item whose agent is agy (Google Antigravity's CLI) still holds its slot (BacklogSlotRule,
+// ProcessRpcHandler.BacklogFactsOf; docs/design/backlog §5.2). The rule for Claude Code, whose Stop hook gives an account of the
+// turn, is backlog-slot.kdl. agy gives none. It says its state over OSC 7501: `working` for as long as its turn or anything it
+// left running goes on (background shells, timers, subagents), `done` with the first line of its answer once nothing is left,
+// `idle` when the turn was stopped with Esc, whatever still runs then, and `blocked` while it asks for permission.
+//
+// So `done` is a turn that ended with nothing behind it, except that a question further down its answer is not told. It is
+// given the time a question gets: a quarter of an hour. Before this an agy item that had finished held its slot until its
+// terminal was closed, and two of them held up everything behind them.
+//
+// One item with an agy terminal, its turn under way, on a host whose running cap is one, and one item behind it.
+// Safety: only `done` gives a slot up, never `idle`, work or a permission question. The unprotected variant takes any idle
+// agy for a finished one: statewalk check finds escape, quarterPassesFree.
+model "backlog-slot-agy"
+fixture "backlog-one-slot-agy"
+
+actor "agent" role="agent"
+
+machine "Turn" {
+    state "Working" initial=#true observe="the item has no slot note: its agent works"
+    state "Done" observe="its turn is over and nothing it started runs; it may have asked something further down"
+    state "Asked" observe="the first line of its answer is a question"
+    state "Stopped" observe="the user stopped it with Esc: it does not say whether something goes on"
+    state "Blocked" observe="it asks for permission in the middle of its turn"
+    instance "turn"
+
+    action "prompt" environment=#true description="the user gives it more to do: it says working" {
+        move from="Done" to="Working"
+        move from="Asked" to="Working"
+        move from="Stopped" to="Working"
+        roles "agent"
+        effect instance="slot" from="Free" to="Held"
+    }
+    action "finish" environment=#true description="done, with the first line of a closing statement" {
+        move from="Working" to="Done"
+        roles "agent"
+    }
+    action "finishAsking" environment=#true description="done, with a first line that ends on a question" {
+        move from="Working" to="Asked"
+        roles "agent"
+    }
+    action "escape" environment=#true description="Esc: it says idle, a command of its may go on" {
+        move from="Working" to="Stopped"
+        roles "agent"
+    }
+    action "askPermission" environment=#true description="blocked: it asks whether it may run a command" {
+        move from="Working" to="Blocked"
+        roles "agent"
+    }
+    action "permit" environment=#true description="the user allows it: it says working" {
+        move from="Blocked" to="Working"
+        roles "agent"
+    }
+}
+
+machine "Slot" {
+    state "Held" initial=#true observe="the item counts towards the running cap"
+    state "Free" observe="its turn is over: it does not count"
+    instance "slot"
+
+    action "quarterPassesFree" environment=#true description="a quarter of an hour passes for an agent whose turn is over" {
+        move from="Held" to="Free"
+        roles "agent"
+        clock by="PT15M"
+        requires "turn is Done or turn is Asked" bound=#true
+        effect instance="next" from="Queued" to="Started"
+    }
+    action "quarterPassesHeld" environment=#true description="a quarter of an hour passes while it works, was stopped, or asks for permission and uses the host" {
+        move from="Held" to="Held"
+        roles "agent"
+        clock by="PT15M"
+        requires "turn is Working or turn is Stopped or turn is Blocked" bound=#true
+    }
+}
+
+machine "Next" {
+    state "Queued" initial=#true observe="queued, waiting for the running cap"
+    state "Started" observe="running in its own terminal"
+    instance "next"
+
+    action "endsWhileHeld" environment=#true description="its terminal ends and another item is queued; the slot is held" {
+        move from="Started" to="Queued"
+        roles "agent"
+        requires "slot is Held" bound=#true
+    }
+    action "endsWhileFree" environment=#true description="its terminal ends and another item is queued; it starts at once" {
+        move from="Started" to="Started"
+        roles "agent"
+        requires "slot is Free" bound=#true
+    }
+}
+
+invariant "only-a-finished-turn-gives-its-slot-up" "slot is Free => (turn is Done or turn is Asked)"
+invariant "a-free-slot-is-used" "slot is Free => next is Started"
+
+variant "unprotected" expect="only-a-finished-turn-gives-its-slot-up" description="every agy idle at its prompt is taken for finished, one stopped with Esc too" {
+    change "Slot.quarterPassesFree" "requires" from="turn is Done or turn is Asked" to="turn is Done or turn is Asked or turn is Stopped"
+    change "Slot.quarterPassesHeld" "requires" from="turn is Working or turn is Stopped or turn is Blocked" to="turn is Working or turn is Blocked"
+}
