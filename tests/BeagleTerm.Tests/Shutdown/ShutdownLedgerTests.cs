@@ -818,6 +818,8 @@ public sealed class ShutdownLedgerTests : IDisposable
         public readonly List<LedgerDecision> Continued = [];
         /// <summary>Runs once, as the terminals have been read.</summary>
         public Action? OnceRead;
+        public LiveUpgradeReadiness Readiness = LiveUpgradeReadiness.Unavailable("not asked");
+        public LiveUpgradeReadiness LiveUpgrade() => Readiness;
         public IReadOnlyList<ShutdownTerminal> Terminals()
         {
             var read = Live.ToList();
@@ -886,6 +888,29 @@ public sealed class ShutdownLedgerTests : IDisposable
         var told = Assert.Single(host.Continued);
         Assert.Equal("agent", told.ProcessId);
         Assert.Equal(ShutdownLedger.ActionCancelled, told.Action);
+        Assert.False(File.Exists(PathOf));
+    }
+
+    /// <summary>
+    /// 26 December 2026: a live upgrade was called off, and nine agents that had been told they keep running were told to continue.
+    /// Only the one that cannot move was asked to stop.
+    /// </summary>
+    [Fact]
+    public async Task ACancelledLiveUpgrade_TellsOnlyTheAgentItAskedToStopToCarryOn()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-06T00:00:00Z"));
+        var host = new Host();
+        host.Set("moves", ActivityClassifier.Working);
+        host.Set("chat", ActivityClassifier.Working);
+        host.Readiness = new LiveUpgradeReadiness(true, null, new HashSet<string>(["moves", "late"], StringComparer.Ordinal), Shells: 0);
+        using var planner = new ShutdownPlanner(host, time, startTimer: false, Daemon(BeagleTerm.SessionServer.SessionServer.InstanceId, time));
+        await planner.AnnounceAsync(new ShutdownRequest(ShutdownPlanner.ActionReplace, "update", TimeSpan.FromSeconds(30),
+            WhenIdle: false, Immediately: false, ReplaceWith: null, RequestedBy: "window", UntilIdle: true, LiveUpgrade: true));
+        host.Set("late", ActivityClassifier.Working);
+        await planner.TickAsync();
+
+        Assert.True(planner.Cancel(null, "window", null).Cancelled);
+        Assert.Equal("chat", Assert.Single(host.Continued).ProcessId);
         Assert.False(File.Exists(PathOf));
     }
 

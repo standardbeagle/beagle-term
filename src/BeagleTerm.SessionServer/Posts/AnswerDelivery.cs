@@ -234,14 +234,19 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// neither a surface nor an open post to dismiss. The post closes before the terminal is told: an answer from then on is refused,
     /// and one that came first is not followed by a dismissal, and a wait that runs out just now finds it closed.
     /// </summary>
-    internal bool Dismiss(string ownerId, string thread)
+    /// <param name="postedAt">The version of the post the user dismissed (<see cref="PostStore.IsVersion"/>). For another one it is
+    /// false and nothing happens: neither its surface nor its terminal hears of it.</param>
+    internal bool Dismiss(string ownerId, string thread, DateTime? postedAt = null)
     {
         var open = Posts.OpenIn(ownerId, thread);
+        if (open is not null && !PostStore.IsVersion(open, postedAt)) return false;
         // An interview's waiter is told which round was dismissed: it may have started on an earlier one.
         JsonElement? values = Surfaces.Get(ownerId, thread)?.InterviewRound is { } round ? JsonSerializer.SerializeToElement(new { round }) : null;
         var removed = Surfaces.Remove(ownerId, thread, "dismissed");
-        var closed = open is not null && Posts.Dismiss([open.Id], null, allow: p => p.State == Post.Open, reason: "dismissed").Count > 0
+        var closed = open is not null && Posts.Dismiss([open.Id], null, allow: p => p.State == Post.Open && PostStore.IsVersion(p, postedAt), reason: "dismissed").Count > 0
             ? Posts.Get(open.Id) : null;
+        // Asked anew since it was read: that one still waits.
+        if (closed is null && open is not null && Posts.Get(open.Id) is { } now && !PostStore.IsVersion(now, postedAt)) return false;
         // Answered since it was read: the answer stands, and the terminal has it. The surface still leaves, as asked.
         if (closed is null && (open is not null || !removed)) return removed;
         Settle(ownerId, thread);
@@ -254,9 +259,10 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// The user dismissed a question written into a notice's text: it closes, and then the terminal that asked hears it. False when it
     /// no longer waits, or nobody is known to have asked it. By its id: <see cref="PostStore.OpenIn"/> knows only what <see cref="Post.Asks"/>.
     /// </summary>
-    internal bool DismissText(Post question)
+    /// <param name="postedAt">As in <see cref="Dismiss"/>.</param>
+    internal bool DismissText(Post question, DateTime? postedAt = null)
     {
-        if (question.From.ProcessId is not { } owner || Posts.Dismiss([question.Id], null, allow: PostStore.StillWaits).Count == 0) return false;
+        if (question.From.ProcessId is not { } owner || Posts.Dismiss([question.Id], null, allow: p => PostStore.StillWaits(p) && PostStore.IsVersion(p, postedAt)).Count == 0) return false;
         Settle(owner, question.AnswerThread);
         Tell(owner, question.AnswerThread, "dismissed", null, question.Id);
         if (Posts.Get(question.Id) is { } closed) Closed(closed);

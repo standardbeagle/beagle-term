@@ -667,6 +667,20 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         return ids;
     }
 
+    /// <summary>
+    /// <c>versions {id: postedAt}</c>: which version of each post the user cleared. Null for a post it does not name (a client from before
+    /// it), which is cleared as it stands. A moment that cannot be read is no version of any post.
+    /// </summary>
+    private static Func<string, DateTime?> VersionsOf(JsonRpcRequest request)
+    {
+        if (request.GetParam("versions") is not { ValueKind: JsonValueKind.Object } map) return _ => null;
+        return id => !map.TryGetProperty(id, out var at) ? null
+            : at.ValueKind == JsonValueKind.String ? VersionAt(at.GetString()) : DateTime.MinValue;
+    }
+
+    private static DateTime VersionAt(string? at) =>
+        DateTimeOffset.TryParse(at, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var said) ? said.UtcDateTime : DateTime.MinValue;
+
     private async Task<bool> WindowOnlyAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (client.IsWindow) return true;
@@ -705,7 +719,9 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         if (ids is not { Count: > 0 } && project is null) { await BadAsync(client, request, "ids or project is required", ct); return; }
         // Opening one marks it read; only the user's own "Mark read" or "Clear" takes a question off their lists.
         var clear = request.GetParam("clear") is { ValueKind: JsonValueKind.True };
-        var changed = Store.MarkRead(ids, project, clear);
+        // What was asked anew under its key while the clear was on its way has not been seen, and stays.
+        var version = VersionsOf(request);
+        var changed = Store.MarkRead(ids, project, clear, clear ? n => PostStore.IsVersion(n, version(n.Id)) : null);
         await client.ReplyAsync(request, new { read = changed.Count }, ct);
     }
 
@@ -747,8 +763,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         // The user says an errand is done. By name only, never with a whole list or project.
         if (request.GetParam("done") is { ValueKind: JsonValueKind.True })
         {
-            DateTime? seen = request.GetStringParam("postedAt") is not { } at ? null
-                : DateTimeOffset.TryParse(at, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var said) ? said.UtcDateTime : DateTime.MinValue;
+            DateTime? seen = request.GetStringParam("postedAt") is { } at ? VersionAt(at) : null;
             var did = (ids ?? []).Where(id => Store.ErrandDone(id, seen)).ToList();
             await client.ReplyAsync(request, new { dismissed = did.Count, ids = did }, ct);
             return;
@@ -757,23 +772,26 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             .Where(p => p.InQueue && (!IsLegacy(request) || IsLegacyNotice(p))).ToList();
         // {closed: true}: cleared as something done with. One that has asked again since it was listed as done still waits.
         if (request.GetParam("closed") is { ValueKind: JsonValueKind.True }) targets.RemoveAll(PostStore.StillWaits);
+        var version = VersionsOf(request);
         var left = new List<string>();
         foreach (var p in targets)
         {
+            // Another posted under its key meanwhile was not seen: each step below leaves it.
+            var seen = version(p.Id);
             // What still asks: the asker hears the dismissal through the one answer path, and its surface leaves.
             if (p.Asks && p.State == Post.Open && p.Answer is null && p.From.ProcessId is { } owner
-                && Delivery.Dismiss(owner, p.AnswerThread))
+                && Delivery.Dismiss(owner, p.AnswerThread, seen))
             {
                 left.Add(p.Id);
                 continue;
             }
             // One written into the text asks as much, and its asker hears it too.
-            if (!p.Asks && Delivery.DismissText(p))
+            if (!p.Asks && Delivery.DismissText(p, seen))
             {
                 left.Add(p.Id);
                 continue;
             }
-            if (Store.Dismiss([p.Id], null).Count > 0) left.Add(p.Id);
+            if (Store.Dismiss([p.Id], null, n => PostStore.IsVersion(n, seen)).Count > 0) left.Add(p.Id);
         }
         foreach (var id in left) CancelWaiters(id, Post.Dismissed);
         await client.ReplyAsync(request, new { dismissed = left.Count, ids = left }, ct);

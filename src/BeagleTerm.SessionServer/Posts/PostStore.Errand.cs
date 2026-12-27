@@ -43,7 +43,7 @@ internal sealed partial class PostStore
     /// </summary>
     internal bool ErrandDone(string id, DateTime? postedAt = null)
     {
-        if (Update(id, n => !ErrandWaits(n) || n.Errand!.Tells || (postedAt is { } seen && seen != (n.PostedAt ?? n.CreatedAt)) ? null
+        if (Update(id, n => !ErrandWaits(n) || n.Errand!.Tells || !IsVersion(n, postedAt) ? null
                 : n with { Resolved = new PostResolved(ErrandDoneReason, Now, ActingOn), ReadAt = n.ReadAt ?? Now }) is not { } done) return false;
         Done(done);
         return true;

@@ -168,11 +168,24 @@ internal sealed class ProjectMessageHandler : IMessageHandler
     /// <summary>Which posts were read, and whether the user took them off their lists (<c>clear</c>) or only opened them.</summary>
     internal static Dictionary<string, object?>? ReadArgs(JsonElement p) => SetArgs(p, "clear");
 
-    /// <summary>The set, with <paramref name="flag"/> when it was given.</summary>
+    /// <summary>
+    /// The set, with <paramref name="flag"/> when it was given, and <c>versions</c>: which version of each post the user acted on
+    /// (its postedAt, by id). The daemon leaves one that was posted again since.
+    /// </summary>
     private static Dictionary<string, object?>? SetArgs(JsonElement p, string flag)
     {
         var args = NoticeSetArgs(p);
         if (args is not null && p.TryGetProperty(flag, out var c) && c.ValueKind == JsonValueKind.True) args[flag] = true;
+        if (args is null || !p.TryGetProperty("versions", out var given) || given.ValueKind == JsonValueKind.Null) return args;
+        // Dropped, it would clear whatever stands there now.
+        if (given.ValueKind != JsonValueKind.Object) return null;
+        var versions = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var v in given.EnumerateObject())
+        {
+            if (v.Name.Length is 0 or > MaxIdChars || versions.Count == MaxNoticeIds || Str(given, v.Name, 40) is not { } at) return null;
+            versions[v.Name] = at;
+        }
+        args["versions"] = versions;
         return args;
     }
 
