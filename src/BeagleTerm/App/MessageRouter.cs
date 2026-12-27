@@ -317,6 +317,19 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         // is this computer's daemon, reached the way every local session is.
         if (_options.RemoteWindow)
             _phoneCourier = new RemoteAccess.PhoneCourier(Environment.MachineName, _seams?.CourierKey ?? (() => Messaging.CourierProof.Read(BeagleTermPaths.CourierKeyPath)));
+        // Which hosts have desktops of their own, for the web host, which only reads it (SavedRemoteHostsAsync). Written off the
+        // thread that listed, in the order things happened: a listing never waits for the database.
+        var remembered = _options.RemoteWindow ? null : new RemoteAccess.RememberedHosts(_services.SessionStore);
+        var rememberedWrites = new SerialChain();
+        void Remember(Action<RemoteAccess.RememberedHosts> write)
+        {
+            if (remembered is null) return;
+            _ = rememberedWrites.Enqueue(() =>
+            {
+                try { write(remembered); }
+                catch (Exception ex) { DiagnosticLog.Log($"[RememberedHosts] not written: {ex.GetType().Name}"); }
+            });
+        }
         var desktopBackend = new DaemonDesktopBackend(async (host, ct) =>
         {
             TransportConfig config = new LocalTransportConfig();
@@ -357,6 +370,10 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
                 if (transportResolver.TryParse(host, out var at) && at?.ConnectionKey is { } key)
                     runtimeResolver.ManagerFor(at)?.OpenedByUser(key, seen);
             },
+            HostListed = _options.RemoteWindow ? null : (host, any) =>
+            {
+                if (transportResolver.TryParse(host, out var at) && at is not null) Remember(hosts => hosts.Listed(at, any));
+            },
         };
         _desktopBackend = desktopBackend;
         if (hostLinks is not null) desktopBackend.Follow(_services.BridgeManagers);
@@ -370,10 +387,13 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         // host is not told: its own watch (RemoteHostWatch) keeps asking.
         if (!_options.RemoteWindow)
             foreach (var manager in _services.Bridges.Remote)
+            {
+                manager.HostOpened = key => Remember(hosts => hosts.Opened(key));
                 manager.HostNeeded = key =>
                     _sessionTransportRegistry.GetSessionManagerIdsForConnectionKey(key).Count > 0
                     || desktopBackend.UsesHost(key,
                         uri => transportResolver.TryParse(uri, out var at) ? at?.ConnectionKey : null);
+            }
         // A held spawn that continued on the new server after its page went away is recorded where its block was.
         _processHandler.RecordAttachment = desktopBackend.RecordAttachmentAsync;
         // A daemon's browser watch is a lease on the bridge it came by (BrowserTelemetryRelay).
@@ -534,7 +554,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
 
             new TransferMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
-            new ProfileMessageHandler(_dispatcher.Sender, _services.ConnectionProfileService, _services.SessionStore),
+            new ProfileMessageHandler(_dispatcher.Sender, _services.ConnectionProfileService, _services.SessionStore, remembered),
 
             new BackgroundExecutionHandler(
                 _dispatcher.Sender, _services.BackgroundManager, _services.SessionContextManager,
@@ -874,7 +894,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
     /// <summary>
     /// The remote hosts the user already has, from where the desktop window gets its host rows: the hosts this
     /// computer's desktops run work on (the local daemon's <c>desktop.list</c>, the record the window restores and
-    /// keys each process's host by), then recent connections and saved profiles (<see cref="RemoteAccess.RemoteHostWatch.SavedHosts"/>).
+    /// keys each process's host by), then recent connections, saved profiles and the hosts
+    /// the window remembers to have desktops of their own (<see cref="RemoteAccess.RemoteHostWatch.SavedHosts"/>).
     /// The GUI's own store used to be the only source, and on a machine whose desktops moved to the daemon it named
     /// nothing remote: the web host then watched no host at all and said nothing about it. A desktop list that cannot
     /// be read leaves the other sources and is named in <c>unread</c>.
@@ -897,7 +918,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             desktopUris,
             _services.SessionStore.GetRecentHistory(50).Select(h => h.SourceUri),
             _services.SessionStore.GetAllConnectionProfiles(),
-            unread);
+            unread,
+            new RemoteAccess.RememberedHosts(_services.SessionStore).Uris());
     }
     private Secrets.SecretBroker? _secretBroker;
     private BeagleTerm.Secrets.WindowGrantKey? _windowGrants;
