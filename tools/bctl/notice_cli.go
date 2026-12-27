@@ -1009,6 +1009,9 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 			Answer   *struct {
 				Choices []string `json:"choices"`
 				Text    *string  `json:"text"`
+				Files   []struct {
+					Path string `json:"path"`
+				} `json:"files"`
 			} `json:"answer"`
 		}
 		_ = json.Unmarshal(raw, &reply)
@@ -1018,6 +1021,9 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		case reply.TimedOut:
 		case reply.Answer != nil:
 			printNoticeAnswer(out, errOut, reply.Answer.Choices, reply.Answer.Text, wantsWords)
+			for _, f := range reply.Answer.Files {
+				fmt.Fprintf(errOut, "file: %s\n", f.Path)
+			}
 		default:
 			fmt.Fprintln(out, reply.ActionID)
 		}

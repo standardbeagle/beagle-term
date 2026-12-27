@@ -74,6 +74,36 @@ afterEach(() => {
 });
 
 describe('mobile inbox store', () => {
+  it('sends the files on a question with its answer, and keeps them while its host is out of reach', async () => {
+    let reachable = false;
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }),
+      'files:uploadBegin': () => ok({ uploadId: 'u1', forAnswer: true }),
+      'files:uploadChunk': () => ok({}),
+      'files:uploadEnd': () => ok({ path: '/h/a.png', insert: 'a', name: 'a.png', bytes: 1 }),
+      'post:answer': () => (reachable ? ok({ post: askPost({ state: 'answered', answerable: false }) })
+        : { ok: false, error: new RpcError('timeout', 'post:answer', 'c', 'no answer') })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    const post = store.postOf('n-ask')!;
+    const files = store.filesOf(post)!;
+    files.add([new File(['a'], 'a.png', { type: 'image/png' })]);
+    await vi.waitFor(() => expect(files.items[0].state).toBe('complete'));
+
+    expect(await store.answer(post, { actionId: 'approve' })).not.toBeNull();
+    expect(files.items).toHaveLength(1);
+    reachable = true;
+    expect(await store.answer(post, { actionId: 'approve' })).toBeNull();
+    expect(files.items).toEqual([]);
+    const answers = t.sent.filter((c) => c.method === 'post:answer');
+    expect(answers.map((c) => c.payload.files)).toEqual([[{ uploadId: 'u1' }], [{ uploadId: 'u1' }]]);
+    expect(t.sent.find((c) => c.method === 'files:uploadBegin')!.payload).toMatchObject({ for: 'surface:p-claude/rv-1#' });
+    expect(t.sent.some((c) => c.method === 'files:uploadAbort')).toBe(false);
+    store.stop();
+  });
+
   it('lists posts on start and keeps them current from post:changed / post:removed', async () => {
     const t = fakeTransport({ 'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }) });
     const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });

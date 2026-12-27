@@ -535,7 +535,7 @@ internal sealed class ProgramQuestionService : IDisposable
     /// <c>post.answer</c> on a round's post: <c>answers</c> (<c>{questionId: {choices, text}}</c>) for a question,
     /// <c>edit: {outcome}</c> for an edit round or an offer. Validated whole, recorded once, then reported.
     /// </summary>
-    private (Post?, string?, string?) AnswerFromWindow(Post post, JsonRpcRequest request)
+    private (Post?, string?, string?) AnswerFromWindow(Post post, JsonRpcRequest request, IReadOnlyList<AnswerFile> files)
     {
         var round = post.Round!;
         if (RoundState.IsClosed(post)) return (null, "This round has closed", "answered");
@@ -565,6 +565,15 @@ internal sealed class ProgramQuestionService : IDisposable
                 }
                 given[q.Name] = new QuestionAnswer(choices, text);
             }
+            // The protocol knows choices and text only, so the files are lines of the text of the question they are on.
+            foreach (var on in files.GroupBy(f => f.Question ?? round.Questions?.FirstOrDefault()?.Id ?? ""))
+            {
+                var before = given.GetValueOrDefault(on.Key) ?? new QuestionAnswer([], null);
+                var lines = AnswerFiles.Lines([.. on.Select(f => f with { Question = null })]);
+                given[on.Key] = before with { Text = string.IsNullOrWhiteSpace(before.Text) ? lines : $"{before.Text.TrimEnd()}\n\n{lines}" };
+            }
+            if (files.Count > 0 && given.Values.Any(g => g.Text?.Length > QuestionRound.MaxAnswerTextChars))
+                return (null, $"Your words and the paths of the files are at most {QuestionRound.MaxAnswerTextChars} characters together. Shorten the words or take a file off", null);
             var clean = QuestionRound.CheckAnswer(round.Questions ?? [], given, out var error);
             if (clean is null) return (null, error, null);
             var wire = clean.ToDictionary(kv => kv.Key, kv => new Dictionary<string, object?> { ["choices"] = kv.Value.Choices, ["text"] = kv.Value.Text });

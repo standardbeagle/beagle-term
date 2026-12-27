@@ -9,7 +9,10 @@
    * terminal WITHOUT pressing Enter — the user still decides whether it runs.
    */
   import { getContext, untrack, type Snippet } from 'svelte';
-  import { surfaces, type Surface, type SurfaceAction } from '$lib/stores/surfaces.svelte';
+  import { fileQuestionOfSurface, surfaces, type Surface, type SurfaceAction } from '$lib/stores/surfaces.svelte';
+  import { questionFiles } from '$lib/stores/question-files';
+  import { createFileIntake } from '$lib/utils/file-intake.svelte';
+  import QuestionFiles from '$lib/components/posts/QuestionFiles.svelte';
   import { saysWhetherSent } from '$lib/stores/given-list.svelte';
   import { formAnswer, OWN_WORDS, OWN_WORDS_ALONE, takesOwnWords } from '$lib/utils/post-answer';
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
@@ -132,8 +135,19 @@
   const settled = $derived(chosen !== null && !changing);
   const actions = $derived(closed || readOnly ? []
     : surface.actions.filter((a) => !answered || chosen !== null || a.effect.type !== 'event'));
-  /** The buttons to draw now: the one that sends only the user's words, once there are some. */
-  const buttons = $derived(actions.filter((a) => a.id !== OWN_WORDS_ALONE || !takesOwnWords(surface) || String(formValues[OWN_WORDS] ?? '').trim()));
+  /** It waits for an answer that can carry files. The session server's own questions (its carrier) take none. */
+  const files = $derived(!closed && !readOnly && !answered && !settled && surface.carrier !== 'daemon'
+    && (surface.kind === 'form' || surface.review?.state === 'pending')
+    && (drawnNative || surface.actions.some((a) => a.effect.type === 'event')) ? questionFiles.of(fileQuestionOfSurface(surface)) : null);
+  /** The window's own renderer has its own place for them. */
+  const filesHere = $derived(drawnNative ? null : files);
+  const intake = createFileIntake({
+    takes: () => filesHere !== null && !busy,
+    attach: (list, folders) => filesHere?.add(list, folders),
+    offer: (list) => filesHere?.offer(list)
+  });
+  /** The buttons to draw now: the one that sends only the user's words, once there are some (or files). */
+  const buttons = $derived(actions.filter((a) => a.id !== OWN_WORDS_ALONE || !takesOwnWords(surface) || String(formValues[OWN_WORDS] ?? '').trim() || filesHere?.items.length));
   const mark = $derived(sending ?? (settled ? chosen : null));
   // The daemon keeps it: what this card remembers would outlast it when the terminal asks again.
   $effect(() => {
@@ -274,6 +288,10 @@
       return;
     }
     if (settled) return;
+    if (filesHere?.blocked) {
+      error = filesHere.blocked;
+      return;
+    }
     const values = surface.kind === 'form' || (surface.kind === 'frame' && fields.length) ? formAnswer(surface, action.id, formValues) : undefined;
     const pressedVersion = version;
     const question = asked;
@@ -355,7 +373,7 @@
 
 <section class="surface" class:bare class:pane-fill={fill} data-kind={surface.kind} data-state={surface.state}
   data-testid={readOnly ? `archived-surface-${surface.id}` : `surface-${surface.id}`}
-  data-session-manager-id={surface.sessionManagerId} aria-label={surface.title ?? surface.id} bind:this={root}>
+  data-session-manager-id={surface.sessionManagerId} aria-label={surface.title ?? surface.id} bind:this={root} {...intake.on}>
   {#if !bare && !fill}
   <header>
     {#if collapsible}
@@ -438,11 +456,14 @@
         {/if}
         {#if drawnNative}
           {#if Native}
-            <div class="native"><Native {surface} {bare} onacts={ownRow ? undefined : (given) => (nativeActs = given)} act={(of, id, values, opts) => surfaces.act(of as Surface, id, values, opts)} /></div>
+            <div class="native"><Native {surface} {bare} {files} onacts={ownRow ? undefined : (given) => (nativeActs = given)} act={(of, id, values, opts) => surfaces.act(of as Surface, id, values, opts)} /></div>
           {:else}
             <div class="loading">Loading…</div>
           {/if}
         {/if}
+      {/if}
+      {#if filesHere}
+        <div class="attached"><QuestionFiles files={filesHere} disabled={busy} dropping={intake.dropping} /></div>
       {/if}
     </div>
 
@@ -615,6 +636,9 @@
     :global([data-wide-page]) .surface.bare > .body.with-report > .native {
       position: static;
     }
+  }
+  .attached {
+    margin-top: 6px;
   }
   .native {
     display: contents;

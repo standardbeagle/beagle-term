@@ -92,4 +92,17 @@ public sealed class FileTransferGateTests
         Assert.Contains(DeviceGate.Files, BeagleTerm.Web.Auth.WebAuth.SettableScopes);
         Assert.Contains(DeviceGate.Files, BeagleTerm.SessionServer.WebDeviceRpcHandler.SettableScopes);
     }
+
+    [Theory]
+    [InlineData("post:answer")]
+    [InlineData("notice:answer")]
+    [InlineData("surface:action")]
+    public void AnAnswerWithFiles_NeedsTransferFiles_AsWellAsAnswering(string type)
+    {
+        var with = P(new { id = "n1", files = new[] { new { uploadId = "u" } } });
+        Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe, DeviceGate.Respond], type, with));
+        Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe, DeviceGate.Files], type, with));
+        Assert.Null(DeviceGate.Refuse(WithFiles, type, with));
+        Assert.Null(DeviceGate.Refuse([DeviceGate.Observe, DeviceGate.Respond], type, P(new { id = "n1" })));
+    }
 }

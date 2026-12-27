@@ -50,6 +50,10 @@
   import { errandWaits } from '$lib/stores/post-model';
   import { saysTitle } from '$lib/components/surfaces/page-heading';
   import { given } from '$lib/stores/given.svelte';
+  import { questionFiles } from '$lib/stores/question-files';
+  import { postQuestion, takesFiles } from '$lib/utils/question-files';
+  import { createFileIntake } from '$lib/utils/file-intake.svelte';
+  import QuestionFiles from './QuestionFiles.svelte';
   import { HOLD_MS } from '$lib/utils/question-hold.svelte';
   import { postExtrasFor } from '$lib/utils/post-extras';
   import type { EditRoundHost } from '$lib/stores/edit-rounds.svelte';
@@ -161,6 +165,13 @@
   }
 
   const takesAnswer = $derived(open && post.answerable);
+  /** The files on this question. A live surface has its own place for them, on its card. */
+  const files = $derived(takesAnswer && !liveSurface && takesFiles(post) ? questionFiles.of(postQuestion(post)) : null);
+  const intake = createFileIntake({
+    takes: () => files !== null && !sending,
+    attach: (list, folders) => files?.add(list, folders),
+    offer: (list) => files?.offer(list)
+  });
   /**
    * An answer given while this host was away: where it stands, also on a question that was taken back meanwhile. Once the post shows
    * an answer, only that this one arrived: an earlier one that came too late is not what it was answered with.
@@ -177,9 +188,9 @@
   /** Beside options, the words go with a choice or in place of one; with nothing to choose they are the answer. */
   const wordsOptional = $derived((post.question?.options.length ?? 0) > 0);
   const canSend = $derived(
-    !sending && (post.question
+    !sending && !files?.blocked && (!!files?.items.length || (post.question
       ? choices.length > 0 || (post.question.freeText && text.trim().length > 0)
-      : text.trim().length > 0)
+      : text.trim().length > 0))
   );
 
   const question = $derived(interviewQuestionOf(post, noticeHeadline(post)));
@@ -248,7 +259,7 @@
   <h2 class="title" class:stale={!live} class:unread={!post.readAt && open} class:sr-only={titleOnPage}>{noticeHeadline(post)}</h2>
 {/snippet}
 
-<div class="post-card" data-testid="post-card" data-post-id={post.id} data-session-manager-id={post.sessionManagerId} data-state={post.state} data-owner={post.from.processId} tabindex="-1">
+<div class="post-card" data-testid="post-card" data-post-id={post.id} data-session-manager-id={post.sessionManagerId} data-state={post.state} data-owner={post.from.processId} tabindex="-1" {...intake.on}>
   <p class="asker" data-testid="post-asker">
     <span class="who" title={asker}>{asker}</span>
     <span class="where">{[post.projectName, hostLabelOf(post.hostKey), post.category].filter(Boolean).join(' \u00b7 ')}</span>
@@ -295,7 +306,7 @@
 
     <div class="asks">
     {#if post.round}
-      <RoundCard bind:this={roundCard} ownRow={false} {post} {live} overlays={overlays?.openEditor ? (overlays as EditRoundHost) : undefined} {onError} />
+      <RoundCard bind:this={roundCard} ownRow={false} {files} {post} {live} overlays={overlays?.openEditor ? (overlays as EditRoundHost) : undefined} {onError} />
     {/if}
 
     {#if post.question}
@@ -327,6 +338,10 @@
           disabled={sending}
         ></textarea>
       </label>
+    {/if}
+
+    {#if files}
+      <QuestionFiles {files} disabled={sending} dropping={intake.dropping} />
     {/if}
 
     {#if kept}
@@ -379,7 +394,7 @@
       {/if}
       {#if takesAnswer && !liveSurface}
         {#each surfaceActions as a (a.id)}
-          <button type="button" class:primary={a.style === 'primary'} data-testid="post-surface-action" disabled={sending} onclick={() => void send({ actionId: a.id })}>{a.label}</button>
+          <button type="button" class:primary={a.style === 'primary'} data-testid="post-surface-action" disabled={sending || !!files?.blocked} onclick={() => void send({ actionId: a.id })}>{a.label}</button>
         {/each}
       {/if}
       {#each noticeActions as a (a.id)}

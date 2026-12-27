@@ -1,6 +1,6 @@
 # Files into every agent window and every question
 
-Status: design of 2026-12-26. Built so far: step 1.
+Status: design of 2026-12-26. Built so far: steps 1 and 2.
 
 ## 1. One path
 
@@ -55,15 +55,32 @@ composer without a second format. Known limit: an agent that asks before it read
 
 ## 5. Files on questions (step 2)
 
-An answer carries upload ids, not paths. The session server that holds the question turns them into files, so nobody can name a path that was never
-uploaded. They belong to the question and round they were attached to. The answer is sent when all its files are complete, and stays a draft when one
-fails. If the asking agent runs on another host, the files go to that host. An older `bctl` prints the answer and one line per file.
+The user can drop, paste, or choose files on a question: a card, an interview, or a page that asks. This works in the window and on the
+phone. An answer carries upload ids, not paths. The session server that holds the question turns them into files, so nobody can name a path
+that was never uploaded. If the asking agent runs on another host, the files go to that host.
 
-- Upload ids are turned into files when the answer arrives, and are never stored or passed on: who has an id can delete the file.
-- An answer with files needs **Transfer files** as well as the permission to answer.
-- An upload names its question and round when it begins, and only that answer takes it.
-- A finished upload is forgotten after a day, but a draft can be older: the question keeps its own record of its files.
-- Name and type come from the sender: they are cleaned as in a message before `bctl` prints them.
+An upload names its question when it begins: `paste.fileBegin {name, size, for, type}`. `for` is `post:<post id>` or
+`surface:<owner process id>/<surface id>#<round>`. The round is empty for a page that is not an interview. Each round of an interview is
+another question. Only the answer to that question takes the file. The reply has `forAnswer: true`. Without it, a window attaches nothing,
+because an older session server takes the answer and silently drops its files.
+
+`post.answer` and `surface.action` take `files: [{uploadId, question?}]`, at most 32. Ids are used when the answer arrives and are never
+stored or passed on: anyone with an id can delete the file. The answer is sent when all its files are complete, and stays a draft when one
+fails. If a file is gone, the answer is refused (`files-gone`) and the other files stay with the draft. A file is an answer by itself, also
+to a question that takes no text.
+
+A finished upload is forgotten after a day and when the session server is replaced, but a draft can be older. A `.upload.json` record lies
+beside the file with a hash of the id. It is set aside before the answer is given and removed after: an id never deletes a file that an
+agent may have.
+
+Inside the answer, files travel in its values under the reserved key `attachedFiles`. Whatever keeps, mails, or returns an answer keeps
+them too, and an older `bctl` passes them on in the values. A client that sends that key itself is refused.
+
+The asking program gets `files: [{path, name, size, type, question}]`. On the command line, `bctl` prints one `file: <path>` line for each
+on stderr. A program whose question protocol knows only choices and text gets the paths as lines of its text. The name is the one the file
+has on the host (section 4), not the original one. The type comes from the sender and is only shown.
+
+On a phone, attaching needs the Transfer files permission as well as the permission to answer.
 
 ## 6. Steps
 
@@ -78,3 +95,4 @@ fails. If the asking agent runs on another host, the files go to that host. An o
 
 - [`file-upload`](../states/file-upload.md): one upload on the host, with lost replies.
 - [`chat-attachment`](../states/chat-attachment.md): one file in a chat, from the drop to the message.
+- [`question-file`](../states/question-file.md): one file on an answer, until the question is over.

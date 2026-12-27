@@ -17,6 +17,7 @@
   import RoundQuestions from './RoundQuestions.svelte';
   import { againstLabel, roundEnding, type PostRound } from '$lib/utils/post-round';
   import { createRoundAnswer } from '$lib/utils/round-answer.svelte';
+  import type { ChatAttachments } from '$lib/stores/chat-attachments.svelte';
 
   interface Props {
     post: Post;
@@ -25,14 +26,16 @@
     onError?: (message: string | null) => void;
     /** False where the holder draws the card's one button (`main`) in its own row. */
     ownRow?: boolean;
+    /** The files that go with the answer; the holder draws them. */
+    files?: ChatAttachments | null;
   }
 
-  let { post, live = true, overlays, onError = () => {}, ownRow = true }: Props = $props();
+  let { post, live = true, overlays, onError = () => {}, ownRow = true, files = null }: Props = $props();
 
   const round = $derived(post.round as PostRound);
   const takesAnswer = $derived(live && post.answerable && round.state === 'open');
 
-  const answer = createRoundAnswer(() => post, (p, answers) => posts.answer(p, { answers }));
+  const answer = createRoundAnswer(() => post, (p, answers) => posts.answer(p, { answers }), () => files);
   const ending = $derived(roundEnding(round));
   const program = $derived(round.app ?? 'the program');
 

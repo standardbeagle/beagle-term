@@ -101,7 +101,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     /// Records the window's answer to a round (<see cref="ProgramQuestion.ProgramQuestionService"/> validates it):
     /// (the post, the request) → the recorded post, or the refusal's (message, reason).
     /// </summary>
-    internal Func<Post, JsonRpcRequest, (Post? Recorded, string? Error, string? Reason)>? AnswerRound { get; set; }
+    internal Func<Post, JsonRpcRequest, IReadOnlyList<AnswerFile>, (Post? Recorded, string? Error, string? Reason)>? AnswerRound { get; set; }
 
     /// <summary>
     /// Both sides of a round's diff offer, read when the user opens it (<see cref="ProgramQuestion.ProgramQuestionService"/>):
@@ -805,7 +805,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         if (id is not null && actionId is not null && Store.Get(id) is { Surface: not null } fromSurface)
         {
             // A surface post's button is an answer to it, as surface.action would deliver it.
-            await AnswerAsync(client, request, new(fromSurface.Id, actionId, request.GetParam("values"), [], null, SeenOf(request), Round: p => AnswerRound?.Invoke(p, request)), fromSurface, ct);
+            await AnswerAsync(client, request, new(fromSurface.Id, actionId, request.GetParam("values"), [], null, SeenOf(request), Round: (p, attached) => AnswerRound?.Invoke(p, request, attached)), fromSurface, ct);
             return;
         }
         // Pressed on a version that was posted again since: the user has not read what it asks now (as SettledAs, for an answer).

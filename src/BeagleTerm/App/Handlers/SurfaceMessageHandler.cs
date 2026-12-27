@@ -161,6 +161,15 @@ internal sealed class SurfaceMessageHandler : IMessageHandler
             }
             rpcParams["values"] = values.Clone();
         }
+        if (payload.TryGetProperty("files", out var files) && files.ValueKind == JsonValueKind.Array)
+        {
+            if (files.GetRawText().Length > MaxValuesBytes)
+            {
+                scope.Error("Too many files", "too-large");
+                return;
+            }
+            rpcParams["files"] = files.Clone();
+        }
         // A part of an answer still coming (an interview sketch's upload): delivered, completes nothing.
         if (payload.TryGetProperty("partial", out var partial) && partial.ValueKind == JsonValueKind.True)
             rpcParams["partial"] = true;

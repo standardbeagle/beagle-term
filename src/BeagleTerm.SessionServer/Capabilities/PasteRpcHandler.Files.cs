@@ -77,13 +77,20 @@ internal sealed partial class PasteRpcHandler
         public required string PartPath { get; init; }
         public required string Name { get; init; }
         public required long Size { get; init; }
+        /// <summary>The question it is attached to, and the sender's type (PasteRpcHandler.Answers.cs); null for any other file.</summary>
+        public string? For { get; init; }
+        /// <summary>The post that question was shown as when the upload began, which outlives its terminal.</summary>
+        public string? ForPost { get; init; }
+        public string? Type { get; init; }
         public long Received { get; set; }
         public DateTimeOffset Touched { get; set; }
         public bool Busy { get; set; }
     }
 
     /// <summary>Finished uploads by id: the reply to an end can be lost, and asking again must not make a second file.</summary>
-    private readonly Dictionary<string, (SavedFileResponse File, string Directory, DateTimeOffset At)> _saved = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SavedUpload> _saved = new(StringComparer.Ordinal);
+
+    private sealed record SavedUpload(SavedFileResponse File, string Directory, DateTimeOffset At, string? For = null, string? Type = null, string? ForPost = null);
 
     private async Task HandleFileBegin(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
@@ -95,6 +102,12 @@ internal sealed partial class PasteRpcHandler
             return;
         }
         var name = SafeName(request.GetStringParam("name"));
+        var question = request.GetStringParam("for");
+        if (question is { Length: 0 or > MaxForChars })
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "'for' names the question the file is attached to", ct);
+            return;
+        }
         try
         {
             // What the uploads that are going still need is not free: otherwise the one that is nearly done finds the disk full.
@@ -104,14 +117,15 @@ internal sealed partial class PasteRpcHandler
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, NoSpace(size, Math.Max(0, free - promised)), new { code = "disk-full" }, ct);
                 return;
             }
-            var upload = Begin(name, size);
+            var upload = Begin(name, size, question, CleanType(request.GetStringParam("type")));
             if (upload is null)
             {
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, BusyMessage, new { code = "busy" }, ct);
                 return;
             }
-            // An empty file has nothing to append: it is finished at once.
-            await client.WriteResponseAsync(request.Id, new { uploadId = upload, chunkBytes = MaxChunkBytes }, ct);
+            // An empty file has nothing to append: it is finished at once. `forAnswer`: a window attaches a file to a question only on a
+            // session server that says so; an older one would take the answer and drop its files.
+            await client.WriteResponseAsync(request.Id, new { uploadId = upload, chunkBytes = MaxChunkBytes, forAnswer = question is not null }, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -196,6 +210,7 @@ internal sealed partial class PasteRpcHandler
         if (request.IsNotification) return;
         var id = request.GetStringParam("uploadId");
         long received = -1, size = -1;
+        Recall(id);
         lock (_uploadsLock)
         {
             if (id is not null && _uploads.TryGetValue(id, out var upload))
@@ -221,6 +236,7 @@ internal sealed partial class PasteRpcHandler
         if (request.IsNotification) return;
         var id = request.GetStringParam("uploadId");
         PendingUpload? upload = null;
+        Recall(id);
         SavedFileResponse? already = null;
         (string Message, string Code) refusal = (UnknownUploadMessage, "unknown-upload");
         lock (_uploadsLock)
@@ -252,6 +268,7 @@ internal sealed partial class PasteRpcHandler
         {
             var final = Path.Combine(upload.Directory, upload.Name);
             // The folder is this upload's own, so a refusal is a scanner on the file just written, not a taken name.
+            WriteRecord(upload);
             SharedFile.Retry(() => { File.Move(upload.PartPath, final, overwrite: false); return true; }, renameOrDelete: true);
             var path = Path.GetFullPath(final);
             file = new SavedFileResponse(path, upload.Size, InsertText(path), upload.Name);
@@ -272,7 +289,7 @@ internal sealed partial class PasteRpcHandler
             if (kept)
             {
                 if (_saved.Count >= MaxSaved) _saved.Remove(_saved.MinBy(s => s.Value.At).Key);
-                _saved[upload.Id] = (file, upload.Directory, _time.GetUtcNow());
+                _saved[upload.Id] = new(file, upload.Directory, _time.GetUtcNow(), upload.For, upload.Type, upload.ForPost);
             }
         }
         if (!kept)
@@ -287,36 +304,52 @@ internal sealed partial class PasteRpcHandler
     private async Task HandleFileAbort(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         var id = request.GetStringParam("uploadId");
+        var aborted = GiveUp(id);
+        if (!request.IsNotification)
+            await client.WriteResponseAsync(request.Id, new { uploadId = id, aborted }, ct);
+    }
+
+    private bool GiveUp(string? id)
+    {
         string? directory = null;
+        SavedUpload? finished = null;
+        Recall(id);
         lock (_uploadsLock)
         {
             if (id is not null && _uploads.Remove(id, out var open)) directory = open.Directory;
-            else if (id is not null && _saved.TryGetValue(id, out var saved)) directory = saved.Directory;
+            else if (id is not null && !_taking.Contains(id) && _saved.Remove(id, out finished))
+            {
+                // Out of the list and without its record in one step: no answer takes a file that is being deleted.
+                directory = finished.Directory;
+                DeleteRecord(Path.Combine(directory, RecordName));
+            }
         }
         if (directory is not null)
         {
             TryDelete(directory);
             // A finished file that another program holds open stays known, so that it can be given up again.
-            if (Directory.Exists(directory)) directory = null;
-            else lock (_uploadsLock) _saved.Remove(id!);
+            if (Directory.Exists(directory))
+            {
+                directory = null;
+                if (finished is not null) lock (_uploadsLock) _saved.TryAdd(id!, finished);
+            }
         }
-        if (!request.IsNotification)
-            await client.WriteResponseAsync(request.Id, new { uploadId = id, aborted = directory is not null }, ct);
+        return directory is not null;
     }
 
     /// <summary>Opens an upload of <paramref name="size"/> bytes under <paramref name="name"/>; null when too many are open.</summary>
-    internal string? Begin(string name, long size)
+    internal string? Begin(string name, long size, string? question = null, string? type = null)
     {
         BeagleTerm.Utilities.PrivateDirectory.Ensure(_filesDirectory);
         PruneNowAndThen();
         if (!MakePlace()) return null;
         var now = _time.GetLocalNow();
         var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-        var dir = Path.Combine(_filesDirectory, $"{now:yyyyMMdd-HHmmss}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}");
+        var dir = Path.Combine(_filesDirectory, $"{now:yyyyMMdd-HHmmss}-{KeyOf(id)[..8]}");
         Directory.CreateDirectory(dir);
         var part = Path.Combine(dir, PartName);
         using (new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
-        var upload = new PendingUpload { Id = id, Directory = dir, PartPath = part, Name = name, Size = size, Touched = _time.GetUtcNow() };
+        var upload = new PendingUpload { Id = id, Directory = dir, PartPath = part, Name = name, Size = size, For = question, ForPost = question is null ? null : PostBehind?.Invoke(question), Type = type, Touched = _time.GetUtcNow() };
         lock (_uploadsLock)
         {
             if (_uploads.Count >= MaxPendingUploads)
