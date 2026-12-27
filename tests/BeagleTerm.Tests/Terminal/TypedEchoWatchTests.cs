@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
@@ -52,6 +53,31 @@ public sealed class TypedEchoWatchTests
         Assert.Equal(0, agent.Through);
         Assert.Equal(0, watch.ShownTo("page")!.Value.Through);
         Assert.True(watch.Pending);
+        watch.End();
+    }
+
+    /// <summary>
+    /// The program reads a space and draws before the session server has noted that its write is over. The box proves no space, so
+    /// that draw is all there is to go by; the clock stands, so the look that finds it is the one the end of the write brings.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerThatCameBeforeTheWriteWasNoted_IsNotLost()
+    {
+        var agent = new StarvedAgent();
+        var watch = new TypedEchoWatch("answers", agent, new FakeTimeProvider());
+
+        watch.Typed(Name(1), " "u8);
+        await watch.LookAsync(drew: true);
+        Assert.Equal(0, agent.Through);
+        watch.Settled(Name(1));
+
+        using var hang = TestTimeouts.HangToken();
+        while (watch.Pending)
+        {
+            Assert.False(hang.IsCancellationRequested, "the draw was forgotten");
+            await Task.Delay(5);
+        }
+        Assert.Equal(1, watch.ShownTo("page")!.Value.Through);
         watch.End();
     }
 

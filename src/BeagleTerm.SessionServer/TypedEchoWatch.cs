@@ -112,8 +112,21 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
     /// <summary>Its write is over, whatever came of it: from now on the count of unread bytes speaks of it too.</summary>
     public void Settled(TypedName name)
     {
-        // A key of another block may have come since, and that one's write is still to come.
-        lock (_echo) if (name == _newest) _settled = _numbered;
+        lock (_echo)
+        {
+            // A key of another block may have come since, and that one's write is still to come.
+            if (name != _newest || _settled == _numbered) return;
+            _settled = _numbered;
+            if (!_drew || _ended) return;
+        }
+        // The program drew before this was known, perhaps in answer to the key.
+        _ = Task.Run(LookAgainAsync);
+    }
+
+    private async Task LookAgainAsync()
+    {
+        try { await LookAsync(drew: false).ConfigureAwait(false); }
+        catch (Exception ex) { ServerLog.Log($"Process {processId}: no look after a typed key: {ex.GetType().Name}"); }
     }
 
     /// <summary>It was refused, so the terminal does not have it.</summary>
@@ -212,10 +225,12 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
             {
                 waited = _pending || _echo.Pending;
                 // A key was not written yet when they were counted: it is unread, though the terminal has nothing.
-                if (unread == 0 && settled != _numbered) unread = 1;
+                var unwritten = unread == 0 && settled != _numbered;
+                if (unwritten) unread = 1;
                 _drew |= drew;
                 _echo.Look(field, unread, echoed, _drew, clock.GetUtcNow().UtcDateTime);
-                _drew = false;
+                // Its write may be over all the same, and this the program's answer: the draw counts in the next look too.
+                _drew &= unwritten;
                 _pending = _echo.Pending;
                 // Nobody has typed a numbered key here yet: what typing shows is news all the same.
                 if (_echo.Shown is { } s) shown = s;
