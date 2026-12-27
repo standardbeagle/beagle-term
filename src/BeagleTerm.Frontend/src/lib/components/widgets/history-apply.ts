@@ -89,7 +89,7 @@ export function applyRefusalText(refusal: string): string {
     case 'submodule-goes': return 'Nothing was changed: a submodule would go, and git can delete its folder with your work in it. Do this with git in a terminal. It is about:';
     case 'brings-back': return 'Nothing was changed: git would bring back what you deleted and did not commit. Commit that or restore it first:';
     case 'path-too-long': return 'Nothing was changed: a path is too long for git on Windows. Set core.longpaths to true, or put the repository in a shorter folder. It is about:';
-    case 'case-clash': return 'Nothing was changed: these names differ only in upper and lower case from another file or folder, and this disk can keep only one of the two. Rename one of them first:';
+    case 'case-clash': return 'Nothing was changed: these names differ only in upper and lower case, or in how an accent is stored, from another file or folder, and this disk can keep only one of the two. Rename one of them first:';
     case 'branch-case': return 'Nothing was changed: you checked out this branch under a name with other upper or lower case. Run git checkout with its own name first:';
     case 'stopped-halfway': return 'git stopped while it changed files on disk. Your branch was not moved.';
     // From a session server older than this window.

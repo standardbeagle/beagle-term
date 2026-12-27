@@ -1637,6 +1637,7 @@ public sealed class GitRpcHandlerTests
         {
             Root = root;
             InitGit(root);
+            RunGit(root, "config core.autocrlf false");
             Commit("base", ("a.txt", "a\n"));
             RunGit(root, "branch trunk");
             Commit("one", ("new", "ours\n"), ("f", "1\n"));
