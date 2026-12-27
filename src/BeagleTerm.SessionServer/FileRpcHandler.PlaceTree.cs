@@ -207,10 +207,10 @@ internal sealed partial class FileRpcHandler
                 if (type == '5' && size != 0) throw new InvalidDataException("a folder with bytes");
                 (told, isTold) = (null, false);
                 if (size > archive.Length - archive.Position) throw new InvalidDataException("cut off");
-                archive.Position += size;
+                archive.Seek(size, SeekOrigin.Current);
             }
             else throw new InvalidDataException("neither a file nor a folder");
-            archive.Position += (TarBlock - size % TarBlock) % TarBlock;
+            archive.Seek((TarBlock - size % TarBlock) % TarBlock, SeekOrigin.Current);
         }
     }
 
