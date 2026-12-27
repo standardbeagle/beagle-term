@@ -34,6 +34,7 @@ public class ScreenPatternTests
         "⏺ Done with it.", "────────────", "✻ Cooking… (12s · esc to interrupt)", "(esc to cancel, 12s)", "2 background agents", "1 shell · 3 monitors", "4 background tasks",
         "Do you want to proceed?", "Would you like to proceed?", "Allow execution of: 'x'?", "│ ❯ 1. Yes", " 1. Yes, and more", "› Yes, proceed (y)", "● Allow once",
         "│ ☐ Which one do you want? │", "Which one?", "Enter to select · ↑/↓ to navigate · Esc to cancel", "↑/↓ to navigate · Esc to cancel",
+        "❯ Looks good — save it\n  Discard and exit", "Discard and exit\n ↑ 7 more lines\n enter to confirm · esc to cancel\n",
         "Proceed? [Y/n] ", "password for me: ", "Enter the verification code (6 digits): ", "Press any key to continue . . .",
         "Password: ●●●●", "ANTHROPIC_API_KEY", "Your PIN", "Welcome to Claude Code", "1.2k tokens used", "see ~/code/app", "in /usr/key/x",
     ];
@@ -45,7 +46,7 @@ public class ScreenPatternTests
         "│", "|", "❯", ">", "›", "●", "⏺", "◯", "○", "☐", "✔", "✻", "·", "▌", "────────", "━━━━━━━━", "───",
         "esc to interrupt", "Esc to Interrupt", "(esc to cancel, 12s)", "2 agents", "1 background agent", "7 shells", "2 monitors", "9 background tasks",
         "waiting on ", "Do you want to ", "Would you like to ", "Allow execution", "Apply this change", "Allow once", "Allow always", "Yes, proceed", "(y)",
-        "Enter to select", "to navigate", "Esc to cancel", "general-purpose", " (+3)",
+        "Enter to select", "Enter to confirm", "Looks good — save it\n", "Discard and exit\n", "to navigate", "Esc to cancel", "general-purpose", " (+3)",
         "[Y/n]", "(yes/no/[fingerprint])", "y/n", "password", " for me", "Passphrase", "verification code", "token", "Press any key", " to continue", " . . .",
         "api-key", "Claude Code", "7k tokens", " ~/", "C:\\", "/", "*", "•",
     ];

@@ -176,7 +176,7 @@ internal static class NeedsYou
         var live = t.Live;
         var needsInput = live.State == ActivityClassifier.NeedsInput;
         if (needsInput && live.Prompt is { } prompt)
-            return In(t, AttentionKinds.Permission, prompt.Question, live.Why?.AgeFrom ?? live.StartedAt);
+            return In(t, prompt.IsSetup ? AttentionKinds.Waiting : AttentionKinds.Permission, prompt.Question, live.Why?.AgeFrom ?? live.StartedAt);
         if (hasCard || t.PutAway) return null;
         bool Quieted(DateTime since) => quietedAt is { } at && since <= at;
         if (needsInput)

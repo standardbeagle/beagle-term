@@ -188,6 +188,9 @@ public sealed class NeedsYouTests
     {
         var prompt = new PromptView("p", "Run rm?", [], []);
         Assert.Equal(("permission", ""), Decide(terminals: [At(state: "needs-input", prompt: prompt)]));
+        // A program's question about its own setup asks for no permission, and is not worded as one.
+        Assert.Equal(("waiting", ""), Decide(terminals: [At(state: "needs-input", prompt: prompt with { IsSetup = true })]));
+        Assert.Equal(("question waiting", ""), Decide([Note(ask: Choice)], [At(state: "needs-input", prompt: prompt with { IsSetup = true })]));
         // Answering the card does not answer the prompt.
         Assert.Equal(("question permission", ""), Decide([Note(ask: Choice)], [At(state: "needs-input", prompt: prompt)]));
         Assert.Equal(("question", ""), Decide(terminals: [At(state: "idle", said: "Shall I merge it?")]));
