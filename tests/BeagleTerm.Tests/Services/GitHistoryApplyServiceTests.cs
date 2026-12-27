@@ -527,7 +527,7 @@ public sealed class GitHistoryApplyServiceTests
     [InlineData(true)]
     public async Task GitKilledAfterTheMove_IsStillApplied_AndTheOldCommitsKeepTheirName(bool theirs)
     {
-        Skip.IfNot(OperatingSystem.IsLinux(), "the hook kills git by its process id");
+        Skip.If(OperatingSystem.IsWindows(), "the hook kills git by its process id");
         using var repo = Feature();
         var old = repo.Git("rev-parse", "feature");
         var commit = theirs ? "git update-ref refs/heads/feature $(git commit-tree 'feature^{tree}' -p feature -m Theirs)" : ":";
