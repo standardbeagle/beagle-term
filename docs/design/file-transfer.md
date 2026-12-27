@@ -1,6 +1,6 @@
 # Files into every agent window and every question
 
-Status: design of 2026-12-26. Built: steps 1 to 4. Step 5 has run on Linux; its Windows half has not (section 9).
+Status: design of 2026-12-26. Built: steps 1 to 4. Step 5 has run on Linux and Windows, except one host on Windows (section 9).
 
 ## 1. One path
 
@@ -147,17 +147,17 @@ Dropped files and folders, and `/sync up`, go through the transport (`ITreeUploa
 
 ## 9. The table: window x host x content
 
-What a test has shown, and nothing else. State of 2026-12-27, all of it on Linux. "Not checked" means that no test shows it, not that it fails.
+What a test has shown, and nothing else. State of 2026-12-27, on Linux; the WSL column on Windows. "Not checked" means that no test shows it, not that it fails.
 
 **Terminals** (`file-table.spec.ts`). Every content below was put into every place, on every host. Each file was read back on that host and
 compared with what was sent.
 
 | Place | This computer | SSH host | Host behind another | WSL |
 |---|---|---|---|---|
-| In front | works | works | works | not checked |
-| Back from the dock | works | works | works | not checked |
-| A full-screen program | works | works | works | not checked |
-| In a split, also dropped on the pane that is not in front | works | works | works | not checked |
+| In front | works | works | works | works |
+| Back from the dock | works | works | works | works |
+| A full-screen program | works | works | works | works |
+| In a split, also dropped on the pane that is not in front | works | works | works | works |
 
 | Content | What happens |
 |---|---|
@@ -167,6 +167,9 @@ compared with what was sent.
 | Several files dropped; files of one name copied in a file manager | each attached, no one overwritten, all paths typed |
 | A picture copied out of a web page | its text is pasted, the picture is offered |
 | A folder | refused with a message, nothing typed |
+
+On Windows the same table passed for this computer, an SSH host and WSL (`file-table-wsl.spec.ts`). For a host behind another it has
+passed on Linux only.
 
 **Other windows**
 
