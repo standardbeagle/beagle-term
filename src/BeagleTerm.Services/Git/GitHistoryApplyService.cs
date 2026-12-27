@@ -487,9 +487,13 @@ public sealed class GitHistoryApplyService : GitServiceBase
                 if (files.Length > 0)
                     return new HistoryUnfinished(name, restore, files.Length, [.. files.Take(MaxNamed)], StashPrefix + id, stashes.GetValueOrDefault(id));
             }
-            // Another session server can be at work on this one; and what is put aside is about this branch, not the others.
-            if (_time.GetUtcNow() - MadeAt(id) < CanBeAtWork || stashes.ContainsKey(id)) continue;
+            // Another session server can be at work on this one, unless the user has put its files aside.
+            var aside = stashes.ContainsKey(id);
+            if (!aside && _time.GetUtcNow() - MadeAt(id) < CanBeAtWork) continue;
+            // From here on a changed file is the user's own. Not the restore point: another Apply can be about to use it.
             await Refs(cwd, ct, $"delete {applying} {to}").ConfigureAwait(false);
+            // These say which branch the note about the stash is not about.
+            if (aside) continue;
             foreach (var (_, going, at) in await StackOf(cwd, id, ct).ConfigureAwait(false))
                 await Refs(cwd, ct, $"delete {going} {at}").ConfigureAwait(false);
         }
@@ -660,6 +664,15 @@ public sealed class GitHistoryApplyService : GitServiceBase
             string[] both = [.. all.Where(r => r[1].StartsWith(saved, StringComparison.Ordinal))
                 .SelectMany(r => new[] { $"verify refs/{r[1][saved.Length..]} {r[0]}", $"delete {r[1]} {r[0]}" })];
             if (!await Refs(cwd, ct, [.. delete, .. both]).ConfigureAwait(false)) await Refs(cwd, ct, delete).ConfigureAwait(false);
+        }
+        // Kept for a note about a stash (UnfinishedAsync), until that is gone.
+        var stashes = await Stashes(cwd, ct).ConfigureAwait(false);
+        foreach (var left in all.Where(r => r[1].StartsWith(StackRefs, StringComparison.Ordinal)))
+        {
+            var id = left[1][StackRefs.Length..].Split('/')[0];
+            if (MadeAt(id) is { } made && _time.GetUtcNow() - made >= LeftBehindAfter && !stashes.ContainsKey(id)
+                && !all.Any(r => r[1] == ApplyingRefs + id))
+                await Refs(cwd, ct, $"delete {left[1]} {left[0]}").ConfigureAwait(false);
         }
     }
 

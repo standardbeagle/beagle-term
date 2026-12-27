@@ -202,9 +202,14 @@ public sealed class GitHistoryStackTests
         File.Delete(Path.Combine(repo.Path, ".git", "index.lock"));
         repo.Git("stash", "push", "-q", "--include-untracked", "-m", (await Service().UnfinishedAsync(repo.Path))!.StashName);
 
-        Assert.NotNull((await Service(days: 1).UnfinishedAsync(repo.Path))?.Stash);
+        Assert.NotNull((await Service().UnfinishedAsync(repo.Path))?.Stash);
+        await Service(days: 2).RemoveLeftBehind(repo.Path, CancellationToken.None);
         repo.Git("checkout", "-q", "lower");
-        Assert.Null(await Service(days: 1).UnfinishedAsync(repo.Path));
+        Assert.Null(await Service().UnfinishedAsync(repo.Path));
+
+        repo.Git("stash", "drop", "-q");
+        await Service(days: 2).RemoveLeftBehind(repo.Path, CancellationToken.None);
+        Assert.Empty(Ours(repo));
     }
 
     [SkippableFact]
