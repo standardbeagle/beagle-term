@@ -124,6 +124,8 @@ internal sealed partial class PasteRpcHandler
         }
         try
         {
+            // Before the room is looked at: what is old may be what fills the disk.
+            PruneNowAndThen();
             // What the uploads that are going still need is not free: otherwise the one that is nearly done finds the disk full.
             var promised = Promised();
             if (!_room(_filesDirectory).HasRoomFor(size > long.MaxValue - promised ? long.MaxValue : size + promised, out var free))
@@ -363,14 +365,17 @@ internal sealed partial class PasteRpcHandler
             return _saved.TryGetValue(uploadId, out var saved) && saved.Staged is { GivenUp: false } staged ? staged : null;
     }
 
-    /// <summary>Free bytes on the disk uploads go to first; -1 when the system does not say.</summary>
-    internal long FreeForUploads => _room(_filesDirectory).Free;
+    /// <summary>Free bytes on the disk uploads go to first, once what is too old is gone; -1 when the system does not say.</summary>
+    internal long MakeRoom()
+    {
+        PruneNowAndThen();
+        return _room(_filesDirectory).Free;
+    }
 
     /// <summary>Opens an upload of <paramref name="size"/> bytes under <paramref name="name"/>; null when too many are open.</summary>
     internal string? Begin(string name, long size, string? question = null, string? type = null, bool toPlace = false)
     {
         BeagleTerm.Utilities.PrivateDirectory.Ensure(_filesDirectory);
-        PruneNowAndThen();
         if (!MakePlace()) return null;
         var now = _time.GetLocalNow();
         var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
@@ -525,7 +530,14 @@ internal sealed partial class PasteRpcHandler
 
     private static void TryDelete(string dir)
     {
-        try { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); }
+        try
+        {
+            if (!Directory.Exists(dir)) return;
+            // The mark goes last: a file that can't be deleted now must not lose it, or it would stay for FileRetention.
+            if (File.Exists(Path.Combine(dir, ToPlaceName)))
+                foreach (var file in Directory.EnumerateFiles(dir).Where(f => Path.GetFileName(f) != ToPlaceName).ToList()) File.Delete(file);
+            Directory.Delete(dir, recursive: true);
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 

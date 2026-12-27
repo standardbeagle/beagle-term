@@ -11,6 +11,8 @@ public enum FileUploadFailure
     HostTooOld,
     /// <summary>The host stayed out of reach.</summary>
     ConnectionLost,
+    /// <summary>The host was asked to put the file in its place, and whether it did can't be found out.</summary>
+    Unknown,
 }
 
 /// <summary>
@@ -33,4 +35,7 @@ public sealed class FileUploadException : IOException
 
     public static FileUploadException ConnectionLost(Exception? inner) => new(FileUploadFailure.ConnectionLost,
         "The connection to the host was lost, so the upload did not finish. Try again when the host is connected.", inner);
+
+    public static FileUploadException Unknown(Exception? inner = null) => new(FileUploadFailure.Unknown,
+        "The connection was lost while the host put the file in its place, so it may or may not be there. Look at it on the host before you send it again.", inner);
 }

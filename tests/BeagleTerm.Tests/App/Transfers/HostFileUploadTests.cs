@@ -349,6 +349,46 @@ public sealed class HostFileUploadTests : IDisposable
         OnlyThere("b.txt");
     }
 
+    /// <summary>The whole file was sent as it was. A line written to it after that is no reason to say that nothing arrived.</summary>
+    [Theory]
+    [InlineData(PasteFileMethods.End)]
+    [InlineData("file.place")]
+    public async Task ASourceThatChangesAfterItWasSent_IsPlaced_AlsoWhenAnAnswerIsLost(string lost)
+    {
+        var bytes = Slices();
+        await File.WriteAllBytesAsync(_source, bytes);
+        var cut = false;
+        _host.After = asked =>
+        {
+            if (asked != lost || cut || !_host.Asked.Contains(PasteFileMethods.End)) return Task.CompletedTask;
+            cut = true;
+            File.AppendAllText(_source, "one more line");
+            throw new IOException("cut");
+        };
+
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(await SendAsync("b.txt")));
+        Assert.True(cut);
+    }
+
+    /// <summary>A new session server does not know that the file was placed, and it may have been edited since.</summary>
+    [Fact]
+    public async Task ASessionServerReplacedWhileItPlaced_IsNotSentTheFileAgain()
+    {
+        await File.WriteAllBytesAsync(_source, Slices());
+        var places = 0;
+        _host.After = asked =>
+        {
+            if (asked != "file.place" || ++places != 2) return Task.CompletedTask;
+            File.WriteAllText(Path.Combine(_work, "b.txt"), "edited");
+            _host.Replace();
+            throw new IOException("cut");
+        };
+
+        Assert.Equal(FileUploadFailure.Unknown, (await RefusedAsync("b.txt")).Reason);
+
+        Assert.Equal("edited", await File.ReadAllTextAsync(Path.Combine(_work, "b.txt")));
+    }
+
     /// <summary>A silent host is no cancel: the user did not make one.</summary>
     [Fact]
     public async Task AHostThatDoesNotAnswerAtAll_IsALostConnection()
@@ -366,11 +406,11 @@ public sealed class HostFileUploadTests : IDisposable
         await File.WriteAllBytesAsync(_source, Slices());
         var free = DiskRoom.Reserve + 900_000;
         _host.FileRpc.Room = path => new DiskRoom(path, () => free);
-        _host.FileRpc.FreeForUploads = () => free;
+        _host.FileRpc.MakeRoomForUploads = () => free;
         Assert.StartsWith("Not enough disk space on this host", (await RefusedAsync("b.txt")).Message);
         Assert.Equal(["file.place"], _host.Asked);
 
-        _host.FileRpc.FreeForUploads = () => free + 1;
+        _host.FileRpc.MakeRoomForUploads = () => free + 1;
         await SendAsync("b.txt");
     }
 
@@ -413,8 +453,9 @@ public sealed class HostFileUploadTests : IDisposable
             Directory.SetLastWriteTimeUtc(folder, old);
         }
 
+        // The next upload clears it away before it looks at the room, or a full disk would stay full.
         _host.Replace();
-        _host.Paste.PruneFiles();
+        await _host.SendRequestAsync("file.place", new { path = Path.Combine(_work, "c.txt"), size = 1 });
 
         Assert.Equal(["b.txt"], _host.Staged.Select(Path.GetFileName));
     }

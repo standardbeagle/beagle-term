@@ -47,8 +47,8 @@ internal sealed partial class FileRpcHandler
     /// <summary>A finished upload by its id; null when there is none that was begun for a place.</summary>
     internal Func<string, StagedUpload?>? StagedUploads { get; set; }
 
-    /// <summary>Free bytes on the disk uploads go to first; null when that is not known here.</summary>
-    internal Func<long>? FreeForUploads { get; set; }
+    /// <summary>Clears old uploads away and says how much is free where uploads go first; null when that is not known here.</summary>
+    internal Func<long>? MakeRoomForUploads { get; set; }
 
     /// <summary>The room on the disk of a path (tests pretend it is full).</summary>
     internal Func<string, DiskRoom> Room { get; set; } = path => new DiskRoom(path);
@@ -155,23 +155,28 @@ internal sealed partial class FileRpcHandler
     }
 
     /// <param name="twice">
-    /// Nothing is on the host yet. If uploads go to the same disk first, it holds the file twice for a moment. The system does not say
-    /// whether it is one disk; the same number of free bytes does.
+    /// Nothing is on the host yet. If uploads go to the same disk first, it holds the file twice for a moment. Whether it is one disk
+    /// is told from the free bytes, so not surely: the room is looked at again before each of the two is written.
     /// </param>
     private void EnsureRoom(string target, long bytes, bool twice = false)
     {
         var room = Room(Path.GetDirectoryName(target) ?? target);
-        if (twice && FreeForUploads?.Invoke() is { } staging and >= 0 && staging == room.Free) bytes = bytes > long.MaxValue / 2 ? long.MaxValue : bytes * 2;
-        if (!room.HasRoomFor(bytes, out var free)) throw new PlaceRefusedException(NoRoom(bytes, free), "disk-full");
+        var onOneDisk = twice && MakeRoomForUploads?.Invoke() is { } staging and >= 0 && staging == room.Free;
+        if (onOneDisk) bytes = bytes > long.MaxValue / 2 ? long.MaxValue : bytes * 2;
+        if (!room.HasRoomFor(bytes, out var free)) throw new PlaceRefusedException(NoRoom(bytes, free, onOneDisk), "disk-full");
     }
 
-    /// <summary>Makes and removes an empty file where the new one will be written: the only sure answer to who may write there.</summary>
+    /// <summary>
+    /// Makes and removes what will be made: an empty file in the target's folder or, when there is no such folder yet, a folder in the
+    /// nearest one there is. Windows has a right for each, and only trying says who may.
+    /// </summary>
     private static void EnsureWritable(string target)
     {
         // Beside the file behind a link, as AtomicFile writes.
         var file = new FileInfo(target);
         if (file.LinkTarget is not null && file.ResolveLinkTarget(returnFinalTarget: true) is { } behind) target = behind.FullName;
-        var folder = Path.GetDirectoryName(target);
+        var own = Path.GetDirectoryName(target);
+        var folder = own;
         while (folder is { Length: > 0 } && !Directory.Exists(folder))
         {
             if (File.Exists(folder)) throw new PlaceRefusedException(NotAFolderMessage, "not-a-folder");
@@ -180,8 +185,13 @@ internal sealed partial class FileRpcHandler
         if (folder is not { Length: > 0 }) throw new PlaceRefusedException(BadPlaceMessage, "bad-path");
         try
         {
-            using var probe = new FileStream(Path.Combine(folder, $".{Guid.NewGuid():N}.tmp"), FileMode.CreateNew, FileAccess.Write,
-                FileShare.None, 1, FileOptions.DeleteOnClose);
+            var probe = Path.Combine(folder, $".{Guid.NewGuid():N}.tmp");
+            if (folder == own) new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose).Dispose();
+            else
+            {
+                Directory.CreateDirectory(probe);
+                Directory.Delete(probe);
+            }
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException && !DiskRoom.IsDiskFull(ex))
         {
@@ -190,7 +200,8 @@ internal sealed partial class FileRpcHandler
         }
     }
 
-    private static string NoRoom(long bytes, long free) => $"Not enough disk space on this host: the file needs {DiskRoom.Describe(bytes, free)}";
+    private static string NoRoom(long bytes, long free, bool twice = false)
+        => $"Not enough disk space on this host: the file needs {(twice ? "room for two copies while it arrives, " : "")}{DiskRoom.Describe(bytes, free)}";
 
     private StagedUpload Staged(string uploadId)
         => StagedUploads?.Invoke(uploadId) ?? throw new PlaceRefusedException(UploadGoneMessage, "unknown-upload");

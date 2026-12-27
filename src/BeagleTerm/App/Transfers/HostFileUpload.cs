@@ -17,7 +17,7 @@ internal delegate Task<JsonRpcResponse> HostRequest(string method, Dictionary<st
 /// <para>
 /// While the host does not answer, this waits, asks how far the upload is and goes on from there, for about two minutes, as
 /// <c>host-file-transfer.ts</c> does for an attached file. An upload the host has forgotten (its session server was replaced) starts
-/// again. Whatever the end is, the host's own copy is given up; if that can't be said to the host, it clears the copy away after a day.
+/// again, unless the file may already be in its place: a second one could undo an edit made there since. Whatever the end is, the host's own copy is given up; if that can't be said to the host, it clears the copy away with the first upload after a day.
 /// </para>
 /// </summary>
 internal sealed class HostFileUpload(HostRequest request, Func<TimeSpan, CancellationToken, Task>? pause = null)
@@ -39,6 +39,9 @@ internal sealed class HostFileUpload(HostRequest request, Func<TimeSpan, Cancell
     /// <summary>Whether what the host has is only guessed: it is asked before anything more is sent.</summary>
     private bool _unsure;
 
+    /// <summary>Whether <c>file.place</c> was asked for and not answered: the file may be in its place.</summary>
+    private bool _maybePlaced;
+
     /// <param name="source">The file, open for reading. If it changes while it is sent, nothing is placed.</param>
     /// <param name="name">Its name, for when <paramref name="path"/> is a folder.</param>
     /// <param name="path">Where it goes, as the user wrote it: the host resolves it.</param>
@@ -57,6 +60,8 @@ internal sealed class HostFileUpload(HostRequest request, Func<TimeSpan, Cancell
             var slice = new byte[DefaultSliceBytes];
             long offset = 0;
             var ended = false;
+            // Whether the source was looked at after its last byte was read. What happens to it later is no matter.
+            var whole = false;
             while (true)
             {
                 if (_uploadId is null)
@@ -65,7 +70,7 @@ internal sealed class HostFileUpload(HostRequest request, Func<TimeSpan, Cancell
                     _uploadId = Text(begun, "uploadId") ?? throw FileUploadException.Refused("The host did not open the upload.");
                     if (begun.TryGetProperty("chunkBytes", out var c) && c.TryGetInt32(out var bytes) && bytes > 0)
                         slice = new byte[Math.Min(bytes, MaxSliceBytes)];
-                    (offset, ended, _unsure) = (0, false, false);
+                    (offset, ended, whole, _unsure) = (0, false, false, false);
                 }
                 else if (_unsure)
                 {
@@ -78,6 +83,7 @@ internal sealed class HostFileUpload(HostRequest request, Func<TimeSpan, Cancell
                 else if (offset < length)
                 {
                     var count = (int)Math.Min(slice.Length, length - offset);
+                    whole = false;
                     await ReadAsync(source, offset, slice.AsMemory(0, count), ct);
                     var args = new Dictionary<string, object?>
                     {
@@ -92,8 +98,9 @@ internal sealed class HostFileUpload(HostRequest request, Func<TimeSpan, Cancell
                 {
                     // Written to since: the slices may be of two different files. One that only got longer can't be told from one that
                     // was rewritten.
-                    if (source.Length != length || File.GetLastWriteTimeUtc(source.SafeFileHandle) != written)
+                    if (!whole && (source.Length != length || File.GetLastWriteTimeUtc(source.SafeFileHandle) != written))
                         throw FileUploadException.Changed();
+                    whole = true;
                     ended = await AskAsync(PasteFileMethods.End, new() { ["uploadId"] = _uploadId }, ct) is not null;
                 }
                 else if (await AskAsync("file.place", new() { ["path"] = place, ["uploadId"] = _uploadId }, ct) is { } placed)
@@ -135,6 +142,7 @@ internal sealed class HostFileUpload(HostRequest request, Func<TimeSpan, Cancell
             _unsure = true;
             if (code == "unknown-upload")
             {
+                if (_maybePlaced) throw FileUploadException.Unknown();
                 if (++_restarts > MaxRestarts) throw Refusal(error);
                 _uploadId = null;
                 return null;
@@ -147,8 +155,9 @@ internal sealed class HostFileUpload(HostRequest request, Func<TimeSpan, Cancell
         {
             DiagnosticLog.Log($"[HostFileUpload] {method} was not answered: {ex.GetType().Name}");
             (noAnswer, _unsure) = (ex, true);
+            _maybePlaced |= method == "file.place";
         }
-        if (_misses >= RetryWaits.Count) throw FileUploadException.ConnectionLost(noAnswer);
+        if (_misses >= RetryWaits.Count) throw _maybePlaced ? FileUploadException.Unknown(noAnswer) : FileUploadException.ConnectionLost(noAnswer);
         await _pause(RetryWaits[_misses++], ct);
         return null;
     }
