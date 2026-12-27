@@ -50,6 +50,40 @@ internal static class AnswerFiles
     /// <summary>What an upload for a surface is for: an interview's page is one surface, and each of its rounds another question.</summary>
     internal static string SurfaceKey(string ownerId, string surfaceId, int? round) => $"surface:{ownerId}/{surfaceId}#{round}";
 
+    /// <summary>
+    /// The same page's question by the post it is shown as: its agent can go on in another terminal, which changes <see cref="SurfaceKey"/>.
+    /// </summary>
+    internal static string PageKey(string postId, int? round) => $"{PostKey(postId)}#{round}";
+
+    /// <summary><see cref="PageKey"/> for a question named by <see cref="SurfaceKey"/>; null when it is none, or no post shows it.</summary>
+    /// <param name="open">The open post of a process's page.</param>
+    internal static string? PageKeyOf(string question, Func<string, string, Post?> open)
+    {
+        const string prefix = "surface:";
+        if (!question.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        var page = question[prefix.Length..];
+        var slash = page.IndexOf('/');
+        var hash = page.LastIndexOf('#');
+        if (slash <= 0 || hash < slash) return null;
+        return open(page[..slash], page[(slash + 1)..hash]) is { } post ? $"{PostKey(post.Id)}#{page[(hash + 1)..]}" : null;
+    }
+
+    /// <summary>
+    /// What an answer to a page may take files of. Without a round as well: only an interview's uploads name one, and a form can have a
+    /// field called <c>round</c>.
+    /// </summary>
+    internal static IReadOnlyCollection<string> PageKeys(string? ownerId, string surfaceId, Post? post, JsonElement? values)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var round in new[] { RoundOf(values), null })
+        {
+            if (ownerId is not null) keys.Add(SurfaceKey(ownerId, surfaceId, round));
+            if (post is not null) keys.Add(PageKey(post.Id, round));
+        }
+        if (post is not null) keys.Add(PostKey(post.Id));
+        return keys;
+    }
+
     /// <summary>The round an interview's answer is for, from its values.</summary>
     internal static int? RoundOf(JsonElement? values) =>
         values is { ValueKind: JsonValueKind.Object } v && v.TryGetProperty("round", out var r) && r.ValueKind == JsonValueKind.Number && r.TryGetInt32(out var n) ? n : null;
@@ -67,7 +101,7 @@ internal static class AnswerFiles
             string? question = null;
             if (el.TryGetProperty("question", out var q) && q.ValueKind != JsonValueKind.Null)
             {
-                if (q.ValueKind != JsonValueKind.String || q.GetString() is not { Length: > 0 and <= 128 } s || s.Any(char.IsControl)) return null;
+                if (q.ValueKind != JsonValueKind.String || q.GetString() is not { Length: > 0 and <= 128 } s || s.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029')) return null;
                 question = s;
             }
             list.Add(new(upload, question));

@@ -950,9 +950,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
         Posts.AnswerFiles.Taking? files = null;
         if (references.Count > 0)
         {
-            var round = Posts.AnswerFiles.RoundOf(values);
-            List<string> questions = [Posts.AnswerFiles.SurfaceKey(ownerId, id!, round)];
-            if (Delivery.Posts.OpenIn(ownerId, id!) is { } asked) questions.Add(Posts.AnswerFiles.PostKey(asked.Id));
+            var questions = Posts.AnswerFiles.PageKeys(ownerId, id!, Delivery.Posts.OpenIn(ownerId, id!), values);
             files = partial ? null : FileSource?.TakeForAnswer(references, questions);
             if (files is null)
             {

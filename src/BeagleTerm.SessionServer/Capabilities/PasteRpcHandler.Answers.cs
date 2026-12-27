@@ -19,8 +19,19 @@ internal sealed partial class PasteRpcHandler : IAnswerFileSource
 
     private const string RecordName = ".upload.json";
 
+    /// <summary>
+    /// The record's name while an answer takes the file. Nothing looks for it: a daemon that dies in between leaves a file its upload id
+    /// no longer opens, so what an agent may have been given is never deleted.
+    /// </summary>
+    private const string TakenName = ".upload.taken.json";
+
     /// <summary>What is written beside a finished file that is attached to a question.</summary>
-    private sealed record AnswerRecord(string Key, string For, string Name, long Bytes, string? Type);
+    private sealed record AnswerRecord(string Key, string For, string Name, long Bytes, string? Type, string? ForPost = null);
+
+    /// <summary>
+    /// The page's post behind a question (<see cref="AnswerFiles.PageKeyOf"/>), so that a file stays on it when its agent goes on in another terminal.
+    /// </summary>
+    internal Func<string, string?>? PostBehind { get; set; }
 
     /// <summary>Uploads an answer is taking now: nobody gives one up under it.</summary>
     private readonly HashSet<string> _taking = new(StringComparer.Ordinal);
@@ -36,7 +47,7 @@ internal sealed partial class PasteRpcHandler : IAnswerFileSource
     private static void WriteRecord(PendingUpload upload)
     {
         if (upload.For is null) return;
-        var json = JsonSerializer.Serialize(new AnswerRecord(KeyOf(upload.Id), upload.For, upload.Name, upload.Size, upload.Type));
+        var json = JsonSerializer.Serialize(new AnswerRecord(KeyOf(upload.Id), upload.For, upload.Name, upload.Size, upload.Type, upload.ForPost));
         File.WriteAllText(Path.Combine(upload.Directory, RecordName), json);
     }
 
@@ -59,8 +70,12 @@ internal sealed partial class PasteRpcHandler : IAnswerFileSource
                 // The folder can be written by the agents of this user: the name is made safe again, never followed as it stands.
                 var path = Path.GetFullPath(Path.Combine(dir, SafeName(r.Name)));
                 if (r.Key != key || new FileInfo(path) is not { Exists: true, LinkTarget: null } file) continue;
-                var saved = new SavedUpload(new(path, file.Length, InsertText(path), SafeName(r.Name)), dir, _time.GetUtcNow(), r.For, CleanType(r.Type));
-                lock (_uploadsLock) _saved.TryAdd(uploadId, saved);
+                var saved = new SavedUpload(new(path, file.Length, InsertText(path), SafeName(r.Name)), dir, _time.GetUtcNow(), r.For, CleanType(r.Type), r.ForPost);
+                lock (_uploadsLock)
+                {
+                    // Not one that was given up while this read it.
+                    if (File.Exists(record)) _saved.TryAdd(uploadId, saved);
+                }
                 return;
             }
         }
@@ -75,38 +90,63 @@ internal sealed partial class PasteRpcHandler : IAnswerFileSource
     {
         foreach (var r in references) Recall(r.UploadId);
         var files = new List<AnswerFile>();
+        var uploads = new List<(string Id, SavedUpload Saved)>();
         lock (_uploadsLock)
         {
             foreach (var r in references)
             {
-                if (_taking.Contains(r.UploadId) || !_saved.TryGetValue(r.UploadId, out var saved)
-                    || saved.For is null || !questions.Contains(saved.For) || !File.Exists(saved.File.Path)) return null;
+                if (_taking.Contains(r.UploadId) || !_saved.TryGetValue(r.UploadId, out var saved) || !IsFor(saved) || !File.Exists(saved.File.Path)) return null;
                 files.Add(new(saved.File.Path, saved.File.Name, saved.File.Bytes, saved.Type, r.Question));
+                uploads.Add((r.UploadId, saved));
             }
             foreach (var r in references) _taking.Add(r.UploadId);
         }
-        return new(files, given => Taken(references, given));
+        // Before the answer is given, not after: from then on the file is the agent's, whatever becomes of this daemon.
+        if (uploads.All(u => RenameRecord(u.Saved.Directory, RecordName, TakenName))) return new(files, given => Taken(uploads, given));
+        Taken(uploads, given: false);
+        return null;
+
+        bool IsFor(SavedUpload saved) =>
+            (saved.For is { } question && questions.Contains(question)) || (saved.ForPost is { } post && questions.Contains(post));
     }
 
     /// <summary>The answer was given, and its files are the agent's; or it was refused, and they are the draft's again.</summary>
-    private void Taken(IReadOnlyList<AnswerFiles.Reference> references, bool given)
+    private void Taken(IReadOnlyList<(string Id, SavedUpload Saved)> uploads, bool given)
     {
-        List<string> records = [];
+        foreach (var (_, saved) in uploads)
+        {
+            if (given) DeleteRecord(Path.Combine(saved.Directory, TakenName));
+            else RenameRecord(saved.Directory, TakenName, RecordName);
+        }
         lock (_uploadsLock)
         {
-            foreach (var r in references)
+            foreach (var (id, saved) in uploads)
             {
-                _taking.Remove(r.UploadId);
-                if (given && _saved.Remove(r.UploadId, out var saved)) records.Add(Path.Combine(saved.Directory, RecordName));
+                _taking.Remove(id);
+                if (given) _saved.Remove(id);
+                else _saved.TryAdd(id, saved);   // it may have been forgotten meanwhile
             }
         }
-        foreach (var record in records)
+    }
+
+    private static bool RenameRecord(string directory, string from, string to)
+    {
+        var path = Path.Combine(directory, from);
+        if (!File.Exists(path)) return true;
+        try { return SharedFile.Retry(() => { File.Move(path, Path.Combine(directory, to), overwrite: true); return true; }, renameOrDelete: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            try { File.Delete(record); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                ServerLog.Log($"attached file: the record of a file that was given stays ({ex.GetType().Name})");
-            }
+            ServerLog.Log($"attached file: its record could not be renamed ({ex.GetType().Name})");
+            return false;
+        }
+    }
+
+    private static void DeleteRecord(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ServerLog.Log($"attached file: its record stays ({ex.GetType().Name})");
         }
     }
 }

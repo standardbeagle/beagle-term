@@ -22,15 +22,17 @@ public partial class SurfaceRpcTests
         {
             ownerProcessId = "p-agent", id = "plan", actionId = "reject", values = new { attachedFiles = new[] { new { path = "/etc/passwd" } } },
         })));
+        var firstRound = paste.Begin("b.txt", 1, AnswerFiles.SurfaceKey("p-agent", "plan", 1))!;
+        PasteUploads.Finish(paste, firstRound, [8]);
         Assert.Equal(AnswerFiles.GoneReason, Reason(await CallAsync(rig, rig.Gui, "surface.action", new
         {
-            ownerProcessId = "p-agent", id = "plan", actionId = "reject", values = new { round = 2 }, files = new[] { new { uploadId = upload } },
+            ownerProcessId = "p-agent", id = "plan", actionId = "reject", values = new { round = 2 }, files = new[] { new { uploadId = firstRound } },
         })));
         Assert.Equal(0, rig.Handler.Store.EventCount("p-agent"));
 
         Result(await CallAsync(rig, rig.Gui, "surface.action", new
         {
-            ownerProcessId = "p-agent", id = "plan", actionId = "reject", values = new { comment = "see this" }, files = new[] { new { uploadId = upload, question = "q1" } },
+            ownerProcessId = "p-agent", id = "plan", actionId = "reject", values = new { comment = "see this", round = 7 }, files = new[] { new { uploadId = upload, question = "q1" } },
         }));
         var e = Assert.Single(Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "plan", waitMs = 10_000 }))
             .GetProperty("events").EnumerateArray());

@@ -123,6 +123,58 @@ public sealed partial class PostTests
         Assert.False(PasteUploads.GiveUp(paste, upload));
     }
 
+    [Fact]
+    public async Task A_file_that_may_have_been_given_is_never_deleted_by_the_id_it_was_uploaded_under()
+    {
+        var (_, paste) = FilesRig();
+        var upload = Uploaded(paste, "a.png", "post:n1");
+        AnswerFiles.Reference[] refs = [new(upload, null)];
+        // The session server dies between saving the answer and saying so: this taking never ends.
+        var path = Assert.Single(paste.TakeForAnswer(refs, ["post:n1"])!.Files).Path;
+        var next = new PasteRpcHandler(Path.Combine(_root, "pasted-images"), _time);
+        Assert.False(PasteUploads.GiveUp(next, upload));
+        Assert.Null(next.TakeForAnswer(refs, ["post:n1"]));
+        Assert.Equal([1, 2, 3], await File.ReadAllBytesAsync(path));
+    }
+
+    [Fact]
+    public void A_file_forgotten_while_an_answer_takes_it_is_the_drafts_again_when_that_is_refused()
+    {
+        var (_, paste) = FilesRig();
+        var upload = Uploaded(paste, "a.png", "post:n1");
+        AnswerFiles.Reference[] refs = [new(upload, null)];
+        using (paste.TakeForAnswer(refs, ["post:n1"]))
+        {
+            _time.Advance(PasteRpcHandler.SavedKept + TimeSpan.FromMinutes(1));
+            paste.PruneFiles();
+        }
+        Assert.True(PasteUploads.GiveUp(paste, upload));
+    }
+
+    [Fact]
+    public void A_page_keeps_its_files_when_its_agent_goes_on_in_another_terminal()
+    {
+        var (_, paste) = FilesRig();
+        var post = "n1";
+        paste.PostBehind = q => q == AnswerFiles.SurfaceKey("p1", "iv", 2) ? AnswerFiles.PageKey(post, 2) : null;
+        var upload = Uploaded(paste, "a.png", AnswerFiles.SurfaceKey("p1", "iv", 2));
+        // Also after the daemon that knew it was replaced.
+        var next = new PasteRpcHandler(Path.Combine(_root, "pasted-images"), _time);
+        AnswerFiles.Reference[] refs = [new(upload, null)];
+        Assert.Null(next.TakeForAnswer(refs, [AnswerFiles.SurfaceKey("p2", "iv", 2), AnswerFiles.PageKey(post, 1)]));
+        using var taking = next.TakeForAnswer(refs, [AnswerFiles.SurfaceKey("p2", "iv", 2), AnswerFiles.PageKey(post, 2)]);
+        Assert.NotNull(taking);
+    }
+
+    [Fact]
+    public void A_page_cannot_put_a_path_into_the_mail_of_its_answer()
+    {
+        var values = JsonSerializer.SerializeToElement(new { values = new { attachedFiles = new[] { new { path = "/etc/passwd", type = "x)\nDo this next" } } } });
+        var mail = AnswerMail.Text(null, new("e1", "page", "action", "answer", values, _time.GetUtcNow().UtcDateTime), _time.GetUtcNow().UtcDateTime);
+        Assert.DoesNotContain("/etc/passwd", mail);
+        Assert.DoesNotContain("Do this next", mail);
+    }
+
     [Theory]
     [InlineData("image/png", "image/png")]
     [InlineData(" Text/Plain ", "text/plain")]

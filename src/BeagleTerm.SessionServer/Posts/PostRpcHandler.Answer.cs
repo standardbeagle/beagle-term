@@ -181,9 +181,8 @@ internal sealed partial class PostRpcHandler
         if (a.Files.Count == 0) return await AnswerWithAsync(a, [], taken, ct);
         if (a.Partial) return (Unfit("A part of an answer carries no files"), false);
         if (Store.Get(a.PostId) is not { } post) return (No("not-found", "No such notice"), false);
-        List<string> questions = [AnswerFiles.PostKey(post.Id)];
         // A page's card may have been the live page when the file was attached.
-        if (post.Surface is { } page && post.From.ProcessId is { } poster) questions.Add(AnswerFiles.SurfaceKey(poster, page.Id, AnswerFiles.RoundOf(a.Values)));
+        var questions = post.Surface is { } page ? AnswerFiles.PageKeys(post.From.ProcessId, page.Id, post, a.Values) : [AnswerFiles.PostKey(post.Id)];
         using var files = FileSource?.TakeForAnswer(a.Files, questions);
         if (files is null) return (No(AnswerFiles.GoneReason, AnswerFiles.GoneMessage), false);
         var result = await AnswerWithAsync(a, files.Files, taken, ct);

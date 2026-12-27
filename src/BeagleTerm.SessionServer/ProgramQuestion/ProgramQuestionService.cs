@@ -570,6 +570,8 @@ internal sealed class ProgramQuestionService : IDisposable
                 var lines = AnswerFiles.Lines([.. on.Select(f => f with { Question = null })]);
                 given[on.Key] = before with { Text = string.IsNullOrWhiteSpace(before.Text) ? lines : $"{before.Text.TrimEnd()}\n\n{lines}" };
             }
+            if (files.Count > 0 && given.Values.Any(g => g.Text?.Length > QuestionRound.MaxAnswerTextChars))
+                return (null, $"Your words and the paths of the files are at most {QuestionRound.MaxAnswerTextChars} characters together. Shorten the words or take a file off", null);
             var clean = QuestionRound.CheckAnswer(round.Questions ?? [], given, out var error);
             if (clean is null) return (null, error, null);
             var wire = clean.ToDictionary(kv => kv.Key, kv => new Dictionary<string, object?> { ["choices"] = kv.Value.Choices, ["text"] = kv.Value.Text });

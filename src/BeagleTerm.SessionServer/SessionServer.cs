@@ -1110,6 +1110,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         // Files the user attached to an answer: here, because the constructors make the capabilities after the answers are wired.
         _noticeHandler.FileSource = _surfaceHandler.FileSource = _capabilities.Paste;
+        _capabilities.Paste.PostBehind = question => Posts.AnswerFiles.PageKeyOf(question, _noticeHandler.Store.OpenIn);
         SayWhenChatsWaitForSecrets();
         _eventLog = _isolatedStateRoot is null
             ? Events.EventLog.Open(BeagleTermPaths.DataDirectory)

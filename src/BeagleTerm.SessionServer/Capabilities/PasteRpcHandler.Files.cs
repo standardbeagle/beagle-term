@@ -79,6 +79,8 @@ internal sealed partial class PasteRpcHandler
         public required long Size { get; init; }
         /// <summary>The question it is attached to, and the sender's type (PasteRpcHandler.Answers.cs); null for any other file.</summary>
         public string? For { get; init; }
+        /// <summary>The post that question was shown as when the upload began, which outlives its terminal.</summary>
+        public string? ForPost { get; init; }
         public string? Type { get; init; }
         public long Received { get; set; }
         public DateTimeOffset Touched { get; set; }
@@ -88,7 +90,7 @@ internal sealed partial class PasteRpcHandler
     /// <summary>Finished uploads by id: the reply to an end can be lost, and asking again must not make a second file.</summary>
     private readonly Dictionary<string, SavedUpload> _saved = new(StringComparer.Ordinal);
 
-    private sealed record SavedUpload(SavedFileResponse File, string Directory, DateTimeOffset At, string? For = null, string? Type = null);
+    private sealed record SavedUpload(SavedFileResponse File, string Directory, DateTimeOffset At, string? For = null, string? Type = null, string? ForPost = null);
 
     private async Task HandleFileBegin(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
@@ -287,7 +289,7 @@ internal sealed partial class PasteRpcHandler
             if (kept)
             {
                 if (_saved.Count >= MaxSaved) _saved.Remove(_saved.MinBy(s => s.Value.At).Key);
-                _saved[upload.Id] = new(file, upload.Directory, _time.GetUtcNow(), upload.For, upload.Type);
+                _saved[upload.Id] = new(file, upload.Directory, _time.GetUtcNow(), upload.For, upload.Type, upload.ForPost);
             }
         }
         if (!kept)
@@ -310,18 +312,27 @@ internal sealed partial class PasteRpcHandler
     private bool GiveUp(string? id)
     {
         string? directory = null;
+        SavedUpload? finished = null;
         Recall(id);
         lock (_uploadsLock)
         {
             if (id is not null && _uploads.Remove(id, out var open)) directory = open.Directory;
-            else if (id is not null && !_taking.Contains(id) && _saved.TryGetValue(id, out var saved)) directory = saved.Directory;
+            else if (id is not null && !_taking.Contains(id) && _saved.Remove(id, out finished))
+            {
+                // Out of the list and without its record in one step: no answer takes a file that is being deleted.
+                directory = finished.Directory;
+                DeleteRecord(Path.Combine(directory, RecordName));
+            }
         }
         if (directory is not null)
         {
             TryDelete(directory);
             // A finished file that another program holds open stays known, so that it can be given up again.
-            if (Directory.Exists(directory)) directory = null;
-            else lock (_uploadsLock) _saved.Remove(id!);
+            if (Directory.Exists(directory))
+            {
+                directory = null;
+                if (finished is not null) lock (_uploadsLock) _saved.TryAdd(id!, finished);
+            }
         }
         return directory is not null;
     }
@@ -338,7 +349,7 @@ internal sealed partial class PasteRpcHandler
         Directory.CreateDirectory(dir);
         var part = Path.Combine(dir, PartName);
         using (new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
-        var upload = new PendingUpload { Id = id, Directory = dir, PartPath = part, Name = name, Size = size, For = question, Type = type, Touched = _time.GetUtcNow() };
+        var upload = new PendingUpload { Id = id, Directory = dir, PartPath = part, Name = name, Size = size, For = question, ForPost = question is null ? null : PostBehind?.Invoke(question), Type = type, Touched = _time.GetUtcNow() };
         lock (_uploadsLock)
         {
             if (_uploads.Count >= MaxPendingUploads)
