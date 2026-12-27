@@ -344,7 +344,6 @@
   let unseenStartTimeoutId: ReturnType<typeof setTimeout> | null = null;
   /** Fallback kick for the first layout pass when rAF is suspended (hidden document). */
   let layoutKickTimeoutId: ReturnType<typeof setTimeout> | null = null;
-  let resizeObserverDelayId: ReturnType<typeof setTimeout> | null = null;
   let effectRefitTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let shrinkTimeoutId: ReturnType<typeof setTimeout> | null = null;
   /** The wait for output to go quiet before an exit is reported (publishExitWhenQuiet). */
@@ -352,7 +351,6 @@
   /** When output last arrived, for that wait. */
   let lastOutputAt = 0;
   let destroyed = false;
-  let ignoreResizeUntil = 0;
   let pendingWrites = 0;
   let maxCursorY = 0;
   /**
@@ -547,7 +545,8 @@
   /** Fit with the cell size measured afresh, and tell the program if its size changed. */
   function refitAndTell() {
     const result = refitMeasured();
-    if (!result || (result.cols === lastCols && result.rows === lastRows)) return;
+    // With no program to tell yet, the size is not noted as told: the first report of the box, once there is one, tells it.
+    if (!processId || !result || (result.cols === lastCols && result.rows === lastRows)) return;
     lastCols = result.cols;
     lastRows = result.rows;
     tellSize();
@@ -1012,7 +1011,6 @@
 
   function handleResize() {
     if (!pty || !processId) return;
-    if (Date.now() < ignoreResizeUntil) return;
     const rect = containerRef?.getBoundingClientRect();
     if (!rect || rect.width < 100 || rect.height < 30) return;
     // Compute target dims WITHOUT resizing xterm yet. Resizing xterm immediately
@@ -1070,6 +1068,7 @@
 
   onMount(() => {
     let unsubProcessSpawned: (() => void) | null = null;
+    let unsubProcessAttached: (() => void) | null = null;
     let unsubProcessExited: (() => void) | null = null;
     let unsubProcessError: (() => void) | null = null;
     let unsubSpawnFailed: (() => void) | null = null;
@@ -1121,7 +1120,6 @@
       stopBoxWait = null;
       if (unseenStartTimeoutId !== null) clearTimeout(unseenStartTimeoutId);
       if (layoutKickTimeoutId !== null) clearTimeout(layoutKickTimeoutId);
-      if (resizeObserverDelayId !== null) clearTimeout(resizeObserverDelayId);
       if (effectRefitTimeoutId !== null) clearTimeout(effectRefitTimeoutId);
       if (shrinkTimeoutId !== null) clearTimeout(shrinkTimeoutId);
       if (exitPublishTimeoutId !== null) clearTimeout(exitPublishTimeoutId);
@@ -1149,6 +1147,7 @@
       stopTypeaheadWatch?.();
       stopTypeaheadWatch = null;
       unsubProcessSpawned?.();
+      unsubProcessAttached?.();
       unsubProcessExited?.();
       unsubProcessError?.();
       unsubSpawnFailed?.();
@@ -1292,9 +1291,7 @@
       heldInput = () => (processId ? '' : pendingInput);
 
       function handleSessionReady() {
-        const newIgnoreUntil = Date.now() + 1500;
-        if (newIgnoreUntil > ignoreResizeUntil) ignoreResizeUntil = newIgnoreUntil;
-        setupResizeObserver();
+        followBox();
         if (processId && !exited) {
           const id = processId;
           listenForTyping();
@@ -1552,8 +1549,6 @@
         lastCols = result.cols;
         lastRows = result.rows;
         if (cellsEstimated) refitOnceMeasured();
-        // A program that runs already (started unseen) follows every size from here on.
-        if (!ourSessionCreated) ignoreResizeUntil = Date.now() + 2000;
         beginLiveFit(height);
 
         if (ourSessionCreated || spawnCorrelationId) {
@@ -1664,16 +1659,19 @@
       requestAnimationFrame(startLayout);
       layoutKickTimeoutId = setTimeout(startLayout, 100);
 
-      function setupResizeObserver() {
-        const delay = Math.max(0, ignoreResizeUntil - Date.now() + 100);
-        resizeObserverDelayId = setTimeout(() => {
-          if (!destroyed && !resizeObserver && containerRef && processId) {
-            resizeObserver = new ResizeObserver(() => handleResize());
-            resizeObserver.observe(containerRef);
-          }
-          resizeObserverDelayId = null;
-        }, delay);
+      /** From the moment the program is known: the first report is the box as it is, so nothing before it is missed. */
+      function followBox() {
+        if (destroyed || resizeObserver || !containerRef || !processId) return;
+        resizeObserver = new ResizeObserver(() => handleResize());
+        resizeObserver.observe(containerRef);
       }
+
+      // An attach sets the size it was sent with. The backend may still have been reaching the host when a later size was
+      // sent, and that one is then dropped, or handled first and undone. The answer says which size the program has.
+      unsubProcessAttached = on<{ processId?: string; cols?: number; rows?: number }>('process:attached', (payload) => {
+        if (!processId || payload.processId !== processId || !payload.cols || !payload.rows) return;
+        if (payload.cols !== lastCols || payload.rows !== lastRows) tellSize();
+      });
 
       unsubProcessSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string; command?: string; args?: string[]; cwd?: string;
         existing?: boolean; ended?: { exitCode?: number | null; lostWith?: string | null } }>('process:spawned', (payload) => {
