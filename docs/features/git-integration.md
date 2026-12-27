@@ -173,7 +173,8 @@ after every change, still without touching the repository.
 | `Shift+F` | **Fold into…** | Then choose any other commit: click it, or go to it and press `Enter`. That one keeps its place and message |
 | `R` | **Edit message** | Write a new message. `Ctrl+Enter` saves it, `Escape` leaves it as it was |
 | `U` | **Put into this commit** | Go to the list of changed files, to [put one into this commit](#put-a-changed-file-into-an-older-commit) |
-| `X` | **Split…** | [Make two commits of one](#split-a-commit), or take a part of it to another commit |
+| `X` | **Split…** | [Make two commits of one](#split-a-commit) |
+| `M` | **Move to another commit…** | Tick changes of the commit, press `M` again, and choose the commit [they go into](#split-a-commit) |
 | `D` | **Drop** | Leave the commit out. It stays on the left, crossed out, with **Put back** |
 | `Shift+J` / `Shift+K` | `Shift`+click | Select several commits next to each other on the right. The keys and buttons above, and dragging, then act on all of them |
 | `A` / `Shift+A` | **Put in the draft** / **Put all folds in the draft** | Go to the first suggested clean-up, or take every suggested fold |
@@ -224,9 +225,11 @@ open, BeagleTerm first looks whether the oldest commits of your branch are all i
 If so, it uses the files your branch already had at that point instead of asking, and the commit says "no question:
 files as in your history now". Where git has no conflict, the result is the one `git rebase` gives, even if that
 changes files; the bar then says so. For example, when you swap two
-commits that change the same line, only the first of them has a conflict and the final files stay the same. When you
-fold those two commits into one, there is no conflict at all. This does not apply on another base, or above a commit
-that you dropped.
+commits that change the same line, only the first of them has a conflict and the final files stay the same. This does not
+apply on another base, or above a commit that you dropped.
+
+Commits that are folded together are played in the order they have on your branch, whichever of them you fold into which. So one
+of them never undoes a later one's change to the same line, and folding two neighbours is never a conflict between them.
 
 The session server of the repository's host keeps this draft (`history-drafts.db`), one for each branch in each
 worktree, so it is still there after a restart. New commits on the branch are added to it, and commits that left

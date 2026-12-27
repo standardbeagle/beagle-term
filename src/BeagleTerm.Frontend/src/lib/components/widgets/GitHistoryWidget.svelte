@@ -149,7 +149,7 @@
 
   async function look(id: string): Promise<void> {
     ownBase = preview?.onto ?? null;
-    selected = anchor = folding = null;
+    selected = anchor = folding = moving = null;
     await load(wanted, id);
     root?.querySelector<HTMLElement>('.proposal button:not(.commit)')?.focus();
   }
@@ -394,6 +394,8 @@
   /** What was chosen there, while the commit it goes into is being chosen. */
   let moving = $state.raw<{ files: ChangedFile[]; changes: ReadonlySet<string> } | null>(null);
   const movingNow = $derived(canEdit && splittingNow ? moving : null);
+  // Not to come back with a Redo, when a click on a commit is only meant to look at it.
+  $effect(() => { if (!splittingNow) moving = null; });
 
   async function startSplit(hash: string): Promise<void> {
     if (!canEdit || writingNow || !canSplit(hash)) return;
@@ -425,7 +427,8 @@
     const made = movingNow && moveInto(plan, splittingNow!, movingNow.files, movingNow.changes, target);
     // The commit they are in, or one that is dropped: still choosing.
     if (!made) return;
-    const name = `Moved ${count(movingNow!.changes.size, 'change')} from ${quoted(splittingNow!)} into ${quoted(target)}`;
+    const [from, into] = [quoted(splittingNow!), quoted(plan.steps[stepOf(plan, target)][0])];
+    const name = `Moved ${count(movingNow!.changes.size, 'change')} from ${from} into ${from === into ? 'another part of it' : into}`;
     splitting = moving = null;
     make({ name, plan: made.plan }, made.into);
   }
@@ -465,6 +468,8 @@
   }
 
   function goesInto(target: string): void {
+    // It is not in the result, and a commit with only its title would be. Still choosing.
+    if (preview?.rows.find((r) => r.hash === target)?.outcome === 'already-there') return;
     if (movingNow) { moveTo(target); return; }
     const made = picking && foldAllInto(plan, picking, target, texts);
     // One of them, or one that is dropped: still choosing.
@@ -677,7 +682,7 @@
     type="button"
     class="commit {row.outcome}"
     class:selected={isSelected}
-    class:dragged={drag?.hashes.includes(row.hash) || picking?.includes(row.hash) || (movingNow && row.hash === splittingNow)}
+    class:dragged={drag?.hashes.includes(row.hash) || picking?.includes(row.hash) || (movingNow && row.sources.some((s) => s.hash === splittingNow))}
     data-side="after"
     data-hash={row.hash}
     aria-pressed={isSelected}

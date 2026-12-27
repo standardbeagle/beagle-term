@@ -320,6 +320,14 @@ describe('splitting a commit in GitHistoryWidget', () => {
     press('m');
     await tick();
     expect(panel()!.closest('[hidden]')).toBeNull();
+    message.value = 'Mine';
+    message.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    expect([move().disabled, button('Split').disabled]).toEqual([true, false]);
+    expect(panel()!.textContent).toContain('clear it to move them');
+    message.value = '';
+    message.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
     const asked = () => host!.textContent!.includes('Move 1 change from “Sort list” into which commit?');
     box('src/a.ts, line 9').focus();
     press('m');
