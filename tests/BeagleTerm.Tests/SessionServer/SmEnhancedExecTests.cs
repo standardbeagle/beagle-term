@@ -185,7 +185,7 @@ public sealed class SmEnhancedExecTests : IAsyncLifetime
     [InlineData("feature", "main", false)]
     public async Task ARebaseTypedWhileACheckoutRuns_IsAboutTheBranchAfterIt(string before, string after, bool opens)
     {
-        Skip.IfNot(OperatingSystem.IsLinux(), "Apply works on Linux only");
+        Skip.IfNot(BeagleTerm.PowerShell.Git.GitHistoryApplyService.WorksOnThisHost, "Apply is not switched on here yet");
         await GitAsync("config", "user.name", "Test");
         await GitAsync("config", "user.email", "test@example.com");
         await GitAsync("checkout", "-q", "-b", "main");

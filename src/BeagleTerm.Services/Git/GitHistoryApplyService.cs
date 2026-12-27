@@ -23,6 +23,12 @@ public static class HistoryApplyRefusal
     public const string SubmoduleGoes = "submodule-goes";
     /// <summary>git would bring back a file the user deleted and did not commit. <see cref="HistoryApplied.Message"/> names them.</summary>
     public const string BringsBack = "brings-back";
+    /// <summary>Windows cannot have a path of the new version, and git would end in the middle of the files.</summary>
+    public const string PathTooLong = "path-too-long";
+    /// <summary>A file that changes has a name that differs only in case from another, and this disk keeps one of the two.</summary>
+    public const string CaseClash = "case-clash";
+    /// <summary><c>git checkout Feature</c> works on such a disk where the branch is <c>feature</c>: to git those are two.</summary>
+    public const string BranchCase = "branch-case";
     /// <summary>HEAD is on no branch, so there is none to move.</summary>
     public const string NoBranch = "no-branch";
     public const string OtherWorktree = "other-worktree";
@@ -60,6 +66,8 @@ public sealed record HistoryApplied
     public IReadOnlyList<HistoryStackMoved> Stack { get; init; } = [];
     /// <summary>Branches that were to move along and did not, although this one moved.</summary>
     public IReadOnlyList<string> NotMoved { get; init; } = [];
+    /// <summary>git could not say afterwards whether it has written every file.</summary>
+    public bool NotChecked { get; init; }
     /// <summary>What git said.</summary>
     public string? Message { get; init; }
     /// <summary>The last of the commits somebody made in the instant before git moved the branch. They are on no branch now.</summary>
@@ -144,7 +152,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
 
     /// <summary>Off where its tests have not passed yet.</summary>
     internal bool WorksHere { get; init; } = WorksOnThisHost;
-    public static bool WorksOnThisHost => OperatingSystem.IsLinux();
+    public static bool WorksOnThisHost => OperatingSystem.IsLinux() || OperatingSystem.IsWindows();
 
     /// <summary>Test seam: called after each step with the name the model gives it and the new tip.</summary>
     internal Func<string, string, Task>? After { get; init; }
@@ -318,6 +326,10 @@ public sealed class GitHistoryApplyService : GitServiceBase
             return Refused(reason) with { Branch = name };
         }
 
+        var ignoresCase = (await RunGitAsync(["config", "--type=bool", "core.ignorecase"], cwd, ct).ConfigureAwait(false)).Stdout.Trim() == "true";
+        if (ignoresCase && (await _preview.OtherBranches(cwd, name, ct).ConfigureAwait(false)).Find(b => SameOnDisk(b.Name, name)) is { } twin)
+            return Refused(HistoryApplyRefusal.BranchCase) with { Branch = name, Message = twin.Name };
+
         if (!await Refs(cwd, ct, $"create {applying} {to}").ConfigureAwait(false)
             || !await AllThere(cwd, to, [from, known ?? from], ct).ConfigureAwait(false))
             return await Undo(HistoryPreviewRefusal.Failed).ConfigureAwait(false);
@@ -343,6 +355,21 @@ public sealed class GitHistoryApplyService : GitServiceBase
             string[] back = [.. mine.Where(m => m[1] == 'D').Select(m => m[3..]).Where(p => differ.Any(d => d.Path == p && d.New != Nothing))];
             if (back.Length > 0)
                 return await Undo(HistoryApplyRefusal.BringsBack).ConfigureAwait(false) with { Message = string.Join('\n', back.Take(MaxNamed)) };
+            if (OperatingSystem.IsWindows() && await TooLong(cwd, differ, ct).ConfigureAwait(false) is { Length: > 0 } tooLong)
+                return await Undo(HistoryApplyRefusal.PathTooLong).ConfigureAwait(false) with { Message = string.Join('\n', tooLong.Take(MaxNamed)) };
+            if (ignoresCase)
+            {
+                Task<string[]?> In(string commit) => Names(cwd, ct, "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit);
+                if (await In(from).ConfigureAwait(false) is not { } old || await In(to).ConfigureAwait(false) is not { } @new
+                    || await Names(cwd, ct, "ls-files", "-z").ConfigureAwait(false) is not { } index)
+                    return await Undo(HistoryPreviewRefusal.Failed).ConfigureAwait(false);
+                // git writes over a new file of the user that is staged under such a name: it is in no commit.
+                string[] added = [.. index.Distinct().Except(old)];
+                if (CaseClashes([.. old, .. added], differ.Where(d => d.Old != Nothing).Select(d => d.Path))
+                    .Union(CaseClashes([.. @new.Union(added)], differ.Where(d => d.New != Nothing).Select(d => d.Path)))
+                    .Take(MaxNamed).ToList() is { Count: > 0 } clash)
+                    return await Undo(HistoryApplyRefusal.CaseClash).ConfigureAwait(false) with { Message = string.Join('\n', clash) };
+            }
             var (before, staged) = (OnDisk(cwd, differ), await Staged(cwd, from, ct).ConfigureAwait(false));
             if (staged is null) return await Undo(HistoryPreviewRefusal.Failed).ConfigureAwait(false);
             if (await NotFree().ConfigureAwait(false) is { Count: > 0 } taken)
@@ -362,8 +389,10 @@ public sealed class GitHistoryApplyService : GitServiceBase
                     : Refused(HistoryApplyRefusal.StoppedHalfway) with { Branch = name, RestorePoint = restore, Message = Said(git) };
             }
             // git moves the branch and reports success even when it could not write a file.
-            string[] wrong = [.. (await Uncommitted(cwd, differ, ct).ConfigureAwait(false) ?? []).Select(w => w[3..])
-                .Union(differ.Where(d => d.New == Nothing && FileAt(cwd, d.Path) is not null).Select(d => d.Path))];
+            var unwritten = await Uncommitted(cwd, differ, ct).ConfigureAwait(false);
+            done = done with { NotChecked = unwritten is null };
+            string[] wrong = [.. (unwritten ?? []).Select(w => w[3..])
+                .Union(differ.Where(d => d.New == Nothing && IsLeft(cwd, d, differ.Where(o => o.New != Nothing))).Select(d => d.Path))];
             if (wrong.Length > 0) done = done with { NotWritten = [.. wrong.Take(MaxNamed)], Message = Said(git) };
             done = done with { LeftOut = await LeftOut(cwd, branch, from, to, ct).ConfigureAwait(false) };
             // Each on its own, so that one that cannot move holds up no other.
@@ -433,6 +462,56 @@ public sealed class GitHistoryApplyService : GitServiceBase
     /// <summary>What tells whether git has written any of these paths, one entry for each: null where there is no file.</summary>
     private static List<string?> OnDisk(string top, List<Difference> differ) => [.. differ.Select(d => FileAt(top, d.Path))];
 
+    /// <summary>
+    /// The paths that git for Windows does not write without <c>core.longpaths</c>. It takes 259 characters for a file, and
+    /// Windows takes 247 for a new folder.
+    /// </summary>
+    private async Task<string[]> TooLong(string top, List<Difference> differ, CancellationToken ct)
+    {
+        string[] found = [.. differ.Where(d => d.New != Nothing).Select(d => d.Path).Where(p => Path.GetFullPath(Path.Combine(top, p)) is var full
+            && (full.Length > 259 || Path.GetDirectoryName(full) is { Length: > 247 } folder && !Directory.Exists(folder)))];
+        return found.Length == 0 || (await RunGitAsync(["config", "--type=bool", "core.longpaths"], top, ct).ConfigureAwait(false)).Stdout.Trim() == "true" ? [] : found;
+    }
+
+    /// <summary>
+    /// Whether there is a file that this version does not have. Not when it is one of <paramref name="others"/>, which it
+    /// does have: <c>Readme</c> finds <c>README</c> on most disks of Windows and macOS, and on theirs under WSL.
+    /// </summary>
+    private static bool IsLeft(string top, Difference file, IEnumerable<Difference> others) =>
+        FileAt(top, file.Path) is { } there
+        && !others.Any(o => SameOnDisk(o.Path, file.Path) && FileAt(top, o.Path) == there);
+
+    /// <summary>One name to a disk that ignores case, as those of Windows and macOS do.</summary>
+    private static bool SameOnDisk(string one, string other) => string.Equals(one.Normalize(), other.Normalize(), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The names git lists, or null when it cannot list them all.</summary>
+    private async Task<string[]?> Names(string top, CancellationToken ct, params string[] args)
+    {
+        var list = await RunGitAsync(args, top, ct).ConfigureAwait(false);
+        return list.ExitCode != 0 || list.StdoutTruncated ? null : list.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+    }
+
+    /// <summary>
+    /// Those of <paramref name="paths"/> that such a disk takes for another file or folder of <paramref name="all"/>. git
+    /// would write the one over the other, or delete both, and call it done.
+    /// </summary>
+    private static List<string> CaseClashes(string[] all, IEnumerable<string> paths)
+    {
+        var files = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        static IEnumerable<string> Above(string path)
+        {
+            for (var slash = path.LastIndexOf('/'); slash > 0; slash = path.LastIndexOf('/', slash - 1)) yield return path[..slash];
+        }
+        foreach (var path in all.Select(p => p.Normalize()))
+        {
+            files[path] = files.GetValueOrDefault(path) + 1;
+            foreach (var folder in Above(path))
+                if (!folders.Add(folder)) break;
+        }
+        return [.. paths.Where(p => p.Normalize() is var path && (files.GetValueOrDefault(path) > 1 || folders.Contains(path) || Above(path).Any(files.ContainsKey)))];
+    }
+
     private static string? FileAt(string top, string path)
     {
         // Through a folder that is a link it is another file.
@@ -482,7 +561,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
                 if (await Differ(cwd, now, to, ct).ConfigureAwait(false) is not { Count: > 0 } differ
                     || await Uncommitted(cwd, differ, ct).ConfigureAwait(false) is not { } changed) continue;
                 // A file that only the new version has is no tracked one here, and can be ignored.
-                string[] files = [.. changed.Select(c => c[3..]).Union(differ.Where(d => d.Old == Nothing && FileAt(cwd, d.Path) is not null).Select(d => d.Path))];
+                string[] files = [.. changed.Select(c => c[3..]).Union(differ.Where(d => d.Old == Nothing && IsLeft(cwd, d, differ.Where(o => o.Old != Nothing))).Select(d => d.Path))];
                 if (files.Length > 0)
                     return new HistoryUnfinished(name, restore, files.Length, [.. files.Take(MaxNamed)], StashPrefix + id, stashes.GetValueOrDefault(id));
             }
@@ -690,7 +769,9 @@ public sealed class GitHistoryApplyService : GitServiceBase
         var file = Path.Combine(folder, "BEAGLE_COMMIT_MSG");
         await File.WriteAllTextAsync(file, message, ct).ConfigureAwait(false);
         if (!await Hook(cwd, ct, "commit-msg", file).ConfigureAwait(false)) return null;
-        return await File.ReadAllTextAsync(file, ct).ConfigureAwait(false);
+        var allowed = await File.ReadAllTextAsync(file, ct).ConfigureAwait(false);
+        // A hook that writes text the way of Windows. git commit takes these line ends out, commit-tree does not.
+        return message.Contains('\r') ? allowed : allowed.Replace("\r\n", "\n");
     }
 
     /// <summary>

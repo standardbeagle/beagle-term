@@ -645,7 +645,7 @@ describe('Apply in GitHistoryWidget', () => {
     expect(text()).not.toContain('git restore --overlay');
     h.unfinished = { ...h.unfinished, fileCount: 0, files: [], stash: 'd'.repeat(40) };
     applyButton().click();
-    await waitFor(() => text().includes("git restore --overlay --source='dddddddddd^3' -- FILE"), 'the way back');
+    await waitFor(() => text().includes('git restore --overlay --source="dddddddddd^3" -- FILE'), 'the way back');
     expect(text()).not.toContain('git stash push');
     h.unfinished = null;
     applyButton().click();

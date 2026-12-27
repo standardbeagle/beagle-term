@@ -134,10 +134,10 @@ public class HostKeyGateTests : IDisposable
     [Fact]
     public async Task ReachSaysNothingIsListening()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
+        // Held but not listened on: a port that is given back can be another test's a moment later.
+        using var held = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        held.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        var port = ((IPEndPoint)held.LocalEndPoint!).Port;
         var r = await ConnectionDoctor.CheckReachAsync("127.0.0.1", port, TimeSpan.FromSeconds(5), CancellationToken.None);
         Assert.Equal(DiagnosticStatus.Error, r.Status);
         Assert.Contains($"port {port}", r.Message);

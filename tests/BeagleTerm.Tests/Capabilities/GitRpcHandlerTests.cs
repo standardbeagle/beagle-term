@@ -1384,7 +1384,7 @@ public sealed class GitRpcHandlerTests
     public async Task HistoryApply_DoesTheDraftOnScreen_ForgetsIt_AndGoesBack()
     {
         InstalledGit.SkipUnlessItPreviews();
-        Skip.IfNot(OperatingSystem.IsLinux(), "Apply is on for Linux only");
+        Skip.IfNot(GitHistoryApplyService.WorksOnThisHost, "Apply is not switched on here yet");
         using var rootTmp = TestTempDir.Create("git-history-apply");
         var root = rootTmp.Path;
         try
@@ -1474,7 +1474,7 @@ public sealed class GitRpcHandlerTests
     public async Task ARememberedAnswer_IsUsedFromApplyOn_UntilItIsForgotten()
     {
         InstalledGit.SkipUnlessItPreviews();
-        Skip.IfNot(OperatingSystem.IsLinux(), "Apply is on for Linux only");
+        Skip.IfNot(GitHistoryApplyService.WorksOnThisHost, "Apply is not switched on here yet");
         using var rootTmp = TestTempDir.Create("git-history-remember");
         var root = rootTmp.Path;
         try
@@ -1624,6 +1624,7 @@ public sealed class GitRpcHandlerTests
         {
             Root = root;
             InitGit(root);
+            RunGit(root, "config core.autocrlf false");
             Commit("base", ("a.txt", "a\n"));
             RunGit(root, "branch trunk");
             Commit("one", ("new", "ours\n"), ("f", "1\n"));
@@ -2041,7 +2042,7 @@ public sealed class GitRpcHandlerTests
     private static void SkipWithoutApply()
     {
         InstalledGit.SkipUnlessItPreviews();
-        Skip.IfNot(OperatingSystem.IsLinux(), "Apply is not switched on here yet");
+        Skip.IfNot(GitHistoryApplyService.WorksOnThisHost, "Apply is not switched on here yet");
     }
 
     [SkippableFact]

@@ -252,7 +252,12 @@ puts back a file of yours itself.
 - git would bring back a file you deleted without committing that, so Apply stops there too. It also stops when a submodule
   would go, because git can delete that folder with your work in it. A submodule's own folder is never changed: when the new version has another commit of it, Apply names
   it and leaves its folder on the earlier one. Before you update it, look there for commits and ignored files of your own.
-- If git moves the branch but cannot write a file, for example without permission, the file is named, with git's message.
+- If git moves the branch but cannot write a file, for example without permission, or on Windows because another program has
+  it open, the file is named, with git's message.
+- On Windows, Apply stops before anything changes when the result has a file name that Windows cannot have (`aux.txt`) or,
+  unless `core.longpaths` is on, a path that is too long.
+- On a disk that ignores upper and lower case, as on Windows, Apply also stops when a file that changes has a name like
+  another one (`Readme` and `README`), also one you only staged, because only one of the two can be there.
 - If git is killed halfway, for example by a power cut, your branch and your commits are safe, but the folder can hold
   files of both versions. The preview then names those files and the restore point, and shows the git commands that help.
   BeagleTerm does not repair the folder, because your own changes can be among those files.
@@ -308,7 +313,7 @@ offers to push, for as long as your draft has no edits.
 - What the view knows of the remote is from the last fetch.
 
 Apply is grey, with the reason beside it, when a conflict has no answer, or when you are not on a
-branch. It works on Linux hosts, WSL and SSH included. On Windows and macOS use `git rebase` for now.
+branch. It works on Linux (WSL and SSH hosts included) and Windows. On macOS use `git rebase` for now.
 
 ### For agents
 

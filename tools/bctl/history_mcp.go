@@ -107,9 +107,9 @@ func historyMCPTools() []mcpTool {
 			"conflict has no answer yet), nothing-to-apply. Changed since, so look and propose again: branch-moved, base-moved, " +
 			"stack-changed (the branches in message moved), draft-changed (another branch is checked out), result-changed (git's settings now give another result), " +
 			"proposal-gone (the user took it over or dismissed it, or a newer one replaced it). In the way, for you or the user to " +
-			"settle first: git-refused (often uncommitted changes), brings-back (a file the user deleted), submodule-goes, " +
+			"settle first: git-refused (often uncommitted changes), brings-back (a file the user deleted), submodule-goes, path-too-long (Windows without core.longpaths), case-clash (names in message differ only in case), branch-case (checked out as Feature, is feature), " +
 			"other-worktree (the branch is open there too), no-branch, no-identity (user.name or user.email), hook-refused, " +
-			"signing-failed, cannot-keep (an author or message git would change). not-on-this-host-yet: only Linux can apply.",
+			"signing-failed, cannot-keep (an author or message git would change). not-on-this-host-yet: Linux and Windows can apply.",
 		InputSchema: schema(map[string]map[string]any{
 			"path":     str("Absolute path of the repository, or a folder in it, on the host."),
 			"proposal": str("The id that history_propose returned."),
