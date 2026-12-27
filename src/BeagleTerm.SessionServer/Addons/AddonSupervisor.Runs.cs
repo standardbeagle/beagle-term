@@ -166,18 +166,23 @@ internal sealed partial class AddonSupervisor
         rt.State = s?.State switch
         {
             "waiting-to-restart" or "crash-looping" => AddonStates.Backoff,
+            // Between two copies: a moment, or a wait when the recycling counted as a crash.
+            "recycling" when s.RestartAt > _time.GetUtcNow() => AddonStates.Backoff,
             "stopping" => AddonStates.Stopping,
             _ => AddonStates.Running,
         };
         rt.RetryAt = rt.State == AddonStates.Backoff && s?.RestartAt is { } at && at > _time.GetUtcNow() ? at : null;
-        // One run holds every copy tman starts; it does not say when it started this one, which was soon after the last had ended.
-        rt.Restarted = rt.State == AddonStates.Running && s?.LastExitAt > run.StartedAt;
-        rt.StartedAt = rt.Restarted ? s!.LastExitAt : run.StartedAt;
+        // One run holds every copy tman starts. An older tman does not say when it started this one: soon after the last had ended.
+        var again = rt.State == AddonStates.Running && s?.LastExitAt > run.StartedAt;
+        rt.Restarted = again && !s!.WasRecycled;
+        rt.StartedAt = again ? run.CopyStartedAt ?? s!.LastExitAt : run.StartedAt;
         rt.RunCrashes = s?.Crashes;
+        rt.LastRun = s;
+        SayItsLeak(rt, run);
         ForgetNoWord(rt);
-        if (s is { LastExitAt: { } when } && when != rt.Record.LastErrorAt)
+        if (s is { WasRecycled: false, LastExitAt: { } when } && when != rt.Record.LastErrorAt)
         {
-            rt.Record.LastError = HowItEnded(s.LastExitCode);
+            SetError(rt, HowItEnded(s));
             rt.Record.LastErrorAt = when;
             if (AddonRules.LastLines(s.LastOutput) is { } lines) rt.Record.LastOutput = lines;
         }
@@ -188,7 +193,7 @@ internal sealed partial class AddonSupervisor
             rt.ProcessId = rt.Record.ProcessId = terminal;
         }
         // The same terminal, another copy of the program: tman started it again.
-        if (s?.LastExitAt is { } ended && rt.ProcessId is { } shown) _host.ForgetWords(shown, ended);
+        if (s?.LastExitAt is { } ended && rt.ProcessId is { } shown) _host.ForgetWords(shown, run.CopyStartedAt ?? ended);
         EndExtras(rt);
     }
 
@@ -203,6 +208,7 @@ internal sealed partial class AddonSupervisor
     {
         var s = run.Supervised;
         var code = s?.LastExitCode ?? run.ExitCode;
+        if (s is not null) rt.LastRun = s;
         if (AddonRules.LastLines(s?.LastOutput) is { } lines) rt.Record.LastOutput = lines;
         // Its entry was changed since: how a run of the old one ended counts as one crash, and no more, of the new.
         var outdated = rt.Record.RunFor is { } made && made != rt.Entry.Fingerprint;
@@ -210,7 +216,8 @@ internal sealed partial class AddonSupervisor
         else if (!outdated && (run.CrashLoop || s?.State == "crash-looping"))
         {
             rt.RunCrashes = Math.Max(s?.Crashes ?? 0, AddonRules.LoopCrashes);
-            LoopedNow(rt, HowItEnded(code), rt.RunCrashes.Value);
+            LoopedNow(rt, s is null ? HowItEnded(code) : HowItEnded(s with { LastExitCode = code }), rt.RunCrashes.Value,
+                uncounted: rt.Entry.Recycle?.Health is not null && s?.Crashes < AddonRules.LoopCrashes);
         }
         // tman itself was ended: the program had no say in it, and it is started again. With no server there that is what a
         // stop of the server or of the machine does, and no crash; a run whose rule is never stays down (StartOrAdoptAsync).
@@ -220,6 +227,53 @@ internal sealed partial class AddonSupervisor
             else (rt.State, rt.RetryAt) = (AddonStates.Pending, null);
         }
         else Crashed(rt, HowItEnded(code ?? seen?.ExitCode), null, code ?? seen?.ExitCode); // by the rule of now
+    }
+
+    /// <summary>One without a code (tman ended it, or it is not known): tman's reason says more.</summary>
+    private static string HowItEnded(SupervisedRun s) =>
+        s.LastExitCode is null && Shown(s.LastExitReason) is { Length: > 0 } why ? "ended: " + AddonEntry.ShownText(why, 300) : HowItEnded(s.LastExitCode);
+
+    /// <summary>
+    /// tman recycled it for its memory again and again: said once for each such time, and taken back when tman does not say so any
+    /// more (a person restarted it, or a day went by with fewer).
+    /// </summary>
+    private void SayItsLeak(Runtime rt, ServiceRun run)
+    {
+        if (run.Supervised?.Leak is not { } leak)
+        {
+            TakeBackLeak(rt.Entry.Name, rt.Record);
+            return;
+        }
+        var key = $"{run.Id} {leak.At.UtcDateTime:O}";
+        if (rt.Record.SaidLeak == key) return;
+        rt.Record.SaidLeak = key;
+        var name = rt.Entry.Name;
+        var last = run.Supervised.LastRecycle;
+        ServerLog.Log($"{_kind.Log}: {name}: tman says that it leaks memory");
+        _host.LeakNotice(name, $"{_kind.Title} {name} seems to leak memory",
+            "It was recycled three times within a day because its memory grew too much."
+            + (leak.MbPerHour is { } rate ? FormattableString.Invariant($" It grew by about {rate:0.#} MB an hour.") : "")
+            + (last is { MemBeforeMb: { } before, MemAfterMb: { } after } ? FormattableString.Invariant($" The last recycling took it from {before} MB to {after} MB.") : "")
+            + $"\n\nIt still runs, and tman goes on recycling it. Fix the leak, then restart it with {_kind.Restart(name)}.");
+    }
+
+    private void TakeBackLeak(string name, AddonRecord record)
+    {
+        if (record.SaidLeak is null) return;
+        record.SaidLeak = null;
+        _host.LeakNotice(name, null, "");
+    }
+
+    private RecycleView? RecyclingOf(Runtime rt)
+    {
+        if (!_kind.HasRules) return null;
+        var run = rt.LastRun is { } r && (r.Recycles > 0 || r.LastRecycle is not null || r.Leak is not null) ? r : null;
+        if (rt.Entry.Recycle is not { } rules || !RunsHere(rt.Entry)) return run is null ? null : new RecycleView(null, run);
+        var can = _host.Runner is { Recycles: true } runner && GoesUnder(runner, rt.Entry);
+        // What runs now tells more than what a start would do.
+        var given = rt.Record.RunsSince is not null && rt.Record.RunRecycle == rules.Stamp;
+        return new RecycleView(given ? RecycleView.On : !can ? RecycleView.NeedsTman
+            : rt.State is AddonStates.Running or AddonStates.Backoff ? RecycleView.NextStart : RecycleView.On, run);
     }
 
     private static string HowItEnded(int? exitCode) => exitCode is { } code ? $"exited with code {code}" : "ended";

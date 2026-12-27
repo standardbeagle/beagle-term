@@ -63,7 +63,7 @@ internal sealed class AddonMessageHandler : IMessageHandler
     {
         if (NameArgs(p) is not { } args || JsonPayload.String(p, "command") is not { Length: > 0 } command) return null;
         args["command"] = command;
-        foreach (var key in new[] { "args", "host", "enabled", "service", "cores", "mem", "replace", "secrets", "about", "takeOver", "booking", "cwd", "restart", "supervisedBy" })
+        foreach (var key in new[] { "args", "host", "enabled", "service", "cores", "mem", "replace", "secrets", "about", "takeOver", "booking", "cwd", "restart", "supervisedBy", "recycle" })
             if (p.TryGetProperty(key, out var v) && v.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
                 args[key] = v.Clone();
         return args;

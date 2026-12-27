@@ -695,6 +695,14 @@ public sealed class ServiceSupervisorTests : IDisposable
             Assert.Equal(2, asked.Count);
             Assert.Contains("\"~/work\"", asked[1]);
             Assert.Contains("started again if it fails", asked[1]);
+            // The health command of its recycling is run too; one that cannot be shown cannot be asked about.
+            Assert.Equal("user-declined", Reason(await CallAsync(handler, c, "service.add",
+                new { name = "mine", command = "watcher", recycle = new { mem = "1g", health = "curl -fs localhost/up" }, callerToken = token })));
+            Assert.Contains("curl -fs localhost/up", asked[2]);
+            Assert.Contains("`mem 1g`", asked[2]);
+            Assert.Equal("literal-secret", Reason(await CallAsync(handler, c, "service.add",
+                new { name = "mine", command = "watcher", recycle = new { health = "check --token abcdef123456" }, callerToken = token })));
+            Assert.Equal(3, asked.Count);
             Assert.Equal("outside", Reason(await CallAsync(handler, c, "service.stop", new { name = "lane", callerToken = token })));
             Assert.Empty(_host.Spawns);
         }
@@ -713,6 +721,10 @@ public sealed class ServiceSupervisorTests : IDisposable
                      ("bad-cwd", new { name = "a", command = "watcher", cwd = "work" }),
                      ("bad-restart", new { name = "a", command = "watcher", restart = "sometimes" }),
                      ("bad-supervisor", new { name = "a", command = "watcher", supervisedBy = "me" }),
+                     ("bad-recycle", new { name = "a", command = "watcher", recycle = new { mem = "lots" } }),
+                     ("bad-recycle", new { name = "a", command = "watcher", recycle = "24h" }),
+                     ("bad-recycle", new { name = "a", command = "watcher", recycle = new { mem = "1g" }, booking = false }),
+                     ("bad-recycle", new { name = "a", command = "watcher", recycle = new { mem = "1g" }, supervisedBy = "outside" }),
                  })
             Assert.Equal(reason, Reason(await CallAsync(handler, c, "service.add", args)));
 

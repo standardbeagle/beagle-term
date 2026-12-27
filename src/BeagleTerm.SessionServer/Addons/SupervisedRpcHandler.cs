@@ -28,6 +28,10 @@ internal abstract class SupervisedRpcHandler(AddonSupervisor? addons, HookedSour
         _ => ", and is started again if it crashes",
     };
 
+    private static string RecycleLine(AddonEntry entry) => entry.Recycle is not { } r ? ""
+        : "\n\nWhere tman can, it is ended and started anew by these rules: " + string.Join(", ", r.Shown().Where(w => w.Key != "health").Select(w => $"`{w.Key} {w.Value}`"))
+            + (r.Health is { } health ? (r.Shown().Count > 1 ? ", and " : "") + "when this shell line, which also runs as you, keeps failing:\n\n" + CommandBlock([AddonRules.ShownLine(health)]) : ".");
+
     private static string FolderLine(AddonEntry entry) => entry.Cwd is { } cwd ? "\n\nIn the folder:\n\n" + CommandBlock([cwd]) : "";
 
     /// <summary>
@@ -74,10 +78,10 @@ internal abstract class SupervisedRpcHandler(AddonSupervisor? addons, HookedSour
         string[] words = [entry.Command, .. entry.Args];
         if (entry.Outside) return (("outside", $"{Kind.Title} '{name}' is started and stopped by its own supervisor, not by BeagleTerm"), default);
         // The user cannot approve for a terminal what the card cannot show them.
-        if (on && AsksForATerminal(client, request) && !AddonRules.ShownArgs(words).SequenceEqual(words)) return (HiddenPart, default);
+        if (on && AsksForATerminal(client, request) && (!AddonRules.ShownArgs(words).SequenceEqual(words) || entry.Recycle?.Hides == true)) return (HiddenPart, default);
         var no = await MayChangeAsync(client, request, remote: true, on ? $"Turn {Kind.One} on?" : $"Turn {Kind.One} off?",
             who => $"{who} wants to turn the {Kind.Name} **{UserConsent.Clean(name)}** {(on ? $"on: it runs as you on **{Where(entry)}**, {WhenItRuns(entry)}" : "off")}."
-                + (on ? " It runs:\n\n" + CommandBlock(AddonRules.ShownArgs(words)) + ProgramLine(entry) + FolderLine(entry) + SecretsLine(entry.Secrets) : ""), ct).ConfigureAwait(false);
+                + (on ? " It runs:\n\n" + CommandBlock(AddonRules.ShownArgs(words)) + ProgramLine(entry) + FolderLine(entry) + RecycleLine(entry) + SecretsLine(entry.Secrets) : ""), ct).ConfigureAwait(false);
         return (no, new AddonExpectation(entry.Stamp));
     }
 
@@ -174,6 +178,7 @@ internal abstract class SupervisedRpcHandler(AddonSupervisor? addons, HookedSour
         string? cwd = null;
         var rule = RestartRules.Always;
         var outside = false;
+        RecycleRules? recycle = null;
         if (Kind.HasRules)
         {
             cwd = request.GetStringParam("cwd") is { Length: > 0 } dir ? dir : null;
@@ -195,6 +200,13 @@ internal abstract class SupervisedRpcHandler(AddonSupervisor? addons, HookedSour
                 await RefuseAsync(client, request, "bad-supervisor", "supervisedBy is beagleterm or outside", ct);
                 return;
             }
+            (recycle, var wrong) = RecycleRules.Read(request.GetParam("recycle"));
+            if (recycle is not null) wrong ??= AddonConfigFile.RecycleProblem(outside, service);
+            if (wrong is not null)
+            {
+                await RefuseAsync(client, request, "bad-recycle", wrong, ct);
+                return;
+            }
         }
         var replace = request.GetParam("replace") is { ValueKind: JsonValueKind.True };
         client.TryDeclareWindow(request);
@@ -202,14 +214,14 @@ internal abstract class SupervisedRpcHandler(AddonSupervisor? addons, HookedSour
         string[] words = [command, .. args];
         // A credential typed into a command line is shown to nobody afterwards, so a terminal's cannot be shown to the user who
         // is asked about it either: it names a stored secret instead.
-        if (asker is not null && !AddonRules.ShownArgs(words).SequenceEqual(words))
+        if (asker is not null && (!AddonRules.ShownArgs(words).SequenceEqual(words) || recycle?.Hides == true))
         {
             await RefuseAsync(client, request, "literal-secret", "That command line holds a credential; store it in Settings > Secrets and name it with --secret", ct);
             return;
         }
         var by = asker is null ? "you, in Settings" : "terminal " + (AddonEntry.ShownText(_sources.NameOf(asker), 60) ?? "(unnamed)") + ", allowed by you";
         var entry = new AddonEntry(name!, command, args, host, enabled, service, cores, mem, secrets.Count > 0 ? secrets : null,
-            AddonEntry.ShownText(request.GetStringParam("about"), AddonEntry.MaxAboutChars), by, cwd, rule, outside);
+            AddonEntry.ShownText(request.GetStringParam("about"), AddonEntry.MaxAboutChars), by, cwd, rule, outside, recycle);
         var had = await _addons!.EntryOfAsync(name!, ct).ConfigureAwait(false);
         if (had is not null && !replace)
         {
@@ -225,7 +237,7 @@ internal abstract class SupervisedRpcHandler(AddonSupervisor? addons, HookedSour
                 who => $"{who} wants to {(had is null ? "add" : "replace")} the {Kind.Name} **{UserConsent.Clean(name!)}**. "
                     + (outside ? "BeagleTerm then only shows it, and ends a copy of its own; its supervisor runs:"
                         : enabled ? $"It runs as you on **{Where(entry)}**, {WhenItRuns(entry, now: had is null)}{AgainText(entry)}:" : $"It is {(had is null ? "added turned" : "")} off. Turned on, it runs as you on **{Where(entry)}**:")
-                    + "\n\n" + CommandBlock(words) + ProgramLine(entry) + FolderLine(entry)
+                    + "\n\n" + CommandBlock(words) + ProgramLine(entry) + FolderLine(entry) + RecycleLine(entry)
                     + SecretsLine(secrets)
                     + (had is not null ? "\n\nNow it runs this, until it is restarted:\n\n" + CommandBlock(AddonRules.ShownArgs([had.Command, .. had.Args])) : ""), ct).ConfigureAwait(false) is { } no)
         {

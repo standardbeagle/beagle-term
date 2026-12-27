@@ -341,6 +341,21 @@ public sealed class FleetAllocationRpcTests : IDisposable
         Assert.Equal(told, new FleetServiceRuns(alloc).Restarts);
     }
 
+    /// <summary>And the recycle rules only when it says that it knows those too.</summary>
+    [Theory]
+    [InlineData("""["stop-grace","restart","recycle"]""", true)]
+    [InlineData("""["stop-grace","restart"]""", false)]
+    public async Task AServicesRecycleRules_GoToATmanThatHasThePart(string features, bool told)
+    {
+        using var alloc = await NewAllocations(new FakeLauncher(), queueJson: Queue.TrimEnd()[..^1] + ",\"features\":" + features + "}",
+            help: "tman run ... --service  a run that never ends\n  --cores N  floor\n  --mem M  floor");
+        var service = LaunchBooking.Service.From(System.Text.Json.JsonSerializer.SerializeToElement(
+            new { name = "service-lane", restart = "always", recycle = new { after = "24h", health = "curl -fs localhost/up", healthFails = 5 } }));
+        var flags = alloc.WrapForQueue("/bin/lane", ["run"], null, null, "tok1", longLived: true, service)!.Value.Args.TakeWhile(a => a != "--").ToArray();
+        Assert.Equal(told ? ["--recycle-after", "24h", "--health", "curl -fs localhost/up", "--health-fails", "5"] : [], flags.SkipWhile(f => f != "--stop-grace").Skip(2));
+        Assert.Equal(told, new FleetServiceRuns(alloc).Recycles);
+    }
+
     /// <summary>Before the first look at tman's queue says so, a listing already tells that a tman that restarts is here.</summary>
     [Fact]
     public async Task WhatTmanCanDo_IsKeptWhileItIsSilent_AndNotWhenItIsGone()

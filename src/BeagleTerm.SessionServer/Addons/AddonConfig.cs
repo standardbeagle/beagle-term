@@ -21,7 +21,7 @@ namespace BeagleTerm.SessionServer.Addons;
 ///     added-by "you, in Settings"
 /// }
 /// // In services.kdl (docs/features/services.md) the node is `service`, its booking is `booking`, and it may also say:
-/// //  cwd "~/work/agent"   restart "on-failure"   supervised-by "outside"
+/// //  cwd "~/work/agent"   restart "on-failure"   supervised-by "outside"   recycle after="24h" mem="1g"
 /// off "agent:claude" "status:cmd-1"   // the other things hooked up on this host that are switched off
 /// </code>
 /// </summary>
@@ -39,7 +39,8 @@ internal sealed record AddonEntry(
     string? AddedBy = null,
     string? Cwd = null,
     string Restart = RestartRules.Always,
-    bool Outside = false)
+    bool Outside = false,
+    RecycleRules? Recycle = null)
 {
     public const string LocalHost = "local";
     public const double DefaultCores = 0.05;
@@ -96,7 +97,8 @@ internal sealed record AddonEntry(
                 // Only what a service sets: an add-on's configuration keeps the fingerprint its records were written with.
                 .Concat(Cwd is null ? [] : ["\u001ecwd:" + Cwd])
                 .Concat(Restart == RestartRules.Always ? [] : ["\u001erestart:" + Restart])
-                .Concat(Outside ? ["\u001eoutside"] : []));
+                .Concat(Outside ? ["\u001eoutside"] : [])
+                .Concat(Recycle is null ? [] : ["\u001erecycle:" + Recycle.Stamp]));
             return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16].ToLowerInvariant();
         }
     }
@@ -191,6 +193,7 @@ internal static class AddonConfigFile
             string? cwd = null;
             var restart = RestartRules.Always;
             var outside = false;
+            RecycleRules? recycle = null;
             if (kind.HasRules)
             {
                 cwd = node.Value("cwd") as string is { Length: > 0 } dir ? dir : null;
@@ -200,6 +203,14 @@ internal static class AddonConfigFile
                 var wrong = cwd is not null && !AddonRules.IsCwd(cwd) ? "its cwd is a full path, or one under ~"
                     : !RestartRules.IsValid(restart) ? "restart is always, on-failure or never"
                     : by is not null && !outside ? $"supervised-by is \"{OutsideWord}\", or left out" : null;
+                if (wrong is null && node.Child("recycle") is { } r)
+                {
+                    (recycle, wrong) = RecycleRules.Read(r.Props.ToDictionary(p => p.Key,
+                        p => p.Value is string or double ? Convert.ToString(p.Value, CultureInfo.InvariantCulture) : null, StringComparer.Ordinal), wire: false);
+                    // Said as an argument or a child node it would be dropped unseen.
+                    if (wrong is null && (recycle is null || r.Args.Count > 0 || r.Children.Count > 0)) wrong = "recycle is said as recycle after=\"24h\" mem=\"1g\"";
+                    wrong ??= RecycleProblem(outside, node.Child(kind.BookingNode)?.Args.FirstOrDefault() is not false);
+                }
                 // Held, never guessed: a rule read wrong could start again what must not run twice.
                 if (wrong is not null) { held.Add(name!); problems.Add($"line {node.Line}: {kind.Name} '{name}': {wrong}"); continue; }
             }
@@ -224,10 +235,15 @@ internal static class AddonConfigFile
             }
             entries.Add(new AddonEntry(name!, command, args, host, enabled, service, cores, mem,
                 secrets.Count > 0 ? secrets : null, AddonEntry.ShownText(node.Value("about") as string, AddonEntry.MaxAboutChars),
-                AddonEntry.ShownText(node.Value("added-by") as string, AddonEntry.MaxAddedByChars), cwd, restart, outside));
+                AddonEntry.ShownText(node.Value("added-by") as string, AddonEntry.MaxAddedByChars), cwd, restart, outside, recycle));
         }
         return new AddonConfig(entries, problems, Held: held, Off: off.Distinct(StringComparer.Ordinal).ToList());
     }
+
+    /// <summary>Why this service cannot be recycled at all; null when it can, where tman does that.</summary>
+    internal static string? RecycleProblem(bool outside, bool booking) =>
+        outside ? "recycle is not for a service that something else restarts"
+        : booking ? null : "recycle needs its booking: tman recycles only what it runs";
 
     /// <summary>The file's text for <paramref name="entries"/>: every value quoted, so it reads back exactly.</summary>
     public static string Format(IReadOnlyList<AddonEntry> entries, IReadOnlyList<string>? off = null, SupervisedKind? kind = null)
@@ -252,6 +268,8 @@ internal static class AddonConfigFile
                 if (e.Cwd is { } cwd) sb.Append("    cwd ").Append(Str(cwd)).Append('\n');
                 sb.Append("    restart ").Append(Str(e.Restart)).Append('\n');
                 if (e.Outside) sb.Append("    supervised-by ").Append(Str(OutsideWord)).Append('\n');
+                if (e.Recycle is { } recycle)
+                    sb.Append("    recycle ").Append(string.Join(' ', recycle.Said().Select(w => w.Word + "=" + Str(w.Value)))).Append('\n');
             }
             if (!e.Service) sb.Append("    ").Append(kind.BookingNode).Append(" #false\n");
             else if (e.Cores != AddonEntry.DefaultCores || e.MemoryMb != AddonEntry.DefaultMemoryMb)

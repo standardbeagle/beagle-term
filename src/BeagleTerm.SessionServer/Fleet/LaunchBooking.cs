@@ -27,7 +27,7 @@ internal static class LaunchBooking
     /// floor is the add-on's configured one. Null fields keep the defaults. With a restart rule tman starts the program again
     /// itself, and a live run of the name is left alone: tman refuses a second one.
     /// </summary>
-    internal sealed record Service(string Name, double? Cores, int? MemoryMb, string? Restart = null)
+    internal sealed record Service(string Name, double? Cores, int? MemoryMb, string? Restart = null, Addons.RecycleRules? Recycle = null)
     {
         private static readonly System.Text.RegularExpressions.Regex NamePattern = new(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}\z");
 
@@ -45,7 +45,8 @@ internal static class LaunchBooking
             double? cores = v.TryGetProperty("cores", out var c) && c.TryGetDouble(out var cd) && Addons.AddonEntry.CoresInBounds(cd) ? cd : null;
             int? mem = v.TryGetProperty("mem", out var m) && m.TryGetInt32(out var mi) && Addons.AddonEntry.MemoryInBounds(mi) ? mi : null;
             var restart = v.TryGetProperty("restart", out var r) && r.ValueKind == System.Text.Json.JsonValueKind.String && Addons.RestartRules.IsValid(r.GetString()) ? r.GetString() : null;
-            return new Service(name, cores, mem, restart);
+            var recycle = v.TryGetProperty("recycle", out var y) ? Addons.RecycleRules.Read(y).Rules : null;
+            return new Service(name, cores, mem, restart, recycle);
         }
     }
 
