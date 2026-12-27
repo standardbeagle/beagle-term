@@ -438,12 +438,12 @@
 
   /**
    * Reads the file of the unanswered save again. When it was written, `wanted` (or the text of a Ctrl+S pressed during
-   * the read) is saved on top. `failure`: that read failed too, so it is still not known.
+   * the read) is saved on top, unless whoever wanted it `gaveUp` meanwhile. `failure`: that read failed too, so it is
+   * still not known.
    */
-  async function checkUnanswered(wanted: string | null = null): Promise<{ saved: boolean; failure?: string }> {
+  async function checkUnanswered(wanted: string | null = null, gaveUp = () => false): Promise<{ saved: boolean; failure?: string }> {
     const write = unanswered;
     if (!write) return { saved: false };
-    saveWanted ??= wanted;
     isSaving = true;
     const outcome = await readDisk(write.path);
     if (lifetime.signal.aborted) return { saved: false };
@@ -460,6 +460,7 @@
       if (version !== write.expectedVersion) unanswered = null;
       return { saved: false };
     }
+    if (!gaveUp()) saveWanted ??= wanted;
     await written(found, disk.resolvedPath ?? write.path, version, write.mode);
     return { saved: true };
   }
@@ -474,6 +475,7 @@
   /** Outside a save: the link is back, or Retry. */
   async function checkUnansweredAgain(retry = false) {
     if (!unanswered || !sessionId || isSaving || isLoading) return;
+    const { mode } = unanswered;
     const { saved, failure } = await checkUnanswered();
     if (saved || lifetime.signal.aborted) return;
     const wanted = takeWanted();
@@ -481,6 +483,9 @@
       if (retry || wanted !== null) error = failure;
     } else if (conflict || (!retry && wanted === null)) {
       return;
+    } else if (wanted !== null && mode === 'save-as') {
+      // The path of the Save as was read, not the open file, which is what Ctrl+S means.
+      await saveFile(wanted);
     } else if (!unanswered) {
       // Somebody else's text is in the file: the read settles it, and `wanted` must not go over it.
       await loadFile();
@@ -501,14 +506,15 @@
     else await loadFile();
   }
 
-  async function saveFile() {
+  /** Save the open file, with `wanted`: the text of a Ctrl+S that had to wait. */
+  async function saveFile(wanted?: string) {
     if (editorView && !readOnly && (isSaving || isLoading)) saveWanted = editorView.state.doc.toString();
     if (!editorView || isSaving || isLoading || readOnly || conflict) return;
     if (!sessionId) {
       error = 'The editor owner is not connected. Reconnect it before saving.';
       return;
     }
-    let text = editorView.state.doc.toString();
+    let text = wanted ?? editorView.state.doc.toString();
     if (unanswered?.mode === 'save') {
       const { saved, failure } = await checkUnanswered(text);
       if (saved || lifetime.signal.aborted) return;
@@ -538,6 +544,7 @@
   async function writeBuffer(path: string, expectedVersion: string | null, mode: 'save' | 'save-as' = 'save',
     content = editorView?.state.doc.toString()) {
     if (!editorView || content === undefined) return;
+    const cancelled = mode === 'save-as' ? saveAsCancelled() : () => false;
     isSaving = true;
     saveWanted = null;
     error = null;
@@ -554,6 +561,14 @@
 
     if (lifetime.signal.aborted) return;
     isSaving = false;
+    if (cancelled()) {
+      // Too late to stop the host, but the editor stays on its own file.
+      if (outcome.ok && outcome.value.success === true) {
+        notificationStore.showToast('Save as was cancelled too late', `A copy was written to ${outcome.value.path ?? path}`, 'info');
+      }
+      await saveWantedAfterCancel();
+      return;
+    }
 
     if (!outcome.ok) {
       const { payload: refusal } = outcome.error;
@@ -562,6 +577,10 @@
         const same = unanswered?.path === path && unanswered.mode === mode && unanswered.expectedVersion === expectedVersion;
         unanswered = { path, contents: [content, ...(same ? unanswered!.contents : [])], expectedVersion, mode };
         if ((await checkUnanswered(content)).saved || lifetime.signal.aborted) return;
+        if (cancelled()) {
+          await saveWantedAfterCancel();
+          return;
+        }
       }
       // Said to have failed: not written later, when the text may be another.
       saveWanted = null;
@@ -574,12 +593,24 @@
     if (found) {
       // What changed the file may be this editor's own earlier save, which arrived after it was looked for.
       if (unanswered?.mode === mode && unanswered.path === path) {
-        if ((await checkUnanswered(content)).saved || lifetime.signal.aborted) return;
+        const { saved, failure } = await checkUnanswered(content);
+        if (saved || lifetime.signal.aborted) return;
+        if (cancelled()) {
+          await saveWantedAfterCancel();
+          return;
+        }
+        if (failure) {
+          // Whose text it is cannot be told, so nobody is asked about it: Retry or the next save looks again.
+          saveWanted = null;
+          if (mode === 'save-as') saveAsError = failure;
+          else error = failure;
+          return;
+        }
       }
       saveWanted = null;
       if (mode === 'save-as') {
         saveAsError = found.reason === 'exists'
-          ? 'A file already exists at that path. Choose another path.'
+          ? FILE_EXISTS
           : 'That path changed while saving. Choose another path.';
       } else {
         conflict = found;
@@ -680,8 +711,26 @@
     saveAsOpen = true;
   }
 
+  const FILE_EXISTS = 'A file already exists at that path. Choose another path.';
+
+  /** How often a Save as was cancelled. */
+  let saveAsCancels = 0;
+
+  /** Tells whether Save as was cancelled since this call: ask after every wait, before anything is written. */
+  function saveAsCancelled(): () => boolean {
+    const before = saveAsCancels;
+    return () => saveAsCancels !== before;
+  }
+
+  /** A Ctrl+S pressed while the cancelled Save as was still waiting for the host: it means the open file. */
+  async function saveWantedAfterCancel() {
+    const text = takeWanted();
+    if (text !== null) await saveFile(text);
+  }
+
   /** Cancelled: a copy whose answer was lost may exist, but the editor stays on its own file. */
   function closeSaveAs() {
+    saveAsCancels++;
     saveAsOpen = false;
     saveAsError = null;
     if (unanswered?.mode === 'save-as') unanswered = null;
@@ -693,18 +742,36 @@
    */
   async function confirmSaveAs() {
     const path = saveAsPath.trim();
-    if (!path || isSaving || isLoading) return;
+    if (!path || !editorView || isSaving || isLoading) return;
+    const text = editorView.state.doc.toString();
+    const cancelled = saveAsCancelled();
+    let failure: string | undefined;
     // Pressed again after no answer: the file found there may be the one this editor wrote.
     if (unanswered?.path === path) {
-      const { saved, failure } = await checkUnanswered(editorView?.state.doc.toString());
-      if (saved || lifetime.signal.aborted) return;
-      saveWanted = null;
-      if (failure) {
-        saveAsError = failure;
-        return;
-      }
+      const check = await checkUnanswered(text, cancelled);
+      if (check.saved || lifetime.signal.aborted) return;
+      failure = check.failure;
     }
-    await writeBuffer(path, ABSENT_VERSION, 'save-as');
+    // Still unanswered: that read found no file. Otherwise look first: a refusal whose answer is lost could not be
+    // told from a write when the file already there has the same text.
+    if (!failure && !cancelled() && !(unanswered?.path === path && unanswered.mode === 'save-as')) {
+      isSaving = true;
+      const look = await readDisk(path);
+      if (lifetime.signal.aborted) return;
+      isSaving = false;
+      if (!look.ok) failure = look.error.message;
+      else if (!look.value.isNew) failure = FILE_EXISTS;
+    }
+    if (cancelled()) {
+      await saveWantedAfterCancel();
+      return;
+    }
+    const latest = takeWanted() ?? text;
+    if (failure) {
+      saveAsError = failure;
+      return;
+    }
+    await writeBuffer(path, ABSENT_VERSION, 'save-as', latest);
   }
 
   /**
@@ -777,7 +844,7 @@
       <button
         type="button"
         class="editor-btn save-btn"
-        onclick={saveFile}
+        onclick={() => void saveFile()}
         disabled={!hasChanges || isSaving || isLoading || readOnly || conflict !== null}
         title={readOnly ? 'This file cannot be saved as text' : conflict ? 'Resolve the conflict below first' : 'Save (Ctrl+S)'}
       >

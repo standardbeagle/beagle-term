@@ -247,7 +247,9 @@ describe('a save asked for while the editor is busy', () => {
   it('a Save As waits for the read: only the new file is written, also by a Ctrl+S pressed meanwhile', async () => {
     const read = deferredReply();
     const saveAs = deferredReply();
-    request.mockReturnValueOnce(read.promise).mockReturnValueOnce(saveAs.promise)
+    request.mockReturnValueOnce(read.promise)
+      .mockResolvedValueOnce({ ok: true, value: { content: '', isNew: true, version: 'absent' } })
+      .mockReturnValueOnce(saveAs.promise)
       .mockResolvedValue({ ok: true, value: { success: true, version: 'b2' } });
     await render('my draft');
     runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 'S', keyCode: 83, ctrlKey: true, shiftKey: true }), 'editor');
@@ -266,7 +268,7 @@ describe('a save asked for while the editor is busy', () => {
     await settle();
     expect(button('.save-as-confirm').disabled).toBe(false);
     submit();
-    flushSync();
+    await settle();
     edit('my draft, more');
     ctrlS();
     await reply(saveAs, { ok: true, value: { success: true, path: '/other.txt', version: 'b1' } });
@@ -399,6 +401,9 @@ const DISK = {
   content: 'line one\nline two', isNew: false, resolvedPath: '/home/u/a/same.txt',
   version: 'sha256:v1', textEncoding: 'utf-8', newline: 'lf', mixedNewlines: false, editable: true
 };
+
+/** What a read of a path with no file says. */
+const nothingThere: Reply = { ok: true, value: { content: '', isNew: true, version: 'absent' } };
 
 function ok(value: Record<string, unknown>): Reply {
   return { ok: true, value };
@@ -562,7 +567,9 @@ describe('FileEditor external-change protection (B04)', () => {
   it('Save as writes a NEW file, refuses one that exists, and re-pins to the new path', async () => {
     request.mockResolvedValueOnce(ok(DISK))
       .mockResolvedValueOnce(ok({ conflict: { reason: 'deleted', currentVersion: 'absent' } }))
+      .mockResolvedValueOnce(nothingThere)
       .mockResolvedValueOnce(ok({ conflict: { reason: 'exists', currentVersion: 'sha256:taken' } }))
+      .mockResolvedValueOnce(nothingThere)
       .mockResolvedValueOnce(ok({ success: true, path: '/home/u/b/rescued.txt', version: 'sha256:new' }));
     await render(undefined, { filePath: '/home/u/a/same.txt' });
     edit('rescued');
@@ -841,6 +848,28 @@ describe('a save whose answer is lost', () => {
     expect(unsaved()).toBe(false);
   });
 
+  it('a second save refused, and the file not readable after it: the read failure is shown, no question asked', async () => {
+    const check = await loseTheAnswer();
+    await reply(check, ok(DISK));
+    await settle();
+    edit('mine, more');
+    request.mockResolvedValueOnce(ok(DISK))
+      .mockResolvedValueOnce(ok({ conflict: { reason: 'modified', currentVersion: 'sha256:mine' } }))
+      .mockResolvedValueOnce({ ok: false, error: { message: 'still away' } });
+    await click('.save-btn');
+    await settle();
+    expect(target.querySelector('.editor-conflict')).toBeNull();
+    expect(errorText()).toBe('still away');
+    expect(unsaved()).toBe(true);
+
+    // The save is still known as unanswered: Retry finds this editor's own text.
+    request.mockResolvedValueOnce(ok(mine));
+    await click('.retry-btn');
+    expect(target.querySelector('.editor-conflict')).toBeNull();
+    expect(onIdentity).toHaveBeenLastCalledWith(expect.objectContaining({ baseVersion: 'sha256:mine' }));
+    expect(calls('file:write')).toHaveLength(2);
+  });
+
   it('is not looked for when it never left this window', async () => {
     request.mockResolvedValueOnce(ok(DISK))
       .mockResolvedValueOnce({ ok: false, error: { message: 'not sent', payload: { code: 'link-down' } } });
@@ -854,18 +883,41 @@ describe('a save whose answer is lost', () => {
   describe('Save as', () => {
     const copy = { ...mine, resolvedPath: '/home/u/b/copy.txt' };
 
-    async function loseTheCopy(check: Reply) {
-      request.mockResolvedValueOnce(ok(DISK)).mockResolvedValueOnce(lost).mockResolvedValueOnce(check);
-      await render(undefined, file);
-      edit('mine');
+    /** The draft `mine` is open and the form names the copy; nothing was sent for it yet. */
+    async function nameTheCopy(path = copy.resolvedPath) {
       runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 'S', code: 'KeyS', keyCode: 83, ctrlKey: true, shiftKey: true }), 'editor');
       await settle();
       const input = target.querySelector<HTMLInputElement>('.save-as-input')!;
-      input.value = copy.resolvedPath;
+      input.value = path;
       input.dispatchEvent(new Event('input'));
       await settle();
-      await click('.save-as-confirm');
     }
+
+    async function openTheDraft() {
+      request.mockResolvedValueOnce(ok(DISK));
+      await render(undefined, file);
+      edit('mine');
+    }
+
+    async function loseTheCopy(check: Reply) {
+      await openTheDraft();
+      await nameTheCopy();
+      // Answered by what is asked, not in order: the write is lost, a look before it finds nothing, one after it `check`.
+      const unexpected = request.getMockImplementation()!;
+      request.mockImplementation(async (method: string) =>
+        method === 'file:write' ? lost : calls('file:write').length === 0 ? nothingThere : check);
+      await click('.save-as-confirm');
+      await settle();
+      request.mockImplementation(unexpected);
+    }
+
+    const saveAsError = () => target.querySelector('.save-as-error')?.textContent;
+    const writtenPaths = () => calls('file:write').map((w) => w.path);
+    const onTheOldFile = () => {
+      expect(target.querySelector('.file-path-full')?.textContent).toBe(DISK.resolvedPath);
+      expect(target.querySelector('.save-as-form')).toBeNull();
+      expect(errorText()).toBeUndefined();
+    };
 
     const onTheCopy = () => {
       expect(onIdentity).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -877,7 +929,7 @@ describe('a save whose answer is lost', () => {
 
     it('looks at the new path, and the editor moves there', async () => {
       await loseTheCopy(ok(copy));
-      expect(calls('file:read')[1]).toMatchObject({ path: copy.resolvedPath });
+      expect(calls('file:read').at(-1)).toMatchObject({ path: copy.resolvedPath });
       onTheCopy();
     });
 
@@ -891,8 +943,9 @@ describe('a save whose answer is lost', () => {
     it('cancelled, leaves the editor and its next save on the old file', async () => {
       await loseTheCopy(lost);
       await click('.save-as-cancel');
+      const reads = calls('file:read').length;
       await linkReturns();
-      expect(calls('file:read')).toHaveLength(2);
+      expect(calls('file:read')).toHaveLength(reads);
       request.mockResolvedValueOnce(ok({ success: true, version: 'sha256:v2' }));
       await click('.save-btn');
       expect(calls('file:write')[1]).toMatchObject({ path: DISK.resolvedPath, expectedVersion: 'sha256:v1' });
@@ -903,6 +956,144 @@ describe('a save whose answer is lost', () => {
       request.mockResolvedValueOnce(ok(copy));
       await click('.save-as-confirm');
       expect(calls('file:write')).toHaveLength(1);
+      onTheCopy();
+    });
+
+    it.each([
+      ['nothing is there', nothingThere],
+      ['the copy is there', ok(copy)],
+      ['it cannot be read', lost]
+    ])('cancelled while the new path is read again, writes nothing: %s', async (_label, found) => {
+      await loseTheCopy(lost);
+      const again = deferredReply();
+      request.mockReturnValueOnce(again.promise);
+      await click('.save-as-confirm');
+      await click('.save-as-cancel');
+      await reply(again, found);
+      await settle();
+      expect(writtenPaths()).toEqual([copy.resolvedPath]);
+      expect(unsaved()).toBe(true);
+      expect(target.querySelector('.save-as-form')).toBeNull();
+      expect(target.querySelector('.file-path-full')?.textContent).toBe(DISK.resolvedPath);
+    });
+
+    it('a Ctrl+S after that Cancel still saves the open file, with the text it was pressed on', async () => {
+      await loseTheCopy(lost);
+      const again = deferredReply();
+      request.mockReturnValueOnce(again.promise).mockResolvedValueOnce(ok({ success: true, version: 'sha256:v2' }));
+      await click('.save-as-confirm');
+      await click('.save-as-cancel');
+      edit('mine, more');
+      ctrlS();
+      edit('mine, more, not saved');
+      await reply(again, nothingThere);
+      await settle();
+      expect(calls('file:write')).toHaveLength(2);
+      expect(calls('file:write')[1]).toMatchObject({
+        path: DISK.resolvedPath, content: 'mine, more', expectedVersion: 'sha256:v1'
+      });
+      onTheOldFile();
+      expect(unsaved()).toBe(true);
+    });
+
+    it('a Ctrl+S after a Cancel during the check of a returned link saves the open file', async () => {
+      await loseTheCopy(lost);
+      const again = deferredReply();
+      request.mockReturnValueOnce(again.promise).mockResolvedValueOnce(ok({ success: true, version: 'sha256:v2' }));
+      await linkReturns();
+      await click('.save-as-cancel');
+      ctrlS();
+      await reply(again, nothingThere);
+      await settle();
+      expect(writtenPaths()).toEqual([copy.resolvedPath, DISK.resolvedPath]);
+      onTheOldFile();
+      expect(unsaved()).toBe(false);
+    });
+
+    it('cancelled while the path is looked at first, writes nothing, also when the form is open again', async () => {
+      await openTheDraft();
+      await nameTheCopy();
+      const look = deferredReply();
+      request.mockReturnValueOnce(look.promise);
+      await click('.save-as-confirm');
+      await click('.save-as-cancel');
+      await nameTheCopy('/home/u/b/other.txt');
+      await reply(look, nothingThere);
+      await settle();
+      expect(calls('file:write')).toHaveLength(0);
+      expect(target.querySelector('.save-as-form')).not.toBeNull();
+      expect(saveAsError()).toBeUndefined();
+      expect(button('.save-as-confirm').disabled).toBe(false);
+    });
+
+    it('cancelled while the write is on its way, the editor and a Ctrl+S stay on the old file', async () => {
+      await openTheDraft();
+      await nameTheCopy();
+      const write = deferredReply();
+      request.mockResolvedValueOnce(nothingThere).mockReturnValueOnce(write.promise)
+        .mockResolvedValueOnce(ok({ success: true, version: 'sha256:v2' }));
+      await click('.save-as-confirm');
+      await settle();
+      await click('.save-as-cancel');
+      ctrlS();
+      await reply(write, ok({ success: true, path: copy.resolvedPath, version: 'sha256:mine' }));
+      await settle();
+      expect(calls('file:write')[1]).toMatchObject({ path: DISK.resolvedPath, expectedVersion: 'sha256:v1' });
+      expect(calls('file:write')).toHaveLength(2);
+      onTheOldFile();
+      expect(unsaved()).toBe(false);
+    });
+
+    it('over the open file, cancelled while its own unanswered save is looked for, writes nothing on top', async () => {
+      const check = await loseTheAnswer();
+      await reply(check, lost);
+      await settle();
+      edit('mine, more');
+      await nameTheCopy(DISK.resolvedPath);
+      const again = deferredReply();
+      request.mockReturnValueOnce(again.promise);
+      await click('.save-as-confirm');
+      await click('.save-as-cancel');
+      await reply(again, ok(mine));
+      await settle();
+      expect(calls('file:write')).toHaveLength(1);
+      expect(onIdentity).toHaveBeenLastCalledWith(expect.objectContaining({ baseVersion: 'sha256:mine' }));
+      expect(unsaved()).toBe(true);
+    });
+
+    it('refuses a file that is already there, also one with the same text: nothing is sent', async () => {
+      await openTheDraft();
+      await nameTheCopy();
+      request.mockResolvedValueOnce(ok(copy));
+      await click('.save-as-confirm');
+      await settle();
+      expect(calls('file:write')).toHaveLength(0);
+      expect(saveAsError()).toContain('already exists');
+      expect(target.querySelector('.file-path-full')?.textContent).toBe(DISK.resolvedPath);
+      expect(unsaved()).toBe(true);
+    });
+
+    it('sends nothing when the path cannot be looked at', async () => {
+      await openTheDraft();
+      await nameTheCopy();
+      request.mockResolvedValueOnce({ ok: false, error: { message: 'still away' } });
+      await click('.save-as-confirm');
+      await settle();
+      expect(calls('file:write')).toHaveLength(0);
+      expect(saveAsError()).toBe('still away');
+    });
+
+    it('pressed again and refused, with the path not readable after it: says so, and the next press looks again', async () => {
+      await loseTheCopy(nothingThere);
+      request.mockResolvedValueOnce(nothingThere)
+        .mockResolvedValueOnce(ok({ conflict: { reason: 'exists', currentVersion: 'sha256:mine' } }))
+        .mockResolvedValueOnce({ ok: false, error: { message: 'still away' } });
+      await click('.save-as-confirm');
+      await settle();
+      expect(saveAsError()).toBe('still away');
+      request.mockResolvedValueOnce(ok(copy));
+      await click('.save-as-confirm');
+      expect(calls('file:write')).toHaveLength(2);
       onTheCopy();
     });
   });
