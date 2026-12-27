@@ -330,6 +330,21 @@ public class RuntimeTempSweeperTests
 public class DaemonLaunchEnvironmentTests
 {
     [Fact]
+    public void RemoveFromProcess_TakesOutTheRepositoryOfAGitHook()
+    {
+        // One that no git reads for its place, as other tests run git meanwhile.
+        const string name = "GIT_PREFIX";
+        var previous = Environment.GetEnvironmentVariable(name);
+        try
+        {
+            Environment.SetEnvironmentVariable(name, "sub/");
+            DaemonLaunchEnvironment.RemoveFromProcess();
+            Assert.Null(Environment.GetEnvironmentVariable(name));
+        }
+        finally { Environment.SetEnvironmentVariable(name, previous); }
+    }
+
+    [Fact]
     public void RemoveFromProcess_TakesOutOnlyTheValueTheLaunchSets()
     {
         var previous = Environment.GetEnvironmentVariable(DaemonLaunchEnvironment.DebuggerVariable);
