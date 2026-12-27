@@ -304,6 +304,68 @@ describe('processActivity cells', () => {
     expect(processActivity.statusCell('p1')).toEqual({ state: 'idle', since: NOW - HOUR });
   });
 
+  // `daemonSince`: what the daemon says of the state. Without one, the page's own first sight of it (NOW) is the age.
+  for (const [daemon, daemonSince] of [['a daemon that says since when', NOW - HOUR], ['a daemon that does not', undefined]] as const) {
+    describe(`a question the window raises on a terminal already waiting, under ${daemon}`, () => {
+      const RAISED = NOW + HOUR;
+      const own = daemonSince ?? NOW;
+      const shown = () => [processActivity.statusCell('p1')?.state, processActivity.statusCell('p1')?.since];
+
+      beforeEach(() => {
+        clearedAsks.reset();
+        vi.setSystemTime(NOW);
+        processActivity.apply({ processId: 'p1', state: 'needs-input', stateSince: daemonSince });
+        expect(shown()).toEqual(['needs-input', own]);
+        vi.setSystemTime(RAISED);
+        processActivity.hold('p1', 'May KEY be used on this host?', 'q1');
+      });
+
+      it('starts its own time, and the record says the same as the cell', () => {
+        expect(shown()).toEqual(['needs-input', RAISED]);
+        expect(processActivity.get('p1')?.stateSince).toBe(RAISED);
+      });
+
+      it('keeps its time when delivered again, also with other words, and over the daemon\'s pushes', () => {
+        vi.setSystemTime(RAISED + 1000);
+        processActivity.hold('p1', 'May KEY be used on this host?', 'q1');
+        expect(shown()).toEqual(['needs-input', RAISED]);
+        processActivity.hold('p1', 'May KEY and TOKEN be used on this host?', 'q1');
+        processActivity.apply({ processId: 'p1', state: 'needs-input', stateSince: daemonSince });
+        expect(shown()).toEqual(['needs-input', RAISED]);
+        expect(processActivity.get('p1')).toMatchObject({ evidence: 'May KEY and TOKEN be used on this host?', stateSince: RAISED });
+      });
+
+      it('gives another question its own time, though the words are the same', () => {
+        vi.setSystemTime(RAISED + 1000);
+        processActivity.hold('p1', 'May KEY be used on this host?', 'q2');
+        expect(shown()).toEqual(['needs-input', RAISED + 1000]);
+        expect(processActivity.get('p1')?.stateSince).toBe(RAISED + 1000);
+      });
+
+      it('shows the terminal\'s own time again once released or cleared', () => {
+        vi.setSystemTime(RAISED + 1000);
+        processActivity.release('p1');
+        expect(shown()).toEqual(['needs-input', own]);
+        processActivity.hold('p1', 'May KEY be used on this host?', 'q2');
+        expect(shown()).toEqual(['needs-input', RAISED + 1000]);
+        processActivity.clearHold('p1');
+        expect(shown()).toEqual(['needs-input', own]);
+      });
+    });
+  }
+
+  it('a state that began under the hold, with no time from the daemon, is as old as the push that brought it', () => {
+    clearedAsks.reset();
+    vi.setSystemTime(NOW);
+    processActivity.apply({ processId: 'p1', state: 'needs-input' });
+    processActivity.hold('p1', 'May KEY be used on this host?', 'q1');
+    vi.setSystemTime(NOW + 1000);
+    processActivity.apply({ processId: 'p1', state: 'working' });
+    vi.setSystemTime(NOW + 2000);
+    processActivity.release('p1');
+    expect(processActivity.statusCell('p1')).toEqual({ state: 'working', since: NOW + 1000 });
+  });
+
   it('the telemetry cell is replaced only when what it holds changes', () => {
     processActivity.apply({ processId: 'p1', state: 'working', status: 'compiling', progress: 10 });
     const first = processActivity.telemetryCell('p1');
