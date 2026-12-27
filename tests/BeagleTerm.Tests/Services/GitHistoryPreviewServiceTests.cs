@@ -165,6 +165,66 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     }
 
     [SkippableFact]
+    public async Task ChosenChanges_CountOnlyForTheTextTheyWereChosenFrom()
+    {
+        StartFeature();
+        Commit("Add a", ("a.txt", Lines(20)), ("b.txt", "b\n"));
+        Commit("Add c", ("c.txt", "c\n"));
+        var mine = Lines(20, (3, "chosen"), (15, "rest"));
+        Write("a.txt", mine);
+        Write("b.txt", "b2\n");
+        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+        var changes = await new GitHistoryPreviewService().OpenChangesAsync(Repo, "a.txt");
+        var plan = Into(commits) with { Uncommitted = [new("b.txt", commits[0]), new("a.txt", commits[0], [0], changes.Diff)] };
+        var before = Snapshot();
+
+        var preview = await Preview(plan: plan);
+
+        Assert.Equal(before, Snapshot());
+        Assert.Equal([HistoryRowOutcome.Replayed, HistoryRowOutcome.Replayed], preview.Rows.Select(r => r.Outcome));
+        // Both files are in the text the user has, so Apply changes none.
+        Assert.Equal(0, preview.FileCount);
+        var file = preview.OpenFiles.Single(f => f.Path == "a.txt");
+        Assert.Equal((commits[0], null, changes.Diff), (file.Into, file.Problem, file.Diff));
+        Assert.Equal([0], file.Parts);
+
+        // The same lines are still there, but the places could mean others.
+        Write("a.txt", "new\n" + mine);
+        var saved = await Preview(plan: plan);
+        Assert.Equal((commits[0], HistoryOpenProblem.SavedAgain), saved.OpenFiles.Where(f => f.Path == "a.txt").Select(f => (f.Into, f.Problem)).Single());
+        Assert.NotEqual(preview.Uncommitted, saved.Uncommitted);
+        Assert.Equal((await Preview(plan: Into(commits, ("b.txt", commits[0])))).Uncommitted, saved.Uncommitted);
+
+        Write("a.txt", mine);
+        Assert.Equal(preview.Uncommitted, (await Preview(plan: plan)).Uncommitted);
+        // A place that is not there, and a file that now goes.
+        var wrong = plan with { Uncommitted = [new("a.txt", commits[0], [2], changes.Diff)] };
+        Assert.Equal(HistoryOpenProblem.SavedAgain, (await Preview(plan: wrong)).OpenFiles.Single(f => f.Path == "a.txt").Problem);
+        File.Delete(Path.Combine(Repo, "a.txt"));
+        Assert.Equal(HistoryOpenProblem.SavedAgain, (await Preview(plan: plan)).OpenFiles.Single(f => f.Path == "a.txt").Problem);
+    }
+
+    [SkippableFact]
+    public async Task OnlyAFileThatWasChanged_HasChangesToChooseFrom()
+    {
+        StartFeature();
+        Commit("Add", ("a.txt", "a\n"), ("gone.txt", "x\n"), ("half.txt", "1\n"));
+        Write("a.txt", "a2\n");
+        Write("new.txt", "new\n");
+        Write("half.txt", "2\n");
+        Git("add", "half.txt");
+        Write("half.txt", "3\n");
+        File.Delete(Path.Combine(Repo, "gone.txt"));
+        var before = Snapshot();
+        async Task<string?> Refusal(string path) => (await new GitHistoryPreviewService().OpenChangesAsync(Repo, path)).Refusal;
+
+        Assert.Null(await Refusal("a.txt"));
+        foreach (var path in new[] { "new.txt", "gone.txt", "half.txt", "other.txt", "../a.txt" })
+            Assert.Equal(HistoryPreviewRefusal.CannotSplit, await Refusal(path));
+        Assert.Equal(before, Snapshot());
+    }
+
+    [SkippableFact]
     public async Task AChangedFile_ThatDoesNotFitTheOlderCommit_IsAConflictThere_AndTheAnswerSettlesIt()
     {
         StartFeature();

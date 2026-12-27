@@ -78,8 +78,12 @@ public sealed record HistoryPlan(
 /// <summary>The whole message, title and body, that the user gave to the commit <see cref="Hash"/>.</summary>
 public sealed record HistoryMessage(string Hash, string Text);
 
-/// <summary>The changed file <see cref="Path"/>, from the top of the worktree, goes into the commit <see cref="Into"/>.</summary>
-public sealed record HistoryUncommitted(string Path, string Into);
+/// <summary>
+/// The changed file <see cref="Path"/>, from the top of the worktree, goes into the commit <see cref="Into"/>. With
+/// <see cref="Parts"/> only these of its changes do, by their places in the diff that <see cref="Diff"/> names
+/// (<see cref="HistoryCommitChanges.Diff"/>). Once the file is saved again they could mean other lines, so then they count for nothing.
+/// </summary>
+public sealed record HistoryUncommitted(string Path, string Into, IReadOnlyList<int>? Parts = null, string? Diff = null);
 
 /// <summary>
 /// The commit <see cref="Hash"/> in pieces, first to last. <see cref="Pieces"/> says what goes into each but the last: that one

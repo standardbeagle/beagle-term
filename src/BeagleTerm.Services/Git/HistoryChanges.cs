@@ -8,10 +8,18 @@ namespace BeagleTerm.PowerShell.Git;
 /// One file in a commit's diff. <see cref="Parts"/> are its changes, in order; none for a file that only goes whole: a new,
 /// deleted or binary one, or one that changed its kind or its mode: no choice of lines could say where the mode goes.
 /// </summary>
-internal sealed record HistoryFileChange(string Path, string Header, IReadOnlyList<string> Parts, string Whole);
+internal sealed record HistoryFileChange(string Path, string Header, IReadOnlyList<string> Parts, string Whole)
+{
+    /// <summary>The two texts it is the difference of, as "&lt;blob&gt;..&lt;blob&gt;".</summary>
+    public string? Diff { get; init; }
+}
 
-/// <summary>What a commit changes, to choose from, or why that cannot be listed (<see cref="HistoryPreviewRefusal"/>).</summary>
-public sealed record HistoryCommitChanges(string? Refusal, IReadOnlyList<HistoryChangedFile> Files);
+/// <summary>What a commit or a changed file changes, to choose from, or why that cannot be listed (<see cref="HistoryPreviewRefusal"/>).</summary>
+public sealed record HistoryCommitChanges(string? Refusal, IReadOnlyList<HistoryChangedFile> Files)
+{
+    /// <summary>For a file that is not committed: names the texts these are the changes of, for <see cref="HistoryUncommitted.Diff"/>.</summary>
+    public string? Diff { get; init; }
+}
 
 /// <summary>A changed file. Without <see cref="Parts"/> it only goes whole. <see cref="Status"/> is git's letter.</summary>
 public sealed record HistoryChangedFile(string Path, string Status, bool Binary, IReadOnlyList<HistoryChangedPart> Parts);

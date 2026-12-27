@@ -106,7 +106,8 @@ export class DraftEditor {
             messages: Object.entries(job.edit.plan.messages).map(([hash, text]) => ({ hash, text })),
             // Also when there are none: a host keeps the ones it has when a window does not know about them.
             answers: job.edit.plan.answers ?? [],
-            uncommitted: job.edit.plan.uncommitted ?? [],
+            // Without `whole` such a host takes it that this window does not know about chosen changes, and keeps those it has.
+            uncommitted: (job.edit.plan.uncommitted ?? []).map((u) => (u.parts || !this.preview()?.canPutParts ? u : { ...u, whole: true })),
             splits: job.edit.plan.splits ?? [],
           }]
           : ['git:historyGoTo', { at }];

@@ -376,6 +376,65 @@ test('A changed file goes into the older commit chosen for it, and is uncommitte
   expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe('fixed\n');
 });
 
+test('One change of a file goes into an older commit, the other stays uncommitted, and Go back undoes it', async ({ localPage: page, tempDir }) => {
+  const repo = tempDir.path;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trimEnd();
+  const text = (first: string, last: string) => `${first}\ntwo\nthree\nfour\n${last}\n`;
+  const commit = (file: string, body: string, message: string) => {
+    writeFileSync(join(repo, file), body);
+    git('add', file);
+    git('commit', '-qm', message);
+  };
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  git('config', 'core.autocrlf', 'false');
+  commit('list.txt', 'list\n', 'Start');
+  git('checkout', '-qb', 'feature');
+  commit('filter.txt', text('one', 'five'), 'Add a filter');
+  commit('help.txt', 'help\n', 'Explain the filter');
+  const mine = text('one, fixed', 'five, not ready');
+  writeFileSync(join(repo, 'filter.txt'), mine);
+  const old = git('rev-parse', 'feature');
+
+  await runCommand(page, `cd '${repo}'`);
+  await runCommand(page, 'Get-GitStatus');
+  const status = page.getByTestId('widget-panel-view').filter({ hasText: 'Branches' });
+  await status.getByRole('button', { name: /Branches/ }).first().click();
+  await status.getByRole('button', { name: 'Preview rebase' }).press('Enter');
+  const view = page.getByRole('region', { name: 'Rebase preview' });
+  const open = view.getByRole('region', { name: 'Not committed' });
+
+  await view.getByRole('region', { name: 'After the rebase' }).getByRole('button', { name: /Add a filter/ }).click();
+  await open.getByRole('button', { name: 'Choose changes of filter.txt' }).press('Enter');
+  await open.getByRole('checkbox', { name: 'filter.txt, line 1' }).check();
+  const shot = async (name: string) => {
+    const path = test.info().outputPath(`${name}.png`);
+    await view.screenshot({ path });
+    await test.info().attach(name, { path, contentType: 'image/png' });
+  };
+  await shot('rebase-chosen-changes');
+  await page.keyboard.press('Control+Enter');
+  await expect(open).toContainText('1 change goes into “Add a filter”, the rest stays uncommitted');
+  const apply = view.getByRole('button', { name: /^Apply/ });
+  await expect(apply).toBeEnabled();
+  await shot('rebase-chosen-changes-put');
+
+  await apply.click();
+  await expect(view).toContainText('Applied to feature');
+  expect(git('show', 'feature~1:filter.txt')).toBe(text('one, fixed', 'five').trimEnd());
+  expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe(mine);
+  expect(git('diff', '-U0', '--', 'filter.txt')).toContain('-five\n+five, not ready');
+  expect(git('diff', '-U0', '--', 'filter.txt')).not.toContain('one, fixed');
+
+  await view.getByRole('button', { name: 'Go back to the earlier commits' }).click();
+  await expect(view).toContainText('feature is back on its earlier commits.');
+  expect(git('rev-parse', 'feature')).toBe(old);
+  expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe(mine);
+  expect(git('--no-optional-locks', 'status', '--porcelain')).toBe(' M filter.txt');
+});
+
 test('A commit is split, a part of it goes into another commit, and Go back puts it together again', async ({ localPage: page, tempDir }) => {
   const repo = tempDir.path;
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trimEnd();

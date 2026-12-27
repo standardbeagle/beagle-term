@@ -81,8 +81,14 @@ export function stackText(b: StackBranch, moves: boolean): string {
 
 /** What a click would do. */
 export function applyHint(p: HistoryPreview): string {
-  const files = p.uncommitted === null ? 0 : p.openFiles.filter((f) => f.into && !p.plan.dropped.includes(f.into)).length;
-  const own = files ? ` ${count(files, 'changed file becomes', 'changed files become')} part of your commits. Go back makes ${files === 1 ? 'it' : 'them'} uncommitted again.` : '';
+  const put = p.uncommitted === null ? [] : p.openFiles.filter((f) => f.into && !f.problem && !p.plan.dropped.includes(f.into));
+  const inPart = put.filter((f) => f.parts);
+  const files = put.length - inPart.length;
+  const what = [files ? count(files, 'changed file') : '', inPart.length ? `the chosen changes of ${count(inPart.length, 'file')}` : ''].filter(Boolean).join(' and ');
+  const inTheWay = inPart.filter((f) => p.files?.some((c) => c.path === f.path)).map((f) => f.path);
+  const own = !what ? '' : inTheWay.length
+    ? ` But the new version has more changes in ${inTheWay.join(', ')}, where the rest of your work is not committed. So Apply will stop before it changes anything. Commit the rest first, or put the whole file in.`
+    : ` ${what[0].toUpperCase()}${what.slice(1)} ${put.length === 1 && files ? 'becomes' : 'become'} part of your commits. Go back makes ${put.length === 1 && files ? 'it' : 'them'} uncommitted again.`;
   return own ? applyHint({ ...p, uncommitted: null }) + own : p.fileCount === 0
     ? 'Nothing has been changed yet. Apply moves your branch and changes no file.'
     : `Nothing has been changed yet. Apply moves your branch, and git changes ${count(p.fileCount, 'file')} on disk. If your own uncommitted work is in the way, git stops before it changes anything.`;
@@ -110,6 +116,7 @@ export function applyRefusalText(refusal: string): string {
     case 'files-changed': return 'Nothing was changed: a file that goes into a commit was saved or staged since this was worked out. Look at what it is now, then try again.';
     case 'staged-in-part': return 'Nothing was changed: going back would lose something of these files, such as a version that is only staged. Commit them, or stage them as they are now, then try again:';
     case 'filter-changes': return 'Nothing was changed: git would write these files anew, and a filter or the ident setting of this repository makes them different from what you have on disk. Leave them uncommitted:';
+    case 'rest-in-the-way': return 'Nothing was changed: only some changes of these files go into a commit, and git would have to write the files, where the rest is not committed. Commit the rest first, or put the whole file in:';
     case 'in-progress': return 'A merge, rebase, cherry-pick or revert is in progress. Finish or abort it first.';
     case 'other-worktree': return 'This branch is also open in another worktree.';
     case 'stack-changed': return 'Nothing was changed: another branch that was to move along has moved, is gone, or is open in a worktree. Look at the new result, then try again. It is about:';

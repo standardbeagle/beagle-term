@@ -268,6 +268,9 @@ You fixed something, and the fix belongs in a commit further down. Choose that c
 **Put into this commit** beside the file, or press `U` on the commit and then `Enter`. The preview shows the result, with a
 conflict if a later commit changed the same lines. **Leave uncommitted** takes the file out again.
 
+To put in only some of its changes, press **Choose changes…**, tick them, and press **Put chosen changes into this commit**
+(`Ctrl+Enter`). The rest stays uncommitted, and Apply does not touch the file on disk.
+
 - The preview reads the file as it is on disk and changes nothing. If you save or stage it again before you apply, Apply does
   nothing and shows the new result.
 - After **Apply** the file is no longer listed as changed, because your branch has that text now. A file is written only when
@@ -279,7 +282,13 @@ conflict if a later commit changed the same lines. **Leave uncommitted** takes t
   changes that file too, Apply names it and does nothing: git would write the file without that part. The same goes for `ident`
   keywords that are not up to date on disk. Line ends can change, as
   they do whenever git writes a file.
-- It takes whole files: changed, new, deleted, or made executable. The list says why a file cannot go in: it is staged in part,
+- Chosen changes count only for the text you chose them from. If the file is saved again, or part of it is committed, none of it
+  goes in, and the panel asks you to choose again.
+- If the new version also has other changes in a file of which you chose only some, Apply names it and does nothing: git would
+  have to write the file while the rest of your work in it is not committed. Commit the rest first, or put the whole file in.
+- The chosen changes of a file go into one commit. For another commit, apply first and then choose again.
+- If all of a file was staged and you chose only some of its changes, the file is changed but not staged after Apply and after Go back.
+- Files that are new, deleted, not text, or whose type or mode changed go in whole. The list says why a file cannot go in: it is staged in part,
   is in conflict, is a submodule or another repository, took the place of a folder, is outside a sparse checkout, or git cannot read it.
 - The hooks `pre-commit` and `prepare-commit-msg` do not run. If one of them looks for passwords, look yourself.
 - With very many new files, more than git can list in 8 MB, the panel only counts them.

@@ -964,6 +964,101 @@ public sealed class GitHistoryApplyServiceTests
         Assert.Equal(before, Work(repo));
     }
 
+    private static string Lines(params (int Line, string Text)[] edits) => string.Concat(Enumerable.Range(1, 20)
+        .Select(i => (edits.FirstOrDefault(e => e.Line == i).Text ?? $"line {i}") + "\n"));
+
+    /// <summary>Two changes in p.txt, and the first of them chosen for the commit p, below the commit "later".</summary>
+    private static async Task<(ScratchRepo Repo, HistoryPlan Plan)> WithChosenChange(bool staged, bool crLf = false)
+    {
+        var repo = new ScratchRepo("history-apply");
+        if (crLf) repo.Git("config", "core.autocrlf", "true");
+        repo.Commit("p", ("p.txt", Lines()));
+        repo.Commit("later", ("later.txt", "later\n"));
+        repo.Write("p.txt", Lines((3, "chosen"), (15, "rest")).ReplaceLineEndings(crLf ? "\r\n" : "\n"));
+        if (staged) repo.Git("add", "p.txt");
+        var changes = await new GitHistoryPreviewService().OpenChangesAsync(repo.Path, "p.txt");
+        Assert.Equal([3, 15], Assert.Single(changes.Files).Parts.Select(p => p.Line));
+        var plan = Plan(repo, "p later");
+        return (repo, plan with { Uncommitted = [new("p.txt", plan.Steps[0][0], [0], changes.Diff)] });
+    }
+
+    [SkippableTheory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    public async Task AChosenChange_GoesIntoItsCommit_AndTheRestStaysOnDisk(bool staged, bool crLf, bool savedAfterApply)
+    {
+        var (repo, plan) = await WithChosenChange(staged, crLf);
+        using var _ = repo;
+        var path = Path.Combine(repo.Path, "p.txt");
+        var (before, text, written) = (Work(repo), File.ReadAllText(path), File.GetLastWriteTimeUtc(path));
+
+        var applied = await Apply(repo, plan);
+
+        Assert.Null(applied.Refusal);
+        Assert.Equal(["later", "p"], Log(repo));
+        Assert.Equal(Lines((3, "chosen")).TrimEnd(), repo.Git("show", "feature~1:p.txt"));
+        Assert.Equal((text, written), (File.ReadAllText(path), File.GetLastWriteTimeUtc(path)));
+        Assert.Equal(["-line 15", "+rest"], repo.Git("diff", "-U0", "--", "p.txt").Split('\n').Select(l => l.TrimEnd('\r'))
+            .Where(l => l[0] is '-' or '+' && !l.StartsWith("---") && !l.StartsWith("+++")));
+        if (savedAfterApply) File.WriteAllText(path, text += "newer\n");
+
+        var back = await Service().GoBackAsync(repo.Path, applied.RestorePoint!, applied.After!);
+
+        Assert.Null(back.Refusal);
+        Assert.Null(back.StillOnTop);
+        Assert.Equal(text, File.ReadAllText(path));
+        if (!staged && !savedAfterApply) Assert.Equal(before, Work(repo));
+        Assert.Equal("M p.txt", repo.Git("status", "--porcelain").Trim());
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AChosenChange_InAFileThatMainChangedToo_StopsApply_BecauseTheRestIsInTheWay(bool staged)
+    {
+        var (repo, plan) = await WithChosenChange(staged);
+        using var _ = repo;
+        // On another commit of the same branch, so that the file it is chosen from stays the same.
+        repo.Git("stash", "-q");
+        repo.Git("branch", "-f", "main", "feature~1");
+        repo.Git("checkout", "-q", "main");
+        repo.Commit("Upstream", ("p.txt", Lines((20, "main"))));
+        repo.Git("checkout", "-q", "feature");
+        repo.Git("stash", "pop", "-q", "--index");
+        plan = Plan(repo, "later") with { Uncommitted = [plan.Uncommitted[0] with { Into = plan.Steps[1][0] }] };
+        var (before, old) = (Work(repo), repo.Git("rev-parse", "HEAD"));
+
+        var applied = await Apply(repo, plan);
+
+        Assert.Equal((HistoryApplyRefusal.RestInTheWay, "p.txt"), (applied.Refusal, applied.Message));
+        Assert.Equal((before, old), (Work(repo), repo.Git("rev-parse", "feature")));
+        Assert.Empty(Refs(repo, "refs/beagle/"));
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhenGitRefuses_AFileWithAChosenChangeIsAsBefore(bool staged)
+    {
+        var (repo, plan) = await WithChosenChange(staged);
+        using var _ = repo;
+        repo.Git("stash", "-q");
+        repo.Git("checkout", "-q", "main");
+        repo.Commit("Upstream", ("mine.txt", "theirs\n"));
+        repo.Git("checkout", "-q", "feature");
+        repo.Git("stash", "pop", "-q", "--index");
+        repo.Write("mine.txt", "in the way\n");
+        var before = Work(repo);
+
+        var applied = await Apply(repo, plan);
+
+        Assert.Equal(HistoryApplyRefusal.GitRefused, applied.Refusal);
+        Assert.Equal(before, Work(repo));
+        Assert.Empty(Refs(repo, "refs/beagle/"));
+    }
+
     [SkippableTheory]
     [InlineData(null)]
     [InlineData("a.txt")]
