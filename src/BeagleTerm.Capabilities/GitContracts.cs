@@ -25,11 +25,19 @@ public sealed record GitHistoryPreviewRequest(string Cwd, string? Onto = null, b
 /// version is not accepted. <c>Name</c> is what the version is called. <c>Messages</c> are the new commit messages,
 /// for commits in <c>Steps</c> or <c>Dropped</c>. <c>Answers</c> are the user's
 /// answers to conflicts; null, from a window that does not know them, keeps the ones the draft has. <c>Uncommitted</c>, the
-/// changed files that go into a commit, in the same way.
+/// changed files that go into a commit, and <c>Splits</c>, in the same way. A split commit is named by its pieces everywhere
+/// else in the plan: its hash with /1, /2 and so on.
 /// </summary>
 public sealed record GitHistoryEditRequest(string Cwd, long Version, string Name, IReadOnlyList<IReadOnlyList<string>> Steps,
     IReadOnlyList<string> Dropped, string? Branch = null, IReadOnlyList<GitHistoryMessage>? Messages = null,
-    IReadOnlyList<GitHistoryAnswer>? Answers = null, IReadOnlyList<GitHistoryUncommitted>? Uncommitted = null) : GitCwdRequest(Cwd);
+    IReadOnlyList<GitHistoryAnswer>? Answers = null, IReadOnlyList<GitHistoryUncommitted>? Uncommitted = null,
+    IReadOnlyList<GitHistorySplit>? Splits = null) : GitCwdRequest(Cwd);
+/// <summary>The commit <c>Hash</c> in pieces. <c>Pieces</c> are what goes into each but the last, which has all the rest.</summary>
+public sealed record GitHistorySplit(string Hash, IReadOnlyList<IReadOnlyList<GitHistoryChoice>> Pieces);
+/// <summary>Changes of one file by their places in the reply to <see cref="GitHistoryChangesRequest"/>; without <c>Parts</c> the whole file.</summary>
+public sealed record GitHistoryChoice(string Path, IReadOnlyList<int>? Parts = null);
+/// <summary>What the commit <c>Hash</c> changes, file by file, to choose from when it is split.</summary>
+public sealed record GitHistoryChangesRequest(string Cwd, string Hash) : GitCwdRequest(Cwd);
 /// <summary>The changed file <c>Path</c>, as the preview names it, goes into the commit <c>Into</c>.</summary>
 public sealed record GitHistoryUncommitted(string Path, string Into);
 /// <summary>

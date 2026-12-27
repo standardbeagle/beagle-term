@@ -107,6 +107,10 @@ public sealed record HistoryPreview
     public IReadOnlyList<HistoryMessage> Messages { get; init; } = [];
     /// <summary>All answers of the draft, also those that fit nothing now.</summary>
     public IReadOnlyList<HistoryAnswer> Answers { get; init; } = [];
+    /// <summary>The commits taken apart. <see cref="Rows"/> has their pieces.</summary>
+    public IReadOnlyList<HistorySplit> Splits { get; init; } = [];
+    /// <summary>This host can split commits.</summary>
+    public bool CanSplit => true;
     /// <summary>Names the remembered answers this result uses, for Apply to use the same ones; null without any.</summary>
     public string? Remembered { get; init; }
     /// <summary>This host remembers answers.</summary>
@@ -161,6 +165,11 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
     internal const int MaxFiles = 500;
     /// <summary>In bytes: the diff of a commit that is split is read whole.</summary>
     internal const int MaxSplitDiff = 16 * 1024 * 1024;
+    /// <summary>All pieces of a draft but the last ones: each takes git a few calls.</summary>
+    public const int MaxPieces = 50;
+    /// <summary>The changes a draft can choose. Bounded because every version of it keeps its own copy.</summary>
+    public const int MaxChoices = 10_000;
+    private const int MaxShownChanges = 1024 * 1024;
     internal const int MaxQuestions = 20;
     /// <summary>Longer than this, a file in conflict can only be taken whole from one side.</summary>
     internal const int MaxQuestionText = 256 * 1024;
@@ -300,6 +309,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         {
             Steps = plan.Steps,
             Messages = plan.Messages,
+            Splits = plan.Splits,
             Answers = plan.Answers,
             OpenFiles = [.. open.Files.Select(f => f with { Into = f.Problem is null ? plan.Uncommitted.LastOrDefault(u => u.Path == f.Path)?.Into : null })
                 .OrderBy(f => f.Into is null).Take(MaxFiles)],
@@ -526,6 +536,33 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         }
     }
 
+    /// <summary>What the commit changes. A choice is a place in this list, so a split and the list to choose from both come from here.</summary>
+    private async Task<IReadOnlyList<HistoryFileChange>?> ReadChanges(
+        string top, string file, string parent, string commit, IReadOnlyDictionary<string, string> env, CancellationToken ct)
+    {
+        var names = await RunGitAsync(["diff-tree", "-r", "-z", "--name-only", "--no-renames", parent, commit], top, env, ct).ConfigureAwait(false);
+        if (names.ExitCode != 0 || names.StdoutTruncated) return null;
+        var diff = await RunGitAsync([.. HistoryChanges.DiffArguments, "--output=" + file, parent, commit], top, env, ct).ConfigureAwait(false);
+        if (diff.ExitCode != 0 || new FileInfo(file).Length > MaxSplitDiff) return null;
+        return HistoryChanges.Read(await File.ReadAllTextAsync(file, System.Text.Encoding.Latin1, ct).ConfigureAwait(false),
+            names.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    /// <summary>What a commit changes, to choose from. Not for a merge or a first commit, which no plan can split.</summary>
+    public async Task<HistoryCommitChanges> ChangesAsync(string cwd, string commit, CancellationToken ct = default)
+    {
+        var family = (await Line(cwd, ct, "rev-list", "--no-walk", "--parents", commit).ConfigureAwait(false))?.Split(' ');
+        if (family is not { Length: 2 } || await Line(cwd, ct, "rev-parse", "--show-toplevel").ConfigureAwait(false) is not { } top)
+            return new(HistoryPreviewRefusal.CannotSplit, []);
+        var folder = Directory.CreateTempSubdirectory("beagle-history-");
+        try
+        {
+            return await ReadChanges(top, Path.Combine(folder.FullName, "split.diff"), family[1], family[0], ReadOnlyEnvironment, ct).ConfigureAwait(false) is { } files
+                ? new(null, HistoryChanges.Shown(files, MaxShownChanges)) : new(HistoryPreviewRefusal.CannotSplit, []);
+        }
+        finally { DeleteObjects(folder); }
+    }
+
     /// <summary>
     /// The commits with those that are split replaced by their pieces: commits in our own objects, each with the files of the one
     /// before it and the changes chosen for it. The last one has the files of the commit itself. Null when a choice does not fit.
@@ -548,12 +585,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                 units.Add(commit);
                 continue;
             }
-            var names = await RunGitAsync(["diff-tree", "-r", "-z", "--name-only", "--no-renames", commit.Parent, commit.Hash], top, env, ct).ConfigureAwait(false);
-            if (names.ExitCode != 0 || names.StdoutTruncated
-                || !await Done([.. HistoryChanges.DiffArguments, "--output=" + diff, commit.Parent, commit.Hash]).ConfigureAwait(false)
-                || new FileInfo(diff).Length > MaxSplitDiff
-                || HistoryChanges.Read(await File.ReadAllTextAsync(diff, System.Text.Encoding.Latin1, ct).ConfigureAwait(false),
-                    names.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries)) is not { } files) return null;
+            if (await ReadChanges(top, diff, commit.Parent, commit.Hash, env, ct).ConfigureAwait(false) is not { } files) return null;
 
             var (chosen, before) = (new List<HistoryChoice>(), commit with { Hash = commit.Parent, Tree = "" });
             for (var i = 0; i < split.Names.Count; i++)

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace BeagleTerm.PowerShell.Git;
@@ -8,6 +9,18 @@ namespace BeagleTerm.PowerShell.Git;
 /// deleted or binary one, or one that changed its kind.
 /// </summary>
 internal sealed record HistoryFileChange(string Path, string Header, IReadOnlyList<string> Parts, string Whole);
+
+/// <summary>What a commit changes, to choose from, or why that cannot be listed (<see cref="HistoryPreviewRefusal"/>).</summary>
+public sealed record HistoryCommitChanges(string? Refusal, IReadOnlyList<HistoryChangedFile> Files);
+
+/// <summary>A changed file. Without <see cref="Parts"/> it only goes whole. <see cref="Status"/> is git's letter.</summary>
+public sealed record HistoryChangedFile(string Path, string Status, bool Binary, IReadOnlyList<HistoryChangedPart> Parts);
+
+/// <summary>
+/// One change: the line it is at after the commit, and its lines with - and +. <see cref="Text"/> is null when the commit is too
+/// large to show all of it; the change can be chosen all the same.
+/// </summary>
+public sealed record HistoryChangedPart(int Line, int Removed, int Added, string? Text);
 
 /// <summary>The changes of one commit, as git prints them, and a patch with some of them.</summary>
 /// <remarks>
@@ -52,6 +65,25 @@ internal static partial class HistoryChanges
             var whole = parts.Length == 1 || WholeOnly().IsMatch(parts[0]) || FileStart().Count(f.Text) > 1;
             return new HistoryFileChange(paths[i], parts[0], whole ? [] : parts[1..], f.Text);
         })];
+    }
+
+    /// <summary>The changes for a person to read, with their texts up to <paramref name="maxText"/> characters.</summary>
+    public static IReadOnlyList<HistoryChangedFile> Shown(IReadOnlyList<HistoryFileChange> files, int maxText)
+    {
+        var left = maxText;
+        HistoryChangedPart Part(string part)
+        {
+            var at = Lines().Match(part);
+            int Number(int group) => at.Groups[group].Success ? int.Parse(at.Groups[group].ValueSpan, CultureInfo.InvariantCulture) : 1;
+            var text = part[(part.IndexOf('\n') + 1)..];
+            var fits = text.Length <= left;
+            if (fits) left -= text.Length;
+            // Without lines of its own after the commit, git names the line before.
+            return new(Number(3) + (Number(4) == 0 ? 1 : 0), Number(2), Number(4), fits ? Encoding.UTF8.GetString(Encoding.Latin1.GetBytes(text)) : null);
+        }
+        return [.. files.Select(f => new HistoryChangedFile(f.Path, FileStart().Count(f.Whole) > 1 ? "T"
+            : Kind().Match(f.Header) is { Success: true } kind ? kind.Groups[1].Value == "new" ? "A" : "D" : "M",
+            BinaryStart().IsMatch(f.Header), [.. f.Parts.Select(Part)]))];
     }
 
     /// <summary>The choices together as one patch for the commit's parent, or null when one of them names what is not there.</summary>
@@ -100,6 +132,12 @@ internal static partial class HistoryChanges
 
     [GeneratedRegex(@"^(new file mode|deleted file mode|GIT binary patch|Binary files )", RegexOptions.Multiline)]
     private static partial Regex WholeOnly();
+
+    [GeneratedRegex(@"^(new|deleted) file mode", RegexOptions.Multiline)]
+    private static partial Regex Kind();
+
+    [GeneratedRegex(@"^(GIT binary patch|Binary files )", RegexOptions.Multiline)]
+    private static partial Regex BinaryStart();
 
     [GeneratedRegex(@"\A@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")]
     private static partial Regex Lines();
