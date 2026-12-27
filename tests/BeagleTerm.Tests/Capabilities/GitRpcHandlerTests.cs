@@ -2211,6 +2211,37 @@ public sealed class GitRpcHandlerTests
     }
 
     [SkippableFact]
+    public async Task HistoryEdit_PutsAChangedFileIntoACommit_FromAFolderBelow_AndApplyAsksForTheTextThatWasShown()
+    {
+        InstalledGit.SkipUnlessItPreviews();
+        using var repo = new ScratchRepo("git-history-open");
+        var below = Directory.CreateDirectory(Path.Combine(repo.Path, "below")).FullName;
+        var one = repo.Commit("one", ("below/a.txt", "a\n"));
+        repo.Commit("two");
+        repo.Write("below/a.txt", "fixed\n");
+        var handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
+        async Task<JsonElement> Look() => await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(below, "main"));
+        var steps = (await Look()).GetProperty("steps").EnumerateArray().Select(s => (IReadOnlyList<string>)[s[0].GetString()!]).ToArray();
+        var edit = new GitHistoryEditRequest(below, 0, "Put", steps, [], "feature", Uncommitted: [new("below/a.txt", one)]);
+        foreach (var bad in new GitHistoryUncommitted[] { new("", one), new("a", "short") })
+            await Assert.ThrowsAnyAsync<Exception>(() => InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit with { Uncommitted = [bad] }));
+        Assert.True((await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit)).GetProperty("accepted").GetBoolean());
+        // A window that does not know about these files leaves them in the draft.
+        await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit with { Version = 1, Uncommitted = null });
+
+        var shown = await Look();
+        Assert.Equal(one, shown.GetProperty("openFiles")[0].GetProperty("into").GetString());
+        var apply = new GitHistoryApplyRequest(below, shown.GetProperty("head").GetString()!, shown.GetProperty("ontoHash").GetString()!,
+            shown.GetProperty("draft").GetProperty("version").GetInt64(), "main");
+        Assert.Equal(HistoryApplyRefusal.FilesChanged, (await InvokeAsync(handler, GitCapabilityMethods.HistoryApply, apply)).GetProperty("refusal").GetString());
+        var applied = await InvokeAsync(handler, GitCapabilityMethods.HistoryApply, apply with { Uncommitted = shown.GetProperty("uncommitted").GetString() });
+
+        Assert.False(applied.TryGetProperty("refusal", out var refusal) && refusal.ValueKind == JsonValueKind.String);
+        Assert.Equal("fixed", repo.Git("show", "HEAD~1:below/a.txt"));
+        Assert.Equal("", repo.Git("status", "--porcelain"));
+    }
+
+    [SkippableFact]
     public async Task HistoryEdit_IsShownByThePreview_AndRefusedOnceTheDraftMoved()
     {
         InstalledGit.SkipUnlessItPreviews();

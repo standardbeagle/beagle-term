@@ -43,6 +43,14 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
     private object? _told;
     private string? _place;
     private bool _watching, _drew;
+    /// <summary>
+    /// Keys numbered so far, the newest of them, and how many were numbered when the newest had its write behind it. Between its
+    /// number and its write a key is not in the terminal: a count of nothing unread says nothing about it.
+    /// </summary>
+    private long _numbered, _settled;
+    private TypedName _newest;
+    /// <summary>What was unread when the newest key got its number. More than that later: it is in the terminal, though its write may not have returned.</summary>
+    private int? _unreadBefore;
     private string? _toldShows, _toldPlace;
     /// <summary>Output came while nothing was pending: the shell may be back at its prompt, or another program in front.</summary>
     private volatile bool _moved;
@@ -79,12 +87,15 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
     /// <summary>A numbered key is about to be written: the program's answer may be here before the write returns.</summary>
     public void Typed(TypedName name, ReadOnlySpan<byte> bytes)
     {
-        var (before, place) = (terminal.Field(), terminal.Place());
+        var (before, place, unread) = (terminal.Field(), terminal.Place(), terminal.Unread());
         lock (_echo)
         {
             if (_ended) return;
             if (place != _place) _echo.BoxUnknown();
             _place = place;
+            _numbered++;
+            _newest = name;
+            _unreadBefore = unread;
             _echo.Typed(name, bytes, before, clock.GetUtcNow().UtcDateTime);
             _pending = _followed = true;
         }
@@ -101,6 +112,26 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
         _ = Task.Run(WatchAsync);
     }
 
+    /// <summary>Its write is over, whatever came of it: from now on the count of unread bytes speaks of it too.</summary>
+    public void Settled(TypedName name)
+    {
+        lock (_echo)
+        {
+            // A key of another block may have come since, and that one's write is still to come.
+            if (name != _newest || _settled == _numbered) return;
+            _settled = _numbered;
+            if (!_drew || _ended) return;
+        }
+        // The program drew before this was known, perhaps in answer to the key.
+        _ = Task.Run(LookAgainAsync);
+    }
+
+    private async Task LookAgainAsync()
+    {
+        try { await LookAsync(drew: false).ConfigureAwait(false); }
+        catch (Exception ex) { ServerLog.Log($"Process {processId}: no look after a typed key: {ex.GetType().Name}"); }
+    }
+
     /// <summary>It was refused, so the terminal does not have it.</summary>
     public void NotWritten(TypedName name) { lock (_echo) _echo.NotWritten(name); }
 
@@ -112,7 +143,12 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
     {
         if (acts) _anotherActs = true;
         if (!_pending) return;
-        lock (_echo) _echo.TypedByAnother();
+        lock (_echo)
+        {
+            // What is unread from now on may be that.
+            _unreadBefore = null;
+            _echo.TypedByAnother();
+        }
     }
 
     /// <summary>The last key shown to <paramref name="typist"/>, for a window that comes back and missed what it was told.</summary>
@@ -185,6 +221,9 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
         await _turn.WaitAsync().ConfigureAwait(false);
         try
         {
+            long settled, numbered;
+            int? unreadBefore;
+            lock (_echo) (settled, numbered, unreadBefore) = (_settled, _numbered, _unreadBefore);
             // What was read is asked first: a draw that comes after it is then never missed.
             var unread = terminal.Unread();
             var echoed = terminal.EchoesItself();
@@ -194,9 +233,17 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
             lock (_echo)
             {
                 waited = _pending || _echo.Pending;
+                // Another's input may have come while they were counted: then the baseline is gone, and only the end of the write tells.
+                if (unread > unreadBefore && _unreadBefore is not null && _settled < numbered) _settled = numbered;
+                // A key was not written yet when they were counted: it is unread, though the terminal has nothing.
+                var unwritten = unread == 0 && settled != _numbered;
+                if (unwritten) unread = 1;
                 _drew |= drew;
+                var before = _echo.Shown;
                 _echo.Look(field, unread, echoed, _drew, clock.GetUtcNow().UtcDateTime);
-                _drew = false;
+                // Its write may be over all the same, and this the program's answer: the draw counts in the next look too, unless
+                // it was the answer to a key before.
+                _drew &= unwritten && _echo.Pending && _echo.Shown == before;
                 _pending = _echo.Pending;
                 // Nobody has typed a numbered key here yet: what typing shows is news all the same.
                 if (_echo.Shown is { } s) shown = s;

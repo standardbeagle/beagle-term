@@ -44,6 +44,7 @@ internal sealed partial class ProcessRpcHandler
             if (outcome.Written || outcome.Reason == InputOutcome.ProgramStopped || uncertain) turn.Take(uncertain);
             if (outcome.Reason == InputOutcome.ProgramStopped) terminal?.TypedEcho.Spent(name);
             else if (!outcome.Written) terminal?.TypedEcho.NotWritten(name);
+            terminal?.TypedEcho.Settled(name);
         }
 
         /// <summary>Its request ended before anything was written: it is the next one still.</summary>
@@ -61,7 +62,12 @@ internal sealed partial class ProcessRpcHandler
         /// <summary>The window has the answer.</summary>
         public Task HeardAsync(ManagedProcess managed) => _shows is null ? Task.CompletedTask : managed.TypedEcho.AnsweredAsync(_shows);
 
-        public void Dispose() => turn?.Dispose();
+        public void Dispose()
+        {
+            // However its request ended, no write of it is still to come.
+            terminal?.TypedEcho.Settled(name);
+            turn?.Dispose();
+        }
     }
 
     private static readonly TypedTurn AnsweredTurn = new(null, default) { Answered = true };

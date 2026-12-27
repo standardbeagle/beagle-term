@@ -58,6 +58,8 @@ import { mount, unmount, tick, flushSync } from 'svelte';
 Element.prototype.scrollIntoView ??= function scrollIntoView() {};
 import { askingPostsOf } from '$lib/utils/post-placement';
 import { cardDrafts, draftKeyOf } from '$lib/stores/post-drafts';
+// Loaded here first, as in MobileApp.mounted.test.ts: on a busy machine its first load can take over 5 s.
+import './surfaces/interview/InterviewSurface.svelte';
 import NoticeColumn from './NoticeColumn.svelte';
 import ProjectNotices from './rail/ProjectNotices.svelte';
 import { notices } from '$lib/stores/posts.svelte';

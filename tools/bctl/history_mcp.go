@@ -105,9 +105,9 @@ func historyMCPTools() []mcpTool {
 			"After any other the branch is as it was. The user's answer: declined, no-answer. Not shown to the user: could-not-ask " +
 			"(too many open questions; try later), too-long-to-ask (the user can apply it in the history view), open-question (a " +
 			"conflict has no answer yet), nothing-to-apply. Changed since, so look and propose again: branch-moved, base-moved, " +
-			"stack-changed (the branches in message moved), draft-changed (another branch is checked out), result-changed (git's settings now give another result), " +
+			"stack-changed (the branches in message moved), draft-changed (another branch is checked out), files-changed (a changed file was saved), result-changed (git's settings now give another result), " +
 			"proposal-gone (the user took it over or dismissed it, or a newer one replaced it). In the way, for you or the user to " +
-			"settle first: git-refused (often uncommitted changes), brings-back (a file the user deleted), submodule-goes, path-too-long (Windows without core.longpaths), case-clash (names in message differ only in case), branch-case (checked out as Feature, is feature), " +
+			"settle first: git-refused (often uncommitted changes), brings-back (a file the user deleted), submodule-goes, path-too-long (Windows without core.longpaths), staged-in-part and filter-changes (only when the user put changed files in), case-clash (names in message differ only in case), branch-case (checked out as Feature, is feature), " +
 			"other-worktree (the branch is open there too), no-branch, no-identity (user.name or user.email), hook-refused, " +
 			"signing-failed, cannot-keep (an author or message git would change).",
 		InputSchema: schema(map[string]map[string]any{

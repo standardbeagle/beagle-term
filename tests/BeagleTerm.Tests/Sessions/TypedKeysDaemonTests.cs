@@ -488,6 +488,8 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
         await UntilPrintedAsync(window, id, "ready");
         Assert.True(server.ProcessHandlerForTests.TryGetLiveProcess(id, out var managed));
         await Ok(window, "process.listActivity", new { });
+        // On a stalled machine the 100 ms below take longer than the second a key waits.
+        managed.OtherInputWait = TestTimeouts.Hang;
         var place = managed.TypingPlace("block-1")!;
         using var written = new ManualResetEventSlim();
         using var noted = new ManualResetEventSlim();
