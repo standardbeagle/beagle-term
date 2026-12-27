@@ -63,7 +63,7 @@ export function transferRefusalText(err: unknown): string {
     case 'forbidden':
       return 'This phone may not transfer files. Turn on “Transfer files” for it in BeagleTerm › Settings › Remote access on your computer.';
     case 'too-large':
-      return 'It is larger than the 50 MB limit.';
+      return 'BeagleTerm on that computer is older and takes files up to 50 MB. Update it to send larger ones.';
     case 'not-found':
       return 'There is no such file on that computer.';
     case 'too-old':
