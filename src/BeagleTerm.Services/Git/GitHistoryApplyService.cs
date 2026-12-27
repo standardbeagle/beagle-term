@@ -361,7 +361,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
         }
         await Reached("on-top", onTop).ConfigureAwait(false);
         var moved = await AllThere(cwd, onTop, [p.Head!], ct).ConfigureAwait(false)
-            ? await Move(cwd, p.Branch, onTop, tip, changesFiles, others, p.OntoHash!).ConfigureAwait(false)
+            ? await Move(cwd, p.Branch!, onTop, tip, changesFiles, others, p.OntoHash!).ConfigureAwait(false)
             : No(HistoryPreviewRefusal.Failed);
         if (moved.Refusal is null) return moved with { Before = p.Head, LeftOutAfter = moved.LeftOut is null ? null : onTop };
         // With a restore point it is not known, or not true, that nothing has changed.
