@@ -1,0 +1,118 @@
+// Checked only: a main that never rests can't keep a planned item from starting (docs/design/backlog/READY.md). BacklogPlannerTests and BacklogReadyServiceTests drive it.
+//
+// `a` has a plan that fits. `b` comes after it in line and needs the same files. Work lands on main in the plan's area again and again, and
+// each time an agent may look at the plan again. That costs AI usage, so there is a limit. An item may not wait for the limit to pass:
+// where main changes as often as that, it would wait for ever. So once the looks are spent, `a` is ready all the same, with what changed
+// named in its plan; its own agent compares the two before it edits. The limit does come back after a while. It is left out here, because the
+// item has to get through without it.
+//
+// While `a` waits for a look it holds nothing. If `b` could take the files then, it would work there for hours, land, and so change
+// what `a` was planned for once more. So `b` leaves them to it. That is short: a look ends, with an answer or without, and there are only so many.
+//
+// Not modelled: where nobody will look (no planner, planning turned off, the project paused, the AI account short), `a` keeps nobody waiting. The
+// start itself, which reads main once more and gives the agent a copy of what it read, is backlog-ready's.
+//
+// Safety: an agent starts on nothing that changed unseen without being told (`what-changed-is-told`), and nobody takes the files of an item
+// that is looked at again (`nobody-passes-a-look`). That `a` always has a way on is the check for a deadlock.
+// The variants, each without one protection: an item waits until it may be looked at again (`waits-for-the-limit`); it starts and nobody tells its
+// agent (`untold`); the next one takes the files during a look (`passed-by`).
+model "backlog-moving-main"
+fixture "a-planned-item-and-one-behind-it"
+
+actor "daemon" role="daemon"
+actor "agent" role="agent"
+actor "host" role="host"
+
+machine "Item" {
+    state "Ready" initial=#true observe="it is Ready to run, and its plan fits main"
+    state "Changed" observe="it is Entered: main has changed where its plan works"
+    state "Looking" observe="an agent looks at its plan again"
+    state "Named" observe="it is Ready to run, and its plan names what changed"
+    state "Working" observe="its agent works, or its work has not landed"
+    state "Landed" terminal=#true observe="its work is on main, or was given up"
+    instance "a"
+
+    action "main-changes" environment=#true description="work lands on main in its plan's area" {
+        move from="Ready" to="Changed"
+        roles "host"
+        effect instance="c" from="None" to="Unseen"
+    }
+    action "main-changes-again" environment=#true description="the same, after what changed before was named" {
+        move from="Named" to="Changed"
+        roles "host"
+        effect instance="c" from="Named" to="Unseen"
+    }
+    action "look-again" description="an agent is asked to look at the plan again" {
+        move from="Changed" to="Looking"
+        roles "daemon"
+        requires "l is Left" bound=#true
+        effect instance="l" from="Left" to="Spent"
+    }
+    action "fits" description="the plan is written for main as it is" {
+        move from="Looking" to="Ready"
+        roles "agent"
+        effect instance="c" from="Unseen" to="None"
+    }
+    action "no-answer" environment=#true description="the look gives no plan that can be used" {
+        move from="Looking" to="Changed"
+        roles "agent"
+    }
+    action "let-through" description="the looks are spent: it is ready, and its plan names what changed" {
+        move from="Changed" to="Named"
+        roles "daemon"
+        requires "l is Spent" bound=#true
+        effect instance="c" from="Unseen" to="Named"
+    }
+    action "start" description="its agent begins" {
+        move from="Ready" to="Working"
+        roles "daemon"
+    }
+    action "start-told" description="its agent begins, and is told what changed since the plan" {
+        move from="Named" to="Working"
+        roles "daemon"
+    }
+    action "land" environment=#true description="its work lands, or the user gives it up" {
+        move from="Working" to="Landed"
+        roles "host"
+    }
+}
+
+machine "Change" {
+    state "None" initial=#true terminal=#true observe="nothing changed in its area since its plan was checked"
+    state "Unseen" terminal=#true observe="something changed there, and nobody has looked or said so"
+    state "Named" terminal=#true observe="its plan names what changed there"
+    instance "c"
+}
+
+machine "Looks" {
+    state "Left" initial=#true terminal=#true observe="an agent may look at its plan again"
+    state "Spent" terminal=#true observe="agents have looked as often as they may for now"
+    instance "l"
+}
+
+machine "Next" {
+    state "Entered" initial=#true terminal=#true observe="the item behind it is Entered"
+    state "Ready" terminal=#true observe="the item behind it is Ready to run, or works"
+    instance "b"
+
+    action "make-ready" description="its files are free: it is Ready to run" {
+        move from="Entered" to="Ready"
+        roles "daemon"
+        requires "a is Landed" bound=#true
+    }
+}
+
+invariant "what-changed-is-told" "a is Working => not (c is Unseen)"
+invariant "nobody-passes-a-look" "(a is Changed or a is Looking) => not (b is Ready)"
+
+variant "waits-for-the-limit" expect="deadlock" description="an item whose looks are spent waits until there may be another" {
+    change "Item.let-through" "requires" from="l is Spent" to="l is Spent and l is Left"
+}
+
+variant "untold" expect="what-changed-is-told" description="it starts though main changed, and nobody tells its agent" {
+    remove "Item.let-through" "effect" instance="c" from="Unseen"
+}
+
+variant "passed-by" expect="nobody-passes-a-look" description="the item behind it takes the files while its plan is looked at" {
+    change "Next.make-ready" "requires" from="a is Landed" to="a is Landed or a is Looking"
+}
