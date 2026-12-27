@@ -6,7 +6,7 @@
   import { lineFor } from '$lib/utils/start-found';
   import { assistOn, assistTips } from '$lib/stores/assist-preferences.svelte';
   import { frontKindOf } from '$lib/utils/placeholder';
-  import { grewNote } from '$lib/utils/transfer-note';
+  import { transferEnd } from '$lib/utils/transfer-end';
   import { centerFocus, serveCenterFocus } from '$lib/stores/center-focus.svelte';
   import type { CenterFocusSpec } from '$lib/utils/center-focus';
   import { ptyFillRequest } from '$lib/stores/pty-fill-request.svelte';
@@ -87,7 +87,7 @@
   import { takeCwdOption } from '$lib/utils/agent-cwd-option';
   import { resolveAgentStartDir } from '$lib/stores/agent-start-dir';
   import { parsePathArguments, parseSinglePathArgument } from '$lib/utils/path-arguments';
-  import { transferStore, formatBytes } from '$lib/stores/transfer.svelte';
+  import { transferStore } from '$lib/stores/transfer.svelte';
   import { resolveHostPath } from '$lib/utils/host-path';
   import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
   import { droppedFiles, isClaimedDrop } from '$lib/utils/host-file-transfer';
@@ -595,26 +595,9 @@ import type { Execution } from '$lib/types';
     target: ExecutionTarget | undefined
   ) {
     void transferStore.run(type, payload).then((outcome) => {
-      if (!outcome.ok && outcome.error === 'Cancelled') {
-        desktopStore.addSystemInfo(command, `${verb} cancelled`, target);
-        return;
-      }
-      if (!outcome.ok) {
-        desktopStore.addSystemError(command, `${verb} failed: ${outcome.error}`, target);
-        return;
-      }
-      const name = outcome.entry.filename || 'transfer';
-      const where = outcome.localPath ? ` -> ${outcome.localPath}` : '';
-      desktopStore.addSystemInfo(
-        command,
-        `${verb} complete: ${name}${outcome.entry.folder ? '/' : ''} (${
-          outcome.entry.folder && typeof outcome.filesTransferred === 'number'
-            ? `${outcome.filesTransferred} file${outcome.filesTransferred === 1 ? '' : 's'}, ` : ''
-        }${formatBytes(outcome.entry.bytesTransferred)})${where}${
-          outcome.entry.skippedCount ? ` — ${outcome.entry.skippedCount} entr${outcome.entry.skippedCount === 1 ? 'y' : 'ies'} not copied (see the transfer panel)` : ''
-        }${outcome.entry.asOf ? ` — ${grewNote(outcome.entry.asOf)}` : ''}`,
-        target
-      );
+      const end = transferEnd(verb, outcome);
+      if (end.failed) desktopStore.addSystemError(command, end.text, target);
+      else desktopStore.addSystemInfo(command, end.text, target);
     });
   }
 

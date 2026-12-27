@@ -2895,6 +2895,16 @@ function createDesktopStore() {
     execute: exec.execute,
     /** The tab a command typed now is for — capture at the keypress, before any await. */
     captureExecutionTarget: exec.captureTarget,
+    /**
+     * The console that has session `smId`, as its own or as another machine's (docs/features/cli.md): the one in front if it does, else
+     * one on the active desktop. Never a terminal, a chat or a viewer: they can have the session of the console they were opened from.
+     */
+    consoleOfSession(smId: string): { desktopId: string; processId: string } | undefined {
+      const all = desktops.flatMap((d) => d.processes.filter((p) => p.type === 'powershell' && (p.sessionManagerId === smId
+        || consoleStore.machineShellsOf(p.id).some((s) => s.sessionManagerId === smId))).map((p) => ({ desktopId: d.id, processId: p.id })));
+      const front = exec.captureTarget()?.processId;
+      return all.find((c) => c.processId === front) ?? all.find((c) => c.desktopId === activeDesktopId) ?? all[0];
+    },
     /** The process a captured target names, or undefined once its tab is gone. */
     resolveExecutionTarget: exec.resolveTarget,
     /** `execute` on a captured target instead of whatever is active when it is called. */
