@@ -111,16 +111,17 @@ internal sealed class UserConsent
     /// client act on this terminal": the caller IS that terminal, asking for something only the user may grant
     /// (<c>chat open --permission allow-all</c>). Never remembered: each request is its own question, because what it
     /// grants is not a standing right over one terminal. <paramref name="detail"/> is markdown; agent-supplied parts
-    /// must already be cleaned (<see cref="Clean"/>).
+    /// must already be cleaned (<see cref="Clean"/>). <paramref name="timeout"/>: for a question that takes longer to read.
     /// </summary>
     public Task<Outcome> AskOnceAsync(string callerClientId, string processId, string verb, string title, string detail,
-        CancellationToken ct)
+        CancellationToken ct, TimeSpan? timeout = null)
         => AskCoreAsync(callerClientId, processId, verb, title,
-            detail + "\n\nAllow it only if you asked for this. Deny, dismiss, or leave it to decline.", ct);
+            detail + "\n\nAllow it only if you asked for this. Deny, dismiss, or leave it to decline.", ct, timeout);
 
     private async Task<Outcome> AskCoreAsync(string callerClientId, string processId, string verb, string title,
-        string markdown, CancellationToken ct)
+        string markdown, CancellationToken ct, TimeSpan? timeout = null)
     {
+        var wait = timeout ?? Timeout;
         if (_pending.Count >= MaxPending)
         {
             ServerLog.Log($"consent: {processId} not asked, {MaxPending} questions already open");
@@ -150,7 +151,7 @@ internal sealed class UserConsent
             }
             ServerLog.Log($"consent: asked {id} for {processId} verb={verb} caller={Short(callerClientId)}");
             bool allowed;
-            try { allowed = await pending.Answer.Task.WaitAsync(Timeout, Time, ct).ConfigureAwait(false); }
+            try { allowed = await pending.Answer.Task.WaitAsync(wait, Time, ct).ConfigureAwait(false); }
             catch (TimeoutException)
             {
 #if STATEWALK_SEAMS
@@ -160,7 +161,7 @@ internal sealed class UserConsent
                 // that was told its Allow was taken must not see the action refused for want of one.
                 if (Interlocked.CompareExchange(ref pending.By, "nobody", null) is not null)
                     return Settled(await pending.Answer.Task.ConfigureAwait(false));
-                ServerLog.Log($"consent: {id} for {processId} unanswered after {Timeout.TotalSeconds:0}s");
+                ServerLog.Log($"consent: {id} for {processId} unanswered after {wait.TotalSeconds:0}s");
                 Record(id, processId, verb, Outcome.NoAnswer, "nobody");
                 return Outcome.NoAnswer;
             }

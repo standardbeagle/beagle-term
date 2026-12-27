@@ -73,3 +73,18 @@ func TestHistoryProposeTakesTheWholePlan(t *testing.T) {
 		t.Fatalf("got %v", tools)
 	}
 }
+
+func TestHistoryApplyIsAskedOnTheTerminalItComesFrom(t *testing.T) {
+	if !wantsCallerToken("git.history.requestapply") || wantsCallerToken("git.history.apply") {
+		t.Fatal("the user is asked on the agent's terminal, which the token names")
+	}
+	for _, tool := range historyMCPTools() {
+		if tool.Name == "history_apply" {
+			if got := tool.InputSchema["required"]; !reflect.DeepEqual(got, []string{"path", "proposal"}) {
+				t.Fatalf("required: %v", got)
+			}
+			return
+		}
+	}
+	t.Fatal("no history_apply")
+}

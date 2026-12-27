@@ -21,3 +21,14 @@ public sealed record HistoryProposal(
 /// <param name="Shown">The preview it comes with is the proposal's, not the draft's.</param>
 /// <param name="Reasons">Only with <paramref name="Shown"/>.</param>
 public sealed record HistoryProposalOffer(HistoryProposalSummary Summary, bool Current, bool Shown, IReadOnlyList<HistoryReason>? Reasons);
+
+/// <summary>Why a proposal was not applied for an agent, beside what <see cref="HistoryApplyRefusal"/> names.</summary>
+public static class HistoryRequestRefusal
+{
+    public const string Declined = "declined";
+    public const string NoAnswer = "no-answer";
+    /// <summary>The user took it over or dismissed it, or a newer one took its place.</summary>
+    public const string ProposalGone = "proposal-gone";
+    /// <summary>The question could not show everything it is about.</summary>
+    public const string TooLongToAsk = "too-long-to-ask";
+}

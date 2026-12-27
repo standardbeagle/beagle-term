@@ -65,8 +65,8 @@ func historyMCPTools() []mcpTool {
 		Name: "history_propose",
 		Description: "Offer the user a clean-up of their branch. Work it out with history_draft first, then give the same plan " +
 			"here with a title and a reason for each change. Changes neither the repository nor the user's own draft: the " +
-			"history view in BeagleTerm shows it as your proposal, and only the user can take it over, change it, apply it or " +
-			"dismiss it. A new proposal for the same branch replaces the one before. The user is not notified: tell them, " +
+			"history view in BeagleTerm shows it as your proposal, and only the user can take it over, change it or dismiss it. To " +
+			"have it applied, ask the user with history_apply. A new proposal for the same branch replaces the one before. The user is not notified: tell them, " +
 			"for example with notice_post, and ask them how it went, because you are not told either. Leave the branch's commits " +
 			"as they are meanwhile. A plan that still stops at a conflict is kept too, and shown as such.\n" +
 			"Returns {proposal, result}: the proposal's id, and what history_draft returns for the plan. No proposal: it was " +
@@ -86,6 +86,36 @@ func historyMCPTools() []mcpTool {
 			params["title"] = strArg(a, "title")
 			return s.withClient(a, func(c *Client) (string, error) {
 				return historyCall(c, "git.history.propose", "history_propose", params)
+			})
+		},
+	}, {
+		Name: "history_apply",
+		Description: "Ask the user to let you apply your proposal, in place of git rebase -i. The question appears on your terminal " +
+			"in BeagleTerm with the whole result: every new message, what is left out, the files that differ and each conflict " +
+			"answer in full. This call waits for the answer, at most five minutes. Allow applies exactly that result, once. " +
+			"Changed since the proposal, by a new commit for example: propose again. No answer is a no; do not ask again unless " +
+			"the user tells you to.\n" +
+			"Returns {branch, before, after, restorePoint, commitsBefore, commitsAfter} when it was applied: before and after are the " +
+			"branch's commits, and the user can go back to before in the refs panel. leftOut: a commit that somebody made at " +
+			"that moment and that is not on the branch now; tell the user. notWritten: files that git could not update.\n" +
+			"Otherwise refusal, and the branch is as it was unless it says outcome-unknown or stopped-halfway (look at git status and " +
+			"tell the user; repair nothing yourself): declined, no-answer, proposal-gone (the user took it over or dismissed " +
+			"it, or a newer one replaced it), too-long-to-ask (the user can apply it in the history view), branch-moved, " +
+			"base-moved, open-question (a conflict has no answer yet), nothing-to-apply, git-refused (message says why, often " +
+			"uncommitted changes in the way), not-on-this-host-yet, or another reason why it cannot be done here.",
+		InputSchema: schema(map[string]map[string]any{
+			"path":     str("Absolute path of the repository, or a folder in it, on the host."),
+			"proposal": str("The id that history_propose returned."),
+		}, "path", "proposal"),
+		Annotations: map[string]any{"readOnlyHint": false, "destructiveHint": true},
+		handler: func(s *mcpServer, a map[string]any) (string, error) {
+			params, err := historyPlan(map[string]any{"path": a["path"]})
+			if err != nil {
+				return "", err
+			}
+			params["proposal"] = strArg(a, "proposal")
+			return s.withClient(a, func(c *Client) (string, error) {
+				return historyCall(c, "git.history.requestapply", "history_apply", params)
 			})
 		},
 	}}
