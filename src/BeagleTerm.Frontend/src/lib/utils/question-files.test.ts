@@ -4,7 +4,7 @@ vi.mock('$lib/stores/messages', () => ({
   send: vi.fn(), on: () => () => {}, onConnectionChange: () => () => {}, discardQueued: () => {}
 }));
 
-import { createQuestionFiles, fileQuestionOf, postQuestion, SENDING, surfaceQuestion, takesFiles } from './question-files';
+import { createQuestionFiles, fileQuestionOf, postQuestion, SENDING, surfaceQuestion, takesFiles, type FileQuestion } from './question-files';
 import type { TryRequest } from './host-file-transfer';
 import type { Post } from '$lib/stores/post-model';
 
@@ -28,7 +28,7 @@ function host(over: { older?: boolean; refuse?: boolean } = {}) {
 
 const shot = () => new File(['ab'], 'shot.png', { type: 'image/png' });
 
-async function attached(h: ReturnType<typeof host>, q = Q) {
+async function attached(h: ReturnType<typeof host>, q: FileQuestion = Q) {
   const list = h.files.of(q);
   list.add([shot()]);
   await vi.waitFor(() => expect(list.items[0].state).toBe('complete'));
