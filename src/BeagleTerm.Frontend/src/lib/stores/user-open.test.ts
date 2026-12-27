@@ -4,8 +4,8 @@ import { connectOptions, heardDisconnect, openedWith, resetHeardDisconnects, use
 beforeEach(() => resetHeardDisconnects());
 
 describe('the fact a user\'s own open carries', () => {
-  it('says nothing while no host was disconnected', () => {
-    expect(userOpened()).toEqual({});
+  it('says the user pressed it while no host was disconnected', () => {
+    expect(userOpened()).toEqual({ userOpened: { seenDisconnects: [] } });
   });
 
   it('names the last disconnect heard of on each host', () => {
