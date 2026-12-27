@@ -65,8 +65,8 @@ const chip = () => root.querySelector('[data-testid="chat-attachment"]');
 const press = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === label)!;
 const answers = (method: string) => host.calls.filter((c) => c.method === method).map((c) => c.payload);
 
-function drop(on: string) {
-  const event = Object.assign(new Event('drop', { bubbles: true, cancelable: true }), { dataTransfer: { types: ['Files'], files: [shot()], items: [] } });
+function drop(on: string, files = [shot()]) {
+  const event = Object.assign(new Event('drop', { bubbles: true, cancelable: true }), { dataTransfer: { types: ['Files'], files, items: [] } });
   root.querySelector(on)!.dispatchEvent(event);
   flushSync();
   return event;
@@ -128,6 +128,13 @@ describe('files on a question', () => {
     expect(chip()).toBeNull();
     expect(root.textContent).toContain('This question takes .pdf. Not attached: shot.png.');
     expect(answers('files:uploadBegin')).toEqual([]);
+  });
+
+  it('a file left out is still named once the others have arrived', async () => {
+    show(PostCard, { post: card({ question: { multiple: false, freeText: false, options: [], recommended: [], files: ['image/*'] } }) });
+    drop('.post-card', [shot(), new File(['x'], 'notes.txt', { type: 'text/plain' })]);
+    await arrived();
+    expect(root.querySelector('[data-testid="chat-attachment-note"]')?.textContent).toBe('This question takes pictures. Not attached: notes.txt.');
   });
 
   it('a file of the kind asked for is the whole answer', async () => {

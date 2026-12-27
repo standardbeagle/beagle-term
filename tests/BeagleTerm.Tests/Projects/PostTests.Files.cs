@@ -105,6 +105,16 @@ public sealed partial class PostTests
     }
 
     [Fact]
+    public async Task A_file_asked_for_by_a_name_with_a_leading_dot_is_taken_as_it_is_stored()
+    {
+        var (rig, paste) = FilesRig();
+        var id = await AskedAsync(rig, new { cwd = Repo("app"), title = "Your settings?", question = new { freeText = false, files = new[] { ".env" } } });
+        var upload = Uploaded(paste, ".env", AnswerFiles.PostKey(id), null);
+        Result(await CallAsync(rig, rig.Window, "post.answer", new { id, files = new[] { new { uploadId = upload } } }));
+        Assert.Equal("env", Assert.Single(AnswerFiles.In(rig.Handler.Store.Get(id)!.Answer!.Values)).Name);
+    }
+
+    [Fact]
     public async Task No_window_can_name_a_path_itself()
     {
         var (rig, _) = FilesRig();

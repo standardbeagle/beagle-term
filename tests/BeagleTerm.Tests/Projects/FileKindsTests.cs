@@ -1,16 +1,17 @@
 using System.Text.Json;
+using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.Posts;
 using Xunit;
 
 namespace BeagleTerm.Tests.Projects;
 
-/// <summary>The kinds of file a question asks for. The cases of <see cref="Fits"/> are those of <c>file-kinds.test.ts</c>.</summary>
+/// <summary>The kinds of file a question asks for. The cases of <see cref="Fits"/> are those of <c>file-kinds.test.ts</c>, with the name as it is stored.</summary>
 public sealed class FileKindsTests
 {
     [Theory]
     [InlineData("[]", "a.txt", "text/plain", true)]
     [InlineData("[\".pdf\"]", "Plan.PDF", null, true)]
-    [InlineData("[\".pdf\"]", "pdf", "application/pdf", false)]
+    [InlineData("[\".pdf\"]", "notapdf", "application/pdf", false)]
     [InlineData("[\".pdf\"]", "a.pdf.exe", null, false)]
     [InlineData("[\"image/*\"]", "a.png", "image/png", true)]
     [InlineData("[\"image/*\"]", "a.txt", "text/plain", false)]
@@ -18,8 +19,10 @@ public sealed class FileKindsTests
     [InlineData("[\"text/csv\"]", "a.csv", "text/csv; charset=utf-8", true)]
     [InlineData("[\"text/csv\"]", "a.txt", "text/plain", false)]
     [InlineData("[\"image/*\", \".pdf\"]", "a.pdf", "application/pdf", true)]
+    [InlineData("[\".env\"]", ".env", null, true)]
+    [InlineData("[\".env\"]", "prod.env", null, true)]
     public void Fits(string kinds, string name, string? type, bool fits) =>
-        Assert.Equal(fits, FileKinds.Fit(JsonSerializer.Deserialize<string[]>(kinds)!, name, type));
+        Assert.Equal(fits, FileKinds.Fit(JsonSerializer.Deserialize<string[]>(kinds)!, PasteRpcHandler.SafeName(name), type));
 
     [Theory]
     [InlineData("{}", null)]

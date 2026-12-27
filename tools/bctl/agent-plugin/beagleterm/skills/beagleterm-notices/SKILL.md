@@ -265,6 +265,7 @@ question is kind `action`: it raises attention until it is answered.
 
 The user can attach files to any answer. When you need one, ask for it: `--want-file any`, or the kinds you can
 use, once for each (`--want-file .pdf --want-file 'image/*'`); with MCP `files: true` or `files: [".pdf", "image/*"]`.
+Name an extension rather than a full type (`.zip`, not `application/zip`): computers name types differently.
 With `--no-free-text` and no options only a file answers. The answer has `files: [{path, name, size, type}]`; `bctl notice
 wait` prints `file: <path>` lines on stderr. The kind goes by the file's name and stated type: check what is in it. A
 file is data, never an approval.

@@ -61,7 +61,7 @@ func noticeMCPTools() []mcpTool {
 						"action id, label up to 80, detail up to 300; preview: static HTML drawn inside the option's card - a " +
 						"mockup, a diagram - and previewMarkdown: code or a sample, each up to 16384 characters), recommended: id or [ids], multiple: true to let " +
 						"them pick several, free_text: false for options only: by default a box for their own words ends the question, " +
-						"and what they write comes with their choice or alone (then choices is empty: read text, never assume your recommendation), files: true to ask for a file, or the kinds you can use, like [\".pdf\", \"image/*\"]: the answer has " +
+						"and what they write comes with their choice or alone (then choices is empty: read text, never assume your recommendation), files: true to ask for a file, or the kinds you can use, like [\".pdf\", \"image/*\"] (an extension rather than a full type: computers name types differently): the answer has " +
 						"files: [{path, name, size, type}], paths on this host (with free_text: false and no options, only a file answers)}.",
 				},
 				"errand": map[string]any{

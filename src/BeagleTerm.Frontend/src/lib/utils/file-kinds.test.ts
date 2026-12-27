@@ -6,14 +6,16 @@ describe('the kinds of file a question asks for', () => {
   it.each([
     [[], 'a.txt', 'text/plain', true],
     [['.pdf'], 'Plan.PDF', '', true],
-    [['.pdf'], 'pdf', 'application/pdf', false],
+    [['.pdf'], 'notapdf', 'application/pdf', false],
     [['.pdf'], 'a.pdf.exe', '', false],
     [['image/*'], 'a.png', 'image/png', true],
     [['image/*'], 'a.txt', 'text/plain', false],
     [['image/*'], 'a.heic', '', true],
     [['text/csv'], 'a.csv', 'text/csv; charset=utf-8', true],
     [['text/csv'], 'a.txt', 'text/plain', false],
-    [['image/*', '.pdf'], 'a.pdf', 'application/pdf', true]
+    [['image/*', '.pdf'], 'a.pdf', 'application/pdf', true],
+    [['.env'], '.env', '', true],
+    [['.env'], 'prod.env', '', true]
   ])('%j takes %s (%s): %s', (kinds, name, type, takes) => {
     expect(isOfKind(kinds, { name, type })).toBe(takes);
   });

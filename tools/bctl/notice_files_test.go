@@ -25,6 +25,11 @@ func TestNoticePost_AsksForAFile_AndSaysSoWhenTheServerIsTooOld(t *testing.T) {
 	if !reflect.DeepEqual(q["files"], []any{}) {
 		t.Fatalf("any kind is an empty list: %#v", q)
 	}
+	c.answers["notice.post"] = []string{"ERR:A question needs options, or freeText"}
+	code, _, errOut = runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "Which plan?", "--want-file", "any", "--no-free-text")
+	if code == 0 || !strings.Contains(errOut, noticeFilesTooOld) {
+		t.Fatalf("an older server's refusal must say why: exit %d err %q", code, errOut)
+	}
 	before := len(c.calls)
 	if code, _, _ := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "t", "--want-file", "pdf"); code == 0 || len(c.calls) != before {
 		t.Fatal("a bad kind must be refused before anything is sent")

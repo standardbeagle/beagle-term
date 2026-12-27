@@ -40,7 +40,8 @@ const noticeUsage = `bctl notice — post status updates, answers and "action ne
                                     a box for their own words, sent with an option or alone (--no-free-text:
                                     options only); --ask alone asks for their own words.
                                     --want-file asks for a file: any, or the kinds you can use (.pdf, image/*,
-                                    application/pdf), once for each. "notice wait" gives its path on stderr.
+                                    application/pdf), once for each. Prefer an extension: a computer
+                                    can call a type by another name. "notice wait" gives its path on stderr.
                                     A question is kind action. Read the answer with "notice wait".
                                     --scope host files it under the host (its server, its disk), not a
                                     project. --demand says what it asks of the user: ambient (only in
@@ -167,7 +168,7 @@ type noticeQuestion struct {
 
 const (
 	noticeMaxFileKinds = 16
-	noticeFilesTooOld  = "this session server is too old to ask for a file: the user sees the question without it"
+	noticeFilesTooOld  = "this session server is too old to ask for a file, so the user is not told that you want one"
 )
 
 var noticeFileKindRe = regexp.MustCompile(`^(?i)(\.[a-z0-9]{1,16}|[a-z]{1,32}/(\*|[a-z0-9][a-z0-9.+-]{0,99}))$`)
@@ -514,6 +515,10 @@ func noticeRefusalText(err error) string {
 			c = append(c, fmt.Sprintf("%s (%s)", x.Name, x.Key))
 		}
 		msg += ": " + strings.Join(c, ", ")
+	}
+	// A server from before files were asked for refuses a question that only a file answers.
+	if msg == "A question needs options, or freeText" {
+		msg += " (" + noticeFilesTooOld + "; ask with free text)"
 	}
 	return msg
 }
