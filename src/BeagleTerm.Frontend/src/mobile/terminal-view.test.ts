@@ -419,15 +419,22 @@ describe('terminal view', () => {
   });
 
   it('a line behind a long text is kept with it, whole', async () => {
-    const t = fakeTransport({});
-    t.link('disconnected', false);
-    const view = createTerminalView(t.transport, shell, { scopes: ['observe', 'respond', 'terminal'] });
-    expect(await view.keys('x'.repeat(16_000))).toBe(true);
-    let inBox = true;
-    expect(await view.compose('y'.repeat(1_000), () => { inBox = false; })).toBe(true);
-    expect(inBox).toBe(false);
-    // The line, and the Enter that sends it.
-    expect(view.typing.view).toMatchObject({ state: 'waiting', why: null, waiting: 17_001 });
+    vi.useFakeTimers();
+    try {
+      const t = fakeTransport({});
+      t.link('disconnected', false);
+      const view = createTerminalView(t.transport, shell, { scopes: ['observe', 'respond', 'terminal'] });
+      expect(await view.keys('x'.repeat(16_000))).toBe(true);
+      let inBox = true;
+      expect(await view.compose('y'.repeat(1_000), () => { inBox = false; })).toBe(true);
+      expect(inBox).toBe(false);
+      // The note comes only once the keys have waited a moment.
+      await vi.advanceTimersByTimeAsync(1_000);
+      // The line, and the Enter that sends it.
+      expect(view.typing.view).toMatchObject({ state: 'waiting', why: null, waiting: 17_001 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('"Type anyway" repeats the refusal on show: a line refused after a drag, and not the drag', async () => {
