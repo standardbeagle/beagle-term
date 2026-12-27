@@ -9,7 +9,10 @@
 // The protection is the last step, one git ref transaction: the branch is still at the old tip, the restore point still
 // names it, and our ref still names the new commits, or nothing moves.
 //
-// Safety: a commit made in another terminal is never dropped (`other-commit-kept`), the branch never moves without a way
+// A second branch, on the first of the two commits, moves along in that same transaction.
+//
+// Safety: a commit made in another terminal is never dropped (`other-commit-kept`), the two branches move together or not at
+// all (`stack-together`), the branch never moves without a way
 // back (`restore-before-move`), and it never points at commits that git has cleaned up (`new-history-whole`).
 //
 // Driven with three pause points, each after the step it is named for: `stored`, `held` and `saved`.
@@ -33,12 +36,19 @@ machine "Apply" {
         move from="Ready" to="Stored"
         roles "daemon"
         requires "branch is AtOld" bound=#true
+        requires "stacked is AtOld" bound=#true
         effect instance="commits" from="Private" to="Loose"
     }
     action "storeRefused" environment=#true description="the branch is not where the screen shows it" {
         move from="Ready" to="Refused"
         roles "daemon"
         requires "branch is OtherOnTop" bound=#true
+    }
+    action "storeRefusedStacked" environment=#true description="the other branch is not where the screen shows it" {
+        move from="Ready" to="Refused"
+        roles "daemon"
+        requires "branch is AtOld" bound=#true
+        requires "stacked is OtherOnTop" bound=#true
     }
     action "hold" environment=#true description="name the new tip, then see that every new commit is there" {
         move from="Stored" to="Held"
@@ -51,18 +61,29 @@ machine "Apply" {
         roles "daemon"
         requires "commits is Gone" bound=#true
     }
-    action "save" environment=#true description="name the old tip" {
+    action "save" environment=#true description="name the old tip of both branches" {
         move from="Held" to="Saved"
         roles "daemon"
         effect instance="restore" from="None" to="Kept"
     }
-    action "move" environment=#true description="one transaction: the branch from the old tip to the new, if both refs are as we left them" {
+    action "move" environment=#true description="one transaction: both branches from the old commits to the new, if our refs are as we left them" {
         move from="Saved" to="Applied"
         roles "daemon"
         requires "branch is AtOld" bound=#true
+        requires "stacked is AtOld" bound=#true
         requires "restore is Kept" bound=#true
         requires "commits is Named" bound=#true
         effect instance="branch" from="AtOld" to="AtNew"
+        effect instance="stacked" from="AtOld" to="AtNew"
+    }
+    action "moveRefusedStacked" environment=#true description="the other branch moved: git refuses the transaction, and all our refs go" {
+        move from="Saved" to="Refused"
+        roles "daemon"
+        requires "branch is AtOld" bound=#true
+        requires "stacked is OtherOnTop" bound=#true
+        requires "restore is Kept" bound=#true
+        effect instance="restore" from="Kept" to="None"
+        effect instance="commits" from="Named" to="Loose"
     }
     action "moveRefusedBranch" environment=#true description="the branch moved: git refuses the transaction, and both our refs go" {
         move from="Saved" to="Refused"
@@ -100,9 +121,24 @@ machine "Branch" {
     }
 }
 
+machine "Stacked" {
+    state "AtOld" initial=#true terminal=#true observe="the other branch is where the draft saw it"
+    state "OtherOnTop" terminal=#true observe="another terminal's commit is on the old commit"
+    state "AtNew" terminal=#true observe="on the new version of its commit"
+    state "OtherOnNew" terminal=#true observe="another terminal's commit is on the new version"
+    state "OtherLost" terminal=#true observe="another terminal's commit is on no branch"
+    instance "stacked"
+
+    action "otherCommitsThere" environment=#true description="git commit on the other branch in another terminal" {
+        move from="AtOld" to="OtherOnTop"
+        move from="AtNew" to="OtherOnNew"
+        roles "daemon"
+    }
+}
+
 machine "Restore" {
     state "None" initial=#true terminal=#true observe="no restore point"
-    state "Kept" terminal=#true observe="the restore point names the old tip"
+    state "Kept" terminal=#true observe="a restore point names the old commit of each branch"
     instance "restore"
 }
 
@@ -123,11 +159,14 @@ machine "Commits" {
         requires "apply in (Saved, Died)" bound=#true
         requires "restore is Kept" bound=#true
         requires "branch is AtOld" bound=#true
+        requires "stacked is AtOld" bound=#true
         effect instance="restore" from="Kept" to="None"
     }
 }
 
-invariant "other-commit-kept" "count(Branch, OtherLost) == 0"
+invariant "other-commit-kept" "count(Branch, OtherLost) == 0 and count(Stacked, OtherLost) == 0"
+invariant "stack-together" "branch in (AtNew, OtherOnNew) => stacked in (AtNew, OtherOnNew)"
+invariant "stack-not-alone" "stacked in (AtNew, OtherOnNew) => branch in (AtNew, OtherOnNew)"
 invariant "restore-before-move" "branch in (AtNew, OtherOnNew) => restore is Kept"
 invariant "new-history-whole" "branch in (AtNew, OtherOnNew) => commits is Named"
 
@@ -153,6 +192,20 @@ variant "no-way-back" expect="new-history-whole restore-before-move" description
     change "Apply.moveRefusedTidied" "move" from="Saved" to="Applied"
     add "Apply.moveRefusedTidied" {
         requires "branch is AtOld" bound=#true
+        requires "stacked is AtOld" bound=#true
+        effect instance="branch" from="AtOld" to="AtNew"
+        effect instance="stacked" from="AtOld" to="AtNew"
+    }
+}
+
+variant "one-by-one" expect="stack-together" description="each branch is moved on its own, so one that has moved stays behind while the rest go" {
+    change "Apply.moveRefusedStacked" {
+        description "only the branch itself moves"
+    }
+    change "Apply.moveRefusedStacked" "move" from="Saved" to="Applied"
+    remove "Apply.moveRefusedStacked" "effect" instance="restore" from="Kept"
+    remove "Apply.moveRefusedStacked" "effect" instance="commits" from="Named"
+    add "Apply.moveRefusedStacked" {
         effect instance="branch" from="AtOld" to="AtNew"
     }
 }
