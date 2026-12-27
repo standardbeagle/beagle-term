@@ -107,30 +107,32 @@ public sealed partial class GitHistoryPushService : GitServiceBase
 
         // The commit, not the branch: a commit made in this moment is not one the user saw.
         var there = $"refs/heads/{branch}";
-        var git = await RunGitAsync(
-            ["push", "--porcelain", "--no-follow-tags", $"--force-with-lease={there}:{tip}", "--", remote, $"{head}:{there}"], cwd, ct).ConfigureAwait(false);
-        // One line for the branch, and "!" when it did not go. git can fail after the remote took it.
-        var line = git.Stdout.Split('\n').FirstOrDefault(l => l.Contains($":{there}\t", StringComparison.Ordinal))?.TrimEnd();
+        string[] push = ["--porcelain", "--no-follow-tags", $"--force-with-lease={there}:{tip}", "--", remote, $"{head}:{there}"];
+        var git = await RunGitAsync(["push", .. push], cwd, ct).ConfigureAwait(false);
+        // git can fail after the remote took it.
+        var line = LineOf(git, there);
         if (git.ExitCode == 0 && line is not null && line[0] != '!') return new(name);
         var refusal = line switch
         {
             not null when line[0] != '!' => HistoryPushRefusal.PushedWithProblem,
             not null when line.Contains("(stale info)", StringComparison.Ordinal) => HistoryPushRefusal.RemoteMoved,
             not null when !line.Contains("[remote failure]", StringComparison.Ordinal) => HistoryPushRefusal.GitRefused,
-            // A hook here said no, or the answer was lost on the way: over https both look the same.
-            _ => await WhereIs(cwd, remote, there, ct).ConfigureAwait(false) is not { } now ? HistoryPushRefusal.OutcomeUnknown
-                : now == head ? HistoryPushRefusal.PushedWithProblem : now == tip ? HistoryPushRefusal.NotThere : HistoryPushRefusal.OutcomeUnknown,
+            // A hook here said no, or the answer was lost on the way: over https both look the same. The same push as a dry
+            // run asks the same address and branch, which ls-remote need not (insteadOf, refs that end alike).
+            _ => LineOf(await RunGitAsync(["push", "--dry-run", "--no-verify", .. push], cwd, ct).ConfigureAwait(false), there) switch
+            {
+                ['=', ..] => HistoryPushRefusal.PushedWithProblem,
+                ['+' or ' ', ..] => HistoryPushRefusal.NotThere,
+                _ => HistoryPushRefusal.OutcomeUnknown,
+            },
         };
         var reason = line?.StartsWith('!') == true ? line.Split('\t')[^1] + "\n" : "";
         return new(name, refusal, GitHistoryApplyService.Said(git with { Stderr = Credentials().Replace(reason + git.Stderr, "://") }));
     }
 
-    /// <summary>The commit of a branch on the remote now, asked where a push goes.</summary>
-    private async Task<string?> WhereIs(string cwd, string remote, string branch, CancellationToken ct)
-    {
-        if (await Line(cwd, ct, "remote", "get-url", "--push", remote).ConfigureAwait(false) is not { } address) return null;
-        return (await Line(cwd, ct, "ls-remote", "--", address, branch).ConfigureAwait(false))?.Split('\t')[0];
-    }
+    /// <summary>What git says of the branch: "=" it was there, "+" or a space it goes, "!" it does not.</summary>
+    private static string? LineOf(GitCommandResult git, string branch) =>
+        git.Stdout.Split('\n').FirstOrDefault(l => l.Contains($":{branch}\t", StringComparison.Ordinal))?.TrimEnd();
 
     /// <summary>Where git would push the branch; without a setting the only remote, or origin.</summary>
     private async Task<string?> RemoteOf(string cwd, string branch, CancellationToken ct)

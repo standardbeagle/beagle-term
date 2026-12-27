@@ -45,7 +45,7 @@ export class Pusher {
     this.last = {
       ...about, problem: refusal ? pushRefusalText(refusal, about.name) : null,
       gitSaid: (typeof outcome.value.message === 'string' && outcome.value.message) || null,
-      fetch: ['remote-moved', 'outcome-unknown', 'pushed-with-problem'].includes(refusal),
+      fetch: ['remote-moved', 'outcome-unknown', 'pushed-with-problem', 'not-there'].includes(refusal),
     };
   }
 
@@ -85,7 +85,7 @@ export function pushRefusalText(refusal: string, name: string): string {
     case 'remote-moved': return `Nothing was pushed: ${name} is not where you saw it. Fetch to see what is new there. If the branch was deleted there, run git fetch --prune.`;
     case 'pushed-with-problem': return `It was pushed to ${name}, but then something went wrong. Fetch to see it here.`;
     case 'git-refused': return 'Nothing was pushed.';
-    case 'not-there': return `git did not push it: ${name} was still where you saw it right afterwards.`;
+    case 'not-there': return `git failed, and ${name} was still where you saw it right afterwards.`;
     // Also a word this window does not know.
     default: return 'It is not certain whether it was pushed. Fetch to see.';
   }

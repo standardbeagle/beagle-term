@@ -161,6 +161,8 @@ public sealed class GitHistoryPushServiceTests
     {
         using var repo = Pushed();
         repo.Commit("c", ("c.txt", "c\n"));
+        // Asked by its name alone, this one would answer first.
+        repo.Git("push", "-q", "origin", "HEAD~1:refs/backup/refs/heads/feature");
         var copy = (await Copy(repo))!;
         repo.Hook("pre-push", "git push -q --no-verify origin HEAD:refs/heads/feature; exit 1");
 
