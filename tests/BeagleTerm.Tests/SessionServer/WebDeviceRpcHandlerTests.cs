@@ -371,6 +371,39 @@ public sealed class WebDeviceRpcHandlerTests : IAsyncDisposable
         Assert.Equal("no-answer", Reason(Last(_window)));
     }
 
+    /// <summary>
+    /// A web host's answer over the size limit was refused and the window waited out the call to read "no answer".
+    /// It now ends the call at once as too-large, and the host is told why its reply was refused.
+    /// </summary>
+    [Fact]
+    public async Task AnOversizedHostAnswer_EndsTheCallAsTooLarge_AtOnce()
+    {
+        var (handler, _) = Rig();
+        var id = await RegisterAsync(handler);
+        var call = Send(handler, _window, WebDeviceRpcHandler.HostCall, new { window = true, id, op = "devices.list" });
+        JsonElement? request = null;
+        var deadline = DateTime.UtcNow + Bound;
+        while (request is null && DateTime.UtcNow < deadline)
+        {
+            request = _webHost.Lines().Where(l => l.TryGetProperty("method", out _))
+                .Select(l => (JsonElement?)l.GetProperty("params")).FirstOrDefault();
+            if (request is null) await Task.Delay(10);
+        }
+        Assert.NotNull(request);
+
+        await Send(handler, _webHost, WebDeviceRpcHandler.HostReply, new
+        {
+            requestId = request!.Value.GetProperty("requestId").GetString(),
+            result = new { blob = new string('z', WebDeviceRpcHandler.MaxReplyChars + 1) },
+        });
+
+        var reply = Last(_webHost).GetProperty("result");
+        Assert.False(reply.GetProperty("accepted").GetBoolean());
+        Assert.Equal("too-large", reply.GetProperty("reason").GetString());
+        await call.WaitAsync(Bound);
+        Assert.Equal("too-large", Reason(Last(_window)));
+    }
+
     [Fact]
     public async Task AWebHostThatGoes_IsUnregistered_AndItsOpenCall_EndsUnanswered()
     {

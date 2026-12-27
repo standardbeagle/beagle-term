@@ -740,11 +740,13 @@ public sealed class PtySession : IDisposable
         // the session server. Do NOT invent a fake exit code or fire Exited: that would make the GUI
         // reap the session record and lose the ability to reattach, contradicting the tmux
         // architecture (and the exit-code comment in ReadOutputAsync that rejects fake codes).
-        // Mark the disconnect so ReadOutputAsync skips the Exited fire, surface Disconnected so the
-        // GUI can show a detached state, and stop the read loop so it doesn't spin on a dead stream.
-        Volatile.Write(ref _transportDisconnected, 1);
+        // Surface Disconnected so the GUI can show a detached state. Where the transport attaches again by itself the
+        // same stream goes on, so its reader is left alone: stopped here, the terminal stayed without output for good.
+        // OnTransportSessionUnverified stops it if the attach fails. Otherwise mark the disconnect, so that
+        // ReadOutputAsync skips the Exited fire, and stop the read loop.
+        if (!e.ComesBack) Volatile.Write(ref _transportDisconnected, 1);
         Disconnected?.Invoke(this, e);
-        _readCts?.CancelAfter(TimeSpan.FromSeconds(1));
+        if (!e.ComesBack) _readCts?.CancelAfter(TimeSpan.FromSeconds(1));
     }
 
     /// <summary>

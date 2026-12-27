@@ -302,6 +302,18 @@ include the rest.
 
 The MCP tools are `checks_get` (with `id`, or with `repo` and `history`) and `check_report`.
 
+### Tools that report themselves
+
+[testwalk](https://github.com/standardbeagle/testwalk) (0.2.7 and later) reports its own runs this way, so there is no
+recognizer for it: one would list each run twice, and would miss a run that no terminal shows.
+
+- Each tier is a check (`testwalk <tier>`), begun as `running` and finished by its `id` with the counts, the failed tests
+  and `file:line`. The builds are one more (`testwalk build`).
+- It works wherever `bctl` reaches a daemon: a terminal, `bctl op start`, an agent's turn, or a service's child process
+  with no terminal. A check with no terminal has no `processId`; it is in the panel, but on no terminal block's chip.
+- The run is kept by the daemon of the host it ran on, under the checkout it ran in. A window shows it when it is
+  connected to that host.
+
 ## Not covered
 
 - Commands run inside PowerShell's own pipeline, such as `& dotnet build | Out-String`, produce console

@@ -431,7 +431,8 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
             });
 
             if (_ptyCreated is null) SendCreated();
-            else _ptyCreated.AnnounceCreated(session.Id, SendCreated);
+            else if (!_ptyCreated.AnnounceCreated(session.Id, SendCreated))
+                SendError("workspace:error", ids, host, "The program in this terminal has ended.");
         }
         catch (Exception ex)
         {
@@ -691,7 +692,9 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         // showed no SSH host either — a broken WSL looked like broken SSH. The reply waits a short while for WSL
         // and otherwise goes without it, saying so (`wslPending`); the probe goes on, and the picker's next ask is
         // answered from its result.
-        var wslTask = ListsWsl() ? BeagleTerm.Utilities.WslHealth.GetAsync() : null;
+        // Fresh: the picker shows the user WSL's state, and a working answer from up to 30s ago listed a WSL that had
+        // hung since as available (WslHealth.FreshFor).
+        var wslTask = ListsWsl() ? BeagleTerm.Utilities.WslHealth.GetFreshAsync() : null;
 
         // List SSH hosts from ~/.ssh/config
         try

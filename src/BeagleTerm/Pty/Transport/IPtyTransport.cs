@@ -52,6 +52,12 @@ public sealed class TransportDisconnectedEventArgs : EventArgs
     public string Reason { get; }
     public Exception? Exception { get; }
 
+    /// <summary>
+    /// The transport attaches again by itself and goes on with the same output stream, so whoever reads it keeps reading.
+    /// If it can't, <see cref="ISessionVerifyingTransport.SessionUnverified"/> says so.
+    /// </summary>
+    public bool ComesBack { get; init; }
+
     public TransportDisconnectedEventArgs(string reason, Exception? exception = null)
     {
         Reason = reason;

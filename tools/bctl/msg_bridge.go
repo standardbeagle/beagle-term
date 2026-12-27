@@ -260,7 +260,12 @@ func msgHook(args []string, in io.Reader, out, errOut io.Writer, getenv func(str
 	var input struct {
 		AgentID string `json:"agent_id"`
 	}
-	raw, _ := io.ReadAll(io.LimitReader(in, 4<<20))
+	raw, err := readHookInput(in, hookInputLimit)
+	if err != nil {
+		// Without the input this cannot tell a subagent's call from the main agent's, so it hands nothing over.
+		fmt.Fprintf(errOut, "bctl: msg hook: %v; no mail handed over\n", err)
+		return 0
+	}
 	_ = json.Unmarshal(raw, &input)
 	if getenv(ProcessTokenEnv) == "" || input.AgentID != "" {
 		return 0

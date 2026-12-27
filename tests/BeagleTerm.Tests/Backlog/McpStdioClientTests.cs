@@ -353,3 +353,49 @@ public sealed class McpStdioClientTests
         await Assert.ThrowsAsync<InvalidDataException>(() => big.ReadAsync());
     }
 }
+
+/// <summary>
+/// An MCP server's stderr is kept to its last few lines, each cut short, and never read a whole line at a time: a server
+/// that writes without newlines (a progress bar, a binary dump) grew one string until the daemon ran out of memory, and
+/// with it every terminal it holds.
+/// </summary>
+public sealed class McpStderrTailTests
+{
+    /// <summary>A stream that can only be read in chunks: asking it for a whole line is the unbounded read.</summary>
+    private sealed class ChunkOnlyReader(string text) : TextReader
+    {
+        private int _at;
+        public override int Read(char[] buffer, int index, int count)
+        {
+            var n = Math.Min(count, text.Length - _at);
+            text.CopyTo(_at, buffer, index, n);
+            _at += n;
+            return n;
+        }
+        public override int Read() => _at < text.Length ? text[_at++] : -1;
+        public override int Peek() => _at < text.Length ? text[_at] : -1;
+        public override string ReadLine() => throw new InvalidOperationException("an unbounded line read");
+        public override Task<string?> ReadLineAsync() => throw new InvalidOperationException("an unbounded line read");
+        public override ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken) => throw new InvalidOperationException("an unbounded line read");
+    }
+
+    [Fact]
+    public async Task ALineWithNoEnd_IsCutShort_NotReadWhole()
+    {
+        var text = "first\n" + new string('x', 10_000) + "\nlast";
+
+        var tail = await McpStdioClient.StderrTailAsync(new ChunkOnlyReader(text)).WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(["first", new string('x', McpStdioClient.StderrLineChars), "last"], tail);
+    }
+
+    [Fact]
+    public async Task OnlyTheLastLinesAreKept()
+    {
+        var text = string.Join("\n", Enumerable.Range(1, 12).Select(i => "line " + i)) + "\n";
+
+        var tail = await McpStdioClient.StderrTailAsync(new ChunkOnlyReader(text)).WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(Enumerable.Range(8, 5).Select(i => "line " + i), tail);
+    }
+}
