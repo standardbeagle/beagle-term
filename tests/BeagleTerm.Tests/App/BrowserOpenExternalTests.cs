@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.App;
 using BeagleTerm.App.Browser;
+using BeagleTerm.App.ClaudeAccounts;
 using BeagleTerm.App.Handlers;
 using Xunit;
 
@@ -16,12 +17,13 @@ public sealed class BrowserOpenExternalTests : IDisposable
 {
     private readonly Transport _transport = new();
     private readonly BrowserHub _hub;
+    private readonly MessageSender _sender;
     private readonly List<string> _launched = new();
     private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
 
     public BrowserOpenExternalTests()
     {
-        var sender = new MessageSender(_transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        var sender = _sender = new MessageSender(_transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         _hub = new BrowserHub(sender);
         new BrowserMessageHandler(sender, _hub, url => _launched.Add(url)).Register((type, fn) => _routes[type] = fn);
     }
@@ -53,6 +55,66 @@ public sealed class BrowserOpenExternalTests : IDisposable
         Assert.Equal("browser:openExternal:result", reply.GetProperty("type").GetString());
         Assert.Equal("c-1", reply.GetProperty("payload").GetProperty("correlationId").GetString());
         Assert.Equal("https://accounts.example.com/auth?redirect_uri=http%3A%2F%2Flocalhost%3A8085%2F", Assert.Single(_launched));
+    }
+
+    [Theory]
+    [InlineData(null, "https://example.com/", null)]
+    [InlineData("\"\"", "https://example.com/", null)]
+    [InlineData("\"chrome|../evil\"", "https://example.com/", null)]
+    [InlineData("\"chrome|Profile 3\"", "https://example.com/", "chrome|Profile 3|https://example.com/")]
+    [InlineData("\"chrome|Profile 3\"", "mailto:a@example.com", null)]
+    public async Task AWebPage_OpensInTheChosenProfile_AndAnythingElseWhereTheSystemSays(string? stored, string url, string? inProfile)
+    {
+        var browsers = new Browsers();
+        UseProfile(stored, browsers);
+
+        var reply = await OpenAsync(JsonSerializer.Serialize(url));
+
+        Assert.Equal("browser:openExternal:result", reply.GetProperty("type").GetString());
+        Assert.Equal(inProfile is null ? [] : new[] { inProfile }, browsers.Opened);
+        Assert.Equal(inProfile is null ? new[] { url } : [], _launched);
+    }
+
+    [Theory]
+    [InlineData("\"chrome|Profile 9\"")]
+    [InlineData("\"edge|Default\"")]
+    public async Task AProfileThatIsGone_OpensNothing_AndSaysSo(string stored)
+    {
+        var browsers = new Browsers();
+        UseProfile(stored, browsers);
+
+        var reply = await OpenAsync("\"https://example.com/\"");
+
+        Assert.Equal("browser:openExternal:error", reply.GetProperty("type").GetString());
+        Assert.Contains("not on this computer", reply.GetProperty("payload").ToString());
+        Assert.Empty(browsers.Opened);
+        Assert.Empty(_launched);
+    }
+
+    [Fact]
+    public async Task TheProfilesToChoose_AreNamedWithTheirBrowser()
+    {
+        UseProfile(null, new Browsers());
+
+        await _routes["browser:profiles"](JsonDocument.Parse("{\"correlationId\":\"c-3\"}").RootElement.Clone());
+
+        var profiles = Assert.Single(_transport.Sent).GetProperty("payload").GetProperty("profiles");
+        Assert.Equal(["chrome|Default Chrome Home", "chrome|Profile 3 Chrome Work"], profiles.EnumerateArray()
+            .Select(p => $"{p.GetProperty("value")} {p.GetProperty("browser")} {p.GetProperty("name")}"));
+    }
+
+    private void UseProfile(string? stored, IProfileBrowsers browsers) =>
+        new BrowserMessageHandler(_sender, _hub, url => _launched.Add(url), new LinkBrowserProfile(() => stored, browsers))
+            .Register((type, fn) => _routes[type] = fn);
+
+    private sealed class Browsers : IProfileBrowsers
+    {
+        public List<string> Opened { get; } = [];
+        public IReadOnlyList<ProfileBrowser> Installed() => [new("chrome", "Chrome", "chrome", "data")];
+        public IReadOnlyList<BrowserProfile> Profiles(ProfileBrowser browser) => [new("Default", "Home"), new("Profile 3", "Work")];
+        public string NewProfileDir(ProfileBrowser browser) => throw new NotSupportedException();
+        public void Open(ProfileBrowser browser, string profileDir, string url) => Opened.Add($"{browser.Id}|{profileDir}|{url}");
+        public TimeSpan? Idle() => null;
     }
 
     [Theory]

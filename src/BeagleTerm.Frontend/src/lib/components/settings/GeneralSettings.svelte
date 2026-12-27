@@ -4,6 +4,7 @@
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
   import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
   import { browserOpenPagesIn, OPEN_TARGET_CHOICES, type OpenTarget } from '$lib/stores/browser-preferences.svelte';
+  import { browserProfile, browserProfiles, profileLabel } from '$lib/stores/browser-profile.svelte';
   import { CLOCK_CHOICES, formatClock, formatLocale, formatTimeZone } from '$lib/stores/viewer-formats.svelte';
   import { full, isLocale, isTimeZone, viewerFormats } from '$lib/utils/formats.svelte';
   import SettingGroup from './kit/SettingGroup.svelte';
@@ -25,7 +26,14 @@
   const clocks = CLOCK_CHOICES.map((c) => ({ value: c.value, label: c.label }));
   const zones = Intl.supportedValuesOf('timeZone');
   const openedAt = Date.now();
+  void browserProfiles.refresh();
   const openTargets = OPEN_TARGET_CHOICES.map((c) => ({ value: c.value as OpenTarget, label: c.label }));
+
+  // One list, keyed by value: the chosen option stays selected when its profile goes, only its label changes.
+  const profileOptions = $derived([
+    ...browserProfiles.list.map((p) => ({ value: p.value, label: profileLabel(p) })),
+    ...(browserProfile.modified && !browserProfiles.chosen ? [{ value: browserProfile.value, label: 'Not on this computer' }] : []),
+  ]);
 </script>
 
 {#snippet browserDesc()}
@@ -64,6 +72,23 @@
         onChange={(v) => browserOpenPagesIn.set(v)} />
     {/snippet}
   </SettingRow>
+  {#if browserProfiles.list.length > 0 || browserProfile.modified}
+    <SettingRow
+      label="Browser profile"
+      description="The browser profile web and sign-in pages open in when they go to your own browser. Also in the leader menu, under browser."
+      modified={browserProfile.modified}
+      onReset={() => browserProfile.reset()}
+      defaultText="System default"
+    >
+      {#snippet control({ labelId, describedBy })}
+        <select class="sk-select" aria-labelledby={labelId} aria-describedby={describedBy} value={browserProfile.value}
+          onchange={(e) => browserProfile.set(e.currentTarget.value)} data-testid="settings-browser-profile">
+          <option value="">System default</option>
+          {#each profileOptions as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
+        </select>
+      {/snippet}
+    </SettingRow>
+  {/if}
 </SettingGroup>
 
 <SettingGroup title="Dates and times" description="Follows your system. Terminals and session servers on other machines are told, so what they write for you reads the same.">
