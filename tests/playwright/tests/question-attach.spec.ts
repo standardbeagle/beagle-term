@@ -91,7 +91,8 @@ async function attachThree(panel: Locator, target: Locator, token: string): Prom
 }
 
 function expectArrived(files: Reply['files'], wanted: Record<string, string>): void {
-  expect(files?.map((f) => f.name)).toEqual(Object.keys(wanted));
+  // The host's name for a file: what a shell would read as syntax is `_` there (PasteRpcHandler.SafeName).
+  expect(files?.map((f) => f.name)).toEqual(Object.keys(wanted).map((name) => name.replace(/[ "]/g, '_')));
   for (const [i, content] of Object.values(wanted).entries()) {
     expect(readFileSync(files![i].path, 'utf8') === content, `${files![i].path} is not what was attached`).toBe(true);
   }
