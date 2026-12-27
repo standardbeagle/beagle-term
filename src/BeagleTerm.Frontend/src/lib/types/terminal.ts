@@ -58,6 +58,7 @@ export type ObjectKind =
   | 'gitDag'
   | 'gitBisect'
   | 'gitConflict'
+  | 'gitHistory'
   | 'plugin'
   | 'fileEntry'
   | 'fileSearchResult'

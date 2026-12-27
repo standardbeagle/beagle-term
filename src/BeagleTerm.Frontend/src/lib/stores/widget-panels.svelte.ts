@@ -192,6 +192,35 @@ function createWidgetPanelStore() {
   }
 
   /**
+   * A panel restored with a dropped or never-resolved owner comes back frozen at
+   * `sessionManagerId: ''` (see `restore`) — it can never again match `sameGitTarget` against a
+   * live session, so every later spawn for the same repository stacked a duplicate panel beside
+   * it instead of thawing the one already there. Adopt it: rebind to the new owner/session
+   * rather than duplicating — but only an OWNERLESS panel or one owned by this same process. A
+   * panel whose owner simply has not reconnected yet also sits at sessionManagerId '', and a
+   * spawn from another process (or another host whose repoPath string happens to match, ~/app
+   * on WSL and on SSH) taking it over is a theft, not a thaw. Nor does adoption revive the
+   * connection: a panel the user froze stays frozen on its new binding.
+   */
+  function adopt(desktopId: string, kind: WidgetKind, target: GitTarget, ownerProcessId: string | null): WidgetPanel | null {
+    const panel = panelsFor(desktopId).find(
+      (p) => p.kind === kind && p.target.repoPath === target.repoPath && !p.target.sessionManagerId
+        && (p.ownerProcessId == null || p.ownerProcessId === ownerProcessId)
+    );
+    if (!panel) return null;
+    panel.client.dispose();
+    const client = panelKinds.createClient(kind, target);
+    if (!panel.wantsConnection) client.disconnect();
+    flushSync(() => {
+      panel.ownerProcessId = ownerProcessId ?? panel.ownerProcessId;
+      panel.target = target;
+      panel.client = client;
+      panel.connected = panel.wantsConnection;
+    });
+    return panel;
+  }
+
+  /**
    * Spawn a panel, or refresh the one already showing this (session, repo, kind).
    *
    * A refresh that arrives while the panel is frozen is **not** applied — it is recorded as
@@ -228,38 +257,19 @@ function createWidgetPanelStore() {
       return existing;
     }
 
-    // A panel restored with a dropped or never-resolved owner comes back frozen at
-    // `sessionManagerId: ''` (see `restore`) — it can never again match `sameGitTarget` against a
-    // live session, so every later spawn for the same repository stacked a duplicate panel beside
-    // it instead of thawing the one already there. Adopt it: rebind to the new owner/session
-    // rather than duplicating — but only an OWNERLESS panel or one owned by this same process. A
-    // panel whose owner simply has not reconnected yet also sits at sessionManagerId '', and a
-    // spawn from another process (or another host whose repoPath string happens to match, ~/app
-    // on WSL and on SSH) taking it over is a theft, not a thaw. Nor does adoption revive the
-    // connection: a panel the user froze stays frozen on its new binding.
-    const adoptable = panelsFor(desktopId).find(
-      (p) => p.kind === kind && p.target.repoPath === target.repoPath && !p.target.sessionManagerId
-        && (p.ownerProcessId == null || p.ownerProcessId === ownerProcessId)
-    );
-    if (adoptable) {
-      adoptable.client.dispose();
-      const client = panelKinds.createClient(kind, target);
-      if (!adoptable.wantsConnection) client.disconnect();
+    const adopted = adopt(desktopId, kind, target, ownerProcessId);
+    if (adopted) {
       flushSync(() => {
-        adoptable.ownerProcessId = ownerProcessId ?? adoptable.ownerProcessId;
-        adoptable.target = target;
-        adoptable.client = client;
-        adoptable.connected = adoptable.wantsConnection;
-        if (adoptable.connected) {
-          adoptable.data = data;
-          adoptable.args = panelKinds.argsOf(kind, data) ?? adoptable.args;
-          adoptable.stale = false;
+        if (adopted.connected) {
+          adopted.data = data;
+          adopted.args = panelKinds.argsOf(kind, data) ?? adopted.args;
+          adopted.stale = false;
         } else {
-          adoptable.stale = true;
+          adopted.stale = true;
         }
       });
-      persist(desktopId, adoptable);
-      return adoptable;
+      persist(desktopId, adopted);
+      return adopted;
     }
 
     const panel: WidgetPanel = $state({
@@ -331,7 +341,7 @@ function createWidgetPanelStore() {
         target,
         ownerProcessId,
         // Contents are re-derived, never restored — see widget-refill.ts.
-        data: {},
+        data: panelKinds.pointing(widgetKind, args) ?? {},
         args,
         connected,
         wantsConnection,
@@ -395,6 +405,7 @@ function createWidgetPanelStore() {
     if (outcome.error.code === 'aborted' || panel.client !== client || !panel.connected) return;
     if (!find(desktopId, panel.id)) return;
     panel.loadError = outcome.error.message;
+    if (panel.data.pending) panel.data = { ...panel.data, pending: 'failed' };
     flushSync();
   }
 
@@ -476,17 +487,23 @@ function createWidgetPanelStore() {
     ownerProcessId: string | null = null
   ): WidgetPanel {
     telemetryStore.note('panel.widget');
-    const existing = panelsFor(desktopId).find((p) => p.kind === kind && sameGitTarget(p.target, target));
+    const bound = panelsFor(desktopId).find((p) => p.kind === kind && sameGitTarget(p.target, target));
+    const existing = bound ?? adopt(desktopId, kind, target, ownerProcessId);
     if (existing) {
-      if (existing.connected && JSON.stringify(args) !== JSON.stringify(existing.args)) {
+      const pointing = panelKinds.pointing(kind, args);
+      const changed = !!pointing || JSON.stringify(args) !== JSON.stringify(existing.args);
+      if (changed) {
         existing.args = args;
+        if (pointing) existing.data = { ...existing.data, ...pointing };
         // Every read out now is of the scope before.
         const now = nextRead();
         noteShown(existing.id, now);
-        rescoping.set(existing.id, now);
+        if (existing.connected) rescoping.set(existing.id, now);
+        // Frozen: it keeps what it shows, and Reconnect loads what was asked for.
+        else existing.stale = true;
         flushSync();
-        persist(desktopId, existing);
       }
+      if (changed || !bound) persist(desktopId, existing);
       if (existing.connected) void refill(desktopId, existing);
       return existing;
     }
@@ -495,7 +512,7 @@ function createWidgetPanelStore() {
       kind,
       target,
       ownerProcessId,
-      data: {},
+      data: panelKinds.pointing(kind, args) ?? {},
       args,
       connected: true,
       wantsConnection: true,

@@ -57,6 +57,7 @@ public sealed class OutputTypeRegistry
         ["Get-GitRemote"] = ["BeagleGitRemote"],
         ["Get-GitDiff"] = ["BeagleGitDiff"],
         ["Show-GitDag"] = ["BeagleGitDag"],
+        ["Show-GitHistory"] = ["BeagleGitHistory"],
         ["New-GitBranch"] = ["BeagleGitBranch"],
         ["New-GitCommit"] = ["BeagleGitCommit"],
         ["Get-GitBlame"] = ["BeagleGitBlame"],

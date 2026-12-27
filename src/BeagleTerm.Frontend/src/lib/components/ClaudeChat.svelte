@@ -523,9 +523,8 @@
 
   const providerConfig: AiChatProviderConfig = {
     title: 'Claude Chat',
-    icon: '\u{1F916}',
+    agent: 'claude',
     assistantLabel: 'Claude',
-    accentColor: 'accent-purple',
     emptyStateText: 'Start a conversation with Claude.',
   };
 
@@ -2010,6 +2009,7 @@
   provider={providerConfig}
   onSetup={setup}
   onSendMessage={handleSendMessage}
+  {sessionManagerId}
   onQueueMessage={queueState.queueSupported && !ended ? handleQueueMessage : undefined}
   onNewThread={canThread ? handleNewThread : undefined}
   queuedCount={waitingCount(queueState.queue)}

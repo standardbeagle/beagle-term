@@ -15,6 +15,7 @@ import {
 } from '$lib/perf/perf';
 import { environmentStore } from '$lib/stores/environment.svelte';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
+import { panelKinds } from '$lib/stores/widget-panel-kinds.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { ptyReattach } from '$lib/stores/pty-reattach';
 import { interruptions } from '$lib/stores/interruptions.svelte';
@@ -1263,15 +1264,14 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     const owner = ctx.ownerOf(processId);
     if (!owner) return;
 
-    const panel = widgetPanelStore.spawnOrRefresh(
-      owner.desktopId,
-      kind,
-      { sessionManagerId: sessionId, repoPath },
-      object.properties ?? {},
-      // The durable half of the binding: a session manager id is minted per connect, the process
-      // id is persisted by the layout, so restore re-derives the session from the process.
-      processId
-    );
+    const target = { sessionManagerId: sessionId, repoPath };
+    const data = object.properties ?? {};
+    // The durable half of the binding is `processId`: a session manager id is minted per connect, the process
+    // id is persisted by the layout, so restore re-derives the session from the process.
+    const panel = kind === 'gitHistory'
+      // Show-GitHistory names only what to show; the panel fetches it, and one already open keeps its contents meanwhile.
+      ? widgetPanelStore.open(owner.desktopId, kind, target, panelKinds.argsOf(kind, data), processId)
+      : widgetPanelStore.spawnOrRefresh(owner.desktopId, kind, target, data, processId);
     // The view the user's own line opened: in front also when the pane has shown this panel before.
     const asked = executionId && ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId)?.enhanced;
     if (asked) paneTabs.select(owner.desktopId, processId, widgetTabKey(panel.id));

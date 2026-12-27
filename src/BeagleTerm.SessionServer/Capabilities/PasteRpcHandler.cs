@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using BeagleTerm.Capabilities;
+using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer.Capabilities;
@@ -39,6 +40,7 @@ internal sealed partial class PasteRpcHandler : CapabilityHandler
     private readonly string _directory;
     private readonly string _filesDirectory;
     private readonly TimeProvider _time;
+    private readonly Func<string, DiskRoom> _room;
     private readonly object _uploadsLock = new();
     private readonly Dictionary<string, PendingUpload> _uploads = new(StringComparer.Ordinal);
 
@@ -46,15 +48,18 @@ internal sealed partial class PasteRpcHandler : CapabilityHandler
 
     /// <param name="directory">Where pasted images go (<c>pasted-images/</c>).</param>
     /// <param name="filesDirectory">Where attached files go; default <c>pasted-files/</c> beside the images.</param>
-    public PasteRpcHandler(string directory, TimeProvider? time = null, string? filesDirectory = null)
+    /// <param name="room">The room on the disk of a folder (tests pretend it is full).</param>
+    public PasteRpcHandler(string directory, TimeProvider? time = null, string? filesDirectory = null, Func<string, DiskRoom>? room = null)
     {
         _directory = directory;
         _filesDirectory = filesDirectory
             ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(directory)) ?? directory, "pasted-files");
         _time = time ?? TimeProvider.System;
+        _room = room ?? (path => new DiskRoom(path));
         Register(PasteCapabilityMethods.SaveImage, RpcWork.Plumbing, HandleSaveImage);
         Register(PasteFileMethods.Begin, RpcWork.Plumbing, HandleFileBegin);
         Register(PasteFileMethods.Append, RpcWork.Plumbing, HandleFileAppend);
+        Register(PasteFileMethods.Status, RpcWork.Plumbing, HandleFileStatus);
         Register(PasteFileMethods.End, RpcWork.Plumbing, HandleFileEnd);
         Register(PasteFileMethods.Abort, RpcWork.Plumbing, HandleFileAbort);
     }

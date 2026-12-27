@@ -7,7 +7,7 @@
  */
 import { flushSync } from 'svelte';
 import type { MobileTransport } from './transport';
-import { parseChatList, type ChatSummary } from './chat-model';
+import { agentName, parseChatList, type ChatSummary } from './chat-model';
 
 /** The device scope for agent chats (the web host's `DeviceGate.Chats`). */
 export const CHATS_SCOPE = 'chats';
@@ -17,13 +17,7 @@ export const CHATS_OFF =
 /** The agents a chat can be started with (`AgentChatHandler.StartableAgents`). */
 export const CHAT_AGENTS = ['agy', 'opencode', 'codex', 'cursor', 'copilot'] as const;
 export type ChatAgent = (typeof CHAT_AGENTS)[number];
-export const CHAT_AGENT_LABEL: Record<ChatAgent, string> = {
-  agy: 'Antigravity',
-  opencode: 'opencode',
-  codex: 'Codex',
-  cursor: 'Cursor',
-  copilot: 'Copilot'
-};
+export const chatAgentLabel = (agent: ChatAgent): string => agentName(agent);
 
 /** How often the list is asked again while it is on screen. */
 export const CHAT_LIST_INTERVAL_MS = 5000;
