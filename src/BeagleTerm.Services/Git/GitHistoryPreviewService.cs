@@ -124,15 +124,17 @@ internal sealed record HistoryNewCommit(
 
 /// <summary>
 /// What the branch would become: <see cref="Commits"/>, oldest first, on top of <see cref="Parent"/>. Their trees are
-/// in <see cref="Objects"/>, a private folder that goes with the request.
+/// in <see cref="Objects"/>, a private folder that goes with the request. <see cref="Uncommitted"/> is the tree the branch has
+/// now with the changed files that go into one of the commits, or null when none does.
 /// </summary>
-internal sealed record HistoryResult(string Objects, string Parent, IReadOnlyList<HistoryNewCommit> Commits)
+internal sealed record HistoryResult(string Objects, string Parent, IReadOnlyList<HistoryNewCommit> Commits, string? Uncommitted = null)
 {
+
     /// <summary>
     /// The same for the same commits. The same plan can give others: git's settings, attributes and replace refs have a
     /// say in a merge too.
     /// </summary>
-    public string Name { get; } = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { Parent, Commits })));
+    public string Name { get; } = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { Parent, Commits, Uncommitted })));
 }
 
 /// <summary>
@@ -483,7 +485,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             if (!asked) done = done with { Stack = HistoryStack.Place([.. commits.Select(c => c.Hash)], kept, [.. made.Select(m => m.From)], branches) };
             if (then is not null && !asked)
                 await then(done, new HistoryResult(
-                    folder.FullName, kept == 0 ? preview.OntoHash! : commits[kept - 1].Hash, made)).ConfigureAwait(false);
+                    folder.FullName, kept == 0 ? preview.OntoHash! : commits[kept - 1].Hash, made, putIn.Tree)).ConfigureAwait(false);
             return done;
         }
         finally
@@ -731,7 +733,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
     }
 
     /// <summary>What is not as the branch has it, each new file by its own name. Null when git cannot say.</summary>
-    private async Task<List<HistoryOpenFile>?> Uncommitted(string cwd, CancellationToken ct)
+    internal async Task<List<HistoryOpenFile>?> Uncommitted(string cwd, CancellationToken ct)
     {
         var status = await Git(cwd, ct, "status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all").ConfigureAwait(false);
         if (status.ExitCode != 0 || status.StdoutTruncated) return null;
