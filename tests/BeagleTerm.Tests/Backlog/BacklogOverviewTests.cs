@@ -203,16 +203,18 @@ public sealed class BacklogOverviewTests : IDisposable
     [Fact]
     public async Task A_look_that_never_reached_the_agent_is_tried_again_later_and_says_why()
     {
-        var (first, _) = (Add(), Add());
+        var (first, second) = (Add(), Add());
         _agent.Overview = _ => new(null, "update it", Begun: false);
         while (await PlanNext()) { }
         Assert.Empty(_agent.Planned);
         Assert.Equal("update it", Item(first).PlanProblem);
         Assert.Empty(Item(first).PlanLooks!);
-        _agent.Overview = r => Says(r);
+        _agent.Overview = r => Says(r, (first, [second]));
         _time.Advance(BacklogService.PlanRetry);
         while (await PlanNext()) { }
-        Assert.Equal(2, _agent.Planned.Count);
+        // No plan of its own yet that would clear what went wrong.
+        Assert.Equal([second], _agent.Planned);
+        Assert.Equal(NotReady.WaitsFor, Why(first));
         Assert.Null(Item(first).PlanProblem);
     }
 
@@ -239,6 +241,7 @@ public sealed class BacklogOverviewTests : IDisposable
         _agent.Overview = r =>
         {
             Assert.True(_service.IsPlanning(first));
+            Assert.Single(Item(first).PlanLooks!); // counted while it goes on, for a daemon that dies over it
             inner = PlanNext().GetAwaiter().GetResult();
             return Says(r);
         };
@@ -253,7 +256,7 @@ public sealed class BacklogOverviewTests : IDisposable
     public void An_answer_is_read_and_ids_nobody_gave_are_dropped()
     {
         BacklogItem Of(string id) => new() { Id = id, Project = "a", ProjectName = "a", Agent = BacklogAgents.Claude, Prompt = new string('x', 5000), Title = "title of " + id, CreatedAt = default };
-        var request = new OverviewRequest([Of("a"), Of("b"), Of("c")], [Of("d") with { State = BacklogStates.Running, Plan = APlan("src/d") }]);
+        var request = new OverviewRequest([Of("a"), Of("b"), Of("c")], [Of("d") with { State = BacklogStates.Running, Plan = APlan("src/d") }, Of("e") with { Overview = new OverviewNote([], new("One writer", ["e"])) }]);
         var notes = BacklogOverview.Read("""
             Here: {"items":[{"id":"a","needs":["d","a","x"],"refactorFirst":{"what":"One reader","serves":["a","b","x"]}},
             {"id":"b","needs":[],"refactorFirst":{"what":"For nobody here","serves":["x"]}},{"id":"d","needs":["a"]}]}
@@ -269,6 +272,9 @@ public sealed class BacklogOverviewTests : IDisposable
         var asked = BacklogOverview.Question(request);
         Assert.Contains("title of a", asked);
         Assert.Contains("d, running, title of d, src/d", asked);
+        // One with a note but no plan yet: enough of it to build on, and not to propose its refactoring twice.
+        Assert.Contains("title of e, xxx", asked);
+        Assert.Contains("It refactors first: One writer", asked);
         Assert.True(asked.Length < 6000);
     }
 

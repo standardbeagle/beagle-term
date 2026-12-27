@@ -13,7 +13,7 @@ internal sealed record OverviewNote(IReadOnlyList<string> Needs, RefactorFirst? 
 }
 
 /// <param name="Unplanned">The items it is about, the next one to be planned first.</param>
-/// <param name="Beside">The others of the repository, with plans or at work.</param>
+/// <param name="Beside">The others of the repository, with a plan or a note, or at work.</param>
 internal sealed record OverviewRequest(IReadOnlyList<BacklogItem> Unplanned, IReadOnlyList<BacklogItem> Beside);
 
 /// <summary>What was said of each item, by id, or in <paramref name="Problem"/> why there is nothing.</summary>
@@ -26,7 +26,7 @@ internal sealed record OverviewAnswer(IReadOnlyDictionary<string, OverviewNote>?
 /// </summary>
 internal static class BacklogOverview
 {
-    internal const int MaxItems = 100, MaxTaskChars = 1500, MaxWhatChars = 2000;
+    internal const int MaxItems = 100, MaxTaskChars = 1500, MaxTaskCharsBeside = 300, MaxWhatChars = 2000;
     private const int MaxPathsEach = 20;
 
     internal const string SystemPrompt =
@@ -43,14 +43,19 @@ internal static class BacklogOverview
     {
         var sb = new StringBuilder("Unplanned items (id, priority, title, then the task):\n");
         foreach (var i in request.Unplanned)
-        {
-            sb.Append('\n').Append(i.Id).Append(", ").Append(i.Priority).Append(", ").Append(i.Title).Append('\n').Append(i.Prompt.AsSpan(0, Math.Min(i.Prompt.Length, MaxTaskChars)));
-            sb.Append(i.Prompt.Length > MaxTaskChars ? " (cut off here)\n" : "\n");
-        }
-        if (request.Beside.Count > 0) sb.Append("\nItems with a plan or at work (id, state, title, paths):\n");
+            Task(sb.Append('\n').Append(i.Id).Append(", ").Append(i.Priority).Append(", ").Append(i.Title).Append('\n'), i, MaxTaskChars);
+        if (request.Beside.Count > 0) sb.Append("\nOther items (id, state, title, then the paths of its plan, or its task where it has none):\n");
         foreach (var i in request.Beside)
-            sb.Append(i.Id).Append(", ").Append(i.State).Append(", ").Append(i.Title).Append(", ").AppendJoin(' ', (i.Plan?.Touches ?? []).Take(MaxPathsEach)).Append('\n');
+        {
+            sb.Append(i.Id).Append(", ").Append(i.State).Append(", ").Append(i.Title).Append(", ");
+            if (i.Plan is { } plan) sb.AppendJoin(' ', plan.Touches.Take(MaxPathsEach)).Append('\n');
+            else Task(sb, i, MaxTaskCharsBeside);
+            if ((i.Plan?.RefactorFirst ?? i.Overview?.RefactorFirst) is { Serves.Count: > 0 } first) sb.Append("It refactors first: ").Append(first.What).Append('\n');
+        }
         return sb.ToString();
+
+        static void Task(StringBuilder to, BacklogItem i, int most) =>
+            to.Append(i.Prompt.AsSpan(0, Math.Min(i.Prompt.Length, most))).Append(i.Prompt.Length > most ? " (cut off here)\n" : "\n");
     }
 
     /// <summary>What the answer says of the unplanned items; an item it leaves out needs nothing. Ids nobody gave are dropped. Null when it is no overview.</summary>
