@@ -1243,9 +1243,6 @@ public sealed partial class SessionServer
         // for a terminal whose conversation is not known, so at most once for each terminal at a takeover.
         _follow.OnProcessesAdopted(manifest.Processes.Select(p => p.Id),
             id => _transcripts is { } records ? ProgramResumeStore.LoadAsync(records, id, CancellationToken.None).GetAwaiter().GetResult() : null);
-        _hasHandedTerminals = true;
-        // The pass above may have run before that was said, and then did nothing.
-        _ = _follow.Schedule();
         for (var index = 0; index < manifest.Sessions.Count; index++)
         {
             var handed = manifest.Sessions[index];
@@ -1260,6 +1257,10 @@ public sealed partial class SessionServer
             if (!_sessionHandler.AdoptHandedOver(session))
                 ServerLog.Log($"live-upgrade: session {handed.Id} was already registered; the handed copy is not adopted");
         }
+        // Not before every terminal is here: files of one that is missing would be cleared away (OldestProgram).
+        _hasHandedTerminals = true;
+        // The pass above may have run before that was said, and then did nothing.
+        _ = _follow.Schedule();
         package.MarkAdopted();
         // One a crashed server left ended is here for its exit code and last screen only: the record that brings it back stays.
         _processHandler.Ledger?.Adopted(HandedIds(manifest).Where(id => !package.Ended.Contains(id)).ToHashSet(StringComparer.Ordinal));

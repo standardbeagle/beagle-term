@@ -98,8 +98,10 @@ public sealed class OldestProgramTests
     }
 
     /// <summary>A terminal of the older kind (<c>session.create</c>) is as old after an upgrade as it was before.</summary>
-    [SkippableFact]
-    public async Task AnUpgradeMakesNoTerminalYounger()
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)] // the donor had it from a server too old to say when it was started, and says so too
+    public async Task AnUpgradeMakesNoTerminalYounger(bool startUnknown)
     {
         Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
         var donor = Daemon.CreateIsolatedForTests();
@@ -110,9 +112,10 @@ public sealed class OldestProgramTests
             await using (var window = await DaemonWireClient.ConnectAsync(donor))
                 LiveUpgradeTests.Result(await window.RequestAsync("session.create", new { command = "cat", cwd = "/", cols = 80, rows = 24 }), "session.create");
             await donor.ConversationsSettledForTestsAsync().WaitAsync(TestTimeouts.Hang);
+            if (startUnknown) Assert.Single(donor.SessionHandlerForTests.HandoverCandidates()).StartUnknown = true;
             var began = donor.OldestProgram();
             Assert.NotNull(began);
-            Assert.NotEqual(DateTime.MinValue, began);
+            Assert.Equal(startUnknown, began == DateTime.MinValue);
 
             successor = Daemon.CreateSuccessorForTests(donor);
             Task? adoption = null;
@@ -122,6 +125,9 @@ public sealed class OldestProgramTests
             await successor.ConversationsSettledForTestsAsync().WaitAsync(TestTimeouts.Hang);
 
             Assert.Equal(began, successor.OldestProgram());
+            Assert.Equal(startUnknown, Assert.Single(successor.SessionHandlerForTests.HandoverCandidates()).StartUnknown);
+            // It has no terminal any more, and must not take that for "none runs".
+            Assert.Equal(DateTime.MinValue, donor.OldestProgram());
         }
         finally
         {
