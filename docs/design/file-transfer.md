@@ -98,4 +98,5 @@ On a phone, attaching needs the Transfer files permission as well as the permiss
 - [`file-upload`](../states/file-upload.md): one upload on the host, with lost replies.
 - [`chat-attachment`](../states/chat-attachment.md): one file in a chat, from the drop to the message.
 - [`terminal-file`](../states/terminal-file.md): one file on a terminal, from the drop until its path is typed.
+- [`phone-send`](../states/phone-send.md): files sent from the phone as one send, with Cancel and Retry.
 - [`question-file`](../states/question-file.md): one file on an answer, until the question is over.
