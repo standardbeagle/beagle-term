@@ -351,20 +351,9 @@ public class TerminalBuffer
             _lines[i]?.Resize(newCols, fillCell);
         }
 
-        // Update scroll region and dimensions
-        var oldRows = _rows;
         _cols = newCols;
         _rows = newRows;
-
-        if (_scrollBottom == oldRows - 1)
-        {
-            _scrollBottom = newRows - 1;
-        }
-        else
-        {
-            _scrollBottom = Math.Min(_scrollBottom, newRows - 1);
-        }
-        _scrollTop = Math.Min(_scrollTop, newRows - 1);
+        ResetScrollRegion();
 
         // Clamp cursor within new bounds
         _x = Math.Clamp(_x, 0, _cols - 1);
@@ -503,9 +492,8 @@ public class TerminalBuffer
             _lines.Push(new BufferLine(newCols, fillCell));
 
         _cols = newCols;
-
-        var oldRows = _rows;
         _rows = newRows;
+        ResetScrollRegion();
 
         // Anchor the viewport at the bottom, then pull it back if that would scroll the cursor
         // off the top — a cursor outside the viewport is the one outcome that always looks broken.
@@ -517,11 +505,5 @@ public class TerminalBuffer
         _yDisp = _yBase;
         _y = Math.Clamp(cursorAbsolute - _yBase, 0, newRows - 1);
         _x = Math.Clamp(newCursorCol, 0, newCols - 1);
-
-        if (_scrollBottom == oldRows - 1)
-            _scrollBottom = newRows - 1;
-        else
-            _scrollBottom = Math.Min(_scrollBottom, newRows - 1);
-        _scrollTop = Math.Min(_scrollTop, newRows - 1);
     }
 }
