@@ -308,7 +308,7 @@ public sealed partial class ClaudeChatQueueIntegrationTests : IDisposable
             var row = Assert.Single(queue.GetProperty("threads").EnumerateArray());
             Assert.Equal(thread, row.GetProperty("chatId").GetString());
             var folder = row.GetProperty("cwd").GetString()!;
-            Assert.StartsWith(Path.Combine(_bin, "app-thread-"), folder);
+            Assert.StartsWith(Path.Combine(_bin, ".worktrees", "app-thread-"), folder);
             Assert.Equal("src", Path.GetFileName(folder));
             Assert.True(File.Exists(Path.Combine(folder, "a.txt")));
             Assert.False(File.Exists(Path.Combine(folder, "b.txt")));

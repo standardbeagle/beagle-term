@@ -5,7 +5,7 @@ using Xunit;
 namespace BeagleTerm.Tests.Backlog;
 
 /// <summary>
-/// The real worktrees, over the host's git, in a temp repository: made beside the checkout on <c>bl/&lt;id&gt;</c>, removed
+/// The real worktrees, over the host's git, in a temp repository: made in <c>.worktrees</c> beside the checkout on <c>bl/&lt;id&gt;</c>, removed
 /// when nothing in them would be lost, kept (saying why) when they hold uncommitted or unpushed work.
 /// </summary>
 public sealed class GitBacklogWorktreesTests : IDisposable
@@ -47,7 +47,7 @@ public sealed class GitBacklogWorktreesTests : IDisposable
         var wt = await _worktrees.CreateAsync(repo, "bl_0123456789", CancellationToken.None);
 
         Assert.NotNull(wt);
-        Assert.Equal(Path.Combine(_root, "app-bl-0123456789"), wt!.Path);
+        Assert.Equal(Path.Combine(_root, ".worktrees", "app-bl-0123456789"), wt!.Path);
         Assert.Equal("bl/0123456789", wt.Branch);
         Assert.True(File.Exists(Path.Combine(wt.Path, "README")));
         Assert.Equal("bl/0123456789", await Git(wt.Path, "rev-parse", "--abbrev-ref", "HEAD"));
@@ -55,6 +55,15 @@ public sealed class GitBacklogWorktreesTests : IDisposable
         Assert.Equal("removed", await _worktrees.CleanupAsync(wt, CancellationToken.None));
         Assert.False(Directory.Exists(wt.Path));
         Assert.Equal("", await Git(repo, "branch", "--list", "bl/0123456789"));
+    }
+
+    [Fact]
+    public async Task A_checkout_that_is_a_worktree_in_that_folder_itself_gets_its_worktrees_beside_it()
+    {
+        var first = (await _worktrees.CreateAsync(await NewRepo(), "bl_1111111111", CancellationToken.None))!;
+        var second = (await _worktrees.CreateAsync(first.Path, "bl_2222222222", CancellationToken.None))!;
+
+        Assert.Equal(Path.Combine(_root, ".worktrees", "app-bl-1111111111-bl-2222222222"), second.Path);
     }
 
     [Fact]
