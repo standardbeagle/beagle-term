@@ -311,7 +311,7 @@ public sealed class BacklogPlannerTests : IDisposable
         Assert.Equal("normal", Next([normal, .. Before(1)]));
         Assert.Null(Next([normal, .. Before(2)]));
         Assert.Null(Next([normal, .. Before(1), Item("a8")], planning: ["a8"]));
-        Assert.Equal("normal", Next([normal, .. Before(1), Item("b8"), Item("b9")], planning: ["b8", "b9"])); // both behind it
+        Assert.Equal("normal", Next([normal, .. Before(1), Item("z8"), Item("z9")], planning: ["z8", "z9"])); // both behind it
         // One the planner could not be asked about is ready all the same, so it counts, and is not tried again at once.
         Assert.Null(Next([normal, .. Before(2)], failed: "a0"));
         Assert.Null(Next([normal], failed: "normal"));
