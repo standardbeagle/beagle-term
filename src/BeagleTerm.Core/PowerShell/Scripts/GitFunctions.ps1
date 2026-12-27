@@ -535,6 +535,37 @@ function Show-GitDag {
     $obj
 }
 
+# Opens the rebase preview. The object names the repository and the base only: the panel asks the session server for the
+# rest, which also has the user's draft.
+function Show-GitHistory {
+    [CmdletBinding()]
+    param(
+        # Where to put the commits, as `git rebase` takes it.
+        [Parameter(Mandatory, Position = 0)]
+        [string]$Onto,
+
+        # Where to look, when it is not the current folder (`git -C`).
+        [Parameter()]
+        [string]$Directory
+    )
+
+    $svc = $global:__BeagleGitService
+    $dir = if ($Directory) { $Directory } else { $PWD.Path }
+    $ct = [System.Threading.CancellationToken]::None
+    $base = $svc.GetLastingName($dir, $Onto, $ct).GetAwaiter().GetResult()
+    if (-not $base) {
+        Write-Error "There is no branch, tag or commit called $Onto."
+        return
+    }
+
+    [PSCustomObject]@{
+        PSTypeName = 'BeagleGitHistory'
+        RepoPath = (Resolve-BeagleGitRepoPath $svc $dir $ct)
+        requestedOnto = $base
+        __BeagleWidget = 'gitHistory'
+    }
+}
+
 function Get-GitBlame {
     [CmdletBinding()]
     param(

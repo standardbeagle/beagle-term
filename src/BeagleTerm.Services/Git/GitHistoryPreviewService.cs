@@ -157,6 +157,47 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         HistoryRemembered? remembered = null) =>
         PreviewAsync(cwd, onto, draftOf, then: null, ct, remembered);
 
+    /// <summary>
+    /// Whether the preview shows what this <c>git rebase</c> would do, and has commits to show: the checks a preview makes
+    /// before it works anything out, and the two cases in which git picks or folds the commits in another way.
+    /// </summary>
+    /// <param name="onto">Null for a rebase without a base, which means the upstream.</param>
+    public async Task<bool> StandsForRebaseAsync(string cwd, string? onto, bool interactive, CancellationToken ct = default)
+    {
+        var version = AnswerAs ?? ParseVersion((await Git(cwd, ct, "--version").ConfigureAwait(false)).Stdout);
+        if (version is null || version < MinimumGit) return false;
+        if (await BranchHere(cwd, ct).ConfigureAwait(false) is null
+            || await Resolve(cwd, "HEAD", ct).ConfigureAwait(false) is not { } head
+            || await Resolve(cwd, onto ?? Upstream, ct).ConfigureAwait(false) is not { } ontoHash
+            || await OperationInProgress(cwd, ct).ConfigureAwait(false)
+            || await Line(cwd, ct, "merge-base", ontoHash, head).ConfigureAwait(false) is not { } mergeBase) return false;
+        // Without a base git leaves out what the upstream had once and dropped since.
+        if (onto is null && await Line(cwd, ct, "config", "--type=bool", "rebase.forkPoint").ConfigureAwait(false) != "false"
+            && await Line(cwd, ct, "merge-base", "--fork-point", Upstream, "HEAD").ConfigureAwait(false) is { } fork && fork != mergeBase)
+            return false;
+        var range = $"{ontoHash}..{head}";
+        if (await Count(cwd, ct, range).ConfigureAwait(false) is not (> 0 and <= MaxCommits)
+            || await Count(cwd, ct, "--merges", range).ConfigureAwait(false) != 0) return false;
+        // With this setting git folds the fixups in by itself; the view only suggests it.
+        return !interactive || await Line(cwd, ct, "config", "--type=bool", "rebase.autoSquash").ConfigureAwait(false) != "true"
+            || !(await Git(cwd, ct, "log", "--format=%s", range).ConfigureAwait(false)).Stdout.Split('\n')
+                .Any(s => s.StartsWith("fixup! ", StringComparison.Ordinal) || s.StartsWith("squash! ", StringComparison.Ordinal) || s.StartsWith("amend! ", StringComparison.Ordinal));
+    }
+
+    public const string Upstream = "@{upstream}";
+
+    /// <summary>
+    /// A base as a panel can keep it: a branch or tag by its name, anything else (<c>HEAD~5</c>) as the commit it is now,
+    /// because it would name another one once the branch has changed. Null when there is no such commit.
+    /// </summary>
+    public async Task<string?> LastingNameAsync(string cwd, string onto, CancellationToken ct = default)
+    {
+        if (onto.StartsWith('-') || await Resolve(cwd, onto, ct).ConfigureAwait(false) is not { } hash) return null;
+        var full = await Line(cwd, ct, "rev-parse", "--symbolic-full-name", onto).ConfigureAwait(false);
+        return full?.StartsWith("refs/", StringComparison.Ordinal) == true
+            ? await Line(cwd, ct, "rev-parse", "--abbrev-ref", onto).ConfigureAwait(false) ?? hash : hash;
+    }
+
     /// <summary>What answers are remembered under: the git directory that all worktrees of a repository share.</summary>
     public Task<string?> RepositoryOf(string cwd, CancellationToken ct = default) =>
         Line(cwd, ct, "rev-parse", "--path-format=absolute", "--git-common-dir");

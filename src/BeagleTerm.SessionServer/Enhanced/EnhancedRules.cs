@@ -57,6 +57,7 @@ internal sealed class EnhancedRules
         BuiltIn("git-blame", "git-blame", "git blame ..."),
         BuiltIn("git-conflicts", "git-conflicts", "git mergetool", "git merge --continue", "git rebase --continue",
             "git cherry-pick --continue", "git revert --continue"),
+        BuiltIn("git-rebase", "git-history", "git rebase ..."),
     ];
 
     private static EnhancedRule BuiltIn(string id, string view, params string[] patterns) =>

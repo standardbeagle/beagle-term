@@ -23,6 +23,7 @@ the repository.
 |---|---|---|
 | `Get-GitStatus` | Git status | The branch, ahead/behind, staged, unstaged and untracked files, and diffs, plus Log, Branches, Stash, Tags, Reflog and Restore points tabs |
 | `Show-GitDag [-Count 50] [-All]` | Commit graph | The last `Count` commits of HEAD (or of every ref with `-All`) as a lane graph, with commit details and range selection |
+| `Show-GitHistory <base>` | Rebase preview | Your commits before and after a rebase onto `<base>`. A typed `git rebase <base>` opens it too ([enhanced commands](enhanced-commands.md)) |
 | `Get-GitBlame <path> [-StartLine n] [-EndLine m]` | Blame | Authorship line by line, with author totals |
 | `Start-GitBisect`, `Step-GitBisect`, `Get-GitBisectStatus` | Bisect | The commit under test, progress, and good, bad and skip actions |
 | `Get-GitMergeState` | Conflicts | A merge, rebase or cherry-pick in progress, each conflicted file, and resolve, continue and abort actions |

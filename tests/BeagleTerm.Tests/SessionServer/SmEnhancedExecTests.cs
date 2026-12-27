@@ -179,6 +179,43 @@ public sealed class SmEnhancedExecTests : IAsyncLifetime
         Assert.True(rules["ok"].GetProperty("standard").GetBoolean());
     }
 
+    /// <summary>The line is typed while a checkout still runs: what counts is the branch it finds, not the one before.</summary>
+    [SkippableTheory]
+    [InlineData("main", "feature", true)]
+    [InlineData("feature", "main", false)]
+    public async Task ARebaseTypedWhileACheckoutRuns_IsAboutTheBranchAfterIt(string before, string after, bool opens)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "Apply works on Linux only");
+        await GitAsync("config", "user.name", "Test");
+        await GitAsync("config", "user.email", "test@example.com");
+        await GitAsync("checkout", "-q", "-b", "main");
+        await GitAsync("commit", "-q", "--allow-empty", "-m", "Base");
+        await GitAsync("checkout", "-q", "-b", "feature");
+        await File.WriteAllTextAsync(Path.Combine(Repo, "mine.txt"), "1\n");
+        await GitAsync("add", "mine.txt");
+        await GitAsync("commit", "-q", "-m", "Mine");
+        await GitAsync("checkout", "-q", "main");
+        await GitAsync("commit", "-q", "--allow-empty", "-m", "Theirs");
+        await GitAsync("checkout", "-q", before);
+        var tip = File.ReadAllText(Path.Combine(Repo, ".git", "refs", "heads", "feature"));
+        var gate = Path.Combine(_root, "go");
+
+        var checkout = await Call(SmRpcHandler.ExecRoutedMethod, new
+        {
+            sessionId = _session, bashMode = false,
+            command = $"while (-not (Test-Path -LiteralPath '{gate}')) {{ Start-Sleep -Milliseconds 20 }}; git checkout -q {after}",
+        });
+        var rebase = await Call(SmRpcHandler.ExecRoutedMethod, Typed("git rebase main", false));
+        await File.WriteAllTextAsync(gate, "");
+        await Finish(checkout);
+        var (_, frames) = await Finish(rebase);
+
+        var said = string.Join('\n', frames.Select(f => f.GetRawText()));
+        Assert.Equal(opens, said.Contains("BeagleGitHistory"));
+        Assert.Equal(!opens, said.Contains("Nothing ran."));
+        Assert.Equal(tip, File.ReadAllText(Path.Combine(Repo, ".git", "refs", "heads", "feature")));
+    }
+
     private object Typed(string command, bool bashMode) => new { sessionId = _session, command, bashMode, enhance = new { key = "enter" } };
 
     private async Task<JsonElement> Preview(string command, bool bashMode) =>
@@ -191,7 +228,11 @@ public sealed class SmEnhancedExecTests : IAsyncLifetime
     /// <summary>One command to its end: the reply, and every notification about it.</summary>
     private async Task<(JsonElement Reply, JsonElement[] Frames)> Run(object payload)
     {
-        var reply = await Call(SmRpcHandler.ExecRoutedMethod, payload);
+        return await Finish(await Call(SmRpcHandler.ExecRoutedMethod, payload));
+    }
+
+    private async Task<(JsonElement Reply, JsonElement[] Frames)> Finish(JsonElement reply)
+    {
         if (reply.GetProperty("route").GetString() != "ps") return (reply, []);
         var id = reply.GetProperty("executionId").GetString();
         JsonElement[] Mine() => _output.Lines().Where(f => Method(f) != "" && f.GetRawText().Contains(id!)).ToArray();

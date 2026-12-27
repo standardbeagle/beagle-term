@@ -50,6 +50,10 @@ public sealed class GitService
         IReadOnlyList<string> args, string workDir, CancellationToken ct = default)
         => Status.RunGitAsync(args, workDir, ct);
 
+    /// <inheritdoc cref="GitHistoryPreviewService.LastingNameAsync"/>
+    public Task<string?> GetLastingName(string dir, string commit, CancellationToken ct = default)
+        => new GitHistoryPreviewService().LastingNameAsync(dir, commit, ct);
+
     public Task<bool> IsGitRepository(string dir, CancellationToken ct = default)
         => Status.IsGitRepository(dir, ct);
 
