@@ -104,6 +104,48 @@ public sealed class TypedEchoWatchTests
         watch.End();
     }
 
+    /// <summary>The terminal was seen to hold the key, so its program's answer counts though the write has not returned.</summary>
+    [Fact]
+    public async Task AKeySeenInTheTerminal_IsAnsweredBeforeItsWriteReturns()
+    {
+        var agent = new StarvedAgent();
+        var watch = new TypedEchoWatch("reads-early", agent, new FakeTimeProvider());
+
+        watch.Typed(Name(1), " "u8);
+        agent.Bytes = 1;
+        await watch.LookAsync(drew: false);
+        agent.Bytes = 0;
+        await watch.LookAsync(drew: true);
+
+        Assert.Equal(1, agent.Through);
+        Assert.False(watch.Pending);
+        watch.End();
+    }
+
+    /// <summary>Bytes that were unread before the key, or that another typed since, are no sign of it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OtherUnreadBytes_AreNoSignThatTheKeyIsWritten(bool another)
+    {
+        var agent = new StarvedAgent { Bytes = another ? 0 : 1 };
+        var watch = new TypedEchoWatch("others", agent, new FakeTimeProvider());
+
+        watch.Typed(Name(1), " "u8);
+        if (another)
+        {
+            watch.TypedByAnother(acts: false);
+            agent.Bytes = 1;
+        }
+        await watch.LookAsync(drew: false);
+        agent.Bytes = 0;
+        await watch.LookAsync(drew: true);
+
+        Assert.Equal(0, agent.Through);
+        Assert.True(watch.Pending);
+        watch.End();
+    }
+
     /// <summary>Its write is over, so nothing unread means again that the program has read it.</summary>
     [Fact]
     public async Task AKeyThatWasWrittenReadAndIgnored_IsGivenUp()
