@@ -703,6 +703,15 @@ public sealed class ServiceSupervisorTests : IDisposable
             Assert.Equal("literal-secret", Reason(await CallAsync(handler, c, "service.add",
                 new { name = "mine", command = "watcher", recycle = new { health = "check --token abcdef123456" }, callerToken = token })));
             Assert.Equal(3, asked.Count);
+            // Turned on by a terminal, one that you declared yourself is held to the same.
+            await s.AddAsync(new AddonEntry("yours", "watcher", [], Enabled: false, Recycle: new RecycleRules(Health: "curl 'x' && echo +1 > log")), replace: false);
+            await s.AddAsync(new AddonEntry("hidden", "watcher", [], Enabled: false, Recycle: new RecycleRules(Health: "check --token abcdef123456")), replace: false);
+            Assert.Equal("user-declined", Reason(await CallAsync(handler, c, "service.start", new { name = "yours", callerToken = token })));
+            Assert.Contains("\"curl 'x' && echo +1 > log\"", asked[3]);
+            Assert.Equal("literal-secret", Reason(await CallAsync(handler, c, "service.start", new { name = "hidden", callerToken = token })));
+            Assert.Equal(4, asked.Count);
+            // Only what JSON escaped is shown plain: a text that looks like an escape stays what it is.
+            Assert.Contains("\"\\\\u0027 \\u202E\"", SupervisedRpcHandler.CommandBlock(["\\u0027 \u202E"]));
             Assert.Equal("outside", Reason(await CallAsync(handler, c, "service.stop", new { name = "lane", callerToken = token })));
             Assert.Empty(_host.Spawns);
         }

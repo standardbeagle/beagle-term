@@ -129,10 +129,10 @@ bctl service add feed --recycle-mem 1g --recycle-after 24h --recycle-window 02:0
 
 - Age and growth wait for a quiet minute, at most an hour (`wait="1h"`), and for the hours in `window="02:00-05:00"`. The
   others act at once.
-- A recycling is no crash. One for memory, stall or health in the first 10 minutes counts as one, and so do three starts in a row
-  whose health command never passed. tman then stops the service as a crash loop, also under `never`.
+- A recycling is no crash. One for memory, stall or health in the first 10 minutes counts as one, and three of those are a crash
+  loop as above. So are three starts in a row whose health command never passed. Both stop the service also under `never`.
 - `service.list` and the list in the window say when it was last recycled, and why. After three recyclings for its memory in a day, one
-  notice says that it seems to leak. It is taken back when tman no longer says so, and when you restart or stop the service.
+  notice says that it seems to leak. It is taken back when tman no longer says so, and when the service ends or is restarted.
 - The health command runs as you, in the service's folder. A terminal that declares one has you asked about it, as about the program.
 - When you change the rules, or tman is updated, the copy that runs goes on without the new rules until you restart it.
 
@@ -185,7 +185,7 @@ asked first and shown every word that would run. Restarting one that is already 
 one that is supervised outside, because nothing runs by it here.
 
 `recycle` is an object with the words of the table above, `health-every` and `health-fails` as `healthEvery` and `healthFails`. Each service in an answer has
-`recycling {state, count, last, leak}`, or null when there is nothing to say. Its `state` is `on`, `next-start` (the copy that runs was started without the
+`recycling {state, count, last, leak}`, or null when there is nothing to say. Its `state` is `on` (also while none runs: the next start gets the rules), `next-start` (the copy that runs was started without the
 rules), `needs-tman`, or null when it has no rules.
 
 States: `pending`, `running`, `backoff` (waiting to restart, see `retryAt`), `waiting` (for a secret, or a server that is

@@ -57,13 +57,17 @@ internal abstract class SupervisedRpcHandler(AddonSupervisor? addons, HookedSour
         return allowed ? null : ("user-declined", "The user did not allow this change");
     }
 
+    /// <summary>What JSON for a web page escapes and a shell line is full of (' &amp; &lt; &gt; +). A backslash of the text itself is passed over whole.</summary>
+    private static readonly System.Text.RegularExpressions.Regex ReadableEscapes = new(@"\\\\|\\u(0027|0026|003C|003E|002B)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
     /// <summary>
     /// The command exactly as it would run — every word, JSON-quoted, in a fence longer than any run of backticks in it — so
     /// nothing in it can be cut short or drawn as something else in what the user approves.
     /// </summary>
     internal static string CommandBlock(IEnumerable<string> argv)
     {
-        var line = string.Join(' ', argv.Select(a => JsonSerializer.Serialize(a)));
+        var line = string.Join(' ', argv.Select(a => ReadableEscapes.Replace(JsonSerializer.Serialize(a), m => m.Groups[1].Success
+            ? ((char)Convert.ToInt32(m.Groups[1].Value, 16)).ToString() : m.Value)));
         int longest = 0, run = 0;
         foreach (var c in line) longest = Math.Max(longest, run = c == '`' ? run + 1 : 0);
         var fence = new string('`', Math.Max(3, longest + 1));

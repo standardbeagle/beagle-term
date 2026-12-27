@@ -54,14 +54,15 @@ func init() {
 
 // serviceEntry is one service as the daemon lists it.
 type serviceEntry struct {
-	Name         string `json:"name"`
-	Command      string `json:"command"`
-	Restart      string `json:"restart"`
-	SupervisedBy string `json:"supervisedBy"`
-	State        string `json:"state"`
-	ProcessID    string `json:"processId"`
-	RetryAt      string `json:"retryAt"`
-	LastError    string `json:"lastError"`
+	Name         string         `json:"name"`
+	Command      string         `json:"command"`
+	Restart      string         `json:"restart"`
+	SupervisedBy string         `json:"supervisedBy"`
+	State        string         `json:"state"`
+	ProcessID    string         `json:"processId"`
+	RetryAt      string         `json:"retryAt"`
+	LastError    string         `json:"lastError"`
+	Recycle      map[string]any `json:"recycle"` // as the daemon kept it
 	Recycling    *struct {
 		State string `json:"state"`
 		Count int    `json:"count"`
@@ -283,8 +284,12 @@ func callService(c caller, sub string, params map[string]any, asJSON bool, out, 
 			code = 1
 		}
 	}
+	note := recycleIgnored(sub, params, changed.Service)
 	if asJSON {
 		fmt.Fprintln(out, string(raw))
+		if note != "" {
+			fmt.Fprintln(errOut, note)
+		}
 		return code
 	}
 	switch sub {
@@ -303,7 +308,7 @@ func callService(c caller, sub string, params map[string]any, asJSON bool, out, 
 			fmt.Fprintf(out, "A copy that was already running goes on as it was until: bctl service restart %s\n", changed.Service.Name)
 		}
 	}
-	if note := recycleIgnored(sub, params, changed.Service); note != "" {
+	if note != "" {
 		fmt.Fprintln(out, note)
 	}
 	return code
@@ -311,7 +316,7 @@ func callService(c caller, sub string, params map[string]any, asJSON bool, out, 
 
 // recycleIgnored says that the daemon that answered does not know recycle rules: an older one drops them without a word.
 func recycleIgnored(sub string, params map[string]any, s serviceEntry) string {
-	if sub != "add" || params["recycle"] == nil || s.Recycling != nil || s.State == "other-host" {
+	if sub != "add" || params["recycle"] == nil || s.Recycle != nil {
 		return ""
 	}
 	return "The recycle rules were not kept: this host's session server is too old for them. Update it, then declare the service again with --replace."

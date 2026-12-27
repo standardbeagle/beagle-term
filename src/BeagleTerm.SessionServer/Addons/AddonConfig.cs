@@ -203,6 +203,8 @@ internal static class AddonConfigFile
                 var wrong = cwd is not null && !AddonRules.IsCwd(cwd) ? "its cwd is a full path, or one under ~"
                     : !RestartRules.IsValid(restart) ? "restart is always, on-failure or never"
                     : by is not null && !outside ? $"supervised-by is \"{OutsideWord}\", or left out" : null;
+                // Said twice, or in another way, part of it would be dropped unseen.
+                if (node.Props.ContainsKey("recycle") || node.Children.Count(c => c.Name == "recycle") > 1) wrong ??= "recycle is one line in its block: recycle after=\"24h\" mem=\"1g\"";
                 if (wrong is null && node.Child("recycle") is { } r)
                 {
                     (recycle, wrong) = RecycleRules.Read(r.Props.ToDictionary(p => p.Key,

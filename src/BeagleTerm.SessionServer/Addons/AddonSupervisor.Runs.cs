@@ -139,6 +139,8 @@ internal sealed partial class AddonSupervisor
         rt.ProcessId = rt.Record.ProcessId = null;
         rt.RunCrashes = null;
         rt.Record.NoRun(); // tman named no live run, and what it says of the last is decided on here, once
+        TakeBackLeak(rt.Entry.Name, rt.Record); // it was of a program that runs
+        if (rt.LastRun is { } gone) rt.LastRun = gone with { Leak = null };
         if (last is not null)
         {
             Done(rt.Record, last.Id);
@@ -208,7 +210,7 @@ internal sealed partial class AddonSupervisor
     {
         var s = run.Supervised;
         var code = s?.LastExitCode ?? run.ExitCode;
-        if (s is not null) rt.LastRun = s;
+        if (s is not null) rt.LastRun = s with { Leak = null };
         if (AddonRules.LastLines(s?.LastOutput) is { } lines) rt.Record.LastOutput = lines;
         // Its entry was changed since: how a run of the old one ended counts as one crash, and no more, of the new.
         var outdated = rt.Record.RunFor is { } made && made != rt.Entry.Fingerprint;
@@ -235,7 +237,7 @@ internal sealed partial class AddonSupervisor
 
     /// <summary>
     /// tman recycled it for its memory again and again: said once for each such time, and taken back when tman does not say so any
-    /// more (a person restarted it, or a day went by with fewer).
+    /// more, and when the run is over.
     /// </summary>
     private void SayItsLeak(Runtime rt, ServiceRun run)
     {
@@ -248,12 +250,11 @@ internal sealed partial class AddonSupervisor
         if (rt.Record.SaidLeak == key) return;
         rt.Record.SaidLeak = key;
         var name = rt.Entry.Name;
-        var last = run.Supervised.LastRecycle;
         ServerLog.Log($"{_kind.Log}: {name}: tman says that it leaks memory");
         _host.LeakNotice(name, $"{_kind.Title} {name} seems to leak memory",
             "It was recycled three times within a day because its memory grew too much."
             + (leak.MbPerHour is { } rate ? FormattableString.Invariant($" It grew by about {rate:0.#} MB an hour.") : "")
-            + (last is { MemBeforeMb: { } before, MemAfterMb: { } after } ? FormattableString.Invariant($" The last recycling took it from {before} MB to {after} MB.") : "")
+            + (run.Supervised.LastRecycle?.MemBeforeMb is { } before ? FormattableString.Invariant($" It held {before} MB when it was last recycled.") : "")
             + $"\n\nIt still runs, and tman goes on recycling it. Fix the leak, then restart it with {_kind.Restart(name)}.");
     }
 
@@ -271,9 +272,11 @@ internal sealed partial class AddonSupervisor
         if (rt.Entry.Recycle is not { } rules || !RunsHere(rt.Entry)) return run is null ? null : new RecycleView(null, run);
         var can = _host.Runner is { Recycles: true } runner && GoesUnder(runner, rt.Entry);
         // What runs now tells more than what a start would do.
-        var given = rt.Record.RunsSince is not null && rt.Record.RunRecycle == rules.Stamp;
+        var underTman = rt.Record is { RunsSince: not null, Direct: null };
+        var given = underTman && rt.Record.RunRecycle == rules.Stamp;
+        var runs = rt.State == AddonStates.Running || (rt.State == AddonStates.Backoff && underTman);
         return new RecycleView(given ? RecycleView.On : !can ? RecycleView.NeedsTman
-            : rt.State is AddonStates.Running or AddonStates.Backoff ? RecycleView.NextStart : RecycleView.On, run);
+            : runs ? RecycleView.NextStart : RecycleView.On, run);
     }
 
     private static string HowItEnded(int? exitCode) => exitCode is { } code ? $"exited with code {code}" : "ended";

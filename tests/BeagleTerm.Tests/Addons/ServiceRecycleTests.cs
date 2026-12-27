@@ -46,7 +46,7 @@ public sealed class ServiceRecycleTests : IDisposable
         _tman.Set("r1", r => r with
         {
             CopyStartedAt = at + TimeSpan.FromSeconds(1),
-            Supervised = new SupervisedRun("running", null, 0, at, null, "bye", "its memory is over", count, new Recycled(at, reason, 900, 200), leak),
+            Supervised = new SupervisedRun("running", null, 0, at, null, "bye", "its memory is over", count, new Recycled(at, reason, 900, null), leak),
         });
         _time.Advance(TimeSpan.FromSeconds(1));
     }
@@ -83,6 +83,7 @@ public sealed class ServiceRecycleTests : IDisposable
     [InlineData("recycle \"24h\"")]
     [InlineData("recycle {\n after \"24h\"\n }")]
     [InlineData("recycle")]
+    [InlineData("recycle after=\"24h\"\n recycle mem=\"1g\"")]
     [InlineData("recycle mem=\"1g\"\n supervised-by \"outside\"")]
     [InlineData("recycle mem=\"1g\"\n booking #false")]
     public void What_tman_would_refuse_or_never_do_is_a_problem_of_the_entry(string lines)
@@ -118,6 +119,37 @@ public sealed class ServiceRecycleTests : IDisposable
         using var s = NewServer();
         var view = await s.AddAsync(Lane(Daily) with { Command = "fleet-run" }, replace: false);
         Assert.Equal((AddonStates.Running, RecycleView.NeedsTman), (view.State, view.Recycling!.State));
+    }
+
+    [Fact]
+    public async Task One_that_was_started_without_tman_after_all_is_not_said_to_be_recycled()
+    {
+        _tman.Here = false; // it can, but this start did not come to it
+        using var s = NewServer();
+        Assert.Equal(RecycleView.NextStart, (await s.AddAsync(Lane(Daily), replace: false)).Recycling!.State);
+        Assert.Equal(RecycleView.NextStart, (await PassAsync(s)).Recycling!.State);
+    }
+
+    [Theory]
+    [InlineData(0, "stopped", false)]
+    [InlineData(1, "crash-looping", true)]
+    public async Task The_notice_of_a_leak_goes_with_the_run(int code, string end, bool loop)
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(Daily), replace: false);
+        Recycle("memory", 3, new ServiceLeak(_time.GetUtcNow(), "memory", 40));
+        await PassAsync(s);
+        // Started again while it runs, the run and its leak are the same: nothing is said anew.
+        await s.SetEnabledAsync("lane", true);
+        Assert.NotNull(Assert.Single(_host.Leaks).Title);
+
+        _tman.End("r1", code, end, loop: loop);
+        _tman.Set("r1", r => r with { Supervised = r.Supervised! with { Leak = new ServiceLeak(_time.GetUtcNow(), "memory", 40) } });
+        var view = await PassAsync(s);
+        for (var i = 0; view.State != (loop ? AddonStates.CrashLoop : AddonStates.Ended) && i < 200; i++) { await Task.Delay(10); view = await PassAsync(s); }
+        Assert.Equal(loop ? AddonStates.CrashLoop : AddonStates.Ended, view.State);
+        Assert.Equal((2, null), (_host.Leaks.Count, _host.Leaks[^1].Title));
+        Assert.Null(view.Recycling!.Run?.Leak);
     }
 
     [Fact]
@@ -171,7 +203,7 @@ public sealed class ServiceRecycleTests : IDisposable
         var said = Assert.Single(_host.Leaks);
         Assert.Equal("Service lane seems to leak memory", said.Title);
         Assert.Contains("40 MB an hour", said.Body);
-        Assert.Contains("from 900 MB to 200 MB", said.Body);
+        Assert.Contains("held 900 MB", said.Body);
 
         // tman does not say so any more; then it does again, which is another one.
         Recycle("age", 5);

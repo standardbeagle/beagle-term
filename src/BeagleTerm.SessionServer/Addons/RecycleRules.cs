@@ -121,7 +121,7 @@ internal sealed record RecycleRules(string? After = null, string? Mem = null, st
 /// <param name="State"><see cref="On"/>, <see cref="NextStart"/> or <see cref="NeedsTman"/>; null: its entry asks for none.</param>
 internal sealed record RecycleView(string? State, SupervisedRun? Run)
 {
-    /// <summary>tman was given these rules with the copy that runs.</summary>
+    /// <summary>tman was given these rules with the copy that runs, or will be with the next one while none does.</summary>
     internal const string On = "on";
     /// <summary>The copy that runs was started without them.</summary>
     internal const string NextStart = "next-start";

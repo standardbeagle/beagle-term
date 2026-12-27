@@ -462,8 +462,7 @@ internal sealed partial class AddonSupervisor : IDisposable
         rt.Record.NotifiedState = null;
         rt.Record.SaidError = null;
         _host.Notice(rt.Entry.Name, null, "");
-        rt.LastRun = null;
-        TakeBackLeak(rt.Entry.Name, rt.Record);
+        rt.LastRun = null; // the notice of a leak stands with tman's run, which this may leave alone
     }
 
     private async Task StepAsync(Runtime rt, CancellationToken ct)
@@ -857,7 +856,7 @@ internal sealed partial class AddonSupervisor : IDisposable
     }
 
     /// <summary>It keeps crashing: stopped until the user starts it, who is told once.</summary>
-    /// <param name="neverWell">tman stopped it, and fewer crashes count now: they are too long ago, or its health command passed in none of its last starts.</param>
+    /// <param name="uncounted">tman stopped it, and fewer crashes count now: they are too long ago, or its health command passed in none of its last starts.</param>
     private void LoopedNow(Runtime rt, string error, int crashes, bool uncounted = false)
     {
         var name = rt.Entry.Name;
