@@ -176,6 +176,9 @@ compared with what was sent.
 | Questions: files dropped, pasted, chosen | works | works | not checked | not checked | `question-attach` |
 | Questions on the phone | works | not checked | not checked | not checked | `question-attach` |
 
+A pane that is not in front can be too small to draw its terminal or chat. It then shows the screen as text, or a last line. A file let
+go there goes to the program or the chat it shows, on this computer (`file-table`).
+
 A file let go beside every pane (sidebar, status bar) is refused, and the window stays (`file-table`).
 
 **Not checked:**

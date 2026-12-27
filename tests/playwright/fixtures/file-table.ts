@@ -27,7 +27,7 @@ export async function hostInFront(page: Page): Promise<string> {
 }
 
 /** The process of what is in front: a pane is known by it, also after its terminal was drawn anew. */
-async function processInFront(page: Page): Promise<string> {
+export async function processInFront(page: Page): Promise<string> {
   const id = await page.evaluate(async () => {
     const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as
       { desktopStore: { activeForegroundProcess: { id: string } | null } };
@@ -90,11 +90,11 @@ export interface Recorder {
   next(): Promise<void>;
 }
 
-/** Starts the recorder in a terminal of its own, in front. */
-export async function startRecorder(page: Page, sessionManagerId: string, posix: boolean, full = false): Promise<Recorder> {
+/** Starts the recorder in front: in a terminal of its own, or (`tile` false) from the console's prompt. */
+export async function startRecorder(page: Page, sessionManagerId: string, posix: boolean, full = false, tile = true): Promise<Recorder> {
   const token = randomUUID().slice(0, 8);
   const path = await putOnHost(page, sessionManagerId, posix ? 'recorder.sh' : 'recorder.cjs', posix ? RECORDER_SH : RECORDER_JS);
-  await textarea(page).fill(`/tile ${posix ? 'sh' : 'node'} '${path}' ${full ? 'full' : 'plain'} ${token}`);
+  await textarea(page).fill(`${tile ? '/tile ' : ''}${posix ? 'sh' : 'node'} '${path}' ${full ? 'full' : 'plain'} ${token}`);
   await textarea(page).press('Enter');
   await expect.poll(() => readXtermContentIn(inFront(page)), { timeout: 60_000, message: 'the program did not start' }).toContain(`recorder-${token}-up`);
   const id = `recorder-${token}`;
@@ -166,7 +166,7 @@ function pathsIn(typed: string): string[] {
 }
 
 /** The program got one paste of these files' paths, and each holds, on its own host, what was sent. */
-async function expectFiles(page: Page, sessionManagerId: string, recorder: Recorder, contents: string[], what: string): Promise<void> {
+export async function expectFiles(page: Page, sessionManagerId: string, recorder: Recorder, contents: string[], what: string): Promise<void> {
   await expect.poll(async () => pathsIn(pastes(await recorder.got()).join(' ')).length,
     { timeout: 60_000, message: `${what}: not every path was typed` }).toBe(contents.length);
   const got = await recorder.got();

@@ -90,6 +90,7 @@
   import { transferStore } from '$lib/stores/transfer.svelte';
   import { resolveHostPath } from '$lib/utils/host-path';
   import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
+  import { attachToChat } from '$lib/stores/chat-attachments.svelte';
   import { droppedFiles, isClaimedDrop } from '$lib/utils/host-file-transfer';
   import { terminalFiles } from '$lib/stores/terminal-files.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
@@ -2702,13 +2703,19 @@ import type { Execution } from '$lib/types';
   function paneUnder(event: DragEvent): string | null {
     return (event.target as Element | null)?.closest?.<HTMLElement>('[data-testid="layout-pane"]')?.dataset.processId ?? null;
   }
+  /** The program whose screen a small pane shows in place of its console: that console's prompt is not on screen. */
+  function programShown(proc: { id: string; type: string }): string | undefined {
+    const live = proc.type === 'pty' || modeOf(proc.id) === 'live' ? undefined : newestLivePty(proc.id);
+    return live && liveSessionOf(live.id);
+  }
   const processOfDrag = (pane: string | null) => (pane ? processById.get(pane) : undefined) ?? desktopStore.activeForegroundProcess;
 
   const dropZoneLabel = $derived.by(() => {
     const proc = processOfDrag(dragPane);
     const env = environmentStore.getInfo(proc?.sessionId);
     const hostname = getHostname(proc?.sessionManagerId) ?? env?.hostname;
-    const cwd = sessionManagerStore.getCwd(proc?.sessionManagerId);
+    // Only a console takes a folder.
+    const cwd = proc && (proc.type === 'pty' || programShown(proc)) ? undefined : sessionManagerStore.getCwd(proc?.sessionManagerId);
     return getDropZoneLabel(hostname, cwd);
   });
 
@@ -2742,11 +2749,27 @@ import type { Execution } from '$lib/types';
     event.preventDefault();
     dragOverCount = 0;
     // A terminal block under the pointer took it: its program gets the path (pty-setup.ts).
-    if (isClaimedDrop(event)) return;
+    const pane = paneUnder(event);
+    if (isClaimedDrop(event)) {
+      // The keyboard goes with the file, as it does for one let go beside the block.
+      if (splitActive && pane && pane !== foregroundId && (event.target as Element).closest('.inline-pty')) focusGlance(pane);
+      return;
+    }
 
     if (!event.dataTransfer) return;
 
-    const proc = processOfDrag(paneUnder(event));
+    const proc = processOfDrag(pane);
+    const nothingTakesIt = () =>
+      notificationStore.showToast('Nothing here takes files', 'Drop them on a terminal, a chat or a command input.', 'error');
+    const toFront = (id: string) => { if (splitActive && id !== foregroundId) focusGlance(id); };
+    // A chat's small pane shows its last line only, so its own drop is not under the pointer.
+    if (isViewProcess(proc)) {
+      const chat = proc?.type === 'agent' ? overlay?.chatForProcess(proc.id)?.session : undefined;
+      if (!chat) return nothingTakesIt();
+      const { files, folders } = droppedFiles(event.dataTransfer);
+      attachToChat(chat, files, folders);
+      return toFront(proc!.id);
+    }
     const eligibilityError = getDropEligibilityError(proc?.sessionManagerId);
     if (eligibilityError) {
       desktopStore.addSystemInfo('(file drop)', eligibilityError);
@@ -2757,14 +2780,12 @@ import type { Execution } from '$lib/types';
     // prompt — the same as a drop on a terminal and the phone's attach button (host-file-transfer.ts). On a console, a drop
     // that holds a folder is copied whole into the session's directory; a terminal's program takes no folder, and the user is told.
     const dropped = droppedFiles(event.dataTransfer);
-    if (proc && (proc.type === 'pty' || (dropped.files.length && !dropped.folders))) {
+    const shown = proc && programShown(proc);
+    if (proc && (proc.type === 'pty' || shown || (dropped.files.length && !dropped.folders))) {
       // Beside a terminal tile, on its pane: the tile's program gets them, under the id its terminal draws them by.
       const tileOver = proc.state === 'exited' || (!!proc.daemonProcessId && interruptions.reasonFor(proc.daemonProcessId) === 'daemon-restarted');
-      const taker = proc.type === 'pty' ? (tileOver ? null : proc.daemonProcessId) : desktopStore.commandBoxOf(proc.id) ? proc.id : null;
-      if (taker === null) {
-        notificationStore.showToast('Nothing here takes files', 'Drop them on a terminal, a chat or a command input.', 'error');
-        return;
-      }
+      const taker = proc.type === 'pty' ? (tileOver ? null : proc.daemonProcessId) : shown ?? (desktopStore.commandBoxOf(proc.id) ? proc.id : null);
+      if (taker === null) return nothingTakesIt();
       terminalFiles.attach(taker, managerOf(proc.id), dropped.files, dropped.folders);
       if (splitActive && proc.id !== foregroundId) focusGlance(proc.id);
       else if (proc.type !== 'pty') commandInputRef?.focus();
