@@ -37,7 +37,7 @@ export function extractApplied(value: Record<string, unknown>): Applied | Refuse
       ? value.stack.filter((b) => typeof b?.name === 'string' && typeof b.after === 'string').map((b) => ({ name: b.name, after: b.after })) : [],
     notMoved: Array.isArray(value.notMoved) ? value.notMoved.filter((n) => typeof n === 'string') : [],
     leftOut: text('leftOut') || null,
-    notChecked: data.notChecked === true,
+    notChecked: value.notChecked === true,
     notWritten: Array.isArray(value.notWritten) ? value.notWritten.filter((f) => typeof f === 'string') : [],
     message: text('message') || null, answersNotSaved: value.answersNotSaved === true,
     commitsBefore: number('commitsBefore'), commitsAfter: number('commitsAfter'),
