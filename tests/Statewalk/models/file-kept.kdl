@@ -1,6 +1,6 @@
 // How long an attached file stays on the agent's host (PasteRpcHandler.PruneFiles; docs/design/file-transfer.md, section 3). Nothing records
-// which program a file was given to. The session server looks through the folder when another file is attached, and knows
-// when each program that runs began. A file nobody read for a month still stays while a program runs that is older than it.
+// which program a file was given to. The session server looks through the folder once a day and when another file is attached, and
+// knows when each program that runs began. A file gets old while its agent runs only when no look is made, as on a computer that sleeps. A file nobody read for a month still stays while a program runs that is older than it.
 //
 // Safety: a file is never cleared away while the agent it was given to runs (`a-held-file-stays`), and a program that began later
 // does not keep it for ever (`an-old-file-goes`). Each protection has a variant without it.
@@ -42,15 +42,26 @@ machine "Use" {
     state "Over" terminal=#true observe="there is no file"
     instance "use"
 
-    action "month" environment=#true description="31 days pass, and nobody reads the file" {
+    action "month" environment=#true description="the computer sleeps for 31 days" {
         move from="Recent" to="Old"
         roles "daemon"
+    }
+    action "monthHeld" environment=#true description="31 days pass with a look each day, and nobody reads the file: its agent runs, so it stays and is marked as used" {
+        move from="Recent" to="Recent"
+        roles "daemon"
+        requires "agent is Runs" bound=#true
+    }
+    action "monthFree" environment=#true description="the same when its agent has ended: it goes" {
+        move from="Recent" to="Over"
+        roles "daemon"
+        requires "agent is Ended" bound=#true
+        effect instance="file" from="There" to="Cleared"
     }
     action "read" environment=#true description="somebody reads the file" {
         move from="Old" to="Recent"
         roles "daemon"
     }
-    action "lookRecent" environment=#true description="another file is attached, and the folder is looked through" {
+    action "lookRecent" environment=#true description="the folder is looked through, because another file is attached" {
         move from="Recent" to="Recent"
         roles "daemon"
     }

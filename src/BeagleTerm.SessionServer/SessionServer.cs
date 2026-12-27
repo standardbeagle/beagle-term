@@ -1126,15 +1126,16 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>
     /// When the oldest program that runs here began, null when none does: attached files stay as long as one may have been given them.
-    /// <see cref="DateTime.MinValue"/> while a terminal that is not here may still run.
+    /// <see cref="DateTime.MinValue"/> while a terminal that is not here may still run, and for one whose start is not known.
+    /// What the daemon itself keeps running (add-ons, services) is no agent, and would hold every file for as long as the host is up.
     /// </summary>
     internal DateTime? OldestProgram()
     {
         // Asked before the list is read: a terminal taken over in between is then in it.
-        if (!_follow.Settled()) return DateTime.MinValue;
-        return _processHandler.LiveProcesses().Select(p => (DateTime?)p.Model.StartedAt)
+        if (HandedOver || !_follow.Settled()) return DateTime.MinValue;
+        return _processHandler.LiveProcesses().Where(p => !_processHandler.IsSupervised(p.Id)).Select(p => (DateTime?)p.Model.StartedAt)
             .Concat(_acpHandler.AgentStarts().Select(at => (DateTime?)at))
-            .Concat(_sessionHandler.HandoverCandidates().Select(s => (DateTime?)s.Created))
+            .Concat(_sessionHandler.HandoverCandidates().Select(s => (DateTime?)(s.StartUnknown ? DateTime.MinValue : s.Created)))
             .Min();
     }
 
@@ -1769,13 +1770,18 @@ public sealed partial class SessionServer : IAsyncDisposable
         StartActivityPublisher();
         StartBacklogLoops();
         _follow.Schedule();
-        _abandonedSweepTimer ??= new Timer(CallbackGuard.ForTimer("abandoned session sweep", m => ServerLog.Log(m), () =>
-        {
-            SweepAbandonedSessionManagers();
-            SweepExitedProcesses();
-            _follow.Schedule();
-            _ = _projectHandler.Registry.ReviewIfDue();
-        }), null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+        _abandonedSweepTimer ??= new Timer(CallbackGuard.ForTimer("abandoned session sweep", m => ServerLog.Log(m), Sweep), null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+    }
+
+    /// <summary>What the sweep timer does.</summary>
+    internal void Sweep()
+    {
+        SweepAbandonedSessionManagers();
+        SweepExitedProcesses();
+        _follow.Schedule();
+        _ = _projectHandler.Registry.ReviewIfDue();
+        // Not while a terminal may still come from another daemon: every file would be held and marked, after each upgrade again.
+        if (!HandedOver && _follow.Settled()) _capabilities.Paste.SweepFiles();
     }
 
     /// <summary>

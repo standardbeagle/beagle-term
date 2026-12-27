@@ -1,5 +1,6 @@
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Sessions;
 using BeagleTerm.Tests.Helpers;
 using Daemon = BeagleTerm.SessionServer.SessionServer;
 using Xunit;
@@ -39,12 +40,61 @@ public sealed class OldestProgramTests
         Assert.Equal(old, server.OldestProgram());
     }
 
+    /// <summary>The server's own look: nobody attaches anything, and the agent has not read its file for 45 days.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheSweepKeepsAndMarksWhatARunningTerminalMayHave_AndClearsTheRest(bool runs)
+    {
+        await using var server = Daemon.CreateIsolatedForTests();
+        await server.ConversationsSettledForTestsAsync().WaitAsync(TestTimeouts.Hang);
+        var came = DateTime.UtcNow.AddDays(-45);
+        var dir = Directory.CreateDirectory(Path.Combine(server.IsolatedStateRootForTests!, "pasted-files", $"{came:yyyyMMdd-HHmmss}-abcdef01")).FullName;
+        var file = Path.Combine(dir, "report.pdf");
+        await File.WriteAllBytesAsync(file, [1]);
+        File.SetLastWriteTimeUtc(file, came);
+        File.SetLastAccessTimeUtc(file, came);
+        Directory.SetLastWriteTimeUtc(dir, came);
+        using var terminal = Terminal(came.AddDays(-1));
+        if (runs) server.ProcessHandlerForTests.SeedProcessForTest(terminal);
+
+        server.Sweep();
+
+        Assert.Equal(runs, File.Exists(file));
+        if (runs) Assert.InRange(File.GetLastAccessTimeUtc(file), DateTime.UtcNow.AddHours(-1), DateTime.UtcNow.AddMinutes(1));
+    }
+
+    [Theory]
+    [InlineData("addon:x", false)]
+    [InlineData("service:x", false)]
+    [InlineData("service-outside:x", true)]
+    [InlineData("mine", true)]
+    public async Task WhatTheDaemonKeepsRunningItself_IsNoAgent(string tag, bool counts)
+    {
+        await using var server = Daemon.CreateIsolatedForTests();
+        await server.ConversationsSettledForTestsAsync().WaitAsync(TestTimeouts.Hang);
+        var old = DateTime.UtcNow.AddDays(-40);
+        using var terminal = Terminal(old);
+        server.ProcessHandlerForTests.SeedProcessForTest(terminal);
+        server.ProcessHandlerForTests.SetInitialTags(terminal, [tag]);
+        Assert.Equal(counts ? old : (DateTime?)null, server.OldestProgram());
+    }
+
     [Fact]
     public async Task AServerThatDoesNotHaveItsTerminalsYet_DoesNotSayThatNoneRuns()
     {
         await using var donor = Daemon.CreateIsolatedForTests();
         await using var successor = Daemon.CreateSuccessorForTests(donor);
         Assert.Equal(DateTime.MinValue, successor.OldestProgram());
+
+        // Nor does its sweep look yet: it would mark every file as used, after each upgrade again.
+        var dir = Directory.CreateDirectory(Path.Combine(successor.IsolatedStateRootForTests!, "pasted-files", "20260101-000000-abcdef01")).FullName;
+        var file = Path.Combine(dir, "report.pdf");
+        await File.WriteAllBytesAsync(file, [1]);
+        var came = DateTime.UtcNow.AddDays(-45);
+        File.SetLastAccessTimeUtc(file, came);
+        successor.Sweep();
+        Assert.InRange(File.GetLastAccessTimeUtc(file), came.AddMinutes(-1), came.AddMinutes(1));
     }
 
     /// <summary>A terminal of the older kind (<c>session.create</c>) is as old after an upgrade as it was before.</summary>

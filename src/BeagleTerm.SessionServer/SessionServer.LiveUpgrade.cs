@@ -696,7 +696,7 @@ public sealed partial class SessionServer
                     Id = s.Id, Name = s.Name, Command = s.Command, Cwd = s.Cwd, Pid = s.Pid,
                     MasterFd = master, Pidfd = pidfd, Cols = cols, Rows = rows,
                     Screen = s.SnapshotForHandover(), ExitCode = s.ExitCodeToHand(nobodyToAsk: host is null && pidfd < 0), Host = host, WindowHeld = s.IsWindowHeld,
-                    Created = s.Created,
+                    Created = s.StartUnknown ? null : s.Created,
                 });
             }
             var handedPipes = new List<HandedProcess>();
@@ -1253,6 +1253,7 @@ public sealed partial class SessionServer
                 package.SessionConnection(index), Math.Max(1, handed.Cols), Math.Max(1, handed.Rows))
             {
                 Created = handed.Created ?? DateTime.UtcNow,
+                StartUnknown = handed.Created is null,
             };
             session.SeedScreen(handed.Screen);
             if (handed.WindowHeld) session.KeepForWindow();

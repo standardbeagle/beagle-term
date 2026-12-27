@@ -13,6 +13,7 @@ namespace BeagleTerm.Statewalk;
 ///   (start)                          the agent began an hour ago, and one file is attached
 ///   end, start                       what the daemon is told of the programs that run
 ///   month                            31 days on
+///   monthHeld, monthFree             31 times: a day on, and the look the session server's timer makes
 ///   read                             the file's access time is set to now, as a disk does that keeps it
 ///   lookRecent, lookHeld, lookFree   another file is attached and given up
 /// Observed: the file on the disk, and the time of its last use.
@@ -69,6 +70,15 @@ sealed class FileKeptDriver : IScenarioDriver
                 return Reply.Done();
             case "month":
                 _time.Advance(TimeSpan.FromDays(31));
+                return Reply.Done();
+            case "monthHeld":
+            case "monthFree":
+                for (var day = 0; day < 31; day++)
+                {
+                    _time.Advance(PasteRpcHandler.SweepEvery);
+                    _daemon.SweepFiles();
+                }
+                _lookedFree = r.Action == "monthFree";
                 return Reply.Done();
             case "read":
                 File.SetLastAccessTimeUtc(_path, Now);

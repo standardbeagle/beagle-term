@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using BeagleTerm.Capabilities;
@@ -67,6 +68,12 @@ internal sealed partial class PasteRpcHandler
     internal static readonly TimeSpan PruneEvery = TimeSpan.FromMinutes(5);
     private DateTimeOffset _pruned = DateTimeOffset.MinValue;
 
+    /// <summary>
+    /// How often it is looked through when nobody attaches anything. What a running program holds is marked then, so that its
+    /// files are still there when it ends after a quiet month and is started again.
+    /// </summary>
+    internal static readonly TimeSpan SweepEvery = TimeSpan.FromDays(1);
+
     /// <summary>How long a finished upload can be asked for again, and how many are remembered.</summary>
     internal static readonly TimeSpan SavedKept = TimeSpan.FromDays(1);
     internal const int MaxSaved = 256;
@@ -74,6 +81,9 @@ internal sealed partial class PasteRpcHandler
     /// <summary>The longest file name kept (in UTF-16 chars, extension included), and in UTF-8 bytes: most disks take 255.</summary>
     internal const int MaxNameChars = 96;
     internal const int MaxNameBytes = 200;
+
+    /// <summary>The time an upload's folder begins with.</summary>
+    private const string StampFormat = "yyyyMMdd-HHmmss";
 
     private const string PartName = ".upload.part";
 
@@ -139,7 +149,7 @@ internal sealed partial class PasteRpcHandler
         try
         {
             // Before the room is looked at: what is old may be what fills the disk.
-            PruneNowAndThen();
+            PruneNowAndThen(PruneEvery);
             // What the uploads that are going still need is not free: otherwise the one that is nearly done finds the disk full.
             var promised = Promised();
             if (!_room(_filesDirectory).HasRoomFor(size > long.MaxValue - promised ? long.MaxValue : size + promised, out var free))
@@ -382,7 +392,7 @@ internal sealed partial class PasteRpcHandler
     /// <summary>Free bytes on the disk uploads go to first, once what is too old is gone; -1 when the system does not say.</summary>
     internal long MakeRoom()
     {
-        PruneNowAndThen();
+        PruneNowAndThen(PruneEvery);
         return _room(_filesDirectory).Free;
     }
 
@@ -393,7 +403,7 @@ internal sealed partial class PasteRpcHandler
         if (!MakePlace()) return null;
         var now = _time.GetLocalNow();
         var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-        var dir = Path.Combine(_filesDirectory, $"{now:yyyyMMdd-HHmmss}-{KeyOf(id)[..8]}");
+        var dir = Path.Combine(_filesDirectory, $"{now.ToString(StampFormat, CultureInfo.InvariantCulture)}-{KeyOf(id)[..8]}");
         Directory.CreateDirectory(dir);
         var part = Path.Combine(dir, PartName);
         using (new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
@@ -466,13 +476,16 @@ internal sealed partial class PasteRpcHandler
         }
     }
 
-    /// <summary><see cref="PruneFiles"/>, which reads every folder there is, at most once in <see cref="PruneEvery"/>.</summary>
-    private void PruneNowAndThen()
+    /// <summary>The session server's timer: <see cref="PruneFiles"/>, at most once in <see cref="SweepEvery"/>.</summary>
+    internal void SweepFiles() => PruneNowAndThen(SweepEvery);
+
+    /// <summary><see cref="PruneFiles"/>, which reads every folder there is, unless it was done less than <paramref name="every"/> ago.</summary>
+    private void PruneNowAndThen(TimeSpan every)
     {
         lock (_uploadsLock)
         {
             var now = _time.GetUtcNow();
-            if (now - _pruned < PruneEvery) return;
+            if (now - _pruned < every) return;
             _pruned = now;
         }
         PruneFiles();
@@ -519,8 +532,7 @@ internal sealed partial class PasteRpcHandler
             try
             {
                 var unfinished = File.Exists(Path.Combine(dir, PartName)) || File.Exists(Path.Combine(dir, ToPlaceName));
-                // The folder is written when its file takes its name, and when an answer takes the file: from then on somebody has it.
-                var held = !unfinished && oldest is { } began && began <= Directory.GetLastWriteTimeUtc(dir) + HeldMark;
+                var held = !unfinished && oldest is { } began && began <= CameAt(dir) + HeldMark;
                 var used = LastUsed(dir);
                 if (held)
                 {
@@ -530,6 +542,21 @@ internal sealed partial class PasteRpcHandler
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
+    }
+
+    /// <summary>
+    /// Since when somebody can have the file (UTC): the folder is written when its file takes its name, and when an answer takes
+    /// the file. An agent that unpacks an archive there can set that time back (<c>tar</c>, <c>cp -a</c>), so never before the
+    /// time in the folder's name. That one is this host's own time, less than <see cref="HeldMark"/> from UTC.
+    /// </summary>
+    private static DateTime CameAt(string dir)
+    {
+        var written = Directory.GetLastWriteTimeUtc(dir);
+        var name = Path.GetFileName(dir);
+        return name.Length > StampFormat.Length
+            && DateTime.TryParseExact(name[..StampFormat.Length], StampFormat, CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var named)
+            && named > written ? named : written;
     }
 
     /// <summary>
@@ -554,7 +581,7 @@ internal sealed partial class PasteRpcHandler
     /// </summary>
     private static void MarkUsed(string dir, DateTime now)
     {
-        if (new DirectoryInfo(dir).EnumerateFiles().FirstOrDefault(f => f.LinkTarget is null) is { } file) file.LastAccessTimeUtc = now;
+        if (new DirectoryInfo(dir).EnumerateFiles("*", s_ownTree).FirstOrDefault() is { } file) file.LastAccessTimeUtc = now;
     }
 
     private static readonly EnumerationOptions s_ownTree = new() { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
