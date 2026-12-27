@@ -14,6 +14,8 @@ import { textarea, addDesktop } from '../fixtures';
 const instance = process.env.BEAGLE_E2E_INSTANCE ?? 'e2e';
 const dir = path.resolve(__dirname, '..', '.fake-claude', instance);
 const fixtures = path.resolve(__dirname, '..', 'fixtures', 'fake-claude-accounts');
+/** With forward slashes: the command line takes a backslash as an escape. */
+const fakeClaude = path.join(fixtures, process.platform === 'win32' ? 'claude.cmd' : 'claude').replace(/\\/g, '/');
 const SHOTS = process.env.BEAGLE_E2E_SHOTS;
 const OLD = 'work@example.com', NEXT = 'ai@example.com', THIRD = 'side@example.com';
 const HOUR = 3_600_000;
@@ -56,7 +58,7 @@ test.describe('Claude accounts', () => {
   test('set up once, then one press and one Authorize move a stopped session to the next account', async ({ localPage: page }) => {
     test.setTimeout(180_000);
     await addDesktop(page);
-    await textarea(page).fill(`/x ${path.join(fixtures, process.platform === 'win32' ? 'claude.cmd' : 'claude')}`);
+    await textarea(page).fill(`/x ${fakeClaude}`);
     await textarea(page).press('Enter');
     const screen = page.locator('.desktop-content:not(.hidden) .xterm-rows').last();
     await expect(screen).toContainText("You've hit your weekly limit", { timeout: 60_000 });
@@ -99,7 +101,7 @@ test.describe('Claude accounts', () => {
   test('a profile signed in as somebody else is named, and nothing is resumed', async ({ localPage: page }) => {
     test.setTimeout(180_000);
     await addDesktop(page);
-    await textarea(page).fill(`/x ${path.join(fixtures, process.platform === 'win32' ? 'claude.cmd' : 'claude')}`);
+    await textarea(page).fill(`/x ${fakeClaude}`);
     await textarea(page).press('Enter');
     const screen = page.locator('.desktop-content:not(.hidden) .xterm-rows').last();
     await expect(screen).toContainText("You've hit your weekly limit", { timeout: 60_000 });
