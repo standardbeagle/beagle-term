@@ -299,7 +299,7 @@ func postedSurfaceMCPTools() []mcpTool {
 			Name: "surface_wait_event",
 			Description: "Wait for the user to act on one of your surfaces: a button press, a form submission, an " +
 				"action raised from a frame, or a dismissal (type \"dismissed\"). Returns the events with actionId and " +
-				"values (form fields by name). Use it instead of polling; wait_seconds up to 600.",
+				"values (form fields by name; values.attachedFiles: [{path, name, size, type?}] is what the user attached). Use it instead of polling; wait_seconds up to 600.",
 			InputSchema: schema(map[string]map[string]any{
 				"surface_id":   str("Only events from this surface (others stay queued)."),
 				"wait_seconds": num("Wait this long for an event (0-600)."),
@@ -331,7 +331,7 @@ func postedSurfaceMCPTools() []mcpTool {
 			Name: "surface_ask",
 			Description: "Ask the user to review something and answer, in one call: posts a surface (markdown by default) " +
 				"with actions — Approve / Request changes when you name none — and waits for the answer. Returns " +
-				"{answer: actionId | \"own-words\" | \"dismissed\" | \"timeout\", values}. It ends with a field for the user's own words: " +
+				"{answer: actionId | \"own-words\" | \"dismissed\" | \"timeout\", values, files?: [{path, name, size, type?}] (what the user attached: read them at path)}. It ends with a field for the user's own words: " +
 				"read values.comment with every answer; answer \"own-words\" means they wrote and pressed none of your actions. `earlier` lists answers to a previous question under this " +
 				"id that nobody had read. For a plan or document to approve (a page: html_file), or a form " +
 				"to fill (kind form; the values come back by field name). One decision between options is notice_post with " +
