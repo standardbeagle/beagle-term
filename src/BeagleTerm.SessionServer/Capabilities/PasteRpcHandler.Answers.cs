@@ -39,8 +39,8 @@ internal sealed partial class PasteRpcHandler : IAnswerFileSource
     [GeneratedRegex(@"^[a-z0-9][a-z0-9.+-]{0,60}/[a-z0-9][a-z0-9.+-]{0,90}\z")]
     private static partial Regex MediaType();
 
-    /// <summary>The type the sender gave, when it is one: it is only ever shown.</summary>
-    internal static string? CleanType(string? type) => type?.Trim().ToLowerInvariant() is { } t && MediaType().IsMatch(t) ? t : null;
+    /// <summary>The type the sender gave, without its parameters, when it is one: shown, and compared with the kinds a question asks for.</summary>
+    internal static string? CleanType(string? type) => type?.Split(';')[0].Trim().ToLowerInvariant() is { } t && MediaType().IsMatch(t) ? t : null;
 
     private static string KeyOf(string uploadId) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(uploadId))).ToLowerInvariant();
 

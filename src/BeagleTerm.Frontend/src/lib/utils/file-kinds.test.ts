@@ -10,6 +10,7 @@ describe('the kinds of file a question asks for', () => {
     [['.pdf'], 'a.pdf.exe', '', false],
     [['image/*'], 'a.png', 'image/png', true],
     [['image/*'], 'a.txt', 'text/plain', false],
+    [['image/*'], 'a.txt', 'text/plain; charset=utf-8', false],
     [['image/*'], 'a.heic', '', true],
     [['text/csv'], 'a.csv', 'text/csv; charset=utf-8', true],
     [['text/csv'], 'a.txt', 'text/plain', false],

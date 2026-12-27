@@ -38,11 +38,12 @@ internal static partial class FileKinds
 
     /// <summary>
     /// Whether a file is of one of the kinds, by the name it is stored under: that has no leading dot (<c>PasteRpcHandler.SafeName</c>), so
-    /// <c>env</c> is the <c>.env</c> that was asked for. One whose type nobody told is not refused for its type.
+    /// <c>env</c> is the <c>.env</c> that was asked for, and by its type as <c>PasteRpcHandler.CleanType</c> gives it. One whose type nobody
+    /// told is not refused for its type.
     /// </summary>
     internal static bool Fit(IReadOnlyList<string> kinds, string name, string? type) => kinds.Count == 0 || kinds.Any(kind =>
         kind[0] == '.' ? name.EndsWith(kind, StringComparison.OrdinalIgnoreCase) || name.AsSpan().Equals(kind.AsSpan(1), StringComparison.OrdinalIgnoreCase)
         : string.IsNullOrEmpty(type) || (kind.EndsWith("/*", StringComparison.Ordinal)
             ? type.StartsWith(kind[..^1], StringComparison.OrdinalIgnoreCase)
-            : type.Split(';')[0].Trim().Equals(kind, StringComparison.OrdinalIgnoreCase)));
+            : type.Equals(kind, StringComparison.OrdinalIgnoreCase)));
 }

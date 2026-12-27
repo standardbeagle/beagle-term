@@ -561,7 +561,7 @@ internal sealed partial class PasteRpcHandler
         if (safe.Length > MaxNameChars || Encoding.UTF8.GetByteCount(safe) > MaxNameBytes)
         {
             var ext = Path.GetExtension(safe);
-            if (ext.Length is 0 or > 16) ext = "";
+            if (ext.Length is 0 or > 17) ext = "";
             var stem = safe[..^ext.Length];
             var kept = new StringBuilder();
             var bytes = Encoding.UTF8.GetByteCount(ext);

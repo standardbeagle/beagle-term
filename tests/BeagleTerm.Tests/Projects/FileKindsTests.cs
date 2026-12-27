@@ -5,7 +5,7 @@ using Xunit;
 
 namespace BeagleTerm.Tests.Projects;
 
-/// <summary>The kinds of file a question asks for. The cases of <see cref="Fits"/> are those of <c>file-kinds.test.ts</c>, with the name as it is stored.</summary>
+/// <summary>The kinds of file a question asks for. The cases of <see cref="Fits"/> are those of <c>file-kinds.test.ts</c>, with the name and the type as they are stored.</summary>
 public sealed class FileKindsTests
 {
     [Theory]
@@ -15,6 +15,7 @@ public sealed class FileKindsTests
     [InlineData("[\".pdf\"]", "a.pdf.exe", null, false)]
     [InlineData("[\"image/*\"]", "a.png", "image/png", true)]
     [InlineData("[\"image/*\"]", "a.txt", "text/plain", false)]
+    [InlineData("[\"image/*\"]", "a.txt", "text/plain; charset=utf-8", false)]
     [InlineData("[\"image/*\"]", "a.heic", null, true)]
     [InlineData("[\"text/csv\"]", "a.csv", "text/csv; charset=utf-8", true)]
     [InlineData("[\"text/csv\"]", "a.txt", "text/plain", false)]
@@ -22,7 +23,7 @@ public sealed class FileKindsTests
     [InlineData("[\".env\"]", ".env", null, true)]
     [InlineData("[\".env\"]", "prod.env", null, true)]
     public void Fits(string kinds, string name, string? type, bool fits) =>
-        Assert.Equal(fits, FileKinds.Fit(JsonSerializer.Deserialize<string[]>(kinds)!, PasteRpcHandler.SafeName(name), type));
+        Assert.Equal(fits, FileKinds.Fit(JsonSerializer.Deserialize<string[]>(kinds)!, PasteRpcHandler.SafeName(name), PasteRpcHandler.CleanType(type)));
 
     [Theory]
     [InlineData("{}", null)]
