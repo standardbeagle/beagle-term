@@ -10,6 +10,7 @@ describe('where typed letters are drawn', () => {
     const view = (...pieces: Parameters<typeof lettersToDraw>[0]['pieces']) => ({ visible: true, pieces });
     expect(lettersToDraw(view({ text: 'fix it' }, { hidden: 3 }))).toBe('fix it');
     expect(lettersToDraw(view({ hidden: 1 }, { text: 'abc' }))).toBeNull();
+    expect(lettersToDraw(view({ text: 'the first letters of a long paste' }, { more: 9_000 }))).toBeNull();
     expect(lettersToDraw(view({ text: '\x7f\x7f' }))).toBeNull(); // takes back what the program shows
     expect(lettersToDraw(view({ text: '日本' }))).toBeNull(); // two cells each
     expect(lettersToDraw({ visible: false, pieces: [{ text: 'a' }] })).toBeNull();

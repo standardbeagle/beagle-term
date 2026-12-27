@@ -268,14 +268,7 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
       drop();
       // Ctrl+C throws away what the yes would have been about. One already given goes with it.
       if (bytes === '\u0003' && untold !== null) holder = null;
-      const before = queue.view();
-      queue.type(bytes);
-      const after = queue.view();
-      if (after.refused > before.refused && after.waiting === before.waiting) {
-        changed();
-        return Promise.resolve({ kind: 'refused', code: 'full', message: 'Too much is waiting for this terminal already. This was not sent.' });
-      }
-      return outcomeOf(() => {});
+      return outcomeOf(() => queue.type(bytes));
     },
     force(by) {
       if (queue.view().why !== 'refused')

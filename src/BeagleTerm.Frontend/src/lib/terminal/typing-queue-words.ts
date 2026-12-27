@@ -33,7 +33,6 @@ function asked(why: AskWhy, ago: string, program: string): string {
     case 'long': return typed;
     case 'away': return `${typed} The link was away meanwhile, and which program is in front now cannot be told.`;
     case 'unknown': return `${typed} The link broke before the terminal confirmed it.`;
-    case 'full': return 'There is no room for more here. Send it, change it or throw it away.';
     case 'refused': return `${typed} The terminal did not take it.`;
   }
 }
@@ -42,18 +41,14 @@ function asked(why: AskWhy, ago: string, program: string): string {
 export function typingWords(view: TypingQueueView, program: string, now: number): TypingWords {
   const ago = view.since === null ? '' : ageOf(now - view.since);
   const age = ago ? `, ${ago}` : '';
-  const extra = [
-    view.refused ? `${keys(view.refused)} did not fit and were not kept.` : '',
-    view.mayBeTyped ? 'Some of it may have been typed already.' : ''
-  ].filter(Boolean).join(' ');
+  const extra = view.mayBeTyped ? 'Some of it may have been typed already.' : '';
   const detail = (s: string) => (extra ? `${s} ${extra}` : s);
   const all = view.taken + view.sent + view.waiting;
 
   if (view.why) {
-    const count = view.waiting || view.refused;
     return {
       mark: '⚠', tone: 'ask', age: '',
-      said: view.why === 'editing' ? `${keys(view.waiting)} not sent: you are changing them` : `${keys(count)} not sent: your choice`,
+      said: view.why === 'editing' ? `${keys(view.waiting)} not sent: you are changing them` : `${keys(view.waiting)} not sent: your choice`,
       title: view.why === 'editing' ? 'Change what you typed' : 'Send what you typed?',
       detail: detail(asked(view.why, ago, program)),
       send: view.why === 'ended' ? null : view.why === 'elsewhere' ? 'Send anyway' : `Send to ${program}`

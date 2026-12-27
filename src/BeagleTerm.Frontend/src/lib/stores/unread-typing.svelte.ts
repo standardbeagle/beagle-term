@@ -18,7 +18,7 @@ import { appendToInput } from '$lib/utils/append-to-input';
 import { processStore } from '$lib/stores/process.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { centerFocus } from '$lib/stores/center-focus.svelte';
-import type { LeftOver } from '$lib/terminal/typing-queue';
+import { MAX_EDITED, type LeftOver } from '$lib/terminal/typing-queue';
 
 /** Terminals typed into, and lines shown; the oldest go first past this many. */
 export const MAX_UNREAD_ENTRIES = 64;
@@ -133,7 +133,7 @@ export function createUnreadTyping(deps: UnreadTypingDeps) {
     // The Enter of the last line would leave an empty line at the prompt; it is never pressed for the user.
     const text = typedText.replace(/\n+$/, '');
     const owner = entry.ownerProcessId;
-    const toBox = text !== '' && owner !== null && entry.boxWasEmpty === true && deps.boxOf(owner) === '';
+    const toBox = text !== '' && text.length <= MAX_EDITED && owner !== null && entry.boxWasEmpty === true && deps.boxOf(owner) === '';
     if (toBox) deps.setBox(owner, text);
     if (withheld || (text && !toBox)) {
       bounded(lines, entry.executionId, { program: entry.program, text: toBox ? '' : text, withheld, ownerProcessId: owner });
@@ -151,9 +151,9 @@ export function createUnreadTyping(deps: UnreadTypingDeps) {
     bounded(lines, block.executionId, { program: block.program, text: '', withheld: true, ownerProcessId: block.ownerProcessId });
   }
 
-  /** Whether the line's pane has a command box to put the text in. */
+  /** Whether the line's pane has a command box to put the text in. One that is too long for a text box can be copied. */
   function canPut(line: UnreadLine): boolean {
-    return line.ownerProcessId !== null && deps.boxOf(line.ownerProcessId) !== null;
+    return line.text.length <= MAX_EDITED && line.ownerProcessId !== null && deps.boxOf(line.ownerProcessId) !== null;
   }
 
   /** "Put in command box": after what it holds. Nothing is run, however many lines there are. */

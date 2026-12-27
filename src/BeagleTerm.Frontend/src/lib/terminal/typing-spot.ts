@@ -9,10 +9,10 @@ export interface SpotLine { row: number; col: number; text: string }
 /** One cell each, in every font: Latin, Greek, Cyrillic, punctuation, and the signs for Enter and control keys. */
 const ONE_CELL = /^[\n\x20-\x7e\u00a0-\u02ff\u0370-\u052f\u2010-\u2027\u2030-\u203a\u20ac\u23ce\u2400-\u241b]*$/;
 
-/** The letters that may be drawn: those up to the first key that may not be shown. */
+/** The letters that may be drawn: those up to the first key that may not be shown. None of a text that is too long to show. */
 export function lettersToDraw(view: Pick<TypingQueueView, 'visible' | 'pieces'>): string | null {
   const first = view.visible ? view.pieces[0] : undefined;
-  if (!first || !('text' in first)) return null;
+  if (!first || !('text' in first) || view.pieces.some((p) => 'more' in p)) return null;
   const { text, erased } = lettersOf(first.text);
   // A Backspace into what the program shows: its own letters would have to go, and only it can do that.
   return text && !erased && ONE_CELL.test(text) ? text : null;

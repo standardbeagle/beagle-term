@@ -35,6 +35,8 @@ composer without a second format. Known limit: an agent that asks before it read
   minutes; then it says so, and Retry goes on from the same place. A host whose session server was replaced has forgotten the upload: it starts again.
 - **Once, not twice.** A slice counts only at the exact offset, and the end can be asked again: it answers with the same file.
 - **A picture beside text.** The text is pasted. The picture is offered: "The clipboard also holds a picture: Attach".
+- **Pasted text is kept whole, at any length.** It goes to the terminal as one input. While the link is away, or the program is late, it waits
+  in the window and nothing of it is refused. The note shows its first 4,096 characters and counts the rest (`typing-queue.ts`).
 - **Files stay with their chat.** They are kept in its session, so another desktop or pane shows the same list, and a chat that reconnects still has them.
   Closing the chat gives them up.
 - **A terminal gets each path once.** What arrives while the terminal is being moved, or is behind another pane, is typed when it is
