@@ -2733,7 +2733,7 @@ import type { Execution } from '$lib/types';
     const proc = processOfDrag(dragPane);
     const env = environmentStore.getInfo(proc?.sessionId);
     const program = proc && programShown(proc);
-    const manager = proc && (program ? managerOfProgram(program) : managerOf(proc.id))();
+    const manager = proc ? (program ? managerOfProgram(program) : managerOf(proc.id))() : undefined;
     const hostname = getHostname(manager) ?? env?.hostname;
     // Only a console takes a folder.
     const cwd = proc?.type === 'pty' || program ? undefined : sessionManagerStore.getCwd(manager);
