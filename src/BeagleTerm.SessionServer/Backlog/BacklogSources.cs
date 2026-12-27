@@ -50,7 +50,7 @@ internal sealed class BacklogSources : IDisposable
     internal static readonly TimeSpan EndRetryFor = TimeSpan.FromDays(1);
     internal const int MaxSources = 50;
     internal const int MaxDismissed = 500;
-    /// <summary>At most this many of one pull's items are imported; the rest wait for a later pull.</summary>
+    /// <summary>Only this many of one pull's items, the first ones, are imported; the rest wait for a later pull. Those imported before follow their task wherever they are.</summary>
     internal const int MaxImportPerPull = 50;
     internal const int MaxSettingChars = 512;
     internal const int MaxRefChars = BacklogRpcHandler.MaxSourceRefChars;
@@ -333,17 +333,19 @@ internal sealed class BacklogSources : IDisposable
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var imported = 0;
         string? notSaved = null;
-        foreach (var item in pull.Items.Take(MaxImportPerPull))
+        var waitingFor = asked.Values.ToLookup(i => i.Source?.Ref, StringComparer.Ordinal);
+        foreach (var (at, item) in pull.Items.Index())
         {
             if (string.IsNullOrEmpty(item.Ref) || item.Ref.Length > MaxRefChars || item.Ref.Any(char.IsControl)) continue;
             seen.Add(item.Ref);
             if (notSaved is not null) continue;
             var said = SaidOf(item);
-            if (asked.Values.FirstOrDefault(i => i.Source?.Ref == item.Ref) is { } waiting)
+            if (waitingFor[item.Ref].FirstOrDefault() is { } waiting)
             {
                 if (_service.FollowSource(waiting, said) == BacklogService.Outcome.NotSaved) notSaved = _service.NotSavedText;
                 continue;
             }
+            if (at >= MaxImportPerPull) continue;
             var (agent, model, effort) = current.StartFor(item.Tags);
             var added = _service.AddFromSource(new BacklogService.AddRequest(
                 current.Project, current.ProjectName, agent,
@@ -385,7 +387,19 @@ internal sealed class BacklogSources : IDisposable
     {
         var prompt = (item.Prompt ?? "").Replace("\0", "");
         if (string.IsNullOrWhiteSpace(prompt)) prompt = item.Title ?? item.Ref;
-        return prompt.Length <= BacklogRpcHandler.MaxPromptChars ? prompt : prompt[..(BacklogRpcHandler.MaxPromptChars - 1)] + "…";
+        return Cut(prompt, BacklogRpcHandler.MaxPromptChars);
+    }
+
+    /// <summary>
+    /// At most <paramref name="max"/> characters, never half of one: half a character is saved as another one, and after a restart the
+    /// text would look changed in its source.
+    /// </summary>
+    internal static string Cut(string text, int max)
+    {
+        if (text.Length <= max) return text;
+        var end = Math.Max(0, max - 1);
+        if (end > 0 && char.IsHighSurrogate(text[end - 1])) end--;
+        return text[..end] + "…";
     }
 
     private static string? UrlOf(string? url) =>

@@ -1438,6 +1438,20 @@ public sealed class BacklogSourcesTests : IDisposable
         Assert.Single(service.List());
     }
 
+    /// <summary>The limit is on what is imported: a task that was made less urgent is still followed, and no more are taken in.</summary>
+    [Fact]
+    public async Task ATaskBehindTheOnesThatMayBeImported_IsStillFollowed()
+    {
+        var (service, sources, id) = await Imported();
+        for (var n = 0; n < BacklogSources.MaxImportPerPull; n++) _fake.Ready.Insert(0, ($"U-{n}", "urgent", "urgent"));
+        _fake.Ready.Add(("T-2", "one too many", "low"));
+        _fake.Edit("T-1", "second", "low");
+        await sources.PullAsync(CancellationToken.None);
+        Assert.Equal(FakeTask("second", "low"), TaskOf(service.Store.Get(id)!));
+        Assert.Equal(BacklogSources.MaxImportPerPull + 1, service.List().Count);
+        Assert.DoesNotContain(service.List(), i => i.Source?.Ref == "T-2");
+    }
+
     [Fact]
     public async Task ATaskChangedAfterARestart_IsStillFollowed()
     {

@@ -296,6 +296,42 @@ public sealed class WorktrackSourceTests
         Assert.True(pull.Complete);
     }
 
+    /// <summary>What is imported already follows its task, also when it is not among the most urgent any more.</summary>
+    [Fact]
+    public async Task Pull_NamesEveryReadyTask_MostUrgentFirst()
+    {
+        _wt.Add("T0", "Lowered", priority: "low");
+        for (var n = 0; n < WorktrackSource.PullLimit; n++) _wt.Add($"U{n}", "Urgent", priority: "critical");
+
+        var pull = await _source.PullAsync(Config(), CancellationToken.None);
+
+        Assert.Equal(WorktrackSource.PullLimit + 1, pull.Items.Count);
+        Assert.Equal("T0", pull.Items[^1].Ref);
+    }
+
+    /// <summary>The address is part of the prompt, and another prompt drops the item's plan.</summary>
+    [Fact]
+    public async Task Pull_WhileTheWebAddressCannotBeRead_WordsTheTaskAsBefore()
+    {
+        _wt.Add("T1", "Fix login");
+        string? address = "https://track.example/";
+        var source = new WorktrackSource(_wt, () => address, _time);
+        var before = Assert.Single((await source.PullAsync(Config(), CancellationToken.None)).Items);
+        address = null;
+        Assert.Equal(before.Prompt, Assert.Single((await source.PullAsync(Config(), CancellationToken.None)).Items).Prompt);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task Pull_OfATextThatIsTooLong_NeverCutsACharacterInHalf(int shift)
+    {
+        _wt.Add("T1", "Fix login", body: new string('x', shift) + string.Concat(Enumerable.Repeat("\U0001F600", BacklogRpcHandler.MaxPromptChars)));
+        var prompt = Assert.Single((await _source.PullAsync(Config(), CancellationToken.None)).Items).Prompt;
+        Assert.Contains("…", prompt);
+        Assert.Equal(prompt, JsonSerializer.Deserialize<string>(JsonSerializer.Serialize(prompt)));
+    }
+
     [Fact]
     public async Task Pull_OfAWorkspaceTooLargeToReadWhole_SaysSo()
     {

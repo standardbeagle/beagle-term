@@ -85,6 +85,7 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
 
     private readonly IMcpToolCaller _mcp;
     private readonly Func<string?> _defaultWebBase;
+    private string? _webBase;
     private readonly TimeProvider _time;
     private readonly ConcurrentDictionary<string, (LeasePolicy Policy, DateTime At)> _policy = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _notReadyUntil = new(StringComparer.Ordinal);
@@ -185,8 +186,9 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
             after = Str(body, "next");
             if (after is null) break;
         }
-        // worktrack answers in id order, which is age; the most urgent are the ones to import when there is not room for all.
-        var items = ready.OrderByDescending(i => BacklogPriority.Weight(i.Priority)).Take(PullLimit).ToList();
+        // worktrack answers in id order, which is age; the most urgent are the ones to import when there is not room for all. The
+        // others are named too: what is imported already follows its task.
+        var items = ready.OrderByDescending(i => BacklogPriority.Weight(i.Priority)).ToList();
         return new SourcePull(items, Complete: after is null && ready.Count <= PullLimit);
     }
 
@@ -219,17 +221,19 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
 
     internal string? TaskUrl(BacklogSourceConfig source, string id)
     {
-        var baseUrl = source.Setting("web") ?? _defaultWebBase();
+        // The last one known while its file can't be read: the address is part of the prompt, and another prompt drops the plan.
+        var baseUrl = source.Setting("web") ?? (_webBase = _defaultWebBase() ?? _webBase);
         if (baseUrl is null || !Uri.TryCreate(baseUrl, UriKind.Absolute, out var u) || u.Scheme is not ("https" or "http")) return null;
         return $"{baseUrl.TrimEnd('/')}/ui/t/{Uri.EscapeDataString(id)}";
     }
 
+    /// <summary>Waiting items are compared with this text: another wording here drops the plan of every one of them once.</summary>
     private static string PromptOf(BacklogSourceConfig source, string id, string title, string? body, string? url)
     {
         var footer = $"\n\nWorktrack task {id} in workspace {Workspace(source)}{(url is null ? "" : ": " + url)}";
         var room = BacklogRpcHandler.MaxPromptChars - footer.Length - title.Length - 2;
         var text = (body ?? "").Trim();
-        if (text.Length > room) text = text[..Math.Max(0, room - 1)] + "…";
+        text = BacklogSources.Cut(text, room);
         return text.Length > 0 ? $"{title}\n\n{text}{footer}" : $"{title}{footer}";
     }
 
