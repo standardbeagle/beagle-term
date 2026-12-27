@@ -157,8 +157,11 @@ choose folders. Other ways to start an upload:
 
 - Drag files or folders from your file manager onto a directory listing. They go to the directory
   that listing shows, not to wherever the shell has since moved.
-- Drag them onto the terminal. They go to the session's current working directory.
+- Drag a folder onto a console. It goes to the session's current working directory, with the files dropped beside it.
 - Use the **Upload files** and **Upload folder** buttons on a remote directory listing.
+
+Files without a folder, dropped on a terminal, a chat or a console, are attached instead: they go to its host, and their paths are put
+in its input. In a split, the pane you drop on gets them.
 
 The console you started an upload from says how it ended. A listing you uploaded from shows the new files, unless its shell stays busy
 with a command for more than about a minute. It does not run its command again, so other changes in the directory appear only when

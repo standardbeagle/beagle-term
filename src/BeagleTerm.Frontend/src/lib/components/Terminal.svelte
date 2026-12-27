@@ -2696,8 +2696,16 @@ import type { Execution } from '$lib/types';
   let dragOverCount = $state(0);
   let showDropZone = $derived(dragOverCount > 0);
 
+  /** The pane files are dragged over, by its process. */
+  let dragPane = $state<string | null>(null);
+  /** Whose files they are: in a split each pane takes what is let go on it, also one that is not in front. */
+  function paneUnder(event: DragEvent): string | null {
+    return (event.target as Element | null)?.closest?.<HTMLElement>('[data-testid="layout-pane"]')?.dataset.processId ?? null;
+  }
+  const processOfDrag = (pane: string | null) => (pane ? processById.get(pane) : undefined) ?? desktopStore.activeForegroundProcess;
+
   const dropZoneLabel = $derived.by(() => {
-    const proc = desktopStore.activeForegroundProcess;
+    const proc = processOfDrag(dragPane);
     const env = environmentStore.getInfo(proc?.sessionId);
     const hostname = getHostname(proc?.sessionManagerId) ?? env?.hostname;
     const cwd = sessionManagerStore.getCwd(proc?.sessionManagerId);
@@ -2721,6 +2729,7 @@ import type { Execution } from '$lib/types';
     if (!event.dataTransfer?.types.includes('Files')) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'copy';
+    dragPane = paneUnder(event);
   }
 
   function handleDragLeave(event: DragEvent) {
@@ -2737,7 +2746,7 @@ import type { Execution } from '$lib/types';
 
     if (!event.dataTransfer) return;
 
-    const proc = desktopStore.activeForegroundProcess;
+    const proc = processOfDrag(paneUnder(event));
     const eligibilityError = getDropEligibilityError(proc?.sessionManagerId);
     if (eligibilityError) {
       desktopStore.addSystemInfo('(file drop)', eligibilityError);
@@ -2757,9 +2766,13 @@ import type { Execution } from '$lib/types';
         return;
       }
       terminalFiles.attach(taker, managerOf(proc.id), dropped.files);
-      if (proc.type !== 'pty') commandInputRef?.focus();
+      if (splitActive && proc.id !== foregroundId) focusGlance(proc.id);
+      else if (proc.type !== 'pty') commandInputRef?.focus();
       return;
     }
+
+    // In front first: the copy is reported where it was let go.
+    if (splitActive && proc) focusPane(proc.id);
 
     const result = validateDropFiles(event.dataTransfer);
     if (!result.ok) {

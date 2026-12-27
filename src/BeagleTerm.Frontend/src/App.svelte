@@ -139,6 +139,7 @@
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { ptyStore } from '$lib/stores/pty.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
+  import { refuseStrayDrops } from '$lib/utils/stray-drop';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
   import NewDesktopPrompt from '$lib/components/NewDesktopPrompt.svelte';
   import { newDesktop } from '$lib/stores/new-desktop.svelte';
@@ -904,6 +905,8 @@
     // The focus owner's window listeners: what had focus on each desktop, and keys typed while a
     // focus is still on its way (docs/features/focus.md).
     const uninstallFocusOwner = centerFocus.install(window);
+    const allowStrayDrops = refuseStrayDrops(window, () =>
+      notificationStore.showToast('Nothing here takes files', 'Drop them on a terminal, a chat or a command input.', 'error'));
     // Per-host recovery state, before anything that recovers against a host subscribes.
     const stopHostRecovery = hostRecovery.init({ lookupManager: (id) => sessionManagerStore.getSessionManager(id) });
     // The user's names for their hosts: loaded before anything is named, saved on each rename.
@@ -1173,6 +1176,7 @@
       window.removeEventListener('blur', handleWindowBlur);
       document.removeEventListener('focusin', handleFocusIn);
       uninstallFocusOwner();
+      allowStrayDrops();
       terminalAttention.stop();
       hostLinks.stop();
       browserOpen.stop();
