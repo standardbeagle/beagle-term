@@ -65,4 +65,15 @@
   li { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; padding: 2px 0; }
   code { overflow-wrap: anywhere; }
   .why, .status { color: var(--text-muted); }
+  button {
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font: inherit;
+    padding: 1px 8px;
+    cursor: pointer;
+  }
+  button:disabled { opacity: 0.5; cursor: default; }
+  button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 </style>
