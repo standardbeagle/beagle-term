@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows } from '../fixtures';
+import { putAllAway } from '../fixtures/questions';
 import { e2eTmpdir } from '../fixtures/temp';
 
 /**
@@ -62,6 +63,9 @@ test.describe('fleet queue controls (fake tman)', () => {
     for (const f of [commandsLog, queueState]) fs.rmSync(f, { force: true });
     fs.writeFileSync(scenario, JSON.stringify({ queueControls: true }));
   });
+
+  // The notice outlives its tile: left unread, it would open in place of the next spec's "All caught up".
+  test.afterEach(async ({ localPage }) => { await putAllAway(localPage); });
 
   test.afterAll(async () => {
     // The tile the notice was posted from: left in its tab, the next spec's reset cannot clear it.
