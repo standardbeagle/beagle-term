@@ -817,8 +817,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 break;
             case GitBranchCreateRequest p: Required(p.Cwd, "cwd"); Required(p.Name, "name"); break;
             case GitBranchDeleteRequest p: Required(p.Cwd, "cwd"); Required(p.Name, "name"); break;
-            case GitHistoryApplyRequest p: Required(p.Cwd, "cwd"); FullHash(p.Head, "head"); FullHash(p.OntoHash, "ontoHash"); break;
-            case GitHistoryGoBackRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Head, "head"); break;
+            case GitHistoryApplyRequest p: Required(p.Cwd, "cwd"); FullHash(p.Head, "head"); FullHash(p.OntoHash, "ontoHash"); Stack(p.Stack); break;
+            case GitHistoryGoBackRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Head, "head"); Stack(p.Stack); break;
             case GitHistoryPushRequest p:
                 Required(p.Cwd, "cwd"); Required(p.Branch, "branch"); OptionalBranchName(p.Branch, "branch");
                 Required(p.Name, "name"); FullHash(p.Head, "head"); FullHash(p.Tip, "tip");
@@ -1142,7 +1142,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
 
         // The user has said yes: an agent that leaves now does not take that back.
         var applied = await _apply.ApplyAsync(p.Cwd, proposal.Summary.Onto, new HistorySeen(proposal.Head, proposal.OntoHash, 0), Plan,
-            CancellationToken.None, result: result.Name).ConfigureAwait(false);
+            CancellationToken.None, result: result.Name,
+            stack: [.. HistoryApplyQuestion.Along(preview).Select(b => new HistoryStackMove(b.Name, b.From))]).ConfigureAwait(false);
         if (applied.Refusal is null)
         {
             try { _drafts.Settle(p.Cwd, p.Proposal, take: false); }
@@ -1186,7 +1187,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     {
         var draft = HistoryDraft.None;
         var applied = await _apply.ApplyAsync(p.Cwd, p.Onto, new HistorySeen(p.Head, p.OntoHash, p.Version, p.Remembered),
-            branch => draft = _drafts.Get(p.Cwd, branch), ct, p.Remembered is null ? null : _drafts.Remembered).ConfigureAwait(false);
+            branch => draft = _drafts.Get(p.Cwd, branch), ct, p.Remembered is null ? null : _drafts.Remembered, stack: StackOf(p.Stack)).ConfigureAwait(false);
         // The branch has moved; a draft that could not be forgotten names commits it no longer has, and says so.
         if (applied.Refusal is null)
         {
@@ -1210,7 +1211,24 @@ internal sealed class GitRpcHandler : CapabilityHandler
     }
 
     private async Task<object> HistoryGoBack(GitHistoryGoBackRequest p, CancellationToken ct) =>
-        await _apply.GoBackAsync(p.Cwd, p.RestorePoint, p.Head, ct).ConfigureAwait(false);
+        await _apply.GoBackAsync(p.Cwd, p.RestorePoint, p.Head, ct, StackOf(p.Stack)).ConfigureAwait(false);
+
+    private static HistoryStackMove[] StackOf(IReadOnlyList<GitHistoryStackMove>? stack) => [.. (stack ?? []).Select(m => new HistoryStackMove(m.Name, m.From))];
+
+    private const int MaxStack = 200;
+
+    private static void Stack(IReadOnlyList<GitHistoryStackMove>? stack)
+    {
+        if (stack is null) return;
+        if (stack.Count > MaxStack) throw new GitRequestValidationException($"'stack' has more than {MaxStack} branches");
+        foreach (var move in stack)
+        {
+            Required(move?.Name, "stack.name");
+            FullHash(move!.From, "stack.from");
+        }
+        if (stack.Select(m => m.Name).Distinct(StringComparer.Ordinal).Count() != stack.Count)
+            throw new GitRequestValidationException("'stack' names a branch twice");
+    }
 
     private async Task<object> HistoryPush(GitHistoryPushRequest p, CancellationToken ct) =>
         await _push.PushAsync(p.Cwd, p.Branch, p.Head, p.Name, p.Tip, ct).ConfigureAwait(false);

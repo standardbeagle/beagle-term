@@ -20,6 +20,11 @@ public sealed record HistoryRestorePoint
     public bool SameFiles { get; init; }
     /// <summary>For one HEAD's branch can go back to: how many commits would leave the branch. Null: git did not say.</summary>
     public int? Leaving { get; init; }
+    /// <summary>
+    /// The other branches of the same Apply that would go back along, each with the commit it is on now: those still on a
+    /// commit that would leave the branch, and open in no other worktree.
+    /// </summary>
+    public IReadOnlyList<HistoryStackMove> With { get; init; } = [];
     /// <summary>git cannot read the commit: the repository is damaged.</summary>
     public bool Broken { get; init; }
 }
@@ -67,7 +72,11 @@ public sealed class GitRestorePointService(GitHistoryPreviewService preview) : G
                 OnlyHere = await OnlyHere(cwd, hash, ct).ConfigureAwait(false),
             };
             points.Add(!point.Broken && here.Length == 2 && point.Branch == branch
-                ? point with { Leaving = await Count(cwd, ct, here[0], "^" + hash).ConfigureAwait(false) }
+                ? point with
+                {
+                    Leaving = await Count(cwd, ct, here[0], "^" + hash).ConfigureAwait(false),
+                    With = await Along(cwd, name, hash, here[0], all.Select(a => (a.Name, a.Hash)), ct).ConfigureAwait(false),
+                }
                 : point);
         }
         return new HistoryRestorePoints
@@ -108,6 +117,21 @@ public sealed class GitRestorePointService(GitHistoryPreviewService preview) : G
                 .Select(l => (l[0], l[1], l.Length == 4 ? ((string, string)?)(l[2], l[3]) : null))];
         }
         return null;
+    }
+
+    private async Task<IReadOnlyList<HistoryStackMove>> Along(
+        string cwd, string name, string hash, string head, IEnumerable<(string Name, string Hash)> all, CancellationToken ct)
+    {
+        var apply = name[..^BranchOf(name)!.Length];
+        var others = all.Where(a => a.Name != name && a.Name.StartsWith(apply, StringComparison.Ordinal))
+            .ToDictionary(a => a.Name[apply.Length..], a => a.Hash, StringComparer.Ordinal);
+        if (others.Count == 0) return [];
+        var leaving = await RunGitAsync(["rev-list", head, "^" + hash], cwd, ct).ConfigureAwait(false);
+        if (leaving.ExitCode != 0 || leaving.StdoutTruncated) return [];
+        var commits = leaving.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+        return [.. (await preview.OtherBranches(cwd, current: null, ct).ConfigureAwait(false))
+            .Where(b => !b.Elsewhere && commits.Contains(b.Hash) && others.TryGetValue(b.Name, out var back) && back != b.Hash)
+            .Select(b => new HistoryStackMove(b.Name, b.Hash))];
     }
 
     private async Task<(string Tree, string Subject)?> ReadOne(string cwd, string hash, CancellationToken ct)

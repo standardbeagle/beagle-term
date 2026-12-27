@@ -26,6 +26,10 @@ public static class HistoryApplyRefusal
     /// <summary>HEAD is on no branch, so there is none to move.</summary>
     public const string NoBranch = "no-branch";
     public const string OtherWorktree = "other-worktree";
+    /// <summary>A branch that was to move along is not where the user saw it, or cannot move. <see cref="HistoryApplied.Message"/> names them.</summary>
+    public const string StackChanged = "stack-changed";
+    /// <summary>git was killed while it moved the branches: those in <see cref="HistoryApplied.Message"/> moved, the user's own did not.</summary>
+    public const string StackHalfway = "stack-halfway";
     /// <summary>git has no name and address to put on the new commits.</summary>
     public const string NoIdentity = "no-identity";
     public const string SigningFailed = "signing-failed";
@@ -52,6 +56,10 @@ public sealed record HistoryApplied
     public string? Before { get; init; }
     public string? After { get; init; }
     public string? RestorePoint { get; init; }
+    /// <summary>The branches that moved along. Each has a restore point beside <see cref="RestorePoint"/>.</summary>
+    public IReadOnlyList<HistoryStackMoved> Stack { get; init; } = [];
+    /// <summary>Branches that were to move along and did not, although this one moved.</summary>
+    public IReadOnlyList<string> NotMoved { get; init; } = [];
     /// <summary>What git said.</summary>
     public string? Message { get; init; }
     /// <summary>The last of the commits somebody made in the instant before git moved the branch. They are on no branch now.</summary>
@@ -75,7 +83,15 @@ public sealed record HistoryApplied
 /// <param name="StashName">What the user is told to call the stash that puts everything aside.</param>
 /// <param name="Stash">The commit of that stash, for as long as it is there.</param>
 public sealed record HistoryUnfinished(
-    string Branch, string RestorePoint, int FileCount, IReadOnlyList<string> Files, string StashName, string? Stash);
+    string Branch, string RestorePoint, int FileCount, IReadOnlyList<string> Files, string StashName, string? Stash)
+{
+    /// <summary>
+    /// Set when it was cut off between the branches of a stack: the ones that did not move when <see cref="BranchMoved"/>,
+    /// else the ones that moved without this one.
+    /// </summary>
+    public IReadOnlyList<string> Stack { get; init; } = [];
+    public bool BranchMoved { get; init; }
+}
 
 /// <summary>
 /// Makes a rebase draft real. Everything slow happens first and moves nothing.
@@ -90,12 +106,21 @@ public sealed record HistoryUnfinished(
 /// uncommitted change, or an untracked or ignored file, is in the way. It does not compare the branch with the commit the
 /// user saw, so a commit made in that instant is looked for afterwards (<see cref="HistoryApplied.LeftOut"/>).
 /// </para>
+/// <para>
+/// The other branches of a stack move in the same ref transaction. When git has to change files first, they move in one
+/// of their own right after it, and one that somebody moved in between stays (<see cref="HistoryApplied.NotMoved"/>).
+/// </para>
 /// </summary>
 public sealed class GitHistoryApplyService : GitServiceBase
 {
     internal const string RestoreRefs = "refs/beagle/restore/";
     /// <summary>Names the new commits until the branch does, so <c>git gc</c> cannot remove them.</summary>
     internal const string ApplyingRefs = "refs/beagle/applying/";
+    /// <summary>
+    /// <c>&lt;id&gt;/heads/&lt;branch&gt;</c> names where another branch of the stack goes, until it is there. So it is also known
+    /// which of the restore points of one Apply is the one of the branch that the user was on.
+    /// </summary>
+    internal const string StackRefs = "refs/beagle/applying-stack/";
     /// <summary>A ref of an Apply this old was left by one that died.</summary>
     internal static readonly TimeSpan LeftBehindAfter = TimeSpan.FromDays(1);
     private const int MaxMessage = 2000;
@@ -122,10 +147,11 @@ public sealed class GitHistoryApplyService : GitServiceBase
     internal Func<string, string, Task>? After { get; init; }
 
     /// <param name="ct">Stops the work before the first ref is written; after that Apply runs to its end.</param>
+    /// <param name="stack">The other branches to move along: some of <see cref="HistoryPreview.Stack"/>. The rest stay.</param>
     /// <param name="result">The <see cref="HistoryResult.Name"/> of the only result to apply.</param>
     public async Task<HistoryApplied> ApplyAsync(
         string cwd, string? onto, HistorySeen seen, Func<string?, HistoryDraft>? draftOf = null, CancellationToken ct = default,
-        HistoryRemembered? remembered = null, string? result = null)
+        HistoryRemembered? remembered = null, string? result = null, IReadOnlyList<HistoryStackMove>? stack = null)
     {
         if (!WorksHere) return Refused(HistoryApplyRefusal.NotOnThisHostYet);
         cwd = await TopOf(cwd, ct).ConfigureAwait(false);
@@ -134,7 +160,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
         {
             if (Changed(p, seen) is not null) return;
             applied = result is not null && now.Name != result ? Refused(HistoryRequestRefusal.ResultChanged) with { Branch = p.Branch }
-                : await ApplyResult(cwd, p, now, ct).ConfigureAwait(false) with { Answered = [.. p.Rows.SelectMany(r => r.Answered)] };
+                : await ApplyResult(cwd, p, now, stack ?? [], ct).ConfigureAwait(false) with { Answered = [.. p.Rows.SelectMany(r => r.Answered)] };
         }, ct, remembered).ConfigureAwait(false);
 
         return applied ?? Refused(
@@ -151,12 +177,15 @@ public sealed class GitHistoryApplyService : GitServiceBase
         : now.Refusal is null && now.Remembered != seen.Remembered ? HistoryApplyRefusal.DraftChanged
         : null;
 
-    private async Task<HistoryApplied> ApplyResult(string cwd, HistoryPreview p, HistoryResult result, CancellationToken ct)
+    private async Task<HistoryApplied> ApplyResult(
+        string cwd, HistoryPreview p, HistoryResult result, IReadOnlyList<HistoryStackMove> stack, CancellationToken ct)
     {
         if (p.Branch is null) return Refused(HistoryApplyRefusal.NoBranch);
         HistoryApplied No(string reason) => Refused(reason) with { Branch = p.Branch };
         var branch = "refs/heads/" + p.Branch;
         if (await OpenElsewhere(cwd, branch, ct).ConfigureAwait(false)) return No(HistoryApplyRefusal.OtherWorktree);
+        string[] changed = [.. stack.Where(m => p.Stack?.Any(b => b.Name == m.Name && b.From == m.From && !b.Elsewhere) != true).Select(m => m.Name)];
+        if (changed.Length > 0) return No(HistoryApplyRefusal.StackChanged) with { Message = Named(changed) };
         // What commit-tree checks, asked first, so the reason is known.
         if ((await RunGitAsync(["var", "GIT_COMMITTER_IDENT"], cwd, ct).ConfigureAwait(false)).ExitCode != 0)
             return No(HistoryApplyRefusal.NoIdentity);
@@ -172,7 +201,11 @@ public sealed class GitHistoryApplyService : GitServiceBase
         if (!await Store(cwd, p, tip, result.Objects, ct).ConfigureAwait(false)) return No(HistoryPreviewRefusal.Failed);
         await Reached("stored", tip).ConfigureAwait(false);
 
-        var moved = await Move(cwd, p.Branch, p.Head!, tip, changesFiles, p.OntoHash!).ConfigureAwait(false);
+        var newOf = rewritten.ToDictionary(r => r.Old, r => r.New, StringComparer.Ordinal);
+        var others = p.Stack!.Where(b => stack.Any(m => m.Name == b.Name))
+            .Select(b => new HistoryStackMoved(b.Name, b.From, b.At is null ? result.Parent : newOf.GetValueOrDefault(b.At, b.At)))
+            .Where(b => b.Before != b.After).ToList();
+        var moved = await Move(cwd, p.Branch, p.Head!, tip, changesFiles, others, p.OntoHash!).ConfigureAwait(false);
         if (moved.Refusal is not null) return moved;
         await PostRewrite(cwd, rewritten).ConfigureAwait(false);
         return moved with
@@ -186,7 +219,9 @@ public sealed class GitHistoryApplyService : GitServiceBase
     /// Puts the branch back on the commits <paramref name="restorePoint"/> names, by the same guarded move, so going
     /// back has a restore point of its own. <paramref name="head"/> is where the user saw the branch.
     /// </summary>
-    public async Task<HistoryApplied> GoBackAsync(string cwd, string restorePoint, string head, CancellationToken ct = default)
+    /// <param name="stack">The other branches to put back too: some of <see cref="HistoryRestorePoint.With"/>.</param>
+    public async Task<HistoryApplied> GoBackAsync(
+        string cwd, string restorePoint, string head, CancellationToken ct = default, IReadOnlyList<HistoryStackMove>? stack = null)
     {
         if (!WorksHere) return Refused(HistoryApplyRefusal.NotOnThisHostYet);
         cwd = await TopOf(cwd, ct).ConfigureAwait(false);
@@ -198,9 +233,24 @@ public sealed class GitHistoryApplyService : GitServiceBase
         if (to == head) return No(HistoryApplyRefusal.NothingToApply);
         if (await _preview.OperationInProgress(cwd, ct).ConfigureAwait(false)) return No(HistoryPreviewRefusal.InProgress);
         if (await OpenElsewhere(cwd, "refs/heads/" + name, ct).ConfigureAwait(false)) return No(HistoryApplyRefusal.OtherWorktree);
+        var saved = restorePoint[..^name.Length];
+        var (others, changed) = (new List<HistoryStackMoved>(), new List<string>());
+        foreach (var move in stack ?? [])
+        {
+            // rev-parse takes more than names.
+            if (move.Name != name && (await RunGitAsync(["check-ref-format", "refs/heads/" + move.Name], cwd, ct).ConfigureAwait(false)).ExitCode == 0
+                && await RefAt(cwd, saved + move.Name, ct).ConfigureAwait(false) is { } back
+                && await RefAt(cwd, "refs/heads/" + move.Name, ct).ConfigureAwait(false) == move.From
+                && !await OpenElsewhere(cwd, "refs/heads/" + move.Name, ct).ConfigureAwait(false))
+            {
+                if (back != move.From) others.Add(new(move.Name, move.From, back));
+            }
+            else changed.Add(move.Name);
+        }
+        if (changed.Count > 0) return No(HistoryApplyRefusal.StackChanged) with { Message = Named(changed) };
         var changesFiles = !await SameFiles(cwd, head, to, objects: null, ct).ConfigureAwait(false);
         await RemoveLeftBehind(cwd, ct).ConfigureAwait(false);
-        return await Move(cwd, name, head, to, changesFiles).ConfigureAwait(false);
+        return await Move(cwd, name, head, to, changesFiles, others).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -208,13 +258,14 @@ public sealed class GitHistoryApplyService : GitServiceBase
     /// restore point for the old ones. It is not stopped halfway, so a lost connection leaves no ref of ours behind.
     /// </summary>
     /// <param name="known">A commit that was there all along, so what it is made of need not be looked at.</param>
-    private async Task<HistoryApplied> Move(string cwd, string name, string from, string to, bool changesFiles, string? known = null)
+    private async Task<HistoryApplied> Move(
+        string cwd, string name, string from, string to, bool changesFiles, IReadOnlyList<HistoryStackMoved> others, string? known = null)
     {
         var id = _time.GetUtcNow().ToString(IdTime, CultureInfo.InvariantCulture) + "-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
         Running[id] = true;
         try
         {
-            return await Move(cwd, id, name, from, to, changesFiles, known).ConfigureAwait(false);
+            return await Move(cwd, id, name, from, to, changesFiles, others, known).ConfigureAwait(false);
         }
         finally
         {
@@ -222,18 +273,39 @@ public sealed class GitHistoryApplyService : GitServiceBase
         }
     }
 
-    private async Task<HistoryApplied> Move(string cwd, string id, string name, string from, string to, bool changesFiles, string? known)
+    private async Task<HistoryApplied> Move(
+        string cwd, string id, string name, string from, string to, bool changesFiles, IReadOnlyList<HistoryStackMoved> others, string? known)
     {
         var ct = CancellationToken.None;
         var branch = "refs/heads/" + name;
         var applying = ApplyingRefs + id;
         var restore = $"{RestoreRefs}{id}/heads/{name}";
 
+        string Saved(HistoryStackMoved b) => $"{RestoreRefs}{id}/heads/{b.Name}";
+        string Going(HistoryStackMoved b) => $"{StackRefs}{id}/heads/{b.Name}";
+        // Where another branch may only go while its restore point is there, from where the user saw it.
+        string[] along = [.. others.SelectMany(b => new[]
+            { $"verify {Saved(b)} {b.Before}", $"update refs/heads/{b.Name} {b.After} {b.Before}", $"delete {Going(b)} {b.After}" })];
+        async Task Release()
+        {
+            await Refs(cwd, ct, $"delete {applying} {to}").ConfigureAwait(false);
+            foreach (var b in others) await Refs(cwd, ct, $"delete {Going(b)} {b.After}").ConfigureAwait(false);
+        }
+        async Task<List<string>> Others(Func<HistoryStackMoved, string?, Task<bool>> which)
+        {
+            var found = new List<string>();
+            foreach (var b in others)
+                if (await which(b, await RefAt(cwd, "refs/heads/" + b.Name, ct).ConfigureAwait(false)).ConfigureAwait(false)) found.Add(b.Name);
+            return found;
+        }
+        async Task<bool> Went(HistoryStackMoved b, string? now) => now is not null && await Moved(cwd, now, b.Before, b.After, ct).ConfigureAwait(false);
+
         async Task<HistoryApplied> Undo(string reason)
         {
-            // Together, because a move takes the first one away: when that is gone the restore point is not ours to remove.
-            if (!await Refs(cwd, ct, $"delete {applying} {to}", $"delete {restore} {from}").ConfigureAwait(false))
-                await Refs(cwd, ct, $"delete {applying} {to}").ConfigureAwait(false);
+            // Together, because a move takes the first one away: when that is gone the restore points are not ours to remove.
+            if (!await Refs(cwd, ct, [$"delete {applying} {to}", $"delete {restore} {from}",
+                    .. others.SelectMany(b => new[] { $"delete {Going(b)} {b.After}", $"delete {Saved(b)} {b.Before}" })]).ConfigureAwait(false))
+                await Release().ConfigureAwait(false);
             return Refused(reason) with { Branch = name };
         }
 
@@ -242,13 +314,14 @@ public sealed class GitHistoryApplyService : GitServiceBase
             return await Undo(HistoryPreviewRefusal.Failed).ConfigureAwait(false);
         await Reached("held", to).ConfigureAwait(false);
 
-        if (!await Refs(cwd, ct, $"create {restore} {from}").ConfigureAwait(false))
+        if (!await Refs(cwd, ct, [$"create {restore} {from}",
+                .. others.SelectMany(b => new[] { $"create {Going(b)} {b.After}", $"create {Saved(b)} {b.Before}" })]).ConfigureAwait(false))
             return await Undo(HistoryPreviewRefusal.Failed).ConfigureAwait(false);
         await Reached("saved", to).ConfigureAwait(false);
 
         if (await _preview.OperationInProgress(cwd, ct).ConfigureAwait(false))
             return await Undo(HistoryPreviewRefusal.InProgress).ConfigureAwait(false);
-        var done = new HistoryApplied { Branch = name, Before = from, After = to, RestorePoint = restore };
+        var done = new HistoryApplied { Branch = name, Before = from, After = to, RestorePoint = restore, Stack = others };
         if (changesFiles)
         {
             if (await Differ(cwd, from, to, ct).ConfigureAwait(false) is not { } differ
@@ -263,6 +336,8 @@ public sealed class GitHistoryApplyService : GitServiceBase
                 return await Undo(HistoryApplyRefusal.BringsBack).ConfigureAwait(false) with { Message = string.Join('\n', back.Take(MaxNamed)) };
             var (before, staged) = (OnDisk(cwd, differ), await Staged(cwd, from, ct).ConfigureAwait(false));
             if (staged is null) return await Undo(HistoryPreviewRefusal.Failed).ConfigureAwait(false);
+            if (await Others((b, now) => Task.FromResult(now != b.Before)).ConfigureAwait(false) is { Count: > 0 } elsewhere)
+                return await Undo(HistoryApplyRefusal.StackChanged).ConfigureAwait(false) with { Message = Named(elsewhere) };
             // checkout -B takes HEAD to this branch from wherever it is, so look as late as possible.
             if (await _preview.BranchHere(cwd, ct).ConfigureAwait(false) != name || await RefAt(cwd, branch, ct).ConfigureAwait(false) != from)
                 return await Undo(HistoryApplyRefusal.BranchMoved).ConfigureAwait(false);
@@ -282,22 +357,32 @@ public sealed class GitHistoryApplyService : GitServiceBase
                 .Union(differ.Where(d => d.New == Nothing && FileAt(cwd, d.Path) is not null).Select(d => d.Path))];
             if (wrong.Length > 0) done = done with { NotWritten = [.. wrong.Take(MaxNamed)], Message = Said(git) };
             done = done with { LeftOut = await LeftOut(cwd, branch, from, to, ct).ConfigureAwait(false) };
+            await Refs(cwd, ct, along).ConfigureAwait(false);
         }
-        else if (await Refs(cwd, ct, $"verify {restore} {from}", $"delete {applying} {to}", $"update {branch} {to} {from}").ConfigureAwait(false))
+        else if (await Refs(cwd, ct, [$"verify {restore} {from}", $"delete {applying} {to}", $"update {branch} {to} {from}", .. along]).ConfigureAwait(false))
             return done;
 
         // git can be killed after it moved the branch, and another terminal can have committed since: the branch says it.
         var now = await RefAt(cwd, branch, ct).ConfigureAwait(false);
-        if (now == from) return await Undo(HistoryPreviewRefusal.Failed).ConfigureAwait(false);
         if (now is not null && await Moved(cwd, now, from, to, ct).ConfigureAwait(false))
         {
-            await Refs(cwd, ct, $"delete {applying} {to}").ConfigureAwait(false);
-            return done;
+            var stayed = await Others(async (b, at) => !await Went(b, at).ConfigureAwait(false)).ConfigureAwait(false);
+            await Release().ConfigureAwait(false);
+            return done with { NotMoved = stayed, Stack = [.. others.Where(b => !stayed.Contains(b.Name))] };
         }
+        // The refs stay, so that the note about it does (UnfinishedAsync).
+        if (await Others(Went).ConfigureAwait(false) is { Count: > 0 } alone)
+            return Refused(HistoryApplyRefusal.StackHalfway) with { Branch = name, RestorePoint = restore, Message = Named(alone) };
+        if (now == from)
+            return await Others((b, at) => Task.FromResult(at != b.Before)).ConfigureAwait(false) is { Count: > 0 } theirs
+                ? await Undo(HistoryApplyRefusal.StackChanged).ConfigureAwait(false) with { Message = Named(theirs) }
+                : await Undo(HistoryPreviewRefusal.Failed).ConfigureAwait(false);
         if (now is not null && await Contains(cwd, now, from, ct).ConfigureAwait(false)) return await Undo(HistoryApplyRefusal.BranchMoved).ConfigureAwait(false);
-        await Refs(cwd, ct, $"delete {applying} {to}").ConfigureAwait(false);
+        await Release().ConfigureAwait(false);
         return Refused(HistoryApplyRefusal.OutcomeUnknown) with { Branch = name, RestorePoint = restore };
     }
+
+    private static string Named(IEnumerable<string> branches) => string.Join('\n', branches.Take(MaxNamed));
 
     private const string Submodule = "160000";
     private const string Nothing = "000000";
@@ -370,9 +455,14 @@ public sealed class GitHistoryApplyService : GitServiceBase
             var id = applying[ApplyingRefs.Length..];
             var restore = $"{RestoreRefs}{id}/heads/{name}";
             if (Running.ContainsKey(id)
+                // It was about another branch, and this one was to move along.
+                || await RefAt(cwd, $"{StackRefs}{id}/heads/{name}", ct).ConfigureAwait(false) is not null
                 || await RefAt(cwd, restore, ct).ConfigureAwait(false) is not { } from
                 || await RefAt(cwd, "refs/heads/" + name, ct).ConfigureAwait(false) is not { } now) continue;
-            if (await Contains(cwd, now, from, ct).ConfigureAwait(false) && !await Moved(cwd, now, from, to, ct).ConfigureAwait(false))
+            var moved = await Moved(cwd, now, from, to, ct).ConfigureAwait(false);
+            if (await Halfway(cwd, id, moved, ct).ConfigureAwait(false) is { Count: > 0 } halfway)
+                return new HistoryUnfinished(name, restore, 0, [], StashPrefix + id, null) { Stack = halfway, BranchMoved = moved };
+            if (!moved && await Contains(cwd, now, from, ct).ConfigureAwait(false))
             {
                 // From where the branch is now: what the user has committed since is in order.
                 if (await Differ(cwd, now, to, ct).ConfigureAwait(false) is not { Count: > 0 } differ
@@ -384,6 +474,8 @@ public sealed class GitHistoryApplyService : GitServiceBase
             }
             // Not the restore point: another session server can be at work on this one.
             await Refs(cwd, ct, $"delete {applying} {to}").ConfigureAwait(false);
+            foreach (var (_, going, at) in await StackOf(cwd, id, ct).ConfigureAwait(false))
+                await Refs(cwd, ct, $"delete {going} {at}").ConfigureAwait(false);
         }
         foreach (var (id, stash) in stashes)
         {
@@ -392,6 +484,29 @@ public sealed class GitHistoryApplyService : GitServiceBase
                 return new HistoryUnfinished(name, restore, 0, [], StashPrefix + id, stash);
         }
         return null;
+    }
+
+    /// <summary>The branches of a stack that were left behind, or that went alone. After a day the user knows, or it is meant.</summary>
+    private async Task<List<string>> Halfway(string cwd, string id, bool moved, CancellationToken ct)
+    {
+        var halfway = new List<string>();
+        if (MadeAt(id) is not { } made || _time.GetUtcNow() - made >= LeftBehindAfter) return halfway;
+        foreach (var (branch, _, to) in await StackOf(cwd, id, ct).ConfigureAwait(false))
+        {
+            if (await RefAt(cwd, $"{RestoreRefs}{id}/heads/{branch}", ct).ConfigureAwait(false) is not { } from
+                || await RefAt(cwd, "refs/heads/" + branch, ct).ConfigureAwait(false) is not { } now) continue;
+            if (moved ? now == from : await Moved(cwd, now, from, to, ct).ConfigureAwait(false)) halfway.Add(branch);
+        }
+        return halfway;
+    }
+
+    /// <summary>The other branches of an Apply that has not ended, each with our ref for it and where it was to go.</summary>
+    private async Task<List<(string Branch, string Ref, string To)>> StackOf(string cwd, string id, CancellationToken ct)
+    {
+        var heads = $"{StackRefs}{id}/heads/";
+        var refs = await RunGitAsync(["for-each-ref", "--format=%(objectname) %(refname)", heads], cwd, ct).ConfigureAwait(false);
+        return [.. refs.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Split(' ', 2))
+            .Where(l => l.Length == 2).Select(l => (l[1][heads.Length..], l[1], l[0]))];
     }
 
     private const string StashPrefix = "beagle-";
@@ -508,22 +623,25 @@ public sealed class GitHistoryApplyService : GitServiceBase
     /// </summary>
     internal async Task RemoveLeftBehind(string cwd, CancellationToken ct)
     {
-        var refs = await RunGitAsync(["for-each-ref", "--format=%(objectname) %(refname)", ApplyingRefs, RestoreRefs], cwd, ct).ConfigureAwait(false);
+        var refs = await RunGitAsync(["for-each-ref", "--format=%(objectname) %(refname)", ApplyingRefs, StackRefs, RestoreRefs], cwd, ct).ConfigureAwait(false);
         var unfinished = (await UnfinishedAsync(cwd, ct).ConfigureAwait(false))?.RestorePoint;
         var all = refs.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Split(' ', 2)).Where(l => l.Length == 2).ToList();
         foreach (var left in all.Where(r => r[1].StartsWith(ApplyingRefs, StringComparison.Ordinal)))
         {
             var id = left[1][ApplyingRefs.Length..];
             if (MadeAt(id) is not { } made || _time.GetUtcNow() - made < LeftBehindAfter) continue;
-            var delete = $"delete {left[1]} {left[0]}";
+            string[] delete = [$"delete {left[1]} {left[0]}",
+                .. all.Where(r => r[1].StartsWith($"{StackRefs}{id}/", StringComparison.Ordinal)).Select(r => $"delete {r[1]} {r[0]}")];
             var saved = $"{RestoreRefs}{id}/";
             if (unfinished?.StartsWith(saved, StringComparison.Ordinal) == true) continue;
             // It may be unfinished there.
-            if (all.Find(r => r[1].StartsWith(saved, StringComparison.Ordinal)) is { } point
-                && await OpenElsewhere(cwd, "refs/" + point[1][saved.Length..], ct).ConfigureAwait(false)) continue;
+            var open = false;
+            foreach (var point in all.Where(r => r[1].StartsWith(saved, StringComparison.Ordinal)))
+                open |= await OpenElsewhere(cwd, "refs/" + point[1][saved.Length..], ct).ConfigureAwait(false);
+            if (open) continue;
             string[] both = [.. all.Where(r => r[1].StartsWith(saved, StringComparison.Ordinal))
                 .SelectMany(r => new[] { $"verify refs/{r[1][saved.Length..]} {r[0]}", $"delete {r[1]} {r[0]}" })];
-            if (!await Refs(cwd, ct, [delete, .. both]).ConfigureAwait(false)) await Refs(cwd, ct, delete).ConfigureAwait(false);
+            if (!await Refs(cwd, ct, [.. delete, .. both]).ConfigureAwait(false)) await Refs(cwd, ct, delete).ConfigureAwait(false);
         }
     }
 
