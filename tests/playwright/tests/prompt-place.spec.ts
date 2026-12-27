@@ -47,7 +47,10 @@ test('after the console moved to another machine, slash commands start there, in
 
   await textarea(page).fill('/x pwd');
   await textarea(page).press('Enter');
-  await expect(page.locator(`${active}.execution-block`).last()).toContainText(folder, { timeout: 30_000 });
+  // Its own block, and its terminal ended: the `cd` above shows the folder's name too, and a terminal that opens takes the keyboard.
+  const x = page.locator(`${active}.execution-block`).filter({ has: page.locator('.command-header', { hasText: '/x pwd' }) });
+  await expect(x.locator('.inline-pty.exited')).toHaveCount(1, { timeout: 30_000 });
+  await expect(x).toContainText(folder);
 
   sent.length = 0;
   await textarea(page).pressSequentially('Get-Locat');
