@@ -761,6 +761,7 @@ internal sealed partial class FleetAllocations : IDisposable
             // One copy under a stable name: --replace ends one an earlier server left running under tman.
             if (service is not null) { wrapped.Add("--name"); wrapped.Add(service.RunName(BeagleTerm.Utilities.BeagleTermPaths.InstanceName)); if (!restarts) wrapped.Add("--replace"); }
             if (restarts) wrapped.AddRange(["--restart", service!.Restart!, "--stop-grace", FleetServiceRuns.StopGrace]);
+            if (service?.Recycle is { } recycle && FleetServiceRuns.CanRecycle(caps)) wrapped.AddRange(recycle.Flags());
         }
         wrapped.Add("--");
         wrapped.Add(command);

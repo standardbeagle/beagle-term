@@ -7,7 +7,7 @@
   import { onMount, untrack } from 'svelte';
   import { portal } from '$lib/actions/portal';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { inTrouble, lastStartWords, parseServices, serviceActions, servicesLine, serviceWords, sortServices, type ServiceRow } from '$lib/utils/services';
+  import { inTrouble, lastStartWords, parseServices, recycleWords, serviceActions, servicesLine, serviceWords, sortServices, type ServiceRow } from '$lib/utils/services';
   import type { MobileTransport } from '../transport';
   import BottomSheet from './BottomSheet.svelte';
 
@@ -38,7 +38,7 @@
 
   const rows = $derived(sortServices([COMPUTER, ...remote].flatMap((h) => byHost[h.via ?? ''] ?? [])));
   const mayAct = $derived(scopes.includes('agents') || scopes.includes('terminal'));
-  const facts = (r: Row): string => [lastStartWords(r), remote.length ? (r.host.via ? hostLabelOf(r.host.key, r.host.label) : 'Your computer') : null,
+  const facts = (r: Row): string => [lastStartWords(r), recycleWords(r), remote.length ? (r.host.via ? hostLabelOf(r.host.key, r.host.label) : 'Your computer') : null,
     r.outside ? 'run by its own supervisor' : null].filter(Boolean).join(' · ');
   const to = (host: Host) => (host.via ? { sessionManagerId: host.via } : {});
 

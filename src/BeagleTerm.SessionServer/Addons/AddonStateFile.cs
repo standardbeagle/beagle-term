@@ -40,6 +40,10 @@ internal sealed class AddonRecord
     public List<string>? DoneRuns { get; set; }
     /// <summary>The configuration (<see cref="AddonEntry.Fingerprint"/>) the last tman run was started with.</summary>
     public string? RunFor { get; set; }
+    /// <summary>The rules (<see cref="RecycleRules.Stamp"/>) the last tman run was given to recycle it by; null: none.</summary>
+    public string? RunRecycle { get; set; }
+    /// <summary>The leak the user was told of (its run and time), while that notice stands.</summary>
+    public string? SaidLeak { get; set; }
     /// <summary>tman has no live run of it, or the user said so.</summary>
     public void NoRun() => (RunsSince, RunId, RunsGuessed) = (null, null, false);
 

@@ -122,7 +122,7 @@ internal sealed class DaemonAddonHost(
                 // The daemon's one booking decision (LaunchBooking): an add-on launch is long-lived, booked as a tman
                 // service at this floor under one stable run name, so a copy an earlier server left under tman is replaced.
                 request["launch"] = "addon";
-                request["service"] = new { name = kind.Node + "-" + AddonRules.Key(name), cores = booking.Cores, mem = booking.MemoryMb, restart = booking.Restart };
+                request["service"] = new { name = kind.Node + "-" + AddonRules.Key(name), cores = booking.Cores, mem = booking.MemoryMb, restart = booking.Restart, recycle = booking.Recycle?.Wire() };
             }
             var spawned = await call("process.spawn", request).ConfigureAwait(false);
             var processId = spawned.TryGetProperty("processId", out var pid) ? pid.GetString() : null;
@@ -175,6 +175,8 @@ internal sealed class DaemonAddonHost(
     }
 
     public void Notice(string name, string? title, string body, bool amend = false) => notices.Addon(name, title, body, prefix: NoticePrefix, amend: amend);
+
+    public void LeakNotice(string name, string? title, string body) => notices.Addon(name, title, body, Posts.HostNotices.ServiceLeak, NoticePrefix);
 
     private string NoticePrefix => kind.HasRules ? Posts.HostNotices.ServiceKeyPrefix : Posts.HostNotices.AddonKeyPrefix;
 

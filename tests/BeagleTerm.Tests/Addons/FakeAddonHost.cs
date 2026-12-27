@@ -11,6 +11,8 @@ internal sealed class FakeAddonHost(FakeTimeProvider time) : IAddonHost
     public readonly List<string?> Folders = [];
     public readonly List<string> Stopped = [];
     public readonly List<(string Name, string? Title, string Body)> Notices = [];
+    public readonly List<(string Name, string? Title, string Body)> Leaks = [];
+    public void LeakNotice(string name, string? title, string body) => Leaks.Add((name, title, body));
     public readonly List<string> ForgottenCuts = [];
     public readonly HashSet<string> Installed = ["ai-usage", "watcher"];
     private readonly Dictionary<string, (string Tag, DateTime StartedAt)> _live = [];

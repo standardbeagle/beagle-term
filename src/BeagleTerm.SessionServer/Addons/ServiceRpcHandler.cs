@@ -37,6 +37,14 @@ internal sealed class ServiceRpcHandler : SupervisedRpcHandler
         state = v.State == AddonStates.Disabled ? "stopped" : v.State,
         processId = v.ProcessId, startedAt = v.StartedAt, restarted = v.Restarted, retryAt = v.RetryAt, lastError = v.LastError, lastErrorAt = v.LastErrorAt,
         lastOutput = v.LastOutput, recentCrashes = v.RecentCrashes, says = v.Says is { } s ? new { state = s.State, kind = s.Kind, title = s.Title, msg = s.Msg, at = s.UpdatedAt } : null,
+        // The rules as declared, and how that stands: on, next-start or needs-tman.
+        recycle = v.Entry?.Recycle?.Shown(),
+        recycling = v.Recycling is not { } y ? null : new
+        {
+            state = y.State, count = y.Run?.Recycles ?? 0,
+            last = y.Run?.LastRecycle is { } l ? new { at = l.At, reason = l.Reason, memBeforeMb = l.MemBeforeMb, memAfterMb = l.MemAfterMb } : null,
+            leak = y.Run?.Leak is { } k ? new { at = k.At, reason = k.Reason, mbPerHour = k.MbPerHour } : null,
+        },
         about = v.Entry?.About, addedBy = v.Entry?.AddedBy, secrets = v.Entry?.Secrets,
     };
 

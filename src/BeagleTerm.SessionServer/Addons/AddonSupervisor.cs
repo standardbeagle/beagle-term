@@ -8,8 +8,9 @@ namespace BeagleTerm.SessionServer.Addons;
 internal sealed record AddonProcess(string ProcessId, DateTime StartedAt);
 
 /// <summary>The service booking an add-on asks for: its floor, which tman raises from what it measures.</summary>
+/// <param name="Recycle">What tman recycles it by, where it does that.</param>
 /// <param name="Restart">The rule tman restarts it by, where it does that (<see cref="IServiceRunner"/>); null: the supervisor does.</param>
-internal sealed record AddonBooking(double Cores, int MemoryMb, string? Restart = null);
+internal sealed record AddonBooking(double Cores, int MemoryMb, string? Restart = null, RecycleRules? Recycle = null);
 
 /// <summary>How an add-on's process ended: its exit code (null when not known) and the end of its output.</summary>
 internal sealed record AddonExit(int? ExitCode, string? Tail);
@@ -62,6 +63,8 @@ internal interface IAddonHost
     bool Stopping { get; }
     /// <summary>Raises (or, with a null title, withdraws) the add-on's one host notice.</summary>
     void Notice(string name, string? title, string body, bool amend = false);
+    /// <summary>The notice that a service seems to leak memory, apart from <see cref="Notice"/>: it runs, and may fail for another reason meanwhile.</summary>
+    void LeakNotice(string name, string? title, string body);
     /// <summary>The record an earlier server's stop left for a process of ours: taken, since nothing else restarts an add-on.</summary>
     void ForgetCut(string processId);
     /// <summary>What restarts services on this host, when something does.</summary>
@@ -87,7 +90,7 @@ internal interface IAddonHost
 internal sealed record AddonView(
     string Name, string Command, string Host, bool Enabled, bool Service, string State, string? ProcessId,
     DateTimeOffset? StartedAt, DateTimeOffset? RetryAt, string? LastError, DateTimeOffset? LastErrorAt, string? LastOutput,
-    int RecentCrashes, AddonEntry? Entry = null, ProgramStatusRecord? Says = null, bool Restarted = false)
+    int RecentCrashes, AddonEntry? Entry = null, ProgramStatusRecord? Says = null, bool Restarted = false, RecycleView? Recycling = null)
 {
     public object Wire() => new
     {
@@ -149,6 +152,8 @@ internal sealed partial class AddonSupervisor : IDisposable
         public AddonExit? EndedUnseen;
         /// <summary>The crashes a runner counts; null: the supervisor's own (<see cref="Crashes"/>).</summary>
         public int? RunCrashes;
+        /// <summary>What tman last said of its run, for what is shown of its recycling.</summary>
+        public SupervisedRun? LastRun;
         /// <summary>The copy that runs was started because the one before it had ended by itself.</summary>
         public bool Restarted;
         public string? ShownProcessId => Entry.Outside ? OutsideProcessId : ProcessId;
@@ -379,6 +384,7 @@ internal sealed partial class AddonSupervisor : IDisposable
             lock (_addons) _addons.Remove(rt.Entry.Name);
             if (RunnerOf(rt.Record, rt.Entry) is null) _records.Remove(rt.Entry.Name);
             else rt.Record.Removed = true;
+            TakeBackLeak(rt.Entry.Name, rt.Record);
             _host.Notice(rt.Entry.Name, null, "");
             _host.Mark(rt.Entry.Name, null, null, null);
         }
@@ -389,6 +395,7 @@ internal sealed partial class AddonSupervisor : IDisposable
             // The file may have been read while an editor was writing it: that it had its one run is kept (AddAsync forgets it).
             var ran = record.RanFingerprint;
             TakeBackNotice(name, record);
+            TakeBackLeak(name, record);
             record.RanFingerprint = ran;
         }
     }
@@ -424,7 +431,8 @@ internal sealed partial class AddonSupervisor : IDisposable
         }
         if (known.KnownFingerprint == entry.Stamp) return;
         known.KnownFingerprint = entry.Stamp;
-        _host.AddedOutside(entry.Name, entry.CommandLine);
+        // The health command of its recycling is run too.
+        _host.AddedOutside(entry.Name, entry.CommandLine + (entry.Recycle?.Health is { } health ? " (health command: " + AddonRules.ShownLine(health) + ")" : ""));
     }
 
     /// <summary>Whether applying <paramref name="config"/> would end an add-on that is running now.</summary>
@@ -454,6 +462,7 @@ internal sealed partial class AddonSupervisor : IDisposable
         rt.Record.NotifiedState = null;
         rt.Record.SaidError = null;
         _host.Notice(rt.Entry.Name, null, "");
+        rt.LastRun = null; // the notice of a leak stands with tman's run, which this may leave alone
     }
 
     private async Task StepAsync(Runtime rt, CancellationToken ct)
@@ -462,6 +471,7 @@ internal sealed partial class AddonSupervisor : IDisposable
         if (!entry.RunsOn(_host.MachineName))
         {
             TakeBackNotice(entry.Name, rt.Record);
+            TakeBackLeak(entry.Name, rt.Record);
             rt.StartUnderWay = false;
             rt.OutsideProcessId = null;
             rt.State = await EndAllAsync(rt).ConfigureAwait(false) ? AddonStates.OtherHost : AddonStates.Stopping;
@@ -475,6 +485,7 @@ internal sealed partial class AddonSupervisor : IDisposable
         if (!entry.Enabled)
         {
             TakeBackNotice(entry.Name, rt.Record);
+            TakeBackLeak(entry.Name, rt.Record);
             ForgetResume(rt);
             rt.Record.RanFingerprint = null; // turned on again, by whatever hand, it runs again
             rt.StartUnderWay = false;
@@ -525,6 +536,7 @@ internal sealed partial class AddonSupervisor : IDisposable
     private async Task ShowOutsideAsync(Runtime rt)
     {
         if (rt.Record.NotifiedState is not null) TakeBackNotice(rt.Entry.Name, rt.Record); // this supervisor's own; what the program says stands
+        TakeBackLeak(rt.Entry.Name, rt.Record);
         rt.StartUnderWay = false;
         rt.ProcessId = null;
         if (RunnerOf(rt.Record, rt.Entry) is not null || _host.Tagged(_kind.Tag(rt.Entry.Name)).Count > 0) await EndAllAsync(rt).ConfigureAwait(false);
@@ -626,6 +638,7 @@ internal sealed partial class AddonSupervisor : IDisposable
             rt.Record.RunsGuessed = false;
             rt.Record.RunId = null;
             rt.Record.RunFor = entry.Fingerprint;
+            rt.Record.RunRecycle = under!.Recycles ? entry.Recycle?.Stamp : null;
             if (!Save())
             {
                 rt.State = AddonStates.Waiting;
@@ -656,7 +669,7 @@ internal sealed partial class AddonSupervisor : IDisposable
                 return;
             }
         }
-        var booking = entry.Service ? new AddonBooking(entry.Cores, entry.MemoryMb, byRunner ? entry.Restart : null) : null;
+        var booking = entry.Service ? new AddonBooking(entry.Cores, entry.MemoryMb, byRunner ? entry.Restart : null, byRunner && under!.Recycles ? entry.Recycle : null) : null;
         try
         {
             var pid = await _host.SpawnAsync(entry.Name, program, args, cwd, tag, booking, secrets, ct, once && rt.StartUnderWay,
@@ -672,6 +685,7 @@ internal sealed partial class AddonSupervisor : IDisposable
             ForgetNoWord(rt);
             rt.Record.ProcessId = pid;
             rt.Record.Direct = _kind.HasRules && !_host.IsRun(pid) ? pid : null;
+            if (rt.Record.Direct is not null) TakeBackLeak(entry.Name, rt.Record); // of a tman run, which this is not
             ServerLog.Log($"{_kind.Log}: {entry.Name}: started as {pid}{(booking is null ? "" : " (service booking)")}: {CommandLog.Name(program, args)}");
             Save(); // which process it is, before anything can end this server
             if (rt.Record.NotifiedState is AddonStates.Missing or AddonStates.Unsure)
@@ -842,7 +856,8 @@ internal sealed partial class AddonSupervisor : IDisposable
     }
 
     /// <summary>It keeps crashing: stopped until the user starts it, who is told once.</summary>
-    private void LoopedNow(Runtime rt, string error, int crashes)
+    /// <param name="uncounted">tman stopped it, and fewer crashes count now: they are too long ago, or its health command passed in none of its last starts.</param>
+    private void LoopedNow(Runtime rt, string error, int crashes, bool uncounted = false)
     {
         var name = rt.Entry.Name;
         rt.State = AddonStates.CrashLoop;
@@ -852,7 +867,14 @@ internal sealed partial class AddonSupervisor : IDisposable
         rt.Record.StoppedFingerprint = rt.Entry.Fingerprint;
         rt.Record.NotifiedFingerprint = rt.Entry.Fingerprint;
         rt.Record.NotifiedState = AddonStates.CrashLoop;
-        ServerLog.Log($"{_kind.Log}: {name}: {error}; {crashes} times in {AddonRules.CrashWindow.TotalMinutes:0} min, stopped");
+        ServerLog.Log($"{_kind.Log}: {name}: {error}; {(uncounted ? "a crash loop, says tman" : $"{crashes} times in {AddonRules.CrashWindow.TotalMinutes:0} min")}, stopped");
+        if (uncounted)
+        {
+            _host.Notice(name, $"{_kind.Title} {name} keeps failing",
+                $"`{rt.Entry.CommandLine}` kept crashing, or its health command did not pass in {AddonRules.LoopCrashes} starts in a row, so tman stopped it "
+                + $"(last: {rt.Record.LastError}). Fix it or its health command, then start it again ({_kind.Restart(name)}).{LastOutput(rt)}");
+            return;
+        }
         _host.Notice(name, $"{_kind.Title} {name} keeps crashing",
             $"`{rt.Entry.CommandLine}` ended {crashes} times in {AddonRules.CrashWindow.TotalMinutes:0} minutes "
             + $"(last: {error}), so it was stopped. Fix it, then start it again ({_kind.Restart(name)}).{LastOutput(rt)}");
@@ -877,6 +899,7 @@ internal sealed partial class AddonSupervisor : IDisposable
         rt.StartedAt = null;
         rt.EndedUnseen = null;
         rt.RunCrashes = null;
+        rt.LastRun = null;
         // tman first, which gives the program its time to leave: the terminal goes with the run, and is not cut off under it.
         var noRun = await EndRunsAsync(rt.Entry.Name, rt.Record, rt.Entry).ConfigureAwait(false);
         if (noRun == false)
@@ -932,10 +955,7 @@ internal sealed partial class AddonSupervisor : IDisposable
             var now = _time.GetUtcNow();
             List<AddonView> views;
             lock (_addons)
-                views = _addons.Values.OrderBy(r => r.Entry.Name, StringComparer.OrdinalIgnoreCase).Select(rt => new AddonView(
-                    rt.Entry.Name, rt.Entry.CommandLine, rt.Entry.Host, rt.Entry.Enabled, rt.Entry.Service, rt.State, rt.ShownProcessId,
-                    rt.StartedAt, rt.RetryAt, rt.Record.LastError, rt.Record.LastErrorAt, rt.Record.LastOutput,
-                    rt.RunCrashes ?? AddonRules.InWindow(rt.Crashes, now).Count, rt.Entry, WordOf(rt), rt.Restarted)).ToList();
+                views = _addons.Values.OrderBy(r => r.Entry.Name, StringComparer.OrdinalIgnoreCase).Select(rt => View(rt, now)).ToList();
             return (views, _problems);
         }
         finally { _gate.Release(); }
@@ -1102,14 +1122,16 @@ internal sealed partial class AddonSupervisor : IDisposable
     /// <summary>What is switched off on this host besides add-ons.</summary>
     public IReadOnlySet<string> Off => _off.ToHashSet(StringComparer.Ordinal);
 
+    private AddonView View(Runtime rt, DateTimeOffset now) => new(rt.Entry.Name, rt.Entry.CommandLine, rt.Entry.Host, rt.Entry.Enabled,
+        rt.Entry.Service, rt.State, rt.ShownProcessId, rt.StartedAt, rt.RetryAt, rt.Record.LastError, rt.Record.LastErrorAt, rt.Record.LastOutput,
+        rt.RunCrashes ?? AddonRules.InWindow(rt.Crashes, now).Count, rt.Entry, WordOf(rt), rt.Restarted, RecyclingOf(rt));
+
     private AddonView? ViewOf(string name)
     {
         lock (_addons)
         {
             if (!_addons.TryGetValue(name, out var rt)) return null;
-            return new AddonView(rt.Entry.Name, rt.Entry.CommandLine, rt.Entry.Host, rt.Entry.Enabled, rt.Entry.Service, rt.State,
-                rt.ShownProcessId, rt.StartedAt, rt.RetryAt, rt.Record.LastError, rt.Record.LastErrorAt, rt.Record.LastOutput,
-                rt.RunCrashes ?? AddonRules.InWindow(rt.Crashes, _time.GetUtcNow()).Count, rt.Entry, WordOf(rt), rt.Restarted);
+            return View(rt, _time.GetUtcNow());
         }
     }
 }
