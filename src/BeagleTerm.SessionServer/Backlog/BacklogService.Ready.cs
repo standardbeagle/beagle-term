@@ -52,7 +52,12 @@ internal sealed partial class BacklogService
         ? items.Where(i => i.State == BacklogStates.Queued).Select(i => i with { State = BacklogStates.Entered })
         : items.Where(i => i.State is BacklogStates.Entered or BacklogStates.Ready && i.HeldAt is null).Select(i => i with { State = BacklogStates.Queued });
 
+    /// <summary>
+    /// What the user said of it holds only for what they saw: its agent may have gone on and its terminal ended before anybody looked. So it
+    /// holds its files until its folder was looked at once more (<see cref="LookAtWorkAsync"/>).
+    /// </summary>
     private string? LandingAtEnd(BacklogItem item) => !PlansFirst || item.Plan is not { } plan ? item.Landing
+        : item.LandingSaid is not null ? item.IsActive && Main is not null && item.Worktree is not null ? BacklogLanding.Waiting : item.Landing
         : plan.CheckedCommit == BacklogMain.NoGit ? BacklogLanding.Landed : BacklogLanding.Waiting;
 
     private PlannedItem AsPlanned(BacklogItem i) => new(i.Id, RepositoryOf(i), i.Plan, i.HoldsFiles, i.ChangedPaths ?? [],
@@ -390,12 +395,21 @@ internal sealed partial class BacklogService
         Settle();
     }
 
-    /// <summary>An ended item's work is on main, or was given up: its files are free.</summary>
+    /// <summary>
+    /// The user says that an item's work is on main, or was given up: its files are free. Also while its terminal is open, unless
+    /// its agent is at work; and then until that goes on.
+    /// </summary>
     public Outcome SetLanding(string id, string landing)
     {
-        var updated = Touch(id, i => i.Landing == BacklogLanding.Waiting ? i with { Landing = landing } : i);
+        if (PlansFirst) ReadSlots();
+        var updated = Touch(id, i => i.Landing == BacklogLanding.Waiting ? i with { Landing = landing }
+            // What it did until now is what the user speaks of: the next look at its folder takes that as it finds it.
+            : MaySettle(i)
+                ? i with { Landing = landing, LandingSaid = landing, Tip = null, BranchTips = null } : i);
         if (updated is null) return Outcome.NotFound;
         Settle();
+        // Soon, so that what it does from now on is told from what it had done.
+        if (updated.LandingSaid is not null) LookSoon();
         return updated.Landing == landing ? Outcome.Done : Outcome.NotQueued;
     }
 
@@ -421,7 +435,7 @@ internal sealed partial class BacklogService
         if (!PlansFirst || Main is not { } main || IsFrozen || Interlocked.Exchange(ref _watching, 1) == 1) return;
         try
         {
-            var concerned = _store.List().Where(i => i.Plan is not null && (i.IsWaiting || i.HoldsFiles)).ToList();
+            var concerned = _store.List().Where(i => i.Plan is not null && (i.IsWaiting || i.IsActive || i.HoldsFiles)).ToList();
             foreach (var item in concerned.Where(i => i.IsActive || i.Landing == BacklogLanding.Waiting))
                 await LookAtWorkAsync(item.Id, ct).ConfigureAwait(false);
             foreach (var repository in concerned.GroupBy(RepositoryOf, StringComparer.Ordinal))
@@ -429,7 +443,7 @@ internal sealed partial class BacklogService
                 if (repository.Select(FolderOf).FirstOrDefault(f => f is not null) is not { } folder) continue;
                 var now = await main.ReadAsync(folder, null, ct).ConfigureAwait(false);
                 if (now.Head is not { } head || IsFrozen) continue;
-                foreach (var item in repository.Where(i => i.Landing == BacklogLanding.Waiting))
+                foreach (var item in repository.Where(MayHaveLanded))
                     await LookAtLandingAsync(folder, item.Id, ct).ConfigureAwait(false);
                 var changed = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
                 foreach (var since in repository.Where(i => i.IsWaiting).Select(i => i.Plan!.CheckedCommit).Distinct(StringComparer.Ordinal).Where(c => c != head))
@@ -442,10 +456,15 @@ internal sealed partial class BacklogService
 
     private string? FolderOf(BacklogItem item) => item.Cwd ?? CheckoutOf(ProjectRoot(item.Project), _store.List());
 
-    /// <summary>Marks an ended item's work as landed when all of it is on main: what its record names, and nothing newer is there.</summary>
+    /// <summary>
+    /// Marks an item's work as landed when all of it is on main: what its record names, and nothing newer is there. That of an open
+    /// agent only while it rests, and when it has something to show (<see cref="HasOwnWorkAsync"/>).
+    /// </summary>
     private async Task LookAtLandingAsync(string folder, string id, CancellationToken ct)
     {
-        if (Main is not { } main || _store.Get(id) is not { Landing: BacklogLanding.Waiting, Tip: { } tip } item) return;
+        if (Main is not { } main || _store.Get(id) is not { Tip: { } tip } item || !MayHaveLanded(item)) return;
+        var rest = RestOf(item);
+        if (item.IsActive && !RestsLongEnough(rest)) return;
         // Its branches go on being changed (a review) after its own folder is gone. Kept before anything else is asked: once
         // merged and removed, only the last commit seen on one says what must be on main.
         var tips = new Dictionary<string, string>(item.BranchTips ?? new Dictionary<string, string>(), StringComparer.Ordinal);
@@ -463,7 +482,7 @@ internal sealed partial class BacklogService
         if (moved)
         {
             if (IsFrozen) return;
-            var kept = Touch(id, i => i.Landing == BacklogLanding.Waiting && i.Tip == tip && ReferenceEquals(i.BranchTips, item.BranchTips)
+            var kept = Touch(id, i => i.Landing == item.Landing && i.State == item.State && i.Tip == tip && ReferenceEquals(i.BranchTips, item.BranchTips)
                 ? i with { BranchTips = tips, ChangedPaths = [.. paths] } : i);
             if (kept is null || !ReferenceEquals(kept.BranchTips, tips)) return;
             item = kept;
@@ -472,9 +491,16 @@ internal sealed partial class BacklogService
         if (unknown || !await main.HasLandedAsync(folder, tip, ct).ConfigureAwait(false) || await HasOpenWorkAsync(item, ct).ConfigureAwait(false)) return;
         foreach (var last in tips.Values)
             if (!await main.HasLandedAsync(folder, last, ct).ConfigureAwait(false)) return;
+        if (item.IsActive)
+        {
+            if (!await HasOwnWorkAsync(folder, item, [tip, .. tips.Values], ct).ConfigureAwait(false)) return;
+            ReadSlots();
+        }
         if (IsFrozen) return;
         // Its agent, or somebody after it, may have gone on while this was read.
-        Touch(id, i => i.Landing == BacklogLanding.Waiting && i.Tip == tip && ReferenceEquals(i.BranchTips, item.BranchTips) ? i with { Landing = BacklogLanding.Landed } : i);
+        var after = Touch(id, i => i.Landing == item.Landing && i.State == item.State && i.Tip == tip && ReferenceEquals(i.BranchTips, item.BranchTips)
+            && (!i.IsActive || _slots.GetValueOrDefault(id) is { } now && now.Since == rest!.Since && RestsLongEnough(now)) ? i with { Landing = BacklogLanding.Landed } : i);
+        if (after is { IsFreed: true }) ServerLog.Log($"backlog: all of {id}'s work is on main and its agent rests; its files are free until it goes on");
         Settle();
     }
 
@@ -487,7 +513,7 @@ internal sealed partial class BacklogService
     /// <summary>What an item changed so far, read from the worktree it was given and from the branches its agent was seen on. Never throws: what cannot be read stays as it was known.</summary>
     private async Task LookAtWorkAsync(string id, CancellationToken ct)
     {
-        if (!PlansFirst || Main is not { } main || _store.Get(id) is not { Plan: not null, Worktree: { } wt }) return;
+        if (!PlansFirst || Main is not { } main || _store.Get(id) is not { Plan: not null, Worktree: { } wt } before) return;
         WorkDone? work;
         Dictionary<string, string>? tips = null;
         try
@@ -507,7 +533,7 @@ internal sealed partial class BacklogService
                     if (other.Tip is not { } tip) return;
                     (tips ??= new(StringComparer.Ordinal))[branch] = tip;
                     if (tip == work.Tip) continue;
-                    work = work with { Paths = [.. work.Paths.Concat(other.Paths).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)] };
+                    work = work with { OffMain = work.OffMain || other.OffMain, Paths = [.. work.Paths.Concat(other.Paths).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)] };
                 }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -518,8 +544,27 @@ internal sealed partial class BacklogService
         if (work is null || IsFrozen) return;
         bool SameTips(IReadOnlyDictionary<string, string>? was) =>
             (was?.Count ?? 0) == (tips?.Count ?? 0) && (tips ?? []).All(t => was!.GetValueOrDefault(t.Key) == t.Value);
-        Touch(id, i => i.Worktree?.Path != wt.Path || !i.HoldsFiles || (i.Tip == work.Tip && work.Paths.SequenceEqual(i.ChangedPaths ?? []) && SameTips(i.BranchTips))
-            ? i : i with { Tip = work.Tip, ChangedPaths = work.Paths, BranchTips = tips });
+        Touch(id, i =>
+        {
+            if (i.Worktree?.Path != wt.Path || !(i.HoldsFiles || i.IsActive)) return i;
+            var same = i.Tip == work.Tip && SameTips(i.BranchTips);
+            // Git did not say which files: no sign that a freed agent did anything.
+            var unread = work.Paths.Contains(BacklogMain.Everything[0]);
+            if (i.IsFreed && unread && (same || i.Tip is null)) return i;
+            var more = !same || unread || work.Paths.Except(i.ChangedPaths ?? []).Any();
+            // Its terminal has ended since the user spoke. Their word stands if nothing was done after it, which only a look begun after the end
+            // can tell. Files not committed may be newer than their word.
+            if (i is { IsActive: false, Landing: BacklogLanding.Waiting, LandingSaid: { } said })
+            {
+                if (before.IsActive || unread) return i;
+                i = i.Tip is not null && !more && !work.Uncommitted ? i with { Landing = said } : i with { LandingSaid = null };
+            }
+            // Somebody changed something after its files were freed. Without a tip nobody has looked since the user freed them.
+            if (i.IsFreed && i.Tip is not null && (more || work.Uncommitted && i.LandingSaid is null)) i = HoldAgain(i);
+            var worked = i.Worked || work.OffMain;
+            return same && worked == i.Worked && work.Paths.SequenceEqual(i.ChangedPaths ?? []) ? i
+                : i with { Tip = work.Tip, ChangedPaths = work.Paths, BranchTips = tips, Worked = worked };
+        });
         Settle();
     }
 

@@ -299,6 +299,20 @@ describe('the backlog on Next days', () => {
     expect(sent('backlog:resume').at(-1)).toMatchObject({ sessionManagerId: 'sm1' });
   });
 
+  it('offers to finish the work of an agent that has stopped, with a plan or without, and not of one at work', async () => {
+    const open = (id: string, maySettle: boolean, plan: unknown) =>
+      wire(id, { state: 'running', processId: `p-${id}`, planning: { revision: 1, plan, landing: null, maySettle } });
+    await seed([open('works', false, PLAN), open('stopped', true, PLAN), open('unplanned', true, null)]);
+    await render();
+    const offered = () => one('work-detail')!.textContent!.includes('It is on main');
+    await click(titleOf('works'));
+    expect(offered()).toBe(false);
+    await click(titleOf('stopped'));
+    expect(offered()).toBe(true);
+    await click(titleOf('unplanned'));
+    expect(offered()).toBe(true);
+  });
+
   it('removes after asking, tries a failed one again, and forgets what has ended but what its host keeps', async () => {
     await seed([ready('a'), wire('bad', { state: 'failed', reason: 'no folder' }), wire('kept', { state: 'finished', planning: { revision: 3, plan: PLAN, landing: 'waiting' } })]);
     await render();

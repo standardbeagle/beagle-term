@@ -26,8 +26,9 @@ const backlogReadyUsage = `
   bctl backlog start ID        Start a ready item before the others, as soon as there is room
   bctl backlog hold ID         Put a ready item back to entered; release ID lets it go on
   bctl backlog done ID [--given-up]
-                                    The work of an ended item is on main, or was given up: other items
-                                    may change its files again
+                                    The work of an item is on main, or was given up: other items may
+                                    change its files again. Its agent has ended or has stopped working;
+                                    if it goes on, it needs its files again
   bctl backlog plans [--project P] [--on | --off] [--shared PATH=HOW-TO-MERGE …]
                                     Whether plans are written without being asked, what they used, and
                                     the files that nearly every change touches. --shared replaces the
@@ -463,7 +464,7 @@ func backlogReadyMCPTools() []mcpTool {
 		},
 		{
 			Name:        "backlog_done",
-			Description: "Say that an ended item's work is on main (landed, the default) or was given up (landed: false), when the host can't see it. Other items may then change its files.",
+			Description: "Say that the work of an item whose agent has ended or stopped is on main (landed, the default) or was given up (landed: false), when the host can't see it. Other items may then change its files.",
 			InputSchema: schema(map[string]map[string]any{"id": id, "landed": flag("Default true.")}, "id"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				one, err := requireStr(a, "id")
