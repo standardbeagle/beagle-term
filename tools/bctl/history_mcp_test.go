@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -71,5 +73,54 @@ func TestHistoryProposeTakesTheWholePlan(t *testing.T) {
 	}
 	if tools["history_draft"] == nil || !reflect.DeepEqual(tools["history_draft"], tools["history_propose"]) {
 		t.Fatalf("got %v", tools)
+	}
+}
+
+func TestHistoryApplyIsAskedOnTheTerminalItComesFrom(t *testing.T) {
+	if !wantsCallerToken("git.history.requestapply") || wantsCallerToken("git.history.apply") {
+		t.Fatal("the user is asked on the agent's terminal, which the token names")
+	}
+	for _, tool := range historyMCPTools() {
+		if tool.Name == "history_apply" {
+			if got := tool.InputSchema["required"]; !reflect.DeepEqual(got, []string{"path", "proposal"}) {
+				t.Fatalf("required: %v", got)
+			}
+			return
+		}
+	}
+	t.Fatal("no history_apply")
+}
+
+// A cancelled call, or an agent that leaves, must close the connection: that is what takes the question back.
+func TestHistoryApplyStopsWaitingWhenTheAgentDoes(t *testing.T) {
+	for name, last := range map[string]string{
+		"cancelled": `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}`,
+		"left":      "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			asked := make(chan struct{})
+			sock := serve(t, func(req map[string]any) []string {
+				if req["method"] == "git.history.requestapply" {
+					close(asked)
+				}
+				return nil
+			})
+			var out bytes.Buffer
+			s := newMCPServer(func(string) (*Client, error) { return Connect(sock) }, &out)
+			in, agent := io.Pipe()
+			served := make(chan struct{})
+			go func() { s.serve(in); close(served) }()
+			io.WriteString(agent, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"history_apply","arguments":{"path":"/r","proposal":"p"}}}`+"\n")
+			<-asked
+			if last != "" {
+				io.WriteString(agent, last+"\n")
+				s.wg.Wait() // before the agent leaves
+			}
+			agent.Close()
+			<-served
+			if !strings.Contains(out.String(), `"isError":true`) {
+				t.Fatalf("the call did not end: %s", out.String())
+			}
+		})
 	}
 }

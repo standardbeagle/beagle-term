@@ -124,7 +124,9 @@ public static class GitCapabilityMethods
     public const string HistoryPropose = "git.history.propose";
     /// <summary>The user takes a proposal over into their draft, or dismisses it.</summary>
     public const string HistorySettle = "git.history.settle";
-    /// <summary>The notification to every window that there is a new proposal in some repository.</summary>
+    /// <summary>An agent asks the user, on its terminal, to apply a proposal. Allow applies that one result, once.</summary>
+    public const string HistoryRequestApply = "git.history.requestapply";
+    /// <summary>The notification to every window that the proposals of some repository changed.</summary>
     public const string HistoryProposed = "git.history.proposed";
     /// <summary>Saves an edit to the draft the preview shows. Changes nothing in the repository.</summary>
     public const string HistoryEdit = "git.history.edit";
@@ -138,7 +140,7 @@ public static class GitCapabilityMethods
     /// <summary>
     /// What only the user does, in a window: change the draft, make it real, go back, delete a restore point,
     /// settle a proposal. The session server refuses these to every other caller; looking (preview, restore points),
-    /// trying a plan out and proposing one are anyone's.
+    /// trying a plan out, proposing one and asking the user to apply it are anyone's.
     /// </summary>
     public static bool IsTheUsers(string method) =>
         method is HistoryEdit or HistoryGoTo or HistoryApply or HistoryGoBack or HistoryForget or HistorySettle;

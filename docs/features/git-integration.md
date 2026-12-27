@@ -297,10 +297,22 @@ keeps it beside your draft, and the history view shows it as one line, such as "
 - **Back to mine** returns to your draft, and the proposal stays.
 - **Dismiss** deletes the proposal.
 
-To apply a proposal, choose **Work on from here** and then **Apply**. Only you can do that; an agent can't take over,
-apply or dismiss a proposal. A branch has one proposal at a time: a newer one replaces it. When your branch or the base has
+To apply a proposal, choose **Work on from here** and then **Apply**, or allow it when the agent asks. An agent can't take
+over or dismiss a proposal. A branch has one proposal at a time: a newer one replaces it. When your branch or the base has
 changed since, the line says so, and **Look at it** works the plan out again on what is there now. A proposal is no longer
 shown once none of its commits is on the branch. The name in the line is that of the terminal the proposal came from.
+
+With `history_apply` the agent asks you to apply its proposal. The question appears on the agent's terminal and holds
+what you would allow: the new commits with their whole messages and authors, what is left out, and each conflict answer in
+full. Files that end up different are named up to 30 and counted after that; the history view lists them all. The question
+also says when commits are already on a remote.
+
+- **Allow** applies the result you were shown, once. If anything would now come out differently, nothing is applied. Only
+  a `commit-msg` hook of yours can still edit a changed message, as it does when you commit. The commits you had stay in a restore point, so you can go back.
+- **Deny**, or no answer within five minutes, changes nothing. The question also goes away when the agent stops waiting.
+- When the branch or its base has changed since the proposal, nothing is applied and the agent has to propose again. The
+  same goes for a proposal that you took over or dismissed while the question was open.
+- A result that is too long to show in full is not asked about. You can still apply it from the history view.
 
 ## Panels follow the repository
 

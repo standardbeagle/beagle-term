@@ -122,17 +122,19 @@ public sealed class GitHistoryApplyService : GitServiceBase
     internal Func<string, string, Task>? After { get; init; }
 
     /// <param name="ct">Stops the work before the first ref is written; after that Apply runs to its end.</param>
+    /// <param name="result">The <see cref="HistoryResult.Name"/> of the only result to apply.</param>
     public async Task<HistoryApplied> ApplyAsync(
         string cwd, string? onto, HistorySeen seen, Func<string?, HistoryDraft>? draftOf = null, CancellationToken ct = default,
-        HistoryRemembered? remembered = null)
+        HistoryRemembered? remembered = null, string? result = null)
     {
         if (!WorksHere) return Refused(HistoryApplyRefusal.NotOnThisHostYet);
         cwd = await TopOf(cwd, ct).ConfigureAwait(false);
         HistoryApplied? applied = null;
-        var preview = await _preview.PreviewAsync(cwd, onto, draftOf, async (p, result) =>
+        var preview = await _preview.PreviewAsync(cwd, onto, draftOf, async (p, now) =>
         {
-            if (Changed(p, seen) is null)
-                applied = await ApplyResult(cwd, p, result, ct).ConfigureAwait(false) with { Answered = [.. p.Rows.SelectMany(r => r.Answered)] };
+            if (Changed(p, seen) is not null) return;
+            applied = result is not null && now.Name != result ? Refused(HistoryRequestRefusal.ResultChanged) with { Branch = p.Branch }
+                : await ApplyResult(cwd, p, now, ct).ConfigureAwait(false) with { Answered = [.. p.Rows.SelectMany(r => r.Answered)] };
         }, ct, remembered).ConfigureAwait(false);
 
         return applied ?? Refused(

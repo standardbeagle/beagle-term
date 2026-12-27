@@ -49,4 +49,32 @@ public sealed class UserConsentTests
         Assert.False(_consent.TryAnswer("terminal", id, allow: true));
         Assert.Equal((id, UserConsent.Outcome.NoAnswer, "nobody"), _consent.Recent.Select(a => (a.Id, a.Outcome, a.By)).Single());
     }
+
+    [Fact]
+    public async Task AQuestionThatCouldNotBeShown_IsNotAnUnansweredOne()
+    {
+        using var gone = new CancellationTokenSource();
+        List<Task<UserConsent.Outcome>> asked = [];
+        UserConsent.Outcome? refused = null;
+        while (refused is null)
+        {
+            var next = _consent.AskAsync("agent", "window", "terminal-" + asked.Count, "An agent", "end", "a shell", gone.Token);
+            if (next.IsCompleted) refused = await next;
+            else asked.Add(next);
+        }
+        Assert.Equal(UserConsent.Outcome.NotAsked, refused);
+        gone.Cancel();
+        foreach (var one in asked) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => one.WaitAsync(TestTimeouts.Hang));
+    }
+
+    [Fact]
+    public async Task ALiveUpgrade_DoesNotCarryAQuestionNobodyWaitsForAnyMore()
+    {
+        var (asked, id) = Ask();
+        var successor = new SurfaceStore();
+        Assert.Equal(0, successor.ImportOwner(_store.ExportOwner("terminal")!));
+        Assert.Empty(successor.List());
+        Assert.True(_consent.TryAnswer("terminal", id, allow: false));
+        await asked.WaitAsync(TestTimeouts.Hang);
+    }
 }
