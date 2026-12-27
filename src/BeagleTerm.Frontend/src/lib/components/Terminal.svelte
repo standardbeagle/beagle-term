@@ -2754,10 +2754,10 @@ import type { Execution } from '$lib/types';
     }
 
     // Files (no folder among them) are ATTACHED, as a paste is: put on the session's host, and their paths go at the
-    // prompt — the same as a drop on a terminal and the phone's attach button (host-file-transfer.ts). A folder cannot
-    // be read in the page, so a drop that holds one is copied whole into the session's directory, as before.
+    // prompt — the same as a drop on a terminal and the phone's attach button (host-file-transfer.ts). On a console, a drop
+    // that holds a folder is copied whole into the session's directory; a terminal's program takes no folder, and the user is told.
     const dropped = droppedFiles(event.dataTransfer);
-    if (dropped.files.length && !dropped.folders && proc) {
+    if (proc && (proc.type === 'pty' || (dropped.files.length && !dropped.folders))) {
       // Beside a terminal tile, on its pane: the tile's program gets them, under the id its terminal draws them by.
       const tileOver = proc.state === 'exited' || (!!proc.daemonProcessId && interruptions.reasonFor(proc.daemonProcessId) === 'daemon-restarted');
       const taker = proc.type === 'pty' ? (tileOver ? null : proc.daemonProcessId) : desktopStore.commandBoxOf(proc.id) ? proc.id : null;
@@ -2765,7 +2765,7 @@ import type { Execution } from '$lib/types';
         notificationStore.showToast('Nothing here takes files', 'Drop them on a terminal, a chat or a command input.', 'error');
         return;
       }
-      terminalFiles.attach(taker, managerOf(proc.id), dropped.files);
+      terminalFiles.attach(taker, managerOf(proc.id), dropped.files, dropped.folders);
       if (splitActive && proc.id !== foregroundId) focusGlance(proc.id);
       else if (proc.type !== 'pty') commandInputRef?.focus();
       return;

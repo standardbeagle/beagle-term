@@ -81,7 +81,7 @@ export function createTerminalFiles(deps: TerminalFilesDeps) {
      * A page cannot read a folder: `folders` says how many were left out.
      */
     attach(terminalId: string | null | undefined, manager: Manager, files: readonly File[], folders = 0): void {
-      if (folders) deps.notify('Folders are not attached', 'Drop a folder on a directory listing to copy it to the host.');
+      if (folders) deps.notify('Folders are not attached', 'Use /sync up in a console to copy a folder to the host.');
       if (!files.length) return;
       const sessionManagerId = manager();
       if (!terminalId || !sessionManagerId) {

@@ -416,13 +416,19 @@ Host beagle-test-ssh-away
   StrictHostKeyChecking no
   UserKnownHostsFile $config_known_hosts
 
-# Reached only through another host: the name is the container's on the fixtures' own network
+# Reached only through another host: the name is the container's on the fixtures' own network. The jump names an address, not an
+# alias: the SSH library reads the config for the address, so an alias's own IdentityFile is not used for the jump.
+Host localhost
+  IdentityFile $rsa_key
+  StrictHostKeyChecking no
+  UserKnownHostsFile $config_known_hosts
+
 Host beagle-test-ssh-behind
   HostKeyAlias beagle-test-ssh-behind
   HostName beagleterm-ssh-multiauth
   Port 22
   User testuser
-  ProxyJump beagle-test-ssh
+  ProxyJump testuser@localhost:2232
   IdentityFile $rsa_key
   StrictHostKeyChecking no
   UserKnownHostsFile $config_known_hosts

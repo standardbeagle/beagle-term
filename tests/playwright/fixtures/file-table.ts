@@ -102,10 +102,19 @@ export async function dropPaths(page: Page, target: Locator, paths: string[]): P
   const box = (await target.boundingBox())!;
   const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   const cdp = await page.context().newCDPSession(page);
+  // What was under the pointer, for a drop that ends in the wrong place.
+  await page.evaluate(() => {
+    const w = window as unknown as { __droppedOn?: string };
+    w.__droppedOn = 'nothing: the page got no drop';
+    addEventListener('drop', (e) => {
+      w.__droppedOn = e.composedPath().slice(0, 12).map((n) => (n instanceof Element ? `${n.tagName}.${n.getAttribute('class') ?? ''}` : '')).join(' < ');
+    }, { capture: true, once: true });
+  });
   try {
     for (const type of ['dragEnter', 'dragOver', 'dragOver', 'drop'] as const) {
       await cdp.send('Input.dispatchDragEvent', { type, ...at, data: { items: [], files: paths, dragOperationsMask: 1 } });
     }
+    console.log(`[file-table] ${paths.length} dropped on ${await page.evaluate(() => (window as unknown as { __droppedOn?: string }).__droppedOn)}`);
   } finally {
     await cdp.detach();
   }

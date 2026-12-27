@@ -18,14 +18,23 @@ test.describe('files into terminals', () => {
   terminalTable(test, 'a host behind another', 'workspace://testuser@beagle-test-ssh-behind',
     async () => (await ssh()) ?? ((await checkSshFixturePort(2224)) ? null : sshFixtureSkipReason()));
 
-  test('files let go beside every pane are refused with a word, and the window stays', async ({ page, tempDir }) => {
+  test('files let go beside every pane are refused, and the window stays', async ({ page, tempDir }) => {
     await closeAllSessions();
     await waitForSession(page, '/?auto-session');
     const path = tempDir.file('stray.txt');
     writeFileSync(path, 'stray');
     const before = page.url();
+    // After the app's own listeners: whether it refused the drag. Headless Chromium does not open a file nobody refused, so the
+    // address alone would prove nothing.
+    await page.evaluate(() => {
+      const seen = ((window as unknown as { __drags: string[] }).__drags = []) as string[];
+      window.addEventListener('dragover', (e) => seen.push(`${e.defaultPrevented ? 'refused' : 'left to the browser'}: ${e.dataTransfer?.dropEffect}`));
+    });
     for (const place of ['nav.sidebar', '.status-bar']) {
+      await page.evaluate(() => { (window as unknown as { __drags: string[] }).__drags.length = 0; });
       await dropPaths(page, page.locator(place).first(), [path]);
+      const drags = await page.evaluate(() => (window as unknown as { __drags: string[] }).__drags);
+      expect([...new Set(drags)], place).toEqual(['refused: none']);
       await expect(page.locator('.command-input textarea').first(), `${place}: the file was opened in place of the window`).toBeVisible();
       expect(page.url()).toBe(before);
     }
