@@ -162,8 +162,9 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
 function render(h: ReturnType<typeof fakeHost>, target?: { sessionManagerId: string; repoPath: string }) {
   host = document.createElement('div');
   document.body.appendChild(host);
-  const props = $state({ data: h.preview() as Record<string, unknown>, client: { call: h.call, target }, onData: (d: Record<string, unknown>) => { props.data = d; } });
+  const props = $state({ data: h.preview() as Record<string, unknown>, client: { call: h.call, target }, connected: true, onData: (d: Record<string, unknown>) => { props.data = d; } });
   mounted = mount(GitHistoryWidget as never, { target: host, props }) as Record<string, unknown>;
+  return props;
 }
 
 const after = () => [...host!.querySelectorAll<HTMLElement>('[data-side=after]')];
@@ -966,6 +967,36 @@ describe('a proposal in GitHistoryWidget', () => {
     expect(subjects()).toEqual(['Explain it', 'Add filter', 'Sort list']);
     expect(line()).toContain('Tidy up');
     expect(h.calls).toEqual(['git:historyPreview', 'git:historyPreview']);
+  });
+
+  it('makes room when a rebase is asked for from outside, and nothing can be applied until that is here', async () => {
+    const h = fakeHost();
+    h.save({ name: 'Mine', steps: [[B], [A], [C]], dropped: [] });
+    const props = render(h, { sessionManagerId: 'sm1', repoPath: '/repo' });
+    expect(applyButton().disabled).toBe(false);
+    h.proposal = { name: 'Tidy up', steps: [[A, B], [C]], dropped: [], onto: 'main' };
+    props.data = { ...h.preview(), requestedOnto: 'main' };
+    await tick();
+    await click('Look at it');
+    // `git rebase main` typed again: the same base, without the proposal.
+    props.data = { ...props.data, requestedOnto: 'main', requestedProposal: null, pending: true };
+    await tick();
+    expect(text()).toContain('Waiting for the rebase onto main. Below is the preview from before.');
+    expect(applyButton().disabled).toBe(true);
+    props.connected = false;
+    await tick();
+    expect(text()).toContain('Reconnect this panel to see the rebase onto main.');
+    props.connected = true;
+    props.data = { ...h.preview(), requestedOnto: 'main' };
+    await tick(); await tick();
+    expect(text()).not.toContain('Below is the preview from before');
+    expect(applyButton().disabled).toBe(false);
+    const before = h.calls.length;
+    heard.get('git:historyProposed')!();
+    await waitFor(() => h.calls.length > before, 'the refresh');
+    await settled();
+    expect(h.sent.at(-1)![1]).toEqual({ remembers: true, onto: 'main' });
+    expect(subjects()).toEqual(['Explain it', 'Add filter', 'Sort list']);
   });
 
   it('goes into the draft as one version, which Undo takes back', async () => {

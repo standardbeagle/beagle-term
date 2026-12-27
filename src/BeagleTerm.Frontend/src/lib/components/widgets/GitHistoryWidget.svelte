@@ -58,6 +58,8 @@
   let branchNames = $state<string[]>([]);
   let run = 0;
   let shown = untrack(() => requestedOnto(data));
+  /** The contents after a `pending` have not been seen yet. */
+  let arriving = false;
 
   /** Answers being typed, by question, so that looking at another commit does not lose them. */
   const typing = new Map<string, string>();
@@ -65,6 +67,8 @@
   const ticked = new Map<string, boolean>();
 
   const preview = $derived(extractHistory(data));
+  /** Another base was asked for from outside, and what is on screen is still from before. */
+  const pending = $derived(data.pending === true);
   const draft = new DraftEditor(() => client, () => preview, () => void load(wanted), () => { run++; loading = false; });
   const plan = $derived(draft.plan);
   const base = $derived(preview ? baseName(preview) : 'the new base');
@@ -94,7 +98,22 @@
   // The panel can be re-pointed from outside (Preview rebase on another branch).
   $effect(() => {
     const next = requestedOnto(data);
+    const now = data;
     untrack(() => {
+      if (now.pending === true) {
+        // Also on the same base: a proposal that was looked at makes room for the user's own preview.
+        run++;
+        loading = false;
+        wanted = shown = next;
+        looking = null;
+        arriving = true;
+        return;
+      }
+      if (arriving) {
+        // A restored panel had a proposal on screen, and its refreshes ask for that one again.
+        arriving = false;
+        looking = extractHistory(now)?.proposal?.shown ? String(now.requestedProposal) : null;
+      }
       if (next === shown) return;
       shown = next;
       if (next === wanted) return;
@@ -204,7 +223,7 @@
     void focusRow(side, run.hash);
   }
 
-  const canEdit = $derived(connected && draft.editable && !peeking);
+  const canEdit = $derived(connected && draft.editable && !peeking && !pending);
 
   /** Without `take` the question is open again, also when the host remembers an answer. */
   function answerQuestion(question: QuestionKey, take?: Take, text?: string, remember: boolean | null = null): void {
@@ -662,6 +681,11 @@
     <span class="updating" aria-live="polite">{loading || draft.updating ? 'Working it out…' : ''}</span>
   </form>
 
+  {#if pending && preview}
+    <div class="problem" role="status">
+      {connected ? 'Waiting for' : 'Reconnect this panel to see'} the rebase onto <strong>{wanted ?? 'the main branch'}</strong>. Below is the preview from before.
+    </div>
+  {/if}
   {#if loadError ?? draft.error}
     <div class="problem refused" role="alert">
       <span>{loadError ?? draft.error}</span>
@@ -674,7 +698,7 @@
     <div class="problem refused" role="alert">
       <span>This draft was changed in another window first. You see that version now.</span>
       {#if draft.refused.mine}
-        <button type="button" disabled={!connected || loading || !draft.editable} onclick={keepMine}>Use mine instead</button>
+        <button type="button" disabled={!connected || loading || pending || !draft.editable} onclick={keepMine}>Use mine instead</button>
       {/if}
       <button type="button" onclick={() => (draft.refused = null)}>Keep this one</button>
     </div>
@@ -685,7 +709,7 @@
     <HistoryProposal
       proposal={preview.proposal}
       {preview}
-      disabled={!connected || loading || draft.updating}
+      disabled={!connected || loading || pending || draft.updating}
       subject={(hash) => texts.subject(hash)}
       onLook={() => void look(preview.proposal!.id)}
       onBack={() => void load(wanted)}
@@ -694,7 +718,7 @@
     />
   {/if}
   {#if !preview}
-    <div class="empty">Working out the result…</div>
+    <div class="empty">{connected ? 'Working out the result…' : 'Reconnect this panel to see the result.'}</div>
   {:else if preview.refusal}
     <div class="problem" role="status">{refusalText(preview)}</div>
   {:else}
@@ -719,7 +743,7 @@
           {client}
           {connected}
           after={result.after.length}
-          busy={loading || draft.updating}
+          busy={loading || pending || draft.updating}
           writing={writingNow}
           onSettled={(applied) => { if (applied) ticked.clear(); void load(wanted); }}
         />
@@ -731,7 +755,7 @@
           {pusher}
           {client}
           {connected}
-          busy={loading || draft.updating || writingNow}
+          busy={loading || pending || draft.updating || writingNow}
           onSettled={() => void load(wanted, looking)}
         />
       {/if}

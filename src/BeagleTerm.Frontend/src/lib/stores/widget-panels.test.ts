@@ -650,6 +650,58 @@ describe('restore — panels whose command took arguments', () => {
   });
 });
 
+/** Typed as `git rebase <base>`: the panel says which base it is about from the start, also while it cannot load it. */
+describe('a rebase preview opened on another base', () => {
+  const target = { sessionManagerId: 'sm-1', repoPath: '/src/app' };
+  const settled = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+  const answer = (sent: Record<string, unknown>, onto: string) => emit(gitResultEvent('git:historyPreview'), { correlationId: sent.correlationId, onto });
+  async function onMain() {
+    const panel = widgetPanelStore.open(DESKTOP, 'gitHistory', target, { onto: 'main' }, 'proc-1');
+    answer(lastSent('git:historyPreview'), 'main');
+    await settled();
+    expect(panel.data).toMatchObject({ onto: 'main', requestedOnto: 'main' });
+    expect(panel.data.pending).toBeUndefined();
+    return panel;
+  }
+
+  it('marks what is on screen as from before, until the new one is there', async () => {
+    const panel = await onMain();
+    widgetPanelStore.open(DESKTOP, 'gitHistory', target, { onto: 'release' });
+    expect(panel.data).toMatchObject({ onto: 'main', requestedOnto: 'release', pending: true });
+    const asked = lastSent('git:historyPreview');
+    expect(asked).toMatchObject({ onto: 'release' });
+    emit('git:error', { correlationId: asked.correlationId, error: 'busy' });
+    await settled();
+    expect(panel.loadError).toBeTruthy();
+    expect(panel.data).toMatchObject({ requestedOnto: 'release', pending: true });
+    expect(panel.args).toEqual({ onto: 'release' });
+  });
+
+  it('keeps the base for a disconnected panel, and loads it on Reconnect', async () => {
+    const panel = await onMain();
+    widgetPanelStore.disconnect(DESKTOP, panel.id);
+    mockSend.mockClear();
+    widgetPanelStore.open(DESKTOP, 'gitHistory', target, { onto: 'release' });
+    expect(mockSend.mock.calls.some(([type]) => type === 'git:historyPreview')).toBe(false);
+    expect(panel).toMatchObject({ connected: false, stale: true, args: { onto: 'release' } });
+    expect(panel.data).toMatchObject({ onto: 'main', requestedOnto: 'release', pending: true });
+    widgetPanelStore.reconnect(DESKTOP, panel.id);
+    expect(lastSent('git:historyPreview')).toMatchObject({ onto: 'release' });
+  });
+
+  it('takes over the restored panel that has no session, instead of adding a second', () => {
+    widgetPanelStore.restore(DESKTOP, [{
+      id: 'h-1', kind: 'widget', ownerProcessId: null,
+      payload: { widgetKind: 'gitHistory', repoPath: '/src/app', connected: true, args: { onto: 'main' } }
+    }], () => undefined);
+    const panel = widgetPanelStore.open(DESKTOP, 'gitHistory', target, { onto: 'release' }, 'proc-1');
+    expect(panel.id).toBe('h-1');
+    expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(1);
+    expect(panel).toMatchObject({ connected: true, ownerProcessId: 'proc-1' });
+    expect(lastSent('git:historyPreview')).toMatchObject({ onto: 'release' });
+  });
+});
+
 /** The host answers two questions in the order it finishes them, not in the order they were asked. */
 describe('a panel asked again before its first answer', () => {
   const target = { sessionManagerId: 'sm-1', repoPath: '/src/app' };

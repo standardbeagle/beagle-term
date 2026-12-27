@@ -52,15 +52,17 @@ internal sealed record EnhancedView(string Id, string Title, Func<IReadOnlyList<
     private static ViewCall? ReadRebase(IReadOnlyList<string> args)
     {
         string? onto = null;
+        var interactive = false;
         foreach (var arg in args)
         {
-            if (arg is "-i" or "--interactive" or "--update-refs") continue;
+            if (arg is "-i" or "--interactive") { interactive = true; continue; }
+            if (arg == "--update-refs") continue;
             // A second word is the branch to switch to first.
             if (onto is not null || arg.Length == 0 || arg[0] == '-') return null;
             onto = arg;
         }
-        onto ??= "@{upstream}";
-        return new ViewCall($"Show-GitHistory -Onto {TypedCommandWords.QuotePowerShell(onto)}") { RebaseOnto = onto };
+        return new ViewCall($"Show-GitHistory -Onto {TypedCommandWords.QuotePowerShell(onto ?? GitHistoryPreviewService.Upstream)}")
+            { Rebase = new RebaseLine(onto, interactive) };
     }
 
     /// <summary><c>git blame [-L from,to] [--] file</c>.</summary>
@@ -93,6 +95,9 @@ internal sealed record EnhancedView(string Id, string Title, Func<IReadOnlyList<
         text.Length is > 0 and <= 9 && text.All(char.IsAsciiDigit) && int.Parse(text) is > 0 and var n ? n : null;
 }
 
+/// <param name="Onto">Null when the line named no base.</param>
+internal sealed record RebaseLine(string? Onto, bool Interactive);
+
 /// <summary>One opening of a view: the line that opens it, and what must hold where it opens.</summary>
 /// <param name="Line">The PowerShell line, without the directory.</param>
 internal sealed record ViewCall(string Line)
@@ -103,8 +108,8 @@ internal sealed record ViewCall(string Line)
     /// <summary>The view is about unresolved conflicts, so without any the rule does not apply.</summary>
     public bool NeedsConflicts { get; init; }
 
-    /// <summary>The view is about a rebase onto this, so where it could not show or apply one the rule does not apply.</summary>
-    public string? RebaseOnto { get; init; }
+    /// <summary>The rebase the view stands for; where it could not show or apply that one, the rule does not apply.</summary>
+    public RebaseLine? Rebase { get; init; }
 
     /// <summary>What <c>git -C</c> named, in order; empty when it was not given.</summary>
     public IReadOnlyList<string> Directories { get; init; } = [];
@@ -128,23 +133,25 @@ internal sealed record ViewCall(string Line)
         }
     }
 
-    /// <summary>How long the question to git may hold a line up. Unanswered, the standard command runs.</summary>
+    /// <summary>How long the question to git may hold a line up. Unanswered, a rebase is previewed and anything else runs as typed.</summary>
     private static readonly TimeSpan GitBudget = TimeSpan.FromSeconds(3);
 
     /// <summary>Whether the view has something to show. Starts git, so only a rule that already matched asks.</summary>
     internal async Task<bool> AppliesAsync(string cwd, CancellationToken ct)
     {
-        if (!NeedsConflicts && RebaseOnto is null) return true;
-        if (RebaseOnto is not null && !GitHistoryApplyService.WorksOnThisHost) return false;
+        if (!NeedsConflicts && Rebase is null) return true;
+        if (Rebase is not null && !GitHistoryApplyService.WorksOnThisHost) return false;
         if (Unavailable(cwd) is not null) return false;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(GitBudget);
         try
         {
-            if (RebaseOnto is { } onto) return await new GitHistoryPreviewService().HasCommitsToShowAsync(DirectoryIn(cwd), onto, budget.Token);
+            if (Rebase is { } rebase)
+                return await new GitHistoryPreviewService().StandsForRebaseAsync(DirectoryIn(cwd), rebase.Onto, rebase.Interactive, budget.Token);
             return (await new GitService().GetMergeState(DirectoryIn(cwd), budget.Token)).ConflictedFiles is { Count: > 0 };
         }
-        catch (Exception) when (!ct.IsCancellationRequested) { return false; }
+        // The view changes nothing and says itself what is wrong; the rebase would rewrite the branch the user wanted to look at.
+        catch (Exception) when (!ct.IsCancellationRequested) { return Rebase is not null; }
     }
 
     private string DirectoryIn(string cwd) =>

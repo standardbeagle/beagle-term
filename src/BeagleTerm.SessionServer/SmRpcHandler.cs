@@ -1352,7 +1352,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             {
                 // What runs may differ from what was typed (EnhancedCommands). Whether a view can open is asked here, in
                 // the command's own turn, because the command before this one may have changed the folder.
-                var (line, lineIsBash, instead, note) = RunInstead(record.Enhanced, command, bashMode, string.IsNullOrEmpty(cwd) ? sm.Cwd : cwd);
+                var (line, lineIsBash, instead, note) = await RunInsteadAsync(record.Enhanced, command, bashMode,
+                    string.IsNullOrEmpty(cwd) ? sm.Cwd : cwd, execCts.Token);
                 var effectiveCommand = lineIsBash
                     ? sm.TranspileBash(line) ?? line
                     : line;

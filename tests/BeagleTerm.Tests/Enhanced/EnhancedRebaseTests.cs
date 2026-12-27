@@ -67,6 +67,49 @@ public sealed class EnhancedRebaseTests
         Assert.False(await Opens(repo, "git rebase main"));
     }
 
+    /// <summary>The upstream was rewritten: git leaves out what it had once, and the preview would bring that back.</summary>
+    [SkippableFact]
+    public async Task ACommitTheUpstreamDropped_IsLeftOutByGit()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "Apply works on Linux only");
+        using var repo = Feature();
+        repo.Git("checkout", "-q", "-b", "topic", "main");
+        repo.Git("branch", "-q", "--set-upstream-to=main");
+        repo.Commit("Mine", ("e.txt", "1\n"));
+        Assert.True(await Opens(repo, "git rebase"));
+        repo.Git("checkout", "-q", "main");
+        repo.Git("reset", "-q", "--hard", "HEAD~1");
+        repo.Commit("Written again", ("f.txt", "1\n"));
+        repo.Git("checkout", "-q", "topic");
+
+        Assert.False(await Opens(repo, "git rebase"));
+        Assert.True(await Opens(repo, "git rebase main")); // named, git takes both commits too
+        repo.Git("rebase", "-q");
+        Assert.Equal("Mine\nWritten again\nBase", repo.Git("log", "--format=%s"));
+    }
+
+    [SkippableFact]
+    public async Task WithoutABranch_TheLineIsGitsOwn()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "Apply works on Linux only");
+        using var repo = Feature();
+        repo.Git("checkout", "-q", "--detach");
+        Assert.False(await Opens(repo, "git rebase -i HEAD~1"));
+    }
+
+    [SkippableFact]
+    public async Task FixupsThatGitIsSetToFold_AreGitsOwn()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "Apply works on Linux only");
+        using var repo = Feature();
+        repo.Git("config", "rebase.autoSquash", "true");
+        Assert.True(await Opens(repo, "git rebase -i main"));
+        repo.Commit("fixup! One", ("b.txt", "2\n"));
+        Assert.False(await Opens(repo, "git rebase -i main"));
+        repo.Git("config", "rebase.autoSquash", "false");
+        Assert.True(await Opens(repo, "git rebase -i main"));
+    }
+
     [Fact]
     public async Task WhereApplyDoesNotWork_TheLineIsGitsOwn()
     {

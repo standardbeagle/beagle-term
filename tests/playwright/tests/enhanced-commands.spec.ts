@@ -85,6 +85,9 @@ test.describe('enhanced commands', () => {
     const preview = page.locator(active).getByRole('region', { name: 'Rebase preview', exact: true });
     await expect(preview).toContainText('second', { timeout: 15_000 });
     await page.screenshot({ path: test.info().outputPath('rebase-view.png') });
+    const moves = await run(page, 'git --no-pager reflog --format=%gs', 'Enter', false);
+    await expect(moves).toContainText('second');
+    await expect(moves, 'opening the preview rewrote the branch').not.toContainText('rebase');
 
     const standard = await run(page, 'git rebase --autosquash HEAD~1', 'Enter', false);
     await expect(view(standard)).toHaveCount(0);
