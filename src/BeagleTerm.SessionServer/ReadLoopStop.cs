@@ -12,9 +12,19 @@ internal static class ReadLoopStop
     /// </summary>
     internal static async Task<bool> WithinAsync(Task loop, TimeSpan bound, Func<TimeSpan, Task>? delay = null)
     {
-        delay ??= Task.Delay;
+        delay ??= PartAsync;
         for (var look = 0; look < Looks && !loop.IsCompleted; look++)
             await Task.WhenAny(loop, delay(bound / Looks)).ConfigureAwait(false);
         return loop.IsCompleted;
+    }
+
+    /// <summary>
+    /// One part of the wait. Timers run ahead of the thread pool's queue, so on a starved pool every part could end while the loop still
+    /// stood in that queue. The yield puts the part's end behind the work that was queued before it.
+    /// </summary>
+    private static async Task PartAsync(TimeSpan part)
+    {
+        await Task.Delay(part).ConfigureAwait(false);
+        await Task.Yield();
     }
 }
