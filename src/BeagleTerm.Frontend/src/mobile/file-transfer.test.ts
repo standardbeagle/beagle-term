@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFileTransfer, transferRefusalText } from './file-transfer.svelte';
 import { TransferError } from '$lib/utils/host-file-transfer';
 import type { MobileTransport } from './transport';
@@ -124,6 +124,95 @@ describe('mobile file transfer', () => {
     running[1].done({ name: 'b.iso', size: 1 });
     expect(await second).toBe(true);
     expect(files.status).toMatchObject({ kind: 'done' });
+  });
+
+  describe('a send that stops', () => {
+    afterEach(() => vi.useRealTimers());
+
+    /** A host that keeps each upload by its id; `refuse` may answer a request with an error first. */
+    function host(refuse: (method: string, name: string) => TransferError | null = () => null) {
+      const names = new Map<string, string>();
+      const { t, calls } = transport((method, payload) => {
+        const id = String(payload.uploadId ?? `u-${payload.name}`);
+        if (method === 'files:uploadBegin') names.set(id, String(payload.name));
+        const refused = refuse(method, names.get(id) ?? '');
+        if (refused) return refused;
+        if (method === 'files:uploadBegin') return { uploadId: id };
+        if (method === 'files:uploadStatus') return { received: 0 };
+        if (method === 'files:uploadEnd') return { path: `/up/${names.get(id)}`, insert: `/up/${names.get(id)}` };
+        return {};
+      });
+      const type = vi.fn(async (_text: string, onTyped: () => void) => { onTyped(); return true; });
+      const files = createFileTransfer(t, () => ({ processId: 'p1', sessionManagerId: null }), () => ['files'], { type });
+      const begun = () => calls.filter((c) => c.method === 'files:uploadBegin').map((c) => c.payload.name);
+      const aborted = () => calls.filter((c) => c.method === 'files:uploadAbort').map((c) => c.payload.uploadId);
+      return { files, type, begun, aborted };
+    }
+    const named = (...names: string[]) => names.map((n) => new File(['abc'], n));
+
+    it('says which file failed and what is there already, and Retry sends only the rest', async () => {
+      let full = true;
+      const { files, type, begun } = host((method, name) => method === 'files:uploadBegin' && name === 'b.txt' && full ? new TransferError('The disk is full.', 'disk-full') : null);
+      expect(await files.attach(named('a.txt', 'b.txt', 'c.txt'))).toBe(false);
+      expect(type).not.toHaveBeenCalled();
+      expect(files.status).toMatchObject({ kind: 'error', text: 'b.txt was not sent. The disk is full. Already on the computer:', paths: ['/up/a.txt'] });
+
+      full = false;
+      files.status!.retry!();
+      await vi.waitFor(() => expect(files.status?.kind).toBe('done'));
+      expect(type.mock.calls.map((c) => c[0])).toEqual(['/up/a.txt /up/b.txt /up/c.txt ']);
+      expect(begun()).toEqual(['a.txt', 'b.txt', 'b.txt', 'c.txt']);
+    });
+
+    it('goes on with the same upload after a lost connection, and gives it up when dismissed', async () => {
+      vi.useFakeTimers();
+      let down = true;
+      const { files, type, begun, aborted } = host((method) => down && method !== 'files:uploadBegin' ? new TransferError('No answer', 'timeout') : null);
+      const first = files.attach(named('a.txt'));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(files.status?.text).toBe('Waiting for the connection to send a.txt…');
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(await first).toBe(false);
+      expect(files.status).toMatchObject({ kind: 'error', text: 'The connection was lost. Retry goes on where it stopped.' });
+
+      files.status!.retry!();
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      down = false;
+      files.status!.retry!();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(files.status?.kind).toBe('done');
+      expect(type).toHaveBeenCalledTimes(1);
+      expect(begun()).toEqual(['a.txt']);
+      expect(aborted()).toEqual([]);
+
+      down = true;
+      void files.attach(named('b.txt'));
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      files.dismiss();
+      expect(aborted()).toEqual(['u-b.txt']);
+      expect(files.status).toBeNull();
+    });
+
+    it('can be cancelled, and types nothing by itself', async () => {
+      const { files, type, aborted } = host((method, name) => {
+        if (method === 'files:uploadChunk' && name === 'b.txt') files.status!.cancel!();
+        return null;
+      });
+      expect(await files.attach(named('a.txt', 'b.txt'))).toBe(false);
+      expect(files.status).toMatchObject({ kind: 'done', text: 'Cancelled. Already on the computer:', paths: ['/up/a.txt'] });
+      expect(aborted()).toEqual(['u-b.txt']);
+      expect(type).not.toHaveBeenCalled();
+      files.status!.typePaths!();
+      expect(type).toHaveBeenCalledWith('/up/a.txt ', expect.any(Function));
+    });
+
+    it('takes files chosen meanwhile into the same send', async () => {
+      const { files, type } = host();
+      const first = files.attach(named('a.txt'));
+      const second = files.attach(named('b.txt'));
+      expect(await Promise.all([first, second])).toEqual([true, true]);
+      expect(type.mock.calls.map((c) => c[0])).toEqual(['/up/a.txt /up/b.txt ']);
+    });
   });
 
   it('words a refusal for the phone', () => {

@@ -84,7 +84,11 @@
       <span>{files.status.text}</span>
       {#if files.status.cancel}
         <button type="button" onclick={files.status.cancel} data-testid="mobile-files-cancel">Cancel</button>
-      {:else if files.status.typePaths && canType}
+      {/if}
+      {#if files.status.retry}
+        <button type="button" onclick={files.status.retry} data-testid="mobile-files-retry">Retry</button>
+      {/if}
+      {#if files.status.typePaths && canType}
         <button type="button" disabled={typing} onclick={files.status.typePaths} data-testid="mobile-files-type">Type {(files.status.paths?.length ?? 0) > 1 ? 'their paths' : 'its path'}</button>
       {/if}
       {#each files.status.paths ?? [] as p (p)}

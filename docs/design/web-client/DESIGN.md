@@ -590,7 +590,8 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   a FOLDER is still copied into the session's directory (`transfer:uploadTree`): a page cannot read a folder. Drops on
   a directory listing still copy into that directory. Download stays `transfer:download` (listing rows, the viewer).
 - **Phone.** The terminal view's Files sheet: Attach (types the path; with no typing allowed here it sends the file
-  and shows the path), and Save a file from the computer by its path as printed — the host resolves it
+  and shows the path; several go one after the other, with Cancel, and a send that stops says what is there already and
+  goes on from the same place with Retry), and Save a file from the computer by its path as printed — the host resolves it
   (`process.resolvePath`, the same rule a desktop click uses) and serves it in 1 MB slices (`file.serve {offset, length}`).
   Any size: a page would have to hold the whole file, so the browser's own download takes the bytes (`WebDownloads`,
   `mobile/device-download.ts`). The page asks for the file (`POST /api/files/download/begin`) and gets a link for this

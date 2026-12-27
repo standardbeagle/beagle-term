@@ -17,6 +17,7 @@ import { count } from '$lib/utils/formats.svelte';
 import type { RpcOptions, RpcOutcome } from '$lib/stores/rpc';
 import {
   attachToHost,
+  giveUpUpload,
   insertTextFor,
   TransferError,
   type AttachedFile,
@@ -37,7 +38,9 @@ export interface FileTransferStatus {
   paths?: string[];
   /** Stops it, while it is busy and can be stopped. */
   cancel?: () => void;
-  /** Types the paths at the prompt after all, when that was refused. */
+  /** Goes on with the files that are not sent yet, where the last try stopped. */
+  retry?: () => void;
+  /** Types the paths at the prompt after all, when that was refused or not every file was sent. */
   typePaths?: () => void;
 }
 
@@ -54,6 +57,20 @@ export interface FileTransferDeps {
    */
   type(text: string, onTyped: () => void): Promise<boolean>;
   save?: SaveFile;
+}
+
+/** Files on their way to the terminal's computer, as one send. */
+interface Sending {
+  /** Not there yet, the current one first. */
+  left: File[];
+  sent: AttachedFile[];
+  /** The current file's upload on the host: a retry goes on with it. */
+  upload: { uploadId: string | null };
+  /** Whether their paths are typed at the prompt once all are there. */
+  type: boolean;
+  stop: AbortController;
+  /** The try that is running, or null: it stopped, and waits for a retry. */
+  running: Promise<boolean> | null;
 }
 
 /** The phone's words for a transfer that did not happen. */
@@ -89,6 +106,9 @@ export function createFileTransfer(
 ) {
   let status = $state<FileTransferStatus | null>(null);
   let getting: AbortController | null = null;
+  let sending: Sending | null = null;
+  /** Transfers that run, whichever of them the status line shows. */
+  let running = 0;
 
   const tryRequest: TryRequest = <T>(method: string, payload?: Record<string, unknown>, options?: RpcOptions) =>
     transport.request<T>(method, payload, options) as Promise<RpcOutcome<T>>;
@@ -98,13 +118,16 @@ export function createFileTransfer(
   };
   // A transfer in flight holds an automatic update off (`app-update.ts`): a reload would cut it short.
   let releaseHold: (() => void) | null = null;
-  const set = (next: FileTransferStatus | null) => {
-    status = next;
-    if (next?.kind === 'busy') releaseHold ??= holdUpdates();
+  const holdWhileBusy = () => {
+    if (running > 0 || status?.kind === 'busy') releaseHold ??= holdUpdates();
     else {
       releaseHold?.();
       releaseHold = null;
     }
+  };
+  const set = (next: FileTransferStatus | null) => {
+    status = next;
+    holdWhileBusy();
     flushSync();
   };
   const allowed = (): boolean => {
@@ -113,19 +136,89 @@ export function createFileTransfer(
     return false;
   };
 
-  async function put(files: readonly File[]): Promise<AttachedFile[]> {
-    const done: AttachedFile[] = [];
-    for (const [i, file] of files.entries()) {
-      set({ kind: 'busy', text: files.length > 1 ? `Sending ${file.name} (${i + 1} of ${files.length})…` : `Sending ${file.name}…` });
-      done.push(
-        await attachToHost(file, file.name, route(), tryRequest, {
-          onProgress: (sent, total) => {
-            if (total > 512 * 1024) set({ kind: 'busy', text: `Sending ${file.name}… ${Math.floor((sent / total) * 100)}%` });
-          }
-        })
-      );
+  /** Sends files. Chosen while others are on their way, they join them; a send that stopped is given up for the new one. */
+  function send(files: readonly File[], type: boolean): Promise<boolean> {
+    if (sending?.running) {
+      sending.left.push(...files);
+      return sending.running;
     }
-    return done;
+    forgetStopped();
+    return start((sending = { left: [...files], sent: [], upload: { uploadId: null }, type, stop: new AbortController(), running: null }));
+  }
+
+  function start(job: Sending): Promise<boolean> {
+    job.stop = new AbortController();
+    return (job.running = run(job));
+  }
+
+  /** A send that stopped and is not tried again: what the host has of its current file is given up. */
+  function forgetStopped(): void {
+    if (!sending || sending.running) return;
+    if (sending.upload.uploadId) giveUpUpload(sending.upload.uploadId, route(), tryRequest);
+    sending = null;
+  }
+
+  async function run(job: Sending): Promise<boolean> {
+    // A save that is started meanwhile has the status line until it ends.
+    const busy = (text: string) => { if (!getting) set({ kind: 'busy', text, cancel: () => job.stop.abort() }); };
+    const current = () => {
+      const all = job.sent.length + job.left.length;
+      return all > 1 ? `${job.left[0].name} (${job.sent.length + 1} of ${all})` : job.left[0].name;
+    };
+    running++;
+    try {
+      while (job.left.length) {
+        const file = job.left[0];
+        busy(`Sending ${current()}…`);
+        const attached = await attachToHost(file, file.name, route, tryRequest, {
+          signal: job.stop.signal,
+          resume: job.upload,
+          onProgress: (sent, total) => {
+            if (total > 512 * 1024) busy(`Sending ${current()}… ${Math.floor((sent / total) * 100)}%`);
+          },
+          onWaiting: (waiting) => busy(waiting ? `Waiting for the connection to send ${current()}…` : `Sending ${current()}…`)
+        });
+        job.sent.push(attached);
+        job.left.shift();
+        job.upload = { uploadId: null };
+      }
+    } catch (err) {
+      stopped(job, err);
+      return false;
+    } finally {
+      running--;
+      holdWhileBusy();
+    }
+    sending = null;
+    if (job.type) return typePaths(job.sent);
+    set({ kind: 'done', text: job.sent.length > 1 ? 'Sent. They are on the computer at:' : 'Sent. It is on the computer at:', paths: job.sent.map((a) => a.path) });
+    return true;
+  }
+
+  /** Cancelled or failed: says so, and what is on the computer already. */
+  function stopped(job: Sending, err: unknown): void {
+    job.running = null;
+    const there = job.sent.length
+      ? { paths: job.sent.map((a) => a.path), ...(job.type ? { typePaths: () => { forgetStopped(); void typePaths(job.sent); } } : {}) }
+      : {};
+    const already = job.sent.length ? ' Already on the computer:' : '';
+    const code = err instanceof TransferError ? err.code : null;
+    if (code === 'cancelled') {
+      sending = null;
+      set({ kind: 'done', text: `Cancelled.${already}`, ...there });
+      return;
+    }
+    const failed = job.left[0].name;
+    const several = job.sent.length + job.left.length > 1;
+    // The browser can't read this one any more: only the others can still be sent.
+    if (code === 'changed') job.left.shift();
+    if (!job.left.length) sending = null;
+    set({
+      kind: 'error',
+      text: `${several ? `${failed} was not sent. ` : ''}${transferRefusalText(err)}${already}`,
+      ...there,
+      ...(job.left.length ? { retry: () => { if (sending === job && !job.running) void start(job); } } : {})
+    });
   }
 
   /** Types where the files went. Refused, that can be tried again from the status line: another send may take the place of its "Type anyway". */
@@ -159,30 +252,14 @@ export function createFileTransfer(
       return scopes().includes(FILES_SCOPE);
     },
 
-    /** Puts the files on the terminal's computer and types their paths at its prompt. */
+    /** Puts the files on the terminal's computer and types their paths at its prompt. Resolves to whether they were typed. */
     async attach(files: readonly File[]): Promise<boolean> {
-      if (!files.length || !allowed()) return false;
-      let attached: AttachedFile[];
-      try {
-        attached = await put(files);
-      } catch (err) {
-        set({ kind: 'error', text: transferRefusalText(err) });
-        return false;
-      }
-      return typePaths(attached);
+      return files.length > 0 && allowed() && send(files, true);
     },
 
     /** Puts the files on the terminal's computer and says where, typing nothing. */
-    async upload(files: readonly File[]): Promise<AttachedFile[] | null> {
-      if (!files.length || !allowed()) return null;
-      try {
-        const attached = await put(files);
-        set({ kind: 'done', text: attached.length > 1 ? 'Sent. They are on the computer at:' : 'Sent. It is on the computer at:', paths: attached.map((a) => a.path) });
-        return attached;
-      } catch (err) {
-        set({ kind: 'error', text: transferRefusalText(err) });
-        return null;
-      }
+    async upload(files: readonly File[]): Promise<boolean> {
+      return files.length > 0 && allowed() && send(files, false);
     },
 
     /**
@@ -194,9 +271,12 @@ export function createFileTransfer(
       if (!p || !allowed()) return false;
       // Another save may still run: it goes on, and this one takes the status line until it ends.
       const stop = (getting = new AbortController());
-      const shown = () => getting === stop || getting === null;
+      // A send that stopped keeps the line: its Retry is nowhere else.
+      const shown = () => (getting === stop || getting === null) && (!sending || sending.running !== null);
       const busy = (text: string) => { if (shown()) set({ kind: 'busy', text, cancel: () => stop.abort() }); };
+      forgetStopped();
       busy(`Getting ${p}…`);
+      running++;
       try {
         const file = await (deps.save ?? transport.saveFile)({ path: p, ...target() }, {
           signal: stop.signal,
@@ -211,10 +291,13 @@ export function createFileTransfer(
         return false;
       } finally {
         if (getting === stop) getting = null;
+        running--;
+        holdWhileBusy();
       }
     },
 
     dismiss(): void {
+      forgetStopped();
       set(null);
     }
   };

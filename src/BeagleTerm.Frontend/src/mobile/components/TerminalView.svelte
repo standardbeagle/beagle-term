@@ -558,6 +558,9 @@
       {#if files.status.cancel}
         <button type="button" class="link" onclick={files.status.cancel} data-testid="terminal-files-cancel">Cancel</button>
       {:else}
+        {#if files.status.retry}
+          <button type="button" class="link" onclick={files.status.retry} data-testid="terminal-files-retry">Retry</button>
+        {/if}
         {#if files.status.typePaths && view.canType}
           <button type="button" class="link" disabled={sending || composing} onclick={files.status.typePaths} data-testid="terminal-files-type">Type {(files.status.paths?.length ?? 0) > 1 ? 'their paths' : 'its path'}</button>
         {/if}
