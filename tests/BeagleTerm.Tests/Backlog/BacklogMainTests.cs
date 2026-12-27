@@ -475,19 +475,24 @@ public sealed class BacklogMainTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)] // it did something after the user spoke, and its terminal ended before anybody saw that
-    public async Task What_the_user_said_of_an_open_agent_stands_at_its_end_only_if_nothing_was_done_since(bool wentOn)
+    [InlineData("nothing")]
+    // It did something after the user spoke, and its terminal ended before anybody saw that.
+    [InlineData("commits")]
+    [InlineData("edits")] // a file it had changed before
+    public async Task What_the_user_said_of_an_open_agent_stands_at_its_end_only_if_nothing_was_done_since(string then)
     {
         var first = await NewRepos();
         var facts = Finished();
         var (s, id, folder) = await OneAtWork(first, () => facts);
+        var wentOn = then != "nothing";
+        await Save(folder, "src/one/a.cs", "better");
         await Look(s, TimeSpan.Zero);
         await Look(s, BacklogService.IdleGrace);
         Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(id, BacklogLanding.Landed));
         await Look(s, BacklogMain.FetchEvery);
         Assert.False(s.Store.Get(id)!.HoldsFiles);
-        if (wentOn) await Save(folder, "src/one/a.cs", "more");
+        if (then == "commits") await Save(folder, "src/one/a.cs", "more");
+        if (then == "edits") await File.WriteAllTextAsync(Path.Combine(folder, "src/one/a.cs"), "more");
         s.OnExited("p-" + id, 0);
         using var hang = TestTimeouts.HangToken();
         // Held until its folder was looked at; that is where it is cleaned up.

@@ -513,7 +513,7 @@ internal sealed partial class BacklogService
     /// <summary>What an item changed so far, read from the worktree it was given and from the branches its agent was seen on. Never throws: what cannot be read stays as it was known.</summary>
     private async Task LookAtWorkAsync(string id, CancellationToken ct)
     {
-        if (!PlansFirst || Main is not { } main || _store.Get(id) is not { Plan: not null, Worktree: { } wt }) return;
+        if (!PlansFirst || Main is not { } main || _store.Get(id) is not { Plan: not null, Worktree: { } wt } before) return;
         WorkDone? work;
         Dictionary<string, string>? tips = null;
         try
@@ -550,11 +550,15 @@ internal sealed partial class BacklogService
             var same = i.Tip == work.Tip && SameTips(i.BranchTips);
             // Git did not say which files: no sign that a freed agent did anything.
             var unread = work.Paths.Contains(BacklogMain.Everything[0]);
-            if (i.IsFreed && same && unread) return i;
+            if (i.IsFreed && unread && (same || i.Tip is null)) return i;
             var more = !same || unread || work.Paths.Except(i.ChangedPaths ?? []).Any();
-            // Its terminal has ended since the user spoke. Their word stands if nothing was done after it.
+            // Its terminal has ended since the user spoke. Their word stands if nothing was done after it, which only a look begun after the end
+            // can tell. Files not committed may be newer than their word.
             if (i is { IsActive: false, Landing: BacklogLanding.Waiting, LandingSaid: { } said })
-                i = i.Tip is not null && !more ? i with { Landing = said } : i with { LandingSaid = null };
+            {
+                if (before.IsActive || unread) return i;
+                i = i.Tip is not null && !more && !work.Uncommitted ? i with { Landing = said } : i with { LandingSaid = null };
+            }
             // Somebody changed something after its files were freed. Without a tip nobody has looked since the user freed them.
             if (i.IsFreed && i.Tip is not null && (more || work.Uncommitted && i.LandingSaid is null)) i = HoldAgain(i);
             var worked = i.Worked || work.Paths.Count > 0;
