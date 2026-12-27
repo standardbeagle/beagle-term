@@ -696,6 +696,8 @@ function written(all: Piece[], may: (p: Piece) => boolean): TypedPiece[] {
     }
     if (text.length === p.data.length) continue;
     const more = p.keys - count(text);
+    // Only the mark that ends a paste is left.
+    if (!more) continue;
     const before = pieces.at(-1);
     if (before && 'more' in before) before.more += more;
     else pieces.push({ more });

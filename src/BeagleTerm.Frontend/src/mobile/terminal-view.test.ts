@@ -418,15 +418,16 @@ describe('terminal view', () => {
     expect(view.status).toMatchObject({ kind: 'sent' });
   });
 
-  it('a line that no longer fits is not kept, and its sender hears so', async () => {
+  it('a line behind a long text is kept with it, whole', async () => {
     const t = fakeTransport({});
     t.link('disconnected', false);
     const view = createTerminalView(t.transport, shell, { scopes: ['observe', 'respond', 'terminal'] });
     expect(await view.keys('x'.repeat(16_000))).toBe(true);
     let inBox = true;
-    expect(await view.compose('y'.repeat(1_000), () => { inBox = false; })).toBe(false);
-    expect(inBox).toBe(true);
-    expect(view.typing.view).toMatchObject({ why: 'full', waiting: 16_000 });
+    expect(await view.compose('y'.repeat(1_000), () => { inBox = false; })).toBe(true);
+    expect(inBox).toBe(false);
+    // The line, and the Enter that sends it.
+    expect(view.typing.view).toMatchObject({ state: 'waiting', why: null, waiting: 17_001 });
   });
 
   it('"Type anyway" repeats the refusal on show: a line refused after a drag, and not the drag', async () => {

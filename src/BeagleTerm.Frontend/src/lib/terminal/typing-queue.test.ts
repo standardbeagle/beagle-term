@@ -421,7 +421,7 @@ describe('typing queue', () => {
     const t = rig();
     t.queue.standsAt({ shows: 'box', place: 'agent' });
     for (const key of ['a', '\n', 'b', '\x1b\r', 'c', '\x1b[200~d\re\x1b[201~', 'f', '\r', 'g']) t.queue.type(key);
-    expect(t.queue.view().pieces.map((p) => ('text' in p ? lettersOf(p.text).text : p.hidden))).toEqual(['a\nb\ncd\nef\u23ce', 1]);
+    expect(t.queue.view().pieces.map((p) => ('text' in p ? lettersOf(p.text).text : 'hidden' in p ? p.hidden : p))).toEqual(['a\nb\ncd\nef\u23ce', 1]);
   });
 
   it('counts keys and not characters, and never what the terminal says by itself', () => {
@@ -895,6 +895,15 @@ describe('typing queue', () => {
       t.queue.type('x'.repeat(before));
       t.queue.type(last);
       expect(t.queue.view().pieces).toEqual([{ text: 'x'.repeat(before) }, { more: last === '😀' ? 1 : 2 }]);
+    });
+
+    it('that just fits is shown whole, with no rest to count', () => {
+      const t = rig();
+      t.queue.standsAt({ shows: 'box', place: 'claude' });
+      t.drop();
+      const text = `\x1b[200~${'x'.repeat(MAX_SHOWN - 6)}`;
+      t.queue.type(`${text}\x1b[201~`);
+      expect(t.queue.view().pieces).toEqual([{ text }]);
     });
 
     it('is thrown away by Ctrl+C, which goes at once', () => {
