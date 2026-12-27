@@ -1158,7 +1158,10 @@ public sealed partial class SessionServer : IAsyncDisposable
             () => [.. _smHandler.RunningWork(), .. _acpHandler.LiveChats()],
             // What a live upgrade would hand over: the plan waits for nothing that keeps running (LiveUpgradeReadiness).
             ReadinessForLiveUpgrade, _hostNotices.Shutdown, moved => SaveBeforeUpdateAsync(moved),
-            () => _restartScreens.IsWanted, SavesTextOf), ledger: ledger);
+            () => _restartScreens.IsWanted, SavesTextOf,
+            // An upgrade under way hands them over: none is told to leave then, whatever another plan says.
+            leaveServices: () => Volatile.Read(ref _upgrading) == 1 ? Task.CompletedTask : _services?.LeaveAsync() ?? Task.CompletedTask,
+            stayServices: () => _services?.Stay(), comesBack: id => _services?.ComesBack(id) == true), ledger: ledger);
         // A plan lives only in its daemon's memory: a shutdown notice an earlier daemon left behind is about one that is over.
         _hostNotices.ClearStale();
         _shutdownHandler = new Shutdown.ShutdownRpcHandler(_shutdown);
@@ -1287,7 +1290,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>What a supervisor of <paramref name="kind"/> asks of this daemon.</summary>
     private Addons.DaemonAddonHost AddonHostFor(Addons.SupervisedKind kind) => new(_processHandler, _operations, SpawnAsSelfAsync,
         stopping: () => Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver,
-        draining: () => _shutdown?.Draining() is not null,
+        draining: () => _shutdown?.Draining()?.PlanId,
         _hostNotices, _processHandler.Ledger, _statusHandler.Store, kind);
 
     /// <summary>A Windows machine name has no case of its own; the window shows it in small letters.</summary>

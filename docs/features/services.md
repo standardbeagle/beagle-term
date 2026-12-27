@@ -71,9 +71,21 @@ A host has at most 64 services. A name is 1 to 40 letters, digits, `.`, `_` or `
   change its entry.
 - `never` means one run each time you start it, so a program that must not run twice is safe under it.
 - Before every start the server looks for a copy that still runs and takes that one back.
+- When the server is about to stop or to be replaced, it asks its services to leave and gives them 12 seconds, inside the
+  grace that terminals have. The next server starts them. A live upgrade leaves them running. An update that waits until every
+  terminal is idle does not wait for a service, whatever the service reports. A stop that waits for nothing gives them one second,
+  and so does a signal to the server itself. On Windows a service is ended without being asked.
+- A service whose rule is `never`, and one that something else restarts, do not come back after a stop. The server treats them as
+  any other terminal: an update that waits for idle waits for them too.
+- One that reported a command to be continued with (OSC 7577) is started with that command once, after it failed or was cut
+  off, or when you restart it. When that fails, it is started as declared. A clean exit, your stop or a changed entry forgets the
+  command. Report it while you run: what is said after the signal to leave may come too late.
+  This holds where the session server restarts the service. A service in a tman run is started as declared, also on a host whose
+  tman is too old to restart it.
 - Your stop stays a stop. It is written in the file (`enabled #false`), and no restart of anything undoes it.
 
-The states are drawn in [states/addon-lifecycle](../states/addon-lifecycle.md).
+The states are drawn in [states/addon-lifecycle](../states/addon-lifecycle.md), and those of a server that is about to stop in
+[states/service-shutdown](../states/service-shutdown.md).
 
 ## Where tman restarts it
 
@@ -121,8 +133,9 @@ When parts of a program report (`id=`), one that is `blocked` counts first, then
 
 - **Report your state with OSC 7501.** Put what you wait for in `msg`: `state=idle` with "waits for a review of PR 12". A
   script uses `bctl activity status idle --msg "..."`. Say `blocked` only when a person must act.
-- **Report a resume command (OSC 7577) only if you can be resumed and nothing else restarts you.** Two restarters make two
-  copies. A service is restarted by its declaration, so it needs no report.
+- **Report a resume command (OSC 7577) if you can be continued.** The report must come from the program the service names: one
+  from a program it started is not used, because that would be started in place of the service. If something else restarts you
+  (`supervised-by "outside"`), report none.
 - **On SIGTERM or SIGHUP, save and leave, and do not send `clear`.** `clear` says that the user is done with you. Ended by a
   signal, you are meant to come back.
 - **Take `OSC7577_TOKEN` out of the environment of the programs you start.** One of them could report itself, and would

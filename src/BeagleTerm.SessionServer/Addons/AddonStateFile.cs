@@ -48,6 +48,17 @@ internal sealed class AddonRecord
 
     /// <summary>The file does not name it any more; kept until tman names no live run of it.</summary>
     public bool Removed { get; set; }
+    /// <summary>
+    /// The command its program reported to be continued with (OSC 7577), for one start in place of the declared one after it was
+    /// cut off or failed; <see cref="ResumeFor"/> is the configuration that program ran as.
+    /// </summary>
+    public string[]? ResumeArgv { get; set; }
+    public string? ResumeCwd { get; set; }
+    public string? ResumeFor { get; set; }
+    /// <summary>The configuration <see cref="ProcessId"/> was started with; an entry may have changed since. Null when that is not known.</summary>
+    public string? StartedFor { get; set; }
+    /// <summary>It was started with a reported command, not with the declared one.</summary>
+    public bool Continued { get; set; }
     /// <summary>The process the daemon last ran it as: the next one takes the record its shutdown left for it.</summary>
     public string? ProcessId { get; set; }
 }
@@ -106,7 +117,18 @@ internal sealed class AddonStateFile(string? path)
             if (Path.GetDirectoryName(path) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
             var text = JsonSerializer.Serialize(records.Take(SupervisedKind.Service.Max * 2).ToDictionary(), Json);
             if (text.Length > MaxBytes) { ServerLog.Log("addons: state not saved: larger than its bound"); return false; }
-            BeagleTerm.Utilities.AtomicFile.WriteAllTextAsync(path, text).GetAwaiter().GetResult();
+            // A reported command and a program's last output may hold what only the user may read.
+            var temp = $"{path}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                BeagleTerm.Utilities.OwnerOnlyFile.WriteAllText(temp, text, flushToDisk: true);
+                File.Move(temp, path, overwrite: true);
+            }
+            catch
+            {
+                try { File.Delete(temp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                throw;
+            }
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

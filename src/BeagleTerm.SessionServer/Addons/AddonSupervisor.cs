@@ -42,8 +42,9 @@ internal interface IAddonHost
     /// </summary>
     /// <param name="cwd">The folder it runs in; null: the user's home.</param>
     /// <param name="once">Asks after a start that is still under way and must not become two: its process is the answer, also when it has ended.</param>
+    /// <param name="comesBack">No plan waits for it to end, so it is started also while the server drains for one.</param>
     Task<string> SpawnAsync(string name, string program, string[] args, string? cwd, string tag, AddonBooking? booking,
-        IReadOnlyList<string> secrets, CancellationToken ct, bool once = false);
+        IReadOnlyList<string> secrets, CancellationToken ct, bool once = false, bool comesBack = false);
     /// <summary>Which of these secrets this host does not hold now: an add-on is never started without a key it asked for.</summary>
     IReadOnlyList<string> MissingSecrets(IReadOnlyList<string> names);
     /// <summary>
@@ -65,6 +66,13 @@ internal interface IAddonHost
     void ForgetCut(string processId);
     /// <summary>What restarts services on this host, when something does.</summary>
     IServiceRunner? Runner => null;
+    /// <summary>
+    /// The command the terminal's own program reported to be continued with (OSC 7577). Null when it reported none, and when one of
+    /// the programs it started did: that one is not the service.
+    /// </summary>
+    ResumeCommand? ResumeOf(string processId) => null;
+    /// <summary>The server is about to stop: asks the process to leave, and ends it when it has not after <paramref name="grace"/>.</summary>
+    Task LeaveAsync(string processId, TimeSpan grace);
     /// <summary>What the program in that terminal says of itself (OSC 7501); null when it says nothing.</summary>
     ProgramStatusRecord? WordOf(string processId) => null;
     /// <summary>The program in that terminal ended at this time and another copy runs there: nothing said up to then holds.</summary>
@@ -285,8 +293,9 @@ internal sealed partial class AddonSupervisor : IDisposable
         lock (_addons) all = _addons.Values.ToList();
         foreach (var rt in all)
         {
-            if (_cts.IsCancellationRequested || _host.Stopping) break;
+            if (_cts.IsCancellationRequested || _host.Stopping || _leaving) break;
             await StepAsync(rt, ct).ConfigureAwait(false);
+            NoteResume(rt);
             SayItsError(rt);
         }
         Save();
@@ -466,6 +475,7 @@ internal sealed partial class AddonSupervisor : IDisposable
         if (!entry.Enabled)
         {
             TakeBackNotice(entry.Name, rt.Record);
+            ForgetResume(rt);
             rt.Record.RanFingerprint = null; // turned on again, by whatever hand, it runs again
             rt.StartUnderWay = false;
             rt.State = await EndAllAsync(rt).ConfigureAwait(false) ? AddonStates.Disabled : AddonStates.Stopping;
@@ -548,12 +558,14 @@ internal sealed partial class AddonSupervisor : IDisposable
         if (live.Count > 0)
         {
             var keep = live[0];
+            var lateStart = rt.StartUnderWay; // what this start came to, so what it was started with is known
             rt.StartUnderWay = false;
             rt.ProcessId = keep.ProcessId;
             rt.StartedAt = new DateTimeOffset(DateTime.SpecifyKind(keep.StartedAt, DateTimeKind.Utc));
             rt.State = AddonStates.Running;
             rt.RetryAt = null;
             rt.Adopted = true;
+            if (rt.Record.ProcessId != keep.ProcessId && !lateStart) (rt.Record.StartedFor, rt.Record.Continued) = (null, false);
             rt.Record.ProcessId = keep.ProcessId;
             if (entry.Restart == RestartRules.Never) rt.Record.RanFingerprint = entry.Fingerprint;
             ServerLog.Log($"{_kind.Log}: {entry.Name}: still running as {keep.ProcessId}; taken back, not started again");
@@ -624,6 +636,13 @@ internal sealed partial class AddonSupervisor : IDisposable
         }
         var args = entry.Args.ToArray();
         var cwd = entry.Cwd is null ? null : AddonRules.ExpandHome(entry.Cwd, _host.Home);
+        if (!rt.StartUnderWay)
+        {
+            var resume = byRunner ? null : ResumeStart(rt);
+            if (resume is var (resumed, resumeArgs, resumeCwd)) (program, args, cwd) = (resumed, resumeArgs, resumeCwd ?? cwd);
+            rt.Record.Continued = resume is not null;
+            rt.Record.StartedFor = entry.Fingerprint;
+        }
         if (once)
         {
             rt.Record.RanFingerprint = entry.Fingerprint;
@@ -640,8 +659,10 @@ internal sealed partial class AddonSupervisor : IDisposable
         var booking = entry.Service ? new AddonBooking(entry.Cores, entry.MemoryMb, byRunner ? entry.Restart : null) : null;
         try
         {
-            var pid = await _host.SpawnAsync(entry.Name, program, args, cwd, tag, booking, secrets, ct, once && rt.StartUnderWay).ConfigureAwait(false);
+            var pid = await _host.SpawnAsync(entry.Name, program, args, cwd, tag, booking, secrets, ct, once && rt.StartUnderWay,
+                comesBack: _kind.HasRules && ComesBack(entry)).ConfigureAwait(false);
             rt.StartUnderWay = false;
+            ForgetResume(rt);
             rt.ProcessId = pid;
             rt.StartedAt = _time.GetUtcNow();
             rt.Restarted = rt.Consecutive > 0;
@@ -664,6 +685,7 @@ internal sealed partial class AddonSupervisor : IDisposable
         {
             // One that is under way may still come to its one run; one that was never made has it yet.
             rt.StartUnderWay = ex.UnderWay;
+            if (ex.UnderWay) ForgetResume(rt);
             if (!ex.UnderWay) rt.Record.RanFingerprint = null;
             rt.State = AddonStates.Waiting;
             rt.RetryAt = _time.GetUtcNow() + AddonRules.DrainRetry;
@@ -673,6 +695,7 @@ internal sealed partial class AddonSupervisor : IDisposable
         catch (StartUnsureException ex)
         {
             // It may be running without this server holding it. Starting it again by itself could make it two.
+            ForgetResume(rt);
             rt.StartUnderWay = false;
             rt.State = AddonStates.Unsure;
             rt.RetryAt = null;
@@ -690,6 +713,7 @@ internal sealed partial class AddonSupervisor : IDisposable
         catch (Exception ex)
         {
             rt.StartUnderWay = false;
+            ForgetResume(rt);
             // What the daemon's own handlers answer (InvalidOperationException) is written for clients; anything else is not.
             ServerLog.Log($"{_kind.Log}: {entry.Name}: start failed: {ex.GetType().Name}: {ex.Message}");
             Crashed(rt, ex is InvalidOperationException ? $"could not start: {ex.Message}" : "could not start", null, null);
@@ -731,17 +755,19 @@ internal sealed partial class AddonSupervisor : IDisposable
     /// <summary>An add-on's process ended. Not asked to and the server is not stopping: a crash.</summary>
     private void OnExit(string processId, AddonExit exit)
     {
+        var left = HadToLeave(processId);
         Runtime? rt;
         lock (_addons) rt = _addons.Values.FirstOrDefault(r => r.ProcessId == processId);
         if (rt is null) return; // one it ended itself (a restart, a second copy, a removed entry)
         rt.ProcessId = null;
         rt.Record.ProcessId = null;
-        if (_host.Stopping || _cts.IsCancellationRequested)
+        if (left || _host.Stopping || _cts.IsCancellationRequested)
         {
             // Not a crash; if this server goes on after all (a live upgrade that failed), it is simply started again.
             rt.State = AddonStates.Pending;
             return;
         }
+        if (exit.ExitCode == 0) ForgetResume(rt); // it was done: the next start is a new one
         if (RunnerOf(rt.Record, rt.Entry) is not null) rt.EndedUnseen = exit; // decided in this pass, with what tman says of the run
         else Crashed(rt, HowItEnded(exit.ExitCode), exit.Tail, exit.ExitCode);
     }
@@ -870,6 +896,7 @@ internal sealed partial class AddonSupervisor : IDisposable
         var now = _time.GetUtcNow();
         if (_ending.TryGetValue(processId, out var asked) && now - asked < AddonRules.StopRetry) return;
         _ending[processId] = now;
+        await LeavingOf(processId).ConfigureAwait(false);
         ServerLog.Log($"{_kind.Log}: stopping {processId}");
         try
         {
