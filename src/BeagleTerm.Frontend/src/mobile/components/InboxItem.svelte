@@ -97,8 +97,8 @@
   const consolePrompt = $derived(!!post && promptIdOf(post) !== null);
   /** The surface's last field is for the user's own words: it goes with whichever button they press. */
   const ownWords = $derived(takesOwnWords(post?.surface));
-  /** Whether this phone may send files (its Transfer files permission). */
-  let mayAttach = $state(false);
+  /** Whether this phone may send files (its Transfer files permission); null until that is known. */
+  let mayAttach = $state<boolean | null>(null);
   const askable = $derived(!!post && !consolePrompt && takesFiles(post));
   $effect(() => {
     if (askable) void store.deviceScopes().then((s) => (mayAttach = s.includes(FILES_SCOPE))).catch(() => (mayAttach = false));
@@ -345,7 +345,7 @@
 
     {#if (question && (question.options.length || question.files) && !actions.length) || canWrite}
       {#if files && !actions.length}<QuestionFiles {files} disabled={busy} touch />
-      {:else if question?.files}<p data-testid="mobile-files-denied">It asks for a file. This phone may not send files: allow Transfer files for it on the computer, or answer there.</p>{/if}
+      {:else if question?.files && mayAttach === false}<p data-testid="mobile-files-denied">It asks for a file. This phone may not send files: allow Transfer files for it on the computer, or answer there.</p>{/if}
       <div class="actions">
         <button type="button" class="act" data-style="primary" data-testid="mobile-send" disabled={busy || !!files?.blocked || (!picked.length && !text.trim() && !files?.items.length)}
           onclick={() => void send(post)}>Send</button>

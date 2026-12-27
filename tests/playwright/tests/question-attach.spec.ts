@@ -6,7 +6,7 @@
  * A real OS drag or clipboard cannot be scripted, so a drop and a paste are the DOM events the browser would send. What
  * arrived is read at the path the program was given.
  */
-import { test, expect, type Locator, type Page } from '@playwright/test';
+import { test, expect, devices, type Locator, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -61,18 +61,18 @@ async function askInTile(page: Page, ask: string, text: string): Promise<Locator
   return panel;
 }
 
-async function dispatchFile(target: Locator, kind: 'drop' | 'paste', name: string, content: string): Promise<void> {
-  await target.evaluate((el, { kind, name, content }) => {
+async function dispatchFile(target: Locator, kind: 'drop' | 'paste', name: string, content: string, type = 'image/png'): Promise<void> {
+  await target.evaluate((el, { kind, name, content, type }) => {
     const data = new DataTransfer();
-    data.items.add(new File([content], name, { type: 'image/png' }));
+    data.items.add(new File([content], name, { type }));
     if (kind === 'paste') {
       el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
       return;
     }
-    for (const type of ['dragenter', 'dragover', 'drop']) {
-      el.dispatchEvent(new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }));
+    for (const event of ['dragenter', 'dragover', 'drop']) {
+      el.dispatchEvent(new DragEvent(event, { dataTransfer: data, bubbles: true, cancelable: true }));
     }
-  }, { kind, name, content });
+  }, { kind, name, content, type });
 }
 
 /** Drops, pastes and chooses a file on the question at `target`, and waits until all three are on the host. */
@@ -133,4 +133,67 @@ test('files on an interview go with its answers, also when nothing else is answe
 
   await expect.poll(() => readReply(out)?.status, { timeout: 60_000, message: 'no answer reached the program' }).toBe('answered');
   expectArrived(readReply(out)!.files, wanted);
+});
+
+/** An agent asks for a PDF and nothing else; the answer goes to `out`. */
+const wantsPdf = (token: string, out: string) => `$id = & $bc notice post --title 'Which plan is the right one, ${token}?' --want-file .pdf --no-free-text; `
+  + `& $bc notice wait $id --json --timeout 200s | Set-Content ${psQuote(out)}`;
+const pdfReply = (out: string) => (readReply(out) as { answer?: Reply } | null)?.answer?.files;
+
+test('a question that asks for a PDF says so, leaves another kind out, and gives the PDF to the agent', async ({ page }) => {
+  test.setTimeout(240_000);
+  const token = randomUUID().slice(0, 8);
+  const out = join(dir, `want-${token}.json`);
+  const panel = await askInTile(page, wantsPdf(token, out), token);
+  await expect(panel.getByTestId('question-files-asked')).toHaveText('Asks for a file: .pdf');
+  const card = panel.locator('[data-testid="post-card"]');
+  await dispatchFile(card, 'drop', `picture-${token}.png`, 'no plan');
+  await expect(panel.getByTestId('chat-attachment-note')).toContainText(`This question takes .pdf. Not attached: picture-${token}.png.`);
+  await expect(panel.getByTestId('chat-attachment')).toHaveCount(0);
+  await dispatchFile(card, 'drop', `plan-${token}.pdf`, `plan ${token}`, 'application/pdf');
+  await expect(panel.getByTestId('chat-attachment')).toHaveAttribute('data-state', 'complete', { timeout: 30_000 });
+  await panel.screenshot({ path: 'test-results/pr-shots/question-want-file.png' });
+  await panel.getByTestId('post-send').click();
+
+  await expect.poll(() => pdfReply(out)?.length, { timeout: 60_000, message: 'no answer reached the agent' }).toBe(1);
+  expectArrived(pdfReply(out), { [`plan-${token}.pdf`]: `plan ${token}` });
+});
+
+test('the phone answers a question that asks for a PDF, and says so when it may not send files', async ({ page, browser, baseURL }) => {
+  test.setTimeout(240_000);
+  const token = randomUUID().slice(0, 8);
+  const out = join(dir, `phone-${token}.json`);
+  await askInTile(page, wantsPdf(token, out), token);
+  const { defaultBrowserType: _, ...iphone } = devices['iPhone 13'];
+  const open = async (search: string) => {
+    const phone = await (await browser.newContext({ ...iphone, baseURL })).newPage();
+    await phone.goto(`/m/${search}`);
+    const row = phone.getByTestId('mobile-section-needs').getByTestId('mobile-row').filter({ hasText: token });
+    await expect(row, 'the question never reached the phone').toBeVisible({ timeout: 45_000 });
+    return { phone, row };
+  };
+  const denied = await open('');
+  const phone = await open('?scopes=files');
+  try {
+    await expect(denied.row.getByTestId('mobile-files-denied')).toContainText('Transfer files');
+    await expect(denied.row.getByTestId('question-files')).toHaveCount(0);
+
+    const { row } = phone;
+    await expect(row.getByTestId('question-files-asked')).toHaveText('Asks for a file: .pdf');
+    await expect(row.getByTestId('mobile-files-denied')).toHaveCount(0);
+    const input = row.getByTestId('question-attach-input');
+    await input.setInputFiles({ name: `picture-${token}.png`, mimeType: 'image/png', buffer: Buffer.from('no plan') });
+    await expect(row.getByTestId('chat-attachment-note')).toContainText('This question takes .pdf.');
+    await input.setInputFiles({ name: `plan-${token}.pdf`, mimeType: 'application/pdf', buffer: Buffer.from(`plan ${token}`) });
+    await expect(row.getByTestId('chat-attachment')).toHaveAttribute('data-state', 'complete', { timeout: 30_000 });
+    await phone.phone.screenshot({ path: 'test-results/pr-shots/question-want-file-phone.png' });
+    await pressesCount(phone.phone);
+    await row.getByTestId('mobile-send').tap();
+
+    await expect.poll(() => pdfReply(out)?.length, { timeout: 60_000, message: 'no answer reached the agent' }).toBe(1);
+    expectArrived(pdfReply(out), { [`plan-${token}.pdf`]: `plan ${token}` });
+  } finally {
+    await denied.phone.context().close();
+    await phone.phone.context().close();
+  }
 });
