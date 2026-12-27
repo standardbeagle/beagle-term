@@ -35,6 +35,7 @@ the Inbox or the user's phone.
 | ask or tell another agent something | `message_send`, `message_read` (never type into its prompt) | beagleterm-messaging |
 | use an API key or token | `secret_list`, `run_command` with `secrets` | beagleterm-secrets |
 | spawn a helper agent | `tmux split-window`, `terminal_split` with a template | beagleterm-agent-teams |
+| fold, reorder, reword or drop commits, or move a branch to a new base | `history_draft`, `history_propose`, `history_apply` in place of `git rebase -i`: the user sees the result and allows it | the tools' descriptions |
 | queue work for later | `backlog_add` | beagleterm-backlog |
 | catch up on an old branch, PR or worktree, or clean out stale ones | still needed? then drop or rebase, one `notice_post` question | beagleterm-catch-up |
 

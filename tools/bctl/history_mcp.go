@@ -65,8 +65,8 @@ func historyMCPTools() []mcpTool {
 		Name: "history_propose",
 		Description: "Offer the user a clean-up of their branch. Work it out with history_draft first, then give the same plan " +
 			"here with a title and a reason for each change. Changes neither the repository nor the user's own draft: the " +
-			"history view in BeagleTerm shows it as your proposal, and only the user can take it over, change it, apply it or " +
-			"dismiss it. A new proposal for the same branch replaces the one before. The user is not notified: tell them, " +
+			"history view in BeagleTerm shows it as your proposal, and only the user can take it over, change it or dismiss it. To " +
+			"have it applied, ask the user with history_apply. A new proposal for the same branch replaces the one before. The user is not notified: tell them, " +
 			"for example with notice_post, and ask them how it went, because you are not told either. Leave the branch's commits " +
 			"as they are meanwhile. A plan that still stops at a conflict is kept too, and shown as such.\n" +
 			"Returns {proposal, result}: the proposal's id, and what history_draft returns for the plan. No proposal: it was " +
@@ -86,6 +86,51 @@ func historyMCPTools() []mcpTool {
 			params["title"] = strArg(a, "title")
 			return s.withClient(a, func(c *Client) (string, error) {
 				return historyCall(c, "git.history.propose", "history_propose", params)
+			})
+		},
+	}, {
+		Name: "history_apply",
+		Description: "Ask the user to let you apply your proposal, in place of git rebase -i. The question appears on your terminal " +
+			"in BeagleTerm with the result: every new message, what is left out, each conflict answer in full and the files that " +
+			"differ (up to 30 by name). This call waits for the answer, at most five minutes; ending the call takes the question " +
+			"back. Allow applies the result that was shown, once; only a commit-msg hook of the user can still edit a changed " +
+			"message. After declined or no-answer, do not ask again unless the user tells you to.\n" +
+			"Returns {branch, before, after, restorePoint, commitsBefore, commitsAfter} when it was applied: before and after are the " +
+			"branch's commits, and the user can go back to before in the refs panel. leftOut: a commit that somebody made at " +
+			"that moment and that is not on the branch now; tell the user. notWritten: files that git could not update.\n" +
+			"Otherwise refusal, with message when git or a hook said why. Two of them need the user at once, and you should " +
+			"repair nothing yourself: outcome-unknown (look at where the branch is) and stopped-halfway (look at git status). " +
+			"After any other the branch is as it was. The user's answer: declined, no-answer. Not shown to the user: could-not-ask " +
+			"(too many open questions; try later), too-long-to-ask (the user can apply it in the history view), open-question (a " +
+			"conflict has no answer yet), nothing-to-apply. Changed since, so look and propose again: branch-moved, base-moved, " +
+			"draft-changed (another branch is checked out), result-changed (git's settings now give another result), " +
+			"proposal-gone (the user took it over or dismissed it, or a newer one replaced it). In the way, for you or the user to " +
+			"settle first: git-refused (often uncommitted changes), brings-back (a file the user deleted), submodule-goes, " +
+			"other-worktree (the branch is open there too), no-branch, no-identity (user.name or user.email), hook-refused, " +
+			"signing-failed, cannot-keep (an author or message git would change). not-on-this-host-yet: only Linux can apply.",
+		InputSchema: schema(map[string]map[string]any{
+			"path":     str("Absolute path of the repository, or a folder in it, on the host."),
+			"proposal": str("The id that history_propose returned."),
+		}, "path", "proposal"),
+		Annotations: map[string]any{"readOnlyHint": false, "destructiveHint": true},
+		waits: func(s *mcpServer, a map[string]any, gone <-chan struct{}) (string, error) {
+			params, err := historyPlan(map[string]any{"path": a["path"]})
+			if err != nil {
+				return "", err
+			}
+			params["proposal"] = strArg(a, "proposal")
+			return s.withClient(a, func(c *Client) (string, error) {
+				// The session server takes the question back when its connection ends.
+				done := make(chan struct{})
+				defer close(done)
+				go func() {
+					select {
+					case <-gone:
+						c.Abandon()
+					case <-done:
+					}
+				}()
+				return historyCall(c, "git.history.requestapply", "history_apply", params)
 			})
 		},
 	}}

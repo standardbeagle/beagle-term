@@ -42,6 +42,7 @@ public sealed record GitHistoryProposeRequest(string Cwd, string Title, IReadOnl
     IReadOnlyList<GitHistoryAnswer>? Answers = null) : GitHistoryTryRequest(Cwd, Onto, Steps, Dropped, Messages, Answers);
 /// <summary><c>Take</c>: put the proposal in the draft of its branch, as one more version. Either way it is then gone.</summary>
 public sealed record GitHistorySettleRequest(string Cwd, string Proposal, bool Take) : GitCwdRequest(Cwd);
+public sealed record GitHistoryRequestApplyRequest(string Cwd, string Proposal) : GitCwdRequest(Cwd);
 /// <summary><c>Text</c>: the whole message, title and body; in a proposal's reasons, one line.</summary>
 public sealed record GitHistoryMessage(string Hash, string Text);
 /// <summary>

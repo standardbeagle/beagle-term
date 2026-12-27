@@ -104,7 +104,14 @@ internal sealed record HistoryNewCommit(
 /// What the branch would become: <see cref="Commits"/>, oldest first, on top of <see cref="Parent"/>. Their trees are
 /// in <see cref="Objects"/>, a private folder that goes with the request.
 /// </summary>
-internal sealed record HistoryResult(string Objects, string Parent, IReadOnlyList<HistoryNewCommit> Commits);
+internal sealed record HistoryResult(string Objects, string Parent, IReadOnlyList<HistoryNewCommit> Commits)
+{
+    /// <summary>
+    /// The same for the same commits. The same plan can give others: git's settings, attributes and replace refs have a
+    /// say in a merge too.
+    /// </summary>
+    public string Name { get; } = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { Parent, Commits })));
+}
 
 /// <summary>
 /// Works out a rebase without doing it. Every commit is merged in git's object store
