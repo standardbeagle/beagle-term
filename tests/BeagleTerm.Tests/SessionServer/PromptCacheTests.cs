@@ -12,9 +12,9 @@ public sealed class PromptCacheTests : IDisposable
 {
     private static readonly DateTime T0 = new(2026, 12, 28, 9, 0, 0, DateTimeKind.Utc);
     private const string Conversation = "5d0c2b6e-52f1-4c0b-8a53-0a4b1b6c9d11";
-    private readonly string _projects = Directory.CreateTempSubdirectory("bt-prompt-cache-").FullName;
+    private readonly TestTempDir _projects = TestTempDir.Create("prompt-cache");
 
-    public void Dispose() => Directory.Delete(_projects, recursive: true);
+    public void Dispose() => _projects.Dispose();
 
     private static PromptCacheStatus After(double minutes, long? tokens = 180_000, double? lifetimeMinutes = 60, TimeSpan? longest = null) =>
         PromptCacheStatus.Of(new(T0, tokens, lifetimeMinutes is { } m ? TimeSpan.FromMinutes(m) : null, longest ?? PromptCacheStatus.ClaudeLongest),
@@ -117,11 +117,11 @@ public sealed class PromptCacheTests : IDisposable
             new("silent", false),
         };
         var threshold = 100_000L;
-        var board = new PromptCacheBoard(() => agents, _ => _projects, () => threshold, time);
+        var board = new PromptCacheBoard(() => agents, _ => _projects.Path, () => threshold, time);
         board.Look();
         Assert.Equal(["acp-1"], board.Warnings().Select(w => w.AgentId));
 
-        var file = Path.Combine(Directory.CreateDirectory(Path.Combine(_projects, "-home-dev-app")).FullName, Conversation + ".jsonl");
+        var file = Path.Combine(Directory.CreateDirectory(Path.Combine(_projects.Path, "-home-dev-app")).FullName, Conversation + ".jsonl");
         File.WriteAllText(file, Reply(0, 180_000, hour: 10) + "\n");
         time.Advance(TimeSpan.FromSeconds(31));
         board.Look();
