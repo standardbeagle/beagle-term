@@ -43,6 +43,8 @@
   let dialog: HTMLDivElement;
   let search: HTMLInputElement;
   let request: AbortController | null = null;
+  /** The user closed the list: an answer that comes later takes them nowhere, and closes no list opened since. */
+  let closed = false;
 
   const rows = $derived(nestConversations(items));
 
@@ -81,7 +83,7 @@
     void read(false);
     if (pick) void open(pick);
     search.focus();
-    return () => { clearTimeout(pause); request?.abort(); };
+    return () => { closed = true; clearTimeout(pause); request?.abort(); };
   });
 
   const titleOf = (id: string) => items.find((c) => c.id === id)?.title ?? id;
@@ -101,9 +103,10 @@
     if (answer.status === 'resumed') {
       // Also when the list was closed meanwhile: the host runs the chat, and it must not run where nobody sees it.
       onResumed(answer);
-      onClose();
+      if (!closed) onClose();
       return;
     }
+    if (closed) return;
     if (answer.status === 'folder-gone') {
       opening = null;
       gone = { ...answer, id };
@@ -116,7 +119,7 @@
       : 'This conversation is just being opened somewhere else. Try again in a moment.';
     opening = null;
     if (why) failure = { id, message: why };
-    else onClose();
+    else if (!closed) onClose();
   }
 
   const STATES: Record<ConversationState, string> = {

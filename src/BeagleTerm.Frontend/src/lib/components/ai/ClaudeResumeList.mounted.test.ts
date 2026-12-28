@@ -118,6 +118,22 @@ describe('ClaudeResumeList', () => {
     expect(onResumed).not.toHaveBeenCalled();
   });
 
+  it('takes the user nowhere once it was closed, and still hands over a chat that was started', async () => {
+    for (const status of ['elsewhere', 'resumed']) {
+      let late = (_: unknown) => {};
+      resume = () => new Promise((r) => { late = r; });
+      await render();
+      await press(rowOf(A).querySelector('.row'));
+      await unmount(mounted!);
+      mounted = null;
+      late({ status, processId: 'chat-9', state: 'open', chatProcessId: 'chat-2', conversationId: A, cwd: '/home/dev/app' });
+      await settle();
+    }
+    expect(onShow).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onResumed).toHaveBeenCalledOnce();
+  });
+
   it('asks for a copy in a new worktree', async () => {
     resume = () => ({ status: 'resumed', chatProcessId: 'chat-4', conversationId: 'new', cwd: '/home/dev/wt/y' });
     await render();
