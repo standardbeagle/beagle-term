@@ -2091,7 +2091,9 @@ public sealed class GitRpcHandlerTests
             var request = JsonRpcProtocol.TryParseRequest(JsonSerializer.Serialize(
                 new { jsonrpc = "2.0", id = 1, method = GitCapabilityMethods.HistoryRequestApply, @params = parameters }))!;
             await Repo.Handler.HandleAsync(request.Method, client, request, connection);
-            return JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray()).Split('\n')[0]).RootElement.Clone();
+            // Before its answer the asker is told that it waits for the user.
+            return Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => JsonDocument.Parse(line).RootElement).First(frame => frame.TryGetProperty("id", out _)).Clone();
         }
 
         /// <summary>The request, once its question is on the terminal.</summary>
@@ -2163,10 +2165,13 @@ public sealed class GitRpcHandlerTests
         Assert.Equal(HistoryRequestRefusal.Declined, ApplyAsker.Refusal(await denied.WaitAsync(TestTimeouts.Hang)));
 
         var (unanswered, _) = await asker.Ask(id);
-        asker.Time.Advance(TimeSpan.FromMinutes(4));
+        asker.Time.Advance(TimeSpan.FromMinutes(9));
         Assert.Equal(1, asker.Consent.PendingCount);
         asker.Time.Advance(TimeSpan.FromMinutes(1));
         Assert.Equal(HistoryRequestRefusal.NoAnswer, ApplyAsker.Refusal(await unanswered.WaitAsync(TestTimeouts.Hang)));
+
+        asker.Consent.HasWindow = () => false;
+        Assert.Equal(HistoryRequestRefusal.NoWindow, ApplyAsker.Refusal(await asker.Request(id)));
 
         Assert.Contains("terminal", (await asker.Request(id, fromTerminal: false)).GetProperty("error").GetProperty("message").GetString());
         Assert.Equal(state, asker.Repo.State());
@@ -2906,14 +2911,16 @@ public sealed class GitRpcHandlerTests
     /// <summary>
     /// Removes a temp worktree. Loose objects under <c>.git/objects</c> are written read-only,
     /// and on Windows <see cref="Directory.Delete(string, bool)"/> refuses those, so a test that
-    /// ran <c>git add</c> failed in its <c>finally</c> after every assertion had passed.
+    /// ran <c>git add</c> failed in its <c>finally</c> after every assertion had passed. Windows also refuses a
+    /// folder another process holds for a moment: <see cref="TestTemp.TryDelete"/> tries again,
+    /// and one that stays held (a git left running) still fails the test.
     /// </summary>
     private static void DeleteTree(string root)
     {
         if (!Directory.Exists(root)) return;
         foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
             File.SetAttributes(file, FileAttributes.Normal);
-        Directory.Delete(root, recursive: true);
+        Assert.True(TestTemp.TryDelete(root), root + " is still held");
     }
 
     private static string ReadGit(string directory, string arguments)

@@ -42,7 +42,7 @@ internal sealed partial class FleetRpcHandler
 #if STATEWALK_SEAMS
             StatewalkSeams.At("fleet.own.beforeRestore");
 #endif
-            var records = _leaseFile?.Load() ?? [];
+            var records = _displaced ? [] : _leaseFile?.Load() ?? []; // displaced before it was decided: they are the other daemon's
             var taken = records.Count == 0 ? 0 : table.Restore(records);
             if (records.Count > 0)
                 ServerLog.Log($"fleet: took back {taken} of {records.Count} lease(s) from before this daemon started; each must be renewed within {FleetLeaseTable.RestoreGrace.TotalMinutes:0} min");
@@ -69,6 +69,7 @@ internal sealed partial class FleetRpcHandler
         lock (_persistGate)
         {
             if (!Persist()) return false;
+            _owedNotes.Clear();
             _writesHeld = true;
             return true;
         }
@@ -83,16 +84,20 @@ internal sealed partial class FleetRpcHandler
         {
             if (!_writesHeld) return;
             _writesHeld = false;
+            if (!_displaced) _owedNotes.Clear(); // the whole table goes into the file, without what ended
         }
         Persist();
     }
 
-    /// <summary>Writes the owner's leases down. Nothing until the previous set has been read back, or while the file is another daemon's.</summary>
+    /// <summary>
+    /// Writes the owner's leases down. Nothing until the previous set has been read back, or while the file is another daemon's. Once
+    /// that is for good (<see cref="GiveUp"/>), only notes for that daemon.
+    /// </summary>
     /// <returns>False only when the file refused what it was given.</returns>
     private bool Persist()
     {
         if (!_restored || _leaseFile is null || _table is null || !_home.Owns) return true;
-        lock (_persistGate) return _writesHeld || _leaseFile.Save(_table.Export());
+        lock (_persistGate) return _displaced ? SendNotes() : _writesHeld || _leaseFile.Save(_table.Export());
     }
 
     private static bool WhileConnected(JsonRpcRequest request) => request.GetParam("whileConnected") is { ValueKind: JsonValueKind.True };

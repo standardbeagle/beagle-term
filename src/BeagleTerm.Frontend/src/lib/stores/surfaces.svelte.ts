@@ -87,6 +87,12 @@ export interface SurfacePick {
 /** The carrier of a table made at the user's own prompt: it opens beside the terminal, never over it. */
 export const PROMPT_CARRIER = 'prompt';
 
+/** The session server's Allow / Deny questions (`UserConsent.IdPrefix`): `beagle-consent-<n>`, by the carrier no program can claim. */
+export const CONSENT_PREFIX = 'beagle-consent-';
+export function isConsentQuestion(s: Pick<Surface, 'id' | 'carrier' | 'state'>): boolean {
+  return s.carrier === 'daemon' && s.id.startsWith(CONSENT_PREFIX) && s.state !== 'closed';
+}
+
 export interface SurfaceReview {
   state: 'pending' | 'submitted';
   /** When the emitter started waiting (ISO). */
@@ -237,7 +243,8 @@ function createSurfacesStore() {
     const key = surfaceKey(s.sessionManagerId, s.ownerProcessId, s.id);
     const prior = byKey[key];
     if (prior && prior.seq > s.seq) return; // a late frame never undoes a newer one
-    if (!prior && Object.keys(byKey).length >= MAX_SURFACES) return;
+    // A question a program waits on is always held; the daemon has 16 open at most.
+    if (!prior && !isConsentQuestion(s) && Object.keys(byKey).length >= MAX_SURFACES) return;
     byKey = { ...byKey, [key]: s };
   }
 

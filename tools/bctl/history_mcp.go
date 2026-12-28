@@ -93,7 +93,7 @@ func historyMCPTools() []mcpTool {
 		Name: "history_apply",
 		Description: "Ask the user to let you apply your proposal, in place of git rebase -i. The question appears on your terminal " +
 			"in BeagleTerm with the result: every new message, what is left out, each conflict answer in full and the files that " +
-			"differ (up to 30 by name). This call waits for the answer, at most five minutes; ending the call takes the question " +
+			"differ (up to 30 by name). This call waits for the answer, at most ten minutes; ending the call takes the question " +
 			"back. Allow applies the result that was shown, once; only a commit-msg hook of the user can still edit a changed " +
 			"message. After declined or no-answer, do not ask again unless the user tells you to.\n" +
 			"Returns {branch, before, after, restorePoint, commitsBefore, commitsAfter} when it was applied: before and after are the " +
@@ -104,7 +104,7 @@ func historyMCPTools() []mcpTool {
 			"repair nothing yourself: outcome-unknown (look at where the branch is), stopped-halfway (look at git status) and " +
 			"stack-halfway (the branches in message moved without this one). " +
 			"After any other the branch is as it was. The user's answer: declined, no-answer. Not shown to the user: could-not-ask " +
-			"(too many open questions; try later), too-long-to-ask (the user can apply it in the history view), open-question (a " +
+			"(too many open questions; try later), no-window (BeagleTerm is not open; try when the user is back), too-long-to-ask (the user can apply it in the history view), open-question (a " +
 			"conflict has no answer yet), nothing-to-apply. Changed since, so look and propose again: branch-moved, base-moved, " +
 			"stack-changed (the branches in message moved), draft-changed (another branch is checked out), files-changed (a changed file was saved), result-changed (git's settings now give another result), " +
 			"proposal-gone (the user took it over or dismissed it, or a newer one replaced it). In the way, for you or the user to " +

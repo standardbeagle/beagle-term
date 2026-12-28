@@ -177,7 +177,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 && CallerIdentity.Of(client, request).ProcessId is { } process
                 ? new Asker(OneLine(client.Callers?.NameOf?.Invoke(process) ?? AgentChatCallers.Of(process)?.Name, 80),
                     client.Callers?.Consent is { } consent
-                        ? (title, detail) => consent.AskOnceAsync(client.Id, process, "rewrite a branch from", title, detail, ct, TimeToRead)
+                        ? (title, detail) => consent.AskOnceAsync(client.Id, process, "rewrite a branch from", title, detail, ct)
                         : null)
                 : null;
             var result = await Dispatch(request.Method, request.Params, asker, ct).ConfigureAwait(false);
@@ -200,9 +200,6 @@ internal sealed class GitRpcHandler : CapabilityHandler
 
     /// <summary>The terminal a request comes from: its name, and how to put a question to the user there.</summary>
     private sealed record Asker(string? Name, Func<string, string, Task<UserConsent.Outcome>>? Ask);
-
-    /// <summary>The question holds whole messages and files, which takes longer to read than a yes or no.</summary>
-    private static readonly TimeSpan TimeToRead = TimeSpan.FromMinutes(5);
 
     private async Task<object?> Dispatch(string method, JsonElement? parameters, Asker? asker, CancellationToken ct)
     {
@@ -1201,6 +1198,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             {
                 UserConsent.Outcome.Declined => HistoryRequestRefusal.Declined,
                 UserConsent.Outcome.NotAsked => HistoryRequestRefusal.CouldNotAsk,
+                UserConsent.Outcome.NoWindow => HistoryRequestRefusal.NoWindow,
                 _ => HistoryRequestRefusal.NoAnswer,
             });
         if (_drafts.ProposalById(p.Cwd, p.Proposal) is null) return No(HistoryRequestRefusal.ProposalGone);

@@ -89,6 +89,8 @@
   import { localServer } from '$lib/stores/local-server.svelte';
   import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
   import SecretConsentDialog from '$lib/components/SecretConsentDialog.svelte';
+  import ConsentDialog from '$lib/components/ConsentDialog.svelte';
+  import { consentQuestions } from '$lib/stores/consent-questions.svelte';
   import WebDeviceApprovalDialog from '$lib/components/WebDeviceApprovalDialog.svelte';
   import {
     serverReplacePromptStore, REPLACE_ANSWER_AFTER_WARNING, REPLACE_ANSWER_WHEN_IDLE, REPLACE_ANSWER_YES
@@ -1367,6 +1369,14 @@
   <IsolatedRegion name="status bar">
   <StatusBar>
     {#snippet middleSlot()}
+      <!-- A program that waits for Allow or Deny, which the user put off (ConsentDialog's Later). -->
+      {#if consentQuestions.waiting.length > 0 && !consentQuestions.current}
+        <button type="button" class="status-btn port-prompt" data-testid="status-consent-waiting"
+          title="A program waits for you to allow or deny something. Click to answer."
+          onclick={() => consentQuestions.reopen()}>
+          <span class="port-dot" aria-hidden="true"></span>{consentQuestions.waiting.length === 1 ? '1 request waits' : `${consentQuestions.waiting.length} requests wait`} for your answer
+        </button>
+      {/if}
       <!-- A port waiting to be forwarded is a status item until it is answered (Decision 6). -->
       {#if portForwardStore.prompts.length > 0}
         {@const first = portForwardStore.prompts[0]}
@@ -1604,6 +1614,8 @@
   {/if}
   <!-- Secrets reaching a host only through hosts:* (SPEC §6.2). Subscribes its own store. -->
   <SecretConsentDialog />
+  <!-- What only the user may allow a program, wherever the program runs. -->
+  <ConsentDialog />
   <WebDeviceApprovalDialog />
   {#if showAttachSessionDialog}
     <AttachSessionDialog

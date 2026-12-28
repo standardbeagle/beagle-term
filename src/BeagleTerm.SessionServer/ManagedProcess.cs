@@ -3961,8 +3961,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             Volatile.Write(ref _frozen, 1);
         }
         _readCts?.Cancel();
-        var task = _readTask;
-        return await Task.WhenAny(task, Task.Delay(timeout)).ConfigureAwait(false) == task;
+        return await ReadLoopStop.WithinAsync(_readTask, timeout).ConfigureAwait(false);
     }
 
     /// <summary>Undoes <see cref="FreezeAsync"/>: the read loop starts again from where it stopped.</summary>

@@ -805,6 +805,7 @@ public sealed class LiveUpgradeTests
             Assert.False(outcome.Upgraded, "nobody took the terminals over");
             Assert.False(donor.HandedOver);
             Assert.True(donor.Displaced, "the path is the other server's: this one no longer claims it, nor deletes its files");
+            Assert.True(donor.HandlerForTests<BeagleTerm.SessionServer.Fleet.FleetRpcHandler>().IsDisplaced, "nor does it write the leases both have read");
             Assert.True(IsAlive(pid), $"child {pid} is still there");
             Assert.True(File.Exists(other.SocketPath), "the other server still serves the path");
             Result(await client.RequestAsync("process.attach", new { processId, cols = 80, rows = 24, takeover = (string?)null }), "process.attach on the donor");

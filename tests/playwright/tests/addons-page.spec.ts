@@ -180,8 +180,7 @@ test.describe('Settings Add-ons', () => {
         await page.keyboard.press('Enter');
       };
       const command = `& $bc addon add ${names.asked} --direct --about 'Asked for by a terminal' -- pwsh -NoProfile -Command 'Start-Sleep 3600'`;
-      const question = page.locator(`${active} [data-testid^="surface-beagle-consent-"], [data-testid="post-card"]`).filter({ hasText: names.asked })
-        .filter({ has: page.getByRole('button', { name: 'Allow' }) }).first();
+      const question = page.getByTestId('consent-dialog').filter({ hasText: names.asked });
       const listed = async () => (await ask<{ items: { id: string }[] }>(page, 'addon:hooked', {})).value!.items.some((i) => i.id === `program:${names.asked}`);
 
       await type(`${command}; "first=$LASTEXITCODE"`);

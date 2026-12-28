@@ -247,7 +247,7 @@ internal sealed class TerminalInputWriter
             var answer = await OwnershipGuard.AskUserAsync(c.Client, c.Request, holder, c.Subject, ct).ConfigureAwait(false);
             return answer == UserConsent.Outcome.Allowed
                 ? null
-                : InputOutcome.Refused(OwnershipGuard.ConsentReason(answer), state) with { Holder = holder };
+                : InputOutcome.Refused(UserConsent.ReasonOf(answer), state) with { Holder = holder };
         }
         return c.Forced.Contains(holder)
             ? null
@@ -891,7 +891,7 @@ internal sealed record InputOutcome(bool Written, string? Reason = null, string?
     public static InputOutcome Refused(string reason, string? state = null) => new(false, reason, state);
 
     /// <summary>Refused by the holder rule (held, user-held, or the user's answer).</summary>
-    public bool IsOwnershipRefusal => Reason is Held or UserHeld or "user-declined" or "user-no-answer";
+    public bool IsOwnershipRefusal => Reason is Held or UserHeld or "user-declined" or "user-no-answer" or "user-no-window" or "user-not-asked";
 }
 
 /// <summary>The chat is being stopped as a finished thread, and nothing was written.</summary>

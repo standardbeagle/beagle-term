@@ -330,8 +330,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
         if (!_connection.SupportsCancellableRead || _readTask is null || Volatile.Read(ref _disposed) == 1) return false;
         Volatile.Write(ref _frozen, 1);
         _readCts?.Cancel();
-        var task = _readTask;
-        return await Task.WhenAny(task, Task.Delay(timeout)).ConfigureAwait(false) == task;
+        return await ReadLoopStop.WithinAsync(_readTask, timeout).ConfigureAwait(false);
     }
 
     internal async Task ThawAsync()
