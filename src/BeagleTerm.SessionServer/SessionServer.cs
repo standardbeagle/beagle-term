@@ -1170,6 +1170,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             ? Events.EventLog.Open(BeagleTermPaths.DataDirectory)
             : new Events.EventLog(Path.Combine(_isolatedStateRoot, "events"));
         if (_eventLog is not null) (_events.Sink, _smHandler.EndsOf) = (_eventLog.Append, _eventLog.EndsOfAsync);
+        _processHandler.ServerStopping = () => IsEnding;
         _events.DesktopOf = pid => _desktopHandler.DesktopsByDaemonProcess().TryGetValue(pid, out var d) ? d.Id : null;
         _eventHandler = new Events.EventRpcHandler(_events, pid => _processHandler.TryGetLiveProcess(pid, out _))
         {

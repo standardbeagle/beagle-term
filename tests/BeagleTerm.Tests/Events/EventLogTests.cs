@@ -59,12 +59,20 @@ public sealed class EventLogTests : IDisposable
         Exited("hung-up", 0, 129, "signal-1");
         Exited("stopped", 0, 143, "interrupted");
         Exited("lost", 0, null, "lost");
+        Exited("closed-by-user", 0, 143, "cancelled");
+        log.Append(new("e-taken-down", 1, at.ToUnixTimeMilliseconds(), EventTypes.ProcessExited, new EventSubject("taken-down"),
+            new { exitCode = 0, serverStopping = true, outcome = new { outcome = "x" } }, null));
         Exited("not-asked", 0, 0, null);
         log.Append(Event(9, at, pid: "runs"));
 
-        var ends = await log.EndsOfAsync(new HashSet<string> { "done", "failed", "unknown", "killed", "hung-up", "stopped", "lost", "runs", "never" }, CancellationToken.None);
-
-        Assert.Equal(new Dictionary<string, int?> { ["done"] = 0, ["failed"] = 3, ["unknown"] = null }, ends.OrderBy(e => e.Key).ToDictionary());
+        // This server's own ends, and the next server's reading of the files.
+        await log.FlushAsync().WaitAsync(TestTimeouts.Hang);
+        await using var next = new EventLog(_dir, time: new FakeTimeProvider(at));
+        foreach (var asked in new[] { log, next })
+        {
+            var ends = await asked.EndsOfAsync(new HashSet<string> { "done", "failed", "unknown", "killed", "hung-up", "stopped", "lost", "closed-by-user", "taken-down", "runs", "never" }, CancellationToken.None);
+            Assert.Equal(new Dictionary<string, int?> { ["closed-by-user"] = null, ["done"] = 0, ["failed"] = 3, ["unknown"] = null }, ends.OrderBy(e => e.Key).ToDictionary());
+        }
     }
 
     /// <summary>The log is kept for days: what a program or an agent said is in it as a length only. A custom event is its sender's to word.</summary>
