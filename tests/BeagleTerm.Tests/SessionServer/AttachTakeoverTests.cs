@@ -361,12 +361,14 @@ public class AttachTakeoverTests
     public async Task SessionCreate_SpawnFault_IsAnsweredWithAnAllowlistedErrorEchoingTheId()
     {
         const string secret = "/home/__SPAWN_SENTINEL__/.cache";
+        // One that exists: a folder that is gone is refused before the spawn, with its own reason.
+        var folder = JsonSerializer.Serialize(AppContext.BaseDirectory);
         var handler = SessionHandlerWith(new ManagedSession("s-x", "t", "bash", "/work", new FakePty()));
         handler.SpawnPtyAsync = (_, _) => throw new IOException($"pty pool exhausted at {secret}");
         var (client, sink) = NewClient();
 
         await handler.HandleAsync("session.create", client,
-            Request("session.create", "\"command\": \"bash\", \"cwd\": \"/work\", \"cols\": 80, \"rows\": 24"), CancellationToken.None);
+            Request("session.create", $"\"command\": \"bash\", \"cwd\": {folder}, \"cols\": 80, \"rows\": 24"), CancellationToken.None);
 
         var text = Encoding.UTF8.GetString(sink.Snapshot());
         Assert.DoesNotContain("__SPAWN_SENTINEL__", text);
