@@ -174,7 +174,7 @@ internal sealed partial class ProcessRpcHandler
 
     /// <summary>
     /// The transcript the chat opens on: Claude's own record of the conversation, as stream lines, and the marker that
-    /// tells the chat its next init must name this conversation (else it says the resume failed).
+    /// tells the chat its next init must name this conversation (else it says the resume failed), with what the chat says there.
     /// </summary>
     private static List<byte[]> ConversationSeed(string? file, string sessionId)
     {
@@ -188,7 +188,10 @@ internal sealed partial class ProcessRpcHandler
             // The chat opens without its history rather than not at all: the CLI still resumes the whole conversation.
             RpcErrorScrub.LogFault("claude transcript seed", ex);
         }
-        var marker = JsonSerializer.Serialize(new { type = "system", subtype = HandoverMarkerSubtype, session_id = sessionId });
+        var detail = seed.Count == 0 ? "Resumed here. Its earlier messages could not be shown, but Claude still has them."
+            : new FileInfo(file!) is { Exists: true, Length: > ClaudeTerminalToChat.MaxSeedBytes } ? "Resumed here. Only the newest of its earlier messages are shown above."
+            : "Resumed here.";
+        var marker = JsonSerializer.Serialize(new { type = "system", subtype = HandoverMarkerSubtype, session_id = sessionId, detail });
         seed.Add(Encoding.UTF8.GetBytes(marker + "\n"));
         return seed;
     }

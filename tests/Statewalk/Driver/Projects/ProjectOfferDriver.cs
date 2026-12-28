@@ -13,8 +13,10 @@ namespace BeagleTerm.Statewalk;
 ///   review…              ProjectRegistry.Review
 ///   dayPasses…           the test clock moves on ProjectOffer.TemporaryKeep, then a review
 ///   notice / read        the reason "unread notices" starts or stops naming the project
+///   starts / ends        the reason "running terminals" starts or stops naming the folder
+///   agentCheckout        ProjectRegistry.Record {opened: true} of a linked worktree under the home directory's .cache
 ///   storeFails / Back    that reason answers null, or answers again
-/// Observed: whether the registry holds the project and offers it; what the reason would answer.
+/// Observed: whether the registry holds the project and offers it; what the reasons would answer; whether it has that worktree.
 /// </summary>
 sealed class ProjectOfferDriver : IScenarioDriver
 {
@@ -23,7 +25,8 @@ sealed class ProjectOfferDriver : IScenarioDriver
     private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow);
     private readonly string _root = Path.Combine(Path.GetTempPath(), "sw-project-" + Guid.NewGuid().ToString("N")[..8]);
     private readonly ProjectRegistry _registry;
-    private readonly string _folder;
+    private readonly string _folder, _agentFolder;
+    private bool _running;
     private string _key = "";
     private bool _notice, _unreadable;
 
@@ -32,7 +35,9 @@ sealed class ProjectOfferDriver : IScenarioDriver
         var tmp = Directory.CreateDirectory(Path.Combine(_root, "tmp")).FullName;
         var home = Directory.CreateDirectory(Path.Combine(_root, "home")).FullName;
         _folder = Directory.CreateDirectory(Path.Combine(tmp, "clone")).FullName;
+        _agentFolder = Directory.CreateDirectory(Path.Combine(home, ".cache", "worktree")).FullName;
         var offer = new ProjectOffer(new FolderPlaces([tmp], home));
+        offer.Reasons.Add(new OfferReason("running terminals", Folders: () => _running ? [_folder] : []));
         offer.Reasons.Add(new OfferReason("unread notices", Keys: () => _unreadable ? null : _notice ? [_key] : []));
         _registry = new ProjectRegistry(null, _time, home: home, offer: offer);
         _time.Advance(ProjectRegistry.SettleTime);
@@ -57,8 +62,8 @@ sealed class ProjectOfferDriver : IScenarioDriver
         switch (r.Action)
         {
             case "open": Open(); break;
-            case "reviewFree" or "reviewHeld": _registry.Review(); break;
-            case "dayPassesFree" or "dayPassesHeld" or "dayPassesUnsure":
+            case "reviewFree" or "reviewRunning" or "reviewHeld": _registry.Review(); break;
+            case "dayPassesFree" or "dayPassesRunning" or "dayPassesAgents" or "dayPassesHeld" or "dayPassesUnsure":
                 _time.Advance(ProjectOffer.TemporaryKeep);
                 _registry.Review();
                 break;
@@ -66,6 +71,11 @@ sealed class ProjectOfferDriver : IScenarioDriver
             case "read": _notice = false; break;
             case "storeFails": _unreadable = true; break;
             case "storeBack": _unreadable = false; break;
+            case "starts": _running = true; break;
+            case "ends": _running = false; break;
+            case "agentCheckout":
+                _registry.Record(_agentFolder, new RepoIdentity(RepoIdentityStates.Repo, _agentFolder, _folder, "work", true), opened: true);
+                break;
             default: return Task.FromResult(Reply.Unsupported($"no binding for {r.Machine}.{r.Action}"));
         }
         return Task.FromResult(Reply.Done());
@@ -76,6 +86,8 @@ sealed class ProjectOfferDriver : IScenarioDriver
         "Entry" => Reply.Ok(_registry.Get(_key) is null ? "Gone"
             : _registry.ListOffered().Any(e => e.Key == _key) ? "Offered" : "Hidden"),
         "Hold" => Reply.Ok(!_notice ? "None" : _unreadable ? "CannotSay" : "Held"),
+        "Run" => Reply.Ok(_running ? "Running" : "Idle"),
+        "Checkout" => Reply.Ok(_registry.Get(_key)?.Checkouts.Count > 1 ? "Agents" : "Temp"),
         _ => Reply.Unsupported($"no observation for {machine}"),
     });
 }

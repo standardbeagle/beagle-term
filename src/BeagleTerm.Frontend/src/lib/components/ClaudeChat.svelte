@@ -1141,10 +1141,11 @@
       case 'system':
         if (msg.permissionMode) applyCliPermissionMode(msg.permissionMode);
         if (msg.subtype === HANDOVER_MARKER_SUBTYPE) {
-          // The daemon's mark where this chat came back from a terminal (D8): what happened there is in Claude's
-          // conversation, not in this transcript. The init that follows must name the same conversation.
+          // The daemon's mark where this chat goes on with a conversation: the init that follows must name the same one.
+          // It says what is above; without that it came back from a terminal (D8), and what happened there is in
+          // Claude's conversation, not in this transcript.
           resumedFrom = msg.sessionId ?? null;
-          systemNote('Continued in a terminal. What happened there is part of the conversation but is not shown here.');
+          systemNote(msg.detail ?? 'Continued in a terminal. What happened there is part of the conversation but is not shown here.');
           break;
         }
         if (msg.subtype === OUTPUT_MISSING_SUBTYPE) {

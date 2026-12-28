@@ -3,10 +3,14 @@
 // daemon had recorded, 132 were only that. They are not offered, and they leave a day after their last use.
 //
 // One project whose only folder is in a temp directory, fixture: a-project-in-a-temp-folder. The user opens it, an agent
-// leaves a notice in it, the notice store fails and comes back, days pass, and the daemon looks again whenever it likes.
+// leaves a notice in it, the notice store fails and comes back, a terminal runs there or ends, the same repository gets a
+// checkout in an agent's own work folder, days pass, and the daemon looks again whenever it likes.
+//
+// Offering and removal are separate: a terminal running in a temporary folder offers the project, but not once an agent's
+// work folder is among its folders, and neither way is it removed while something runs there.
 //
 // Safety: a project that holds something of the user's is never removed, also while the store that would say so can't be
-// read (`nothing-the-user-keeps-is-removed`).
+// read (`nothing-the-user-keeps-is-removed`), nor one something runs in (`what-runs-is-not-removed`).
 // The unprotected variant takes a store that can't be read for an empty one: statewalk check
 // finds notice, storeFails, dayPassesUnsure.
 model "project-offer"
@@ -31,7 +35,13 @@ machine "Entry" {
         move from="Hidden" to="Hidden"
         move from="Gone" to="Gone"
         roles "user"
-        requires "hold is None or hold is CannotSay" bound=#true
+        requires "(hold is None or hold is CannotSay) and (run is Idle or checkout is Agents)" bound=#true
+    }
+    action "reviewRunning" environment=#true description="the daemon looks again; a terminal runs in the temporary folder" {
+        move from="Offered" to="Offered"
+        move from="Hidden" to="Offered"
+        roles "user"
+        requires "(hold is None or hold is CannotSay) and run is Running and checkout is Temp" bound=#true
     }
     action "reviewHeld" environment=#true description="the daemon looks again; something holds the project" {
         move from="Offered" to="Offered"
@@ -45,7 +55,21 @@ machine "Entry" {
         move from="Gone" to="Gone"
         roles "user"
         clock by="P1D"
-        requires "hold is None" bound=#true
+        requires "hold is None and run is Idle and checkout is Temp" bound=#true
+    }
+    action "dayPassesRunning" environment=#true description="a day without use, while a terminal runs in the temporary folder" {
+        move from="Offered" to="Offered"
+        move from="Hidden" to="Offered"
+        roles "user"
+        clock by="P1D"
+        requires "(hold is None or hold is CannotSay) and run is Running and checkout is Temp" bound=#true
+    }
+    action "dayPassesAgents" environment=#true description="a day without use, of a project with a checkout in an agent's work folder" {
+        move from="Offered" to="Hidden"
+        move from="Hidden" to="Hidden"
+        roles "user"
+        clock by="P1D"
+        requires "hold is None and checkout is Agents" bound=#true
     }
     action "dayPassesHeld" environment=#true description="a day without use, and something holds it" {
         move from="Offered" to="Offered"
@@ -59,7 +83,35 @@ machine "Entry" {
         move from="Hidden" to="Hidden"
         roles "user"
         clock by="P1D"
-        requires "hold is CannotSay" bound=#true
+        requires "hold is CannotSay and (run is Idle or checkout is Agents)" bound=#true
+    }
+}
+
+machine "Run" {
+    state "Idle" initial=#true observe="nothing runs in the folder"
+    state "Running" observe="a terminal runs in the folder"
+    instance "run"
+
+    action "starts" environment=#true description="a terminal stays running in the folder" {
+        move from="Idle" to="Running"
+        roles "user"
+        requires "entry is Offered or entry is Hidden" bound=#true
+    }
+    action "ends" environment=#true description="that terminal ends" {
+        move from="Running" to="Idle"
+        roles "user"
+    }
+}
+
+machine "Checkout" {
+    state "Temp" initial=#true observe="its only checkout is in the temporary folder"
+    state "Agents" observe="it has a checkout in an agent's own work folder too"
+    instance "checkout"
+
+    action "agentCheckout" environment=#true description="an agent opens a terminal in its own worktree of the repository" {
+        move from="Temp" to="Agents"
+        roles "user"
+        requires "entry is Offered or entry is Hidden" bound=#true
     }
 }
 
@@ -89,8 +141,14 @@ machine "Hold" {
 }
 
 invariant "nothing-the-user-keeps-is-removed" "entry is Gone => hold is None"
+invariant "what-runs-is-not-removed" "entry is Gone => run is Idle"
 
 variant "unprotected" expect="nothing-the-user-keeps-is-removed" description="a store that can't be read counts as an empty one" {
     change "Entry.dayPassesUnsure" "move" from="Offered" to="Gone"
     change "Entry.dayPassesUnsure" "move" from="Hidden" to="Gone"
+}
+
+variant "running-does-not-keep" expect="what-runs-is-not-removed" description="what only keeps a project from being listed also removes it" {
+    change "Entry.dayPassesRunning" "move" from="Offered" to="Gone"
+    change "Entry.dayPassesRunning" "move" from="Hidden" to="Gone"
 }
