@@ -1389,12 +1389,7 @@ public sealed class GitHistoryApplyServiceTests
         Assert.Equal(onTop, (await Service().UnfinishedAsync(repo.Path))?.OnTop is not null);
     }
 
-    private static ScratchRepo Feature()
-    {
-        var repo = new ScratchRepo("history-apply");
-        foreach (var name in Subjects) repo.Commit(name, ($"{name}.txt", name + "\n"));
-        return repo;
-    }
+    private static ScratchRepo Feature() => new("history-apply", Subjects);
 
     /// <summary>Commits by subject: a space starts a new one, <c>+</c> folds into the one before.</summary>
     private static HistoryPlan Plan(ScratchRepo repo, string steps, string dropped = "")

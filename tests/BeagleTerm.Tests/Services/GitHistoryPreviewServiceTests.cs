@@ -1247,16 +1247,8 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     private void StartFeature()
     {
         InstalledGit.SkipUnlessItPreviews();
-        Directory.CreateDirectory(Repo);
-        Git("init", "-q", "-b", "main");
-        // It goes on in the background after a commit, and its lock comes and goes while files are compared.
-        Git("config", "maintenance.auto", "false");
-        Git("config", "user.name", "Test");
-        Git("config", "user.email", "test@example.com");
-        Git("config", "commit.gpgsign", "false");
-        Git("config", "core.autocrlf", "false");
-        Commit("Base", ("shared.txt", Lines(20)));
-        Git("checkout", "-q", "-b", "feature");
+        // Maintenance goes on in the background after a commit, and its lock comes and goes while files are compared.
+        PreparedRepo.Copy(Repo, Lines(20), [("maintenance.auto", "false")]);
     }
 
     private void OnMain(string subject, params (string Path, string Text)[] files)
@@ -1305,22 +1297,5 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     private (int Code, string Output) Run(params string[] args) => Run(null, args);
 
     /// <param name="objects">The private objects of a result, or null for only the repository's own.</param>
-    private (int Code, string Output) Run(string? objects, string[] args)
-    {
-        var start = new ProcessStartInfo(LaunchDirectory.Program("git"), args)
-        {
-            WorkingDirectory = Repo, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
-            // Git writes UTF-8; without this a Windows console's own code page decodes it.
-            StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8,
-        };
-        start.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(_temp.Path, "no-config");
-        start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
-        start.Environment["GIT_EDITOR"] = "true";
-        if (objects is not null) start.Environment["GIT_OBJECT_DIRECTORY"] = objects;
-        using var process = Process.Start(start)!;
-        var error = process.StandardError.ReadToEndAsync();
-        var output = process.StandardOutput.ReadToEnd();
-        process.WaitForExit(TestTimeouts.Hang);
-        return (process.ExitCode, output + error.GetAwaiter().GetResult());
-    }
+    private (int Code, string Output) Run(string? objects, string[] args) => InstalledGit.Run(Repo, args, objects);
 }

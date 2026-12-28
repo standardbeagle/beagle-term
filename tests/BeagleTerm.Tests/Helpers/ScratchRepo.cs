@@ -1,6 +1,4 @@
-using System.Diagnostics;
 using BeagleTerm.PowerShell.Git;
-using BeagleTerm.Utilities;
 using Xunit;
 
 namespace BeagleTerm.Tests.Helpers;
@@ -10,19 +8,13 @@ internal sealed class ScratchRepo : IDisposable
 {
     private readonly TestTempDir _temp;
 
-    public ScratchRepo(string name)
+    /// <param name="name">Helps a reader of a leftover.</param>
+    /// <param name="commits">Commits on <c>feature</c>: <c>a</c> adds <c>a.txt</c> with the line <c>a</c>.</param>
+    public ScratchRepo(string name, params string[] commits)
     {
         InstalledGit.SkipUnlessItPreviews();
         _temp = TestTempDir.Create(name);
-        Directory.CreateDirectory(Path);
-        Git("init", "-q", "-b", "main");
-        foreach (var (key, value) in new[]
-        {
-            ("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false"),
-            ("core.hooksPath", ".git/hooks"),
-        }) Git("config", key, value);
-        Commit("Base", ("shared.txt", "shared\n"));
-        Git("checkout", "-q", "-b", "feature");
+        PreparedRepo.Copy(Path, "shared\n", [("core.hooksPath", ".git/hooks")], commits);
     }
 
     public string Path => System.IO.Path.Combine(_temp.Path, "repo");
@@ -83,21 +75,5 @@ internal sealed class ScratchRepo : IDisposable
     /// <summary>git in another folder, with the same settings.</summary>
     public string GitIn(string folder, params string[] args) => Git(["-C", folder, .. args]);
 
-    public (int Code, string Output) Run(params string[] args)
-    {
-        var start = new ProcessStartInfo(LaunchDirectory.Program("git"), args)
-        {
-            WorkingDirectory = Path, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
-            // Git writes UTF-8; without this a Windows console's own code page decodes it.
-            StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8,
-        };
-        start.Environment["GIT_CONFIG_GLOBAL"] = Beside("no-config");
-        start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
-        start.Environment["GIT_EDITOR"] = "true";
-        using var process = Process.Start(start)!;
-        var error = process.StandardError.ReadToEndAsync();
-        var output = process.StandardOutput.ReadToEnd();
-        process.WaitForExit(TestTimeouts.Hang);
-        return (process.ExitCode, output + error.GetAwaiter().GetResult());
-    }
+    public (int Code, string Output) Run(params string[] args) => InstalledGit.Run(Path, args);
 }

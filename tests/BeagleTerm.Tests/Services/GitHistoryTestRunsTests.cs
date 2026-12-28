@@ -161,8 +161,7 @@ public sealed class GitHistoryTestRunsTests
     {
         public Place(long free = long.MaxValue)
         {
-            Repo = new ScratchRepo("history-runs");
-            foreach (var name in new[] { "a", "b", "c" }) Repo.Commit(name, (name + ".txt", name + "\n"));
+            Repo = new ScratchRepo("history-runs", "a", "b", "c");
             Runs = new HistoryTestRuns(Beside, Host, Time, _ => free);
         }
 

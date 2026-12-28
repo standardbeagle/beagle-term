@@ -347,8 +347,7 @@ public sealed class GitHistoryStackTests
     /// <summary>feature is a, b, c above main; lower is on b.</summary>
     private static ScratchRepo Stack()
     {
-        var repo = new ScratchRepo("history-stack");
-        foreach (var name in (string[])["a", "b", "c"]) repo.Commit(name, ($"{name}.txt", name + "\n"));
+        var repo = new ScratchRepo("history-stack", "a", "b", "c");
         repo.Git("branch", "lower", "feature~1");
         return repo;
     }

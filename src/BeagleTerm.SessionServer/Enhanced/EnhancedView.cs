@@ -146,9 +146,12 @@ internal sealed record ViewCall(string Line)
         if (!NeedsConflicts && Rebase is null) return ViewFit.Yes;
         if (Unavailable(cwd) is not null) return ViewFit.No;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        budget.CancelAfter(gitBudget ?? GitBudget);
+        var time = gitBudget ?? GitBudget;
+        // A timer is late on a busy machine, and a git that ends before the cancel is seen has answered: no time is over at once.
+        if (time == TimeSpan.Zero) budget.Cancel(); else budget.CancelAfter(time);
         try
         {
+            budget.Token.ThrowIfCancellationRequested();
             if (Rebase is { } rebase)
                 return await new GitHistoryPreviewService().StandsForRebaseAsync(DirectoryIn(cwd), rebase.Onto, rebase.Interactive, budget.Token) ? ViewFit.Yes : ViewFit.No;
             return (await new GitService().GetMergeState(DirectoryIn(cwd), budget.Token)).ConflictedFiles is { Count: > 0 } ? ViewFit.Yes : ViewFit.No;
