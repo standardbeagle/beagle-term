@@ -11,7 +11,8 @@
  *
  * Then a machine too busy to start a server quickly, which is how running programs were lost although the server took
  * them over: the window killed each slow server, and the fourth gave them up. The spec slows the next server down by a
- * stated time (SlowStartForTests; needs BEAGLE_E2E_SLOW_START=1 in the backend's environment).
+ * stated time (SlowStartForTests; needs BEAGLE_E2E_SLOW_START=<absolute file path> in the backend's environment and
+ * this spec's: the spec writes that file, the server reads it).
  *
  * Opt-in (BEAGLE_E2E_DAEMON_RESTART=1) like the other specs that kill the shared E2E daemon; run it ALONE:
  *
@@ -22,8 +23,7 @@ import { test, expect, type Browser, type Page } from '@playwright/test';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import {
   closeAllSessions, e2ePtyHosts, isWindows, resetAppState, restartSessionDaemon, textarea,
 } from '../fixtures';
@@ -78,7 +78,7 @@ function setSuspended(pid: number, suspended: boolean): void {
     `Add-Type -Namespace N -Name P -MemberDefinition '[DllImport("ntdll.dll")] public static extern int ${suspended ? 'NtSuspendProcess' : 'NtResumeProcess'}(IntPtr h);'; ` +
     `exit [N.P]::${suspended ? 'NtSuspendProcess' : 'NtResumeProcess'}((Get-Process -Id ${pid}).Handle)`], { timeout: 60_000, windowsHide: true });
 }
-const slowFile = join(tmpdir(), 'beagle-e2e-slow-start');
+const slowFile = process.env.BEAGLE_E2E_SLOW_START ?? '';
 
 test.describe('the session server crashes', () => {
   test.skip(!isWindows, 'terminals live in the PTY host on Windows only');
@@ -88,7 +88,7 @@ test.describe('the session server crashes', () => {
   );
   test.setTimeout(600_000);
 
-  test.afterEach(() => rmSync(slowFile, { force: true }));
+  test.afterEach(() => { if (slowFile) rmSync(slowFile, { force: true }); });
 
   // BEAGLE_E2E_BUSY_CORES=n: a machine with no time to spare. The backend and what it starts (each later server)
   // share n cores with twice as many loops that never wait. Nothing outside this run is slowed, and it uses n cores at most.
@@ -121,7 +121,7 @@ test.describe('the session server crashes', () => {
     ['the process that runs the terminals does not answer it for 75 s', { silentMs: 150_000, hostSilentMs: 75_000 }],
   ] as [string, Crash][]) {
     test(`the same when the next server is slow: ${name}`, ({ browser }) => {
-      test.skip(process.env.BEAGLE_E2E_SLOW_START !== '1', 'needs BEAGLE_E2E_SLOW_START=1 for the backend and the spec');
+      test.skip(!isAbsolute(slowFile), 'needs BEAGLE_E2E_SLOW_START=<absolute file path> for the backend and the spec');
       return crashAndCarryOn(browser, [crash]);
     });
   }

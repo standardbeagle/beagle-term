@@ -351,21 +351,13 @@ public sealed class BeagleTraceTests : IDisposable
     }
 
     [Fact]
-    public void DefaultFilePath_UsesTempPidDatePattern()
+    public void DefaultFilePath_IsInThisInstancesLogDirectory()
     {
-        // The temp directory the product asks the OS for, pointed at this test's own (the collection runs alone,
-        // so no other test reads the variable meanwhile).
-        var variable = OperatingSystem.IsWindows() ? "TMP" : "TMPDIR";
-        var prior = Environment.GetEnvironmentVariable(variable);
-        var temp = _tempDir.Directory("tmp");
-        string path;
-        Environment.SetEnvironmentVariable(variable, temp);
-        try { path = BeagleTrace.DefaultFilePath(12345, new DateTime(2026, 4, 23, 0, 0, 0, DateTimeKind.Utc)); }
-        finally { Environment.SetEnvironmentVariable(variable, prior); }
-        var name = Path.GetFileName(path);
-        Assert.Equal("beagle-trace-12345-20260423.jsonl", name);
-        Assert.Equal(temp.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-            Path.GetDirectoryName(path)!.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        var path = BeagleTrace.DefaultFilePath(12345, new DateTime(2026, 4, 23, 0, 0, 0, DateTimeKind.Utc));
+        // The test host names its own log directory (BEAGLE_DEBUG_LOG_DIR), and the traces go along with the logs.
+        var logs = Environment.GetEnvironmentVariable(BeagleTerm.App.DiagnosticLog.DirectoryOverrideEnvVar);
+        Assert.False(string.IsNullOrEmpty(logs));
+        Assert.Equal(Path.Combine(logs!, "trace", "beagle-trace-12345-20260423.jsonl"), path);
     }
 }
 

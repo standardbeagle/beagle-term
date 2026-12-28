@@ -198,6 +198,10 @@ internal sealed partial class ProcessRpcHandler
         {
             return BacklogStartResult.Failed($"agent-blocked: {ex.Message}", final: true);
         }
+        catch (WorkingFolderMissingException ex)
+        {
+            return BacklogStartResult.Failed($"{ex.Reason}: {ex.Message}", final: true);
+        }
         catch (ExecutableNotFoundException)
         {
             return BacklogStartResult.Failed($"agent-not-found: {item.Agent} is not installed on this host", final: true);

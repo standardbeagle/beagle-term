@@ -2547,6 +2547,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The process that reported <see cref="CurrentResume"/> (verified by the tracker), or null when none did.</summary>
     internal ProcIdentity? CurrentResumeOwner => _resume?.CurrentOwner;
 
+    /// <summary>What a program of this terminal reported of itself, with its pid, or null when none did.</summary>
+    internal (int Pid, IReadOnlyList<string> Argv)? ReportedResume => _resume?.Reported;
+
     /// <summary>
     /// The name someone chose for this terminal (<c>process.rename</c>), or null. The first thing
     /// <see cref="TerminalNaming"/> reads; handed over in a live upgrade.

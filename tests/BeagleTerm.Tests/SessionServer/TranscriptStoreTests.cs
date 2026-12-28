@@ -211,6 +211,32 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         Assert.Empty(_store.LoadAll("acp", TestTimeouts.Hang));
     }
 
+    /// <summary>A line that begins with the character the store marks an escaped line with comes back whole.</summary>
+    [Theory]
+    [InlineData("\u0001plain")]
+    [InlineData("\u0001a\\nb")]
+    [InlineData("\u0001a\nb")]
+    public async Task ALineThatBeginsWithTheEscapeMark_ComesBackAsItWas(string line)
+    {
+        _store.Begin("console", "marked", new TranscriptHeader());
+        _store.Append("console", "marked", line);
+        Assert.Equal([line], (await _store.LoadAsync("console", "marked"))!.Lines);
+    }
+
+    /// <summary>A line the store refuses leaves a hole in the replay: the log says so, and why.</summary>
+    [Fact]
+    public async Task ALineThatIsNotKept_IsSaidInTheLog()
+    {
+        var root = Path.Combine(_root, "says-so");
+        await using var store = new TranscriptStore(root);
+        store.Begin("console", "too-long", new TranscriptHeader());
+        store.Append("console", "too-long", new string('x', TranscriptStore.MaxLineBytes + 1));
+        Assert.Equal(1, store.DroppedWrites);
+        ServerLog.Flush(TestTimeouts.Hang);
+        var name = Path.GetFileNameWithoutExtension(store.PathFor("console", "too-long"));
+        Assert.Contains($"transcript console/{name}: a line was not kept, it is over the size limit", ServerLog.ReadAllForTests());
+    }
+
     [Fact]
     public async Task SaturatedQueue_CountsDroppedAppends_RejectsControls_AndPreservesOrder()
     {

@@ -722,6 +722,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>Test seam: the queue this daemon works off.</summary>
     internal Backlog.BacklogService BacklogForTests => _backlogHandler.Service;
 
+    /// <summary>The <c>project.summary</c> handler as this daemon wired it, for tests.</summary>
+    internal Capabilities.ProjectView.ProjectSummaryRpcHandler ProjectSummaryForTests => _projectSummaryHandler;
+
     /// <summary>Done once a pass over the conversations that began after this call has ended. Test seam.</summary>
     internal Task ConversationsSettledForTestsAsync() => _follow?.Schedule() ?? Task.CompletedTask;
 

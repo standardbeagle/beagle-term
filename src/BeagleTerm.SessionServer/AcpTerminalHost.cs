@@ -83,6 +83,10 @@ internal sealed class AcpTerminalHost : IAcpTerminalHost
         {
             throw new AcpUserFacingException(blocked.Message);
         }
+        catch (WorkingFolderMissingException gone)
+        {
+            throw new AcpUserFacingException(gone.Message, logMessage: gone.LogMessage);
+        }
         catch (ExecutableNotFoundException)
         {
             throw new AcpUserFacingException($"'{spec.Command}' was not found on this host.",

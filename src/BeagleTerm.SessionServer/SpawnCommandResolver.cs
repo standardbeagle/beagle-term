@@ -176,6 +176,17 @@ internal static class SpawnCommandResolver
             throw new ExecutableNotFoundException(executable);
     }
 
+    /// <summary>
+    /// Refuses a start in a folder that is gone (a deleted checkout, a temp folder a program cleaned up), which a
+    /// shell can still be standing in. The host's own failure says only that a directory name is invalid, and reached
+    /// the user as "Internal error". A location the caller left to the host (empty or relative) is not judged.
+    /// </summary>
+    public static void ThrowIfFolderIsGone(string command, string? cwd)
+    {
+        if (cwd is { Length: > 0 } && Path.IsPathRooted(cwd) && !Directory.Exists(cwd))
+            throw new WorkingFolderMissingException(command, cwd);
+    }
+
     private static bool IsBareName(string command) =>
         !string.IsNullOrWhiteSpace(command) && !command.Contains('/') && !command.Contains('\\');
 }
@@ -255,3 +266,11 @@ internal sealed partial class ProgramBlockedException : ExecutableNotFoundExcept
     [System.Text.RegularExpressions.GeneratedRegex(@"\(error (\d{1,8})\)$")]
     private static partial System.Text.RegularExpressions.Regex ErrorNumber();
 }
+
+/// <summary>
+/// A spawn would start in a folder that no longer exists. The message names only the folder the terminal's own
+/// session is in, which the client already shows, and says what to do.
+/// </summary>
+internal sealed class WorkingFolderMissingException(string command, string folder)
+    : ExecutableNotFoundException(command, "no-folder",
+        $"The folder {folder} no longer exists, so nothing can be started in it. Change to another folder (cd), then try again.");

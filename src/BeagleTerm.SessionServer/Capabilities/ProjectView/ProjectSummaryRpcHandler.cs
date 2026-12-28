@@ -6,7 +6,9 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.SessionServer.Capabilities.ProjectView;
 
 /// <summary>A live terminal as the summary needs it; the daemon maps its <see cref="ManagedProcess"/> onto this.</summary>
-internal sealed record LiveTerminal(string ProcessId, string Name, string? Agent, string State, DateTime StartedAt, int? Pid, string? LaunchCwd,
+/// <param name="Cwd">Where the daemon says the terminal is (<see cref="ProcessRpcHandler.CurrentCwdOf"/>), for a host
+/// whose process tree cannot be asked: on Windows no process tells another its directory.</param>
+internal sealed record LiveTerminal(string ProcessId, string Name, string? Agent, string State, DateTime StartedAt, int? Pid, string? Cwd,
     ActivityWhy.Why? Why = null, PromptView? Prompt = null)
 {
     /// <summary>Where it stands is what its slow folder said earlier: it may have changed branch since.</summary>
@@ -266,9 +268,9 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
         };
     }
 
-    /// <summary>Where a terminal's deepest process is, else where it was started.</summary>
+    /// <summary>Where a terminal's deepest process is, else where the daemon says it is.</summary>
     private string? StandsIn(LiveTerminal t, ProcessTreeProbe.HostSnapshot? snapshot) =>
-        (t.Pid is > 0 ? SafeCwd(t.Pid.Value, snapshot) : null) ?? t.LaunchCwd;
+        (t.Pid is > 0 ? SafeCwd(t.Pid.Value, snapshot) : null) ?? t.Cwd;
 
     private static Dictionary<string, ProcessTreeProbe.Reading?> Read(List<LiveTerminal> live, ProcessTreeProbe.HostSnapshot? snapshot)
     {
