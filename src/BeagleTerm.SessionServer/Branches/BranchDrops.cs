@@ -97,7 +97,7 @@ internal sealed class BranchDrops(string directory, TimeProvider? time = null)
                 {
                     File.Delete(BundleFor(old.Id));
                     File.Delete(Path.Combine(directory, old.Id + ".json"));
-                    ServerLog.Log($"branches: the copy of {old.Branch}, dropped {old.At:yyyy-MM-dd}, was kept {Kept.TotalDays:0} days and is gone now");
+                    ServerLog.Log($"branches: the copy of {old.Branch} ({old.Id}) was kept as long as it had to be, and is gone now");
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
