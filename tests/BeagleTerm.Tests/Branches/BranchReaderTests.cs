@@ -60,6 +60,23 @@ public sealed class BranchReaderTests : IDisposable
     }
 
     [Fact]
+    public async Task More_merged_branches_than_are_read_hide_none_that_is_not_merged()
+    {
+        await NewRepos();
+        await Branch("open", "open.txt");
+        var main = await Git(Checkout, "rev-parse", "main");
+        var refs = string.Concat(Enumerable.Range(0, BranchReader.MaxBranches + 20).Select(i => $"create refs/heads/a/{i} {main}\n"));
+        var made = await ProcessRunner.RunCappedAsync("git", ["-C", Checkout, "update-ref", "--stdin"], CancellationToken.None,
+            new ProcessRunner.Options { Timeout = TestTimeouts.Hang, StandardInput = refs });
+        Assert.True(made.ExitCode == 0, made.Stderr);
+
+        var read = await _reader.ReadAsync(Checkout, CancellationToken.None);
+        Assert.False(read.Cut);
+        Assert.Equal(1, read.Branches.Single(b => b.Name == "open").Commits);
+        Assert.Equal(BranchReader.MaxBranches + 20, read.Branches.Count(b => b is { Commits: 0, Uncommitted: 0 }));
+    }
+
+    [Fact]
     public async Task Work_that_is_on_main_by_a_merge_a_squash_or_a_rebase_is_told_from_work_that_is_not()
     {
         await NewRepos();

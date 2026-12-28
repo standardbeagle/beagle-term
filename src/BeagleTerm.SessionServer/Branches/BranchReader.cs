@@ -14,7 +14,10 @@ namespace BeagleTerm.SessionServer.Branches;
 /// </summary>
 internal sealed class BranchReader(BacklogMain main)
 {
-    /// <summary>More than these are not read: the answer then says that it is not all (<see cref="Read.Cut"/>).</summary>
+    /// <summary>
+    /// More than these are not read: the answer then says that it is not all (<see cref="Read.Cut"/>). One that main contains and that has no
+    /// worktree needs no reading and does not count: an old repository has a thousand of them.
+    /// </summary>
     internal const int MaxBranches = 1000;
     internal const string NoMain = "The repository has no main branch";
     private const int AtOnce = 4, MaxKept = 20_000;
@@ -28,6 +31,8 @@ internal sealed class BranchReader(BacklogMain main)
 
     /// <summary>How many commits of a tip are not on a main; for one pair of commits that never changes.</summary>
     private readonly ConcurrentDictionary<(string Tip, string Main), int> _counted = new();
+    /// <summary>Whether a remote's branch was pushed from here, which stays so until it is at another commit.</summary>
+    private readonly ConcurrentDictionary<(string Folder, string Name, string Tip), bool> _pushed = new();
 
     /// <param name="only">Those to read, by name; null: all of them.</param>
     public async Task<Read> ReadAsync(string folder, CancellationToken ct, Func<string, bool>? only = null)
@@ -35,7 +40,8 @@ internal sealed class BranchReader(BacklogMain main)
         var (reference, _) = await RepositoryGit.MainOfAsync(folder, ct).ConfigureAwait(false);
         if (reference is null || reference == "HEAD") return new([], null, Error: NoMain);
         var (head, _) = await RepositoryGit.CommitAsync(folder, reference, ct).ConfigureAwait(false);
-        if (head is null || await RefsAsync(folder, ct).ConfigureAwait(false) is not { } refs || await TreesAsync(folder, ct).ConfigureAwait(false) is not { } trees)
+        if (head is null || await RefsAsync(folder, ct).ConfigureAwait(false) is not { } refs || await TreesAsync(folder, ct).ConfigureAwait(false) is not { } trees
+            || await OutsideAsync(folder, head, ct).ConfigureAwait(false) is not { } outside)
             return new([], null, Error: "The repository's branches can't be read");
 
         var mainName = reference.StartsWith(Heads, StringComparison.Ordinal) ? reference[Heads.Length..] : reference[(Remotes + "origin/").Length..];
@@ -45,7 +51,7 @@ internal sealed class BranchReader(BacklogMain main)
         {
             var slash = r.Name.IndexOf('/', Remotes.Length);
             if (slash < 0 || r.Name[(slash + 1)..] is var name && (name == mainName || name == "HEAD")) continue;
-            if (await PushedFromHereAsync(folder, r.Name, ct).ConfigureAwait(false)) pushed.TryAdd(r.Name[(slash + 1)..], (r.Name[Remotes.Length..slash], r));
+            if (await PushedFromHereAsync(folder, r, ct).ConfigureAwait(false)) pushed.TryAdd(r.Name[(slash + 1)..], (r.Name[Remotes.Length..slash], r));
         }
         foreach (var r in refs.Where(r => r.Name.StartsWith(Heads, StringComparison.Ordinal)))
         {
@@ -63,13 +69,16 @@ internal sealed class BranchReader(BacklogMain main)
 
         if (only is not null) found.RemoveAll(f => !only(f.Name));
 
+        bool Contained(Ref at) => at.Name.Length > 0 && !outside.Contains(at.Name);
+        var plain = found.Where(f => f.Tree is null && Contained(f.At)).Select(f => new BranchFacts(f.Name, f.At.Tip, f.Local, f.Remote, null, 0, 0, f.At.At, f.At.By));
+        var open = found.Where(f => f.Tree is not null || !Contained(f.At)).ToList();
         using var room = new SemaphoreSlim(AtOnce);
-        var read = await Task.WhenAll(found.Take(MaxBranches).Select(async f =>
+        var read = await Task.WhenAll(open.Take(MaxBranches).Select(async f =>
         {
             await room.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                var commits = await NotOnMainAsync(folder, f.At.Tip, reference, head, ct).ConfigureAwait(false);
+                var commits = Contained(f.At) ? 0 : await NotOnMainAsync(folder, f.At.Tip, reference, head, ct).ConfigureAwait(false);
                 var (files, changed) = f.Tree is { } t ? await UncommittedAsync(t.Path, ct).ConfigureAwait(false) : (0, null);
                 return new BranchFacts(f.Name, f.At.Tip, f.Local, f.Remote, f.Tree?.Path, commits, files, changed > f.At.At ? changed.Value : f.At.At, f.At.By)
                     { Detached = f.Tree is { Branch: null } };
@@ -77,7 +86,7 @@ internal sealed class BranchReader(BacklogMain main)
             finally { room.Release(); }
         })).ConfigureAwait(false);
         // Main where nothing was left on it is no branch to list.
-        return new([.. read.Where(b => b.Name != mainName || b is not { Commits: 0, Uncommitted: 0 })], head, found.Count > MaxBranches);
+        return new([.. read.Concat(plain).Where(b => b.Name != mainName || b is not { Commits: 0, Uncommitted: 0 })], head, open.Count > MaxBranches);
     }
 
     /// <summary>The commits up to <paramref name="tip"/> whose work is not on main; null when that cannot be told.</summary>
@@ -141,6 +150,13 @@ internal sealed class BranchReader(BacklogMain main)
         return Whole(r) ? [.. Lines(r.Stdout).Select(l => l.Split('\0')).Where(p => p.Length == 4).Select(p => new Ref(p[0], p[1], Time(p[2]), p[3]))] : null;
     }
 
+    /// <summary>The branches with a commit that main does not contain, in one question for all of them.</summary>
+    private static async Task<HashSet<string>?> OutsideAsync(string folder, string head, CancellationToken ct)
+    {
+        var r = await RepositoryGit.ReadAsync(folder, ["for-each-ref", "--no-merged=" + head, "--format=%(refname)", Heads, Remotes], ct).ConfigureAwait(false);
+        return Whole(r) ? [.. Lines(r.Stdout)] : null;
+    }
+
     private static async Task<Ref?> AtAsync(string folder, string commit, CancellationToken ct)
     {
         var r = await RepositoryGit.ReadAsync(folder, ["log", "-1", "--format=%ct%x00%an", commit, "--"], ct).ConfigureAwait(false);
@@ -162,10 +178,13 @@ internal sealed class BranchReader(BacklogMain main)
     }
 
     /// <summary>Whether git noted a push from this repository to the branch.</summary>
-    private static async Task<bool> PushedFromHereAsync(string folder, string reference, CancellationToken ct)
+    private async Task<bool> PushedFromHereAsync(string folder, Ref at, CancellationToken ct)
     {
-        var r = await RepositoryGit.ReadAsync(folder, ["log", "--walk-reflogs", "--format=%gs", reference, "--"], ct).ConfigureAwait(false);
-        return r.ExitCode == 0 && Lines(r.Stdout).Contains("update by push");
+        if (_pushed.TryGetValue((folder, at.Name, at.Tip), out var known)) return known;
+        var r = await RepositoryGit.ReadAsync(folder, ["log", "--walk-reflogs", "--format=%gs", at.Name, "--"], ct).ConfigureAwait(false);
+        var pushed = r.ExitCode == 0 && Lines(r.Stdout).Contains("update by push");
+        if (_pushed.Count > MaxKept) _pushed.Clear();
+        return Whole(r) ? _pushed[(folder, at.Name, at.Tip)] = pushed : pushed;
     }
 
     private static async Task<bool> HoldsAsync(string folder, string tip, string commit, CancellationToken ct) =>
