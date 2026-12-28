@@ -8,6 +8,7 @@
    * App only places it.
    */
   import { untrack } from 'svelte';
+  import { keepClear } from '$lib/actions/clear-of-entry';
   import RichBody from '$lib/components/rich/RichBody.svelte';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { consentQuestions } from '$lib/stores/consent-questions.svelte';
@@ -82,7 +83,7 @@
   <div class="overlay" onkeydown={handleKeyDown} data-testid="consent-dialog" data-question={q.id}>
     {#key key}
     <!-- Focusable, so that a click on its text brings the keyboard here from wherever the user was typing. -->
-    <div class="card" role="alertdialog" tabindex="-1" aria-modal="true" aria-labelledby="consent-title" aria-describedby="consent-body" use:focusTrap>
+    <div class="card" role="alertdialog" tabindex="-1" aria-modal="true" aria-labelledby="consent-title" aria-describedby="consent-body" use:focusTrap use:keepClear>
       <h2 id="consent-title">{q.title ?? 'Allow this?'}</h2>
       <p class="where" data-testid="consent-where">
         {#if terminal}Terminal <strong>{terminal}</strong> on{:else}On{/if}

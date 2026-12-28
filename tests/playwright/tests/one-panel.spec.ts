@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea } from '../fixtures';
 import { buildBctl } from '../fixtures/bctl';
 import { testTempDir } from '../fixtures/temp';
-import { clearQuestions } from '../fixtures/questions';
+import { clearQuestions, putAllAway } from '../fixtures/questions';
 
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
@@ -158,6 +158,8 @@ test('one panel: opens by itself without the keyboard, lists everything, pops ou
       writeFileSync(over, '');
       await expect.poll(() => existsSync(cleared), { timeout: 60_000, message: 'its posts were not taken back' }).toBe(true).catch((e) => console.log(String(e)));
     }
+    // The window remembers what its panel showed: left open, it narrows the next spec's page.
+    await putAllAway(page).catch((e) => console.log(`[one-panel] not put away: ${e}`));
     await closeAllSessions().catch(() => {});
     dir.dispose();
   }
