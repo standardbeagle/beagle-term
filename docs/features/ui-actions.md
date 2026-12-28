@@ -47,6 +47,9 @@ bctl action result --toast "$n Go files in $(basename "$BEAGLE_ACTION_PATH")"
 | `installed` | `bctl action register --install`, which asks the user first | across daemon restarts: one file each in `<plugins>/actions/<id>.json` on the host | the user: their window, or a terminal they allow |
 | `bundled` | shipped with BeagleTerm, registered by the daemon at start (only when `bctl` is beside it: they run it by its full path) | always | hidden (not deleted) by the user's `remove`; `--install` of the same id is refused |
 
+A live upgrade of the session server moves a `terminal` action with its terminal. If the new server ships or has
+installed an action with the same id, that one stays and the terminal's is dropped.
+
 The owner of a `terminal` action is the terminal its `BEAGLE_PROCESS_TOKEN` proves (`callerToken`,
 AGENTS.md security item 6). Outside a BeagleTerm terminal, `register` is refused with `no-identity`.
 `<plugins>` is `BeagleTermPaths.PluginsDirectory` (the `plugins` path setting, else

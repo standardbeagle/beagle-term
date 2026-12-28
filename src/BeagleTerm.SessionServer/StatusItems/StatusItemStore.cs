@@ -1,3 +1,5 @@
+using BeagleTerm.SessionServer.LiveUpgrade;
+
 namespace BeagleTerm.SessionServer.StatusItems;
 
 /// <summary>Where an item came from: a terminal's <c>bctl status set</c>, or a command the user configured in Settings.</summary>
@@ -102,12 +104,7 @@ internal sealed class StatusItemStore
         lock (_gate)
         {
             _items.TryGetValue(id, out var prior);
-            if (prior is null)
-            {
-                var mine = _items.Values.Count(i => i.OwnerProcessId == owner);
-                if (mine >= MaxPerProcess) { item = null; return "too-many"; }
-                if (_items.Values.Count(i => i.Source == StatusItemSources.Pushed) >= MaxPushed) { item = null; return "too-many"; }
-            }
+            if (prior is null && !HasRoomFor(owner)) { item = null; return "too-many"; }
             item = new StatusItem(id, StatusItemSources.Pushed, key, null, text, NullIfEmpty(title), tone, NullIfEmpty(click),
                 string.IsNullOrEmpty(click) ? StatusClickActions.Focus : StatusClickActions.Run,
                 owner, false, _time.GetUtcNow(), prior?.Order ?? ++_order, rich);
@@ -133,6 +130,47 @@ internal sealed class StatusItemStore
         if (any) Changed?.Invoke();
         return any;
     }
+
+    /// <summary>The items <paramref name="owners"/> pushed, in the bar's order, for the daemon a live upgrade hands those terminals to.</summary>
+    public List<HandedStatusItem> ExportPushed(IReadOnlySet<string> owners)
+    {
+        lock (_gate)
+        {
+            return _items.Values
+                .Where(i => i.Source == StatusItemSources.Pushed && i.OwnerProcessId is { } o && owners.Contains(o))
+                .OrderBy(i => i.Order)
+                .Select(i => new HandedStatusItem(i.OwnerProcessId!, i.Key!, i.Text, i.Title, i.Tone, i.Click, i.ClickAction, i.UpdatedAt, i.Order, i.Rich))
+                .ToList();
+        }
+    }
+
+    /// <summary>
+    /// Takes over the items a donor handed on, with the age and place they had. Dropped: one whose owner is not in
+    /// <paramref name="owners"/> (it did not come over, so nothing would ever take the item off), one its program has set
+    /// here already, and what is past the limits.
+    /// </summary>
+    public void ImportPushed(IEnumerable<HandedStatusItem> handed, IReadOnlySet<string> owners)
+    {
+        var any = false;
+        lock (_gate)
+        {
+            foreach (var h in handed.OrderBy(h => h.Order))
+            {
+                var id = PushedId(h.OwnerProcessId, h.Key);
+                if (!owners.Contains(h.OwnerProcessId) || _items.ContainsKey(id) || !HasRoomFor(h.OwnerProcessId)) continue;
+                _items[id] = new StatusItem(id, StatusItemSources.Pushed, h.Key, null, h.Text, h.Title, h.Tone, h.Click, h.ClickAction,
+                    h.OwnerProcessId, false, h.UpdatedAt, h.Order, h.Rich);
+                _order = Math.Max(_order, h.Order);
+                any = true;
+            }
+        }
+        if (any) Changed?.Invoke();
+    }
+
+    /// <summary>Whether one more item of <paramref name="owner"/> is within both limits. Under the lock.</summary>
+    private bool HasRoomFor(string owner) =>
+        _items.Values.Count(i => i.OwnerProcessId == owner) < MaxPerProcess
+        && _items.Values.Count(i => i.Source == StatusItemSources.Pushed) < MaxPushed;
 
     /// <summary>Puts a configured item; <paramref name="order"/> is its place among the configured ones.</summary>
     public void PutConfigured(StatusItem item)

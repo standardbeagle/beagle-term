@@ -162,4 +162,5 @@ shows, and what a click does (`clickAction`: `run`, `focus`, `rerun` or `addons`
 The window only shows the items and carries out the click. `status.changed` always carries the host's whole list,
 which is bounded, together with the daemon's instance id, so a window replaces its copy and never has to merge one.
 A server that was replaced (a live upgrade) has a new instance id: the window drops the items of the one before it
-on that host.
+on that host. Pushed items move to the new server with their terminals, with the time they were last set, so the new
+list has them at once (docs/design/live-upgrade.md §4). An item whose terminal does not move goes.
