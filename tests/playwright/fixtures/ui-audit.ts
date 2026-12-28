@@ -19,7 +19,7 @@ export type UiFaultRule =
   | 'text-cut'         // text cut off at the side or the foot with no ellipsis
   | 'no-full-text'     // cut with an ellipsis or after so many lines, and no tooltip or label on it holds the whole
   | 'small-target'     // under 24 x 24 px in a touch configuration, and nearer to another target than WCAG 2.5.8 allows
-  | 'mouse-only';      // looks clickable, and the keyboard cannot reach it
+  | 'mouse-only';      // looks clickable, and the keyboard cannot reach it (`data-no-tab`: its keys do the same, and it says so)
 
 export interface UiFault { rule: UiFaultRule; what: string; detail: string }
 
@@ -236,6 +236,13 @@ export async function auditUi(page: Page, opts: { touch?: boolean; secret?: stri
           let ok = false;
           for (let i = 0, n: Element | null = el; i < 4 && n; i++, n = n.parentElement) {
             ok ||= holds(n.getAttribute('title')) || holds(n.getAttribute('aria-label'));
+            // A card whose one button is laid over all of it, beside its text (DockOpen): that button says the name.
+            const card = rectOf(n);
+            ok ||= [...n.children].some((c) => {
+              if (c.tagName !== 'BUTTON' || getComputedStyle(c).position !== 'absolute' || !holds(c.getAttribute('aria-label'))) return false;
+              const over = rectOf(c);
+              return over.l <= card.l + 2 && over.t <= card.t + 2 && over.r >= card.r - 2 && over.b >= card.b - 2;
+            });
           }
           if (!ok) report('no-full-text', el, lost);
         } else report('text-cut', el, lost);

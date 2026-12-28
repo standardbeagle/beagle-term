@@ -34,44 +34,14 @@ const cliDir = resolve(__dirname, '../../../tools/bctl');
 
 /**
  * Faults that are accepted or wait for another change, each no wider than what was seen: a new control, a new screen
- * or a worse measurement is a fault again. `configs` and `screens` are tested against the ids, `detail` against the
- * measurement, and a control smaller than `least` is a fault again.
+ * or a worse measurement is a fault again. `configs` is tested against the ids, `detail` against the measurement.
  */
-type Size = readonly [width: number, height: number];
-interface KnownFault { rule: UiFault['rule'] | 'contrast'; what: RegExp; detail?: RegExp; least?: Size; screens?: RegExp; configs?: RegExp; why: string }
-const INBOX = /^(rail-inbox|forty-rail-inbox|forty-overview|older-servers)$/;
-const TABLETS = /^tablet-/;
-/** The least a button showing one 12 px character measures, whatever the font: smaller, its text or its padding was cut. */
-const CHARACTER: Size = [10, 12];
-/**
- * Each control under 24 px on a tablet, with its size as measured (a wide one: 24). They need one rule for touch, not one fix each.
- * A button that is only a character is as large as the machine's font draws it, and three runners drew three sizes: `CHARACTER`.
- */
-const SMALL_ON_A_TABLET: Readonly<Record<string, Size>> = {
-  'button[questions-queue-open]': [15, 20], 'button[questions-pill]': [24, 20], 'button[pane-title-split-right]': [20, 20],
-  'button[pane-title-split-down]': [20, 20], 'button[pane-title-zoom]': [20, 20], 'button[pane-close]': [22, 18],
-  'button[focus-hint]': [24, 15], 'button[dock-tile-menu]': CHARACTER, 'button[dock-hide]': [22, 22], 'button[dock-collapse]': [22, 22],
-  'button[dock-view-menu]': [22, 22], 'button[dock-shutdown]': CHARACTER, 'button[console-more]': CHARACTER, 'button[execution-form]': [24, 19],
-  'button[execution-clear]': [24, 19], 'button[filetree-row]': [24, 18], 'button[build-chip]': [24, 17], 'button[status-more]': [24, 17],
-  'button[working-count]': [24, 17], 'dock-card > button.dock-restore': CHARACTER,
-};
-const exactly = (what: string) => new RegExp(`^${what.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+interface KnownFault { rule: UiFault['rule'] | 'contrast'; what: RegExp; detail?: RegExp; configs?: RegExp; why: string }
 const KNOWN: readonly KnownFault[] = [
-  { rule: 'contrast', screens: INBOX, detail: /contrast of (3\.[1-9]|4\.)/,
-    what: /(inbox-card-context|^span\[title="[^"]+ · claude-(ask|work|notices)[\w-]*"\]$)/,
-    why: "an Inbox card's context line, drawn at 85 % opacity: several open changes are in InboxLens.svelte" },
-  { rule: 'contrast', screens: INBOX, detail: /contrast of 4\.4/, what: /\.needs\.sg$/,
-    why: 'the needs-you mark on a light Inbox card, 4.45:1: with the line above' },
-  ...Object.entries(SMALL_ON_A_TABLET).map(([what, least]): KnownFault => (
-    { rule: 'small-target', configs: TABLETS, what: exactly(what), least, why: 'see SMALL_ON_A_TABLET' })),
-  { rule: 'small-target', configs: TABLETS, screens: /^modules$/, what: exactly('button.close-btn'), least: [20, 20], why: 'see SMALL_ON_A_TABLET' },
-  { rule: 'small-target', configs: TABLETS, screens: /^ports$/, what: exactly('ports-panel > button.x'), least: [10, 11], why: 'see SMALL_ON_A_TABLET' },
-  { rule: 'unreachable', what: /^button\[pty-links-button\]$/, detail: /^"Links on this screen" [1-8]px cut by /,
+  { rule: 'unreachable', configs: /^tablet-/, what: /^button\[pty-links-button\]$/, detail: /^"Links on this screen" [1-8]px cut by /,
     why: 'the links button in a terminal of one or two lines: 7 px of its foot is cut' },
   { rule: 'covered', what: /textarea\.input$/, detail: /^"Enter command\.\.\." under (focus-hint > kbd|button\[focus-hint\])$/,
     why: 'accepted: over the middle of a short entry stands the way out of a terminal, and pressing it puts the cursor in the entry' },
-  { rule: 'no-full-text', screens: /^settings-addons$/, what: /^addon-row > p\.about$/,
-    why: "what an add-on does, cut after two lines: that page is being changed" },
 ];
 
 // ---- configurations -------------------------------------------------------------------------------------------------
@@ -207,7 +177,10 @@ const SCREENS: readonly Screen[] = [
   dialog('shortcuts', 'system', 'help:toggle', '[aria-label="Keyboard help"]', true),
   dialog('report-problem', 'system', 'app:report', '[aria-label="Report a problem"]'),
   dialog('feedback', 'system', 'app:feedback', '[data-testid="feedback-dialog"]'),
-  dialog('questions', 'agents', 'questions:open', '.qq', true),
+  { // Its own Close: Escape in the panel may be the open question's.
+    id: 'questions', in: ['tight', 'all'], shows: '[data-testid="notice-column"]', open: (p) => runLeader(p, 'agents', 'questions:open'),
+    close: (p) => p.getByTestId('notice-column-close').click(),
+  },
   dialog('shutdown-desktop', 'desktop', 'desktop:shutdown', '[data-testid="shutdown-desktop-dialog"]', true),
   { id: 'new-session', in: ['tight', 'all'], shows: '[aria-label="Connection picker"]', open: (p) => statusMenu(p, 'new') },
   { id: 'connections', in: ['tight', 'all'], shows: '[role="dialog"][aria-label="Manage Connections"]', open: async (p) => { await openConnectionPicker(p); await p.getByRole('button', { name: 'Manage Connections' }).click(); } },
@@ -323,7 +296,7 @@ const RIGHTLY_REFUSED: Record<string, readonly string[]> = {
   // The sweep's shell isn't in a repository, so there are no worktrees to go to.
   goto: ["git:worktree:list ('cwd' must be inside an existing Git worktree)"],
   // The tile's process is the sweep's invention: where the tile goes is what is looked at.
-  beside: ["process:attach (Process 'ui-sweep-beside' not found)"],
+  beside: ["process:attach (Process 'ui-sweep-beside' not found)", 'process:typing (process.typing failed)'],
   // Only the web host watches remote hosts; the development backend these pages come from doesn't (mobile-inbox.svelte.ts).
   'phone-inbox': ['hosts:list (Unknown message type: hosts:list)'],
 };
@@ -408,13 +381,8 @@ async function contrast(page: Page, config: string, screen: string, found: Found
   }
 }
 
-/** The measured `WIDTHxHEIGHTpx` of a small target's `detail`. */
-const noSmaller = (detail: string, [width, height]: Size) => {
-  const m = /" (\d+)x(\d+)px, next to /.exec(detail);
-  return m !== null && Number(m[1]) >= width && Number(m[2]) >= height;
-};
-const known = (f: Found) => KNOWN.some((k) => k.rule === f.rule && k.what.test(f.what) && (k.detail?.test(f.detail) ?? true) && (!k.least || noSmaller(f.detail, k.least))
-  && (k.screens?.test(f.screen) ?? true) && (k.configs?.test(f.config) ?? true));
+const known = (f: Found) => KNOWN.some((k) => k.rule === f.rule && k.what.test(f.what) && (k.detail?.test(f.detail) ?? true)
+  && (k.configs?.test(f.config) ?? true));
 
 function settle(name: string, found: Found[], notes: string[]): void {
   const lines = [...new Set(found.filter((f) => !known(f)).map((f) => `${f.rule} | ${f.screen} | ${f.config} | ${f.what} | ${f.detail}`))].sort();
