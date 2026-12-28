@@ -283,6 +283,21 @@ describe('ClaudeChat whose daemon restarted', () => {
     expect(host!.querySelector('[data-testid="recovered-transcript"]')).toBeNull();
   });
 
+  it('taken off the desktop as dead, it discards nothing its host keeps', async () => {
+    const session = await liveChat('proc-1');
+    interrupt('proc-1');
+    await settle();
+    expect(session.agentMayRun).toBe(false);
+
+    session.keepOnHost = true;
+    session.close();
+    await destroy();
+    await settle();
+
+    expect(sent('process:kill')).toEqual([]);
+    expect(sent('process:transcript').filter((m) => m.forget)).toEqual([]);
+  });
+
   it('closing it discards the persisted stream instead of killing a process that is gone', async () => {
     const session = await liveChat('proc-1');
     interrupt('proc-1');
@@ -873,6 +888,7 @@ describe('ClaudeChat start lifecycle', () => {
     deliver('process:error', { processId: 'proc-1', code: 'held-elsewhere', correlationId, error: 'held' });
     await settle();
     expect(session.status).toBe('Held by another window');
+    expect(session.agentMayRun).toBe(true);
   });
 });
 

@@ -357,6 +357,23 @@ describe('inline PTY lifecycle', () => {
 
     expect(sent('desktop:forgetAttachment')).toEqual([]);
   });
+
+  it('the end of a terminal whose tile draws none yet ends the tile: it does not stay "running"', () => {
+    const tile = (id: string, daemonProcessId: string) => ({
+      id, name: 'claude', type: 'pty', state: 'running', command: 'claude', args: [], sessionKey: id, daemonProcessId,
+      connectionStatus: 'Not connected', isForeground: false
+    });
+    const restored = desktop('d1', true);
+    emit('desktop:restored', { desktops: [{ ...restored, processes: [...restored.processes, tile('t-well', 'p-well'), tile('t-bad', 'p-bad')] }] });
+    const stateOf = (id: string) => desktopStore.desktops[0].processes.find((p) => p.id === id)?.state;
+    expect(stateOf('t-well')).toBeDefined();
+
+    emit('process:exited', { processId: 'p-well', exitCode: 0 });
+    emit('process:exited', { processId: 'p-bad', exitCode: 3 });
+
+    expect(stateOf('t-well') ?? 'exited').toBe('exited');
+    expect(stateOf('t-bad')).toBe('exited');
+  });
 });
 
 /**

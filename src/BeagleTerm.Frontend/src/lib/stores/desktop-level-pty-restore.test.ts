@@ -244,6 +244,21 @@ describe('desktop-level PTY restore', () => {
     expect(interruptions.interruptions).toHaveLength(0);
   });
 
+  it('keeps the tile of a PTY that failed while nobody was told, and says how it ended', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
+    restoreDesktopWithPtyTile({ daemonProcessId: 'p-agent', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
+    await settle();
+
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-agent': { verdict: 'exited', exitCode: 3 } }
+    });
+
+    expect(tile()).toMatchObject({ state: 'exited', exitCode: 3 });
+    expect(sent('desktop:removeProcess')).toEqual([]);
+    expect(desktopStore.canDismissProcess('d1', 'tile')).toBe(true);
+  });
+
   it('says why when a terminal the user just asked for had ended, and stays quiet for one a reload brought back', async () => {
     const toasts = vi.spyOn(notificationStore, 'showToast').mockImplementation(() => undefined);
     const verdicts = (id: string) => ({ sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-A', processes: [], verdicts: { [id]: { verdict: 'exited' } } });

@@ -536,7 +536,9 @@
     // The chat's session, read at each use: the start in flight is the session's, not this mount's.
     get pendingStart() { return session.pendingStart; },
     set pendingStart(v) { session.pendingStart = v; },
-    get replacedAttempts() { return session.replacedAttempts; }
+    get replacedAttempts() { return session.replacedAttempts; },
+    get keepOnHost() { return session.keepOnHost; },
+    set agentMayRun(v: boolean) { session.agentMayRun = v; }
   });
 
   function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
@@ -695,6 +697,7 @@
 
     function markExited(sess: AiChatSession, helpers: AiChatHelpers, duringStart: boolean) {
       sess.isConnected = false;
+      sess.agentMayRun = false;
       sess.isProcessing = false;
       helpers.setActiveTool(null);
       // Nothing can answer it now; leaving it up invited a click into a dead session.
@@ -982,6 +985,7 @@
       // closed. flushSync: state mutated from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
+        sess.agentMayRun = true;
         sess.isProcessing = false;
         helpers.setActiveTool(null);
         // The question now belongs to the window that took the agent: an answer from here is

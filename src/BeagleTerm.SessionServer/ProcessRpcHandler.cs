@@ -401,8 +401,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
     /// <summary>Test seam: what a process leaving the index does (token revoked, surfaces closed).</summary>
     internal void RaiseProcessGoneForTest(string processId) => RaiseProcessGone(processId);
 
-    // processId -> currently-owning clientId. process.exited must reach only the owner and never
-    // fan out, so this is re-pointed on every attach and dropped when that client disconnects.
+    // processId -> currently-owning clientId. Of the connections that are no window, process.exited reaches the owner alone,
+    // so this is re-pointed on every attach and dropped when that client disconnects.
     // Unlike the index, this IS client-scoped.
     private readonly ConcurrentDictionary<string, string> _processOwners = new();
 
@@ -2691,7 +2691,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         // Watchers get the final frame and the exit while the screen can still be read.
         EndWatches(processId, code);
         Bus?.Emit(Events.EventTypes.ProcessExited, subject,
-            endedWithParent is null ? (object)new { exitCode = code, outcome = outcome.Wire() } : new { exitCode = code, endedWithParent, outcome = outcome.Wire() });
+            // serverStopping: it may have been taken down with this server, whatever code it left with (EventLog.EndsOfAsync).
+            new { exitCode = code, endedWithParent, serverStopping = ServerStopping() ? true : (bool?)null, outcome = outcome.Wire() });
         DeliverLastScreen(processId, exiting);
         // An agent terminal's chat learns how it ended while its screen can still be read (AcpTerminalHost).
         ReportAgentTerminalExit(processId, exitCodeKnown ? exitCode : null, exiting);
@@ -2729,12 +2730,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         _commandTerminals.TryRemove(processId, out _);
         var hadOwner = _processOwners.TryRemove(processId, out var ownerId);
 
-        // Notify only the owning client; never fan out to every connection.
+        // Its owner is told, and every window: a window draws an entry for a terminal it has not attached (nobody has after a
+        // live upgrade, until it is on screen), and that entry said "running" for good. Never another connection.
         // A thread the daemon stopped has not ended for its window (process.rest says what happened).
-        if (!resting && hadOwner && _clients.TryGetValue(ownerId!, out var client))
-        {
-            _ = client.WriteLineAsync(notification, CancellationToken.None);
-        }
+        if (resting) return;
+        var told = WindowClients();
+        if (hadOwner && _clients.TryGetValue(ownerId!, out var owner)) told = told.Append(owner).Distinct();
+        foreach (var client in told) _ = client.WriteLineAsync(notification, CancellationToken.None);
     }
 
     /// <summary>

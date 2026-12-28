@@ -113,9 +113,12 @@ internal static class SessionReconciler
         var left = LeftRunning.Read(result, config);
         // The daemon does not hold this manager at all: it is not the daemon the processes were
         // started on. Every one of them is a casualty of that, never an exit.
+        // Except one that was seen to end first (`ended`).
+        var ended = ReadEnded(result);
         if (known == false)
             return processIds.Distinct(StringComparer.Ordinal).ToDictionary(id => id,
-                id => left.VerdictOf(id) ?? new ReconcileVerdict.DaemonRestarted(daemonInstanceId), StringComparer.Ordinal);
+                id => ended.TryGetValue(id, out var end) ? new ReconcileVerdict.Exited(end)
+                    : left.VerdictOf(id) ?? new ReconcileVerdict.DaemonRestarted(daemonInstanceId), StringComparer.Ordinal);
 
         var alive = ReadIds(result, "alive");
         var lostWithHost = ReadStrings(result, "lostWithHost");
@@ -126,7 +129,7 @@ internal static class SessionReconciler
         {
             if (alive.Contains(id)) verdicts[id] = ReconcileVerdict.IsAlive;
             else if (lostWithHost.Contains(id)) verdicts[id] = new ReconcileVerdict.DaemonRestarted(daemonInstanceId);
-            else if (exited.TryGetValue(id, out var code)) verdicts[id] = new ReconcileVerdict.Exited(code);
+            else if (exited.TryGetValue(id, out var code) || ended.TryGetValue(id, out code)) verdicts[id] = new ReconcileVerdict.Exited(code);
             else if (left.VerdictOf(id) is { } running) verdicts[id] = running;
             else if (known == true && takenOver) verdicts[id] = new ReconcileVerdict.DaemonRestarted(daemonInstanceId);
             // The same manager on the same daemon no longer tracks it: it ended and was pruned.
@@ -247,9 +250,12 @@ internal static class SessionReconciler
         var verdicts = ForRecords(records, listed, daemon);
         // Gone with the process that ran them, on the same daemon: a loss to report, as a restart's casualties are.
         var lost = ReadStrings(result, "lostWithHost");
+        // Seen to end, by this daemon or the one it took over from: proof, where "not listed" is none.
+        var ended = ReadEnded(result);
         var left = LeftRunning.Read(result, config);
         return verdicts.ToDictionary(v => v.Key,
             v => v.Value is ReconcileVerdict.Alive ? v.Value
+                : ended.TryGetValue(v.Key, out var code) ? new ReconcileVerdict.Exited(code)
                 : lost.Contains(v.Key) ? new ReconcileVerdict.DaemonRestarted(daemon)
                 : listed.ContainsKey(v.Key) ? v.Value : left.VerdictOf(v.Key) ?? v.Value, StringComparer.Ordinal);
     }
@@ -333,7 +339,7 @@ internal static class SessionReconciler
     }
 
     private static int? ReadInt(JsonElement obj, string name)
-        => obj.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var v)
+        => obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var v)
             ? v : null;
 
     private static Dictionary<string, ReconcileVerdict> All(IEnumerable<string> ids, ReconcileVerdict v)
@@ -356,6 +362,12 @@ internal static class SessionReconciler
                 if (item.ValueKind == JsonValueKind.Object && ReadString(item, "id") is { } id) ids.Add(id);
         return ids;
     }
+
+    /// <summary><c>ended</c> on a list or a reconcile, <c>{ id: { exitCode? } }</c>: processes the host saw end by themselves.</summary>
+    private static Dictionary<string, int?> ReadEnded(JsonElement result)
+        => result.ValueKind == JsonValueKind.Object && result.TryGetProperty("ended", out var ended) && ended.ValueKind == JsonValueKind.Object
+            ? ended.EnumerateObject().ToDictionary(e => e.Name, e => ReadInt(e.Value, "exitCode"), StringComparer.Ordinal)
+            : [];
 
     private static Dictionary<string, int?> ReadExitCodes(JsonElement result, string name)
     {

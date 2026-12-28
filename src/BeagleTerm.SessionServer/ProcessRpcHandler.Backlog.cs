@@ -23,6 +23,9 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>A terminal of this daemon exited, with its code (null: not known): the backlog finishes the item that started it.</summary>
     internal Action<string, int?>? ExitObserved { get; set; }
 
+    /// <summary>This server has begun to end: a program that ends now may have been taken down with it.</summary>
+    internal Func<bool> ServerStopping { get; set; } = () => false;
+
     /// <summary>Test seam: the spawn itself.</summary>
     internal Func<string, string[], string, CancellationToken, Task<ManagedProcess>>? SpawnBacklogOverride { get; set; }
 

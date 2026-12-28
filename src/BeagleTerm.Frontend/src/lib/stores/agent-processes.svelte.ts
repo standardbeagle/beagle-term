@@ -20,6 +20,13 @@ const hosts = new SvelteMap<string, HTMLElement>();
 type Closer = (desktopId: string, processId: string) => void;
 let closer: Closer | null = null;
 
+/** The chats with nothing behind them any more: whether a process shows one, and taking it off the desktop. */
+export interface DeadChats {
+  has(desktopId: string, processId: string): boolean;
+  dismiss(desktopId: string, processId: string): void;
+}
+let deadChats: DeadChats | null = null;
+
 /** Per desktop: the agent process a reload found in front, and the anchor restore put there. */
 const restoredFronts = new Map<string, { processId: string; anchorId: string | null }>();
 
@@ -73,6 +80,24 @@ export const agentProcesses = {
   /** The user went to a process on this desktop: what its restore noted no longer takes the front, also over the anchor itself. */
   dropRestoredFront(desktopId: string): void {
     restoredFronts.delete(desktopId);
+  },
+
+  registerDeadChats(chats: DeadChats): () => void {
+    deadChats = chats;
+    return () => { if (deadChats === chats) deadChats = null; };
+  },
+
+  /**
+   * True when the chat this process shows is disconnected for good: its computer answers, and no agent is behind it nor
+   * on its way. One whose computer cannot be reached is not: it comes back with it.
+   */
+  isChatDead(desktopId: string, processId: string): boolean {
+    return deadChats?.has(desktopId, processId) ?? false;
+  },
+
+  /** Takes a dead chat off its desktop (the overlay then removes the process). Its conversation stays on its host. */
+  dismissChat(desktopId: string, processId: string): void {
+    if (this.isChatDead(desktopId, processId)) deadChats?.dismiss(desktopId, processId);
   },
 
   /** Ends the chat an agent process presents (the overlay then removes the process). */

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -77,6 +78,7 @@ internal sealed class EventLog : IAsyncDisposable
     {
         var day = DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(e.At).UtcDateTime);
         var line = ForDisk(e.Type, JsonRpcProtocol.SerializeValue(e.Wire()), e.FreeText);
+        NoteEnd(line);
         if (!_queue.Writer.TryWrite((day, line))) Interlocked.Increment(ref _dropped);
     }
 
@@ -227,6 +229,52 @@ internal sealed class EventLog : IAsyncDisposable
             catch (IOException) { /* pruned while we read */ }
         }
         return result;
+    }
+
+    /// <summary>
+    /// How these processes ended, by id, with the exit code when it is known and says something of the run: one the user stopped
+    /// ended, and did not fail. Only ends of their own or the user's: one lost with its PTY host, ended by a signal, or seen while
+    /// the server went down is left out, as is one the log never had. The files are read once: restoring a desktop asks per tile.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<string, int?>> EndsOfAsync(IReadOnlySet<string> processIds, CancellationToken ct)
+    {
+        await _endsGate.WaitAsync(ct);
+        try
+        {
+            if (!_endsRead)
+            {
+                foreach (var (_, file) in Files())
+                {
+                    try
+                    {
+                        using var reader = new StreamReader(new FileStream(file.FullName, FileMode.Open, FileAccess.Read,
+                            FileShare.ReadWrite | FileShare.Delete));
+                        while (await reader.ReadLineAsync(ct) is { } line) NoteEnd(line);
+                    }
+                    catch (IOException) { /* pruned while we read */ }
+                }
+                _endsRead = true;
+            }
+        }
+        finally { _endsGate.Release(); }
+        return processIds.Where(_ends.ContainsKey).ToDictionary(id => id, id => _ends.GetValueOrDefault(id), StringComparer.Ordinal);
+    }
+
+    /// <summary>Ends by process id: what this server logs, and from the first question on what the files hold.</summary>
+    private readonly ConcurrentDictionary<string, int?> _ends = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _endsGate = new(1, 1);
+    private bool _endsRead;
+
+    private void NoteEnd(string line)
+    {
+        if (!line.Contains($"\"{EventTypes.ProcessExited}\"", StringComparison.Ordinal) || Parse(line) is not { } parsed
+            || parsed.Event.Type != EventTypes.ProcessExited || parsed.Event.Subject.ProcessId is not { } id
+            || !parsed.Json.TryGetProperty("data", out var data) || data.TryGetProperty("serverStopping", out _)) return;
+        var cause = data.TryGetProperty("outcome", out var o) && o.ValueKind == JsonValueKind.Object
+            && o.TryGetProperty("cause", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString()! : "";
+        if (cause is "lost" or "interrupted" || cause.StartsWith("killed-", StringComparison.Ordinal)
+            || cause.StartsWith("signal-", StringComparison.Ordinal)) return;
+        _ends[id] = cause != "cancelled" && data.TryGetProperty("exitCode", out var code) && code.TryGetInt32(out var value) ? value : null;
     }
 
     /// <summary>A logged line read back: enough of the event to filter it, and the line itself to answer with.</summary>
