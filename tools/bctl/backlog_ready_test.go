@@ -55,6 +55,16 @@ func TestBacklogShowSaysWhatIsRefactoredFirst(t *testing.T) {
 	}
 }
 
+func TestBacklogPlansProposesDocumentsToShare(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.planSettings": {`{"plans":{"onItsOwn":true,"writer":true,` +
+		`"proposedShared":[{"path":"v2/DESIGN.md","merge":"Keep both changes.","changes":36,"days":7}]}}`}}}
+	code, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "plans", "--project", "web")
+	want := "could be shared  v2/DESIGN.md: changed 36 times on main in 7 days  (--shared 'v2/DESIGN.md=Keep both changes.')\n"
+	if code != 0 || !strings.Contains(out, want) || !strings.Contains(out, "replaces the project's list") {
+		t.Errorf("exit %d, no %q in %q", code, want, out)
+	}
+}
+
 func TestBacklogReadyRefusesBadUsageUnsent(t *testing.T) {
 	for _, args := range [][]string{{"show"}, {"plan-now", "a", "b"}, {"start", "--x"}, {"done"}, {"set-plan", "bl_a", "--revision", "x"},
 		{"set-plan", "bl_a"}, {"plans", "--on", "--off"}, {"plans", "--shared", "a=b"}, {"plans", "--project", "p", "--shared", "a"}} {

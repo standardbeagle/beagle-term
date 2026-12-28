@@ -350,7 +350,7 @@ public sealed class BacklogPlannerTests : IDisposable
             Id = id, Project = "a", ProjectName = "a", Agent = BacklogAgents.Claude, Prompt = "x", Title = id, Priority = priority, State = state, CreatedAt = Now,
         };
         string? Next(IReadOnlyList<BacklogItem> items, bool onItsOwn = true, bool accountShort = false, bool room = true, string why = NotReady.NoPlan, int places = 0, string[]? planning = null, string? failed = null) =>
-            PlanTurn.Next(items, _ => new ReadyVerdict(why), BacklogPause.None, PlanSettings.Default with { OnItsOwn = onItsOwn }, PlanChecks.Default, accountShort, room, places, i => planning?.Contains(i.Id) == true, i => i.Id != failed, Now)?.Id;
+            PlanTurn.Next(items, _ => new ReadyVerdict(why), i => i.Plan is { ChangedSince.Count: > 0 }, BacklogPause.None, PlanSettings.Default with { OnItsOwn = onItsOwn }, PlanChecks.Default, accountShort, room, places, i => planning?.Contains(i.Id) == true, i => i.Id != failed, Now)?.Id;
 
         var normal = Item("normal");
         var urgent = Item("urgent", priority: BacklogPriority.Urgent);
@@ -380,7 +380,7 @@ public sealed class BacklogPlannerTests : IDisposable
         // Those with a plan that wait for another item count while no place is free, but only beside one that can start: a project with nothing
         // that could would be passed by the others for ever.
         BacklogItem[] waiting = [.. Before(2, BacklogStates.Entered)];
-        string? Behind(int places, params BacklogItem[] more) => PlanTurn.Next([normal, .. waiting, .. more], i => new ReadyVerdict(i.Plan is null ? NotReady.NoPlan : NotReady.Overlaps), BacklogPause.None,
+        string? Behind(int places, params BacklogItem[] more) => PlanTurn.Next([normal, .. waiting, .. more], i => new ReadyVerdict(i.Plan is null ? NotReady.NoPlan : NotReady.Overlaps), i => i.Plan is { ChangedSince.Count: > 0 }, BacklogPause.None,
             PlanSettings.Default, PlanChecks.Default, false, true, places, _ => false, _ => true, Now)?.Id;
         Assert.Equal("normal", Behind(0));
         Assert.Null(Behind(0, Item("a8", BacklogStates.Ready)));
@@ -389,7 +389,7 @@ public sealed class BacklogPlannerTests : IDisposable
         // An urgent item whose plan is out of date is looked at when only ready ones are in its way: they give way to it.
         var changed = urgent with { Plan = Plan("src") with { ChangedSince = ["src/x"] } };
         string? Changed(string why, string other, string priority = BacklogPriority.Normal, DateTime? asked = null) => PlanTurn.Next([changed, Item("other", other, priority) with { StartAskedAt = asked }], i => new ReadyVerdict(i.Id == "urgent" ? why : NotReady.Held, "other"),
-            BacklogPause.None, PlanSettings.Default, PlanChecks.Default, false, true, 0, _ => false, _ => true, Now)?.Id;
+            i => i.Plan is { ChangedSince.Count: > 0 }, BacklogPause.None, PlanSettings.Default, PlanChecks.Default, false, true, 0, _ => false, _ => true, Now)?.Id;
         Assert.Equal("urgent", Changed(NotReady.Overlaps, BacklogStates.Ready));
         Assert.Null(Changed(NotReady.Overlaps, BacklogStates.Running));
         Assert.Null(Changed(NotReady.Overlaps, BacklogStates.Ready, BacklogPriority.Urgent));
@@ -468,6 +468,26 @@ public sealed class BacklogPlannerTests : IDisposable
         s.AskAccountShort = _ => Task.FromResult(false);
         Assert.True(await s.PlanNextAsync(CancellationToken.None));
         Assert.Equal([id, id], writer.Asked);
+    }
+
+    [Fact]
+    public async Task The_planner_is_not_told_of_a_shared_file_that_changed()
+    {
+        var told = new List<string>();
+        var s = NewService(new Writer(r =>
+        {
+            told.AddRange(r.Item.Plan?.ChangedSince ?? []);
+            return new(Plan("src/a", "docs/DESIGN.md"));
+        }));
+        var id = Add(s);
+        await s.PlanNextAsync(CancellationToken.None);
+        _time.Advance(s.PlanChecks.Apart);
+        s.MainMoved("a", new string('b', 40), _ => ["src/a/x.cs", "docs/DESIGN.md"]);
+        s.SetPlanSettings(null, "a", [new SharedPath("docs/DESIGN.md", "Keep both changes.")]);
+        s.ReadMain = (_, _, _) => Task.FromResult(new MainNow(new string('b', 40), ["src/a/x.cs", "docs/DESIGN.md"]));
+        Assert.Equal(NotReady.CodeChanged, s.NotReadyBecause(s.Store.Get(id)!)?.Why);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal(["src/a/x.cs"], told);
     }
 
     [Fact]

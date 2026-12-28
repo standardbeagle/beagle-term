@@ -32,12 +32,13 @@ internal static class PlanTurn
     internal const int Ahead = 2;
 
     /// <param name="why">The rule's word on an entered item (<see cref="BacklogReadiness"/>).</param>
+    /// <param name="isChanged">Main changed where its plan works (<see cref="BacklogReadiness.ChangedSince"/>).</param>
     /// <param name="accountShort">The AI account would run out before it refills.</param>
     /// <param name="room">There is spare room for planning that nobody waits for.</param>
     /// <param name="places">How many more items could start now.</param>
     /// <param name="isPlanning">It is being planned now.</param>
     /// <param name="mayPlan">No, for a while: the last try did not get as far as the planner, or an agent looks over its repository first.</param>
-    public static BacklogItem? Next(IReadOnlyList<BacklogItem> items, Func<BacklogItem, ReadyVerdict?> why, BacklogPause pause,
+    public static BacklogItem? Next(IReadOnlyList<BacklogItem> items, Func<BacklogItem, ReadyVerdict?> why, Func<BacklogItem, bool> isChanged, BacklogPause pause,
         PlanSettings settings, PlanChecks checks, bool accountShort, bool room, int places,
         Func<BacklogItem, bool> isPlanning, Func<BacklogItem, bool> mayPlan, DateTime now)
     {
@@ -62,7 +63,7 @@ internal static class PlanTurn
         }
 
         // Ready items give way to an urgent one only when that is ready but for them, so its plan is looked at first.
-        bool IsUrgentAndChanged(BacklogItem i) => i is { Priority: BacklogPriority.Urgent, Plan.ChangedSince.Count: > 0 }
+        bool IsUrgentAndChanged(BacklogItem i) => i.Priority == BacklogPriority.Urgent && isChanged(i)
             && why(i) is { Why: NotReady.Overlaps, ItemId: { } other } && items.Any(o => o.Id == other && o.GivesWay);
     }
 }

@@ -38,6 +38,7 @@ internal sealed record WorkPlan
     /// <summary>
     /// What changed in the plan's area since somebody compared the two. Until somebody looks, the item is not ready; when nobody may for now
     /// (<see cref="PlanChecks"/>), it starts on <see cref="CheckedCommit"/>, which then has these changes, and its agent is told of them.
+    /// Read it through <see cref="BacklogReadiness.ChangedSince"/>: a file in it may have been named as shared since.
     /// </summary>
     public IReadOnlyList<string> ChangedSince { get; init; } = [];
     public required string WrittenBy { get; init; }

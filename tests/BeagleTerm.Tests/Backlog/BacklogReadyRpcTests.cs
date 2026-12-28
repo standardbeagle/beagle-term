@@ -217,4 +217,16 @@ public sealed class BacklogReadyRpcTests : IDisposable
         Assert.Equal(usual + 1, plans.GetProperty("shared").GetArrayLength());
         Assert.False((await CallAsync("backlog.list", new { })).GetProperty("result").GetProperty("plans").GetProperty("onItsOwn").GetBoolean());
     }
+
+    [Fact]
+    public async Task What_changed_is_shown_without_the_files_shared_since()
+    {
+        var id = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First" })).GetProperty("id").GetString()!;
+        await CallAsync("backlog.setPlan", new { id, revision = 0, plan = Plan("src", "docs") });
+        _service.MainMoved(_service.Store.Get(id)!.Project, new string('b', 40), _ => ["docs/DESIGN.md", "src/a.cs"]);
+        await CallAsync("backlog.planSettings", new { project = "app", shared = new[] { new { path = "docs/DESIGN.md", merge = "Keep both changes." } } });
+        var listed = (await CallAsync("backlog.list", new { })).GetProperty("result").GetProperty("items")[0].GetProperty("planning");
+        Assert.Equal(1, listed.GetProperty("plan").GetProperty("changedSinceTotal").GetInt32());
+        Assert.Equal("src/a.cs", listed.GetProperty("plan").GetProperty("changedSince")[0].GetString());
+    }
 }

@@ -326,6 +326,26 @@ public sealed class BacklogReadyServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Naming_a_file_as_shared_lets_an_item_go_that_was_marked_because_of_it()
+    {
+        var s = NewService();
+        var id = Add(s);
+        Give(s, id, Plan("src/one", "docs/DESIGN.md"));
+        s.MainMoved("a", Commit('b'), _ => ["docs/DESIGN.md"]);
+        Assert.Equal((BacklogStates.Entered, NotReady.CodeChanged), (State(s, id), Why(s, id)));
+
+        // Main stands still.
+        s.SetPlanSettings(null, "a", [new SharedPath("docs/DESIGN.md", "Keep both changes.")]);
+        Assert.Equal(BacklogStates.Ready, State(s, id));
+        Assert.Empty(s.ChangedSince(s.Store.Get(id)!));
+
+        s.ReadMain = (_, _, _) => Task.FromResult(new MainNow(Commit('b'), ["docs/DESIGN.md"]));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([id], _started);
+        Assert.Equal(Commit('b'), _worktrees.At[id]);
+    }
+
+    [Fact]
     public void Another_task_needs_another_plan_and_the_users_shared_files_do_not_overlap()
     {
         var s = NewService();

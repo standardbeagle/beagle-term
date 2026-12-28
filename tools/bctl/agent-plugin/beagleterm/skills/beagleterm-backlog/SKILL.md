@@ -52,6 +52,8 @@ Name every file or folder the work changes in `touches`: an item that turns out 
 Put a question in `questions` only when the user alone can answer it; the item then waits for the answer in the window. MCP:
 `backlog_set_plan`, `backlog_done`. `bctl backlog plan-now` and `start` (`backlog_plan_now`, `backlog_start`) put an item before
 the others, and `hold` / `release` (`backlog_hold`) keep a ready one from starting: do that when the user asks for it. `bctl backlog plans` shows whether plans are written and what they cost.
+With `--project P` it also lists the project's shared files (a change there makes no plan wrong) and the documents that change so often on main that they
+could be shared. Nothing is shared by itself, and `--shared` replaces the project's list, so name those it should keep as well.
 A host that starts items without plans has neither state; its items are `queued`.
 
 ## When it starts

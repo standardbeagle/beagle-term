@@ -42,6 +42,12 @@ in the same step, so that it can start. Other urgent items, one the user asked t
 
 **Shared files.** Lock files and the changelog are changed by almost every piece of work. They are named per project with
 how to merge them (`SharedFiles`). They neither make two items overlap nor a plan wrong.
+That holds at once for plans already marked: whoever asks what changed since a plan was checked gets it without the files shared by now
+(`BacklogReadiness.ChangedSince`), so naming one lets the items go that waited only because of it.
+
+`bctl backlog plans --project P` proposes documents to share: those that at least 14 of main's own commits changed in the last 7 days
+(`SharedFileProposals`). It counts changes over time, not the share of commits, because a plan that names a document is out of date after its next
+change. Only documents are proposed, and nothing is shared by itself. A list given with `--shared` replaces the project's own.
 
 **Without git** there is no main to compare with and no copy to work on, so the whole folder is one area and items run one
 after the other.
