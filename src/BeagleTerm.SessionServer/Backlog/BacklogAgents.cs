@@ -61,6 +61,7 @@ internal static class BacklogAgents
         if (model is not null) args.AddRange(["--model", model]);
         if (effort is not null) args.AddRange(["--effort", effort]);
         var hasPrompt = !string.IsNullOrWhiteSpace(prompt);
+        if (hasPrompt) prompt = AsText(agent, prompt);
         if (agent != Agy)
         {
             if (hasPrompt) args.Add(prompt);
@@ -76,4 +77,12 @@ internal static class BacklogAgents
         if (hasPrompt) args.AddRange(["-i", prompt]);
         return (Agy, [.. args]);
     }
+
+    /// <summary>
+    /// The prompt as words to the agent. Both CLIs take a first <c>/</c> for one of their commands and a first <c>!</c> for a shell
+    /// command, and claude, whose prompt has no flag in front, a first <c>-</c> for an option: "/claude chat: …" was answered as a
+    /// command that is not there, and its agent never worked. A first <c>#</c> or <c>@</c> is read as text.
+    /// </summary>
+    private static string AsText(string agent, string prompt) =>
+        prompt.TrimStart()[0] is '/' or '!' || (agent != Agy && prompt.TrimStart()[0] == '-') ? "Task: " + prompt.TrimStart() : prompt;
 }

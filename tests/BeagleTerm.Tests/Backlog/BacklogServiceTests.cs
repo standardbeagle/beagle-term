@@ -1145,6 +1145,24 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal(["-i", "-p looks like a flag"], BacklogAgents.Argv(BacklogAgents.Agy, "-p looks like a flag").Args);
     }
 
+    [Theory]
+    [InlineData("/claude chat: questions with options\n\nThe text")]
+    [InlineData("\n /claude chat")]
+    [InlineData("!important: fix it")]
+    public void A_task_that_begins_like_a_command_reaches_its_agent_as_words(string prompt)
+    {
+        Assert.Equal(["Task: " + prompt.TrimStart()], BacklogAgents.Argv(BacklogAgents.Claude, prompt).Args);
+        Assert.Equal(["-i", "Task: " + prompt.TrimStart()], BacklogAgents.Argv(BacklogAgents.Agy, prompt).Args);
+    }
+
+    [Fact]
+    public void Only_a_first_character_the_agent_takes_for_its_own_is_kept_from_it()
+    {
+        Assert.Equal(["Task: --resume loses the folder"], BacklogAgents.Argv(BacklogAgents.Claude, "--resume loses the folder").Args);
+        foreach (var plain in new[] { "# Heading", "@name said so", "fix /claude, not !this" })
+            Assert.Equal([plain], BacklogAgents.Argv(BacklogAgents.Claude, plain).Args);
+    }
+
     [Fact]
     public async Task One_item_runs_in_the_checkout_a_concurrent_one_gets_a_worktree_and_the_checkout_is_used_again_once_free()
     {
