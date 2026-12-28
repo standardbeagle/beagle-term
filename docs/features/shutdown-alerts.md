@@ -169,6 +169,9 @@ How it works (`Shutdown/ShutdownLedger.cs`):
   is recorded when first seen. When the plan proceeds, a recorded terminal that is no longer live is dropped: it ended
   during the wait, and a stopped thing never comes back. A cancelled plan drops its records and tells each agent that was
   working to carry on. A stop with no plan (`server.shutdown {immediately}`) records at its final step.
+- **What ended by itself is no lost work.** The same replies carry `ended: { <old id>: { exitCode } }` for what the event
+  log saw end on its own, under this daemon or one before it. The window takes that as an exit: code 0 goes, a failure
+  says how it ended until it has been seen. What the log does not know stays as it was.
 - **Decided by the next daemon.** Restore's `sm.reconcile` / `sm.listProcesses` (with `resumeFor`) answers
   `continuable: { <old id>: { restart, continue, why, cut, action, ready, cwd, back } }` beside `resumable`, for records
   stamped with another daemon's instance id. `restart`: on (`BEAGLE_AUTO_RESTART`, default on) and something that comes

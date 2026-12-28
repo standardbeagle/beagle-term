@@ -44,6 +44,29 @@ public sealed class EventLogTests : IDisposable
         Assert.Equal(["e-test-1", "e-test-2"], got.Select(e => e.GetProperty("id").GetString()));
     }
 
+    /// <summary>What ended by itself is known by its id for as long as the log has it; what was killed or lost is not said to have ended.</summary>
+    [Fact]
+    public async Task HowProcessesEnded_IsReadBackById_AndOnlyTheirOwnEnds()
+    {
+        var at = new DateTimeOffset(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
+        await using var log = new EventLog(_dir, time: new FakeTimeProvider(at));
+        void Exited(string id, int daysAgo, int? exitCode, string? cause) => log.Append(new("e-" + id, 1, at.AddDays(-daysAgo).ToUnixTimeMilliseconds(),
+            EventTypes.ProcessExited, new EventSubject(id), new { exitCode, outcome = new { outcome = "x", cause } }, null));
+        Exited("done", 2, 0, null);
+        Exited("failed", 0, 3, "exit-3");
+        Exited("unknown", 0, null, "exit-unknown");
+        Exited("killed", 0, 137, "killed-sigkill");
+        Exited("hung-up", 0, 129, "signal-1");
+        Exited("stopped", 0, 143, "interrupted");
+        Exited("lost", 0, null, "lost");
+        Exited("not-asked", 0, 0, null);
+        log.Append(Event(9, at, pid: "runs"));
+
+        var ends = await log.EndsOfAsync(new HashSet<string> { "done", "failed", "unknown", "killed", "hung-up", "stopped", "lost", "runs", "never" }, CancellationToken.None);
+
+        Assert.Equal(new Dictionary<string, int?> { ["done"] = 0, ["failed"] = 3, ["unknown"] = null }, ends.OrderBy(e => e.Key).ToDictionary());
+    }
+
     /// <summary>The log is kept for days: what a program or an agent said is in it as a length only. A custom event is its sender's to word.</summary>
     [Fact]
     public async Task WhatAProgramSaid_IsOnlyALengthOnDisk()

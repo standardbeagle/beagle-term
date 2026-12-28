@@ -229,6 +229,40 @@ internal sealed class EventLog : IAsyncDisposable
         return result;
     }
 
+    /// <summary>
+    /// How these processes ended, by id, with the exit code when it is known. Only an end of their own: one lost with its PTY
+    /// host, or ended by a signal (a stop's among them), is left out, as is one the log never had or no longer has.
+    /// Newest day first, and no further than needed.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<string, int?>> EndsOfAsync(IReadOnlySet<string> processIds, CancellationToken ct)
+    {
+        var ends = new Dictionary<string, int?>(StringComparer.Ordinal);
+        try { await FlushAsync(ct); }
+        catch (ChannelClosedException) { /* the server is ending: what is written is what there is */ }
+        foreach (var (_, file) in Files().OrderByDescending(f => f.Day))
+        {
+            if (ends.Count == processIds.Count) break;
+            try
+            {
+                using var reader = new StreamReader(new FileStream(file.FullName, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete));
+                while (await reader.ReadLineAsync(ct) is { } line)
+                {
+                    if (!line.Contains($"\"{EventTypes.ProcessExited}\"", StringComparison.Ordinal) || Parse(line) is not { } parsed
+                        || parsed.Event.Type != EventTypes.ProcessExited || parsed.Event.Subject.ProcessId is not { } id
+                        || !processIds.Contains(id) || !parsed.Json.TryGetProperty("data", out var data)) continue;
+                    var cause = data.TryGetProperty("outcome", out var o) && o.ValueKind == JsonValueKind.Object
+                        && o.TryGetProperty("cause", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString()! : "";
+                    if (cause is "lost" or "interrupted" || cause.StartsWith("killed-", StringComparison.Ordinal)
+                        || cause.StartsWith("signal-", StringComparison.Ordinal)) continue;
+                    ends[id] = data.TryGetProperty("exitCode", out var code) && code.TryGetInt32(out var value) ? value : null;
+                }
+            }
+            catch (IOException) { /* pruned while we read */ }
+        }
+        return ends;
+    }
+
     /// <summary>A logged line read back: enough of the event to filter it, and the line itself to answer with.</summary>
     internal static (BeagleEvent Event, JsonElement Json)? Parse(string line)
     {
