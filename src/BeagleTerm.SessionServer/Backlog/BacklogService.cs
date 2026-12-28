@@ -49,8 +49,8 @@ internal sealed record BacklogClaim(BacklogLease? Lease, string? Skip = null, st
 /// <item><b>Slots.</b> An item holds its slot from its start until its terminal ends, or until its agent has been done
 /// for <see cref="IdleGrace"/>, or has only waited a while for something that uses nothing here
 /// (<see cref="BacklogSlotRule"/>). Its terminal is never closed for that, and it holds a slot again as soon as it works
-/// again: nothing that runs is stopped, new starts wait. An idle agent the daemon cannot vouch for keeps its slot, and
-/// the wait of the next item names it.</item>
+/// again: nothing that runs is stopped, new starts wait. An idle agent the daemon cannot vouch for keeps its slot until
+/// its work is on main or was given up, and the wait of the next item names it.</item>
 /// <item><b>Pause.</b> Global or per project: nothing new starts there; what runs goes on.</item>
 /// <item><b>A failed start</b> returns to the queue with its reason and is not tried again for
 /// <see cref="RetryBackoff"/> × attempts; after <see cref="MaxAttempts"/> it is <c>failed</c> until the user retries it.
@@ -1839,12 +1839,21 @@ internal sealed partial class BacklogService : IDisposable
     /// <summary>A running item's slot when its agent is not working; null while it works, or for an item not running.</summary>
     public BacklogSlot? SlotOf(BacklogItem item)
     {
-        lock (_gate) return item.State == BacklogStates.Running ? _slots.GetValueOrDefault(item.Id) : null;
+        lock (_gate) return item.State == BacklogStates.Running ? SlotFor(item) : null;
     }
+
+    /// <summary>
+    /// The slot as it counts. An agent need not say how its turn ended while nothing of its item is left to do; that is read from the
+    /// record each time, so a daemon that takes over knows it too, and it ends with the record. Under <c>_gate</c>.
+    /// </summary>
+    private BacklogSlot? SlotFor(BacklogItem item) =>
+        _slots.GetValueOrDefault(item.Id) is { } slot
+            ? item.IsFreed && slot.Kind == BacklogSlotKind.Unsure ? slot with { Free = true } : slot
+            : null;
 
     /// <summary>Whether an item counts towards <see cref="MaxRunning"/>. Under <c>_gate</c>.</summary>
     private bool HoldsSlot(BacklogItem i) =>
-        i.IsActive && !(i.State == BacklogStates.Running && _slots.TryGetValue(i.Id, out var slot) && slot.Free);
+        i.IsActive && !(i.State == BacklogStates.Running && SlotFor(i) is { Free: true });
 
     private bool IsFinishedWaiting(BacklogItem i) =>
         i.State == BacklogStates.Running && _slots.TryGetValue(i.Id, out var slot) && slot.Finished;
@@ -1956,7 +1965,7 @@ internal sealed partial class BacklogService : IDisposable
         // Below the limit, what holds the next start back is the turn of a thread that asked first.
         if (running < MaxRunning) text += "; a chat's thread is next";
         var idle = items.Where(HoldsSlot)
-            .Select(i => (Item: i, Slot: _slots.GetValueOrDefault(i.Id)))
+            .Select(i => (Item: i, Slot: SlotFor(i)))
             .Where(x => x.Slot is { Text: not null })
             .OrderBy(x => x.Slot!.Since).ToList();
         foreach (var (item, slot) in idle.Take(MaxNamedIdle))
@@ -1980,7 +1989,7 @@ internal sealed partial class BacklogService : IDisposable
     /// </summary>
     private string ToldKey(BacklogItem i, IReadOnlyList<BacklogItem> items)
     {
-        if (i.State == BacklogStates.Running) return _slots.GetValueOrDefault(i.Id) is { } s ? $"{s.Finished}|{s.Since:O}|{s.Text}" : "";
+        if (i.State == BacklogStates.Running) return SlotFor(i) is { } s ? $"{s.Finished}|{s.Since:O}|{s.Text}" : "";
         var (wait, text) = WaitOf(i, items);
         return wait is BacklogWaits.RunningCap or BacklogWaits.NotSaved ? wait + "|" + text : wait ?? "";
     }
