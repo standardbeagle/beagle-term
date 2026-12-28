@@ -442,6 +442,17 @@ also says when commits are already on a remote, which other branches move along 
   same goes for a proposal that you took over or dismissed while the question was open.
 - A result that is too long to show in full is not asked about. You can still apply it from the history view.
 
+With `history_test` the agent asks you to let it run a command, such as `npm test`, on every commit of its proposal. The
+question shows the commands in full, the folder, the commits, and which files the agent wrote itself to answer conflicts.
+Commits with a result for the same commands are left out, unless the agent asks to test them again. **Allow** counts for one run, in the same separate folder as [your own test](#test-each-commit).
+An agent can't start a run without your answer. The command can do whatever a command of yours can, so allow only one
+that you would run yourself. While it runs, the history view of that worktree shows it with a **Stop** button, also when your own draft has an open
+conflict or you are on another branch. Your own edits don't take commits out of it. When the branch or its base moves before the tests start, nothing runs.
+A branch has one run at a time, yours or an agent's.
+
+`history_test_results` reads which commits passed, with the last lines of output of those that did not. It also reads the
+results of your own runs, for the same command. Both tools use `git.history.requesttest` and `git.history.testresults` on the session server.
+
 ## Panels follow the repository
 
 An open panel refreshes itself when the repository changes, whatever made the change: the panel,
