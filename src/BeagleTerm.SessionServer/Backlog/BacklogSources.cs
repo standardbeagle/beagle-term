@@ -87,15 +87,22 @@ internal sealed class BacklogSources : IDisposable
         service.LeaseLeaves = (item, why) => EndLease(item, false, why, ifNothingRuns: false, leaves: true);
         service.StartNote = NoteFor;
         service.Dismissed = Dismiss;
-        PullInterval = PullIntervalFromEnvironment();
+        _pullInterval = Settings.ServerSettings.Current.BacklogSourcePoll;
     }
 
-    internal static TimeSpan PullIntervalFromEnvironment() =>
-        int.TryParse(Environment.GetEnvironmentVariable("BEAGLE_BACKLOG_SOURCE_POLL_SECONDS"), out var s) && s > 0
-            ? TimeSpan.FromSeconds(Math.Clamp(s, 15, 3600))
-            : DefaultPullInterval;
+    private TimeSpan _pullInterval;
 
-    public TimeSpan PullInterval { get; set; }
+    /// <summary>Another one counts from now on: the next pull is that long from here.</summary>
+    public TimeSpan PullInterval
+    {
+        get => _pullInterval;
+        set
+        {
+            if (_pullInterval == value) return;
+            _pullInterval = value;
+            _pullTimer?.Change(value, value);
+        }
+    }
 
     /// <summary>The sources or their status changed (outside the lock).</summary>
     public Action? Changed { get; set; }

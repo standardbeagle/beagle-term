@@ -49,6 +49,9 @@ const backlogUsage = `bctl backlog — queue agent sessions for a project; they 
                                     item. --order: only if the queue is still the one a plan showed
   bctl backlog pause [--project P]     Stop starting queued items (every project, or one);
   bctl backlog resume [--project P]    agents already running carry on
+  bctl backlog limit N         At most N agents at once (1 to 64), from now on and after a restart; when
+                                    there are fewer than now, none is ended and no new one starts until
+                                    enough have finished
   bctl backlog retry ID        Queue a failed or finished item again
   bctl backlog clear [--project P]     Forget finished and failed items (their terminals and
                                     worktrees are left alone)
@@ -81,6 +84,8 @@ Every command takes --host and --json.`
 const (
 	backlogMaxPrompt = 16000
 	backlogMaxTitle  = 120
+	// backlogMostRunning is the daemon's own bound (BacklogSettings.MostRunning).
+	backlogMostRunning = 64
 	// backlogMaxPromptBytes bounds what is read from a file or stdin before the character count:
 	// 16000 characters are at most four bytes each in UTF-8.
 	backlogMaxPromptBytes = backlogMaxPrompt * 4
@@ -323,6 +328,8 @@ type backlogListReply struct {
 	Paused     backlogPaused `json:"paused"`
 	MaxRunning int           `json:"maxRunning"`
 	Running    int           `json:"running"`
+	// SettingsProblem says why the host's settings file does not count.
+	SettingsProblem string `json:"settingsProblem"`
 	// FinishedWaiting counts the running items whose agent is done: their terminals wait for the user.
 	FinishedWaiting int `json:"finishedWaiting"`
 	Capacity        *struct {
@@ -377,6 +384,9 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 		head += "  capacity: " + r.Capacity.Text
 	}
 	fmt.Fprintln(out, head)
+	if r.SettingsProblem != "" {
+		fmt.Fprintln(out, r.SettingsProblem)
+	}
 
 	pausedProject := map[string]bool{}
 	for _, p := range r.Paused.Projects {
@@ -819,6 +829,29 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 		}
 		_ = json.Unmarshal(raw, &r)
 		fmt.Fprintln(out, pausedText(r.Paused))
+		return 0
+
+	case "limit":
+		most := 0
+		if len(flags) == 1 {
+			most, _ = strconv.Atoi(flags[0])
+		}
+		if most < 1 || most > backlogMostRunning {
+			return fail("usage: bctl backlog limit N   (1 to %d agents at once)", backlogMostRunning)
+		}
+		raw, code := call("backlog.limit", map[string]any{"most": most})
+		if code != 0 {
+			return code
+		}
+		if asJSON {
+			fmt.Fprintln(out, string(raw))
+			return 0
+		}
+		var r struct {
+			MaxRunning int `json:"maxRunning"`
+		}
+		_ = json.Unmarshal(raw, &r)
+		fmt.Fprintf(out, "at most %d at once\n", r.MaxRunning)
 		return 0
 
 	case "clear":

@@ -15,8 +15,8 @@ public sealed class BacklogSettingsTests : IDisposable
     private BacklogSettings Read(string? file, string? plans = null, string? max = null)
     {
         if (file is not null) File.WriteAllText(Path.Combine(_temp.Path, BacklogSettings.FileName), file);
-        return BacklogSettings.Read(_temp.Path,
-            name => name switch { BacklogSettings.PlansVariable => plans, BacklogSettings.MaxRunningVariable => max, _ => null }, _log.Add);
+        return BacklogSettings.In(_temp.Path,
+            name => name switch { BacklogSettings.PlansVariable => plans, BacklogSettings.MaxRunningVariable => max, _ => null }, _log.Add).Now;
     }
 
     [Theory]
@@ -65,5 +65,5 @@ public sealed class BacklogSettingsTests : IDisposable
 
     [Fact]
     public void AFolderThatIsNotThereIsNoSetting() =>
-        Assert.Equal(new BacklogSettings(false, 2), BacklogSettings.Read(Path.Combine(_temp.Path, "none"), _ => null, _log.Add));
+        Assert.Equal(new BacklogSettings(false, 2), BacklogSettings.In(Path.Combine(_temp.Path, "none"), _ => null, _log.Add).Now);
 }

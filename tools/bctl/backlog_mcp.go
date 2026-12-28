@@ -179,6 +179,15 @@ func backlogMCPTools() []mcpTool {
 			handler:     backlogByProject("backlog.resume"),
 		},
 		{
+			Name: "backlog_limit",
+			Description: "Set how many agents this host runs at once, for good. With fewer than now none is ended: no new one starts until enough have finished. " +
+				"Only when the user asks for it.",
+			InputSchema: schema(map[string]map[string]any{"most": {"type": "integer", "minimum": 1, "maximum": backlogMostRunning, "description": "The most agents at once."}}, "most"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return backlogCall(s, a, "backlog.limit", map[string]any{"most": int(numArg(a, "most", 0))})
+			},
+		},
+		{
 			Name:        "backlog_retry",
 			Description: "Queue a failed or finished item again (its attempts start over).",
 			InputSchema: schema(map[string]map[string]any{"id": id}, "id"),

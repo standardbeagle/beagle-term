@@ -179,6 +179,7 @@ func TestBacklogVerbsSendTheirParams(t *testing.T) {
 		{[]string{"pause", "--project", "web"}, "backlog.pause", map[string]any{"project": "web"}},
 		{[]string{"resume"}, "backlog.resume", map[string]any{}},
 		{[]string{"resume", "--project", "web"}, "backlog.resume", map[string]any{"project": "web"}},
+		{[]string{"limit", "3"}, "backlog.limit", map[string]any{"most": 3}},
 		{[]string{"clear"}, "backlog.clear", map[string]any{}},
 		{[]string{"clear", "--project", "web"}, "backlog.clear", map[string]any{"project": "web"}},
 		{[]string{"list"}, "backlog.list", map[string]any{}},
@@ -189,7 +190,7 @@ func TestBacklogVerbsSendTheirParams(t *testing.T) {
 			"backlog.remove": {`{"id":"bl_a","removed":true}`}, "backlog.retry": {item}, "backlog.reorder": {item},
 			"backlog.pause": {`{"paused":{"global":true,"projects":[]}}`}, "backlog.resume": {`{"paused":{"global":false,"projects":[]}}`},
 			"backlog.list":  {`{"items":[],"paused":{"global":false,"projects":[]},"maxRunning":2,"running":0}`},
-			"backlog.clear": {`{"removed":2}`},
+			"backlog.clear": {`{"removed":2}`}, "backlog.limit": {`{"maxRunning":3}`},
 		}}
 		code, _, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), tc.args...)
 		if code != 0 {
@@ -385,7 +386,7 @@ func TestBacklogToolsAreListedWithSchemas(t *testing.T) {
 	}
 	required := map[string][]string{
 		"backlog_add": {"prompt"}, "backlog_list": nil, "backlog_remove": {"id"}, "backlog_reorder": {"id"}, "backlog_plan": nil,
-		"backlog_pause": nil, "backlog_resume": nil, "backlog_retry": {"id"}, "backlog_clear": nil,
+		"backlog_limit": {"most"}, "backlog_pause": nil, "backlog_resume": nil, "backlog_retry": {"id"}, "backlog_clear": nil,
 		"backlog_source_list": nil, "backlog_source_add": {"kind"}, "backlog_source_update": {"id"}, "backlog_source_remove": {"id"},
 	}
 	for name, req := range required {

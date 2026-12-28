@@ -143,7 +143,7 @@ internal sealed partial class FleetAllocations : IDisposable
 
     /// <summary>
     /// Starts the over-use check (docs/features/fleet-allocation.md, "Over-use") on the aggregating daemon — only
-    /// it sees every machine — unless <c>BEAGLE_FLEET_OVERUSE=off</c>. It marks the snapshot's runs
+    /// it sees every machine. With <c>fleet-overuse "off"</c> nothing new is taken up. It marks the snapshot's runs
     /// (<see cref="Annotate"/>) and answers its own questions through the surfaces' generic daemon-question
     /// registry; this, not the server, is what knows the check exists. Ended by <see cref="Dispose"/>.
     /// </summary>
@@ -154,9 +154,9 @@ internal sealed partial class FleetAllocations : IDisposable
         var host = new FleetOveruseHost(this, processes, messages, surfaces.Store, bus);
         AwayRuns = new FleetAwayRuns(Poller, host.Ask, host.Withdraw, _time, look: LookAtRuns);
         _lostQuestions = surfaces.RegisterDaemonQuestions(FleetAwayRuns.QuestionIdPrefix, AwayRuns.TryAnswer);
-        _diskNotices = new FleetDiskNotices(new FleetDiskNoticesHost(this, host), DiskThresholds, _time);
+        _diskNotices = new FleetDiskNotices(new FleetDiskNoticesHost(this, host), null, _time);
         _diskQuestions = surfaces.RegisterDaemonQuestions(FleetDiskNotices.QuestionIdPrefix, _diskNotices.TryAnswer);
-        if (!FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
+        if (_overuse is not null) return;
         var overuse = new FleetOveruse(host);
         _overuseQuestions = surfaces.RegisterDaemonQuestions(FleetOveruse.QuestionIdPrefix, overuse.TryAnswer);
         UseOveruse(overuse);
@@ -237,13 +237,11 @@ internal sealed partial class FleetAllocations : IDisposable
     /// <summary>A hold changed (queued/admitted/position/ended): the bus event; set by the handler.</summary>
     internal Action<FleetHold, string>? HoldChanged { get; set; }
 
-    /// <summary>Whether the agent gate is on (<c>BEAGLE_FLEET_GATE=off</c> turns it off).</summary>
-    internal bool GateEnabled { get; set; } =
-        !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_FLEET_GATE"), "off", StringComparison.OrdinalIgnoreCase);
+    /// <summary>Whether the agent gate is on (<c>fleet-gate "off"</c> turns it off).</summary>
+    internal static bool GateEnabled => Settings.ServerSettings.Current.FleetGate;
 
-    /// <summary>Whether launcher-started commands run under <c>tman run</c> (<c>BEAGLE_FLEET_WRAP=off</c> turns it off).</summary>
-    internal bool WrapEnabled { get; set; } =
-        !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_FLEET_WRAP"), "off", StringComparison.OrdinalIgnoreCase);
+    /// <summary>Whether launcher-started commands run under <c>tman run</c> (<c>fleet-wrap "off"</c> turns it off).</summary>
+    internal static bool WrapEnabled => Settings.ServerSettings.Current.FleetWrap;
 
     private readonly Func<FleetMachineSpec, ITmanTransport?> _transportOf;
     private readonly bool _startPolling;
@@ -472,7 +470,7 @@ internal sealed partial class FleetAllocations : IDisposable
         _log.Since(rev) is { } steps ? new FleetStepsWire(snap.InstanceId, rev, snap.Rev, steps, FleetClockWire.Of(snap)) : null;
 
     /// <summary>The bars a machine's free disk is held to: those of a host BeagleTerm measures itself (<c>BEAGLE_DISK_*</c>).</summary>
-    private static readonly BeagleTerm.SessionServer.Capabilities.HostHealthThresholds DiskThresholds = BeagleTerm.SessionServer.Capabilities.HostHealthThresholds.FromEnvironment();
+    private static BeagleTerm.SessionServer.Capabilities.HostHealthThresholds DiskThresholds => Settings.ServerSettings.Current.Health;
 
     internal (FleetSnapshotWire Snapshot, byte[] Content) Build(long rev)
     {

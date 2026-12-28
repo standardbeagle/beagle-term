@@ -68,11 +68,23 @@ Per-port forwarding choices (Forward, Always, Never) are stored in the same data
 | `BEAGLE_DAEMON_SOCKET` | Path to the session-server daemon socket (read by `bctl op`). |
 | `BEAGLE_DAEMON_KEY` | Authentication key for the daemon, if it needs one. |
 | `BEAGLE_ACP_COMMAND` | Agent command for a bare `/acp`. |
-| `BEAGLE_SCREEN_SCROLLBACK` | Server-side scrollback lines kept for reattach. Default 500. |
+| `BEAGLE_SCREEN_SCROLLBACK` | Server-side scrollback lines kept for reattach. Default 500. Better set in `server.kdl`, see below. |
 | `BEAGLE_PATHS_FILE` and the location variables | See [File locations](#file-locations). |
 | `BEAGLE_TRANSCRIPT_DIR`, `BEAGLE_TRANSCRIPT_FILE_BYTES` | Where transcripts go (or `off`), and the live-file size (default 8 MB) past which older lines move to an archive beside it. Transcripts are never deleted by age or size, only when you close or end what they record. |
 
 The complete list is in the documentation site under Reference, Environment variables.
+
+## Session server settings
+
+The session server on each host reads `server.kdl` and `backlog.kdl` in its data folder (`~/.config/beagleterm`). A change counts within a few seconds, without a restart, and ends nothing that runs:
+
+```
+// server.kdl
+screen-scrollback "2000"
+shutdown-grace-seconds "60"
+```
+
+If the file has a mistake, the values from before stay and the server's log says what is wrong. The file wins over the environment variables. All names are in [Settings that change while the server runs](../design/live-settings.md).
 
 ## File locations
 

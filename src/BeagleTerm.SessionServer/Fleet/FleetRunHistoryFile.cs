@@ -91,7 +91,7 @@ internal sealed class FleetRunHistoryFile(string path, Func<string, long?>? free
             try
             {
                 Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!);
-                _space ??= new DiskSpaceGuard(path, DiskSpaceGuard.FloorFromEnvironment(), "fleet run history writes", freeBytes);
+                _space ??= new DiskSpaceGuard(path, DiskSpaceGuard.HostFloor, "fleet run history writes", freeBytes);
                 if (!_space.HasRoom(out var transition))
                 {
                     if (transition is not null) ServerLog.Log($"fleet: {transition}; the previous run history is kept");

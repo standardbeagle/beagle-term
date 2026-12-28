@@ -21,7 +21,7 @@ internal sealed partial class BacklogService
     internal static readonly TimeSpan PlanRetry = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan MainTimeout = TimeSpan.FromSeconds(30);
 
-    public bool PlansFirst { get; }
+    public bool PlansFirst { get; private set; }
 
     /// <summary>Reads main for an item, and what changed there since a commit. Tests put their own here.</summary>
     public Func<BacklogItem, string, CancellationToken, Task<MainNow>>? ReadMain { get; set; }
@@ -132,9 +132,15 @@ internal sealed partial class BacklogService
     /// </summary>
     internal void Settle()
     {
-        if (!PlansFirst || _displaced) return;
+        if (_displaced) return;
         List<BacklogItem> changed;
-        lock (_gate) changed = SettleLocked();
+        lock (_gate)
+        {
+            // In line although plans are wanted, or the other way round: the setting was changed.
+            var weighed = ToWeigh(_store.List()).ToArray();
+            if (weighed.Length > 0) _store.Put(weighed);
+            changed = PlansFirst ? [.. weighed, .. SettleLocked()] : [.. weighed];
+        }
         foreach (var i in changed) Changed?.Invoke(i);
         if (changed.Any(i => i.State == BacklogStates.Ready)) Nudge();
     }

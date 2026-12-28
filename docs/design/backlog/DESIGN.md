@@ -117,7 +117,7 @@ retry, or an item's terminal exiting. Ticks never overlap.
    upgrade hands terminals over and keeps their ids. It is never re-run on its own, since it may have
    done half its work.
 2. **Running cap.** While fewer than `MaxRunning` items hold a slot, the loop considers the next item. A
-   `starting` or `running` item holds one, unless its agent has finished and waits for the user (§5.2). `max-running "3"` in the host's `backlog.kdl` (READY.md, "Items of an older build") sets the cap, from the daemon's next start; without it `BEAGLE_BACKLOG_MAX_RUNNING` does, and the default is 2 (open decision 2). Threads of `/claude` chats hold slots of the same count (`docs/design/chat-threads.md` §3.8).
+   `starting` or `running` item holds one, unless its agent has finished and waits for the user (§5.2). `max-running "3"` in the host's `backlog.kdl` (READY.md, "Items of an older build") sets the cap, and counts at once when it is changed (`docs/design/live-settings.md`; `bctl backlog limit 3`): fewer than run now ends none, and none starts until there is room. Without it `BEAGLE_BACKLOG_MAX_RUNNING` does, and the default is 2 (open decision 2). Threads of `/claude` chats hold slots of the same count (`docs/design/chat-threads.md` §3.8).
 3. **Capacity.** Ask the provider about that item: `IBacklogCapacity.Check(item)` returns `free`, `full`
    (with a sentence) or `unknown`. `full` stops the tick, and the head waits with `waitingFor: capacity`.
 4. **Book, then start.** Book the room with `AcquireAsync` (bounded to 2 minutes), mark the item
@@ -426,7 +426,7 @@ removing a source and adding it again would drop its queued items with their pla
 **The core's rules** (`BacklogSources` and the `Claim` / `LeaseEnded` / `StartNote` / `Dismissed` seams on
 `BacklogService`):
 
-- **Pull** every 60 s (`BEAGLE_BACKLOG_SOURCE_POLL_SECONDS`, 15-3600), and at once when a source is added.
+- **Pull** every 60 s (`backlog-source-poll-seconds` in `server.kdl`, 15-3600), and at once when a source is added.
   Each ready ref becomes an item once: `(kind, ref)` is its identity across every state, so a pull never
   re-adds an item that is queued, running or ended. A queued item whose ref a *complete* pull no longer
   returns (closed, or taken in the source) leaves the backlog. At most 50 imports per pull. Titles are
@@ -628,11 +628,12 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 | `backlog.plan` | `{project?, move?: {id, beforeId? \| position?, priority?}}` (§9.1) |
 | `backlog.update` | `{id, priority?, title?, prompt?}` |
 | `backlog.pause` / `backlog.resume` | `{project?}` |
+| `backlog.limit` | `{most}`: the most agents at once, 1 to 64, written to `backlog.kdl`; replies `{maxRunning}`. Same callers as `backlog.pause` |
 | `backlog.retry` | `{id}` |
 | `backlog.clear` | `{project?}`: forgets ended items ("Clear finished"); replies `{removed}` |
 
 - Subscribers hear `backlog.changed {item}`, `backlog.removed {id}` and
-  `backlog.state {paused, maxRunning, running, finishedWaiting, capacity}`. `running` counts the slots held (§5.2),
+  `backlog.state {paused, maxRunning, settingsProblem, running, finishedWaiting, capacity}`. `running` counts the slots held (§5.2),
   `finishedWaiting` the agents that finished and wait for the user.
 - Refusals carry `data.reason`: `bad-request`, `not-found`, `unknown-project`, `ambiguous-project`
   (with `candidates`), `bad-agent`, `bad-model`, `bad-rules`, `window-only`, `bad-cwd`, `too-many`, `starting`, `not-queued`, `not-ended` or `not-saved`.
@@ -642,9 +643,9 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 `SmHandler` forwards `backlog:changed`, `backlog:removed` and `backlog:state` host-wide, with
 `sessionManagerId` injected.
 
-**`bctl backlog`** has the verbs `add`, `list`, `remove`, `move`, `pause`, `resume`, `retry` and `clear`.
+**`bctl backlog`** has the verbs `add`, `list`, `remove`, `move`, `pause`, `resume`, `limit`, `retry` and `clear`.
 The MCP tools are `backlog_add`, `backlog_list`, `backlog_remove`, `backlog_reorder`, `backlog_plan`, `backlog_pause`,
-`backlog_resume`, `backlog_retry` and `backlog_clear`. The agent-plugin skill `beagleterm-backlog` covers them. With no
+`backlog_resume`, `backlog_limit`, `backlog_retry` and `backlog_clear`. The agent-plugin skill `beagleterm-backlog` covers them. With no
 `--project`, the caller's cwd decides the project.
 
 **The window.** The rail has a **Backlog** lens. It shows:

@@ -62,13 +62,13 @@ internal sealed class PtyScreen
     /// Costs memory per SESSION, so it is deliberately modest: a cell carries content, width,
     /// attributes and a hyperlink reference, and a user can leave many terminals detached. The
     /// visible screen is always retained in full; this only bounds how far back a reattached
-    /// client can scroll. Env-tunable for anyone trading memory for history.
+    /// client can scroll. A setting (<see cref="Settings.ServerSettings.ScreenScrollback"/>) for anyone trading memory for history.
     /// </para>
     /// </summary>
-    internal static readonly int ScrollbackLines =
-        int.TryParse(Environment.GetEnvironmentVariable("BEAGLE_SCREEN_SCROLLBACK"), out var v) && v >= 0
-            ? v
-            : 500;
+    internal static int ScrollbackLines => Settings.ServerSettings.Current.ScreenScrollback;
+
+    /// <summary>What this screen was made with; a setting changed since is for new ones.</summary>
+    internal int Scrollback { get; } = ScrollbackLines;
 
     private readonly XTerm.Terminal _terminal;
     private readonly XTerm.TerminalByteFeed _feed;
@@ -82,7 +82,7 @@ internal sealed class PtyScreen
         _ownerId = ownerId;
         _terminal = new XTerm.Terminal(new XTerm.Options.TerminalOptions
         {
-            Scrollback = ScrollbackLines,
+            Scrollback = Scrollback,
         });
         // The RPC boundary rejects out-of-range geometry; this is the backstop for any path that
         // reaches here without it, so the emulator never allocates an unbounded grid.
@@ -735,7 +735,7 @@ internal sealed class PtyScreen
         {
             var text = XTerm.TerminalSerializer.Serialize(_terminal, new XTerm.TerminalSerializeOptions
             {
-                ScrollbackLines = ScrollbackLines,
+                ScrollbackLines = Scrollback,
                 // Safe here, and the reason a reattach no longer loses the mouse in lazygit / btop /
                 // yazi / neovim: the only caller is PtyOutputPump.ResumeAsync, which serializes for
                 // the screen's current HOLDER only — the one client the program's output (its

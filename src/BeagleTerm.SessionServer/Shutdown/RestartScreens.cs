@@ -65,7 +65,7 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
 
     private readonly object _gate = new();
     private readonly TimeProvider _time = time ?? TimeProvider.System;
-    private readonly DiskSpaceGuard _space = space ?? new(directory, DiskSpaceGuard.FloorFromEnvironment(), "saved terminal screens");
+    private readonly DiskSpaceGuard _space = space ?? new(directory, DiskSpaceGuard.HostFloor, "saved terminal screens");
     private readonly ISecretKeyProtector? _protector = protector is { IsOsProtected: true } ? protector : null;
     private readonly Func<RedactionSet> _secrets = secrets ?? (() => SecretLeaseCache.Process.Redaction);
     /// <summary>What this server wrote for its terminals: the screen's revision, when, and a hash of the lines; null for a cleared one, which has no file.</summary>

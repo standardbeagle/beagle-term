@@ -564,9 +564,8 @@ internal sealed class FleetOveruse : IDisposable
     /// <summary>Ended incidents still accept a late reply (and say it changed nothing).</summary>
     private const int EndedKept = 64;
 
-    /// <summary><c>BEAGLE_FLEET_OVERUSE=off</c> switches the check off.</summary>
-    internal static bool EnabledByEnvironment =>
-        !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_FLEET_OVERUSE"), "off", StringComparison.OrdinalIgnoreCase);
+    /// <summary><c>fleet-overuse "off"</c>: nothing new is taken up. An incident that was begun goes on to its end, and a booking raised is still taken back.</summary>
+    internal static bool TakesUp => Settings.ServerSettings.Current.FleetOveruse;
 
     private readonly IFleetOveruseHost _host;
     private readonly TimeProvider _time;
@@ -765,12 +764,12 @@ internal sealed class FleetOveruse : IDisposable
             foreach (var (machine, runs) in resolve) await ResolveAsync(snap, machine, runs, ct).ConfigureAwait(false);
             foreach (var ep in ended) End(ep);
             foreach (var ep in started) Begin(ep, snap);
-            foreach (var svc in exitedServices) await FlagBuildShapedAsync(svc, snap, now, ct).ConfigureAwait(false);
+            foreach (var svc in TakesUp ? exitedServices : []) await FlagBuildShapedAsync(svc, snap, now, ct).ConfigureAwait(false);
             List<Episode> open;
             lock (_gate) open = _episodes.Values.ToList();
             foreach (var ep in open) await AdvanceAsync(ep, snap, now, ct).ConfigureAwait(false);
             await ManageBookingsAsync(snap, now, ct).ConfigureAwait(false);
-            await _longRuns.TickAsync(snap, now, ct).ConfigureAwait(false);
+            if (TakesUp) await _longRuns.TickAsync(snap, now, ct).ConfigureAwait(false);
         }
         finally { _ticking.Release(); }
     }
@@ -779,6 +778,7 @@ internal sealed class FleetOveruse : IDisposable
     private void Observe(FleetSnapshotWire snap, DateTimeOffset now, List<Episode> started, List<Episode> ended, HashSet<string> wake,
         Dictionary<string, List<FleetAllocationWire>> resolve, List<ServiceSeen> exitedServices)
     {
+        var takesUp = TakesUp;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var machine in snap.Machines)
@@ -823,8 +823,8 @@ internal sealed class FleetOveruse : IDisposable
                     spike: OveruseRule.RisksOom(subject.CurrentMemMb, run.MemMb, machine.Capacity?.MemMb, available));
                 // A suspect is worth the read; until it is done no run here starts an incident: judging one before
                 // knowing whose tree it runs in is how a wrapper was asked about its child's cores.
-                if (meter.Suspect && unread.Count > 0) resolve[machine.Name] = unread;
-                if (change == OveruseMeter.Change.Start && unread.Count > 0) change = OveruseMeter.Change.None;
+                if (takesUp && meter.Suspect && unread.Count > 0) resolve[machine.Name] = unread;
+                if (change == OveruseMeter.Change.Start && (unread.Count > 0 || !takesUp)) change = OveruseMeter.Change.None;
                 if (change == OveruseMeter.Change.Start)
                 {
                     ep = new Episode
@@ -856,7 +856,7 @@ internal sealed class FleetOveruse : IDisposable
                     var raise = RaiseTo(ep);
                     ep.Room = OveruseRule.HasRoom(machine, run.Queue, raise.Cores, raise.MemMb);
                 }
-                suspect |= meter.Suspect || _episodes.ContainsKey(key);
+                suspect |= takesUp && meter.Suspect || _episodes.ContainsKey(key);
             }
 
             JudgeNeeds(machine, onMachine, judged, at, slow, available);
@@ -871,7 +871,7 @@ internal sealed class FleetOveruse : IDisposable
                 _episodes.TryGetValue(key, out var ep);
                 var change = meter.Observe(at, null, un.Cores, threshold, ep is not null);
                 if (ep is not null && meter.Measured is { } m) ep.Measured = m;
-                if (change == OveruseMeter.Change.Start)
+                if (takesUp && change == OveruseMeter.Change.Start)
                 {
                     ep = new Episode { Key = key, Incident = NewIncident(), Machine = machine.Name, Threshold = threshold, Measured = meter.Measured ?? 0, Since = now };
                     _episodes[key] = ep;
@@ -882,7 +882,7 @@ internal sealed class FleetOveruse : IDisposable
                     _episodes.Remove(key);
                     ended.Add(ep);
                 }
-                suspect |= meter.Suspect || _episodes.ContainsKey(key);
+                suspect |= takesUp && meter.Suspect || _episodes.ContainsKey(key);
             }
             if (suspect && now - at >= SuspectPollEvery) wake.Add(machine.Name);
         }

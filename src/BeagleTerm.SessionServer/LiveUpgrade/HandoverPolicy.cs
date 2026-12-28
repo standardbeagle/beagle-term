@@ -94,7 +94,7 @@ internal static class HandoverPolicy
         "secret.recovery.create", "secret.recovery.confirm", "secret.recovery.cancel",
         "secret.backup.hook.set", "secret.backup.hook.clear",
         // The other stores of a host.
-        "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.retry",
+        "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.limit", "backlog.retry",
         "backlog.clear", "backlog.choseHost", "backlog.addSource", "backlog.updateSource", "backlog.removeSource",
         "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings",
         "project.pin", "project.forget", "check.report", "status.set", "status.clear", "turn.report", "events.emit",

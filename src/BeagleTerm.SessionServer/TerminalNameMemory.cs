@@ -167,7 +167,7 @@ internal sealed class TerminalNameMemory
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            _space ??= new DiskSpaceGuard(_path, DiskSpaceGuard.FloorFromEnvironment(), "terminal name writes");
+            _space ??= new DiskSpaceGuard(_path, DiskSpaceGuard.HostFloor, "terminal name writes");
             if (!_space.HasRoom(out var transition))
             {
                 if (transition is not null) ServerLog.Log($"terminal names: {transition}; titles are kept for this daemon's life only");

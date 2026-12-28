@@ -117,6 +117,10 @@ Pausing only stops new starts: agents already running carry on and finish. MCP: 
 `backlog_resume`. Pause when the user wants the machine left alone; do not pause or resume on your
 own judgment.
 
+    bctl backlog limit 3                # at most 3 agents at once, from now on
+
+A lower limit ends no agent: no new one starts until enough have finished. MCP: `backlog_limit`. Only when the user asks.
+
 ## Import work from a tracker
 
 A source imports another tracker's ready tasks into one project's queue. Today the kind is

@@ -299,6 +299,25 @@ describe('the backlog on Next days', () => {
     expect(sent('backlog:resume').at(-1)).toMatchObject({ sessionManagerId: 'sm1' });
   });
 
+  it('sets how many agents a host runs at once, and shows what counts when it is refused', async () => {
+    await seed([wire('a')], { settingsProblem: "backlog.kdl can't be used" });
+    await render();
+    expect(words(one('work-settings-problem'))).toContain("backlog.kdl can't be used");
+    const field = one<HTMLInputElement>('work-limit-host')!;
+    const set = async (value: string) => {
+      field.value = value;
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+      await settle();
+    };
+    await set('5');
+    expect(sent('backlog:limit').at(-1)).toMatchObject({ sessionManagerId: 'sm1', most: 5 });
+    await answer('backlog:limit', { maxRunning: 5 });
+    expect(words(one('work-hosts'))).toContain('1 of 5 agents running');
+    await set('0');
+    expect(sent('backlog:limit')).toHaveLength(1);
+    expect(field.value).toBe('5');
+  });
+
   it('offers to finish the work of an agent that has stopped, with a plan or without, and not of one at work', async () => {
     const open = (id: string, maySettle: boolean, plan: unknown) =>
       wire(id, { state: 'running', processId: `p-${id}`, planning: { revision: 1, plan, landing: null, maySettle } });

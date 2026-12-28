@@ -345,6 +345,16 @@ function createBacklogStore() {
     resume(hostKey: string, project?: string): Promise<string | null> {
       return pauseAct(hostOf(hostKey), 'backlog:resume', project);
     },
+    /** The most agents the host runs at once, kept there. Fewer than now ends none. */
+    async limit(hostKey: string, most: number): Promise<string | null> {
+      const host = hostOf(hostKey);
+      const r = await act<{ maxRunning?: unknown }>(host, 'backlog:limit', { most });
+      if ('refused' in r) return r.refused;
+      const { maxRunning } = r.value;
+      change(host, 'list', (h) => ({ ...h, maxRunning: parseBacklogHostState({ maxRunning }, h).maxRunning }));
+      flushSync();
+      return null;
+    },
     /** Adds a source on a host: the daemon resolves the project and judges the settings. */
     async addSource(req: BacklogAddSourceRequest): Promise<string | null> {
       const host = hostOf(req.hostKey);
