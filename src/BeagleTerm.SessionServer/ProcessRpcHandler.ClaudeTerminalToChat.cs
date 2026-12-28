@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
+using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
@@ -71,7 +72,7 @@ internal sealed partial class ProcessRpcHandler
                 "BeagleTerm does not know which Claude conversation runs in this terminal, so it cannot open it as a chat.", ct);
             return;
         }
-        if (_terminalHandovers.IsConversationBusy(sessionId) || !_terminalsToChat.TryAdd(terminalId, 0))
+        if (ConversationHolderOf(sessionId) is { Kind: ConversationHolderKind.Handover } || !_terminalsToChat.TryAdd(terminalId, 0))
         {
             await RefuseHandoverAsync(client, request, ClaudeTerminalToChat.Refusals.Busy,
                 "This conversation is already being handed over.", ct);
@@ -103,28 +104,14 @@ internal sealed partial class ProcessRpcHandler
             ServerLog.Log($"process.handover: claude {ownerPid} in terminal {terminalId} ended for a chat session={sessionId}");
 
             var seed = TerminalChatSeed(configDir, sessionId!);
-            ManagedProcess? chat = null;
+            ManagedProcess chat;
             try
             {
-                chat = await sm.SpawnProcessAsync(chatArgv[0], chatArgv.Skip(1).ToArray(), 80, 24, OnProcessExited, ct,
-                    usePty: false, cwdOverride: cwd);
-                chat.LaunchCwd = cwd;
-                if (seed.Count > 0) chat.SeedPipeTranscript(seed);
-                _processIndex.TryAdd(chat.Id, chat);
-                WireIndexed(chat);
-                _operations?.Begin("process", chat.Id, sm.Id, chatArgv[0], cwd);
-                if (IsClaudeChat(chat)) WireChatQueue(chat, midStream: false);
-                // Unheld: the window attaches it, and the attach replays the whole conversation from the top.
-                chat.AttachAndStartReading(null);
+                chat = await StartChatOnConversationAsync(sm, chatArgv, cwd, seed, adoptQueueOf: null, ct);
             }
             catch (Exception ex)
             {
                 // The terminal's CLI is already gone and its conversation is intact on disk: say how to get it back.
-                if (chat is not null)
-                {
-                    try { await chat.TerminateAsync(); }
-                    catch (Exception kill) { RpcErrorScrub.LogFault("process.handover chat end", kill); }
-                }
                 RpcErrorScrub.LogFault("process.handover terminal-to-chat", ex);
                 var (reason, message) = ex switch
                 {
@@ -187,8 +174,8 @@ internal sealed partial class ProcessRpcHandler
         var seed = new List<byte[]>();
         try
         {
-            if (ClaudeTerminalToChat.FindTranscript(configDir, sessionId) is { } path)
-                seed = ClaudeTerminalToChat.SeedFrom(ClaudeTerminalToChat.ReadTail(path), sessionId);
+            if (ClaudeSessionDirectory.Find(ClaudeSessionDirectory.ProjectsRootIn(configDir), sessionId) is { } file)
+                seed = ClaudeTerminalToChat.SeedFrom(ClaudeTerminalToChat.ReadTail(file.FullName), sessionId);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

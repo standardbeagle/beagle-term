@@ -67,9 +67,8 @@ public sealed class ClaudeTerminalHandoverTests
         Assert.False(handovers.TryBegin(Record()), "the same chat twice");
         Assert.False(handovers.TryBegin(Record(chat: "chat-2")), "another chat on the same conversation");
         Assert.True(handovers.TryBegin(Record(chat: "chat-3", session: Guid.NewGuid().ToString())));
-        Assert.True(handovers.IsConversationBusy(Session));
-        Assert.False(handovers.IsConversationBusy(Session, exceptChat: "chat-1"));
-        Assert.False(handovers.IsConversationBusy(null));
+        Assert.Equal("chat-1", handovers.HolderOf(Session));
+        Assert.Null(handovers.HolderOf(null));
     }
 
     [Fact]
@@ -101,6 +100,6 @@ public sealed class ClaudeTerminalHandoverTests
         handovers.Remove("chat-1");
         Assert.False(handovers.Holds("chat-1"));
         Assert.Null(handovers.WireOf("chat-1"));
-        Assert.False(handovers.IsConversationBusy(Session));
+        Assert.Null(handovers.HolderOf(Session));
     }
 }

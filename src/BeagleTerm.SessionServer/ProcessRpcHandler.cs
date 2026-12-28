@@ -725,7 +725,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         var continueOf = ContinueOf(autoContinueAsk);
 
         // The chat and the terminal never run one conversation at once (D8): a /claude --resume of one in a terminal waits.
-        if (HandoverRefusesSpawn(command, args, usePty) is { } handoverRefusal)
+        if (ConversationRefusesSpawn(command, args, usePty) is { } handoverRefusal)
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, handoverRefusal,
                 new { reason = HandoverRefusals.ConversationInTerminal }, cancellationToken);

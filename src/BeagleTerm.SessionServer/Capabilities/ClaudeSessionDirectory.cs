@@ -1,12 +1,12 @@
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using BeagleTerm.Capabilities;
 
 namespace BeagleTerm.SessionServer.Capabilities;
 
 /// <summary>
-/// Finds the directory a Claude Code conversation was started in, on THIS host.
+/// Where Claude Code keeps its conversations on THIS host, and the directory one was started in. The one place that finds
+/// a conversation's file: whoever reads one asks <see cref="Find"/>.
 ///
 /// <para>
 /// Claude Code keeps each conversation as <c>&lt;config&gt;/projects/&lt;encoded cwd&gt;/&lt;session id&gt;.jsonl</c>
@@ -18,7 +18,7 @@ namespace BeagleTerm.SessionServer.Capabilities;
 /// </para>
 /// <para>
 /// The id is client-supplied, so it is held to a UUID before it becomes part of a path, and every
-/// file read must resolve inside the projects directory: no reparse point (symlink, junction) is
+/// file read must resolve inside the projects directory (<see cref="Contained"/>): no reparse point (symlink, junction) is
 /// followed, either as a project directory or as the conversation file, and the final path is
 /// compared against the root. Reads are bounded (<see cref="MaxReadBytes"/>).
 /// </para>
@@ -28,17 +28,66 @@ internal static class ClaudeSessionDirectory
     /// <summary>How much of a conversation file is read looking for its directory. The cwd is on its first lines.</summary>
     internal const int MaxReadBytes = 4 * 1024 * 1024;
 
-    private static readonly Regex Uuid = new(
-        "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-        RegexOptions.CultureInvariant);
-
     /// <summary>This host's Claude Code projects directory.</summary>
     internal static string DefaultProjectsRoot()
     {
         var config = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
         if (string.IsNullOrWhiteSpace(config))
             config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
-        return Path.Combine(config, "projects");
+        return ProjectsRootIn(config);
+    }
+
+    /// <summary>The projects directory of one Claude Code config directory.</summary>
+    internal static string ProjectsRootIn(string configDir) => Path.Combine(configDir, "projects");
+
+    /// <summary>
+    /// The file of <paramref name="sessionId"/> under <paramref name="projectsRoot"/>, or null. Searched by name rather than by
+    /// re-deriving the project folder, whose naming is the CLI's to change. Never throws for what the filesystem holds.
+    /// </summary>
+    internal static FileInfo? Find(string projectsRoot, string? sessionId) => FindAll(projectsRoot, sessionId).FirstOrDefault();
+
+    /// <summary>Every file named by <paramref name="sessionId"/>: a conversation's file may have been copied to another project.</summary>
+    private static List<FileInfo> FindAll(string projectsRoot, string? sessionId)
+    {
+        var found = new List<FileInfo>();
+        if (!ClaudeTurnTail.IsUuid(sessionId)) return found;
+        // Claude Code names its files by the lowercase id; an argv may spell it in either case, and
+        // a case-sensitive filesystem would miss the file.
+        string[] names = sessionId == sessionId!.ToLowerInvariant() ? [sessionId] : [sessionId, sessionId.ToLowerInvariant()];
+        try
+        {
+            var root = new DirectoryInfo(Path.GetFullPath(projectsRoot));
+            if (!root.Exists) return found;
+            foreach (var project in root.EnumerateDirectories())
+            {
+                try
+                {
+                    // A project directory that is a link could point anywhere: not followed.
+                    if ((project.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    foreach (var name in names)
+                    {
+                        var file = new FileInfo(Path.Combine(project.FullName, name + ".jsonl"));
+                        if (!Contained(root, project, file)) continue;
+                        found.Add(file);
+                        break;
+                    }
+                }
+                catch (Exception ex) when (IsFilesystemError(ex)) { }
+            }
+        }
+        catch (Exception ex) when (IsFilesystemError(ex)) { }
+        return found;
+    }
+
+    /// <summary>The file exists, is no link, and is a direct child of a direct child of the root.</summary>
+    internal static bool Contained(DirectoryInfo root, DirectoryInfo project, FileInfo file)
+    {
+        if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+        var rootPath = Path.TrimEndingDirectorySeparator(root.FullName);
+        var projectPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(project.FullName));
+        var full = Path.GetFullPath(file.FullName);
+        return string.Equals(Path.GetDirectoryName(full), projectPath, PathComparison)
+               && string.Equals(Path.GetDirectoryName(projectPath), rootPath, PathComparison);
     }
 
     /// <summary>Claude Code's directory name for a cwd: every character that is not a letter or digit becomes '-'.</summary>
@@ -55,49 +104,13 @@ internal static class ClaudeSessionDirectory
     /// </summary>
     internal static ClaudeSessionCwdResponse Locate(string projectsRoot, string? sessionId)
     {
-        if (string.IsNullOrEmpty(sessionId) || !Uuid.IsMatch(sessionId))
-            return new ClaudeSessionCwdResponse(null, "invalid-id");
-
-        DirectoryInfo root;
-        try
-        {
-            root = new DirectoryInfo(Path.GetFullPath(projectsRoot));
-            if (!root.Exists) return new ClaudeSessionCwdResponse(null, "not-found");
-        }
-        catch (Exception ex) when (IsFilesystemError(ex))
-        {
-            return new ClaudeSessionCwdResponse(null, "not-found");
-        }
-        var rootPrefix = Path.TrimEndingDirectorySeparator(root.FullName) + Path.DirectorySeparatorChar;
+        if (!ClaudeTurnTail.IsUuid(sessionId)) return new ClaudeSessionCwdResponse(null, "invalid-id");
 
         string? anyRecordedCwd = null;
-        IEnumerable<DirectoryInfo> projects;
-        try { projects = root.EnumerateDirectories(); }
-        catch (Exception ex) when (IsFilesystemError(ex)) { return new ClaudeSessionCwdResponse(null, "not-found"); }
-
-        var found = false;
-        foreach (var project in projects)
+        var files = FindAll(projectsRoot, sessionId);
+        foreach (var file in files)
         {
-            FileInfo file;
-            try
-            {
-                // A project directory that is a link could point anywhere: not followed.
-                if ((project.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-                file = new FileInfo(Path.Combine(project.FullName, sessionId + ".jsonl"));
-                if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-            }
-            catch (Exception ex) when (IsFilesystemError(ex)) { continue; }
-
-            // Contained: the file is a direct child of a direct child of the root.
-            var full = Path.GetFullPath(file.FullName);
-            if (!full.StartsWith(rootPrefix, PathComparison)
-                || !string.Equals(Path.GetDirectoryName(full), Path.TrimEndingDirectorySeparator(project.FullName), PathComparison)
-                || !string.Equals(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(project.FullName)),
-                    Path.TrimEndingDirectorySeparator(root.FullName), PathComparison))
-                continue;
-
-            found = true;
-            var cwd = RecordedCwd(full, sessionId, project.Name, out var other);
+            var cwd = RecordedCwd(file.FullName, sessionId!, file.Directory!.Name, out var other);
             anyRecordedCwd ??= other;
             if (cwd is not null)
                 return Directory.Exists(cwd)
@@ -111,7 +124,7 @@ internal static class ClaudeSessionDirectory
             return Directory.Exists(anyRecordedCwd)
                 ? new ClaudeSessionCwdResponse(anyRecordedCwd, "found")
                 : new ClaudeSessionCwdResponse(null, "missing-dir");
-        return new ClaudeSessionCwdResponse(null, found ? "no-cwd" : "not-found");
+        return new ClaudeSessionCwdResponse(null, files.Count > 0 ? "no-cwd" : "not-found");
     }
 
     /// <summary>
@@ -174,10 +187,10 @@ internal static class ClaudeSessionDirectory
         return null;
     }
 
-    private static StringComparison PathComparison =>
+    internal static StringComparison PathComparison =>
         OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-    private static bool IsFilesystemError(Exception ex) =>
+    internal static bool IsFilesystemError(Exception ex) =>
         ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException
             or NotSupportedException;
 }

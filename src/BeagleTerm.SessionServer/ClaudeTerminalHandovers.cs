@@ -136,16 +136,12 @@ internal sealed class ClaudeTerminalHandovers
         }
     }
 
-    /// <summary>
-    /// A conversation a <c>/claude</c> spawn may not resume now: one that is in a terminal, or on its way there or
-    /// back. Back to chat's own spawn passes <paramref name="exceptChat"/>.
-    /// </summary>
-    public bool IsConversationBusy(string? sessionId, string? exceptChat = null)
+    /// <summary>The chat whose conversation <paramref name="sessionId"/> is in a terminal, or on its way there or back; null when none.</summary>
+    public string? HolderOf(string? sessionId)
     {
-        if (string.IsNullOrEmpty(sessionId)) return false;
+        if (string.IsNullOrEmpty(sessionId)) return null;
         lock (_lock)
-            return _byChat.Values.Any(r => r.ChatId != exceptChat
-                && string.Equals(r.SessionId, sessionId, StringComparison.OrdinalIgnoreCase));
+            return _byChat.Values.FirstOrDefault(r => string.Equals(r.SessionId, sessionId, StringComparison.OrdinalIgnoreCase))?.ChatId;
     }
 
     /// <summary>The handover is over (the chat came back, or was closed).</summary>

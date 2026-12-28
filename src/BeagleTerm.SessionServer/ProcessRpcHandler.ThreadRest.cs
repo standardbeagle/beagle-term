@@ -396,19 +396,14 @@ internal sealed partial class ProcessRpcHandler
         catch (Exception ex) { RpcErrorScrub.LogFault("thread wake forgotten", ex); }
     }
 
-    /// <summary>
-    /// Why <paramref name="sessionId"/> may not be resumed by another spawn now, or null. A conversation at rest goes to
-    /// whoever resumes it: its chat is then an ended one.
-    /// </summary>
-    private string? RestRefusesResume(string? sessionId)
+    /// <summary>The conversation of a chat at rest goes to a CLI started elsewhere: its chat is an ended one. False: it no longer rests.</summary>
+    private bool TakeFromRest(string chatId)
     {
-        if (_rests.HolderOf(sessionId) is not { } at) return null;
-        if (at.Phase != ClaudeRestPhase.Resting || _rests.Remove(at.ChatId, ClaudeRestPhase.Resting) is not { } record)
-            return "This conversation is starting again in its own chat. Try once it is up.";
-        ThreadSlots?.Free(at.ChatId);
-        if (_sessionManagers.TryGetValue(record.SessionManagerId, out var sm)) sm.SetResting(at.ChatId, false);
-        PublishRest(at.ChatId, "gone", record.HolderClientId);
-        return null;
+        if (_rests.Remove(chatId, ClaudeRestPhase.Resting) is not { } record) return false;
+        ThreadSlots?.Free(chatId);
+        if (_sessionManagers.TryGetValue(record.SessionManagerId, out var sm)) sm.SetResting(chatId, false);
+        PublishRest(chatId, "gone", record.HolderClientId);
+        return true;
     }
 
     /// <summary>
