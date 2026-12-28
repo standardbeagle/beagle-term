@@ -453,7 +453,7 @@ public sealed partial class ClaudeChatQueueIntegrationTests
             var answer = Ok(await client.RequestAsync("process.claudeResume", new
             {
                 sessionManagerId = started.Sm, sessionId = server.ProcessHandlerForTests.ThreadRestsForTest.Get(started.Id)!.SessionId,
-                command = claude, args = StreamArgs, cwd = Path.GetTempPath(),
+                command = claude, args = StreamArgs, cwd = _binTemp.Path,
             }), "process.claudeResume");
             Assert.Equal(("elsewhere", "resting", started.Id), (answer.GetProperty("status").GetString(),
                 answer.GetProperty("state").GetString(), answer.GetProperty("processId").GetString()));
