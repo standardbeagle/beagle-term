@@ -11,6 +11,7 @@ What every machine's tman runs, and the agent slots BeagleTerm takes, are in
 | Which daemon owns it | `src/BeagleTerm.SessionServer/Fleet/FleetHome.cs` |
 | Leases on disk (the owner's restart) | `FleetLeaseFile`, `fleet-leases.json` beside the resource list |
 | `fleet.*` RPCs, identity, forwarding | `src/BeagleTerm.SessionServer/Fleet/FleetRpcHandler.cs` |
+| Two session servers on one lease file | `FleetRpcHandler.Displaced.cs`, `FleetLeaseNotes`, `fleet-leases.notes/` beside the lease file |
 | Leases that look stuck | `FleetStuckLeases.cs` (`StuckLeaseRule`), on the aggregating daemon |
 | Resource list on disk | `FleetResourceFile`, at `BeagleTermPaths.FleetResourcesPath` (`<data dir>/fleet-resources.json`, per instance) |
 | Window relay of a remote daemon's request | `src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Fleet.cs` |
@@ -104,6 +105,23 @@ alive renews and keeps its machine or its place; one that is gone stops renewing
 any other. Before, they were dropped, and every waiter had to ask again behind whoever asked first.
 A lease that is still not found (`not-found`) is asked for again by name, as before. Resources are kept.
 
+## When another session server takes the path
+
+A session server whose socket path another one took (its socket file went, and a second server started) stays for the terminals it
+runs, and the lease table is the other server's, which read the same `fleet-leases.json`. The states are generated from the model:
+[fleet-displaced](../states/fleet-displaced.md). Once the first server knows (`FleetRpcHandler.GiveUp`):
+
+- it never writes `fleet-leases.json` again, not even when a live upgrade of its own fails;
+- it gives out nothing: a new lease, and adding or removing a resource, is refused with `displaced`, and a lease that still waited there
+  ends, so its waiter is told instead of being given a machine by a server it cannot hear. A terminal opened now asks the other server;
+- what its own terminals do with the leases they hold reaches the other server: each renewal, release and exit is a small file in
+  `fleet-leases.notes/`, one per lease and holder, the newest only. The other server takes them into its table on its 15 s sweep,
+  and deletes each once its own file has it. So a machine a terminal of the first server still uses is not given to anybody else.
+  An expiry is not sent: the other server's copy expires by itself.
+
+One gap, stated: the first server notices only a few seconds after the other took the path. A lease it grants in those seconds is not
+known to the other server, and one that ends in them stands there until its TTL.
+
 ## A lease that looks stuck
 
 A lease lives as long as the command that holds it, so a command that hangs (an ssh nobody answers) holds
@@ -162,7 +180,7 @@ the mark goes, and a later silence is a new one. `BEAGLE_FLEET_OVERUSE=off` swit
 
 A lease is `{id, target, resource, kind, state: held|queued, reason, holder: {host, processId, name},
 requestedAt, grantedAt, expiresAt, position, mine, measured, quietSince}`. Errors carry `data.reason`: `bad-request`,
-`no-identity`, `unknown`, `busy`, `not-found`, `not-yours`, `in-use`, `invalid`,
+`no-identity`, `unknown`, `busy`, `not-found`, `not-yours`, `in-use`, `invalid`, `displaced`,
 `no-window`, `timeout`, `window-gone`, `unreachable`, `failed`.
 
 Events (`fleet.queued`, `fleet.leased`, `fleet.released`, `fleet.activity`) are in [events.md](events.md).

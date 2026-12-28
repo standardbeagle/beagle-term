@@ -22,6 +22,12 @@ internal interface IHandoverParticipant
     /// <summary>The upgrade failed and this daemon carries on, writing again. Called whether or not its writes were held.</summary>
     void ResumeWrites();
 
+    /// <summary>
+    /// Another daemon that is not this one's successor serves this one's path, for good: a file both read is that one's. This daemon
+    /// stays for its terminals. Whoever calls may have terminals waiting, so nothing slow belongs here.
+    /// </summary>
+    void OnPathTaken() { }
+
     /// <summary>On the next daemon: these terminals are its own now.</summary>
     void OnProcessesAdopted(IEnumerable<string> processIds);
 

@@ -73,6 +73,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverPartici
         ["not-here"] = "This daemon does not aggregate the fleet; the daemon beside the BeagleTerm window does",
         ["refused"] = "tman refused the reservation",
         ["cancelled"] = "The reservation was cancelled before its turn came",
+        ["displaced"] = "Another session server on this host keeps the fleet's leases now, and this terminal's server gives out none: ask from a new terminal",
         ["not-waiting"] = "That run is not waiting any more: it started, or it ended",
         ["grant-needed"] = "That machine starts a run past a protected waiter only for the user's own window, and wants its signature",
         ["would-delay"] = "Not started now: it would delay a run that has waited longer or was promised its start. It keeps its place in line",
@@ -170,6 +171,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverPartici
         _table = table;
         _home = home ?? FleetHome.Fixed(table is not null);
         _leaseFile = table is null ? null : leaseFile ?? (file is null ? null : FleetLeaseFile.Beside(file));
+        _notes = _leaseFile is null ? null : FleetLeaseNotes.Beside(_leaseFile);
         Allocations = allocations;
         if (allocations is not null)
         {
@@ -194,9 +196,9 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverPartici
                 if (!_home.Owns) return;
                 if (change.Type == EventTypes.FleetReleased || change.Lease.State == "held") _waitingOn.TryRemove(change.Lease.Id, out _);
                 Announce(change);
-                Persist();
+                Record(change);
             };
-            _sweep = _time.CreateTimer(_ => _table.ExpireStale(), null, SweepEvery, SweepEvery);
+            _sweep = _time.CreateTimer(CallbackGuard.ForTimer("lease sweep", m => ServerLog.Log(m), Sweep), null, SweepEvery, SweepEvery);
             var owner = _table;
             if (_home.Decided.IsCompleted) { if (_home.Owns) TakeOwnership(owner); }
             else _ = _home.Decided.ContinueWith(t => { if (t.IsCompletedSuccessfully && t.Result) TakeOwnership(owner); }, TaskScheduler.Default);
@@ -686,6 +688,9 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverPartici
         return (null, "no-identity");
     }
 
+    /// <summary>Why a lease that is asked about is not here: a waiter's ended when this daemon lost its path.</summary>
+    private string NotFound => _displaced ? FleetLeaseTable.Displaced : "not-found";
+
     private async Task OwnAsync(ServerClient client, JsonRpcRequest request, string method, bool needsHolder, CancellationToken ct)
     {
         var table = _table!;
@@ -725,22 +730,22 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverPartici
             {
                 var leaseId = request.GetStringParam("leaseId");
                 if (string.IsNullOrEmpty(leaseId) || leaseId.Length > MaxIdChars) { await FailAsync(client, request, "bad-request", ct); return; }
+                bool? active = request.GetParam("active") is { ValueKind: JsonValueKind.True or JsonValueKind.False } a ? a.GetBoolean() : null;
                 FleetLeaseView? lease;
                 string? error;
                 // Renewed and tied as one step against a waiter's untie-and-shorten (ForgetWaiter).
                 lock (_waiterGate)
                 {
-                    (lease, error) = table.Renew(leaseId, holder!, TtlOf(request),
-                        request.GetParam("active") is { ValueKind: JsonValueKind.True or JsonValueKind.False } a ? a.GetBoolean() : null);
+                    (lease, error) = table.Renew(leaseId, holder!, TtlOf(request), active);
                     if (error is null) BindWaiter(client, request, lease!);
                 }
-                if (error is not null) { await FailAsync(client, request, error, ct); return; }
-                Persist();
+                if (error is not null) { await FailAsync(client, request, error == "not-found" ? NotFound : error, ct); return; }
+                RecordRenewal(leaseId, active);
                 if (WaitOf(request) is { } wait && lease!.State == "queued")
                 {
                     await table.WaitForGrantAsync(leaseId, wait, ct).ConfigureAwait(false);
                     lease = table.Get(leaseId);
-                    if (lease is null) { await FailAsync(client, request, "not-found", ct); return; }
+                    if (lease is null) { await FailAsync(client, request, NotFound, ct); return; }
                 }
                 await client.ReplyAsync(request, new { lease = Wire(lease!, holder) }, ct);
                 return;
@@ -812,7 +817,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverPartici
                     problem = table.AddResource(resource);
                     if (problem is null) _file?.Save(table.Resources); // it applies now; one that is not on disk yet is said by UnsavedChoices
                 }
-                if (problem is not null) { await FailAsync(client, request, problem.StartsWith("At most", StringComparison.Ordinal) ? "busy" : "in-use", ct); return; }
+                if (problem is not null) { await FailAsync(client, request, problem == FleetLeaseTable.Displaced ? problem : problem.StartsWith("At most", StringComparison.Ordinal) ? "busy" : "in-use", ct); return; }
                 await client.ReplyAsync(request, new { resources = ResourcesWire(table) }, ct);
                 return;
             }
@@ -826,7 +831,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverPartici
                     (removed, problem) = table.RemoveResource(name!);
                     if (removed) _file?.Save(table.Resources);
                 }
-                if (problem is not null) { await FailAsync(client, request, "in-use", ct); return; }
+                if (problem is not null) { await FailAsync(client, request, problem, ct); return; }
                 await client.ReplyAsync(request, new { removed, resources = ResourcesWire(table) }, ct);
                 return;
             }
