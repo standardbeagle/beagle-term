@@ -93,4 +93,14 @@
     background: var(--bg-hover, rgba(127, 127, 127, 0.15));
     color: var(--fg-primary, var(--text-primary, inherit));
   }
+
+  /* They hold their room while hidden. In a pane well under an idle strip's 200 px (pane-sizing.ts STRIP_PX; the header row
+     is the container, global.css) that room is the orb's and the marks': half of it would hold nothing. The narrowest
+     gives up Zoom too, which the keys still do. */
+  @container (max-width: 150px) {
+    .pane-btn:not([aria-pressed]) { display: none; }
+  }
+  @container (max-width: 120px) {
+    .pane-split-buttons { display: none; }
+  }
 </style>

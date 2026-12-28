@@ -149,7 +149,7 @@
   --st-off: var(--text-subtle);
   --st-error: var(--intent-error);
   --st-done: var(--intent-success);
-  --tx-needs: color-mix(in srgb, var(--state-needs) 88%, var(--text-primary));
+  --tx-needs: color-mix(in srgb, var(--state-needs) 80%, var(--text-primary));
   --tx-error: color-mix(in srgb, var(--intent-error) 55%, var(--text-primary));
   --tx-warn: color-mix(in srgb, var(--intent-warning) 60%, var(--text-primary));
   --tx-done: color-mix(in srgb, var(--intent-success) 70%, var(--text-primary));

@@ -2,7 +2,7 @@
  * The left rail's contrast pairs (spec v11 §7.2), measured against the CSS the app ships.
  *
  * The rail's colours are not literals: they are `global.css` declarations derived from the theme
- * slots (`--tx-needs: color-mix(in srgb, var(--accent-orange) 88%, var(--text-primary))`). So the
+ * slots (`--tx-needs: color-mix(in srgb, var(--state-needs) 80%, var(--text-primary))`). So the
  * test resolves each one the way the browser does — `var()` against the theme's slots, then the
  * legacy aliases in the same `:root`, srgb `color-mix`, and an rgba scrim composited over the
  * surface beneath it — and checks the WCAG ratio for every built-in theme. A slot change that
@@ -156,6 +156,7 @@ const PAIRS: Pair[] = [
   { what: 'host tag label', fg: '--text-muted', bg: 'rail', min: 4.5 },
   { what: 'host tag label on hover', fg: '--text-muted', bg: 'hover', min: 4.5 },
   { what: 'needs word', fg: '--tx-needs', bg: 'rail', min: 4.5 },
+  { what: 'needs word on the Inbox card under the pointer', fg: '--tx-needs', bg: 'hover', min: 4.5 },
   { what: 'error word', fg: '--tx-error', bg: 'rail', min: 4.5 },
   { what: 'warning word', fg: '--tx-warn', bg: 'rail', min: 4.5 },
   { what: 'done word', fg: '--tx-done', bg: 'rail', min: 4.5 },

@@ -68,7 +68,8 @@
     </span>
   </div>
   {#if item.about || item.shows.length}
-    <p class="about">{item.about ?? ''}{#if item.shows.length}{item.about ? ' · ' : ''}Shows in: {item.shows.join(', ')}{/if}</p>
+    {@const about = [item.about, item.shows.length ? `Shows in: ${item.shows.join(', ')}` : ''].filter(Boolean).join(' · ')}
+    <p class="about" title={about}>{about}</p>
   {/if}
   {#if item.trouble || (item.reason && item.state !== 'running')}
     <p class="reason" data-testid="addon-reason">{item.reason}</p>

@@ -927,12 +927,14 @@
         {#if rows.length}
           <ul class="rows" aria-label="Everything that asks or is to be read">
             {#each rows as i (i.key)}
+              {@const detail = [questions.isSkipped(i.key) && !isNew(i.key) ? 'skipped' : '', i.key === noticeColumn.shownKey ? i.what : i.detail, ago(new Date(i.since).toISOString(), activityClock.now)].filter(Boolean).join(' \u00b7 ')}
               <li>
                 <button type="button" class="row" data-testid="notice-column-row" data-item-key={i.key} data-new={isNew(i.key) || undefined}
+                  title={`${i.title}\n${isNew(i.key) ? 'New \u00b7 ' : ''}${detail}`}
                   aria-current={i.key === noticeColumn.shownKey || undefined} use:inView={listOpen && i.key === noticeColumn.shownKey} onclick={() => choose(i)}>
                   <span class="dot" class:asks={i.asks} aria-hidden="true"></span>
                   <span class="title">{i.title}</span>
-                  <span class="detail">{#if isNew(i.key)}<b>New</b>{' \u00b7 '}{/if}{[questions.isSkipped(i.key) && !isNew(i.key) ? 'skipped' : '', i.key === noticeColumn.shownKey ? i.what : i.detail, ago(new Date(i.since).toISOString(), activityClock.now)].filter(Boolean).join(' \u00b7 ')}</span>
+                  <span class="detail">{#if isNew(i.key)}<b>New</b>{' \u00b7 '}{/if}{detail}</span>
                 </button>
               </li>
             {/each}
@@ -1287,7 +1289,7 @@
     color: var(--text-muted);
   }
   .kind.warn {
-    color: var(--accent-yellow);
+    color: var(--tx-needs);
   }
   .grow {
     flex: 1;
