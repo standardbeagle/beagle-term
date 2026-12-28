@@ -24,6 +24,8 @@
   import HistorySplit from './HistorySplit.svelte';
   import HistoryTest from './HistoryTest.svelte';
   import { markText, Tester } from './history-test.svelte';
+  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { managerConnectionKey } from '$lib/utils/connection';
   import { commitOf, moveInto, partText, pieceKey, splitOff, type ChangedFile } from './history-split';
   import { dateText, stamp } from '$lib/utils/formats.svelte';
   import { type Answer, answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
@@ -81,7 +83,12 @@
   const preview = $derived(inPieces(sent, plan));
   const base = $derived(preview ? baseName(preview) : 'the new base');
   const result = $derived(preview && !preview.refusal && hasColumns(preview) ? layout(preview, plan) : null);
-  const tester = new Tester(() => client, () => preview);
+  const tester = new Tester(() => client, () => preview, () => {
+    const target = client.target;
+    const host = target && sessionManagerStore.getSessionManager(target.sessionManagerId);
+    const key = host && managerConnectionKey(host);
+    return key ? `${key} ${target.repoPath}` : null;
+  });
   /** What is on screen is the draft as it is now, so that a mark stands beside the commit it is about. */
   const showsTests = $derived(!!preview?.draft && preview.canTest && !!preview.resultCommits?.length && !peeking && !draft.updating);
   const markOf = (row: ResultRow) => (showsTests ? tester.markOf(row) : null);
@@ -89,7 +96,7 @@
   const fails = (hash: string): boolean => {
     const row = all?.after.find((r) => r.hash === hash);
     const mark = row && markOf(row);
-    return mark === 'failed' || mark === 'not-run';
+    return mark === 'failed' || mark === 'not-run' || mark === 'unclear';
   };
   /** What is on screen, with every commit, also the ones a line stands for. */
   const all = $derived(result && peeking && preview ? asItIs(preview) : result);
@@ -1082,7 +1089,9 @@
           {/if}
           {#if showsTests && selectedResult}
             {@const tested = tester.resultOf(selectedResult)}
-            {#if tested}
+            {#if tester.markOf(selectedResult) === 'testing'}
+              <span>Being tested now.</span>
+            {:else if tested}
               <span>Test of {stamp(tested.at)}: {markText(tester.markOf(selectedResult) ?? 'none', tested)}</span>
               {#if tested.outcome.outcome !== 'passed' && tested.tail}<pre>{tested.tail}</pre>{/if}
             {/if}
@@ -1261,7 +1270,7 @@
   .meta { display: flex; gap: 8px; font-size: calc(11 * var(--px)); }
   .meta .outcome, .meta .fate { overflow: hidden; text-overflow: ellipsis; }
   .mark.passed { color: var(--intent-success); }
-  .mark.failed, .mark.not-run { color: var(--intent-warning); font-weight: 600; }
+  .mark.failed, .mark.not-run, .mark.unclear { color: var(--intent-warning); font-weight: 600; }
   .chip { border: 1px solid var(--border-strong); border-radius: 8px; padding: 0 6px; }
   path { fill: none; stroke: var(--border-strong); stroke-width: 1.5; }
   path.conflict { stroke: var(--intent-warning); }

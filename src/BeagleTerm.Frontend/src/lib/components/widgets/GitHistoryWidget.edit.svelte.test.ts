@@ -18,6 +18,9 @@ vi.mock('$lib/stores/messages', () => ({
   discardQueued: () => {}
 }));
 
+const HOSTS: Record<string, object> = vi.hoisted(() => ({ here: { connectionKind: 'local' }, there: { connectionKey: 'ssh:there' } }));
+vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: (id: string) => HOSTS[id] } }));
+
 import { mount, unmount, tick } from 'svelte';
 import GitHistoryWidget from './GitHistoryWidget.svelte';
 import { rowsInPieces, type Split } from './history-split';
@@ -103,6 +106,8 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
       };
     },
     canTest: false,
+    /** Holds the answers about the tests back. */
+    slow: undefined as Promise<void> | undefined,
     testRun: null as Record<string, unknown> | null,
     testResults: [] as Record<string, unknown>[],
     /** The files after a commit are those of all up to it, whatever their order. */
@@ -146,9 +151,11 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
       h.sent.push([method, p]);
       await h.gate;
       if (method === 'git:historyTestResults') {
+        await h.slow;
         return { ok: true, value: { run: h.testRun, results: h.testResults.filter((r) => r.command === p.command && p.trees.includes(r.tree)) } };
       }
       if (method === 'git:historyTest') {
+        if (h.testRun && h.testRun.phase !== 'done') return { ok: true, value: { started: false, run: h.testRun } };
         h.testRun = { command: p.command, first: p.first, phase: 'running', total: 3, finished: 0, tree: h.trees()[0] };
         return { ok: true, value: { started: true, run: h.testRun } };
       }
@@ -243,19 +250,74 @@ describe('tests of each commit in GitHistoryWidget', () => {
     await waitFor(() => marks()[2] === 'passed', 'the results');
     expect(marks()).toEqual(['could not run: program not found', 'failed', 'passed']);
     // Only said: the button stays.
-    expect(host!.querySelector('.apply .tested')!.textContent).toBe('1 of 3 commits fails.');
-    expect(submit().textContent).toBe('Test the other 1');
+    expect(host!.querySelector('.apply .tested')!.textContent).toBe('1 of 3 commits fails, 1 without a clear result.');
+    expect(submit().textContent).toBe('Test the rest');
     after()[1].click();
     await tick();
     expect(host!.querySelector('.detail')!.textContent).toContain('expected 1, was 2');
+
+    // What passed or failed with that says nothing of another command.
+    await type('Command', 'npm run lint');
+    expect(marks()).toEqual([null, null, null]);
+    expect(host!.querySelector('.apply .tested')).toBeNull();
+    await type('Command', 'npm test');
+    expect(marks()[2]).toBe('passed');
+  });
+
+  it('shows the end of a run also when each answer takes longer than the time between two questions', async () => {
+    vi.useFakeTimers();
+    try {
+      localStorage.clear();
+      const h = fakeHost();
+      h.canTest = true;
+      render(h);
+      await type('Command', 'npm test');
+      submit().click();
+      await vi.advanceTimersByTimeAsync(100);
+      h.testResults = h.trees().map((tree) => result(tree, 'passed', ''));
+      h.testRun = { ...h.testRun, phase: 'done', finished: 3, tree: null };
+      Object.defineProperty(h, 'slow', { get: () => new Promise<void>((r) => setTimeout(r, 1500)) });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(marks()).toEqual(['passed', 'passed', 'passed']);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('shows a run from another window, and says that its own was not started', async () => {
+    localStorage.clear();
+    const h = fakeHost();
+    h.canTest = true;
+    render(h);
+    await type('Command', 'npm run lint');
+    h.testRun = { command: 'npm test', phase: 'running', total: 3, finished: 1, tree: h.trees()[1] };
+    submit().click();
+    await waitFor(() => !!host!.querySelector('.test [role=alert]'), 'the refusal');
+    expect(host!.querySelector('.test [role=alert]')!.textContent).toContain('yours was not started');
+    expect(say()).toContain('Testing commit 2 of 3 with “npm test”');
+
+    await unmount(mounted!);
+    host!.remove();
+    render(h);
+    await waitFor(() => marks()[1] === 'testing…', 'the run');
+    expect(field('Command').value).toBe('npm test');
+  });
+
+  it('says that a crash has no clear result', async () => {
+    localStorage.setItem('beagle.history-test.v1', JSON.stringify([['local /repo', { command: 'npm test', first: '' }]]));
+    const h = fakeHost();
+    h.canTest = true;
+    h.testResults = h.trees().map((tree) => result(tree, 'unknown', 'signal-11'));
+    render(h, { sessionManagerId: 'here', repoPath: '/repo' });
+    await waitFor(() => marks()[0] !== null, 'the results');
+    expect(marks()[0]).toBe('no clear result: signal 11');
+    expect(host!.querySelector('.apply .tested')!.textContent).toBe('No clear result for 3 commits.');
   });
 
   it('keeps the marks of commits with the same files after an edit, and knows the command the next time', async () => {
-    localStorage.setItem('beagle.history-test.v1', JSON.stringify([['', { command: 'npm test', first: '' }]]));
+    localStorage.setItem('beagle.history-test.v1', JSON.stringify([['local /repo', { command: 'npm test', first: '' }], ['ssh:there /repo', { command: 'make', first: '' }]]));
     const h = fakeHost();
     h.canTest = true;
     h.testResults = h.trees().map((tree) => result(tree, 'passed', ''));
-    render(h);
+    render(h, { sessionManagerId: 'here', repoPath: '/repo' });
     await waitFor(() => marks().every((m) => m === 'passed'), 'the results from before');
     expect(field('Command').value).toBe('npm test');
     expect(host!.querySelector('.apply .tested')!.textContent).toBe('All 3 commits pass.');
@@ -267,7 +329,7 @@ describe('tests of each commit in GitHistoryWidget', () => {
     await settled();
     await waitFor(() => marks().includes('not tested'), 'the new files');
     expect(marks()).toEqual(['passed', 'not tested', 'passed']);
-    expect(submit().textContent).toBe('Test the other 1');
+    expect(submit().textContent).toBe('Test the rest');
   });
 
   it('stops, and says so', async () => {

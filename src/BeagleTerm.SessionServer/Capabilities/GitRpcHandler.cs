@@ -838,7 +838,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 break;
             case GitHistoryTestStopRequest p: Required(p.Cwd, "cwd"); break;
             case GitHistoryTestResultsRequest p:
-                Required(p.Cwd, "cwd"); CommandLine(p.Command, "command");
+                Required(p.Cwd, "cwd"); if (p.Command is not null) CommandLine(p.Command, "command");
                 if (p.Trees is null || p.Trees.Count > GitHistoryPreviewService.MaxCommits) throw new GitRequestValidationException("'trees' must name the files of the commits");
                 foreach (var tree in p.Trees) FullHash(tree, "trees");
                 break;
@@ -1323,9 +1323,11 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private object HistoryTestResults(GitHistoryTestResultsRequest p) => new
     {
         run = Wire(Tests?.RunOf(p.Cwd, p.Branch)),
-        results = (Tests?.Results(p.Cwd, new(p.Command.Trim(), p.First?.Trim()), p.Trees) ?? []).Select(r => new
+        results = (p.Command is null ? [] : Tests?.Results(p.Cwd, new(p.Command.Trim(), p.First?.Trim()), p.Trees) ?? []).Select(r => new
         {
-            tree = r.Tree, outcome = r.Outcome.Outcome, cause = r.Outcome.Cause, exitCode = r.ExitCode, tail = r.Tail, at = r.At, durationMs = r.DurationMs,
+            tree = r.Tree, outcome = r.Outcome.Outcome, cause = r.Outcome.Cause, exitCode = r.ExitCode,
+            // Asked for every second, with up to 200 of these.
+            tail = r.Outcome.Outcome == RunOutcome.Passed ? null : r.Tail, at = r.At, durationMs = r.DurationMs,
         }).ToArray(),
     };
 

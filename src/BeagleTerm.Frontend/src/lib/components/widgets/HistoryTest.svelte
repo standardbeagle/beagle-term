@@ -16,9 +16,9 @@
   const tally = $derived(tester.tally);
   const can = $derived(connected && !busy && !tester.working && !tester.active && !!tester.command.trim());
   /** Some of them are known, and the rest is not. */
-  const rest = $derived(tester.current && tally.left > 0 && tally.left < tally.all);
-  const all = $derived(tester.current && tally.left === 0);
-  const label = $derived(all ? 'Test again' : rest ? `Test the other ${tally.left}` : `Test ${count(tally.all, 'commit')}`);
+  const rest = $derived(tally.left > 0 && tally.left < tally.all);
+  const all = $derived(tally.left === 0);
+  const label = $derived(tester.active ? 'Stop' : all ? 'Test again' : rest ? 'Test the rest' : `Test ${count(tally.all, 'commit')}`);
 
   let open = $state(false);
   // Opened when there is something to see, and then the user's to close.
@@ -26,13 +26,14 @@
   $effect(() => { if (something) open = true; });
 
   // Also when the commits change, and again while a run goes on.
+  $effect(() => tester.recall());
   $effect(() => {
     void tester.trees;
     if (connected) void tester.read();
   });
   $effect(() => {
     if (!connected || !tester.active) return;
-    const timer = setInterval(() => void tester.read(), 1000);
+    const timer = setInterval(() => tester.poll(), 1000);
     return () => clearInterval(timer);
   });
 
@@ -50,11 +51,12 @@
     <label for="{id}-first">Run once first</label>
     <input id="{id}-first" type="text" bind:value={tester.first} maxlength="4000" placeholder="npm ci (optional)" spellcheck="false" autocomplete="off" />
     <div class="actions">
-      {#if tester.active}
-        <button type="button" disabled={!connected || tester.working || tester.stopping} onclick={() => void tester.stop()}>Stop</button>
-      {:else}
-        <button type="submit" disabled={!can}>{label}</button>
-      {/if}
+      <!-- One button, so that it keeps the focus. Enter in a field never stops a run. -->
+      <button
+        type={tester.active ? 'button' : 'submit'}
+        disabled={tester.active ? !connected || tester.working || tester.stopping : !can}
+        onclick={() => tester.active && void tester.stop()}
+      >{label}</button>
       <span role="status">{tester.status ?? ''}</span>
     </div>
   </form>

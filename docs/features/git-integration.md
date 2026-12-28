@@ -383,10 +383,10 @@ Open **Test each commit** in the preview and give a command, such as `npm test`.
 branch would have, oldest first, before you apply anything. That includes commits that stay as they are. Your files and your branch are not touched.
 
 - **Run once first** is for what the tests need, such as `npm ci`. This window remembers both commands for the repository on that host.
-- Each commit on the right says **passed**, **failed**, **could not run** or **not tested**. Choose one to see when it was tested
+- Each commit on the right says **passed**, **failed**, **could not run**, **no clear result** (it crashed, for example) or **not tested**. Choose one to see when it was tested
   and, when it did not pass, the last lines of its output.
-- Beside **Apply** you see how many fail. You can apply all the same.
-- After an edit, **Test the other 2** runs only the commits that have no result yet. When all have one, **Test again** runs them all.
+- Beside **Apply** you see how many fail or have no clear result. You can apply all the same.
+- After an edit, **Test the rest** runs only the commits that have no result yet. When all have one, **Test again** runs them all.
 - You can close the panel during a run. It goes on, and the panel shows it again when you open it.
 
 Where the tests run, and what is kept:
