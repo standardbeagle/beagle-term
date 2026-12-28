@@ -328,6 +328,37 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal(BacklogStates.Running, next.Store.Get(second.Id)!.State);
     }
 
+    /// <summary>After /clear an agent says nothing of its turn, and a daemon that takes over has not seen it rest. With its work on main it holds nobody up.</summary>
+    [Theory]
+    [InlineData(BacklogLanding.Landed)]
+    [InlineData(BacklogLanding.GivenUp)]
+    [InlineData(null)]
+    public async Task An_agent_that_never_says_how_its_turn_ended_holds_a_slot_only_while_its_work_is_open(string? landing)
+    {
+        var facts = new Dictionary<string, BacklogAgentFacts?>();
+        var s = NewService(Db, maxRunning: 1);
+        s.FactsOf = facts.GetValueOrDefault;
+        var first = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        facts["p-" + first.Id] = new("ready", OwnWord: true);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(1, s.RunningCount);
+        s.Store.Put(s.Store.Get(first.Id)! with { Landing = landing });
+
+        var next = NewService(Db, maxRunning: 1, instance: "daemon-2");
+        next.FactsOf = facts.GetValueOrDefault;
+        var second = Add(next, "b");
+        await next.TickAsync(CancellationToken.None);
+        Assert.Equal((landing is not null, 1), (next.Store.Get(second.Id)!.State == BacklogStates.Running, next.RunningCount));
+
+        facts["p-" + first.Id] = new("working", OwnWord: true);
+        await next.TickAsync(CancellationToken.None);
+        Assert.Equal((null, landing is null ? 1 : 2), (next.Store.Get(first.Id)!.Landing, next.RunningCount));
+        facts["p-" + first.Id] = new("ready", OwnWord: true);
+        await next.TickAsync(CancellationToken.None);
+        Assert.Equal(landing is null ? 1 : 2, next.RunningCount); // its work is open again, and it says nothing
+    }
+
     /// <summary>A list read during a start that then goes back said "one runs"; whoever read it is told it does not.</summary>
     [Fact]
     public async Task Counts_read_during_a_start_that_goes_back_are_told_again()

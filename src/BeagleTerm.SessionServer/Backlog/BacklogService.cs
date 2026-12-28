@@ -1899,14 +1899,19 @@ internal sealed partial class BacklogService : IDisposable
             {
                 var was = _slots.GetValueOrDefault(id);
                 var slot = BacklogSlot.Next(was, facts, now, IdleGrace);
+                if (!_displaced && _store.Get(id) is { IsFreed: true } freed)
+                {
+                    if (GoesOn(was, slot))
+                    {
+                        var holds = HoldAgain(freed);
+                        _store.Put(holds);
+                        wentOn.Add(holds);
+                    }
+                    // Nothing of its item is left to do, so it need not say how its turn ended. That is on record, for a daemon that takes over too.
+                    else if (slot is { Kind: BacklogSlotKind.Unsure }) slot = slot with { Free = true };
+                }
                 if (slot is null) _slots.Remove(id);
                 else _slots[id] = slot;
-                if (!_displaced && GoesOn(was, slot) && _store.Get(id) is { IsFreed: true } freed)
-                {
-                    var holds = HoldAgain(freed);
-                    _store.Put(holds);
-                    wentOn.Add(holds);
-                }
                 if (_asked.TryGetValue(id, out var asked) && BacklogSlotRule.AsksUser(facts) != asked.Since is not null)
                     _asked[id] = asked.Since is { } since ? (asked.Total + (now - since), null) : (asked.Total, now);
                 if (slot is { Finished: true } && was is not { Finished: true })

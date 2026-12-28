@@ -13,6 +13,8 @@
 // slot is never left unused while an item waits (`a-free-slot-is-used`), however long the job elsewhere takes. An agent that
 // goes on, or whose job turns to this host, holds a slot again and the item started meanwhile keeps running (`prompt` and
 // `jobComesHere` leave `next` alone); the agent's terminal is live throughout (the driver faults otherwise).
+// An agent that never says how its turn ended keeps its slot until all it did is on main or was given up (`landed`): nothing of the
+// item is left to do then, and should it go on after all, it counts again. How that is read from git: checked/backlog-ready.kdl.
 // Several agents going on at once, and a start under way meanwhile: checked/backlog-places.kdl.
 // The unprotected variant frees the slot of any idle agent: statewalk check finds
 // stopBehind, minutesPassFree.
@@ -39,6 +41,7 @@ machine "Turn" {
         move from="Unsaid" to="Working"
         roles "agent"
         effect instance="slot" from="Free" to="Held"
+        effect instance="work" from="OnMain" to="Open"
     }
     action "stopDone" environment=#true description="Stop: no background task, no wake-up, a closing statement" {
         move from="Working" to="Done"
@@ -120,6 +123,20 @@ machine "Slot" {
     }
 }
 
+machine "Work" {
+    state "Open" initial=#true observe="what it did is not known to be on main"
+    state "OnMain" observe="all it did is on main or was given up, and it rests"
+    instance "work"
+
+    action "landed" environment=#true description="all its work is seen on main, while it rests and has not said how its turn ended" {
+        move from="Open" to="OnMain"
+        roles "agent"
+        requires "turn is Unsaid" bound=#true
+        effect instance="slot" from="Held" to="Free"
+        effect instance="next" from="Queued" to="Started"
+    }
+}
+
 machine "Next" {
     state "Queued" initial=#true observe="queued, waiting for the running cap"
     state "Started" observe="running in its own terminal"
@@ -137,7 +154,7 @@ machine "Next" {
     }
 }
 
-invariant "only-an-agent-at-rest-gives-its-slot-up" "slot is Free => (turn is Done or turn is Elsewhere or turn is Asked)"
+invariant "only-an-agent-at-rest-gives-its-slot-up" "slot is Free => (turn is Done or turn is Elsewhere or turn is Asked or work is OnMain)"
 invariant "a-free-slot-is-used" "slot is Free => next is Started"
 
 variant "unprotected" expect="only-an-agent-at-rest-gives-its-slot-up" description="every agent idle at its prompt gives its slot up, whatever it said about its turn" {
