@@ -112,6 +112,32 @@ public sealed class HostFileUploadTests : IDisposable
         Assert.Equal(255, reader.ReadByte());
     }
 
+    /// <summary>A virus scanner opens what was just written, and the next slice comes while it reads.</summary>
+    [Fact]
+    public async Task ASliceIsWritten_WhileAScannerReadsTheOnesBefore()
+    {
+        var bytes = Slices();
+        await File.WriteAllBytesAsync(_source, bytes);
+        // What refuses a writer that wants the file for itself: on Windows any handle, elsewhere .NET's own lock of a shared read.
+        var share = OperatingSystem.IsWindows() ? FileShare.ReadWrite | FileShare.Delete : FileShare.Read;
+        FileStream? scanner = null;
+        var read = 0;
+        _host.Before = method =>
+        {
+            if (method != PasteFileMethods.Append) return Task.CompletedTask;
+            scanner = new FileStream(_host.Staged.Single(f => f.EndsWith(".part", StringComparison.Ordinal)), FileMode.Open, FileAccess.Read, share);
+            read++;
+            return Task.CompletedTask;
+        };
+        _host.After = _ => { scanner?.Dispose(); return Task.CompletedTask; };
+
+        var landed = await SendAsync("b.txt");
+
+        Assert.True(read > 1);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(landed));
+        OnlyThere("b.txt");
+    }
+
     [Fact]
     public async Task AFileOfTheSameSizeAndTime_IsReplacedByItsOtherContent()
     {
