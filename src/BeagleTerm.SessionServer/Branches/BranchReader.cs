@@ -16,6 +16,7 @@ internal sealed class BranchReader(BacklogMain main)
 {
     /// <summary>More than these are not read: the answer then says that it is not all (<see cref="Read.Cut"/>).</summary>
     internal const int MaxBranches = 1000;
+    internal const string NoMain = "The repository has no main branch";
     private const int AtOnce = 4, MaxKept = 20_000;
     private const string Heads = "refs/heads/", Remotes = "refs/remotes/";
 
@@ -28,10 +29,11 @@ internal sealed class BranchReader(BacklogMain main)
     /// <summary>How many commits of a tip are not on a main; for one pair of commits that never changes.</summary>
     private readonly ConcurrentDictionary<(string Tip, string Main), int> _counted = new();
 
-    public async Task<Read> ReadAsync(string folder, CancellationToken ct)
+    /// <param name="only">Those to read, by name; null: all of them.</param>
+    public async Task<Read> ReadAsync(string folder, CancellationToken ct, Func<string, bool>? only = null)
     {
         var (reference, _) = await RepositoryGit.MainOfAsync(folder, ct).ConfigureAwait(false);
-        if (reference is null || reference == "HEAD") return new([], null, Error: "The repository has no main branch");
+        if (reference is null || reference == "HEAD") return new([], null, Error: NoMain);
         var (head, _) = await RepositoryGit.CommitAsync(folder, reference, ct).ConfigureAwait(false);
         if (head is null || await RefsAsync(folder, ct).ConfigureAwait(false) is not { } refs || await TreesAsync(folder, ct).ConfigureAwait(false) is not { } trees)
             return new([], null, Error: "The repository's branches can't be read");
@@ -58,6 +60,8 @@ internal sealed class BranchReader(BacklogMain main)
         found.AddRange(pushed.Select(p => (p.Key, p.Value.At, false, (string?)p.Value.Remote, (Tree?)null)));
         foreach (var t in trees.Where(t => t.Branch is null))
             if (await AtAsync(folder, t.Tip, ct).ConfigureAwait(false) is { } at) found.Add((t.Tip[..Math.Min(12, t.Tip.Length)], at, false, null, t));
+
+        if (only is not null) found.RemoveAll(f => !only(f.Name));
 
         using var room = new SemaphoreSlim(AtOnce);
         var read = await Task.WhenAll(found.Take(MaxBranches).Select(async f =>

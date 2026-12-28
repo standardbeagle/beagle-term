@@ -1,0 +1,189 @@
+using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Branches;
+using BeagleTerm.Tests.Helpers;
+using BeagleTerm.Utilities;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.Branches;
+
+/// <summary>How a branch goes, over the host's git: once its work is on main, or dropped with a copy on record.</summary>
+public sealed class BranchLedgerTests : IDisposable
+{
+    private const string Project = "app";
+    private readonly TestTempDir _temp = TestTempDir.Create("ledger");
+    private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow);
+    private readonly BranchDrops _drops;
+    private readonly BranchLedger _ledger;
+    private bool _atWork, _open;
+    private string Remote => Path.Combine(_temp.Path, "remote.git");
+    private string Checkout => Path.Combine(_temp.Path, "app");
+    private string Topic => Path.Combine(_temp.Path, "topic");
+
+    public BranchLedgerTests()
+    {
+        _drops = new BranchDrops(Path.Combine(_temp.Path, "drops"), _time);
+        _ledger = new BranchLedger(new BacklogMain(_time), _drops, _time)
+        {
+            // The same repository twice, as a project lists its worktrees.
+            FoldersOf = _ => [Checkout, Topic],
+            WorkersOf = (_, _) => new(_atWork ? ["agent"] : [], _atWork || _open, null),
+        };
+    }
+
+    public void Dispose() => _temp.Dispose();
+
+    private static async Task<string> Git(string dir, params string[] args)
+    {
+        var r = await ProcessRunner.RunCappedAsync("git",
+            ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", .. args], CancellationToken.None,
+            new ProcessRunner.Options { Timeout = TimeSpan.FromSeconds(60), NullStandardInput = true });
+        Assert.True(r.ExitCode == 0, $"git {string.Join(' ', args)}: {r.Stderr}");
+        return r.Stdout.Trim();
+    }
+
+    /// <summary>A checkout with a remote, and a branch with one commit in a worktree of its own; returns that commit.</summary>
+    private async Task<string> NewRepos(bool pushed = true)
+    {
+        await Git(_temp.Path, "init", "-q", "--bare", "-b", "main", Remote);
+        await Git(_temp.Path, "clone", "-q", Remote, Checkout);
+        await Git(Checkout, "checkout", "-q", "-B", "main");
+        await Git(Checkout, "commit", "-q", "--allow-empty", "-m", "first");
+        await Git(Checkout, "push", "-q", "-u", "origin", "main");
+        await Git(Checkout, "worktree", "add", "-q", "-b", "topic", Topic);
+        await File.WriteAllTextAsync(Path.Combine(Topic, "a.txt"), "work\n");
+        await Git(Topic, "add", "a.txt");
+        await Git(Topic, "commit", "-q", "-m", "work");
+        if (pushed) await Git(Topic, "push", "-q", "origin", "topic");
+        return await Git(Topic, "rev-parse", "HEAD");
+    }
+
+    private Task<int> Tidy() => _ledger.TidyAsync(Project, f => f.Name == "topic", CancellationToken.None);
+
+    private Task<(BranchLedger.DropOutcome Outcome, BranchDrop? Drop)> Drop(string branch, string at, string? caller = null) =>
+        _ledger.DropAsync(Project, branch, at, "not needed any more", "the user", caller, CancellationToken.None);
+
+    private async Task<string> Branches() => (await Git(Checkout, "for-each-ref", "--format=%(refname:short)", "refs/heads")).Replace("\n", " ")
+        + " | " + (await Git(Remote, "for-each-ref", "--format=%(refname:short)", "refs/heads")).Replace("\n", " ");
+
+    [Fact]
+    public async Task What_is_on_main_goes_with_its_worktree_and_its_copy_on_the_remote_and_nothing_else_does()
+    {
+        await NewRepos();
+        Assert.Equal(0, await Tidy());
+        await Git(Checkout, "merge", "-q", "--no-ff", "topic", "-m", "merge");
+        await Git(Checkout, "push", "-q", "origin", "main");
+        _atWork = true;
+        Assert.Equal(0, await Tidy());
+        _atWork = false;
+        await File.WriteAllTextAsync(Path.Combine(Topic, "note.txt"), "x");
+        Assert.Equal(0, await Tidy());
+        Assert.Equal("main topic | main topic", await Branches());
+
+        File.Delete(Path.Combine(Topic, "note.txt"));
+        Assert.Equal(1, await Tidy());
+        Assert.Equal("main | main", await Branches());
+        Assert.False(Directory.Exists(Topic));
+        Assert.Empty(_drops.List());
+    }
+
+    [Fact]
+    public async Task A_dropped_branch_can_be_brought_back_with_the_files_nobody_had_committed()
+    {
+        var tip = await NewRepos();
+        await File.WriteAllTextAsync(Path.Combine(Topic, "note.txt"), "never committed\n");
+        var (outcome, drop) = await Drop("topic", tip);
+        Assert.Equal(BranchLedger.DropOutcome.Done, outcome);
+        Assert.Equal("main | main", await Branches());
+        Assert.False(Directory.Exists(Topic));
+        Assert.Equal(("topic", "not needed any more", "the user"), (drop!.Branch, drop.Reason, drop.By));
+        Assert.Equal(drop, Assert.Single(_drops.List()));
+
+        await Git(Checkout, "fetch", "-q", _drops.BundleFor(drop.Id), "refs/heads/topic:refs/heads/back");
+        Assert.Equal("never committed", await Git(Checkout, "show", "back:note.txt"));
+        Assert.Equal("work", await Git(Checkout, "show", "back:a.txt"));
+        await Git(Checkout, "branch", "-q", "-D", "back");
+
+        _time.Advance(BranchDrops.Kept - TimeSpan.FromDays(1));
+        _drops.Sweep();
+        Assert.True(File.Exists(_drops.BundleFor(drop.Id)));
+        _time.Advance(TimeSpan.FromDays(2));
+        _drops.Sweep();
+        Assert.False(File.Exists(_drops.BundleFor(drop.Id)));
+        Assert.Empty(_drops.List());
+    }
+
+    [Fact]
+    public async Task Nothing_is_dropped_that_was_not_seen_that_somebody_works_on_or_that_no_copy_can_be_kept_of()
+    {
+        var tip = await NewRepos();
+        await Git(Topic, "commit", "-q", "--allow-empty", "-m", "more");
+        Assert.Equal(BranchLedger.DropOutcome.Changed, (await Drop("topic", tip)).Outcome);
+        tip = await Git(Topic, "rev-parse", "HEAD");
+        _atWork = true;
+        Assert.Equal(BranchLedger.DropOutcome.AtWork, (await Drop("topic", tip)).Outcome);
+        _atWork = false;
+        // The folder for the copies can't be made: a file is in its place.
+        await File.WriteAllTextAsync(Path.Combine(_temp.Path, "drops"), "");
+        Assert.Equal(BranchLedger.DropOutcome.NotSaved, (await Drop("topic", tip)).Outcome);
+        Assert.Equal("main topic | main topic", await Branches());
+        Assert.True(File.Exists(Path.Combine(Topic, "a.txt")));
+
+        // The project's own folder and main never go.
+        await File.WriteAllTextAsync(Path.Combine(Checkout, "b.txt"), "x");
+        await Git(Checkout, "add", "b.txt");
+        await Git(Checkout, "commit", "-q", "-m", "on main");
+        Assert.Equal(BranchLedger.DropOutcome.OwnFolder, (await Drop("main", await Git(Checkout, "rev-parse", "HEAD"))).Outcome);
+    }
+
+    [Fact]
+    public async Task A_dropped_branch_whose_remote_was_out_of_reach_is_not_listed_again()
+    {
+        var tip = await NewRepos();
+        var away = Remote + ".away";
+        Directory.Move(Remote, away);
+        var (outcome, _) = await Drop("topic", tip);
+        Assert.Equal(BranchLedger.DropOutcome.Later, outcome);
+        Directory.Move(away, Remote);
+        Assert.Equal("main | main topic", await Branches());
+        var now = await _ledger.LookAsync(Project, CancellationToken.None);
+        Assert.Empty(now.NotOnMain);
+        Assert.NotEmpty(now.Dropped);
+        Assert.Equal(1, await Tidy());
+        Assert.Equal("main | main", await Branches());
+    }
+
+    [Fact]
+    public async Task An_agent_may_drop_its_own_branch_and_keeps_its_folder_until_it_has_left()
+    {
+        var tip = await NewRepos();
+        _atWork = true;
+        Assert.Equal(BranchLedger.DropOutcome.AtWork, (await Drop("topic", tip, "another")).Outcome);
+        Assert.Equal(BranchLedger.DropOutcome.Later, (await Drop("topic", tip, "agent")).Outcome);
+        Assert.Equal(0, await Tidy());
+        Assert.True(Directory.Exists(Topic));
+
+        // What it adds after that was not dropped.
+        await File.WriteAllTextAsync(Path.Combine(Topic, "b.txt"), "later");
+        (_atWork, _open) = (false, false);
+        Assert.Equal(0, await Tidy());
+        Assert.Equal("topic", Assert.Single((await _ledger.LookAsync(Project, CancellationToken.None)).NotOnMain).Facts.Name);
+        File.Delete(Path.Combine(Topic, "b.txt"));
+        Assert.Equal(1, await Tidy());
+        Assert.Equal("main | main", await Branches());
+    }
+
+    [Fact]
+    public async Task Work_nobody_touches_is_a_leftover_after_a_day_and_a_main_that_cannot_be_read_is_told()
+    {
+        await NewRepos(pushed: false);
+        Assert.Equal(BranchStanding.AtWork, Assert.Single((await _ledger.LookAsync(Project, CancellationToken.None)).Branches).Standing);
+        _time.Advance(TimeSpan.FromHours(25));
+        Directory.Move(Remote, Remote + ".away");
+        var now = await _ledger.LookAsync(Project, CancellationToken.None);
+        Assert.Equal("topic", Assert.Single(now.Leftovers).Facts.Name);
+        Assert.NotNull(now.Problem);
+        _atWork = true;
+        Assert.Empty((await _ledger.LookAsync(Project, CancellationToken.None)).Leftovers);
+    }
+}
