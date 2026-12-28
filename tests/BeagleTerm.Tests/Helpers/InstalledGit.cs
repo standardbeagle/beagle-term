@@ -21,6 +21,9 @@ internal static class InstalledGit
             ?? throw new InvalidOperationException($"git --version said: {output}");
     });
 
+    /// <summary>A file that is never made: to git, a config without settings.</summary>
+    private static readonly string NoConfig = TestTemp.NewPath("no-config-");
+
     public static Version Version => Installed.Value;
 
     /// <summary>Runs git in <paramref name="folder"/>, away from this machine's settings.</summary>
@@ -33,8 +36,7 @@ internal static class InstalledGit
             // Git writes UTF-8; without this a Windows console's own code page decodes it.
             StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8,
         };
-        // A file that is not there is a config without settings.
-        start.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(TestTemp.Root, "no-config");
+        start.Environment["GIT_CONFIG_GLOBAL"] = NoConfig;
         start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
         start.Environment["GIT_EDITOR"] = "true";
         if (objects is not null) start.Environment["GIT_OBJECT_DIRECTORY"] = objects;
