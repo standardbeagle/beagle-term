@@ -1118,6 +1118,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             flowing = managed.FlowingAt(verdict, ActivityClock.GetUtcNow().UtcDateTime) ? true : (bool?)null,
             // Is it stuck, and on what (ActivityWhy): the one line every surface shows, with the time it is measured from.
             why = why?.Wire(now),
+            // What answering it costs: where its prompt cache stands and how much context it re-reads (PromptCacheStatus).
+            promptCache = PromptCacheOf?.Invoke(m.Id)?.Wire(),
             // Whether its wait still asks for attention (WaitAttention): what the user cleared or ignored.
             attention = AttentionOf?.Invoke(m.Id)?.Wire(),
             lastActivityAt = whyFacts.LastActivityAt is { } act

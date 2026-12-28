@@ -40,6 +40,7 @@ public sealed class LiveSettingsTests : IAsyncLifetime
         ["fleet-wrap"] = ("off", () => FleetAllocations.WrapEnabled, false),
         ["fleet-overuse"] = ("off", () => FleetOveruse.TakesUp, false),
         ["min-free-disk-mb"] = ("1", () => new DiskSpaceGuard(_daemon.IsolatedStateRootForTests!, DiskSpaceGuard.HostFloor, "t", _ => 2 << 20).HasRoom(out _), true),
+        ["prompt-cache-warn-tokens"] = ("5000", () => ServerSettings.Current.PromptCacheWarnTokens, 5000),
         ["host-psi-busy"] = ("41", () => ServerSettings.Current.Health.PsiBusy, 41.0),
         ["disk-low-percent"] = ("42", () => ServerSettings.Current.Health.DiskLowPercent, 42.0),
         ["disk-low-gb"] = ("43", () => ServerSettings.Current.Health.DiskLowGb, 43.0),

@@ -223,6 +223,9 @@ internal static class DispatchOrdering
         Add(Unordered, BuildStatus.BuildStatusRpcHandler.Method);
         // The hub step guard (HubGuard/HubStepGuard): reads /proc and tman's config; a step waits on its answer.
         Add(Unordered, HubGuard.HubStepGuard.Method);
+        // What answering a paused agent costs: a read of what is kept in memory; the threshold keeps the order it was set in.
+        Add(Unordered, PromptCache.PromptCacheRpcHandler.ListMethod);
+        Add((_, _) => "prompt-cache", PromptCache.PromptCacheRpcHandler.SetMethod);
         // Leftover processes: a list reads the process table; ending them and the setting keep the order they were sent in.
         Add(Unordered, Leftovers.LeftoverRpcHandler.ListMethod);
         Add((_, _) => "leftover", Leftovers.LeftoverRpcHandler.ReapMethod, Leftovers.LeftoverRpcHandler.ModeMethod);
