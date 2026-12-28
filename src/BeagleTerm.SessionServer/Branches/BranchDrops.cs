@@ -8,8 +8,9 @@ namespace BeagleTerm.SessionServer.Branches;
 /// <summary>A branch somebody gave up, on record: which commit it was at, why, and who said so.</summary>
 /// <param name="Repository">The repository's git folder on this host.</param>
 /// <param name="Bundle">The file with its commits, beside the record; null when it had none of its own.</param>
+/// <param name="Pushed">Where its copy on the remote was: an earlier commit of it, when the last ones were never pushed. It goes too.</param>
 /// <param name="GoneAt">When it was gone everywhere; null: its folder was in use, or its remote out of reach, and it still goes.</param>
-internal sealed record BranchDrop(string Id, string Project, string Repository, string Branch, string Tip, string Reason, string By, DateTime At, string? Bundle, DateTime? GoneAt = null);
+internal sealed record BranchDrop(string Id, string Project, string Repository, string Branch, string Tip, string Reason, string By, DateTime At, string? Bundle, string? Pushed = null, DateTime? GoneAt = null);
 
 /// <summary>
 /// The dropped branches of this host: for each a small record and a git bundle of its commits, kept for <see cref="Kept"/>. The record is

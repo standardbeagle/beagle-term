@@ -16,6 +16,7 @@ public sealed class BranchLedgerTests : IDisposable
     private readonly BranchDrops _drops;
     private readonly BranchLedger _ledger;
     private bool _atWork, _open;
+    private Action _onAsk = () => { };
     private string Remote => Path.Combine(_temp.Path, "remote.git");
     private string Checkout => Path.Combine(_temp.Path, "app");
     private string Topic => Path.Combine(_temp.Path, "topic");
@@ -27,7 +28,11 @@ public sealed class BranchLedgerTests : IDisposable
         {
             // The same repository twice, as a project lists its worktrees.
             FoldersOf = _ => [Checkout, Topic],
-            WorkersOf = (_, _) => new(_atWork ? ["agent"] : [], _atWork || _open, null),
+            WorkersOf = (_, _) =>
+            {
+                _onAsk();
+                return new(_atWork ? ["agent"] : [], _atWork || _open, null);
+            },
         };
     }
 
@@ -150,6 +155,39 @@ public sealed class BranchLedgerTests : IDisposable
         Assert.Empty(now.NotOnMain);
         Assert.NotEmpty(now.Dropped);
         Assert.Equal(1, await Tidy());
+        Assert.Equal("main | main", await Branches());
+    }
+
+    [Fact]
+    public async Task What_the_remote_has_of_a_dropped_branch_goes_too_when_the_last_files_were_never_pushed()
+    {
+        var tip = await NewRepos();
+        await File.WriteAllTextAsync(Path.Combine(Topic, "note.txt"), "never committed\n");
+        var away = Remote + ".away";
+        Directory.Move(Remote, away);
+        var (outcome, drop) = await Drop("topic", tip);
+        Assert.Equal(BranchLedger.DropOutcome.Later, outcome);
+        Directory.Move(away, Remote);
+        Assert.Equal("main | main topic", await Branches());
+        Assert.Empty((await _ledger.LookAsync(Project, CancellationToken.None)).NotOnMain);
+        Assert.Equal(1, await Tidy());
+        Assert.Equal("main | main", await Branches());
+        await Git(Checkout, "fetch", "-q", _drops.BundleFor(drop!.Id), "refs/heads/topic:refs/heads/back");
+        Assert.Equal("never committed", await Git(Checkout, "show", "back:note.txt"));
+    }
+
+    [Fact]
+    public async Task A_folder_that_is_being_removed_is_removed_whole_when_the_server_hands_over()
+    {
+        var tip = await NewRepos(pushed: false);
+        using var stop = new CancellationTokenSource();
+        var asked = 0;
+        // The second time it is asked who is there is right before the removal.
+        _onAsk = () => { if (++asked == 2) stop.Cancel(); };
+        var (outcome, _) = await _ledger.DropAsync(Project, "topic", tip, "not needed any more", "the user", null, stop.Token);
+        Assert.Equal(BranchLedger.DropOutcome.Done, outcome);
+        Assert.True(stop.IsCancellationRequested);
+        Assert.False(Directory.Exists(Topic));
         Assert.Equal("main | main", await Branches());
     }
 
