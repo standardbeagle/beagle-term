@@ -7,6 +7,7 @@
   import AcpActivity from './AcpActivity.svelte';
   import AcpSignInCard from './AcpSignInCard.svelte';
   import { readSignIn } from '$lib/utils/acp-sign-in';
+  import AgentCacheNote from './AgentCacheNote.svelte';
   import AcpQuestionCard from './AcpQuestionCard.svelte';
   import { readElicitation } from '$lib/utils/acp-elicitation';
   import { acpChatStateOf, type AcpConfigOption, type AcpPermissionOption } from '$lib/stores/acp-chat-state.svelte';
@@ -1304,6 +1305,7 @@
   {reattachFailure}
   {recoveredNotice}
   {session}
+  promptCacheId={session.sessionId ? `acp-${session.sessionId}` : null}
   {desktopId}
   provider={providerConfig}
   onSetup={setup}
@@ -1393,7 +1395,9 @@
             onAnswer={answerQuestion}
             onCancel={() => respondPermission(null)}
             onDismiss={dismissPermission}
-          />
+          >
+            {#snippet cost()}<AgentCacheNote agentId={`acp-${session.sessionId}`} />{/snippet}
+          </AcpQuestionCard>
         {/key}
       </div>
     {:else if kept.pendingPermission}

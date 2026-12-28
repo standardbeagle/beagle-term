@@ -46,6 +46,7 @@ import { ownActs } from '$lib/utils/question-hold.svelte';
 import { createQuestionFiles, fileQuestionOf, postQuestion, takesFiles } from '$lib/utils/question-files';
 import type { ChatAttachments } from '$lib/stores/chat-attachments.svelte';
 import { holdUpdates } from './update-holds';
+import { createPromptCacheStore, type PromptCacheList, type PromptCacheRecord } from '$lib/stores/prompt-cache.svelte';
 import { answerPrompt, type PromptAnswerResult } from '$lib/utils/prompt-answer';
 import type { PromptChoice } from '$lib/types/project-summary';
 import { summaryOf, SUMMARY_TIMEOUT_MS, type MobileSummary } from './project-summary-model';
@@ -457,6 +458,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     const host = rowHostVia(routing);
     void listConsents(via, host);
     void listProjects(via, host);
+    void transport.request<PromptCacheList>('process:promptCaches', via).then((r) => {
+      if (!stoppedStore && r.ok) promptCache.listed(host.key, r.value);
+    });
     const asked = activity;
     const answered = meanwhile.asking();
     const outcome = await transport.request<ActivityListReply>('process:listActivity', via);
@@ -595,6 +599,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     for (const [k, c] of Object.entries(consents)) if (c.hostKey !== key) keptConsents[k] = c;
     const keptProjects: Record<string, HostProject> = {};
     for (const [k, p] of Object.entries(projects)) if (p.hostKey !== key) keptProjects[k] = p;
+    promptCache.forgetHost(key);
     projects = keptProjects;
     posts = keptPosts;
     activity = keptActivity;
@@ -1098,6 +1103,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   }
 
   const where = options.where ?? (() => opened ?? '');
+  const promptCache = createPromptCacheStore();
   const run = createRunCommand({ start: (p) => startTerminal(p), where, open: openTerminal });
 
   return {
@@ -1156,6 +1162,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     /** Whether a card on this host names it (only when the cards span hosts, and never for this computer). */
     showsHost(hostKey: string | null | undefined): boolean {
       return showsHost(hostKey);
+    },
+    /** What answering a paused agent costs, when its host says that it does. */
+    promptCache(agentId: string | null | undefined): PromptCacheRecord | undefined {
+      return promptCache.of(agentId);
     },
     preview(processId: string): string[] | undefined {
       return previews[processId];
@@ -1551,6 +1561,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         }),
         transport.on<Parameters<typeof given.apply>[0]>('delivery:givenChanged', given.apply),
         transport.on('process:activity', onActivity),
+        transport.on<Stamped & PromptCacheList>('process:promptCache', (p) => {
+          if (!fromHiddenHost(p)) promptCache.apply(p);
+        }),
         transport.on<Stamped & { project?: unknown }>('project:changed', (p) => {
           if (fromHiddenHost(p)) return;
           const host = rowHostOf(p);

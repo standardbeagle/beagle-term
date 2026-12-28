@@ -46,6 +46,7 @@
   import type { ChatMessage } from '$lib/stores/ai-chat.svelte';
   import { splitBrief, type ProjectBrief } from '$lib/utils/project-brief';
   import ProjectBriefLine from './ProjectBrief.svelte';
+  import AgentCacheNote from './AgentCacheNote.svelte';
 
   /** Provider display configuration. */
   export interface AiChatProviderConfig {
@@ -121,6 +122,8 @@
      * an interview round, a plan to approve — is drawn above the transcript, as above a terminal.
      */
     surfaceOwner?: string | null;
+    /** The chat's id in its host's list of paused agents (prompt-cache.svelte.ts), when that is not `surfaceOwner`. */
+    promptCacheId?: string | null;
     /** What the agent was told about the project outside the conversation. One told in a message is shown there. */
     brief?: ProjectBrief | null;
     /** The session manager the agent runs under: attached files go to its host. */
@@ -181,7 +184,7 @@
   }
 
   let {
-    session, surfaceOwner = null, brief = null, sessionManagerId, provider, onSetup, onSendMessage, onAbortRequest, onStopSettled,
+    session, surfaceOwner = null, promptCacheId = null, brief = null, sessionManagerId, provider, onSetup, onSendMessage, onAbortRequest, onStopSettled,
     inputEnabledDuringProcessing = false, onQueueMessage, onNewThread, queuedCount = 0, processingPlaceholder,
     desktopId,
     onClose, onEnd, onBackground, onInsertCommand,
@@ -1076,6 +1079,9 @@
 
   {#if ctrlCArmed}
     <div class="ctrl-c-hint" data-testid="chat-ctrl-c-hint" role="status">Press Ctrl+C again to exit (ends the agent)</div>
+  {/if}
+  {#if session.isConnected && !session.isProcessing}
+    <AgentCacheNote agentId={promptCacheId ?? surfaceOwner} forMessage inset onCompact={canCompact ? compact : undefined} />
   {/if}
   <ChatAttachmentList {attachments} />
   <div class="input-area">

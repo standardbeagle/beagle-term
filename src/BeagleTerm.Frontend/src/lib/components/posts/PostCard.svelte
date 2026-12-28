@@ -44,6 +44,7 @@
   import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
   import GivenNote from './GivenNote.svelte';
   import PanelActs from './PanelActs.svelte';
+  import AgentCacheNote from '$lib/components/AgentCacheNote.svelte';
   import SnoozeControl from './SnoozeControl.svelte';
   import ErrandActs from './ErrandActs.svelte';
   import { openPage } from '$lib/stores/browser-open';
@@ -378,6 +379,9 @@
     <p class="accepted" role="status" data-testid="post-accepted"><span aria-hidden="true">&#x2713;</span> {accepted}</p>
   {/if}
 
+  {#if takesAnswer}
+    <AgentCacheNote agentId={post.from.processId} inset />
+  {/if}
   {#if live}
     <PanelActs card={liveSurface ? surfaceCard : null}>
       {#if roundAct}

@@ -40,6 +40,7 @@
   import { cardAccessibleName, cardIdentity, chosenName, type CardIdentity } from '$lib/utils/card-identity';
   import { cardFactsOf, phoneCardOf } from '../card-facts';
   import CardHeader from './CardHeader.svelte';
+  import PromptCacheNote from '$lib/components/PromptCacheNote.svelte';
   import GivenNote from '$lib/components/posts/GivenNote.svelte';
   import QuickReplies from './QuickReplies.svelte';
   import HeldNotice from './HeldNotice.svelte';
@@ -298,6 +299,7 @@
 
   <!-- What the user answers with: in the item, or below its page while that is read over the whole screen. -->
   {#snippet answers(post: Post)}
+    {#if toAnswer && post.answerable}<PromptCacheNote record={store.promptCache(post.from.processId)} now={store.now} />{/if}
     {#if consolePrompt}
       <ConsolePromptCard {store} {post} />
     {:else if asksRound}

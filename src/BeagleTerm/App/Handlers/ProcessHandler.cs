@@ -77,6 +77,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // Which working terminals' activity is flowing now (ActivityFlow): the changes since the daemon's last tick,
             // {flowing: [ids], stopped: [ids]}. The working ring turns for these and holds still for the rest.
             ["process.flow"] = "process:flow",
+            // The agents an answer to costs a whole re-read of their context (docs/features/prompt-cache-warning.md): all of the host's, on change.
+            ["process.promptCache"] = "process:promptCache",
             // A program's own notification (OSC 9 / 777, or process.reportActivity {notify}); one-shot.
             ["process.notify"] = "process:notify",
             // A program on the host asked to open a web page (bctl as $BROWSER → process.openUrl).
@@ -159,6 +161,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:look", HandleLookAsync);
         register("process:report-waits", HandleReportWaitsAsync);
         register("process:listActivity", HandleListActivityAsync);
+        register("process:promptCaches", p => RelayPromptCacheAsync("process:promptCaches", "process.promptCaches", p, []));
+        register("process:setPromptCacheWarning", p => RelayPromptCacheAsync("process:setPromptCacheWarning", "process.setPromptCacheWarning", p,
+            Window.Into(new Dictionary<string, object?> { ["tokens"] = p.TryGetProperty("tokens", out var tokens) && tokens.TryGetInt32(out var n) ? n : null })));
         register("process:messages", HandleMessagesAsync);
         register("process:press-badge", HandlePressBadgeAsync);
         register("process:queue", HandleQueueAsync);
@@ -1624,6 +1629,25 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             ["processes"] = rows,
             ["daemonInstanceId"] = result.TryGetProperty("daemonInstanceId", out var d) ? d.Clone() : null,
         });
+    }
+
+    /// <summary>
+    /// <c>process:promptCaches</c> and <c>process:setPromptCacheWarning {tokens}</c>: what answering a host's paused agents costs, and from
+    /// how many tokens on it says so. The host decides both.
+    /// </summary>
+    private async Task RelayPromptCacheAsync(string method, string rpcMethod, JsonElement payload, Dictionary<string, object?> args)
+    {
+        var ids = RequestIds.From(payload);
+        var scope = ReplyScope.ForMethod(_sender, method, ids);
+        var reply = await _pipeline.SendAsync(SessionManagerIdOf(ids), rpcMethod, args, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            scope.Error(reply.Refusal is { Code: JsonRpcProtocol.MethodNotFound } ? "This host's session server is too old for this"
+                : reply.Refusal?.Message ?? BridgeRefusals.NoResult(rpcMethod));
+            return;
+        }
+        scope.Result(result.EnumerateObject().ToDictionary(f => f.Name, f => (object?)f.Value.Clone(), StringComparer.Ordinal));
     }
 
     /// <summary>

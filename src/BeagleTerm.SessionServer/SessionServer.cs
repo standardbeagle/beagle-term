@@ -121,7 +121,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _projectTalkHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _processHandler.Conversations, _startHandler, _firstTaskHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _serviceHandler, _formatsHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _serviceHandler, _formatsHandler, _promptCacheHandler,
     ];
 
     /// <summary>
@@ -280,6 +280,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>Usage counts kept in memory for the window's backend to collect (<c>telemetry.drain</c>).</summary>
     private readonly TelemetryRpcHandler _telemetryHandler = new();
     private readonly FormatsRpcHandler _formatsHandler;
+    private PromptCache.PromptCacheRpcHandler _promptCacheHandler = null!;
     private readonly BuildStatus.BuildStatusRpcHandler _buildStatusHandler = new();
     /// <summary><c>guard.check</c>: the hub step guard's answer for a step a terminal's shim caught (HubGuard/HubStepGuard).</summary>
     private readonly HubGuard.HubStepGuardRpcHandler _hubStepGuardHandler = new();
@@ -1252,6 +1253,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireStart();
         WireClaudeAccounts();
         _serverSettings = Settings.ServerSettings.Use(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, m => ServerLog.Log(m, "settings"));
+        WirePromptCache();
         WireBacklog();
         WireUiActions();
         WireFleet();
@@ -1892,11 +1894,24 @@ public sealed partial class SessionServer : IAsyncDisposable
     private void StartAbandonedSweep()
     {
         StartActivityPublisher();
+        _promptCacheHandler.Start();
         StartBacklogLoops();
         _settingsTimer ??= new Timer(CallbackGuard.ForTimer("settings", m => ServerLog.Log(m), LookAtSettings), null,
             Settings.ServerSettings.LookEvery, Settings.ServerSettings.LookEvery);
         _follow.Schedule();
         _abandonedSweepTimer ??= new Timer(CallbackGuard.ForTimer("abandoned session sweep", m => ServerLog.Log(m), Sweep), null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+    }
+
+    /// <summary>What answering a paused agent costs, of this host's terminals and chats alike.</summary>
+    private void WirePromptCache()
+    {
+        var board = new PromptCache.PromptCacheBoard(() => _processHandler.PromptCacheAgents().Concat(_acpHandler.PromptCacheAgents()),
+            _processHandler.ClaudeProjectsRootOf, () => Settings.ServerSettings.Current.PromptCacheWarnTokens, TimeProvider.System);
+        _processHandler.PromptCacheOf = board.Of;
+        _promptCacheHandler = new PromptCache.PromptCacheRpcHandler(board, _processHandler.WindowClients)
+        {
+            WriteThreshold = value => _serverSettings!.Write(Settings.ServerSettings.PromptCacheWarnTokensName, value),
+        };
     }
 
     /// <summary>Takes up what somebody changed in the settings files (docs/design/live-settings.md).</summary>
@@ -3301,6 +3316,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();
         _settingsTimer?.Dispose();
+        _promptCacheHandler.Dispose();
         if (_serverSettings is { } hostSettings) Settings.ServerSettings.Forget(hostSettings);
         _crashNoteTimer?.Dispose();
         _restartRecordTimer?.Dispose();

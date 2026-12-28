@@ -9,6 +9,7 @@ import { planView } from '$lib/stores/plan-view.svelte';
 import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
 import { attentionAct } from '$lib/utils/plan-overview';
 import type { PlanAttentionItem } from '$lib/utils/project-plan';
+import type { PromptCacheRecord } from '$lib/stores/prompt-cache.svelte';
 import type { MobileTransport } from './transport';
 import type { RemoteHost } from './mobile-inbox.svelte';
 import type { ProjectAt } from './terminals-model';
@@ -21,6 +22,7 @@ export interface PhonePlaces {
   readonly remoteHosts: readonly RemoteHost[];
   /** False when the phone lists no such terminal. */
   open(processId: string): boolean;
+  promptCache(processId: string): PromptCacheRecord | undefined;
 }
 
 let hosts: readonly RemoteHost[] = [];
@@ -94,7 +96,7 @@ function openNotices(projectKey: string): void {
   if (most) showMessages({ hostKey: most.hostKey, key: most.summary.key, name: most.summary.name });
 }
 
-planShell.bind({ openTerminal, openWebPage, openAttention, openNotices, leave: () => planView.close() });
+planShell.bind({ openTerminal, openWebPage, openAttention, openNotices, promptCache: (id) => places?.promptCache(id), leave: () => planView.close() });
 
 /** Follows this phone's hosts until the next call; called whenever a page is opened, and again after a new pairing. */
 export function followPhone(from: PhonePlaces, transport: MobileTransport, row: (ref: string) => boolean, messages: (at: ProjectAt) => void): void {

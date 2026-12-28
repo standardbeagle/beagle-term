@@ -38,6 +38,7 @@ afterwards has the new ones.
 | `fleet-wrap` | `BEAGLE_FLEET_WRAP` | `on` | For the next command. |
 | `fleet-overuse` | `BEAGLE_FLEET_OVERUSE` | `on` | Off: no new incident; one that was begun goes on to its end, and a raised booking is taken back. |
 | `min-free-disk-mb` | `BEAGLE_MIN_FREE_DISK_MB` | 256 | From the next look at the disk (at most 30 seconds). |
+| `prompt-cache-warn-tokens` | `BEAGLE_PROMPT_CACHE_WARN_TOKENS` | 100000 | At the next look at the agents (5 seconds). Also in Settings > General. |
 | `host-psi-busy` | `BEAGLE_HOST_PSI_BUSY` | 40 | From the next reading, as the four below. |
 | `disk-low-percent`, `disk-low-gb` | `BEAGLE_DISK_LOW_PERCENT`, `_LOW_GB` | 10, 20 | |
 | `disk-critical-percent`, `disk-critical-gb` | `BEAGLE_DISK_CRITICAL_PERCENT`, `_CRITICAL_GB` | 3, 5 | |

@@ -273,6 +273,18 @@ function onUserMessage(content) {
   } else if (hostPrompts && content === '/ask') {
     askHost('question', 'AskUserQuestion', { questions: [{ question: 'Which color?', header: 'Color',
       options: [{ label: 'red', description: '' }, { label: 'blue', description: '' }], multiSelect: false }] });
+  } else if (content.startsWith('/usage ')) {
+    // `/usage {"tokens":180000,"minutesAgo":180}`: its conversation file says that the model last replied then, with that context.
+    const { tokens, minutesAgo } = JSON.parse(content.slice('/usage '.length));
+    if (transcript) {
+      const fs = require('fs');
+      fs.mkdirSync(require('path').dirname(transcript), { recursive: true });
+      fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant', isSidechain: false, sessionId, cwd: process.cwd(),
+        timestamp: new Date(Date.now() - minutesAgo * 60000).toISOString(),
+        message: { role: 'assistant', content: [{ type: 'text', text: 'as reported' }], usage: { input_tokens: 10, cache_read_input_tokens: tokens - 1010,
+          cache_creation_input_tokens: 1000, cache_creation: { ephemeral_1h_input_tokens: 1000, ephemeral_5m_input_tokens: 0 } } } }) + '\n');
+    }
+    emitResponse(`usage ${tokens}`);
   } else if (content.startsWith('/run ')) {
     // `/run {"cmd":[exe, ...args],"stdin":"..."}`: runs a program AS this chat's process (it inherits
     // BEAGLE_PROCESS_ID and its token), the way the real CLI's Bash tool would, and answers with its

@@ -64,6 +64,7 @@ internal sealed partial record ServerSettings
         new("disk-low-gb", "BEAGLE_DISK_LOW_GB", (s, v) => s with { Health = s.Health with { DiskLowGb = Number(v) } }),
         new("disk-critical-percent", "BEAGLE_DISK_CRITICAL_PERCENT", (s, v) => s with { Health = s.Health with { DiskCriticalPercent = Number(v) } }),
         new("disk-critical-gb", "BEAGLE_DISK_CRITICAL_GB", (s, v) => s with { Health = s.Health with { DiskCriticalGb = Number(v) } }),
+        new(PromptCacheWarnTokensName, "BEAGLE_PROMPT_CACHE_WARN_TOKENS", (s, v) => s with { PromptCacheWarnTokens = Whole(v, 1) }),
         .. OfParts(),
     ];
 
