@@ -103,7 +103,8 @@ describe('a chat disconnected for good', () => {
 
   it.each([
     ['is connected', (c: ReturnType<typeof deadChat>) => { c.slot.session.isConnected = true; }],
-    ['goes on in a terminal', (c: ReturnType<typeof deadChat>) => { c.slot.session.inTerminal = true; }],
+    ['another window holds, a terminal goes on with, or that is silent', (c: ReturnType<typeof deadChat>) => { c.slot.session.agentMayRun = true; }],
+    ['starts again', (c: ReturnType<typeof deadChat>) => { c.slot.session.pendingStart = { kind: 'attach' } as never; }],
     ['is on a computer that cannot be reached', () => { host.state = 'disconnected'; }]
   ])('is not offered for a chat that %s', (_, make) => {
     const chat = deadChat();

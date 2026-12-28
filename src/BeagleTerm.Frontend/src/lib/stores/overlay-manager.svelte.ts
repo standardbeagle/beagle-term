@@ -106,7 +106,7 @@ const nullAiChatSession: AiChatSession = {
   // session replaces it, and a stale-looking clock is the safer of the two lies.
   lastActivityAt: 0,
   updateStatus: () => {}, noteActivity: () => {}, sessionCreated: () => {}, isOurReply: () => false,
-  renewCorrelationId: () => '', closing: false, keepOnHost: false, inTerminal: false,
+  renewCorrelationId: () => '', closing: false, keepOnHost: false, agentMayRun: false, isStarting: false,
   settleTurnLocally: () => {}, turnAbandoned: false, beginTurn: () => {}, endAbandonedTurn: () => {}
 };
 
@@ -647,8 +647,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     return agentProcesses.registerDeadChats({
       has(desktopId, processId) {
         const session = slotOf(desktopId, processId)?.session;
-        if (!session || session.isConnected || session.pendingStart || session.inTerminal) return false;
-        // Not reached, or held by another window: its agent may well run.
+        if (!session || session.isConnected || session.isStarting || session.agentMayRun) return false;
+        // Not reached since a reload: its agent may well run.
         const recordId = recordOf(desktopId, processId);
         if (recordId && interruptions.reasonFor(recordId) === 'unverified') return false;
         const host = typeof session.init?.sessionManagerId === 'string'

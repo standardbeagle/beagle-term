@@ -261,7 +261,7 @@
   /** Applies a handover state the daemon sent (reply, notification, transcript). Null: it is over. */
   function applyHandover(raw: unknown) {
     handover = parseHandover(raw);
-    session.inTerminal = handover !== null;
+    session.agentMayRun = handover !== null;
     if (handover) {
       session.isConnected = false;
       session.isProcessing = false;
@@ -400,6 +400,7 @@
     // Whatever was streaming is history: nothing will finish it.
     sess.messages = sess.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m));
     sess.isConnected = false;
+    sess.agentMayRun = false;
     sess.isProcessing = false;
     // Nothing can answer a prompt now; leaving it up invited a click into a dead pipe.
     sess.pendingPermission = null;
@@ -775,7 +776,9 @@
     // The chat's session, read at each use: the start in flight is the session's, not this mount's.
     get pendingStart() { return session.pendingStart; },
     set pendingStart(v) { session.pendingStart = v; },
-    get replacedAttempts() { return session.replacedAttempts; }
+    get replacedAttempts() { return session.replacedAttempts; },
+    get keepOnHost() { return session.keepOnHost; },
+    set agentMayRun(v: boolean) { session.agentMayRun = v; }
   });
 
   /** No reply and no progress within the budget, or the link dropped: say so, don't wait. */
@@ -1429,6 +1432,7 @@
       settleReady();
       const stuck = processId;
       sess.isConnected = false;
+      sess.agentMayRun = true;
       sess.isProcessing = false;
       sess.updateStatus('Not ready', sess.lastResponse);
       reattachFailure = { message, onRetry: () => respawn(stuck) };
@@ -1616,6 +1620,7 @@
       // `chat`: another window brought it back; this one shows the conversation's end here, as history.
       if (raw && typeof raw === 'object' && (raw as { state?: unknown }).state === 'chat') {
         handover = null;
+        session.agentMayRun = true;
         systemNote('This conversation came back to a chat in another window.');
       } else {
         applyHandover(raw);
@@ -1738,6 +1743,7 @@
       // flushSync: exit status mutated from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
+        sess.agentMayRun = handover !== null || handoverBusy;
         sess.isProcessing = false;
         // Nothing can answer a prompt now; leaving it up invited a click into a dead pipe.
         sess.pendingPermission = null;
@@ -1814,6 +1820,7 @@
         // raises the interruption toast for this case.
         flushSync(() => {
           sess.isConnected = false;
+          sess.agentMayRun = true;
           sess.isProcessing = false;
           sess.updateStatus('Held by another window', sess.lastResponse);
           sess.messages = [...sess.messages, {
@@ -1839,6 +1846,7 @@
       // flushSync: failure surfaced from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
+        sess.agentMayRun = !lifecycle.gone;
         sess.isProcessing = false;
         sess.updateStatus('Reattach failed', sess.lastResponse);
         sess.messages = [...sess.messages, {

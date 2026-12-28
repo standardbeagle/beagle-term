@@ -305,7 +305,9 @@ export interface AgentChatSessionSlot {
    */
   readonly replacedAttempts: Set<string>;
   /** Closing takes the chat off the desktop and ends nothing on its host (`AiChatSession.keepOnHost`). */
-  readonly keepOnHost?: boolean;
+  readonly keepOnHost: boolean;
+  /** An attach that proved nothing says so here: the agent may run (`AiChatSession.agentMayRun`). */
+  agentMayRun: boolean;
 }
 
 export function createAgentChatLifecycle(
@@ -383,7 +385,10 @@ export function createAgentChatLifecycle(
       timeoutMs: kind === 'create' ? adapter.createSilenceMs : adapter.attachSilenceMs,
       onSilence: () => {
         settle();
-        if (kind === 'attach') replaying = false;
+        if (kind === 'attach') {
+          replaying = false;
+          slot.agentMayRun = true;
+        }
         hooks.onSilent(kind, () => {
           const abandoned = kind === 'create' ? pendingCreateId : null;
           hooks.renewCorrelationId?.();
@@ -564,9 +569,11 @@ export function createAgentChatLifecycle(
     if (!sessionId) return null;
     if (provesSessionGone(payload)) {
       gone = true;
+      slot.agentMayRun = false;
       adapter.forgetRecord(sessionId);
       return null;
     }
+    slot.agentMayRun = true;
     const holder = heldElsewhereHolder(payload);
     if (holder) return takeoverOffer(() => { hooks.renewCorrelationId?.(); attach(sessionId, holder); });
     // Attached by then, a retry would have the host say the whole conversation again.

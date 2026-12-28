@@ -279,8 +279,13 @@ export interface AiChatSession {
    * (`agentProcesses.dismissChat`). A plain field, as {@link closing} is; cleared by `open()`.
    */
   keepOnHost: boolean;
-  /** The conversation goes on in a terminal ("Open in terminal"), so the chat is not disconnected for good. A plain field. */
-  inTerminal: boolean;
+  /**
+   * This chat is not connected to its agent, which may run all the same: in a terminal ("Open in terminal"), held by another
+   * window, or silent. So the chat is not disconnected for good. Over once it connects, or its agent is seen to end.
+   */
+  agentMayRun: boolean;
+  /** Its create or attach is out ({@link pendingStart}), for what is drawn from it. */
+  readonly isStarting: boolean;
   /** Background the session (hide but keep alive). */
   background(onDone?: () => void): void;
   /** Bring a backgrounded session to the foreground. */
@@ -425,9 +430,10 @@ export function createAiChatSession(
   // reverted every signal to its pre-batch value — see the interface remarks on `closing`.
   let _closing = false;
   let _keepOnHost = false;
-  let _inTerminal = false;
+  let _agentMayRun = $state(false);
   // Plain for the same reason: the lifecycle reads and writes it from teardowns and handlers.
   let _pendingStart: import('./agent-chat-lifecycle').PendingStart | null = null;
+  let _isStarting = $state(false);
   const _replacedAttempts = new Set<string>();
   let _resumeRefused = false;
   let _startingCli: { resume: boolean; continuation: string | null } | null = null;
@@ -509,7 +515,9 @@ export function createAiChatSession(
   }
 
   function reset() {
+    _agentMayRun = false;
     _pendingStart = null;
+    _isStarting = false;
     _replacedAttempts.clear();
     _daemonRestarted = null;
     _providerState = null;
@@ -564,7 +572,7 @@ export function createAiChatSession(
     set inputValue(v) { _inputValue = v; },
     attachments: _attachments,
     get isConnected() { return _isConnected; },
-    set isConnected(v) { _isConnected = v; },
+    set isConnected(v) { _isConnected = v; if (v) _agentMayRun = false; },
     get isProcessing() { return _isProcessing; },
     set isProcessing(v) { _isProcessing = v; syncStats(); },
     get backgroundWork() { return _backgroundWork; },
@@ -572,7 +580,8 @@ export function createAiChatSession(
     get initialPromptSent() { return _initialPromptSent; },
     set initialPromptSent(v) { _initialPromptSent = v; },
     get pendingStart() { return _pendingStart; },
-    set pendingStart(v) { _pendingStart = v; },
+    set pendingStart(v) { _pendingStart = v; _isStarting = v !== null; },
+    get isStarting() { return _isStarting; },
     replacedAttempts: _replacedAttempts,
     get resumeRefused() { return _resumeRefused; },
     set resumeRefused(v) { _resumeRefused = v; },
@@ -684,8 +693,9 @@ export function createAiChatSession(
       _correlationId = crypto.randomUUID();
       _closing = false;
       _keepOnHost = false;
-      _inTerminal = false;
+      _agentMayRun = false;
       _pendingStart = null;
+      _isStarting = false;
       _replacedAttempts.clear();
       _resumeRefused = false;
       _startingCli = null;
@@ -722,8 +732,8 @@ export function createAiChatSession(
     get closing() { return _closing; },
     get keepOnHost() { return _keepOnHost; },
     set keepOnHost(v) { _keepOnHost = v; },
-    get inTerminal() { return _inTerminal; },
-    set inTerminal(v) { _inTerminal = v; },
+    get agentMayRun() { return _agentMayRun; },
+    set agentMayRun(v) { _agentMayRun = v; },
 
     close() {
       // Set BEFORE reset, on a plain field — see the interface remarks on `closing`.

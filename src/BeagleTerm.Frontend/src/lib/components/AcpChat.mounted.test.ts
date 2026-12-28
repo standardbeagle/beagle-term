@@ -546,6 +546,27 @@ describe('AcpChat agent exit', () => {
   });
 });
 
+describe('AcpChat taken off the desktop as dead', () => {
+  it('ends nothing on its host', async () => {
+    const { session } = await liveChat('acp-x');
+    deliver('acp:exited', { sessionId: 'acp-x' });
+    await settle();
+    expect(session.agentMayRun).toBe(false);
+    session.keepOnHost = true;
+    session.close();
+    await destroy();
+    await settle();
+    expect(sent('acp:close')).toEqual([]);
+  });
+
+  it('is not dead while another window has its agent', async () => {
+    const { session } = await liveChat('acp-x');
+    deliver('acp:displaced', { sessionId: 'acp-x' });
+    await settle();
+    expect([session.isConnected, session.agentMayRun]).toEqual([false, true]);
+  });
+});
+
 describe('AcpChat closed while starting', () => {
   it('says so when the create then goes silent, instead of leaking the agent quietly', async () => {
     vi.useFakeTimers();
