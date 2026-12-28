@@ -539,7 +539,8 @@ function createDockStore() {
       if (!listed) continue;
       migration.delete(desktopId);
       for (const processId of ids) {
-        const row = listed.find((p) => p.id === processId);
+        // Moved to another desktop while this window was closed: it is in that one's row, still with no placement.
+        const row = listed.find((p) => p.id === processId) ?? listedElsewhere(processId);
         // Absent: its owner has no such process. Placed: the daemon already holds where it sits. Not docked here any
         // more: the user took it out while the listing was on its way.
         if (!row || row.placement?.kind || !isDocked(desktopId, processId)) continue;
@@ -553,6 +554,14 @@ function createDockStore() {
       }
     }
     finishMigration();
+  }
+
+  function listedElsewhere(processId: string): ListedProcess | undefined {
+    for (const processes of listedRows.values()) {
+      const row = processes.find((p) => p.id === processId);
+      if (row) return row;
+    }
+    return undefined;
   }
 
   function finishMigration(): void {
@@ -887,18 +896,22 @@ function createDockStore() {
     // meant one dropped `ui:pref:value` left `loaded` false, and the rail was never saved again.
     const keys = [KEY_DOCKED, KEY_WIDTH, KEY_COLLAPSED, KEY_HIDDEN, KEY_COLUMN_WIDTHS, KEY_COLLAPSED_COLUMNS, KEY_VIEW, KEY_HIDDEN_COLUMNS, KEY_TASKS_COLUMN, KEY_WORK, KEY_ITEM_VIEWS];
     let settled = 0;
+    let recordRead = false;
     for (const key of keys) {
       void tryRequest<{ key: string; value: string | null }>(
         'ui:pref:get', { key },
         { resultTypes: ['ui:pref:value'], errorTypes: ['ui:pref:error'], signal: controller.signal }
       ).then((outcome) => {
         if (controller.signal.aborted) return;
+        if (key === KEY_DOCKED) recordRead = outcome.ok;
         if (outcome.ok) applyStored(key, outcome.value.value ?? null);
         else console.warn(`[dock] could not load ${key}, using the default: ${outcome.error.message}`);
         settled += 1;
         if (settled >= keys.length) {
           loaded = true;
-          void loadMigration(controller.signal);
+          // A record that could not be read is not an empty one: the move waits for the next start.
+          if (recordRead) void loadMigration(controller.signal);
+          else endMigration();
         }
       });
     }

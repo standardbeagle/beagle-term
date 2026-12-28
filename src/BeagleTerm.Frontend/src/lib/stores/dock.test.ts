@@ -479,6 +479,25 @@ describe('dockStore visibility', () => {
     expect(writtenIds()).toEqual(['live']);
     expect(setCalls('dock.migrated')).toHaveLength(1);
   });
+
+  it('moves a docked process its owner lists on another desktop than the record names', async () => {
+    dockStore.initialize();
+    await completeLoad({ d1: ['moved'] });
+    await reply('dock.migrated', null);
+    dockStore.desktopsListed([listed('d1', 'other'), listed('d2', 'moved')]);
+    expect(writtenIds()).toEqual(['moved']);
+    expect(setCalls('dock.migrated')).toHaveLength(0);
+  });
+
+  it('a record that could not be read is not marked as moved', async () => {
+    dockStore.initialize();
+    emit('ui:pref:error', { key: 'dock.docked', error: 'no', correlationId: getId('dock.docked') });
+    await completeLoad();
+    dockStore.desktopsListed([listed('d1', 'a')]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockSend.mock.calls.some((c) => c[0] === 'ui:pref:get' && (c[1] as { key: string }).key === 'dock.migrated')).toBe(false);
+    expect(setCalls('dock.migrated')).toHaveLength(0);
+  });
 });
 
 /**
