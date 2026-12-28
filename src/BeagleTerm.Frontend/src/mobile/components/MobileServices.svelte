@@ -7,7 +7,7 @@
   import { onMount, untrack } from 'svelte';
   import { portal } from '$lib/actions/portal';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { inTrouble, lastStartWords, parseServices, recycleWords, serviceActions, servicesLine, serviceWords, sortServices, type ServiceRow } from '$lib/utils/services';
+  import { inTrouble, lastStartWords, parseServices, recycleWords, serviceActions, serviceId, servicesLine, serviceWords, sortServices, type ServiceRow } from '$lib/utils/services';
   import type { MobileTransport } from '../transport';
   import BottomSheet from './BottomSheet.svelte';
 
@@ -38,6 +38,8 @@
 
   const rows = $derived(sortServices([COMPUTER, ...remote].flatMap((h) => byHost[h.via ?? ''] ?? [])));
   const mayAct = $derived(scopes.includes('agents') || scopes.includes('terminal'));
+  /** A terminal is ended on the computer: a phone has no way to. */
+  const actionsOf = (r: Row) => (r.declared ? serviceActions(r) : []);
   const facts = (r: Row): string => [lastStartWords(r), recycleWords(r), remote.length ? (r.host.via ? hostLabelOf(r.host.key, r.host.label) : 'Your computer') : null,
     r.outside ? 'run by its own supervisor' : null].filter(Boolean).join(' · ');
   const to = (host: Host) => (host.via ? { sessionManagerId: host.via } : {});
@@ -57,7 +59,7 @@
         mine.again = false;
         const r = await transport.request<{ services?: unknown }>('service:list', to(host));
         // Could not ask is not "has none"; a computer from before services has never answered.
-        if (r.ok && !gone) byHost = { ...byHost, [key]: parseServices(r.value.services).map((s) => ({ ...s, uid: `${key}/${s.name}`, host })) };
+        if (r.ok && !gone) byHost = { ...byHost, [key]: parseServices(r.value.services).map((s) => ({ ...s, uid: `${key}/${serviceId(s)}`, host })) };
       } while (mine.again && !gone);
     })().finally(() => reading.delete(key));
     return mine.done;
@@ -107,9 +109,9 @@
             {#if facts(row)}<span class="state">{facts(row)}</span>{/if}
             {#if inTrouble(row) && row.lastError}<span class="state">{row.lastError}</span>{/if}
             {#if refused?.uid === row.uid}<span class="state trouble" role="alert">{refused.text}</span>{/if}
-            {#if mayAct && serviceActions(row).length}
+            {#if mayAct && actionsOf(row).length}
               <span class="acts">
-                {#each serviceActions(row) as action (action)}
+                {#each actionsOf(row) as action (action)}
                   <button type="button" disabled={busy !== null} data-action={action} aria-label="{LABEL[action]} {row.name}"
                     onclick={() => void act(row, action)}>{LABEL[action]}</button>
                 {/each}

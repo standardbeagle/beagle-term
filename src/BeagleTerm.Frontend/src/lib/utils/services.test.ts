@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { inTrouble, lastStartWords, parseServices, recycleWords, serviceActions, servicesLine, serviceWords, sortServices, type ServiceRow } from './services';
+import { inTrouble, lastStartWords, parseServices, recycleWords, serviceActions, serviceId, servicesLine, serviceWords, sortServices, type ServiceRow } from './services';
 
 const NOW = Date.parse('2026-01-01T12:00:00Z');
 const row = (over: object = {}): ServiceRow =>
@@ -10,6 +10,13 @@ describe('services', () => {
     expect(parseServices(undefined)).toEqual([]);
     expect(parseServices([null, { name: 'x' }, { name: 'far', state: 'other-host' }])).toEqual([]);
     expect(row({ supervisedBy: 'outside' }).outside).toBe(true);
+  });
+
+  it('counts a program that only stays on, which can be stopped and not restarted, and tells two of one name apart', () => {
+    const loose = row({ supervisedBy: 'nobody', processId: 'p1' });
+    expect(servicesLine([row(), loose])).toBe('Background · 2 running');
+    expect(serviceActions(loose)).toEqual(['stop']);
+    expect(new Set([row(), loose, row({ supervisedBy: 'nobody', processId: 'p2' })].map(serviceId)).size).toBe(3);
   });
 
   it('says the state, or what the program itself said while it runs', () => {

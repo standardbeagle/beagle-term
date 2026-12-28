@@ -34,7 +34,10 @@ internal sealed class DaemonAddonHost(
 
     /// <summary>A part that waits for the user, else one in error, else the program as a whole, else its newest part.</summary>
     public ProgramStatusRecord? WordOf(string processId) =>
-        processes.TryGetLiveProcess(processId, out var managed) && managed.ProgramStatus is { Count: > 0 } records
+        processes.TryGetLiveProcess(processId, out var managed) ? WordOf(managed) : null;
+
+    internal static ProgramStatusRecord? WordOf(ManagedProcess managed) =>
+        managed.ProgramStatus is { Count: > 0 } records
             ? records.OrderBy(r => r.Record switch
                 {
                     { State: ProgramStatusProtocol.Blocked } => 0,

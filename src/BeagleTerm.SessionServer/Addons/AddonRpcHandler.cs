@@ -30,6 +30,8 @@ internal sealed class HookedSources
     public Func<string, TerminalReference.Answer> LocateTerminal { get; init; } = TerminalReference.Answer.Unknown;
     /// <summary>Puts an outside service's tag (<see cref="SupervisedKind.OutsideTag"/>) on a terminal; false when it cannot.</summary>
     public Func<string, string, bool> MarkOutside { get; init; } = (_, _) => false;
+    /// <summary>The programs that stay on without a service's entry (<see cref="ManagedProcess.StaysOn"/>), and what each says of itself.</summary>
+    public Func<IReadOnlyList<AddonView>> Undeclared { get; init; } = () => [];
     public AgentIntegrations? Agents { get; init; }
     /// <summary>This install has the <c>tbl</c> command for its PowerShell terminals.</summary>
     public Func<bool> HasPromptTable { get; init; } = () => false;

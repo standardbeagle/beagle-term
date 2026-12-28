@@ -1211,6 +1211,54 @@ public class PaneRpcTests
         Assert.False(rows["t1"]);
     }
 
+    /// <summary>
+    /// A program started to stay on is listed with the services wherever terminals are listed, declared or not. An agent never
+    /// is, however it was started, and neither is any other operation or a terminal of the user's.
+    /// </summary>
+    [Fact]
+    public async Task AProgramThatStaysOn_IsListedWithTheServices_AndAnAgentNever()
+    {
+        var rig = NewRig();
+        rig.Handler.UnplacedGrace = TimeSpan.Zero;
+        rig.Handler.RecordedOnDesktops = () => new HashSet<string> { "p1" };
+        Seed("feed", "feed", longLived: true);
+        Seed("agent", "claude", longLived: true);
+        Seed("build", "make", longLived: false);
+        rig.Handler.SeedProcessForTest(NewProcess("mine", "htop", new KillablePty()));
+
+        foreach (var method in new[] { "process.unplaced", "process.listActivity" })
+        {
+            var rows = (await CallAsync(rig, method, new { })).GetProperty("result").GetProperty("processes")
+                .EnumerateArray().ToDictionary(p => p.GetProperty("processId").GetString()!, p => p.GetProperty("service").GetBoolean());
+            Assert.True(rows["feed"], method);
+            Assert.False(rows["agent"], method);
+            Assert.False(rows["build"], method);
+            Assert.False(rows["mine"], method);
+        }
+
+        var listed = Assert.Single(rig.Handler.UndeclaredServices());
+        Assert.Equal(("feed", "running"), (listed.ProcessId, listed.State));
+
+        // Nothing else shows it, so its failure is said; that of the others is theirs to say.
+        var failed = new List<(string, int)>();
+        rig.Handler.UndeclaredFailed = (_, command, code) => failed.Add((command, code));
+        foreach (var id in new[] { "feed", "agent", "build", "mine" }) rig.Handler.OnProcessExited("sm-7", id, 3);
+        Assert.Equal([("feed", 3)], failed);
+        Seed("quiet", "feed", longLived: true);
+        rig.Handler.OnProcessExited("sm-7", "quiet", 0);
+        Seed("interrupted", "feed", longLived: true);
+        rig.Handler.OnProcessExited("sm-7", "interrupted", 130);
+        Assert.Single(failed);
+
+        void Seed(string id, string command, bool longLived)
+        {
+            var process = NewProcess(id, command, new KillablePty());
+            process.RelaunchSpec = BeagleTerm.SessionServer.Shutdown.OperationRelaunch.SpecOf(
+                JsonSerializer.SerializeToElement(new { command, launch = "operation", longLived }));
+            rig.Handler.SeedProcessForTest(process);
+        }
+    }
+
     private static (string?, string?, string?) Work(JsonElement row) =>
         (row.GetProperty("kind").GetString(), row.GetProperty("view").GetString(), row.GetProperty("commandKey").GetString());
 

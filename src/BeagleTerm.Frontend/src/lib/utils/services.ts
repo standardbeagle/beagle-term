@@ -20,6 +20,8 @@ export interface ServiceRow {
   enabled: boolean;
   /** Its own supervisor starts and stops it; BeagleTerm only shows it. */
   outside: boolean;
+  /** It has an entry in `services.kdl`. False: a program that only stays on; nothing starts it again, and it ends as any terminal. */
+  declared: boolean;
   about: string | null;
   processId: string | null;
   startedAt: string | null;
@@ -63,7 +65,7 @@ export function parseServices(raw: unknown): ServiceRow[] {
     if (!name || !state || state === 'other-host') return [];
     const says = o.says && typeof o.says === 'object' ? (o.says as Record<string, unknown>) : null;
     return [{
-      name, state, command: text(o.command) ?? '', enabled: o.enabled !== false, outside: o.supervisedBy === 'outside',
+      name, state, command: text(o.command) ?? '', enabled: o.enabled !== false, outside: o.supervisedBy === 'outside', declared: o.supervisedBy !== 'nobody',
       about: text(o.about), processId: text(o.processId), startedAt: text(o.startedAt), restarted: o.restarted === true, retryAt: text(o.retryAt),
       lastError: text(o.lastError), lastErrorAt: text(o.lastErrorAt), lastOutput: text(o.lastOutput),
       says: says && text(says.state) ? { state: says.state as string, title: text(says.title), msg: text(says.msg) } : null,
@@ -129,8 +131,12 @@ export function inTrouble(s: ServiceRow): boolean {
 /** What may be pressed. The daemon refuses anything else anyway. */
 export function serviceActions(s: ServiceRow): ('start' | 'restart' | 'stop')[] {
   if (s.outside || s.state === 'stopping') return [];
+  if (!s.declared) return ['stop'];
   return s.enabled ? ['restart', 'stop'] : ['start'];
 }
+
+/** What a list tells it by: names are unique among a host's entries only. */
+export const serviceId = (s: ServiceRow): string => (s.declared ? s.name : `${s.name}/${s.processId}`);
 
 export function sortServices<T extends ServiceRow>(rows: readonly T[]): T[] {
   return [...rows].sort((a, b) => Number(inTrouble(b)) - Number(inTrouble(a)) || a.name.localeCompare(b.name));

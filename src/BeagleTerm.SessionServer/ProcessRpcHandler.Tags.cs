@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -230,6 +231,37 @@ internal sealed partial class ProcessRpcHandler
         }
 
         bool Goes(string tag) => tag.StartsWith(OutsideServiceTagPrefix, StringComparison.Ordinal) && gone(tag);
+    }
+
+    /// <summary>One of <see cref="UndeclaredServices"/> failed: its name, its command and its exit code.</summary>
+    internal Action<string, string, int>? UndeclaredFailed { get; set; }
+
+    /// <summary>
+    /// The services' line is the only place that showed it, so its failure is said, as that of a service nothing starts again.
+    /// Not one the user or this server stopped.
+    /// </summary>
+    private void TellIfUndeclaredFailed(ManagedProcess? process, int? exitCode, RunOutcome outcome)
+    {
+        if (exitCode is not { } code || code == 0 || outcome.Outcome == RunOutcome.Cancelled
+            || process is not { StaysOn: true, IsService: false, Stopped: false }) return;
+        try { UndeclaredFailed?.Invoke(TerminalNameOf(process).Name, process.Model.Command, code); }
+        catch (Exception ex) { ServerLog.Log($"process.exited: the failure of {process.Model.Id} was not said: {ex.GetType().Name}"); }
+    }
+
+    /// <summary>The live programs that stay on and have no service's entry, as <c>service.list</c> shows them.</summary>
+    internal IReadOnlyList<Addons.AddonView> UndeclaredServices()
+    {
+        var now = DateTime.UtcNow;
+        return LiveProcesses().Where(p =>
+        {
+            if (p.IsService) return false;
+            p.CurrentActivity(now); // looks its agent up
+            return p.StaysOn;
+        }).OrderBy(p => p.Model.StartedAt).Select(p => new Addons.AddonView(TerminalNameOf(p).Name,
+            OperationCommandOf(p.Id)?.Command ?? p.Model.Command,
+            Posts.PostRpcHandler.HostName(), Enabled: true, Service: false, Addons.AddonStates.Running, p.Id,
+            new DateTimeOffset(DateTime.SpecifyKind(p.Model.StartedAt, DateTimeKind.Utc)), RetryAt: null, LastError: null, LastErrorAt: null,
+            LastOutput: null, RecentCrashes: 0, Says: Addons.DaemonAddonHost.WordOf(p))).ToList();
     }
 
     /// <summary>

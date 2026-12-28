@@ -15,6 +15,8 @@ bctl service stop lane-docs      # stays stopped until: bctl service start lane-
 
 `bctl service --help` has every flag. `bctl op start --service --restart on-failure --name lane-docs -- lane run docs`
 declares the same service; without `--restart`, `op start --service` still starts a plain operation that nothing brings back.
+It is listed with the services while it runs, as run by nobody, and ends as any terminal does. When it fails, one
+notice says so. An agent started that way keeps an entry of its own.
 Agents have the MCP tools `service_list`, `service_add` and `service_control`.
 
 A change is made on the service's own host. From another one only `bctl service list --host` works. `--replace` changes a
@@ -26,7 +28,8 @@ All services of the hosts the window is connected to are one grey line at the bo
 While there is no dock on screen, the line is in the status bar.
 There is no ring, motion or clock while they are well. The line opens the list: what each says it is doing (or its state),
 when it last started, **Show** for its terminal, **Restart** and **Stop**, or **Start** for one you stopped. A service that an outside supervisor
-restarts has only **Show**, because that supervisor starts and stops it.
+restarts has only **Show**, because that supervisor starts and stops it. A program started with `op start --service` and
+never declared has **Show** and **Stop**, which asks first: nothing starts it again. A phone only lists that one.
 
 A paired phone has the same line under its terminals. Start, Stop and Restart there need "Start agents" or "Full terminal".
 

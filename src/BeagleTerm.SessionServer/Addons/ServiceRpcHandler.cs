@@ -29,10 +29,15 @@ internal sealed class ServiceRpcHandler : SupervisedRpcHandler
 
     protected override object Reply(AddonView view) => new { service = Wire(view) };
 
-    private static object Wire(AddonView v) => new
+    /// <summary>Who starts it again: nobody, for a program that only stays on (<see cref="HookedSources.Undeclared"/>).</summary>
+    private const string NobodyWord = "nobody";
+
+    private static object Wire(AddonView v) => Wire(v, v.Entry?.Outside == true ? AddonConfigFile.OutsideWord : "beagleterm");
+
+    private static object Wire(AddonView v, string supervisedBy) => new
     {
         name = v.Name, command = v.Command, cwd = v.Entry?.Cwd, host = v.Host, enabled = v.Enabled, booking = v.Service,
-        restart = v.Entry?.Restart, supervisedBy = v.Entry?.Outside == true ? AddonConfigFile.OutsideWord : "beagleterm",
+        restart = v.Entry?.Restart, supervisedBy,
         // The user's stop has a word of its own: a service is stopped, an add-on is turned off.
         state = v.State == AddonStates.Disabled ? "stopped" : v.State,
         processId = v.ProcessId, startedAt = v.StartedAt, restarted = v.Restarted, retryAt = v.RetryAt, lastError = v.LastError, lastErrorAt = v.LastErrorAt,
@@ -54,7 +59,8 @@ internal sealed class ServiceRpcHandler : SupervisedRpcHandler
         var (services, problems) = await _addons!.ListAsync(ct).ConfigureAwait(false);
         await client.ReplyAsync(request, new
         {
-            services = services.Select(Wire).ToArray(),
+            // Those without an entry last: they are listed, and nothing here starts them again.
+            services = services.Select(Wire).Concat(_sources.Undeclared().Select(v => Wire(v, NobodyWord))).ToArray(),
             problems,
             path = _addons.ConfigPath,
             host = Posts.PostRpcHandler.HostName(),

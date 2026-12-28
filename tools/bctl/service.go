@@ -20,6 +20,7 @@ import (
 const serviceUsage = `bctl service — long-running programs this host's session server keeps running
 
   bctl service list [--json]          Each service: its state, restart rule, terminal, command and last error.
+                                      Rule "nobody": started with op start --service and not declared, so nothing starts it again.
   bctl service add <name> [--restart always|on-failure|never] [--cwd <dir>] [--secret NAME]... [--about TEXT]
                    [recycle flags] [--cores N] [--mem MB] [--direct] [--off] [--on <machine>] [--replace] [--outside]
                    -- <command> [args...]
@@ -365,8 +366,8 @@ func formatServices(list []serviceEntry, problems []string) string {
 			if s.State == "backoff" && s.RetryAt != "" {
 				state = "waiting to restart (at " + s.RetryAt + ")"
 			}
-			if s.SupervisedBy == "outside" {
-				rule = "outside"
+			if s.SupervisedBy == "outside" || s.SupervisedBy == "nobody" {
+				rule = s.SupervisedBy
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.Name, state, rule, dash(shortID(s.ProcessID)), clip(cleanLine(s.Command), 70))
 		}

@@ -12,7 +12,7 @@ import { on } from './messages';
 import { hostLinks } from './host-links.svelte';
 import { whileInUse } from './page-use';
 import { hostLabelOf } from '$lib/utils/host-name';
-import { parseServices, sortServices, type ServiceRow } from '$lib/utils/services';
+import { parseServices, serviceId, sortServices, type ServiceRow } from '$lib/utils/services';
 
 export const SERVICES_POLL_MS = 15_000;
 const LOCAL_HOST = 'local';
@@ -46,7 +46,7 @@ function createServices() {
     // It went while it was asked.
     if (host !== LOCAL_HOST && !hostLinks.all.some((l) => l.connectionKey === host)) return;
     const rows = r.ok ? parseServices(r.value.services) : [];
-    byHost = { ...byHost, [host]: rows.map((s) => ({ ...s, key: `${host}/${s.name}`, host, hostLabel: label })) };
+    byHost = { ...byHost, [host]: rows.map((s) => ({ ...s, key: `${host}/${serviceId(s)}`, host, hostLabel: label })) };
     flushSync();
   }
 
@@ -81,6 +81,14 @@ function createServices() {
   /** Null when done; else why not, in the daemon's words. Its host's list is read again either way. */
   async function act(service: PlacedService, action: ServiceAction): Promise<string | null> {
     if (service.host !== LOCAL_HOST && !hostLinks.routeTo(service.host)) return `${hostLabelOf(service.host, service.hostLabel)} is not connected.`;
+    if (!service.declared) {
+      // Nothing starts it again, so it ends as any terminal does: asked first.
+      if (!service.processId || !confirm(`End "${service.name}"? This stops what it is running, and nothing starts it again.`)) return null;
+      const ended = await tryRequest('process:kill', { processId: service.processId, ...via(service.host) },
+        { resultTypes: ['process:killed'], errorTypes: ['process:error'] });
+      await readHost(service.host);
+      return ended.ok ? null : ended.error.message;
+    }
     const r = await tryRequest(`service:${action}`, { name: service.name, ...via(service.host) });
     await readHost(service.host);
     return r.ok ? null : r.error.message;
