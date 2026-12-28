@@ -197,7 +197,8 @@ public sealed class GitHistoryApplyService : GitServiceBase
         HistoryApplied? applied = null;
         var preview = await _preview.PreviewAsync(cwd, onto, draftOf, async (p, now) =>
         {
-            if (Changed(p, seen) is not null) return;
+            // The branch would end where it is: no hook and no question is worth that.
+            if (Changed(p, seen) is not null || (now.Commits.Count == 0 && now.Parent == p.Head)) return;
             applied = result is not null && now.Name != result ? Refused(HistoryRequestRefusal.ResultChanged) with { Branch = p.Branch }
                 : await ApplyResult(cwd, p, now, stack ?? [], ct).ConfigureAwait(false) with { Answered = [.. p.Rows.SelectMany(r => r.Answered)] };
         }, ct, remembered).ConfigureAwait(false);

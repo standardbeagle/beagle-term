@@ -1124,7 +1124,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         }
         _ = Tests?.Tidy();
         // Not for a proposal: a run is about the user's own draft.
-        if (p.Proposal is null && result is { NewCommits: { } commits, OntoHash: { } ontoHash })
+        if (p.Proposal is null && result is { ResultCommits: { } commits, OntoHash: { } ontoHash })
             Tests?.Wants(p.Cwd, result.Branch, new(ontoHash, result.Draft?.Version ?? 0), commits.Select(c => c.Tree));
         return result with { CanApply = true, CanTest = Tests is not null, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct).ConfigureAwait(false) };
     }

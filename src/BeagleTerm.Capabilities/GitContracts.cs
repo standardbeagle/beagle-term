@@ -85,7 +85,7 @@ public sealed record GitHistoryApplyRequest(string Cwd, string Head, string Onto
 public sealed record GitHistoryTestRequest(string Cwd, string Head, string OntoHash, long Version, string Command, string? First = null,
     bool Again = false, string? Onto = null, string? Remembered = null, string? Uncommitted = null) : GitCwdRequest(Cwd);
 public sealed record GitHistoryTestStopRequest(string Cwd, string? Branch = null) : GitCwdRequest(Cwd);
-/// <summary>The results of these commands for <c>Trees</c>, as <c>newCommits</c> of the preview names them.</summary>
+/// <summary>The results of these commands for <c>Trees</c>, as <c>resultCommits</c> of the preview names them.</summary>
 public sealed record GitHistoryTestResultsRequest(string Cwd, string Command, IReadOnlyList<string> Trees, string? First = null, string? Branch = null)
     : GitCwdRequest(Cwd);
 /// <summary>Another branch to move along, if it is still at the commit <c>From</c>.</summary>
