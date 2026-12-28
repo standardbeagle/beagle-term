@@ -538,6 +538,9 @@ test.describe('ui configurations', () => {
   /** Posts outlive their terminals and `closeAllSessions`: put away while a host is there to take it. */
   async function putPostsAway(browser: Browser, baseURL: string | undefined, url: string): Promise<void> {
     const page = await openWindow(browser, baseURL, { viewport: size(1600, 1000) }, url);
+    // Before the host has listed them there are none to see, and nothing would be put away.
+    await expect.poll(() => page.evaluate(async (m) => [...(await import(m)).posts.listedHosts], '/src/lib/stores/posts.svelte.ts'),
+      { message: 'the posts of this computer are listed', timeout: 20_000 }).toContain('local');
     await putAllAway(page);
     await page.close();
   }
@@ -663,7 +666,7 @@ test.describe('ui configurations', () => {
       });
       await context.close();
     }
-    await putPostsAway(browser, baseURL, '/');
+    await putPostsAway(browser, baseURL, '/').catch((e) => { notes.push(`putting the posts away: ${firstLine(e)}`); });
     settle('work', found, notes);
   });
 

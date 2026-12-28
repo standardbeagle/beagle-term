@@ -33,7 +33,7 @@ export async function auditUi(page: Page, opts: { touch?: boolean; secret?: stri
     const vh = window.innerHeight;
     const CONTROL = 'button, a[href], input:not([type=hidden]), select, textarea, summary, [role=button], [role=menuitem], '
       + '[role=menuitemradio], [role=menuitemcheckbox], [role=tab], [role=option], [role=switch], [role=checkbox], [role=radio]';
-    /** Inside these one item is in the tab order and the arrow keys reach the rest. */
+    /** Inside these one item is in the tab order and the arrow keys reach the rest. What is inside such an item counts as reached with it. */
     const ROVING = '[role=menu], [role=menubar], [role=tablist], [role=listbox], [role=tree], [role=grid], [role=treegrid], '
       + '[role=radiogroup], [role=toolbar], [role=dialog] nav, [data-roving]';
     const SKIP = '.xterm, .cm-editor, [aria-hidden=true], [inert], .visually-hidden, .sr-only, .sk-visually-hidden';
